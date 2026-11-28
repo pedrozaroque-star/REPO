@@ -14,6 +14,7 @@
  *
  * @notes
  * - Endurecido 2026-11-20: soporte dual Cron + Admin JWT con bloqueo estricto fail-closed cuando `CRON_SECRET` está ausente.
+ * - Actualizado 2026-11-28: cron escalonado cada 2 horas (minuto :44 en horas pares UTC), soporte de `?refreshStorage=true` (limitado a 15 min) y telemetría v2 (BD real, Storage 100 GB, detección OOM, sitio público e integraciones).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -48,8 +49,9 @@ export async function GET(req: NextRequest) {
 
         const { searchParams } = new URL(req.url)
         const forceEmail = searchParams.get('forceEmail') === 'true'
+        const refreshStorage = searchParams.get('refreshStorage') === 'true' || !isAuthorizedCron
 
-        const report = await checkAndNotifySystemHealth(forceEmail)
+        const report = await checkAndNotifySystemHealth(forceEmail, { forceRefreshStorage: refreshStorage })
 
         return NextResponse.json({
             success: true,

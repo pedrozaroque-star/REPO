@@ -3308,13 +3308,31 @@ async function checkSystemHealthTool(args: any): Promise<string> {
         : '🔴 **EMERGENCIA / CRITICAL**'
 
     let msg = `### 🛡️ Estado de Salud del Sistema — Supabase & Vercel\n\n`
+    const sizeMode = report.storage.isExactDbSize ? 'medición real PostgreSQL' : 'estimación'
     msg += `* **Estado General:** ${badge}\n`
-    msg += `* **Almacenamiento Supabase:** **${report.storage.estimatedTotalGb} GB** ocupados de **${report.storage.maxDiskGb} GB** (${report.storage.usagePercent}% de uso)\n`
+    msg += `* **Almacenamiento Supabase (${sizeMode}):** **${report.storage.estimatedTotalGb} GB** ocupados de **${report.storage.maxDiskGb} GB** (${report.storage.usagePercent}% de uso)\n`
     msg += `* **Espacio Libre:** **${report.storage.headroomGb} GB** restantes antes del límite de Spend Cap (8.0 GB)\n`
     msg += `* **Umbral Preventivo:** 6.0 GB (75%) | **Umbral Crítico:** 7.2 GB (90%)\n`
-    msg += `* **Latencia Supabase:** ${report.databaseLatencyMs} ms\n`
+    msg += `* **Latencia Supabase (DB Ping):** ${report.databaseLatencyMs} ms\n`
+    if (report.databaseMetrics) {
+      const dm = report.databaseMetrics
+      msg += `* **Conexiones PostgreSQL:** ${dm.totalConnections} / ${dm.maxConnections} (${dm.connectionUsagePct}%) | Activas: ${dm.activeQueries} | Lentas (>15s): ${dm.longRunningQueries15s} | Lock waits: ${dm.lockWaits} | Deadlocks: ${dm.deadlocks ?? 0}\n`
+      msg += `* **Cache Hit Ratio (RAM):** ${dm.cacheHitRatioPct}% | **Uptime PostgreSQL:** ${dm.uptimeHours} h${dm.restartedSinceLastCheck ? ' ⚠️ *(Reinicio detectado)*' : ''}\n`
+    }
+    if (report.storageBuckets) {
+      const sb = report.storageBuckets
+      const topBucket = sb.buckets[0]
+      msg += `* **Supabase Storage (Archivos/Fotos):** **${sb.totalGb} GB** / ${sb.maxStorageGb} GB (${sb.usagePercent}%, ${sb.totalFiles.toLocaleString()} archivos${topBucket ? `; mayor: \`${topBucket.bucketId}\` ${topBucket.sizeGb} GB` : ''})\n`
+    }
+    if (report.topTables && report.topTables.length > 0) {
+      const top3 = report.topTables.slice(0, 3).map((t) => `\`${t.tableName}\` (${t.totalMb} MB)`).join(', ')
+      msg += `* **Top Tablas por Peso:** ${top3}\n`
+    }
     msg += `* **Vercel Producción:** ${report.vercelProduction.isHealthy ? '200 OK' : 'ERROR'} (Latencia: ${report.vercelProduction.latencyMs} ms)\n`
-    msg += `* **Sincronización Toast:** ${report.toastSync.activeStoresToday} sucursales con ventas registradas hoy\n\n`
+    if (report.publicWebsite) {
+      msg += `* **Sitio Público (\`tacosgavilan.com\`):** ${report.publicWebsite.isHealthy ? `${report.publicWebsite.status} OK` : 'ERROR'} (${report.publicWebsite.latencyMs} ms)\n`
+    }
+    msg += `* **Sincronización Toast:** ${report.toastSync.activeStoresToday} / ${report.toastSync.expectedActiveStores ?? 15} sucursales hoy${report.toastSync.staleMinutes !== null && report.toastSync.staleMinutes !== undefined ? ` (actualizado hace ${report.toastSync.staleMinutes} min)` : ''}\n\n`
 
     if (report.alerts.length > 0) {
       msg += `⚠️ **Alertas detectadas:**\n`

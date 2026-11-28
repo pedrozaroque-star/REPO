@@ -121,7 +121,7 @@
         },
         {
             "path": "/api/cron/monitor-system-health",
-            "schedule": "28 15 * * *"
+            "schedule": "44 */2 * * *"
         },
         {
             "path": "/api/cron/sync-events",
