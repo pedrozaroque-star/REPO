@@ -49,11 +49,17 @@
  *     `📋 Replicar tarea` adaptativo (hover en Desktop, búsqueda en 1 clic con icono compacto en Móvil, menú `•••` en móvil),
  *     cabecera y barra de herramientas en 1 fila responsiva, modal tipo sheet en móvil con cabecera sticky compacta y tipografía
  *     editorial `BASECAMP_RICH_CONTENT_CSS` + `formatBasecampRichHtmlForDisplay`.
+ *   - Experiencia nativa móvil iOS Safari (2026-11-28): todos los modales y el Lightbox se montan vía `createPortal(..., document.body)`
+ *     con capas `z-[120]` (Detalle), `z-[130]` (Crear/Editar lista y grupo) y `zIndex: 200` (Lightbox); al abrir `selectedTask`
+ *     activa `document.body.dataset.bcFullscreenModal = 'true'` + bloqueo de scroll y ajusta dinámicamente `top` y `height`
+ *     mediante `window.visualViewport` en `< 640px` con compositor de comentarios usando `footerBar` integrado para que el botón
+ *     "Añadir comentario" permanezca siempre 100% visible encima del teclado virtual.
  */
 
 'use client'
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
 import {
     ClipboardList,
@@ -82,6 +88,7 @@ import {
     ArrowUpDown,
     LayoutGrid,
     List,
+    Send,
 } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
@@ -614,6 +621,11 @@ export default function ToolTodos({
 
     // Misc UI states
     const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
+    const [mobileViewportStyle, setMobileViewportStyle] = useState<{
+        top: number
+        height: number
+    } | null>(null)
+    const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState(false)
     const [todoFilterQuery, setTodoFilterQuery] = useState('')
     const [historySearchResults, setHistorySearchResults] = useState<any[]>([])
     const [historySearchLoading, setHistorySearchLoading] = useState(false)
@@ -644,6 +656,9 @@ export default function ToolTodos({
     const selectedTodoIdRef = useRef<string | undefined>(selectedTodoId)
     const openedDeepLinkTodoRef = useRef<string | null>(null)
     const loadedListsProjectIdRef = useRef<string | null>(null)
+    const mobileBaseHeightRef = useRef<number>(0)
+    const mobileBaseWidthRef = useRef<number>(0)
+    const viewportSyncTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([])
 
     selectedTaskRef.current = selectedTask
     activeSelectedTaskIdRef.current = selectedTask?.id || null
@@ -877,6 +892,97 @@ export default function ToolTodos({
         openCommentMenuId,
         openBoostPopoverKey,
     ])
+
+    const isTaskDetailOpen = Boolean(selectedTask)
+
+    // Global fullscreen modal flag + background scroll lock (signals BottomTabBar & SupportChatWidget to hide on mobile)
+    useEffect(() => {
+        if (typeof document === 'undefined' || !isTaskDetailOpen) return
+        const prevOverflow = document.body.style.overflow
+        const prevModalFlag = document.body.dataset.bcFullscreenModal
+        document.body.dataset.bcFullscreenModal = 'true'
+        document.body.style.overflow = 'hidden'
+        return () => {
+            document.body.style.overflow = prevOverflow
+            if (prevModalFlag !== undefined) {
+                document.body.dataset.bcFullscreenModal = prevModalFlag
+            } else {
+                delete document.body.dataset.bcFullscreenModal
+            }
+        }
+    }, [isTaskDetailOpen])
+
+    // Live window.visualViewport sync so Task Detail Modal stays locked above iOS Safari software keyboard
+    const syncMobileViewport = useCallback(() => {
+        if (typeof window === 'undefined') return
+        if (window.innerWidth >= 640) {
+            mobileBaseHeightRef.current = 0
+            mobileBaseWidthRef.current = 0
+            setMobileViewportStyle((prev) => (prev === null ? prev : null))
+            setIsMobileKeyboardOpen((prev) => (prev === false ? prev : false))
+            return
+        }
+        const vv = window.visualViewport
+        const nextTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0
+        const nextHeight = Math.round(vv ? vv.height : window.innerHeight)
+        if (!nextHeight || nextHeight <= 0) return
+
+        // Reset baseline height when orientation / width changes
+        if (Math.abs(window.innerWidth - mobileBaseWidthRef.current) > 40) {
+            mobileBaseWidthRef.current = window.innerWidth
+            mobileBaseHeightRef.current = Math.max(window.innerHeight, nextHeight)
+        } else {
+            mobileBaseHeightRef.current = Math.max(
+                mobileBaseHeightRef.current,
+                window.innerHeight,
+                nextHeight
+            )
+        }
+
+        const baseH = mobileBaseHeightRef.current
+        const keyboardOpen = baseH > 0 && nextHeight < Math.min(baseH - 130, baseH * 0.8)
+
+        setMobileViewportStyle((prev) =>
+            prev && prev.top === nextTop && prev.height === nextHeight
+                ? prev
+                : { top: nextTop, height: nextHeight }
+        )
+        setIsMobileKeyboardOpen((prev) => (prev === keyboardOpen ? prev : keyboardOpen))
+    }, [])
+
+    useEffect(() => {
+        if (!isTaskDetailOpen || typeof window === 'undefined') {
+            setMobileViewportStyle(null)
+            setIsMobileKeyboardOpen(false)
+            viewportSyncTimersRef.current.forEach((id) => clearTimeout(id))
+            viewportSyncTimersRef.current = []
+            return
+        }
+
+        syncMobileViewport()
+        const vv = window.visualViewport
+        vv?.addEventListener('resize', syncMobileViewport)
+        vv?.addEventListener('scroll', syncMobileViewport)
+        window.addEventListener('resize', syncMobileViewport)
+
+        return () => {
+            vv?.removeEventListener('resize', syncMobileViewport)
+            vv?.removeEventListener('scroll', syncMobileViewport)
+            window.removeEventListener('resize', syncMobileViewport)
+            viewportSyncTimersRef.current.forEach((id) => clearTimeout(id))
+            viewportSyncTimersRef.current = []
+        }
+    }, [isTaskDetailOpen, syncMobileViewport])
+
+    const handleCommentEditorFocus = useCallback(() => {
+        if (typeof window === 'undefined' || window.innerWidth >= 640) return
+        syncMobileViewport()
+        viewportSyncTimersRef.current.forEach((id) => clearTimeout(id))
+        viewportSyncTimersRef.current = [
+            setTimeout(() => syncMobileViewport(), 120),
+            setTimeout(() => syncMobileViewport(), 320),
+        ]
+    }, [syncMobileViewport])
 
     // Layered Escape key handling
     useEffect(() => {
@@ -3293,7 +3399,7 @@ export default function ToolTodos({
                                     opts.setShowMenu(false)
                                 }
                             }}
-                            className="flex-1 min-w-[110px] border-none outline-none text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 bg-transparent"
+                            className="flex-1 min-w-[110px] border-none outline-none text-[16px] sm:text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 bg-transparent"
                         />
                     </div>
 
@@ -3410,7 +3516,7 @@ export default function ToolTodos({
                         type="date"
                         value={opts.dueDate}
                         onChange={(e) => opts.setDueDate(e.target.value)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[13px] outline-none bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:border-[#1D7DB5]"
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[16px] sm:text-[13px] outline-none bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:border-[#1D7DB5]"
                     />
                     {opts.dueDate && (
                         <button
@@ -3443,7 +3549,7 @@ export default function ToolTodos({
                                 opts.setDueDate(val)
                             }
                         }}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[13px] outline-none bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:border-[#1D7DB5]"
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[16px] sm:text-[13px] outline-none bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:border-[#1D7DB5]"
                     />
                     <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
                         {t('basecamp.runs_to')}
@@ -3452,7 +3558,7 @@ export default function ToolTodos({
                         type="date"
                         value={opts.dueDate}
                         onChange={(e) => opts.setDueDate(e.target.value)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[13px] outline-none bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:border-[#1D7DB5]"
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[16px] sm:text-[13px] outline-none bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:border-[#1D7DB5]"
                     />
                 </div>
             )}
@@ -3637,12 +3743,12 @@ export default function ToolTodos({
                                         }
                                     }}
                                     placeholder={t('basecamp.add_boost_placeholder')}
+                                    className="text-[16px] sm:text-[12px]"
                                     style={{
                                         flex: 1,
                                         padding: '5px 8px',
                                         borderRadius: 7,
                                         border: '1px solid #CBD5E1',
-                                        fontSize: 12,
                                         outline: 'none',
                                         color: '#1E293B',
                                     }}
@@ -3718,7 +3824,7 @@ export default function ToolTodos({
                         value={newTaskName}
                         onChange={(e) => setNewTaskName(e.target.value)}
                         placeholder={t('basecamp.describe_todo')}
-                        className="flex-1 min-w-0 py-0.5 text-[15px] font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 bg-transparent outline-none"
+                        className="flex-1 min-w-0 py-0.5 text-[16px] sm:text-[15px] font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 bg-transparent outline-none"
                     />
                 </div>
 
@@ -3820,7 +3926,7 @@ export default function ToolTodos({
                                                     }
                                                 }}
                                                 placeholder={t('basecamp.add_subtask_item_placeholder')}
-                                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[13px] text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 outline-none focus:border-[#1D7DB5]"
+                                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[16px] sm:text-[13px] text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 outline-none focus:border-[#1D7DB5]"
                                             />
                                             <button
                                                 type="button"
@@ -4372,7 +4478,7 @@ export default function ToolTodos({
                                         value={todoFilterQuery}
                                         onChange={(e) => setTodoFilterQuery(e.target.value)}
                                         placeholder={t('basecamp.filter_placeholder')}
-                                        className="w-full h-9 pl-8 pr-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-[#1D7DB5] focus:ring-2 focus:ring-[#1D7DB5]/15 transition-all"
+                                        className="w-full h-9 pl-8 pr-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 text-[16px] sm:text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-[#1D7DB5] focus:ring-2 focus:ring-[#1D7DB5]/15 transition-all"
                                     />
                                     {todoFilterQuery && (
                                         <button
@@ -5058,7 +5164,7 @@ export default function ToolTodos({
                                     value={todoFilterQuery}
                                     onChange={(e) => setTodoFilterQuery(e.target.value)}
                                     placeholder={t('basecamp.filter_placeholder')}
-                                    className="w-full h-9 pl-8 pr-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-[#1D7DB5] focus:ring-2 focus:ring-[#1D7DB5]/15 transition-all"
+                                    className="w-full h-9 pl-8 pr-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[16px] sm:text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-[#1D7DB5] focus:ring-2 focus:ring-[#1D7DB5]/15 transition-all"
                                 />
                                 {todoFilterQuery && (
                                     <button
@@ -5405,260 +5511,269 @@ export default function ToolTodos({
             )}
 
             {/* ── Modal: New List ── */}
-            {showAddList && (
-                <div
-                    onClick={(e) => {
-                        if (e.target === e.currentTarget) setShowAddList(false)
-                    }}
-                    className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 backdrop-blur-xs"
-                >
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl">
-                        <div className="flex items-center justify-between mb-4">
-                            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
-                                {t('basecamp.new_list_title')}
-                            </h2>
-                            <button
-                                type="button"
-                                onClick={() => setShowAddList(false)}
-                                className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                                <X size={16} />
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleAddList} className="space-y-4">
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                    {t('basecamp.list_name_label')}
-                                </label>
-                                <input
-                                    type="text"
-                                    required
-                                    autoFocus
-                                    value={newListName}
-                                    onChange={(e) => setNewListName(e.target.value)}
-                                    placeholder={t('basecamp.new_list_placeholder')}
-                                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5] focus:ring-2 focus:ring-[#1D7DB5]/15"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                    {t('basecamp.list_desc_label')}
-                                </label>
-                                <textarea
-                                    value={newListDesc}
-                                    onChange={(e) => setNewListDesc(e.target.value)}
-                                    placeholder={t('basecamp.list_desc_placeholder')}
-                                    rows={3}
-                                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5] resize-y"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
-                                    {t('basecamp.list_color')}
-                                </label>
-                                {renderColorSwatchSelector(newListColor, setNewListColor)}
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-2">
+            {showAddList &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div
+                        onClick={(e) => {
+                            if (e.target === e.currentTarget) setShowAddList(false)
+                        }}
+                        className="fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 backdrop-blur-xs"
+                    >
+                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl">
+                            <div className="flex items-center justify-between mb-4">
+                                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                                    {t('basecamp.new_list_title')}
+                                </h2>
                                 <button
                                     type="button"
                                     onClick={() => setShowAddList(false)}
-                                    className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs sm:text-[13px] font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
+                                    className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >
-                                    {t('basecamp.cancel')}
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={loading}
-                                    className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-[13px] font-bold cursor-pointer transition-colors disabled:opacity-60"
-                                >
-                                    {t('basecamp.create_list')}
+                                    <X size={16} />
                                 </button>
                             </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+
+                            <form onSubmit={handleAddList} className="space-y-4">
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                        {t('basecamp.list_name_label')}
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        autoFocus
+                                        value={newListName}
+                                        onChange={(e) => setNewListName(e.target.value)}
+                                        placeholder={t('basecamp.new_list_placeholder')}
+                                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[16px] sm:text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5] focus:ring-2 focus:ring-[#1D7DB5]/15"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                        {t('basecamp.list_desc_label')}
+                                    </label>
+                                    <textarea
+                                        value={newListDesc}
+                                        onChange={(e) => setNewListDesc(e.target.value)}
+                                        placeholder={t('basecamp.list_desc_placeholder')}
+                                        rows={3}
+                                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[16px] sm:text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5] resize-y"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                                        {t('basecamp.list_color')}
+                                    </label>
+                                    {renderColorSwatchSelector(newListColor, setNewListColor)}
+                                </div>
+
+                                <div className="flex justify-end gap-2 pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowAddList(false)}
+                                        className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs sm:text-[13px] font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
+                                    >
+                                        {t('basecamp.cancel')}
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={loading}
+                                        className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-[13px] font-bold cursor-pointer transition-colors disabled:opacity-60"
+                                    >
+                                        {t('basecamp.create_list')}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>,
+                    document.body
+                )}
 
             {/* ── Modal: Edit List ── */}
-            {editingListModal && (
-                <div
-                    onClick={(e) => {
-                        if (e.target === e.currentTarget) setEditingListModal(null)
-                    }}
-                    className="fixed inset-0 z-[55] flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 backdrop-blur-xs"
-                >
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl">
-                        <div className="flex items-center justify-between mb-4">
-                            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
-                                {t('basecamp.edit_list')}
-                            </h2>
-                            <button
-                                type="button"
-                                onClick={() => setEditingListModal(null)}
-                                className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                                <X size={16} />
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleUpdateList} className="space-y-4">
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                    {t('basecamp.list_name_label')}
-                                </label>
-                                <input
-                                    type="text"
-                                    required
-                                    autoFocus
-                                    value={editingListModal.name}
-                                    onChange={(e) =>
-                                        setEditingListModal((prev) =>
-                                            prev ? { ...prev, name: e.target.value } : null
-                                        )
-                                    }
-                                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5]"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                    {t('basecamp.list_desc_label')}
-                                </label>
-                                <textarea
-                                    value={editingListModal.description}
-                                    onChange={(e) =>
-                                        setEditingListModal((prev) =>
-                                            prev ? { ...prev, description: e.target.value } : null
-                                        )
-                                    }
-                                    rows={3}
-                                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5] resize-y"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
-                                    {t('basecamp.list_color')}
-                                </label>
-                                {renderColorSwatchSelector(editingListModal.color, (val) =>
-                                    setEditingListModal((prev) => (prev ? { ...prev, color: val } : null))
-                                )}
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-2">
+            {editingListModal &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div
+                        onClick={(e) => {
+                            if (e.target === e.currentTarget) setEditingListModal(null)
+                        }}
+                        className="fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 backdrop-blur-xs"
+                    >
+                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl">
+                            <div className="flex items-center justify-between mb-4">
+                                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                                    {t('basecamp.edit_list')}
+                                </h2>
                                 <button
                                     type="button"
                                     onClick={() => setEditingListModal(null)}
-                                    className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs sm:text-[13px] font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
+                                    className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >
-                                    {t('basecamp.cancel')}
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={actionLoading === `update_list_${editingListModal.id}`}
-                                    className="px-5 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] text-white text-xs sm:text-[13px] font-bold cursor-pointer transition-colors disabled:opacity-60"
-                                >
-                                    {t('basecamp.save_changes')}
+                                    <X size={16} />
                                 </button>
                             </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+
+                            <form onSubmit={handleUpdateList} className="space-y-4">
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                        {t('basecamp.list_name_label')}
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        autoFocus
+                                        value={editingListModal.name}
+                                        onChange={(e) =>
+                                            setEditingListModal((prev) =>
+                                                prev ? { ...prev, name: e.target.value } : null
+                                            )
+                                        }
+                                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[16px] sm:text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5]"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                        {t('basecamp.list_desc_label')}
+                                    </label>
+                                    <textarea
+                                        value={editingListModal.description}
+                                        onChange={(e) =>
+                                            setEditingListModal((prev) =>
+                                                prev ? { ...prev, description: e.target.value } : null
+                                            )
+                                        }
+                                        rows={3}
+                                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[16px] sm:text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5] resize-y"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                                        {t('basecamp.list_color')}
+                                    </label>
+                                    {renderColorSwatchSelector(editingListModal.color, (val) =>
+                                        setEditingListModal((prev) => (prev ? { ...prev, color: val } : null))
+                                    )}
+                                </div>
+
+                                <div className="flex justify-end gap-2 pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setEditingListModal(null)}
+                                        className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs sm:text-[13px] font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
+                                    >
+                                        {t('basecamp.cancel')}
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={actionLoading === `update_list_${editingListModal.id}`}
+                                        className="px-5 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] text-white text-xs sm:text-[13px] font-bold cursor-pointer transition-colors disabled:opacity-60"
+                                    >
+                                        {t('basecamp.save_changes')}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>,
+                    document.body
+                )}
 
             {/* ── Modal: Create / Edit Group ── */}
-            {(creatingGroupModal || editingGroupModal) && (
-                <div
-                    onClick={(e) => {
-                        if (e.target === e.currentTarget) {
-                            setCreatingGroupModal(null)
-                            setEditingGroupModal(null)
-                        }
-                    }}
-                    className="fixed inset-0 z-[55] flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 backdrop-blur-xs"
-                >
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl">
-                        <div className="flex items-center justify-between mb-4">
-                            <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                                {creatingGroupModal ? t('basecamp.new_group') : t('basecamp.edit_group')}
-                            </h2>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setCreatingGroupModal(null)
-                                    setEditingGroupModal(null)
-                                }}
-                                className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                                <X size={16} />
-                            </button>
-                        </div>
-
-                        <form onSubmit={creatingGroupModal ? handleCreateGroup : handleUpdateGroup} className="space-y-4">
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                    {t('basecamp.group_label')}
-                                </label>
-                                <input
-                                    type="text"
-                                    required
-                                    autoFocus
-                                    value={creatingGroupModal ? creatingGroupModal.name : editingGroupModal?.name || ''}
-                                    onChange={(e) => {
-                                        const val = e.target.value
-                                        if (creatingGroupModal) {
-                                            setCreatingGroupModal((prev) => (prev ? { ...prev, name: val } : null))
-                                        } else {
-                                            setEditingGroupModal((prev) => (prev ? { ...prev, name: val } : null))
-                                        }
-                                    }}
-                                    placeholder={t('basecamp.group_name_placeholder')}
-                                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5]"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
-                                    {t('basecamp.group_color')}
-                                </label>
-                                {renderColorSwatchSelector(
-                                    creatingGroupModal ? creatingGroupModal.color : editingGroupModal?.color || 'blue',
-                                    (val) => {
-                                        if (creatingGroupModal) {
-                                            setCreatingGroupModal((prev) => (prev ? { ...prev, color: val } : null))
-                                        } else {
-                                            setEditingGroupModal((prev) => (prev ? { ...prev, color: val } : null))
-                                        }
-                                    }
-                                )}
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-2">
+            {(creatingGroupModal || editingGroupModal) &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div
+                        onClick={(e) => {
+                            if (e.target === e.currentTarget) {
+                                setCreatingGroupModal(null)
+                                setEditingGroupModal(null)
+                            }
+                        }}
+                        className="fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 backdrop-blur-xs"
+                    >
+                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl">
+                            <div className="flex items-center justify-between mb-4">
+                                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                                    {creatingGroupModal ? t('basecamp.new_group') : t('basecamp.edit_group')}
+                                </h2>
                                 <button
                                     type="button"
                                     onClick={() => {
                                         setCreatingGroupModal(null)
                                         setEditingGroupModal(null)
                                     }}
-                                    className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs sm:text-[13px] font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
+                                    className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >
-                                    {t('basecamp.cancel')}
-                                </button>
-                                <button
-                                    type="submit"
-                                    className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-[13px] font-bold cursor-pointer transition-colors"
-                                >
-                                    {creatingGroupModal ? t('basecamp.create_group_btn') : t('basecamp.save_changes')}
+                                    <X size={16} />
                                 </button>
                             </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+
+                            <form onSubmit={creatingGroupModal ? handleCreateGroup : handleUpdateGroup} className="space-y-4">
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                        {t('basecamp.group_label')}
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        autoFocus
+                                        value={creatingGroupModal ? creatingGroupModal.name : editingGroupModal?.name || ''}
+                                        onChange={(e) => {
+                                            const val = e.target.value
+                                            if (creatingGroupModal) {
+                                                setCreatingGroupModal((prev) => (prev ? { ...prev, name: val } : null))
+                                            } else {
+                                                setEditingGroupModal((prev) => (prev ? { ...prev, name: val } : null))
+                                            }
+                                        }}
+                                        placeholder={t('basecamp.group_name_placeholder')}
+                                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[16px] sm:text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D7DB5]"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                                        {t('basecamp.group_color')}
+                                    </label>
+                                    {renderColorSwatchSelector(
+                                        creatingGroupModal ? creatingGroupModal.color : editingGroupModal?.color || 'blue',
+                                        (val) => {
+                                            if (creatingGroupModal) {
+                                                setCreatingGroupModal((prev) => (prev ? { ...prev, color: val } : null))
+                                            } else {
+                                                setEditingGroupModal((prev) => (prev ? { ...prev, color: val } : null))
+                                            }
+                                        }
+                                    )}
+                                </div>
+
+                                <div className="flex justify-end gap-2 pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setCreatingGroupModal(null)
+                                            setEditingGroupModal(null)
+                                        }}
+                                        className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs sm:text-[13px] font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
+                                    >
+                                        {t('basecamp.cancel')}
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-[13px] font-bold cursor-pointer transition-colors"
+                                    >
+                                        {creatingGroupModal ? t('basecamp.create_group_btn') : t('basecamp.save_changes')}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>,
+                    document.body
+                )}
 
             {/* ══════════════════════════════════════════════════════════════════
                 Modal — Task Detail (Basecamp 4 Full Replica: Edit, Move, @Mentions, Boosts, Subscribers)
@@ -5689,24 +5804,33 @@ export default function ToolTodos({
                         Boolean(currentPersonOption) &&
                         !(selectedTask.assigneeList || []).some((a: any) => isCurrentUserAssigned(a))
 
-                    return (
+                    if (typeof document === 'undefined') return null
+
+                    return createPortal(
                         <div
                             onClick={(e) => {
                                 if (e.target === e.currentTarget) closeTaskDetail()
                             }}
-                            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-6 overflow-y-auto animate-in fade-in duration-200"
+                            className="fixed inset-0 z-[120] flex items-stretch sm:items-center justify-center p-0 sm:p-6 overflow-hidden sm:overflow-y-auto animate-in fade-in duration-200"
                             style={{
                                 background: 'rgba(15, 23, 42, 0.65)',
                                 backdropFilter: 'blur(8px)',
                                 WebkitBackdropFilter: 'blur(8px)',
+                                ...(mobileViewportStyle
+                                    ? {
+                                          top: `${mobileViewportStyle.top}px`,
+                                          height: `${mobileViewportStyle.height}px`,
+                                          bottom: 'auto',
+                                      }
+                                    : {}),
                             }}
                         >
                             <div
-                                className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full sm:max-w-3xl max-h-[92dvh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
+                                className="bg-white dark:bg-slate-900 rounded-none sm:rounded-3xl shadow-2xl border-0 sm:border border-slate-200/80 dark:border-slate-800 w-full sm:max-w-3xl h-full sm:h-auto sm:max-h-[92dvh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
                                 style={{ boxShadow: '0 25px 60px -15px rgba(0, 0, 0, 0.35)' }}
                             >
                                 {/* ── 1. Sticky 1-Row Compact Top Bar: ← List + Adaptive Actions + ••• Menu + Close ── */}
-                                <div className="relative z-50 px-3 sm:px-5 py-3 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-md flex-shrink-0 min-w-0">
+                                <div className="relative z-50 px-3 sm:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-3 pb-3 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-md flex-shrink-0 min-w-0">
                                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                         <button
                                             type="button"
@@ -5953,7 +6077,7 @@ export default function ToolTodos({
                                                         value={moveTargetProjectDbId}
                                                         onChange={(e) => handleChangeMoveProject(e.target.value)}
                                                         disabled={moveLoadingCatalog}
-                                                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 outline-none"
+                                                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-[16px] sm:text-xs font-semibold text-slate-800 outline-none"
                                                     >
                                                         {moveProjects.map((p) => (
                                                             <option key={p.id} value={p.id}>
@@ -5973,7 +6097,7 @@ export default function ToolTodos({
                                                         disabled={
                                                             moveLoadingCatalog || moveListsForProject.length === 0
                                                         }
-                                                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 outline-none"
+                                                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-[16px] sm:text-xs font-semibold text-slate-800 outline-none"
                                                     >
                                                         {moveListsForProject.map((l) => (
                                                             <option key={l.id} value={l.id}>
@@ -5993,7 +6117,7 @@ export default function ToolTodos({
                                                         disabled={
                                                             moveLoadingCatalog || moveGroupsForList.length === 0
                                                         }
-                                                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 outline-none"
+                                                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-[16px] sm:text-xs font-semibold text-slate-800 outline-none"
                                                     >
                                                         <option value="">{t('basecamp.ungrouped_todos')}</option>
                                                         {moveGroupsForList.map((g) => (
@@ -6098,7 +6222,7 @@ export default function ToolTodos({
                                                         ref={editGroupSelectRef}
                                                         value={editTaskGroupId}
                                                         onChange={(e) => setEditTaskGroupId(e.target.value)}
-                                                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 outline-none max-w-xs"
+                                                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-[16px] sm:text-xs font-semibold text-slate-800 outline-none max-w-xs"
                                                     >
                                                         <option value="">{t('basecamp.ungrouped_todos')}</option>
                                                         {parentListGroups.map((g) => (
@@ -6601,7 +6725,7 @@ export default function ToolTodos({
                                                                 </div>
 
                                                                 {isEditingThisComment ? (
-                                                                    <div className="space-y-2 pt-1">
+                                                                    <div className="pt-1">
                                                                         <BasecampRichEditor
                                                                             compact
                                                                             autoFocus
@@ -6611,8 +6735,9 @@ export default function ToolTodos({
                                                                             uploadFolder={String(
                                                                                 project.db_id || 'comments'
                                                                             )}
-                                                                            minHeight={90}
-                                                                            maxHeight={260}
+                                                                            minHeight={68}
+                                                                            maxHeight={200}
+                                                                            onFocus={handleCommentEditorFocus}
                                                                             onChangeHtml={(html, empty) => {
                                                                                 setEditingCommentHtml(html)
                                                                                 setEditingCommentIsEmpty(empty)
@@ -6620,39 +6745,47 @@ export default function ToolTodos({
                                                                             onSubmitShortcut={() =>
                                                                                 handleSaveEditedComment(c)
                                                                             }
+                                                                            footerBar={
+                                                                                <div className="ml-auto flex items-center gap-2">
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onMouseDown={(e) =>
+                                                                                            e.preventDefault()
+                                                                                        }
+                                                                                        onClick={() =>
+                                                                                            setEditingCommentId(null)
+                                                                                        }
+                                                                                        className="px-3 py-1.5 min-h-[34px] rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                                                                                    >
+                                                                                        {t('basecamp.cancel')}
+                                                                                    </button>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onMouseDown={(e) =>
+                                                                                            e.preventDefault()
+                                                                                        }
+                                                                                        disabled={
+                                                                                            editingCommentIsEmpty ||
+                                                                                            actionLoading ===
+                                                                                                `edit_comment_${c.id}`
+                                                                                        }
+                                                                                        onClick={() =>
+                                                                                            handleSaveEditedComment(c)
+                                                                                        }
+                                                                                        className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 min-h-[34px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-600/40 text-white text-xs font-extrabold shadow-xs cursor-pointer disabled:cursor-not-allowed"
+                                                                                    >
+                                                                                        {actionLoading ===
+                                                                                            `edit_comment_${c.id}` && (
+                                                                                            <Loader2
+                                                                                                size={12}
+                                                                                                className="animate-spin"
+                                                                                            />
+                                                                                        )}
+                                                                                        {t('basecamp.save_changes')}
+                                                                                    </button>
+                                                                                </div>
+                                                                            }
                                                                         />
-                                                                        <div className="flex items-center justify-end gap-2">
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() =>
-                                                                                    setEditingCommentId(null)
-                                                                                }
-                                                                                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-600 cursor-pointer"
-                                                                            >
-                                                                                {t('basecamp.cancel')}
-                                                                            </button>
-                                                                            <button
-                                                                                type="button"
-                                                                                disabled={
-                                                                                    editingCommentIsEmpty ||
-                                                                                    actionLoading ===
-                                                                                        `edit_comment_${c.id}`
-                                                                                }
-                                                                                onClick={() =>
-                                                                                    handleSaveEditedComment(c)
-                                                                                }
-                                                                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                                                                            >
-                                                                                {actionLoading ===
-                                                                                    `edit_comment_${c.id}` && (
-                                                                                    <Loader2
-                                                                                        size={12}
-                                                                                        className="animate-spin"
-                                                                                    />
-                                                                                )}
-                                                                                {t('basecamp.save_changes')}
-                                                                            </button>
-                                                                        </div>
                                                                     </div>
                                                                 ) : (
                                                                     <>
@@ -6783,7 +6916,11 @@ export default function ToolTodos({
                                 {/* ── 7. Bottom Sticky Rich Comment Input Form (Trix + Photos/Files + @Mentions) ── */}
                                 <div
                                     ref={commentFormRef}
-                                    className="relative z-20 p-3 sm:p-4 bg-slate-50/95 dark:bg-slate-900/95 border-t border-slate-100 dark:border-slate-800 backdrop-blur-md flex-shrink-0"
+                                    className={`relative z-20 p-2 sm:p-4 ${
+                                        isMobileKeyboardOpen
+                                            ? 'pb-2'
+                                            : 'pb-[max(0.5rem,env(safe-area-inset-bottom))]'
+                                    } sm:pb-4 bg-slate-50/95 dark:bg-slate-900/95 border-t border-slate-100 dark:border-slate-800 backdrop-blur-md flex-shrink-0`}
                                 >
                                     <form onSubmit={handleAddComment} className="flex gap-2.5 sm:gap-3 items-start min-w-0">
                                         <div className="hidden sm:block flex-shrink-0 mt-1">
@@ -6793,7 +6930,7 @@ export default function ToolTodos({
                                                 32
                                             )}
                                         </div>
-                                        <div className="flex-1 min-w-0 space-y-2">
+                                        <div className="flex-1 min-w-0">
                                             <BasecampRichEditor
                                                 compact
                                                 editorKey={`new-comment-${selectedTask.id}-${commentEditorSeed}`}
@@ -6802,121 +6939,131 @@ export default function ToolTodos({
                                                 people={editorPeople}
                                                 placeholder={t('basecamp.add_comment_placeholder')}
                                                 uploadFolder={String(project.db_id || 'comments')}
-                                                minHeight={74}
-                                                maxHeight={220}
+                                                minHeight={52}
+                                                maxHeight={140}
+                                                onFocus={handleCommentEditorFocus}
                                                 onChangeHtml={(html, empty) => {
                                                     setNewCommentHtml(html)
                                                     setNewCommentIsEmpty(empty)
                                                 }}
                                                 onSubmitShortcut={() => handleAddComment()}
+                                                footerBar={
+                                                    <>
+                                                        <span className="hidden sm:inline text-[11px] text-slate-400 font-medium truncate">
+                                                            {t('basecamp.mention_hint')}
+                                                        </span>
+                                                        <button
+                                                            type="submit"
+                                                            onMouseDown={(e) => e.preventDefault()}
+                                                            disabled={
+                                                                actionLoading === 'comment' || newCommentIsEmpty
+                                                            }
+                                                            className="ml-auto inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-600/40 text-white px-4 py-2 rounded-xl text-xs font-extrabold shadow-xs min-h-[36px] shrink-0 transition-all cursor-pointer disabled:cursor-not-allowed"
+                                                        >
+                                                            {actionLoading === 'comment' ? (
+                                                                <Loader2 className="animate-spin" size={14} />
+                                                            ) : (
+                                                                <>
+                                                                    <Send size={13} className="shrink-0" />
+                                                                    <span>{t('basecamp.post_comment')}</span>
+                                                                </>
+                                                            )}
+                                                        </button>
+                                                    </>
+                                                }
                                             />
-
-                                            <div className="flex items-center justify-between gap-2">
-                                                <span className="text-[11px] text-slate-400 font-medium">
-                                                    {t('basecamp.mention_hint')}
-                                                </span>
-                                                <button
-                                                    type="submit"
-                                                    disabled={
-                                                        actionLoading === 'comment' || newCommentIsEmpty
-                                                    }
-                                                    className="ml-auto inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer disabled:opacity-50"
-                                                >
-                                                    {actionLoading === 'comment' ? (
-                                                        <Loader2 className="animate-spin" size={14} />
-                                                    ) : (
-                                                        t('basecamp.post_comment')
-                                                    )}
-                                                </button>
-                                            </div>
                                         </div>
                                     </form>
                                 </div>
                             </div>
-                        </div>
+                        </div>,
+                        document.body
                     )
                 })()}
 
             {/* ── Fullscreen Image Lightbox ── */}
-            {lightboxUrl && (
-                <div
-                    onClick={() => setLightboxUrl(null)}
-                    style={{
-                        position: 'fixed',
-                        inset: 0,
-                        zIndex: 100,
-                        background: 'rgba(0,0,0,0.85)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'zoom-out',
-                        padding: 20,
-                    }}
-                >
-                    <button
-                        onClick={(e) => {
-                            e.stopPropagation()
-                            setLightboxUrl(null)
-                        }}
+            {lightboxUrl &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div
+                        onClick={() => setLightboxUrl(null)}
                         style={{
-                            position: 'absolute',
-                            top: 20,
-                            right: 20,
-                            width: 40,
-                            height: 40,
-                            borderRadius: '50%',
-                            background: 'rgba(255,255,255,0.15)',
-                            border: '1px solid rgba(255,255,255,0.3)',
-                            color: '#fff',
-                            fontSize: 20,
-                            cursor: 'pointer',
+                            position: 'fixed',
+                            inset: 0,
+                            zIndex: 200,
+                            background: 'rgba(0,0,0,0.85)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
+                            cursor: 'zoom-out',
+                            padding: 20,
                         }}
                     >
-                        ✕
-                    </button>
-                    <img
-                        src={lightboxUrl}
-                        alt={t('basecamp.fullscreen_view')}
-                        onClick={(e) => e.stopPropagation()}
-                        style={{
-                            maxWidth: '90vw',
-                            maxHeight: '90vh',
-                            objectFit: 'contain',
-                            borderRadius: 8,
-                            boxShadow: '0 8px 40px rgba(0,0,0,0.5)',
-                            cursor: 'default',
-                        }}
-                    />
-                    <button
-                        type="button"
-                        onClick={(e) => {
-                            e.stopPropagation()
-                            triggerBasecampDownload(lightboxUrl)
-                        }}
-                        style={{
-                            position: 'absolute',
-                            bottom: 22,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            padding: '10px 22px',
-                            borderRadius: 24,
-                            background: '#1D7DB5',
-                            border: '1px solid rgba(255,255,255,0.35)',
-                            color: '#fff',
-                            fontSize: 13.5,
-                            fontWeight: 700,
-                            boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
-                            cursor: 'pointer',
-                        }}
-                    >
-                        {t('basecamp.download_btn')}
-                    </button>
-                </div>
-            )}
+                        <button
+                            onClick={(e) => {
+                                e.stopPropagation()
+                                setLightboxUrl(null)
+                            }}
+                            style={{
+                                position: 'absolute',
+                                top: 20,
+                                right: 20,
+                                width: 40,
+                                height: 40,
+                                borderRadius: '50%',
+                                background: 'rgba(255,255,255,0.15)',
+                                border: '1px solid rgba(255,255,255,0.3)',
+                                color: '#fff',
+                                fontSize: 20,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                            }}
+                        >
+                            ✕
+                        </button>
+                        <img
+                            src={lightboxUrl}
+                            alt={t('basecamp.fullscreen_view')}
+                            onClick={(e) => e.stopPropagation()}
+                            style={{
+                                maxWidth: '90vw',
+                                maxHeight: '90vh',
+                                objectFit: 'contain',
+                                borderRadius: 8,
+                                boxShadow: '0 8px 40px rgba(0,0,0,0.5)',
+                                cursor: 'default',
+                            }}
+                        />
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation()
+                                triggerBasecampDownload(lightboxUrl)
+                            }}
+                            style={{
+                                position: 'absolute',
+                                bottom: 22,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 8,
+                                padding: '10px 22px',
+                                borderRadius: 24,
+                                background: '#1D7DB5',
+                                border: '1px solid rgba(255,255,255,0.35)',
+                                color: '#fff',
+                                fontSize: 13.5,
+                                fontWeight: 700,
+                                boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+                                cursor: 'pointer',
+                            }}
+                        >
+                            {t('basecamp.download_btn')}
+                        </button>
+                    </div>,
+                    document.body
+                )}
         </div>
     )
 }

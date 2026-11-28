@@ -33,6 +33,9 @@
  *   `zIndex: 9999` calculando coordenadas de viewport (`getBoundingClientRect`) e invirtiendo hacia arriba
  *   cerca del borde inferior para nunca ser recortado por modales `overflow-y-auto` / `overflow-hidden`.
  * - La barra Trix usa `relative z-20` sobre el área editable `relative z-10` para que `T▾` y `Color▾` floten siempre encima.
+ * - Móvil iOS Safari (2026-11-28): la superficie editable y los inputs de enlace usan `text-[16px]` en `< sm` para evitar
+ *   auto-zoom forzado de Safari; en modo `compact` limita su altura dinámica con `visualViewport` + `28dvh` para hacer scroll
+ *   interno sin ocultar el botón de envío, y soporta `onFocus`, `onBlur` y `footerBar` integrado dentro del borde del editor.
  */
 
 'use client'
@@ -98,6 +101,9 @@ export interface BasecampRichEditorProps {
   autoFocus?: boolean
   disabled?: boolean
   onSubmitShortcut?: () => void
+  onFocus?: () => void
+  onBlur?: () => void
+  footerBar?: React.ReactNode
   uploadFolder?: string
   className?: string
 }
@@ -256,6 +262,9 @@ export function BasecampRichEditor({
   autoFocus = false,
   disabled = false,
   onSubmitShortcut,
+  onFocus,
+  onBlur,
+  footerBar,
   uploadFolder = 'todos',
   className = '',
 }: BasecampRichEditorProps) {
@@ -291,6 +300,33 @@ export function BasecampRichEditor({
   const [uploadingAttachment, setUploadingAttachment] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [isDictating, setIsDictating] = useState(false)
+  const [mobileCompactMaxH, setMobileCompactMaxH] = useState<number | null>(null)
+
+  // Keep compact editor height bounded to visible viewport on mobile (esp. iOS Safari with software keyboard)
+  useEffect(() => {
+    if (!compact || typeof window === 'undefined') {
+      setMobileCompactMaxH(null)
+      return
+    }
+    const updateCap = () => {
+      if (window.innerWidth >= 640) {
+        setMobileCompactMaxH(null)
+        return
+      }
+      const vvH = window.visualViewport?.height || window.innerHeight
+      if (!vvH || vvH <= 0) return
+      const nextCap = Math.max(72, Math.min(maxHeight, Math.round(vvH * 0.28)))
+      setMobileCompactMaxH((prev) => (prev === nextCap ? prev : nextCap))
+    }
+    updateCap()
+    const vv = window.visualViewport
+    vv?.addEventListener('resize', updateCap)
+    window.addEventListener('resize', updateCap)
+    return () => {
+      vv?.removeEventListener('resize', updateCap)
+      window.removeEventListener('resize', updateCap)
+    }
+  }, [compact, maxHeight])
 
   // Toolbar sub-menus & inline bars
   const [showTextSizeMenu, setShowTextSizeMenu] = useState(false)
@@ -635,8 +671,11 @@ export function BasecampRichEditor({
     const anchorBottom = hasCaretRect && ctx.rect ? ctx.rect.bottom : editorRect.top + (compact ? 30 : 34)
     const anchorLeft = hasCaretRect && ctx.rect ? ctx.rect.left : editorRect.left + 12
 
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null
     const vw = typeof window !== 'undefined' ? window.innerWidth || 1024 : 1024
     const vh = typeof window !== 'undefined' ? window.innerHeight || 768 : 768
+    const visibleTop = vv ? Math.max(0, vv.offsetTop) : 0
+    const visibleBottom = vv ? Math.min(vh, vv.offsetTop + vv.height) : vh
     const MENU_W = 280
     const MENU_MAX_H = 224
     const PAD = 10
@@ -645,8 +684,8 @@ export function BasecampRichEditor({
     const effectiveW = Math.min(MENU_W, Math.max(180, vw - PAD * 2))
     const left = Math.min(Math.max(PAD, anchorLeft), Math.max(PAD, vw - effectiveW - PAD))
 
-    const spaceBelow = vh - anchorBottom - PAD
-    const spaceAbove = anchorTop - PAD
+    const spaceBelow = visibleBottom - anchorBottom - PAD
+    const spaceAbove = anchorTop - visibleTop - PAD
     const shouldFlipUp = spaceBelow < MENU_MAX_H + GAP && spaceAbove > spaceBelow
 
     if (shouldFlipUp) {
@@ -683,11 +722,16 @@ export function BasecampRichEditor({
       }
       updateMentionTriggerFromCaret()
     }
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null
     window.addEventListener('scroll', handleViewportChange, true)
     window.addEventListener('resize', handleViewportChange)
+    vv?.addEventListener('resize', handleViewportChange)
+    vv?.addEventListener('scroll', handleViewportChange)
     return () => {
       window.removeEventListener('scroll', handleViewportChange, true)
       window.removeEventListener('resize', handleViewportChange)
+      vv?.removeEventListener('resize', handleViewportChange)
+      vv?.removeEventListener('scroll', handleViewportChange)
     }
   }, [mentionOpen, updateMentionTriggerFromCaret])
 
@@ -1321,6 +1365,12 @@ export function BasecampRichEditor({
   }
 
   const effectiveMinHeight = minHeight ?? (compact ? 88 : 132)
+  const computedMaxHeight =
+    compact && mobileCompactMaxH !== null ? Math.min(maxHeight, mobileCompactMaxH) : maxHeight
+  const computedMinHeight =
+    compact && mobileCompactMaxH !== null
+      ? Math.min(effectiveMinHeight, computedMaxHeight)
+      : effectiveMinHeight
   const effectivePlaceholder = placeholder ?? t('basecamp.notes_placeholder')
   const iconSize = compact ? 13.5 : 14.5
 
@@ -1363,8 +1413,23 @@ export function BasecampRichEditor({
             .bc-trix-surface blockquote { border-left: 3px solid #CBD5E1; padding-left: 12px; margin: 8px 0; color: #64748B; font-style: italic; }
             .bc-trix-surface table { border-collapse: collapse; width: 100%; margin: 8px 0; }
             .bc-trix-surface td, .bc-trix-surface th { border: 1px solid #CBD5E1; padding: 6px 8px; }
+            .bc-rich-text.bc-trix-surface {
+              font-size: 16px;
+              max-height: var(--bc-editor-max-h, 360px);
+            }
+            @media (min-width: 640px) {
+              .bc-rich-text.bc-trix-surface {
+                font-size: 14px;
+              }
+              .bc-rich-text.bc-trix-surface.bc-trix-compact {
+                font-size: 13.5px;
+              }
+            }
             @media (max-width: 639px) {
               .bc-toolbar-adv-hidden { display: none !important; }
+              .bc-rich-text.bc-trix-surface.bc-trix-compact {
+                max-height: min(var(--bc-editor-max-h, 360px), 28dvh);
+              }
             }
           `,
         }}
@@ -1868,12 +1933,12 @@ export function BasecampRichEditor({
               }}
               placeholder={t('basecamp.link_url_placeholder')}
               autoFocus
+              className="text-[16px] sm:text-[12.5px]"
               style={{
                 flex: '1 1 190px',
                 padding: '5px 9px',
                 borderRadius: 5,
                 border: '1px solid #CBD5E1',
-                fontSize: 12.5,
                 outline: 'none',
                 color: '#1E293B',
                 background: '#ffffff',
@@ -1894,12 +1959,12 @@ export function BasecampRichEditor({
                 }
               }}
               placeholder={t('basecamp.editor_link_text_placeholder')}
+              className="text-[16px] sm:text-[12.5px]"
               style={{
                 flex: '1 1 145px',
                 padding: '5px 9px',
                 borderRadius: 5,
                 border: '1px solid #CBD5E1',
-                fontSize: 12.5,
                 outline: 'none',
                 color: '#1E293B',
                 background: '#ffffff',
@@ -2075,13 +2140,13 @@ export function BasecampRichEditor({
         >
           {isEmpty && !isDraggingOver && (
             <div
+              className={compact ? 'text-[16px] sm:text-[13.5px]' : 'text-[16px] sm:text-[14px]'}
               style={{
                 position: 'absolute',
                 top: compact ? 10 : 12,
                 left: compact ? 12 : 14,
                 right: compact ? 12 : 14,
                 color: '#94A3B8',
-                fontSize: compact ? 13.5 : 14,
                 pointerEvents: 'none',
                 userSelect: 'none',
               }}
@@ -2115,7 +2180,18 @@ export function BasecampRichEditor({
             ref={editorRef}
             contentEditable={!disabled}
             suppressContentEditableWarning
-            className="bc-rich-text bc-trix-surface text-[#1E293B] dark:text-slate-100"
+            className={`bc-rich-text bc-trix-surface ${
+              compact
+                ? 'bc-trix-compact text-[16px] sm:text-[13.5px] max-h-[28dvh] sm:max-h-none'
+                : 'text-[16px] sm:text-[14px]'
+            } text-[#1E293B] dark:text-slate-100`}
+            onFocus={() => {
+              onFocus?.()
+            }}
+            onBlur={() => {
+              saveEditorSelection()
+              onBlur?.()
+            }}
             onInput={() => {
               hasUserEditedRef.current = true
               saveEditorSelection()
@@ -2141,20 +2217,27 @@ export function BasecampRichEditor({
               updateMentionTriggerFromCaret()
             }}
             onPaste={handlePaste}
-            style={{
-              minHeight: effectiveMinHeight,
-              maxHeight,
-              overflowY: 'auto',
-              padding: compact ? '10px 12px' : '12px 14px',
-              fontSize: compact ? 13.5 : 14,
-              lineHeight: 1.6,
-              outline: 'none',
-              wordBreak: 'break-word',
-              borderBottomLeftRadius: 8,
-              borderBottomRightRadius: 8,
-            }}
+            style={
+              {
+                minHeight: computedMinHeight,
+                '--bc-editor-max-h': `${computedMaxHeight}px`,
+                overflowY: 'auto',
+                padding: compact ? '10px 12px' : '12px 14px',
+                lineHeight: 1.6,
+                outline: 'none',
+                wordBreak: 'break-word',
+                borderBottomLeftRadius: footerBar ? 0 : 8,
+                borderBottomRightRadius: footerBar ? 0 : 8,
+              } as React.CSSProperties
+            }
           />
         </div>
+
+        {footerBar && (
+          <div className="relative z-10 flex items-center justify-between gap-2 px-2.5 py-2 border-t border-slate-200/80 dark:border-slate-700/80 bg-slate-50/85 dark:bg-slate-800/60 rounded-b-[9px]">
+            {footerBar}
+          </div>
+        )}
       </div>
 
       {/* Floating @Mentions Autocomplete Popover (Portal to document.body to escape modal overflow) */}

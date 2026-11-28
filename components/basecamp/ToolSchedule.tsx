@@ -20,11 +20,13 @@
  * @notes
  *   - Bilingüe (ES/EN) con `useLanguage` (`es-MX` / `en-US`) y `t('basecamp.location_prefix')`.
  *   - Renderiza HTML Trix en notas de eventos de forma segura con `rewriteBasecampHtmlUrls` y `stripTegAuthorBanner`.
+ *   - UX Móvil & Teclado iOS (2026-11-28): formulario de evento con inputs/textarea `text-[16px] sm:text-sm` anti-zoom iOS, botones táctiles (`min-h-[38px]`), auto-scroll suave al enfocar y Lightbox portaleado (`zIndex: 200`, tecla Escape).
  */
 
 'use client'
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
 import {
     Calendar as CalendarIcon,
@@ -304,6 +306,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
 
     const creatingScheduleRef = useRef<Record<string, boolean>>({})
     const activeProjectDbIdRef = useRef<string | null>(project?.db_id || null)
+    const addEventFormRef = useRef<HTMLFormElement>(null)
 
     const fetchScheduleAndEntries = useCallback(
         async (opts?: { silent?: boolean }) => {
@@ -429,17 +432,18 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
         }
     }, [project?.db_id, supabase, fetchScheduleAndEntries])
 
-    // Escape key closes event detail or add form
+    // Escape key closes lightbox, event detail or add form
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
-                if (selectedEventId) setSelectedEventId(null)
+                if (lightboxUrl) setLightboxUrl(null)
+                else if (selectedEventId) setSelectedEventId(null)
                 else if (showAddForm) setShowAddForm(false)
             }
         }
         window.addEventListener('keydown', onKeyDown)
         return () => window.removeEventListener('keydown', onKeyDown)
-    }, [selectedEventId, showAddForm])
+    }, [lightboxUrl, selectedEventId, showAddForm])
 
     const selectedEvent = useMemo(
         () => (selectedEventId ? events.find((ev) => ev.id === selectedEventId) || null : null),
@@ -970,7 +974,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                     <h4 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 border-b border-slate-200 dark:border-slate-700 pb-2.5 mb-4">
                         {t('basecamp.add_event_btn')}
                     </h4>
-                    <form onSubmit={handleAddEvent} className="space-y-4">
+                    <form ref={addEventFormRef} onSubmit={handleAddEvent} className="space-y-4 scroll-mb-3">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div className="sm:col-span-2">
                                 <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
@@ -982,7 +986,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                                     value={newTitle}
                                     onChange={(e) => setNewTitle(e.target.value)}
                                     placeholder={t('basecamp.new_event_title')}
-                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-xs"
+                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-[16px] sm:text-sm"
                                 />
                             </div>
 
@@ -1001,7 +1005,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                                             setNewEndDate(val)
                                         }
                                     }}
-                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-xs"
+                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-[16px] sm:text-sm"
                                 />
                             </div>
 
@@ -1014,7 +1018,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                                     min={newDate || undefined}
                                     value={newEndDate}
                                     onChange={(e) => setNewEndDate(e.target.value)}
-                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-xs"
+                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-[16px] sm:text-sm"
                                 />
                             </div>
                         </div>
@@ -1045,7 +1049,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                                         type="time"
                                         value={newStartTime}
                                         onChange={(e) => setNewStartTime(e.target.value)}
-                                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-xs"
+                                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-[16px] sm:text-sm"
                                     />
                                 </div>
                                 <div>
@@ -1056,7 +1060,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                                         type="time"
                                         value={newEndTime}
                                         onChange={(e) => setNewEndTime(e.target.value)}
-                                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-xs"
+                                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-[16px] sm:text-sm"
                                     />
                                 </div>
                             </div>
@@ -1071,7 +1075,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                                 value={newLocation}
                                 onChange={(e) => setNewLocation(e.target.value)}
                                 placeholder={t('basecamp.location_placeholder')}
-                                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-xs"
+                                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-[16px] sm:text-sm"
                             />
                         </div>
 
@@ -1082,8 +1086,13 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                             <textarea
                                 value={newNotes}
                                 onChange={(e) => setNewNotes(e.target.value)}
+                                onFocus={() => {
+                                    window.setTimeout(() => {
+                                        addEventFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                                    }, 260)
+                                }}
                                 placeholder={t('basecamp.event_notes')}
-                                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-xs h-24"
+                                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-600 text-[16px] sm:text-sm min-h-[84px] sm:h-24 resize-y"
                             />
                         </div>
 
@@ -1091,14 +1100,14 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                             <button
                                 type="button"
                                 onClick={() => setShowAddForm(false)}
-                                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                className="min-h-[38px] px-4 py-2 rounded-xl text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
                                 {t('basecamp.cancel')}
                             </button>
                             <button
                                 type="submit"
                                 disabled={actionLoading}
-                                className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:bg-purple-300 text-white font-extrabold text-xs shadow-sm flex items-center gap-1.5"
+                                className="min-h-[38px] px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-extrabold text-xs shadow-sm flex items-center gap-1.5 cursor-pointer"
                             >
                                 {actionLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                                 <span>{t('basecamp.save_event')}</span>
@@ -1201,7 +1210,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                                                 type="button"
                                                 disabled={actionLoading}
                                                 onClick={(event) => handleDeleteEvent(ev, event)}
-                                                className="absolute right-3 top-4 p-1.5 rounded text-slate-400 hover:text-red-500 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100 disabled:opacity-40"
+                                                className="absolute right-3 top-4 p-1.5 rounded text-slate-400 hover:text-red-500 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 disabled:opacity-40 cursor-pointer"
                                             >
                                                 <Trash2 size={14} />
                                             </button>
@@ -1221,12 +1230,12 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                 </div>
             )}
 
-            {lightboxUrl && (
+            {lightboxUrl && typeof document !== 'undefined' && createPortal(
                 <div
                     onClick={() => setLightboxUrl(null)}
                     style={{
-                        position: 'fixed', inset: 0, zIndex: 100,
-                        background: 'rgba(0,0,0,0.85)', display: 'flex',
+                        position: 'fixed', inset: 0, zIndex: 200,
+                        background: 'rgba(0,0,0,0.88)', display: 'flex',
                         alignItems: 'center', justifyContent: 'center',
                         cursor: 'zoom-out',
                     }}
@@ -1235,7 +1244,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setLightboxUrl(null) }}
                         style={{
-                            position: 'absolute', top: 20, right: 20,
+                            position: 'absolute', top: 'max(20px, env(safe-area-inset-top))', right: 20,
                             width: 40, height: 40, borderRadius: '50%',
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
                             color: '#fff', fontSize: 20, cursor: 'pointer',
@@ -1249,7 +1258,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                         alt={t('basecamp.fullscreen_view')}
                         onClick={(e) => e.stopPropagation()}
                         style={{
-                            maxWidth: '90vw', maxHeight: '90vh',
+                            maxWidth: '92vw', maxHeight: '86dvh',
                             objectFit: 'contain', borderRadius: 8,
                             boxShadow: '0 8px 40px rgba(0,0,0,0.5)',
                             cursor: 'default',
@@ -1263,7 +1272,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                             triggerBasecampDownload(lightboxUrl)
                         }}
                         style={{
-                            position: 'absolute', bottom: 20,
+                            position: 'absolute', bottom: 'max(20px, env(safe-area-inset-bottom))',
                             display: 'inline-flex', alignItems: 'center', gap: 6,
                             padding: '8px 18px', borderRadius: 20,
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
@@ -1273,7 +1282,8 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
                     >
                         {t('basecamp.download_btn')}
                     </a>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     )

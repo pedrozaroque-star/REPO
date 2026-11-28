@@ -17,6 +17,7 @@
  *   - Soporte multilingüe (ES/EN) con `useLanguage()` y zona horaria `America/Los_Angeles`.
  *   - Corrige colisión de `bc_id` al enviar mensajes rápidos y duplicación visual con Realtime.
  *   - Rediseño Móvil + Web (2026-11-28): panel dividido responsivo (`min-w-0`), burbujas adaptables y soporte de HTML enriquecido de Basecamp con `BASECAMP_RICH_CONTENT_CSS` + `formatBasecampRichHtmlForDisplay`.
+ *   - UX Móvil & Teclado iOS (2026-11-28): área de mensajes adaptable (`min-h-[150px] max-h-[calc(100dvh-280px)]` en móvil), inputs `text-[16px] sm:text-sm` anti-zoom iOS, botón de envío táctil (`min-h-[40px]`) y auto-scroll de barra inferior al enfocar/redimensionar teclado.
  */
 
 'use client'
@@ -102,6 +103,22 @@ export default function PingsDrawer({ activeUser, navigateTo, currentUserName }:
     const [sendError, setSendError] = useState<string | null>(null)
     const [currentPerson, setCurrentPerson] = useState<any>(null)
     const messagesEndRef = useRef<HTMLDivElement>(null)
+    const pingFormRef = useRef<HTMLFormElement>(null)
+    const isPingInputFocusedRef = useRef(false)
+
+    // Mantener la barra de envío visible en móvil cuando abre/redimensiona el teclado virtual
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.visualViewport) return
+        const vv = window.visualViewport
+        const handleResize = () => {
+            if (!isPingInputFocusedRef.current || window.innerWidth >= 1024) return
+            window.setTimeout(() => {
+                pingFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+            }, 60)
+        }
+        vv.addEventListener('resize', handleResize)
+        return () => vv.removeEventListener('resize', handleResize)
+    }, [])
 
     // 1. Fetch current logged-in person and all active collaborators
     useEffect(() => {
@@ -379,7 +396,7 @@ export default function PingsDrawer({ activeUser, navigateTo, currentUserName }:
     }
 
     return (
-        <div className="flex-1 flex flex-col md:flex-row min-h-[62vh] gap-4 sm:gap-5 min-w-0 text-left">
+        <div className="flex-1 flex flex-col md:flex-row min-h-[52dvh] md:min-h-[62vh] gap-4 sm:gap-5 min-w-0 text-left">
             <style dangerouslySetInnerHTML={{ __html: `${BASECAMP_RICH_CONTENT_CSS}\n${BASECAMP_IMAGE_HOVER_CSS}` }} />
             {/* Barra lateral de Chats Activos */}
             <div className={`w-full md:w-[280px] lg:w-[300px] shrink-0 min-w-0 flex flex-col md:border-r border-slate-200/80 dark:border-slate-800 pr-0 md:pr-4 ${activePartner ? 'hidden md:flex' : 'flex'}`}>
@@ -388,13 +405,13 @@ export default function PingsDrawer({ activeUser, navigateTo, currentUserName }:
                 </h2>
 
                 <div className="relative mb-3">
-                    <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                     <input
                         type="text"
                         value={partnerFilter}
                         onChange={(e) => setPartnerFilter(e.target.value)}
                         placeholder={t('basecamp.filter_people_placeholder')}
-                        className="w-full pl-8 pr-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs focus:outline-none focus:ring-1 focus:ring-[#1D7DB5]"
+                        className="w-full pl-8 pr-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[16px] sm:text-sm focus:outline-none focus:ring-1 focus:ring-[#1D7DB5]"
                     />
                 </div>
 
@@ -476,7 +493,7 @@ export default function PingsDrawer({ activeUser, navigateTo, currentUserName }:
                         )}
 
                         {/* Contenedor de mensajes */}
-                        <div className="flex-1 p-3 sm:p-4 overflow-y-auto space-y-3.5 max-h-[54dvh] md:max-h-[460px] min-h-[260px] no-scrollbar min-w-0">
+                        <div className="flex-1 p-3 sm:p-4 overflow-y-auto overflow-x-hidden overscroll-contain space-y-3.5 max-h-[calc(100dvh-280px)] md:max-h-[460px] min-h-[150px] sm:min-h-[260px] no-scrollbar min-w-0">
                             {chatLoading && messages.length === 0 ? (
                                 <div className="flex justify-center items-center h-full">
                                     <Loader2 className="w-6 h-6 text-[#1D7DB5] animate-spin" />
@@ -525,7 +542,11 @@ export default function PingsDrawer({ activeUser, navigateTo, currentUserName }:
                         </div>
 
                         {/* Input de envío */}
-                        <form onSubmit={handleSendMessage} className="p-3 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-b-2xl flex gap-2 min-w-0">
+                        <form
+                            ref={pingFormRef}
+                            onSubmit={handleSendMessage}
+                            className="p-2.5 sm:p-3 scroll-mb-3 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-b-2xl flex items-center gap-2 min-w-0"
+                        >
                             <input
                                 type="text"
                                 value={inputText}
@@ -533,19 +554,29 @@ export default function PingsDrawer({ activeUser, navigateTo, currentUserName }:
                                     setInputText(e.target.value)
                                     if (sendError) setSendError(null)
                                 }}
+                                onFocus={() => {
+                                    isPingInputFocusedRef.current = true
+                                    window.setTimeout(() => {
+                                        pingFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                                    }, 260)
+                                }}
+                                onBlur={() => {
+                                    isPingInputFocusedRef.current = false
+                                }}
                                 disabled={sending || !currentPerson?.id}
                                 placeholder={t('basecamp.type_ping_placeholder')}
-                                className="flex-1 min-w-0 px-3.5 sm:px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-xs disabled:opacity-50"
+                                className="flex-1 min-w-0 px-3.5 sm:px-4 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-[16px] sm:text-sm disabled:opacity-50"
                             />
                             <button
                                 type="submit"
                                 disabled={sending || !inputText.trim() || !currentPerson?.id}
-                                className="p-2.5 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:bg-blue-300 text-white shadow-md transition-all flex items-center justify-center shrink-0 w-10 h-10"
+                                aria-label={t('basecamp.type_ping_placeholder')}
+                                className="min-h-[40px] min-w-[42px] px-3 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-45 text-white shadow-md transition-all flex items-center justify-center shrink-0 cursor-pointer"
                             >
                                 {sending ? (
                                     <Loader2 className="w-4 h-4 animate-spin" />
                                 ) : (
-                                    <Send size={15} />
+                                    <Send size={16} />
                                 )}
                             </button>
                         </form>

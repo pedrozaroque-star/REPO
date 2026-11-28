@@ -13,7 +13,7 @@
  * - User Input -> POST /api/support-chat (with conversation_id & user metadata) -> Gemini Tool Loop & Animated Chart Extraction -> Supabase persistence -> Markdown Render with Recharts Visualizations & Interactive Suggestion Pills.
  * - History Navigation -> GET /api/support-chat/conversations -> GET /api/support-chat/conversations/[id] -> Load thread (rehydrates charts & suggestions).
  * - Predictive Starters -> GET /api/support-chat/conversations/predictive-suggestions -> Personalize initial cards.
- * @notes Permanent spinning circular bubble without periodic size expansion, with dual compact history drawer and expanded sidebar. Listens for `teg:open-support-chat` from the Mobile OS Home `Asistente IA` squircle and hides the floating FAB on `< lg` when `/inicio` is in `homeViewMode === 'os'`. Includes multimodal image/PDF attachments (compressed client-side) and smart voice dictation via `gemini-3.5-transcribe` (`/api/support-chat/transcribe`).
+ * @notes Permanent spinning circular bubble without periodic size expansion, with dual compact history drawer and expanded sidebar. Listens for `teg:open-support-chat` from the Mobile OS Home `Asistente IA` squircle and hides the floating FAB on `< lg` (`hidden lg:block`) when `/inicio` is in `homeViewMode === 'os'`, when a mobile text input/editor is focused (220ms `focusout` grace), when the mobile virtual keyboard is open, or when `document.body.dataset.bcFullscreenModal === 'true'` so it never blocks mobile comment/send buttons or Basecamp modals while preserving Desktop (`lg:`) intact. Includes multimodal image/PDF attachments (compressed client-side) and smart voice dictation via `gemini-3.5-transcribe` (`/api/support-chat/transcribe`).
  */
 
 import React, { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react'
@@ -54,6 +54,65 @@ function getSupportHomeModeSnapshot(): MobileHomeViewMode {
   } catch {
     return 'os'
   }
+}
+
+const SUPPORT_MOBILE_BREAKPOINT_PX = 1024
+const SUPPORT_FOCUSOUT_GRACE_MS = 220
+const SUPPORT_KEYBOARD_HEIGHT_RATIO = 0.78
+const SUPPORT_VIEWPORT_WIDTH_RESET_DELTA_PX = 40
+
+const SUPPORT_TEXT_INPUT_TYPES = new Set([
+  '',
+  'text',
+  'search',
+  'email',
+  'url',
+  'tel',
+  'password',
+  'number',
+])
+
+function isSupportTextEntryElement(target: EventTarget | null): boolean {
+  if (!target || typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
+    return false
+  }
+  const tagName = target.tagName
+  if (tagName === 'TEXTAREA') return true
+  if (tagName === 'INPUT') {
+    const inputType = (target.getAttribute('type') || '').trim().toLowerCase()
+    return SUPPORT_TEXT_INPUT_TYPES.has(inputType)
+  }
+  if (target.isContentEditable) return true
+  const contentEditableAttr = target.getAttribute('contenteditable')
+  if (contentEditableAttr === 'true' || contentEditableAttr === '') return true
+  if (contentEditableAttr === 'false') return false
+  if (target.getAttribute('role') === 'textbox') return true
+  if (typeof target.closest === 'function') {
+    const editableAncestor = target.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"]')
+    if (editableAncestor && editableAncestor.getAttribute('contenteditable') !== 'false') {
+      return true
+    }
+  }
+  return false
+}
+
+function subscribeSupportBcFullscreenModal(onStoreChange: () => void): () => void {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    return () => {}
+  }
+  const observer = new MutationObserver(() => {
+    onStoreChange()
+  })
+  observer.observe(document.body, {
+    attributes: true,
+    attributeFilter: ['data-bc-fullscreen-modal'],
+  })
+  return () => observer.disconnect()
+}
+
+function getSupportBcFullscreenModalSnapshot(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.body.dataset.bcFullscreenModal === 'true'
 }
 
 // Helper to trigger browser CSV download with UTF-8 BOM for Excel compatibility
@@ -533,6 +592,19 @@ export default function SupportChatWidget() {
     () => 'os'
   )
   const hideLauncherOnMobileOSHome = pathname === '/inicio' && homeViewMode === 'os'
+  const isBcFullscreenModalOpen = useSyncExternalStore<boolean>(
+    subscribeSupportBcFullscreenModal,
+    getSupportBcFullscreenModalSnapshot,
+    () => false
+  )
+  const [isMobileTextInputFocused, setIsMobileTextInputFocused] = useState(false)
+  const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState(false)
+  const isMobileTextInputFocusedRef = useRef(false)
+  const focusedTextElRef = useRef<HTMLElement | null>(null)
+  const focusOutGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const postActionCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const maxViewportHeightRef = useRef<number>(0)
+  const lastViewportWidthRef = useRef<number>(0)
   const { language } = useLanguage()
   const txt = PROMPTS[language] || PROMPTS.es
 
@@ -606,6 +678,171 @@ export default function SupportChatWidget() {
       abortActiveRecording()
     }
   }, [abortActiveRecording])
+
+  // Hide the mobile floating FAB while typing or while a virtual keyboard is open (< 1024px)
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return
+
+    const clearGraceTimer = () => {
+      if (focusOutGraceTimerRef.current !== null) {
+        clearTimeout(focusOutGraceTimerRef.current)
+        focusOutGraceTimerRef.current = null
+      }
+    }
+
+    const clearPostActionTimer = () => {
+      if (postActionCheckTimerRef.current !== null) {
+        clearTimeout(postActionCheckTimerRef.current)
+        postActionCheckTimerRef.current = null
+      }
+    }
+
+    const setFocusedState = (focused: boolean, el: HTMLElement | null = null) => {
+      isMobileTextInputFocusedRef.current = focused
+      focusedTextElRef.current = focused ? el : null
+      setIsMobileTextInputFocused(focused)
+    }
+
+    const scheduleBlurGraceCheck = () => {
+      clearGraceTimer()
+      focusOutGraceTimerRef.current = setTimeout(() => {
+        focusOutGraceTimerRef.current = null
+        const activeEl = document.activeElement
+        if (window.innerWidth < SUPPORT_MOBILE_BREAKPOINT_PX && isSupportTextEntryElement(activeEl)) {
+          setFocusedState(true, activeEl as HTMLElement)
+        } else {
+          setFocusedState(false, null)
+        }
+      }, SUPPORT_FOCUSOUT_GRACE_MS)
+    }
+
+    const handleFocusIn = (event: FocusEvent) => {
+      if (window.innerWidth >= SUPPORT_MOBILE_BREAKPOINT_PX) {
+        if (isMobileTextInputFocusedRef.current) {
+          clearGraceTimer()
+          setFocusedState(false, null)
+        }
+        return
+      }
+
+      if (isSupportTextEntryElement(event.target)) {
+        clearGraceTimer()
+        clearPostActionTimer()
+        setFocusedState(true, event.target as HTMLElement)
+      } else if (isMobileTextInputFocusedRef.current && focusOutGraceTimerRef.current === null) {
+        scheduleBlurGraceCheck()
+      }
+    }
+
+    const handleFocusOut = () => {
+      if (!isMobileTextInputFocusedRef.current && !isSupportTextEntryElement(document.activeElement)) return
+      scheduleBlurGraceCheck()
+    }
+
+    const scheduleDetachedFocusCheck = () => {
+      if (!isMobileTextInputFocusedRef.current) return
+      clearPostActionTimer()
+      postActionCheckTimerRef.current = setTimeout(() => {
+        postActionCheckTimerRef.current = null
+        if (!isMobileTextInputFocusedRef.current) return
+        const tracked = focusedTextElRef.current
+        if ((tracked && !tracked.isConnected) || !isSupportTextEntryElement(document.activeElement)) {
+          scheduleBlurGraceCheck()
+        }
+      }, 60)
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' || event.key === 'Enter') {
+        scheduleDetachedFocusCheck()
+      }
+    }
+
+    const handleDocumentClick = () => {
+      scheduleDetachedFocusCheck()
+    }
+
+    const handleWindowBlur = () => {
+      if (isMobileTextInputFocusedRef.current) {
+        scheduleBlurGraceCheck()
+      }
+    }
+
+    const syncVisualViewport = () => {
+      const currentWidth = Math.round(window.innerWidth)
+      if (currentWidth >= SUPPORT_MOBILE_BREAKPOINT_PX) {
+        maxViewportHeightRef.current = 0
+        lastViewportWidthRef.current = currentWidth
+        setIsMobileKeyboardOpen(false)
+        if (isMobileTextInputFocusedRef.current) {
+          clearGraceTimer()
+          setFocusedState(false, null)
+        }
+        return
+      }
+
+      const vv = window.visualViewport
+      const currentHeight = vv ? vv.height : window.innerHeight
+      const layoutHeight = window.innerHeight
+
+      if (
+        maxViewportHeightRef.current === 0 ||
+        Math.abs(currentWidth - lastViewportWidthRef.current) > SUPPORT_VIEWPORT_WIDTH_RESET_DELTA_PX
+      ) {
+        lastViewportWidthRef.current = currentWidth
+        maxViewportHeightRef.current = Math.max(currentHeight, layoutHeight)
+      } else if (!isMobileTextInputFocusedRef.current) {
+        const candidateBase = Math.max(currentHeight, layoutHeight)
+        if (candidateBase > maxViewportHeightRef.current) {
+          maxViewportHeightRef.current = candidateBase
+        }
+      }
+
+      const baseHeight = maxViewportHeightRef.current
+      const keyboardOpen = baseHeight > 0 && currentHeight < baseHeight * SUPPORT_KEYBOARD_HEIGHT_RATIO
+      setIsMobileKeyboardOpen(keyboardOpen)
+    }
+
+    const initialRafId = window.requestAnimationFrame(() => {
+      if (window.innerWidth < SUPPORT_MOBILE_BREAKPOINT_PX && isSupportTextEntryElement(document.activeElement)) {
+        setFocusedState(true, document.activeElement as HTMLElement)
+      }
+      syncVisualViewport()
+    })
+
+    document.addEventListener('focusin', handleFocusIn, true)
+    document.addEventListener('focusout', handleFocusOut, true)
+    document.addEventListener('keydown', handleKeyDown, true)
+    document.addEventListener('click', handleDocumentClick, true)
+    window.addEventListener('blur', handleWindowBlur)
+    window.addEventListener('resize', syncVisualViewport)
+    window.visualViewport?.addEventListener('resize', syncVisualViewport)
+
+    return () => {
+      window.cancelAnimationFrame(initialRafId)
+      clearGraceTimer()
+      clearPostActionTimer()
+      document.removeEventListener('focusin', handleFocusIn, true)
+      document.removeEventListener('focusout', handleFocusOut, true)
+      document.removeEventListener('keydown', handleKeyDown, true)
+      document.removeEventListener('click', handleDocumentClick, true)
+      window.removeEventListener('blur', handleWindowBlur)
+      window.removeEventListener('resize', syncVisualViewport)
+      window.visualViewport?.removeEventListener('resize', syncVisualViewport)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return
+    const rafId = window.requestAnimationFrame(() => {
+      if (isMobileTextInputFocusedRef.current && !isSupportTextEntryElement(document.activeElement)) {
+        isMobileTextInputFocusedRef.current = false
+        focusedTextElRef.current = null
+        setIsMobileTextInputFocused(false)
+      }
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [pathname, isOpen, isBcFullscreenModalOpen])
 
   // Load user from localStorage
   useEffect(() => {
@@ -1723,7 +1960,7 @@ export default function SupportChatWidget() {
             whileHover={{ scale: 1 }}
             whileTap={{ scale: 0.95 }}
             onClick={openChat}
-            className={`${hideLauncherOnMobileOSHome ? 'hidden lg:block ' : ''}fixed bottom-[calc(88px+env(safe-area-inset-bottom))] lg:bottom-6 right-4 lg:right-6 z-[45] group`}
+            className={`${(hideLauncherOnMobileOSHome || isMobileTextInputFocused || isMobileKeyboardOpen || isBcFullscreenModalOpen) ? 'hidden lg:block ' : ''}fixed bottom-[calc(88px+env(safe-area-inset-bottom))] lg:bottom-6 right-4 lg:right-6 z-[45] group`}
           >
             {/* Outer glow ring - spinning gradient */}
             <span className="absolute -inset-1 rounded-full bg-gradient-to-tr from-indigo-500 via-purple-500 to-cyan-400 opacity-50 blur-sm group-hover:opacity-80 transition-opacity animate-[spin_4s_linear_infinite]"/>

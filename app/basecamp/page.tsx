@@ -18,11 +18,13 @@
  *   - Fix 2026-11-21 (Cold-Load Deep-Link): hidratación resiliente de `project`, `tool`, `todoId`, `messageId` y `docId` desde `useSearchParams` + `window.location.search` en carga fría, soporte de `project` por `bc_id` o `UUID` (incluyendo proyectos archivados) e inferencia automática de herramienta cuando viene `todoId`/`messageId`/`docId`.
  *   - Autonomía Basecamp Standalone (2026-11-21): cero bloqueo OAuth al apagar Basecamp 3, switch Admin (`Modo Híbrido` <-> `Modo 100% Independiente TEG` + auto-corte), privacidad estricta por `bc_memberships` en Home/URLs/Buscador/Hey!/Mi Espacio, e interceptor delegado de enlaces históricos `https://(app|3).basecamp.com/5052386/buckets/...`.
  *   - Rediseño SaaS Web + Móvil (2026-11-28): superficie única sin doble encajonado de paddings (`-mx-2 sm:mx-auto max-w-[1360px]`), barra superior sticky compacta `h-12` de 1 fila y modal Spotlight `Shift+J` adaptado a móvil (`max-h-[86dvh]`, títulos `line-clamp-2`).
+ *   - Espacio libre móvil & portales `z-[120]` (2026-11-28): `<main>` usa `pb-28 lg:pb-8` (sin colisión con `sm:py-5`/`md:py-6`) para scrollear comodamente por encima de `BottomTabBar` en todas las vistas no-modales, y los modales Spotlight (`showSearchModal`) y Modo Admin (`showModeModal`) se portalean a `document.body` en `z-[120]` con margen `safe-area-inset-bottom` y entrada de búsqueda `text-[16px]` en móvil para evitar auto-zoom en iOS Safari.
  */
 
 'use client'
 
 import React, { Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { createPortal } from 'react-dom'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { useLanguage } from '@/lib/i18n'
 import { useAuth } from '@/components/ProtectedRoute'
@@ -1835,7 +1837,7 @@ function BasecampWorkspace() {
         >
             {!isHome && renderBasecampHeader()}
 
-            <main className="flex-1 px-2.5 py-3 sm:px-5 sm:py-5 md:px-7 md:py-6 pb-8 min-w-0 flex flex-col">
+            <main className="flex-1 px-2.5 pt-3 sm:px-5 sm:pt-5 md:px-7 md:pt-6 pb-28 lg:pb-8 min-w-0 flex flex-col">
                 {renderWorkspaceContent()}
             </main>
 
@@ -1851,9 +1853,9 @@ function BasecampWorkspace() {
             />
 
             {/* Modal de Búsqueda global (Find / Shift + J) */}
-            {showSearchModal && (
+            {showSearchModal && typeof document !== 'undefined' && createPortal(
                 <div
-                    className="fixed inset-0 z-[110] flex items-start pt-3 sm:pt-0 sm:items-center justify-center p-2.5 sm:p-4 bg-slate-950/50 backdrop-blur-xs"
+                    className="fixed inset-0 z-[120] flex items-start sm:items-center justify-center px-2.5 pt-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:p-4 bg-slate-950/50 backdrop-blur-xs"
                     onClick={(e) => { if (e.target === e.currentTarget) closeSearchModal() }}
                 >
                     <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[86dvh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
@@ -1864,7 +1866,7 @@ function BasecampWorkspace() {
                                 value={searchQuery}
                                 onChange={(e) => handleSearchInput(e.target.value)}
                                 placeholder={t('basecamp.search_placeholder')}
-                                className="flex-1 min-w-0 bg-transparent text-sm sm:text-[15px] font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                                className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[15px] font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
                                 autoFocus
                             />
                             {searchQuery && (
@@ -2225,13 +2227,14 @@ function BasecampWorkspace() {
                         )}
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
 
             {/* Modal Admin: Modo de Operación y Autonomía (z-[120]) */}
-            {isAdmin && showModeModal && (
+            {isAdmin && showModeModal && typeof document !== 'undefined' && createPortal(
                 <div
-                    className="fixed inset-0 z-[120] flex items-center justify-center p-2.5 sm:p-4 bg-black/50 backdrop-blur-sm"
+                    className="fixed inset-0 z-[120] flex items-center justify-center px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:p-4 bg-black/50 backdrop-blur-sm"
                     onClick={(e) => { if (e.target === e.currentTarget) setShowModeModal(false) }}
                 >
                     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-200 text-left">
@@ -2351,7 +2354,8 @@ function BasecampWorkspace() {
                             </div>
                         )}
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     )

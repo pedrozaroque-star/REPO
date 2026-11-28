@@ -20,11 +20,13 @@
  *   - Limpia banners `<p data-teg-author=...>` y entidades HTML en las vistas previas, y usa clases Tailwind estándar.
  *   - Autonomía Standalone (2026-11-21): modales nativos para Admin (`z-[120]`) de `👥 Personas y accesos` (`update_project_members` + `list_manageable_people`) y `⚙️ Configurar proyecto` (`update_project`, herramientas `enabled_tools` y archivar).
  *   - Rediseño Dashboard Proyecto Web + Móvil (2026-11-28): cabecera compacta con avatares y controles Admin en 1 sola fila, estado `loadingPreviews` con skeletons para evitar parpadeos falsos de vacío, tarjetas con badges suaves por herramienta (`min-w-0 overflow-hidden`) y línea de tiempo escaneable.
+ *   - UX Móvil Modales (2026-11-28): los 3 modales (Aguja, Personas y Configurar Proyecto) se renderizan portaleados a `document.body` con `z-[120]`, `max-h-[90dvh]` con safe-area inferior e inputs `text-[16px] sm:text-sm` anti-zoom iOS Safari.
  */
 
 'use client'
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
 import {
     Star, MessageSquare, ClipboardList, FolderOpen, Calendar, HelpCircle,
@@ -1932,14 +1934,14 @@ export default function BasecampProject({
             </div>
 
             {/* ════════════════════════════════════════════════
-                Modal para Ajustar Progreso de Aguja
+                Modal para Ajustar Progreso de Aguja (z-[120])
             ════════════════════════════════════════════════ */}
-            {showNeedleModal && (
+            {showNeedleModal && typeof document !== 'undefined' && createPortal(
                 <div
-                    className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/40 backdrop-blur-sm"
+                    className="fixed inset-0 z-[120] flex items-center justify-center p-2.5 sm:p-4 bg-black/50 backdrop-blur-sm"
                     onClick={(e) => { if (e.target === e.currentTarget) setShowNeedleModal(false) }}
                 >
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-4 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-200">
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl animate-in zoom-in-95 duration-200">
                         <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-4">
                             {t('basecamp.move_needle')}
                         </h3>
@@ -1964,31 +1966,32 @@ export default function BasecampProject({
                                 <button
                                     type="button"
                                     onClick={() => setShowNeedleModal(false)}
-                                    className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                    className="min-h-[38px] px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >
                                     {t('basecamp.cancel')}
                                 </button>
                                 <button
                                     type="submit"
-                                    className="px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] text-white font-extrabold text-xs shadow"
+                                    className="min-h-[38px] px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] text-white font-extrabold text-xs shadow cursor-pointer"
                                 >
                                     {t('basecamp.adjust_needle')}
                                 </button>
                             </div>
                         </form>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
 
             {/* ════════════════════════════════════════════════
                 Admin Modal: Personas y Accesos (z-[120])
             ════════════════════════════════════════════════ */}
-            {isAdmin && showMembersModal && (
+            {isAdmin && showMembersModal && typeof document !== 'undefined' && createPortal(
                 <div
                     className="fixed inset-0 z-[120] flex items-center justify-center p-2.5 sm:p-4 bg-black/50 backdrop-blur-sm"
                     onClick={(e) => { if (e.target === e.currentTarget) setShowMembersModal(false) }}
                 >
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-200 text-left">
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl animate-in zoom-in-95 duration-200 text-left">
                         <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3 mb-4">
                             <div>
                                 <h3 className="text-lg font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-2">
@@ -2038,13 +2041,13 @@ export default function BasecampProject({
                             </div>
 
                             <div className="relative">
-                                <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                                 <input
                                     type="text"
                                     value={memberSearch}
                                     onChange={(e) => setMemberSearch(e.target.value)}
                                     placeholder={t('basecamp.members_search_placeholder')}
-                                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]"
+                                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[16px] sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]"
                                 />
                             </div>
 
@@ -2106,14 +2109,14 @@ export default function BasecampProject({
                                 <button
                                     type="button"
                                     onClick={() => setShowMembersModal(false)}
-                                    className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                    className="min-h-[38px] px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >
                                     {t('basecamp.cancel')}
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={savingMembers}
-                                    className="px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow flex items-center gap-1.5 cursor-pointer"
+                                    className="min-h-[38px] px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow flex items-center gap-1.5 cursor-pointer"
                                 >
                                     {savingMembers && <Loader2 size={12} className="animate-spin" />}
                                     <span>{t('basecamp.members_save_btn')}</span>
@@ -2121,18 +2124,19 @@ export default function BasecampProject({
                             </div>
                         </form>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
 
             {/* ════════════════════════════════════════════════
                 Admin Modal: Configurar Proyecto (z-[120])
             ════════════════════════════════════════════════ */}
-            {isAdmin && showConfigModal && (
+            {isAdmin && showConfigModal && typeof document !== 'undefined' && createPortal(
                 <div
                     className="fixed inset-0 z-[120] flex items-center justify-center p-2.5 sm:p-4 bg-black/50 backdrop-blur-sm"
                     onClick={(e) => { if (e.target === e.currentTarget) setShowConfigModal(false) }}
                 >
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-200 text-left">
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl animate-in zoom-in-95 duration-200 text-left">
                         <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3 mb-4">
                             <h3 className="text-lg font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-2">
                                 <Settings size={18} className="text-[#1D7DB5]" />
@@ -2170,7 +2174,7 @@ export default function BasecampProject({
                                     required
                                     value={editName}
                                     onChange={(e) => setEditName(e.target.value)}
-                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-sm"
+                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-[16px] sm:text-sm"
                                 />
                             </div>
                             <div>
@@ -2181,7 +2185,7 @@ export default function BasecampProject({
                                     value={editDesc}
                                     onChange={(e) => setEditDesc(e.target.value)}
                                     placeholder={t('basecamp.project_description_placeholder')}
-                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-sm h-20"
+                                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-[16px] sm:text-sm h-20"
                                 />
                             </div>
                             <div>
@@ -2256,14 +2260,14 @@ export default function BasecampProject({
                                     <button
                                         type="button"
                                         onClick={() => setShowConfigModal(false)}
-                                        className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                        className="min-h-[38px] px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                     >
                                         {t('basecamp.cancel')}
                                     </button>
                                     <button
                                         type="submit"
                                         disabled={savingConfig || !editName.trim()}
-                                        className="px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow flex items-center gap-1.5 cursor-pointer"
+                                        className="min-h-[38px] px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow flex items-center gap-1.5 cursor-pointer"
                                     >
                                         {savingConfig && <Loader2 size={12} className="animate-spin" />}
                                         <span>{t('basecamp.project_save_btn')}</span>
@@ -2272,7 +2276,8 @@ export default function BasecampProject({
                             </div>
                         </form>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     )

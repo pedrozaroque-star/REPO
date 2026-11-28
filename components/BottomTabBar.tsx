@@ -26,13 +26,18 @@
  *   con el Home Screen de iPhone y mostrando etiquetas compactas en páginas internas (`pathname !== '/inicio'`).
  * - Conserva `outline-none focus:outline-none` en todos los elementos `<Link>` y `<button>` para evitar bordes de enfoque del navegador.
  * - Limpia cualquier temporizador de `long-press` al desmontar el componente y evita `setState` síncrono en `useEffect`.
+ * - Protección móvil contra teclado virtual y modales fullscreen (2026-11-28): oculta limpiamente la barra inferior en `< 1024px`
+ *   (`hidden` + `aria-hidden`) cuando un campo de texto está enfocado (`focusin`/`focusout` con retardo de gracia de `220ms` para
+ *   jamás bloquear taps en "Añadir comentario" / "Enviar" o barras Trix), cuando `window.visualViewport` detecta teclado abierto
+ *   (`vv.height < baseHeight * 0.78`) o cuando `document.body.dataset.bcFullscreenModal === 'true'` (`MutationObserver`), manteniendo
+ *   `DockEditorSheet` y Desktop (`lg:`) 100% intactos.
  */
 
 'use client'
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { motion } from 'framer-motion'
 import {
     CalendarCheck,
@@ -166,6 +171,64 @@ const GROUP_TAB_COLORS: Record<OSGroupId, TabColorStyle> = {
 
 const LONG_PRESS_DURATION_MS = 450
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10
+const MOBILE_BREAKPOINT_PX = 1024
+const FOCUSOUT_GRACE_MS = 220
+const VIRTUAL_KEYBOARD_HEIGHT_RATIO = 0.78
+const VIEWPORT_WIDTH_RESET_DELTA_PX = 40
+
+const TEXT_ENTRY_INPUT_TYPES = new Set([
+    '',
+    'text',
+    'search',
+    'email',
+    'url',
+    'tel',
+    'password',
+    'number',
+])
+
+export function isTextEntryElement(target: EventTarget | null): boolean {
+    if (!target || typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
+        return false
+    }
+    const tagName = target.tagName
+    if (tagName === 'TEXTAREA') return true
+    if (tagName === 'INPUT') {
+        const inputType = (target.getAttribute('type') || '').trim().toLowerCase()
+        return TEXT_ENTRY_INPUT_TYPES.has(inputType)
+    }
+    if (target.isContentEditable) return true
+    const contentEditableAttr = target.getAttribute('contenteditable')
+    if (contentEditableAttr === 'true' || contentEditableAttr === '') return true
+    if (contentEditableAttr === 'false') return false
+    if (target.getAttribute('role') === 'textbox') return true
+    if (typeof target.closest === 'function') {
+        const editableAncestor = target.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"]')
+        if (editableAncestor && editableAncestor.getAttribute('contenteditable') !== 'false') {
+            return true
+        }
+    }
+    return false
+}
+
+function subscribeBcFullscreenModal(onStoreChange: () => void): () => void {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+        return () => {}
+    }
+    const observer = new MutationObserver(() => {
+        onStoreChange()
+    })
+    observer.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['data-bc-fullscreen-modal'],
+    })
+    return () => observer.disconnect()
+}
+
+function getBcFullscreenModalSnapshot(): boolean {
+    if (typeof document === 'undefined') return false
+    return document.body.dataset.bcFullscreenModal === 'true'
+}
 
 interface RenderedDockTab {
     key: string
@@ -263,6 +326,21 @@ export default function BottomTabBar({ onOpenDrawer, isDrawerOpen = false }: Bot
 
     const [isEditorOpen, setIsEditorOpen] = useState(false)
     const [editorSessionKey, setEditorSessionKey] = useState(0)
+
+    const isBcFullscreenModalOpen = useSyncExternalStore(
+        subscribeBcFullscreenModal,
+        getBcFullscreenModalSnapshot,
+        () => false
+    )
+    const [isTextInputFocused, setIsTextInputFocused] = useState(false)
+    const [isVirtualKeyboardOpen, setIsVirtualKeyboardOpen] = useState(false)
+
+    const isTextInputFocusedRef = useRef(false)
+    const focusedTextElRef = useRef<HTMLElement | null>(null)
+    const focusOutGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const postActionCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const maxViewportHeightRef = useRef<number>(0)
+    const lastViewportWidthRef = useRef<number>(0)
 
     const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const pointerStartRef = useRef<{ x: number; y: number } | null>(null)
@@ -489,6 +567,182 @@ export default function BottomTabBar({ onOpenDrawer, isDrawerOpen = false }: Bot
         [allItems, pathname, isDrawerOpen]
     )
 
+    // Detect mobile text input focus (with 220ms blur grace period) and virtual keyboard via visualViewport
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return
+
+        const clearGraceTimer = () => {
+            if (focusOutGraceTimerRef.current !== null) {
+                clearTimeout(focusOutGraceTimerRef.current)
+                focusOutGraceTimerRef.current = null
+            }
+        }
+
+        const clearPostActionTimer = () => {
+            if (postActionCheckTimerRef.current !== null) {
+                clearTimeout(postActionCheckTimerRef.current)
+                postActionCheckTimerRef.current = null
+            }
+        }
+
+        const setFocusedState = (focused: boolean, el: HTMLElement | null = null) => {
+            isTextInputFocusedRef.current = focused
+            focusedTextElRef.current = focused ? el : null
+            setIsTextInputFocused(focused)
+        }
+
+        const scheduleBlurGraceCheck = () => {
+            clearGraceTimer()
+            focusOutGraceTimerRef.current = setTimeout(() => {
+                focusOutGraceTimerRef.current = null
+                const activeEl = document.activeElement
+                if (window.innerWidth < MOBILE_BREAKPOINT_PX && isTextEntryElement(activeEl)) {
+                    setFocusedState(true, activeEl as HTMLElement)
+                } else {
+                    setFocusedState(false, null)
+                }
+            }, FOCUSOUT_GRACE_MS)
+        }
+
+        const handleFocusIn = (event: FocusEvent) => {
+            if (window.innerWidth >= MOBILE_BREAKPOINT_PX) {
+                if (isTextInputFocusedRef.current) {
+                    clearGraceTimer()
+                    setFocusedState(false, null)
+                }
+                return
+            }
+
+            if (isTextEntryElement(event.target)) {
+                clearGraceTimer()
+                clearPostActionTimer()
+                setFocusedState(true, event.target as HTMLElement)
+            } else if (isTextInputFocusedRef.current && focusOutGraceTimerRef.current === null) {
+                scheduleBlurGraceCheck()
+            }
+        }
+
+        const handleFocusOut = () => {
+            if (!isTextInputFocusedRef.current && !isTextEntryElement(document.activeElement)) return
+            scheduleBlurGraceCheck()
+        }
+
+        // Guard against focused input unmounting (e.g. closing a modal via Escape/Enter) without firing focusout
+        const scheduleDetachedFocusCheck = () => {
+            if (!isTextInputFocusedRef.current) return
+            clearPostActionTimer()
+            postActionCheckTimerRef.current = setTimeout(() => {
+                postActionCheckTimerRef.current = null
+                if (!isTextInputFocusedRef.current) return
+                const tracked = focusedTextElRef.current
+                if ((tracked && !tracked.isConnected) || !isTextEntryElement(document.activeElement)) {
+                    scheduleBlurGraceCheck()
+                }
+            }, 60)
+        }
+
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape' || event.key === 'Enter') {
+                scheduleDetachedFocusCheck()
+            }
+        }
+
+        const handleDocumentClick = () => {
+            scheduleDetachedFocusCheck()
+        }
+
+        const handleWindowBlur = () => {
+            if (isTextInputFocusedRef.current) {
+                scheduleBlurGraceCheck()
+            }
+        }
+
+        const syncVisualViewport = () => {
+            const currentWidth = Math.round(window.innerWidth)
+            if (currentWidth >= MOBILE_BREAKPOINT_PX) {
+                maxViewportHeightRef.current = 0
+                lastViewportWidthRef.current = currentWidth
+                setIsVirtualKeyboardOpen(false)
+                if (isTextInputFocusedRef.current) {
+                    clearGraceTimer()
+                    setFocusedState(false, null)
+                }
+                return
+            }
+
+            const vv = window.visualViewport
+            const currentHeight = vv ? vv.height : window.innerHeight
+            const layoutHeight = window.innerHeight
+
+            if (
+                maxViewportHeightRef.current === 0 ||
+                Math.abs(currentWidth - lastViewportWidthRef.current) > VIEWPORT_WIDTH_RESET_DELTA_PX
+            ) {
+                lastViewportWidthRef.current = currentWidth
+                maxViewportHeightRef.current = Math.max(currentHeight, layoutHeight)
+            } else if (!isTextInputFocusedRef.current) {
+                const candidateBase = Math.max(currentHeight, layoutHeight)
+                if (candidateBase > maxViewportHeightRef.current) {
+                    maxViewportHeightRef.current = candidateBase
+                }
+            }
+
+            const baseHeight = maxViewportHeightRef.current
+            const keyboardOpen = baseHeight > 0 && currentHeight < baseHeight * VIRTUAL_KEYBOARD_HEIGHT_RATIO
+            setIsVirtualKeyboardOpen(keyboardOpen)
+        }
+
+        const initialRafId = window.requestAnimationFrame(() => {
+            if (window.innerWidth < MOBILE_BREAKPOINT_PX && isTextEntryElement(document.activeElement)) {
+                setFocusedState(true, document.activeElement as HTMLElement)
+            }
+            syncVisualViewport()
+        })
+
+        document.addEventListener('focusin', handleFocusIn, true)
+        document.addEventListener('focusout', handleFocusOut, true)
+        document.addEventListener('keydown', handleKeyDown, true)
+        document.addEventListener('click', handleDocumentClick, true)
+        window.addEventListener('blur', handleWindowBlur)
+        window.addEventListener('resize', syncVisualViewport)
+        window.visualViewport?.addEventListener('resize', syncVisualViewport)
+
+        return () => {
+            window.cancelAnimationFrame(initialRafId)
+            clearGraceTimer()
+            clearPostActionTimer()
+            document.removeEventListener('focusin', handleFocusIn, true)
+            document.removeEventListener('focusout', handleFocusOut, true)
+            document.removeEventListener('keydown', handleKeyDown, true)
+            document.removeEventListener('click', handleDocumentClick, true)
+            window.removeEventListener('blur', handleWindowBlur)
+            window.removeEventListener('resize', syncVisualViewport)
+            window.visualViewport?.removeEventListener('resize', syncVisualViewport)
+        }
+    }, [])
+
+    // Clear stale text-focus flag after navigation or fullscreen modal dismissal
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return
+        const rafId = window.requestAnimationFrame(() => {
+            if (isTextInputFocusedRef.current && !isTextEntryElement(document.activeElement)) {
+                isTextInputFocusedRef.current = false
+                focusedTextElRef.current = null
+                setIsTextInputFocused(false)
+            }
+        })
+        return () => window.cancelAnimationFrame(rafId)
+    }, [pathname, isBcFullscreenModalOpen])
+
+    const shouldHideForKeyboardOrModal =
+        isTextInputFocused || isVirtualKeyboardOpen || isBcFullscreenModalOpen
+
+    useEffect(() => {
+        if (shouldHideForKeyboardOrModal) {
+            clearLongPressTimer()
+        }
+    }, [shouldHideForKeyboardOrModal, clearLongPressTimer])
+
     const isOSGlassMode = canCustomizeDock && homeViewMode === 'os'
     const isOnHomeScreen = pathname === '/inicio'
     const hideOSDockLabels = isOSGlassMode && isOnHomeScreen
@@ -497,7 +751,13 @@ export default function BottomTabBar({ onOpenDrawer, isDrawerOpen = false }: Bot
         <>
             <div
                 style={isOSGlassMode ? { paddingBottom: 'env(safe-area-inset-bottom)' } : undefined}
-                className="lg:hidden fixed bottom-0 left-0 right-0 z-50 pointer-events-none md:px-4"
+                aria-hidden={shouldHideForKeyboardOrModal || undefined}
+                data-hidden-for-input={shouldHideForKeyboardOrModal ? 'true' : undefined}
+                className={`${
+                    shouldHideForKeyboardOrModal
+                        ? 'hidden'
+                        : 'lg:hidden animate-in fade-in duration-200'
+                } fixed bottom-0 left-0 right-0 z-50 pointer-events-none md:px-4`}
             >
                 <div
                     style={!isOSGlassMode ? { paddingBottom: 'env(safe-area-inset-bottom)' } : undefined}

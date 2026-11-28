@@ -19,11 +19,13 @@
  * @notes
  *   - Corrige bug donde `.eq('campfire_id', dbCampfire.id)` ocultaba mensajes reales cuando existían múltiples `bc_campfires`.
  *   - Renderiza HTML Trix limpio sin exponer etiquetas `<div>`/`<br>` crudas ni banners `<p data-teg-author=...>`.
+ *   - UX Móvil & Teclado iOS (2026-11-28): panel de mensajes adaptable (`min-h-[150px] max-h-[calc(100dvh-290px)]`), input `text-[16px] sm:text-sm` anti-zoom iOS, botón de envío táctil (`min-h-[40px]`), auto-scroll con `visualViewport` y Lightbox portaleado (`zIndex: 200`, tecla Escape).
  */
 
 'use client'
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
 import { Send, MessageSquare, Loader2, Paperclip, AlertCircle, X } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
@@ -264,8 +266,37 @@ export default function ToolCampfire({ project, currentUserName }: ToolCampfireP
     }, [])
 
     const messagesEndRef = useRef<HTMLDivElement>(null)
+    const campfireFormRef = useRef<HTMLFormElement>(null)
+    const isCampfireInputFocusedRef = useRef(false)
     const creatingCampfireRef = useRef<Record<string, boolean>>({})
     const activeProjectDbIdRef = useRef<string | null>(project?.db_id || null)
+
+    // Escape key closes image lightbox
+    useEffect(() => {
+        if (!lightboxUrl) return
+        const onKey = (ev: KeyboardEvent) => {
+            if (ev.key === 'Escape') {
+                ev.preventDefault()
+                setLightboxUrl(null)
+            }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+    }, [lightboxUrl])
+
+    // Keep send bar visible on mobile when virtual keyboard resizes visualViewport
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.visualViewport) return
+        const vv = window.visualViewport
+        const handleResize = () => {
+            if (!isCampfireInputFocusedRef.current || window.innerWidth >= 1024) return
+            window.setTimeout(() => {
+                campfireFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+            }, 60)
+        }
+        vv.addEventListener('resize', handleResize)
+        return () => vv.removeEventListener('resize', handleResize)
+    }, [])
 
     const fetchCampfireAndLines = useCallback(async (projectDbId: string) => {
         if (!projectDbId) return
@@ -583,7 +614,7 @@ export default function ToolCampfire({ project, currentUserName }: ToolCampfireP
             )}
 
             {/* Panel de mensajes */}
-            <div className="flex-1 p-3 sm:p-4 overflow-y-auto overflow-x-hidden space-y-3.5 max-h-[500px] min-h-[340px] no-scrollbar">
+            <div className="flex-1 p-3 sm:p-4 overflow-y-auto overflow-x-hidden overscroll-contain space-y-3.5 max-h-[calc(100dvh-290px)] sm:max-h-[500px] min-h-[150px] sm:min-h-[340px] no-scrollbar">
                 {loading ? (
                     <div className="flex justify-center items-center h-full py-12">
                         <Loader2 className="w-8 h-8 text-orange-500 animate-spin" />
@@ -699,37 +730,48 @@ export default function ToolCampfire({ project, currentUserName }: ToolCampfireP
 
             {/* Input */}
             <form
+                ref={campfireFormRef}
                 onSubmit={handleSendMessage}
-                className="p-2.5 sm:p-3 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-b-2xl flex gap-2 min-w-0"
+                className="p-2.5 sm:p-3 scroll-mb-3 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-b-2xl flex items-center gap-2 min-w-0"
             >
                 <input
                     type="text"
                     value={inputText}
                     onChange={(e) => setInputText(e.target.value)}
+                    onFocus={() => {
+                        isCampfireInputFocusedRef.current = true
+                        window.setTimeout(() => {
+                            campfireFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                        }, 260)
+                    }}
+                    onBlur={() => {
+                        isCampfireInputFocusedRef.current = false
+                    }}
                     disabled={sending || !campfire}
                     placeholder={t('basecamp.send_campfire_placeholder')}
-                    className="flex-1 min-w-0 px-3.5 sm:px-4 py-2.5 sm:py-3 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 text-xs sm:text-[13px] disabled:opacity-50"
+                    className="flex-1 min-w-0 px-3.5 sm:px-4 py-2.5 sm:py-3 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 text-[16px] sm:text-sm disabled:opacity-50"
                 />
                 <button
                     type="submit"
                     disabled={sending || !campfire || !inputText.trim()}
-                    className="p-3 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:bg-orange-300 text-white shadow-xs transition-all flex items-center justify-center shrink-0 w-10 h-10 sm:w-11 sm:h-11 cursor-pointer"
+                    aria-label={t('basecamp.send_campfire_placeholder')}
+                    className="min-h-[40px] min-w-[42px] px-3 sm:px-3.5 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:opacity-45 text-white shadow-xs transition-all flex items-center justify-center shrink-0 cursor-pointer"
                 >
                     {sending ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                        <Send size={15} />
+                        <Send size={16} />
                     )}
                 </button>
             </form>
         </div>
 
-            {lightboxUrl && (
+            {lightboxUrl && typeof document !== 'undefined' && createPortal(
                 <div
                     onClick={() => setLightboxUrl(null)}
                     style={{
-                        position: 'fixed', inset: 0, zIndex: 100,
-                        background: 'rgba(0,0,0,0.85)', display: 'flex',
+                        position: 'fixed', inset: 0, zIndex: 200,
+                        background: 'rgba(0,0,0,0.88)', display: 'flex',
                         alignItems: 'center', justifyContent: 'center',
                         cursor: 'zoom-out',
                     }}
@@ -738,7 +780,7 @@ export default function ToolCampfire({ project, currentUserName }: ToolCampfireP
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setLightboxUrl(null) }}
                         style={{
-                            position: 'absolute', top: 20, right: 20,
+                            position: 'absolute', top: 'max(20px, env(safe-area-inset-top))', right: 20,
                             width: 40, height: 40, borderRadius: '50%',
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
                             color: '#fff', fontSize: 20, cursor: 'pointer',
@@ -752,7 +794,7 @@ export default function ToolCampfire({ project, currentUserName }: ToolCampfireP
                         alt={t('basecamp.fullscreen_view')}
                         onClick={(e) => e.stopPropagation()}
                         style={{
-                            maxWidth: '90vw', maxHeight: '90vh',
+                            maxWidth: '92vw', maxHeight: '86dvh',
                             objectFit: 'contain', borderRadius: 8,
                             boxShadow: '0 8px 40px rgba(0,0,0,0.5)',
                             cursor: 'default',
@@ -766,7 +808,7 @@ export default function ToolCampfire({ project, currentUserName }: ToolCampfireP
                             triggerBasecampDownload(lightboxUrl)
                         }}
                         style={{
-                            position: 'absolute', bottom: 20,
+                            position: 'absolute', bottom: 'max(20px, env(safe-area-inset-bottom))',
                             display: 'inline-flex', alignItems: 'center', gap: 6,
                             padding: '8px 18px', borderRadius: 20,
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
@@ -776,7 +818,8 @@ export default function ToolCampfire({ project, currentUserName }: ToolCampfireP
                     >
                         {t('basecamp.download_btn')}
                     </a>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     )

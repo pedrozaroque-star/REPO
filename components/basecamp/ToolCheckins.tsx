@@ -18,11 +18,13 @@
  * @notes
  *   - Soporte bilingüe completo (ES/EN) con `useLanguage`.
  *   - Renderiza HTML Trix en respuestas de forma segura con `rewriteBasecampHtmlUrls` y `stripTegAuthorBanner`.
+ *   - UX Móvil & Teclado iOS (2026-11-28): textarea `text-[16px] sm:text-sm` anti-zoom iOS, botón de envío táctil (`min-h-[38px]`), auto-scroll suave con `answerFormRef` al enfocar y Lightbox portaleado (`zIndex: 200`).
  */
 
 'use client'
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
 import { Send, Clock, Loader2, Paperclip, PauseCircle, AlertCircle, X } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
@@ -230,6 +232,7 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
     const creatingQuestionnaireRef = useRef<Record<string, boolean>>({})
     const activeProjectDbIdRef = useRef<string | null>(project?.db_id || null)
     const activeQuestionIdRef = useRef<string | null>(null)
+    const answerFormRef = useRef<HTMLFormElement>(null)
 
     const fetchQuestionsList = useCallback(
         async (opts?: { silent?: boolean }) => {
@@ -745,20 +748,25 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
                                     <h4 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
                                         {t('basecamp.your_answer_label')}
                                     </h4>
-                                    <form onSubmit={handleSendAnswer} className="space-y-3">
+                                    <form ref={answerFormRef} onSubmit={handleSendAnswer} className="space-y-3 scroll-mb-3">
                                         <textarea
                                             required
                                             value={inputText}
                                             onChange={(e) => setInputText(e.target.value)}
+                                            onFocus={() => {
+                                                window.setTimeout(() => {
+                                                    answerFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                                                }, 260)
+                                            }}
                                             disabled={sending}
                                             placeholder={t('basecamp.checkin_answer_placeholder')}
-                                            className="w-full min-w-0 px-3.5 py-3 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-xs sm:text-[13px] h-24 disabled:opacity-50"
+                                            className="w-full min-w-0 px-3.5 py-3 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-[16px] sm:text-sm min-h-[84px] sm:h-24 resize-y disabled:opacity-50"
                                         />
                                         <div className="flex justify-end">
                                             <button
                                                 type="submit"
                                                 disabled={sending || !inputText.trim()}
-                                                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:bg-blue-300 text-white font-extrabold text-xs shadow-xs transition-all cursor-pointer"
+                                                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow-xs transition-all cursor-pointer"
                                             >
                                                 {sending ? (
                                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -776,12 +784,12 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
                 </div>
             )}
 
-            {lightboxUrl && (
+            {lightboxUrl && typeof document !== 'undefined' && createPortal(
                 <div
                     onClick={() => setLightboxUrl(null)}
                     style={{
-                        position: 'fixed', inset: 0, zIndex: 100,
-                        background: 'rgba(0,0,0,0.85)', display: 'flex',
+                        position: 'fixed', inset: 0, zIndex: 200,
+                        background: 'rgba(0,0,0,0.88)', display: 'flex',
                         alignItems: 'center', justifyContent: 'center',
                         cursor: 'zoom-out',
                     }}
@@ -790,7 +798,7 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setLightboxUrl(null) }}
                         style={{
-                            position: 'absolute', top: 20, right: 20,
+                            position: 'absolute', top: 'max(20px, env(safe-area-inset-top))', right: 20,
                             width: 40, height: 40, borderRadius: '50%',
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
                             color: '#fff', fontSize: 20, cursor: 'pointer',
@@ -804,7 +812,7 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
                         alt={t('basecamp.fullscreen_view')}
                         onClick={(e) => e.stopPropagation()}
                         style={{
-                            maxWidth: '90vw', maxHeight: '90vh',
+                            maxWidth: '92vw', maxHeight: '86dvh',
                             objectFit: 'contain', borderRadius: 8,
                             boxShadow: '0 8px 40px rgba(0,0,0,0.5)',
                             cursor: 'default',
@@ -818,7 +826,7 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
                             triggerBasecampDownload(lightboxUrl)
                         }}
                         style={{
-                            position: 'absolute', bottom: 20,
+                            position: 'absolute', bottom: 'max(20px, env(safe-area-inset-bottom))',
                             display: 'inline-flex', alignItems: 'center', gap: 6,
                             padding: '8px 18px', borderRadius: 20,
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
@@ -828,7 +836,8 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
                     >
                         {t('basecamp.download_btn')}
                     </a>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     )

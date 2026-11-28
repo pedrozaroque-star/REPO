@@ -20,11 +20,13 @@
  * @notes
  *   - Soporte bilingüe completo (ES/EN) con `useLanguage` y soporte completo para modo oscuro (dark mode).
  *   - Renderiza HTML Trix de documentos de forma segura con `rewriteBasecampHtmlUrls` y `stripTegAuthorBanner`.
+ *   - UX Móvil & Teclado iOS (2026-11-28): formularios de documento/carpeta con inputs `text-[16px] sm:text-sm` anti-zoom iOS, botones táctiles (`min-h-[38px]`), auto-scroll suave al enfocar y Lightbox portaleado (`zIndex: 200`).
  */
 
 'use client'
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useSearchParams } from 'next/navigation'
 import { useLanguage } from '@/lib/i18n'
 import {
@@ -241,6 +243,8 @@ export default function ToolDocs({
     const isMountedRef = useRef(true)
     const creatingVaultRef = useRef<Record<string, boolean>>({})
     const activeProjectDbIdRef = useRef<string | null>(project?.db_id || null)
+    const createDocFormRef = useRef<HTMLFormElement>(null)
+    const createFolderFormRef = useRef<HTMLFormElement>(null)
 
     useEffect(() => {
         isMountedRef.current = true
@@ -1214,7 +1218,7 @@ export default function ToolDocs({
                         {t('basecamp.new_doc_btn')}
                     </h3>
 
-                    <form onSubmit={handleSaveDoc} className="flex flex-col gap-3.5">
+                    <form ref={createDocFormRef} onSubmit={handleSaveDoc} className="flex flex-col gap-3.5 scroll-mb-3">
                         <div>
                             <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
                                 {t('basecamp.document_title_label')}
@@ -1225,7 +1229,7 @@ export default function ToolDocs({
                                 value={newDocName}
                                 onChange={(e) => setNewDocName(e.target.value)}
                                 placeholder={t('basecamp.new_doc_title')}
-                                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]"
+                                className="w-full px-3 py-2 text-[16px] sm:text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]"
                             />
                         </div>
                         <div>
@@ -1236,22 +1240,27 @@ export default function ToolDocs({
                                 required
                                 value={newDocContent}
                                 onChange={(e) => setNewDocContent(e.target.value)}
+                                onFocus={() => {
+                                    window.setTimeout(() => {
+                                        createDocFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                                    }, 260)
+                                }}
                                 placeholder={t('basecamp.new_doc_content')}
-                                className="w-full h-40 px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] resize-y"
+                                className="w-full h-40 px-3 py-2 text-[16px] sm:text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] resize-y"
                             />
                         </div>
                         <div className="flex justify-end gap-2 mt-1">
                             <button
                                 type="button"
                                 onClick={() => setShowCreateForm(false)}
-                                className="px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors"
+                                className="min-h-[38px] px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
                             >
                                 {t('basecamp.cancel')}
                             </button>
                             <button
                                 type="submit"
                                 disabled={submitting}
-                                className="px-4 py-2 bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5"
+                                className="min-h-[38px] px-4 py-2 bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
                             >
                                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                                 <span>{t('basecamp.save_doc')}</span>
@@ -1276,7 +1285,7 @@ export default function ToolDocs({
                         {t('basecamp.add_folder')}
                     </h3>
 
-                    <form onSubmit={handleCreateFolder} className="flex flex-col gap-3.5">
+                    <form ref={createFolderFormRef} onSubmit={handleCreateFolder} className="flex flex-col gap-3.5 scroll-mb-3">
                         <div>
                             <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">
                                 {t('basecamp.folder_name_label')}
@@ -1286,22 +1295,27 @@ export default function ToolDocs({
                                 required
                                 value={newFolderName}
                                 onChange={(e) => setNewFolderName(e.target.value)}
+                                onFocus={() => {
+                                    window.setTimeout(() => {
+                                        createFolderFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                                    }, 260)
+                                }}
                                 placeholder={t('basecamp.folder_name_placeholder')}
-                                className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]"
+                                className="w-full px-3 py-2 text-[16px] sm:text-sm border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]"
                             />
                         </div>
                         <div className="flex justify-end gap-2 mt-1">
                             <button
                                 type="button"
                                 onClick={() => setShowCreateFolderForm(false)}
-                                className="px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors"
+                                className="min-h-[38px] px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
                             >
                                 {t('basecamp.cancel')}
                             </button>
                             <button
                                 type="submit"
                                 disabled={submitting}
-                                className="px-4 py-2 bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5"
+                                className="min-h-[38px] px-4 py-2 bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
                             >
                                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                                 <span>{t('basecamp.save_folder')}</span>
@@ -1364,7 +1378,7 @@ export default function ToolDocs({
                                                 type="button"
                                                 disabled={submitting}
                                                 onClick={(e) => handleDeleteDoc(item, e)}
-                                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 disabled:opacity-40"
+                                                className="opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 disabled:opacity-40 cursor-pointer"
                                             >
                                                 <Trash2 size={14} />
                                             </button>
@@ -1387,12 +1401,12 @@ export default function ToolDocs({
                 </div>
             )}
 
-            {lightboxUrl && (
+            {lightboxUrl && typeof document !== 'undefined' && createPortal(
                 <div
                     onClick={() => setLightboxUrl(null)}
                     style={{
-                        position: 'fixed', inset: 0, zIndex: 100,
-                        background: 'rgba(0,0,0,0.85)', display: 'flex',
+                        position: 'fixed', inset: 0, zIndex: 200,
+                        background: 'rgba(0,0,0,0.88)', display: 'flex',
                         alignItems: 'center', justifyContent: 'center',
                         cursor: 'zoom-out',
                     }}
@@ -1401,7 +1415,7 @@ export default function ToolDocs({
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setLightboxUrl(null) }}
                         style={{
-                            position: 'absolute', top: 20, right: 20,
+                            position: 'absolute', top: 'max(20px, env(safe-area-inset-top))', right: 20,
                             width: 40, height: 40, borderRadius: '50%',
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
                             color: '#fff', fontSize: 20, cursor: 'pointer',
@@ -1415,7 +1429,7 @@ export default function ToolDocs({
                         alt={t('basecamp.fullscreen_view')}
                         onClick={(e) => e.stopPropagation()}
                         style={{
-                            maxWidth: '90vw', maxHeight: '90vh',
+                            maxWidth: '92vw', maxHeight: '86dvh',
                             objectFit: 'contain', borderRadius: 8,
                             boxShadow: '0 8px 40px rgba(0,0,0,0.5)',
                             cursor: 'default',
@@ -1429,7 +1443,7 @@ export default function ToolDocs({
                             triggerBasecampDownload(lightboxUrl)
                         }}
                         style={{
-                            position: 'absolute', bottom: 20,
+                            position: 'absolute', bottom: 'max(20px, env(safe-area-inset-bottom))',
                             display: 'inline-flex', alignItems: 'center', gap: 6,
                             padding: '8px 18px', borderRadius: 20,
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
@@ -1439,7 +1453,8 @@ export default function ToolDocs({
                     >
                         {t('basecamp.download_btn')}
                     </a>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     )

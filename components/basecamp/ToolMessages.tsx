@@ -34,16 +34,20 @@
  *   - Rediseño Editorial Basecamp 4 / Linear (Web + Móvil): tarjeta blanca de lectura a ancho completo sin avatar lateral
  *     duplicado, `BASECAMP_RICH_CONTENT_CSS` + `formatBasecampRichHtmlForDisplay` (cero viñetas flotantes y cero huecos de 44px),
  *     tarjetas de listado con `line-clamp-2`, barra de navegación superior de 1 sola fila y panel íntegro de Suscriptores.
+ *   - UX Móvil & Teclado iOS (2026-11-28): compositor de comentarios y edición con `footerBar` integrado en `BasecampRichEditor`,
+ *     `minHeight={68}` / `maxHeight={180}`, auto-scroll con `commentSubmitFormRef` + `visualViewport`, inputs `text-[16px] sm:...`
+ *     anti-zoom iOS Safari y Lightbox portaleado a `document.body` con `zIndex: 200`.
  */
 
 'use client'
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
 import {
     Mail, Plus, MessageSquare, Trash2, Loader2, FileText, Paperclip,
     Pencil, MoreHorizontal, Reply, Rocket, Link2, Check, Download, Pin, Search, X, Users,
-    ArrowLeft, ChevronDown, Copy
+    ArrowLeft, ChevronDown, Copy, Send
 } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { stripTegAuthorBanner, normalizePersonName, isMaskedOrEmptyEmail } from '@/lib/basecamp-person-resolver'
@@ -769,12 +773,30 @@ export default function ToolMessages({
     const detailMoreMenuRef = useRef<HTMLDivElement>(null)
     const createFormRef = useRef<HTMLDivElement>(null)
     const createTitleInputRef = useRef<HTMLInputElement>(null)
+    const commentSubmitFormRef = useRef<HTMLFormElement>(null)
+    const editCommentContainerRef = useRef<HTMLDivElement>(null)
+    const editMsgFormRef = useRef<HTMLFormElement>(null)
+    const isCommentEditorFocusedRef = useRef(false)
     const inFlightBoardCreateRef = useRef(false)
     const consumedReplicateMsgRef = useRef<string | null>(null)
     const activeMessageIdRef = useRef<string | null>(null)
     const openedDeepLinkMsgRef = useRef<string | null>(null)
     const loadedMsgsProjectIdRef = useRef<string | null>(null)
     activeMessageIdRef.current = selectedMessage?.id || null
+
+    // En móvil, mantener el formulario de comentario y botón visibles cuando el teclado virtual redimensiona visualViewport
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.visualViewport) return
+        const vv = window.visualViewport
+        const handleViewportResize = () => {
+            if (!isCommentEditorFocusedRef.current || window.innerWidth >= 1024) return
+            window.setTimeout(() => {
+                commentSubmitFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+            }, 60)
+        }
+        vv.addEventListener('resize', handleViewportResize)
+        return () => vv.removeEventListener('resize', handleViewportResize)
+    }, [])
 
     const getCategoryDisplayLabel = useCallback((rawCategory?: string | null): string => {
         const canon = getCanonicalCategory(rawCategory)
@@ -1973,7 +1995,7 @@ export default function ToolMessages({
                                         }
                                     }}
                                     placeholder={t('basecamp.add_boost_placeholder')}
-                                    className="flex-1 min-w-0 px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-[#1D7DB5]"
+                                    className="flex-1 min-w-0 px-2.5 py-1 text-[16px] sm:text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-[#1D7DB5]"
                                 />
                                 <button
                                     type="button"
@@ -2107,7 +2129,7 @@ export default function ToolMessages({
                                 value={filterText}
                                 onChange={(e) => setFilterText(e.target.value)}
                                 placeholder={t('basecamp.filter_placeholder')}
-                                className="w-full min-w-0 pl-8.5 pr-8 py-2 border border-slate-200/90 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-800 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]/25 focus:border-[#1D7DB5] text-xs font-semibold shadow-2xs"
+                                className="w-full min-w-0 pl-8.5 pr-8 py-2 border border-slate-200/90 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-800 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]/25 focus:border-[#1D7DB5] text-[16px] sm:text-xs font-semibold shadow-2xs"
                             />
                             {filterText && (
                                 <button
@@ -2272,7 +2294,7 @@ export default function ToolMessages({
                                     value={newTitle}
                                     onChange={(e) => setNewTitle(e.target.value)}
                                     placeholder={t('basecamp.new_message_title')}
-                                    className="w-full min-w-0 px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-sm font-bold"
+                                    className="w-full min-w-0 px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-[16px] sm:text-base font-bold"
                                 />
                             </div>
                             <div>
@@ -2280,7 +2302,7 @@ export default function ToolMessages({
                                 <select
                                     value={newCategory}
                                     onChange={(e) => setNewCategory(e.target.value)}
-                                    className="w-full px-2.5 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-xs font-bold"
+                                    className="w-full px-2.5 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-[16px] sm:text-xs font-bold"
                                 >
                                     {buildCategorySelectOptions(newCategory).map(opt => (
                                         <option key={opt.value} value={opt.value}>
@@ -2410,9 +2432,9 @@ export default function ToolMessages({
                                                     value={notifySearchQuery}
                                                     onChange={(ev) => setNotifySearchQuery(ev.target.value)}
                                                     placeholder={t('basecamp.select_people_to_notify')}
-                                                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-[#1D7DB5]"
+                                                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[16px] sm:text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-[#1D7DB5]"
                                                 />
-                                                <Search size={13} className="absolute left-2.5 top-2 text-slate-400" />
+                                                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                                             </div>
 
                                             <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200/70 dark:border-slate-700 bg-white dark:bg-slate-800">
@@ -2488,16 +2510,16 @@ export default function ToolMessages({
                             <button
                                 type="button"
                                 onClick={() => { setShowCreateForm(false); setReplicatingBannerTitle(null) }}
-                                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                className="min-h-[38px] px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
                                 {t('basecamp.cancel')}
                             </button>
                             <button
                                 type="submit"
                                 disabled={actionLoading || !newTitle.trim() || !hasRichContentOrMedia(newContent)}
-                                className="px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:bg-blue-300 text-white font-extrabold text-xs shadow-sm flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[38px] px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
                             >
-                                {actionLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send size={13} />}
                                 <span>{t('basecamp.post_message')}</span>
                             </button>
                         </div>
@@ -2645,8 +2667,9 @@ export default function ToolMessages({
                         {/* Message Body Container or Inline Edit Form */}
                         {isEditingMessage ? (
                             <form
+                                ref={editMsgFormRef}
                                 onSubmit={handleUpdateMessage}
-                                className="relative z-10 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-4 sm:p-7 rounded-2xl space-y-4 shadow-xs min-w-0"
+                                className="relative z-10 scroll-mb-3 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-4 sm:p-7 rounded-2xl space-y-4 shadow-xs min-w-0"
                             >
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                     <div className="sm:col-span-2">
@@ -2660,7 +2683,7 @@ export default function ToolMessages({
                                             value={editMsgTitle}
                                             onChange={(e) => setEditMsgTitle(e.target.value)}
                                             placeholder={t('basecamp.new_message_title')}
-                                            className="w-full min-w-0 px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-sm font-bold"
+                                            className="w-full min-w-0 px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-[16px] sm:text-base font-bold"
                                         />
                                     </div>
                                     <div>
@@ -2670,7 +2693,7 @@ export default function ToolMessages({
                                         <select
                                             value={editMsgCategory}
                                             onChange={(e) => setEditMsgCategory(e.target.value)}
-                                            className="w-full px-2.5 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-xs font-bold"
+                                            className="w-full px-2.5 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5] text-[16px] sm:text-xs font-bold"
                                         >
                                             {buildCategorySelectOptions(editMsgCategory).map(opt => (
                                                 <option key={opt.value} value={opt.value}>
@@ -2691,28 +2714,35 @@ export default function ToolMessages({
                                         onChangeHtml={(html) => setEditMsgContent(html)}
                                         people={editorPeople}
                                         placeholder={t('basecamp.new_message_placeholder')}
-                                        minHeight={220}
+                                        minHeight={160}
+                                        maxHeight={320}
                                         uploadFolder="messages"
                                         onSubmitShortcut={() => void handleUpdateMessage()}
+                                        onFocus={() => {
+                                            window.setTimeout(() => {
+                                                editMsgFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                                            }, 280)
+                                        }}
+                                        footerBar={
+                                            <div className="flex items-center justify-end gap-2 w-full">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setIsEditingMessage(false)}
+                                                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                                >
+                                                    {t('basecamp.cancel')}
+                                                </button>
+                                                <button
+                                                    type="submit"
+                                                    disabled={actionLoading || !editMsgTitle.trim() || !hasRichContentOrMedia(editMsgContent)}
+                                                    className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                                >
+                                                    {actionLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                                    <span>{actionLoading ? t('basecamp.saving_changes') : t('basecamp.save_changes')}</span>
+                                                </button>
+                                            </div>
+                                        }
                                     />
-                                </div>
-
-                                <div className="flex justify-end gap-2 pt-1">
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsEditingMessage(false)}
-                                        className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                    >
-                                        {t('basecamp.cancel')}
-                                    </button>
-                                    <button
-                                        type="submit"
-                                        disabled={actionLoading || !editMsgTitle.trim() || !hasRichContentOrMedia(editMsgContent)}
-                                        className="px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:bg-blue-300 text-white font-extrabold text-xs shadow-sm flex items-center gap-1.5 cursor-pointer"
-                                    >
-                                        {actionLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                                        <span>{actionLoading ? t('basecamp.saving_changes') : t('basecamp.save_changes')}</span>
-                                    </button>
                                 </div>
                             </form>
                         ) : (
@@ -2947,7 +2977,7 @@ export default function ToolMessages({
                                                     </div>
 
                                                     {isEditingThisComment ? (
-                                                        <div className="space-y-2.5 mt-2">
+                                                        <div ref={editCommentContainerRef} className="mt-2 scroll-mb-3">
                                                             <BasecampRichEditor
                                                                 compact
                                                                 editorKey={`edit-com-${c.id}-${editingCommentKey}`}
@@ -2955,28 +2985,36 @@ export default function ToolMessages({
                                                                 onChangeHtml={(html) => setEditingCommentHtml(html)}
                                                                 people={editorPeople}
                                                                 placeholder={t('basecamp.add_comment_placeholder')}
-                                                                minHeight={100}
+                                                                minHeight={68}
+                                                                maxHeight={180}
                                                                 uploadFolder="comments"
                                                                 onSubmitShortcut={() => void handleUpdateComment(c)}
+                                                                onFocus={() => {
+                                                                    window.setTimeout(() => {
+                                                                        editCommentContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                                                                    }, 280)
+                                                                }}
+                                                                footerBar={
+                                                                    <div className="flex items-center justify-end gap-2 w-full">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => { setEditingCommentId(null); setEditingCommentHtml('') }}
+                                                                            className="min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                                                        >
+                                                                            {t('basecamp.cancel')}
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={actionLoading || !hasRichContentOrMedia(editingCommentHtml)}
+                                                                            onClick={() => void handleUpdateComment(c)}
+                                                                            className="min-h-[34px] px-3.5 py-1.5 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                                                        >
+                                                                            {actionLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                                                                            <span>{t('basecamp.save_changes')}</span>
+                                                                        </button>
+                                                                    </div>
+                                                                }
                                                             />
-                                                            <div className="flex justify-end gap-2">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => { setEditingCommentId(null); setEditingCommentHtml('') }}
-                                                                    className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                                                >
-                                                                    {t('basecamp.cancel')}
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    disabled={actionLoading || !hasRichContentOrMedia(editingCommentHtml)}
-                                                                    onClick={() => void handleUpdateComment(c)}
-                                                                    className="px-3.5 py-1.5 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:bg-blue-300 text-white font-extrabold text-xs shadow-sm flex items-center gap-1.5 cursor-pointer"
-                                                                >
-                                                                    {actionLoading && <Loader2 className="w-3 h-3 animate-spin" />}
-                                                                    <span>{t('basecamp.save_changes')}</span>
-                                                                </button>
-                                                            </div>
                                                         </div>
                                                     ) : (
                                                         <>
@@ -3044,7 +3082,11 @@ export default function ToolMessages({
                             </div>
 
                             {/* Publicar comentario enriquecido con BasecampRichEditor */}
-                            <form onSubmit={handleAddComment} className="relative z-10 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-3.5 sm:p-5 shadow-2xs space-y-3 min-w-0">
+                            <form
+                                ref={commentSubmitFormRef}
+                                onSubmit={handleAddComment}
+                                className="relative z-10 scroll-mb-3 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-2.5 sm:p-5 shadow-2xs min-w-0"
+                            >
                                 <BasecampRichEditor
                                     compact
                                     editorKey={`new-msg-comment-${selectedMessage.id}-${commentEditorKey}`}
@@ -3053,20 +3095,35 @@ export default function ToolMessages({
                                     onChangeHtml={(html) => setCommentText(html)}
                                     people={editorPeople}
                                     placeholder={t('basecamp.add_comment_placeholder')}
-                                    minHeight={110}
+                                    minHeight={68}
+                                    maxHeight={180}
                                     uploadFolder="comments"
                                     onSubmitShortcut={() => void handleAddComment()}
+                                    onFocus={() => {
+                                        isCommentEditorFocusedRef.current = true
+                                        window.setTimeout(() => {
+                                            commentSubmitFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+                                        }, 280)
+                                    }}
+                                    onBlur={() => {
+                                        isCommentEditorFocusedRef.current = false
+                                    }}
+                                    footerBar={
+                                        <div className="flex items-center justify-between gap-2 w-full">
+                                            <span className="hidden sm:inline text-[11px] text-slate-400 font-medium truncate">
+                                                {t('basecamp.mention_hint')}
+                                            </span>
+                                            <button
+                                                type="submit"
+                                                disabled={actionLoading || !hasRichContentOrMedia(commentText)}
+                                                className="ml-auto inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 py-2 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:opacity-50 text-white font-extrabold text-xs shadow-sm transition-colors shrink-0 cursor-pointer"
+                                            >
+                                                {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send size={13} />}
+                                                <span>{t('basecamp.post_comment')}</span>
+                                            </button>
+                                        </div>
+                                    }
                                 />
-                                <div className="flex justify-end">
-                                    <button
-                                        type="submit"
-                                        disabled={actionLoading || !hasRichContentOrMedia(commentText)}
-                                        className="px-5 py-2.5 rounded-xl bg-[#1D7DB5] hover:bg-[#155D8A] disabled:bg-blue-300 text-white font-extrabold text-xs shadow-sm flex items-center justify-center gap-1.5 min-w-[120px] cursor-pointer"
-                                    >
-                                        {actionLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                                        <span>{t('basecamp.post_comment')}</span>
-                                    </button>
-                                </div>
                             </form>
 
                             {/* Pie informativo y gestión de suscriptores estilo Basecamp */}
@@ -3118,7 +3175,7 @@ export default function ToolMessages({
                                                     value={subscriberSearchQuery}
                                                     onChange={(e) => setSubscriberSearchQuery(e.target.value)}
                                                     placeholder={t('basecamp.msg_subscribers_search')}
-                                                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]/30"
+                                                    className="w-full pl-8 pr-3 py-1.5 text-[16px] sm:text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1D7DB5]/30"
                                                 />
                                             </div>
                                         </div>
@@ -3456,21 +3513,22 @@ export default function ToolMessages({
                 </div>
             )}
 
-            {/* Lightbox visor */}
-            {lightboxUrl && (
+            {/* Lightbox visor (portaleado con zIndex: 200 sobre BottomTabBar) */}
+            {lightboxUrl && typeof document !== 'undefined' && createPortal(
                 <div
                     onClick={() => setLightboxUrl(null)}
                     style={{
-                        position: 'fixed', inset: 0, zIndex: 100,
-                        background: 'rgba(0,0,0,0.85)', display: 'flex',
+                        position: 'fixed', inset: 0, zIndex: 200,
+                        background: 'rgba(0,0,0,0.88)', display: 'flex',
                         alignItems: 'center', justifyContent: 'center',
                         cursor: 'zoom-out'
                     }}
                 >
                     <button
+                        type="button"
                         onClick={(e) => { e.stopPropagation(); setLightboxUrl(null) }}
                         style={{
-                            position: 'absolute', top: 20, right: 20,
+                            position: 'absolute', top: 'max(20px, env(safe-area-inset-top))', right: 20,
                             width: 40, height: 40, borderRadius: '50%',
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
                             color: '#fff', fontSize: 20, cursor: 'pointer',
@@ -3485,7 +3543,7 @@ export default function ToolMessages({
                         alt={t('basecamp.fullscreen_view')}
                         onClick={(e) => e.stopPropagation()}
                         style={{
-                            maxWidth: '90vw', maxHeight: '90vh',
+                            maxWidth: '92vw', maxHeight: '86dvh',
                             objectFit: 'contain',
                             borderRadius: 8,
                             boxShadow: '0 8px 40px rgba(0,0,0,0.5)',
@@ -3500,7 +3558,7 @@ export default function ToolMessages({
                             triggerBasecampDownload(lightboxUrl)
                         }}
                         style={{
-                            position: 'absolute', bottom: 20,
+                            position: 'absolute', bottom: 'max(20px, env(safe-area-inset-bottom))',
                             display: 'inline-flex', alignItems: 'center', gap: 6,
                             padding: '8px 18px', borderRadius: 20,
                             background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
@@ -3511,7 +3569,8 @@ export default function ToolMessages({
                     >
                         {t('basecamp.download_btn')}
                     </a>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     )
