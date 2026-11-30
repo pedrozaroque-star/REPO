@@ -26,9 +26,9 @@ import {
   getRemoteStoreDisplayName,
   normalizeRemoteStoreCode,
   parseHardwareFromWebClient,
-  resolveCatalogDevicePhotoUrl,
   TABLET_COMMANDS,
 } from '@/lib/remote-control'
+import { resolveAutoInternetDevicePhoto } from '@/lib/remote-control-auto-photo'
 import {
   extractClientIp,
   truncateCommandOutput,
@@ -139,7 +139,7 @@ export async function POST(request: Request) {
       const storeName = getRemoteStoreDisplayName(storeCode)
       const roleLabel =
         deviceRole === 'prep_tablet' ? 'Tableta Preparador Cocina' : 'Tableta Blindaje Delivery'
-      const autoPhoto = resolveCatalogDevicePhotoUrl({
+      const autoPhoto = await resolveAutoInternetDevicePhoto({
         deviceType: 'android_tablet',
         brand: inferredHw.brand,
         model: inferredHw.model,
@@ -179,20 +179,21 @@ export async function POST(request: Request) {
         prevTel.isCharging !== safeTelemetry.isCharging ||
         prevTel.isFullscreen !== safeTelemetry.isFullscreen ||
         prevTel.clientHintsModel !== safeTelemetry.clientHintsModel
-      const effectiveBrand = device.hardware_brand || inferredHw.brand
-      const effectiveModel = device.hardware_model || inferredHw.model
-      const autoPhoto = !device.photo_storage_path
-        ? resolveCatalogDevicePhotoUrl({
-            deviceType: 'android_tablet',
-            brand: effectiveBrand,
-            model: effectiveModel,
-          })
-        : null
+      const effectiveBrand = inferredHw.brand || device.hardware_brand
+      const effectiveModel = inferredHw.model || device.hardware_model
+      const modelChanged =
+        (Boolean(inferredHw.brand) && inferredHw.brand !== device.hardware_brand) ||
+        (Boolean(inferredHw.model) && inferredHw.model !== device.hardware_model)
+      let autoPhoto: string | null = null
+      if (!device.photo_url || modelChanged) {
+        autoPhoto = await resolveAutoInternetDevicePhoto({
+          deviceType: 'android_tablet',
+          brand: effectiveBrand,
+          model: effectiveModel,
+        })
+      }
       const needsPhotoFill = Boolean(autoPhoto && device.photo_url !== autoPhoto)
-      const needsHwFill =
-        (!device.hardware_brand && Boolean(inferredHw.brand)) ||
-        (!device.hardware_model && Boolean(inferredHw.model)) ||
-        needsPhotoFill
+      const needsHwFill = modelChanged || needsPhotoFill
       const heartbeatStale = !Number.isFinite(prevHbMs) || Date.now() - prevHbMs >= 110_000
 
       if (heartbeatStale || telemetryChanged || needsHwFill) {
@@ -202,8 +203,12 @@ export async function POST(request: Request) {
           last_ip: ip,
           updated_at: nowIso,
         }
-        if (!device.hardware_brand && inferredHw.brand) upd.hardware_brand = inferredHw.brand
-        if (!device.hardware_model && inferredHw.model) upd.hardware_model = inferredHw.model
+        if (inferredHw.brand && inferredHw.brand !== device.hardware_brand) {
+          upd.hardware_brand = inferredHw.brand
+        }
+        if (inferredHw.model && inferredHw.model !== device.hardware_model) {
+          upd.hardware_model = inferredHw.model
+        }
         if (needsPhotoFill && autoPhoto) upd.photo_url = autoPhoto
 
         await supabaseAdmin

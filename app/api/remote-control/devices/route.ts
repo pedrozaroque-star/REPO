@@ -20,11 +20,11 @@ import {
   getRemoteStoreDisplayName,
   isSafeHttpOrHttpsUrl,
   normalizeRemoteStoreCode,
-  resolveCatalogDevicePhotoUrl,
   sanitizePcWatchdogConfig,
   type RemoteDeviceType,
   type RemoteToolProvider,
 } from '@/lib/remote-control'
+import { resolveAutoInternetDevicePhoto } from '@/lib/remote-control-auto-photo'
 import { requireActiveAdmin, stripDeviceSecrets } from '@/lib/remote-control-server'
 
 export const dynamic = 'force-dynamic'
@@ -87,7 +87,7 @@ export async function POST(request: Request) {
         ? sanitizePcWatchdogConfig(body?.desiredConfig || DEFAULT_PC_WATCHDOG_CONFIG)
         : (body?.desiredConfig && typeof body.desiredConfig === 'object' ? body.desiredConfig : {})
 
-    const autoPhotoUrl = resolveCatalogDevicePhotoUrl({ deviceType })
+    const autoPhotoUrl = await resolveAutoInternetDevicePhoto({ deviceType })
 
     const { data, error } = await supabaseAdmin
       .from('remote_fleet_devices')

@@ -95,27 +95,6 @@ export async function PATCH(
         typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) || null : null
     }
 
-    if (body?.hardwareBrand !== undefined) {
-      updates.hardware_brand =
-        typeof body.hardwareBrand === 'string' ? body.hardwareBrand.trim().slice(0, 80) || null : null
-    }
-    if (body?.hardwareModel !== undefined) {
-      updates.hardware_model =
-        typeof body.hardwareModel === 'string' ? body.hardwareModel.trim().slice(0, 140) || null : null
-    }
-    if (body?.serialNumber !== undefined) {
-      updates.serial_number =
-        typeof body.serialNumber === 'string' ? body.serialNumber.trim().slice(0, 100) || null : null
-    }
-    if (body?.macAddress !== undefined) {
-      updates.mac_address =
-        typeof body.macAddress === 'string' ? body.macAddress.trim().slice(0, 48) || null : null
-    }
-    if (body?.cpuModel !== undefined) {
-      updates.cpu_model =
-        typeof body.cpuModel === 'string' ? body.cpuModel.trim().slice(0, 140) || null : null
-    }
-
     let watchdogSynced = false
     if (body?.desiredConfig && typeof body.desiredConfig === 'object') {
       if (existing.device_type === 'windows_pc') {

@@ -27,7 +27,6 @@ import { useLanguage } from '@/lib/i18n'
 import {
   Activity,
   BatteryCharging,
-  Camera,
   CheckCircle2,
   Copy,
   Cpu,
@@ -158,7 +157,6 @@ function RemoteControlContent() {
   const [psDevice, setPsDevice] = useState<FleetDeviceUI | null>(null)
   const [liveScreenDevice, setLiveScreenDevice] = useState<FleetDeviceUI | null>(null)
   const [photoLightboxDevice, setPhotoLightboxDevice] = useState<FleetDeviceUI | null>(null)
-  const [uploadingPhotoId, setUploadingPhotoId] = useState<string | null>(null)
   const [showAddModal, setShowAddModal] = useState(false)
 
   // Acciones masivas (15 sucursales)
@@ -348,34 +346,6 @@ function RemoteControlContent() {
       notify(err?.message || t('remoteControl.toast_error'), 'error')
     } finally {
       setSavingGlobal(false)
-    }
-  }
-
-  const handleQuickPhotoUpload = async (device: FleetDeviceUI, file: File | null) => {
-    if (!file) return
-    setUploadingPhotoId(device.id)
-    try {
-      const fd = new FormData()
-      fd.append('file', file)
-      const headers: Record<string, string> = {}
-      const token = typeof window !== 'undefined' ? localStorage.getItem('teg_token') : null
-      if (token && token !== 'null' && token !== 'undefined') {
-        headers['Authorization'] = `Bearer ${token}`
-      }
-      const res = await fetch(`/api/remote-control/devices/${device.id}/photo`, {
-        method: 'POST',
-        headers,
-        credentials: 'include',
-        body: fd,
-      })
-      const data = await res.json().catch(() => null)
-      if (!res.ok || !data?.success) throw new Error(data?.error || `HTTP ${res.status}`)
-      notify(t('remoteControl.asset_photo_uploaded'), 'success')
-      void fetchFleet(true)
-    } catch (err: any) {
-      notify(err?.message || t('remoteControl.toast_error'), 'error')
-    } finally {
-      setUploadingPhotoId(null)
     }
   }
 
@@ -696,50 +666,33 @@ function RemoteControlContent() {
                         </span>
                       </div>
 
-                      {/* Ficha Técnica del Dispositivo: Foto + Marca, Modelo, S/N e IP */}
+                      {/* Ficha Técnica Automática del Dispositivo: Foto de Internet + Marca, Modelo, S/N e IP */}
                       <div className="flex items-start gap-3 rounded-xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-2.5">
-                        {/* Foto del Dispositivo (clic para ampliar o subir foto en 1 toque) */}
+                        {/* Foto Oficial Automática (solo visualización, clic para ampliar) */}
                         {d.photo_url ? (
                           <button
                             type="button"
                             onClick={() => setPhotoLightboxDevice(d)}
-                            className="relative group w-16 h-16 rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 shrink-0 cursor-pointer"
+                            className="relative group w-16 h-16 rounded-xl overflow-hidden bg-white border border-slate-200 dark:border-slate-700 p-1 shrink-0 cursor-pointer flex items-center justify-center"
                             title={t('remoteControl.asset_photo')}
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img
                               src={d.photo_url}
-                              alt={d.display_name}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              alt={d.hardware_model || d.display_name}
+                              className="w-full h-full object-contain group-hover:scale-105 transition-transform"
                             />
                           </button>
                         ) : (
-                          <label
-                            className="w-16 h-16 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-500 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 flex flex-col items-center justify-center text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 shrink-0 cursor-pointer transition"
-                            title={t('remoteControl.asset_upload_photo')}
-                          >
-                            {uploadingPhotoId === d.id ? (
-                              <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                          <div className="w-16 h-16 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">
+                            {d.device_type === 'windows_pc' ? (
+                              <Monitor className="w-6 h-6" />
+                            ) : d.device_type === 'android_tablet' ? (
+                              <Tablet className="w-6 h-6" />
                             ) : (
-                              <>
-                                <Camera className="w-4 h-4" />
-                                <span className="text-[10px] font-bold mt-0.5">
-                                  {t('remoteControl.asset_add_photo')}
-                                </span>
-                              </>
+                              <Tv className="w-6 h-6" />
                             )}
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp"
-                              disabled={uploadingPhotoId === d.id}
-                              onChange={(e) => {
-                                const f = e.target.files?.[0] || null
-                                void handleQuickPhotoUpload(d, f)
-                                e.target.value = ''
-                              }}
-                              className="hidden"
-                            />
-                          </label>
+                          </div>
                         )}
 
                         {/* Marca, Modelo, S/N e IP */}
@@ -782,13 +735,7 @@ function RemoteControlContent() {
                                 <Copy className="w-2.5 h-2.5 shrink-0 opacity-70" />
                               </button>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfigDevice(d)}
-                                className="text-slate-400 hover:text-indigo-500 font-semibold mt-0.5 cursor-pointer"
-                              >
-                                —
-                              </button>
+                              <span className="text-slate-400 font-semibold block mt-0.5">—</span>
                             )}
                           </div>
                           <div className="min-w-0">
@@ -1795,17 +1742,9 @@ function RemoteControlContent() {
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = photoLightboxDevice
-                    setPhotoLightboxDevice(null)
-                    setConfigDevice(target)
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
-                >
-                  {t('remoteControl.asset_change_photo')}
-                </button>
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                  {t('remoteControl.asset_auto_badge')}
+                </span>
                 <button
                   type="button"
                   onClick={() => setPhotoLightboxDevice(null)}
@@ -1815,12 +1754,12 @@ function RemoteControlContent() {
                 </button>
               </div>
             </div>
-            <div className="bg-black flex items-center justify-center p-3">
+            <div className="bg-white flex items-center justify-center p-6">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={photoLightboxDevice.photo_url}
-                alt={photoLightboxDevice.display_name}
-                className="max-h-[75vh] w-auto object-contain rounded-lg"
+                alt={photoLightboxDevice.hardware_model || photoLightboxDevice.display_name}
+                className="max-h-[70vh] w-auto object-contain rounded-lg"
               />
             </div>
           </div>

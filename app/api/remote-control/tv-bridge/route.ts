@@ -23,10 +23,10 @@ import {
   getRemoteStoreDisplayName,
   normalizeRemoteStoreCode,
   parseHardwareFromWebClient,
-  resolveCatalogDevicePhotoUrl,
   sanitizePlainOverlayText,
   TV_COMMANDS,
 } from '@/lib/remote-control'
+import { resolveAutoInternetDevicePhoto } from '@/lib/remote-control-auto-photo'
 import {
   extractClientIp,
   truncateCommandOutput,
@@ -85,7 +85,7 @@ export async function POST(request: Request) {
 
     if (!device) {
       const storeName = getRemoteStoreDisplayName(storeCode)
-      const autoPhoto = resolveCatalogDevicePhotoUrl({
+      const autoPhoto = await resolveAutoInternetDevicePhoto({
         deviceType: 'tv_display',
         brand: inferredHw.brand,
         model: inferredHw.model,
@@ -123,13 +123,20 @@ export async function POST(request: Request) {
         last_ip: ip,
         updated_at: nowIso,
       }
-      if (!device.hardware_brand && inferredHw.brand) upd.hardware_brand = inferredHw.brand
-      if (!device.hardware_model && inferredHw.model) upd.hardware_model = inferredHw.model
-      if (!device.photo_storage_path) {
-        const autoPhoto = resolveCatalogDevicePhotoUrl({
+      const modelChanged =
+        (Boolean(inferredHw.brand) && inferredHw.brand !== device.hardware_brand) ||
+        (Boolean(inferredHw.model) && inferredHw.model !== device.hardware_model)
+      if (inferredHw.brand && inferredHw.brand !== device.hardware_brand) {
+        upd.hardware_brand = inferredHw.brand
+      }
+      if (inferredHw.model && inferredHw.model !== device.hardware_model) {
+        upd.hardware_model = inferredHw.model
+      }
+      if (!device.photo_url || modelChanged) {
+        const autoPhoto = await resolveAutoInternetDevicePhoto({
           deviceType: 'tv_display',
-          brand: device.hardware_brand || inferredHw.brand,
-          model: device.hardware_model || inferredHw.model,
+          brand: inferredHw.brand || device.hardware_brand,
+          model: inferredHw.model || device.hardware_model,
         })
         if (device.photo_url !== autoPhoto) upd.photo_url = autoPhoto
       }

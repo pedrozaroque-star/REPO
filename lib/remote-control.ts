@@ -383,42 +383,6 @@ export function parseHardwareFromWebClient(input: {
   return { brand: null, model: null }
 }
 
-const REMOTE_PHOTO_CATALOG_BASE =
-  'https://ywwwdcvgfculqmcfkihq.supabase.co/storage/v1/object/public/remote-device-photos/catalog'
-
-/**
- * Resuelve automáticamente la foto oficial de catálogo alojada en Supabase Storage
- * (`remote-device-photos/catalog/*.jpg`) según la Marca, Modelo y Tipo de equipo detectado.
- * Nunca sobrescribe fotos personalizadas subidas por Admin (`photo_storage_path != null`).
- */
-export function resolveCatalogDevicePhotoUrl(input: {
-  deviceType: RemoteDeviceType
-  brand?: string | null
-  model?: string | null
-}): string {
-  const hay = `${input.brand || ''} ${input.model || ''}`.toLowerCase()
-
-  if (input.deviceType === 'tv_display' || /tizen|webos|smart tv|samsung tv/.test(hay)) {
-    return `${REMOTE_PHOTO_CATALOG_BASE}/samsung-tv.jpg`
-  }
-  if (/chromebook|chromeos|chrome os/.test(hay)) {
-    return `${REMOTE_PHOTO_CATALOG_BASE}/chromebook.jpg`
-  }
-  if (/lenovo|a100|f0j6/.test(hay)) {
-    return `${REMOTE_PHOTO_CATALOG_BASE}/lenovo-a100.jpg`
-  }
-  if (/meswao|\bb3\b/.test(hay)) {
-    return `${REMOTE_PHOTO_CATALOG_BASE}/meswao-b3.jpg`
-  }
-  if (/kt1028|\bkt\d{3,}/.test(hay)) {
-    return `${REMOTE_PHOTO_CATALOG_BASE}/kt1028-tablet.jpg`
-  }
-  if (input.deviceType === 'windows_pc' || /windows|linux desktop/.test(hay)) {
-    return `${REMOTE_PHOTO_CATALOG_BASE}/windows-pc.jpg`
-  }
-  return `${REMOTE_PHOTO_CATALOG_BASE}/kt1028-tablet.jpg`
-}
-
 export interface RemoteFleetCommand {
   id: string
   device_id: string

@@ -13,11 +13,8 @@
 
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import {
-  REMOTE_AGENT_LATEST_VERSION,
-  resolveCatalogDevicePhotoUrl,
-  sanitizePcWatchdogConfig,
-} from '@/lib/remote-control'
+import { REMOTE_AGENT_LATEST_VERSION, sanitizePcWatchdogConfig } from '@/lib/remote-control'
+import { resolveAutoInternetDevicePhoto } from '@/lib/remote-control-auto-photo'
 import { authenticateWindowsAgent, extractClientIp } from '@/lib/remote-control-server'
 
 export const dynamic = 'force-dynamic'
@@ -68,12 +65,17 @@ export async function POST(request: Request) {
     if (hwCpu) updatePayload.cpu_model = hwCpu
     if (hwMac) updatePayload.mac_address = hwMac
 
-    // Foto de catálogo automática por modelo (nunca reemplaza fotos personalizadas con photo_storage_path)
-    if (!auth.device.photo_storage_path) {
-      const autoPhoto = resolveCatalogDevicePhotoUrl({
+    // Foto real automática desde internet por modelo (caché permanente en Supabase Storage)
+    const effectiveBrand = hwBrand || auth.device.hardware_brand
+    const effectiveModel = hwModel || auth.device.hardware_model
+    const modelChanged =
+      (hwBrand && hwBrand !== auth.device.hardware_brand) ||
+      (hwModel && hwModel !== auth.device.hardware_model)
+    if (!auth.device.photo_url || modelChanged) {
+      const autoPhoto = await resolveAutoInternetDevicePhoto({
         deviceType: 'windows_pc',
-        brand: hwBrand || auth.device.hardware_brand,
-        model: hwModel || auth.device.hardware_model,
+        brand: effectiveBrand,
+        model: effectiveModel,
       })
       if (auth.device.photo_url !== autoPhoto) {
         updatePayload.photo_url = autoPhoto
