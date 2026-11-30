@@ -101,7 +101,7 @@ type MenuItem = {
     badgeText?: string
     badgeIcon?: React.ReactNode
     badgePosition?: 'inline' | 'below'
-    badgeStyle?: 'default' | 'hazard-tape'
+    badgeStyle?: 'default' | 'hazard-tape' | 'beta'
     subItems?: {
         name: string
         path: string
@@ -294,15 +294,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     name: t('items.reports'),
                     plainName: 'Reportes',
                     path: '/ventas/reportes',
-                    icon: (
-                        <div className="relative inline-block">
-                            <TrendingUp size={20} />
-                            <span className="absolute -top-1 -right-2 flex h-2 w-2">
-                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                                <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
-                            </span>
-                        </div>
-                    ),
+                    icon: <TrendingUp size={20} />,
                     roles: ['manager', 'supervisor', 'admin'],
                     tooltip: language === 'en'
                         ? 'Consolidated sales reports, delivery channels, taxes, and payment methods (Reportes financieros consolidados)'
@@ -431,7 +423,6 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/admin/llamadas',
                     icon: <PhoneCall size={20} />,
                     roles: ['admin', 'supervisor', 'regional_manager', 'manager', 'gerente', 'asistente', 'assistant'],
-                    badgeText: 'new',
                     tooltip: t('home_hub.desc.phone_agent')
                 },
                 {
@@ -460,7 +451,8 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/training',
                     icon: <Sparkles size={20} />,
                     roles: ['manager', 'supervisor', 'admin', 'asistente'],
-                    badgeText: 'new',
+                    badgeText: 'BETA',
+                    badgeStyle: 'beta',
                     tooltip: language === 'en'
                         ? 'Interactive 4-day SOP training academy with real kitchen videos, neural male voiceover (Orus), exact oz portions, and temporary 4-day access codes'
                         : 'Academia interactiva de entrenamiento SOP en 4 días con videos reales, locutor masculino neural (Orus), gramajes en oz y códigos temporales de 4 días'
@@ -471,7 +463,6 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/admin/mantenimiento',
                     icon: <Wrench size={20} />,
                     roles: ['asistente', 'manager', 'supervisor', 'admin'],
-                    badgeIcon: <HazardTapeIcon size={16} />,
                     tooltip: language === 'en'
                         ? 'Vendor service visits, equipment repairs, and technical photo evidence log'
                         : 'Registro de visitas de técnicos, reparaciones de equipos y evidencias fotográficas de proveedores'
@@ -528,7 +519,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     plainName: 'Reporte Teórico vs. Físico',
                     path: '/admin/food-cost/teorico-vs-fisico',
                     icon: <BarChart3 size={20} />,
-                    badgeText: 'NEW',
+                    badgeText: 'new',
                     roles: ['admin', 'manager', 'supervisor'],
                     tooltip: t('descriptions.theoretical_vs_physical')
                 },
@@ -610,31 +601,25 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                         : 'Programación inteligente y control de descansos/comidas según norma laboral'
                 },
                 {
-                    name: (
-                        <div className="flex items-center gap-2">
-                            <span>{t('items.my_schedule')}</span>
-                            <span className="text-[10px] bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 border border-purple-300 dark:border-purple-700 px-1.5 py-0.5 rounded font-black tracking-widest">BETA</span>
-                        </div>
-                    ),
+                    name: t('items.my_schedule'),
                     plainName: 'Mi Horario',
                     path: '/mis-horarios',
                     icon: <CalendarCheck size={20} />,
                     roles: ['asistente', 'manager', 'supervisor', 'admin'],
+                    badgeText: 'BETA',
+                    badgeStyle: 'beta',
                     tooltip: language === 'en'
                         ? '[BETA - Testing] Individual view of assigned work shifts and attendance records (Consulta de turnos en pruebas)'
                         : '[BETA - En Pruebas] Consulta individual de turnos de trabajo asignados y registro de asistencias'
                 },
                 {
-                    name: (
-                        <div className="flex items-center gap-2">
-                            <span>{t('items.self_scheduling')}</span>
-                            <span className="text-[10px] bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 border border-purple-300 dark:border-purple-700 px-1.5 py-0.5 rounded font-black tracking-widest">BETA</span>
-                        </div>
-                    ),
+                    name: t('items.self_scheduling'),
                     plainName: 'Auto-Schedule',
                     path: '/gestion/auto-schedule',
                     icon: <UserCog size={20} />,
                     roles: ['supervisor', 'admin'],
+                    badgeText: 'BETA',
+                    badgeStyle: 'beta',
                     tooltip: language === 'en'
                         ? '[BETA - Testing] AI-powered automatic labor scheduling (Generador de turnos AI en pruebas)'
                         : '[BETA - En Pruebas] Generación automática de horarios óptimos mediante inteligencia artificial'
@@ -662,7 +647,6 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/contabilidad',
                     icon: <Calculator size={20} />,
                     roles: ['admin'],
-                    badgeText: 'new',
                     tooltip: language === 'en'
                         ? 'Daily sales journal entries for QuickBooks — replaces Cohesion (Pólizas de ventas diarias)'
                         : 'Pólizas de ventas diarias para QuickBooks — reemplaza Cohesion ($450/mes)'
@@ -673,7 +657,6 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/admin/crear-bills',
                     icon: <Receipt size={20} />,
                     roles: ['admin'],
-                    badgeText: 'new',
                     tooltip: language === 'en'
                         ? 'Automatic synchronization and Bill creation from Warehouse Invoices in QuickBooks Online'
                         : 'Sincronización y creación automática de Bills desde Invoices de Bodega en QuickBooks'
@@ -684,7 +667,6 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/admin/conciliar-delivery',
                     icon: <ShieldCheck size={20} />,
                     roles: ['admin', 'supervisor'],
-                    badgeText: 'new',
                     tooltip: language === 'en'
                         ? 'Order-by-order reconciliation, bank payouts, Sales Tax rules, and disputes between Toast POS and DoorDash, Uber Eats & Grubhub'
                         : 'Conciliación orden por orden, cortes bancarios, Sales Tax y disputas entre Toast POS y DoorDash, Uber Eats y Grubhub'
@@ -695,7 +677,6 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/admin/contabilidad-externa',
                     icon: <DollarSign size={20} />,
                     roles: ['admin'],
-                    badgeText: 'new',
                     tooltip: language === 'en'
                         ? 'Exclusive module for Raquel, Roberto & Roque: 8 Companies, Checks, Deposits, Inflows, Outflows & CPA Reports'
                         : 'Módulo exclusivo Raquel, Roberto y Roque: 8 Empresas, Cheques, Depósitos, Entradas, Salidas y Reportes para Contadora'
@@ -706,7 +687,8 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/admin/ronos',
                     icon: <Clock size={20} />,
                     roles: ['admin'],
-                    badgeIcon: <HazardTapeIcon size={16} />,
+                    badgeText: 'BETA',
+                    badgeStyle: 'beta',
                     tooltip: language === 'en'
                         ? 'Live timecard audit, time clock camera photos, meal penalty leakage & 15-store compliance (Auditoría de ponchadas, fotos y multas Cingular HR)'
                         : 'Auditoría en vivo de ponchadas, fotos de reloj checador, penalizaciones de lunch y cumplimiento Cingular HR'
@@ -795,7 +777,8 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     icon: <Smartphone size={20} />,
                     roles: ['asistente', 'manager', 'supervisor', 'admin'],
                     openInNewTab: true,
-                    badgeIcon: <HazardTapeIcon size={16} />,
+                    badgeText: 'BETA',
+                    badgeStyle: 'beta',
                     tooltip: language === 'en'
                         ? 'Opens in a new tab: Customer mobile ordering app preview and menu consultation (App móvil de pedidos y consulta para clientes)'
                         : 'Abre en nueva pestaña: Consulta y vista previa de la app móvil de pedidos para clientes'
@@ -838,6 +821,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/admin/control-remoto',
                     icon: <Monitor size={20} />,
                     roles: ['admin'],
+                    badgeText: 'new',
                     tooltip: language === 'en'
                         ? 'Remote control of Windows PCs, Android tablets, and Menu TVs across all 15 stores (Action1 + TEG Watchdog)'
                         : 'Control remoto de PCs Windows, tabletas Android y TVs de las 15 sucursales (Action1 + TEG Watchdog)'
@@ -1030,8 +1014,9 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
     const renderNavItem = (item: MenuItem, groupId: string, isMobile: boolean = false) => {
         const isActive = isSidebarItemActive(item, pathname, allMenuPaths)
         const colors = GROUP_COLORS[groupId] || GROUP_COLORS.operaciones
-        const isBuildingBadge = item.path === '/admin/mantenimiento' || item.path === '/admin/ronos' || item.path === '/app' || item.path === '/gavilan-pos' || Boolean(item.badgeIcon)
-        const hasNewBadge = item.badgeText === 'new' || item.path === '/basecamp' || item.path === '/admin/compras/viele' || item.path === '/order-ready-board' || item.path === '/nueva-web' || item.path === '/admin/blindaje-delivery' || item.path === '/admin/crear-bills' || item.path === '/contabilidad'
+        const isBuildingBadge = item.badgeStyle === 'hazard-tape' || item.path === '/gavilan-pos' || Boolean(item.badgeIcon)
+        const isBetaBadge = item.badgeStyle === 'beta' || String(item.badgeText || '').toUpperCase() === 'BETA'
+        const hasNewBadge = String(item.badgeText || '').toLowerCase() === 'new'
         const badgeText = item.badgeText || (hasNewBadge ? 'new' : null)
         const labelStr = typeof item.name === 'string' ? item.name : (item.plainName || '')
         const badgePosition = item.badgePosition || (isBuildingBadge && labelStr.length > 22 ? 'below' : 'inline')
@@ -1039,7 +1024,9 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
         const hasAnyBadge = Boolean(badgeText || badgeIcon)
         const badgeBubbleClass = isBuildingBadge
             ? 'bg-amber-500/20 dark:bg-amber-500/25 border-amber-500/40 text-amber-900 dark:text-amber-200 px-1.5 py-1'
-            : 'bg-blue-600 dark:bg-blue-500 border-blue-400/30 text-white text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5'
+            : isBetaBadge
+                ? 'bg-purple-100 dark:bg-purple-950/60 border-purple-300 dark:border-purple-700 text-purple-600 dark:text-purple-400 text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5'
+                : 'bg-blue-600 dark:bg-blue-500 border-blue-400/30 text-white text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5'
 
         if (item.subItems && item.subItems.length > 0) {
             const isSubOpen = Boolean(expandedSubItems[item.path])
@@ -1101,7 +1088,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                             </div>
                         ) : (
                             hasAnyBadge && (
-                                <span className={`absolute top-1.5 right-1.5 w-2 h-2 ${hasNewBadge ? 'bg-blue-500' : 'bg-amber-500'} rounded-full shadow-sm animate-ping new-badge-animated`} />
+                                <span className={`absolute top-1.5 right-1.5 w-2 h-2 ${hasNewBadge ? 'bg-blue-500' : isBetaBadge ? 'bg-purple-500' : 'bg-amber-500'} rounded-full shadow-sm animate-ping new-badge-animated`} />
                             )
                         )}
                     </button>
@@ -1229,7 +1216,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     </div>
                 ) : (
                     hasAnyBadge && (
-                        <span className={`absolute top-1.5 right-1.5 w-2 h-2 ${hasNewBadge ? 'bg-blue-500' : 'bg-amber-500'} rounded-full shadow-sm animate-ping new-badge-animated`} />
+                        <span className={`absolute top-1.5 right-1.5 w-2 h-2 ${hasNewBadge ? 'bg-blue-500' : isBetaBadge ? 'bg-purple-500' : 'bg-amber-500'} rounded-full shadow-sm animate-ping new-badge-animated`} />
                     )
                 )}
 

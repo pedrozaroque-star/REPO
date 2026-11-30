@@ -505,15 +505,7 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
           appTileBg: 'bg-gradient-to-br from-orange-500 to-red-600',
           iconColorClass:
             'bg-orange-500/10 text-orange-600 dark:bg-orange-500/20 dark:text-orange-400 border-orange-500/20',
-          renderIcon: (size = 20) => (
-            <span className="relative inline-flex items-center justify-center">
-              <TrendingUp size={size} />
-              <span className="absolute -top-1 -right-1.5 flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500" />
-              </span>
-            </span>
-          ),
+          renderIcon: (size = 20) => <TrendingUp size={size} />,
           roles: ['manager', 'supervisor', 'admin'],
         },
         {
@@ -588,8 +580,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-sky-500/15 text-[#1d7db5] dark:bg-sky-500/20 dark:text-sky-400 border-sky-500/30',
           renderIcon: (size = 20) => <BasecampIcon size={size} />,
           roles: ['manager', 'supervisor', 'admin', 'asistente', 'basecamp'],
-          badgeType: 'new',
-          badgeLabel: 'new',
         },
         {
           id: 'manager',
@@ -655,8 +645,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400 border-emerald-500/20',
           renderIcon: (size = 20) => <ShieldCheck size={size} />,
           roles: ['admin', 'manager', 'supervisor', 'asistente'],
-          badgeType: 'new',
-          badgeLabel: 'new',
         },
         {
           id: 'order_ready_board',
@@ -670,8 +658,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-red-500/10 text-red-600 dark:bg-red-500/20 dark:text-red-400 border-red-500/20',
           renderIcon: (size = 20) => <Bell size={size} />,
           roles: ['asistente', 'manager', 'supervisor', 'admin'],
-          badgeType: 'new',
-          badgeLabel: 'new',
         },
         {
           id: 'phone_agent',
@@ -693,8 +679,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'asistente',
             'assistant',
           ],
-          badgeType: 'new',
-          badgeLabel: 'new',
         },
         {
           id: 'safe',
@@ -734,8 +718,8 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-red-600/15 text-[#DA291C] dark:bg-red-500/20 dark:text-red-400 border-red-500/30',
           renderIcon: (size = 20) => <Sparkles size={size} />,
           roles: ['manager', 'supervisor', 'admin', 'asistente'],
-          badgeType: 'new',
-          badgeLabel: 'new',
+          badgeType: 'beta',
+          badgeLabel: 'BETA',
         },
         {
           id: 'maintenance',
@@ -749,7 +733,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-yellow-500/15 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400 border-yellow-500/30',
           renderIcon: (size = 20) => <Wrench size={size} />,
           roles: ['asistente', 'manager', 'supervisor', 'admin'],
-          badgeType: 'building',
         },
       ],
     },
@@ -784,8 +767,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20',
           renderIcon: (size = 20) => <Package size={size} />,
           roles: ['admin', 'manager', 'supervisor'],
-          badgeType: 'new',
-          badgeLabel: 'new',
         },
         {
           id: 'uniforms_control',
@@ -812,6 +793,21 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400 border-emerald-500/20',
           renderIcon: (size = 20) => <TrendingUp size={size} />,
           roles: ['admin', 'manager', 'supervisor'],
+        },
+        {
+          id: 'theoretical_vs_physical',
+          title: t('items.theoretical_vs_physical'),
+          shortTitle: compactShortTitle(t('items.theoretical_vs_physical')),
+          description: t('descriptions.theoretical_vs_physical'),
+          path: '/admin/food-cost/teorico-vs-fisico',
+          groupId: 'inventario',
+          appTileBg: 'bg-gradient-to-br from-blue-600 to-indigo-700',
+          iconColorClass:
+            'bg-blue-500/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 border-blue-500/20',
+          renderIcon: (size = 20) => <BarChart3 size={size} />,
+          roles: ['admin', 'manager', 'supervisor'],
+          badgeType: 'new',
+          badgeLabel: 'NEW',
         },
         {
           id: 'supplier_prices',
@@ -975,8 +971,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20',
           renderIcon: (size = 20) => <Calculator size={size} />,
           roles: ['admin'],
-          badgeType: 'new',
-          badgeLabel: 'NEW',
         },
         {
           id: 'create_bills',
@@ -990,8 +984,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-blue-500/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 border-blue-500/20',
           renderIcon: (size = 20) => <Receipt size={size} />,
           roles: ['admin'],
-          badgeType: 'new',
-          badgeLabel: 'NEW',
         },
         {
           id: 'conciliar_delivery',
@@ -1005,8 +997,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
           renderIcon: (size = 20) => <ShieldCheck size={size} />,
           roles: ['admin', 'supervisor'],
-          badgeType: 'new',
-          badgeLabel: 'NEW',
         },
         {
           id: 'external_accounting',
@@ -1020,8 +1010,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 border-emerald-500/30',
           renderIcon: (size = 20) => <DollarSign size={size} />,
           roles: ['admin'],
-          badgeType: 'new',
-          badgeLabel: 'NEW',
         },
         {
           id: 'ronos',
@@ -1035,7 +1023,8 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
           renderIcon: (size = 20) => <Clock size={size} />,
           roles: ['admin'],
-          badgeType: 'building',
+          badgeType: 'beta',
+          badgeLabel: 'BETA',
         },
         {
           id: 'miles_finance',
@@ -1135,8 +1124,6 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
           renderIcon: (size = 20) => <Globe size={size} />,
           roles: ['asistente', 'manager', 'supervisor', 'admin'],
-          badgeType: 'new',
-          badgeLabel: 'new',
         },
         {
           id: 'customer_app',
@@ -1150,7 +1137,8 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-rose-500/10 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400 border-rose-500/20',
           renderIcon: (size = 20) => <Smartphone size={size} />,
           roles: ['asistente', 'manager', 'supervisor', 'admin'],
-          badgeType: 'building',
+          badgeType: 'beta',
+          badgeLabel: 'BETA',
         },
         {
           id: 'gavilan_pos',
@@ -1205,6 +1193,8 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
           renderIcon: (size = 20) => <Monitor size={size} />,
           roles: ['admin'],
+          badgeType: 'new',
+          badgeLabel: 'NEW',
         },
       ],
     },

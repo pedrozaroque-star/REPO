@@ -287,15 +287,7 @@ function InicioHubContent() {
                     title: t('items.reports'),
                     description: t('home_hub.desc.reports'),
                     path: '/ventas/reportes',
-                    icon: (
-                        <div className="relative inline-block">
-                            <TrendingUp size={20} />
-                            <span className="absolute -top-1 -right-1.5 flex h-2 w-2">
-                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                                <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
-                            </span>
-                        </div>
-                    ),
+                    icon: <TrendingUp size={20} />,
                     iconColorClass: 'bg-orange-500/10 text-orange-600 dark:bg-orange-500/20 dark:text-orange-400 border-orange-500/20',
                     roles: ['manager', 'supervisor', 'admin'],
                 },
@@ -351,8 +343,6 @@ function InicioHubContent() {
                     icon: <BasecampIcon size={20} />,
                     iconColorClass: 'bg-sky-500/15 text-[#1d7db5] dark:bg-sky-500/20 dark:text-sky-400 border-sky-500/30',
                     roles: ['manager', 'supervisor', 'admin', 'asistente', 'basecamp'],
-                    badgeType: 'new',
-                    badgeLabel: 'new',
                 },
                 {
                     id: 'manager',
@@ -398,8 +388,6 @@ function InicioHubContent() {
                     icon: <ShieldCheck size={20} />,
                     iconColorClass: 'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400 border-emerald-500/20',
                     roles: ['admin', 'manager', 'supervisor', 'asistente'],
-                    badgeType: 'new',
-                    badgeLabel: 'new',
                 },
                 {
                     id: 'order_ready_board',
@@ -409,8 +397,6 @@ function InicioHubContent() {
                     icon: <Bell size={20} />,
                     iconColorClass: 'bg-red-500/10 text-red-600 dark:bg-red-500/20 dark:text-red-400 border-red-500/20',
                     roles: ['asistente', 'manager', 'supervisor', 'admin'],
-                    badgeType: 'new',
-                    badgeLabel: 'new',
                 },
                 {
                     id: 'phone_agent',
@@ -420,8 +406,6 @@ function InicioHubContent() {
                     icon: <PhoneCall size={20} />,
                     iconColorClass: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
                     roles: ['admin', 'supervisor', 'regional_manager', 'manager', 'gerente', 'asistente', 'assistant'],
-                    badgeType: 'new',
-                    badgeLabel: 'new',
                 },
                 {
                     id: 'safe',
@@ -449,8 +433,8 @@ function InicioHubContent() {
                     icon: <Sparkles size={20} />,
                     iconColorClass: 'bg-red-600/15 text-[#DA291C] dark:bg-red-500/20 dark:text-red-400 border-red-500/30',
                     roles: ['manager', 'supervisor', 'admin', 'asistente'],
-                    badgeType: 'new',
-                    badgeLabel: 'new',
+                    badgeType: 'beta',
+                    badgeLabel: 'BETA',
                 },
                 {
                     id: 'maintenance',
@@ -460,7 +444,6 @@ function InicioHubContent() {
                     icon: <Wrench size={20} />,
                     iconColorClass: 'bg-yellow-500/15 text-yellow-700 dark:bg-yellow-500/20 dark:text-yellow-400 border-yellow-500/30',
                     roles: ['asistente', 'manager', 'supervisor', 'admin'],
-                    badgeType: 'building',
                 },
             ],
         },
@@ -487,8 +470,6 @@ function InicioHubContent() {
                     icon: <Package size={20} />,
                     iconColorClass: 'bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20',
                     roles: ['admin', 'manager', 'supervisor'],
-                    badgeType: 'new',
-                    badgeLabel: 'new',
                 },
                 {
                     id: 'uniforms_control',
@@ -507,6 +488,17 @@ function InicioHubContent() {
                     icon: <TrendingUp size={20} />,
                     iconColorClass: 'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400 border-emerald-500/20',
                     roles: ['admin', 'manager', 'supervisor'],
+                },
+                {
+                    id: 'theoretical_vs_physical',
+                    title: t('items.theoretical_vs_physical'),
+                    description: t('descriptions.theoretical_vs_physical'),
+                    path: '/admin/food-cost/teorico-vs-fisico',
+                    icon: <BarChart3 size={20} />,
+                    iconColorClass: 'bg-blue-500/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 border-blue-500/20',
+                    roles: ['admin', 'manager', 'supervisor'],
+                    badgeType: 'new',
+                    badgeLabel: 'NEW',
                 },
                 {
                     id: 'supplier_prices',
@@ -626,8 +618,6 @@ function InicioHubContent() {
                     icon: <Calculator size={20} />,
                     iconColorClass: 'bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20',
                     roles: ['admin'],
-                    badgeType: 'new',
-                    badgeLabel: 'NEW',
                 },
                 {
                     id: 'create_bills',
@@ -637,8 +627,6 @@ function InicioHubContent() {
                     icon: <Receipt size={20} />,
                     iconColorClass: 'bg-blue-500/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 border-blue-500/20',
                     roles: ['admin'],
-                    badgeType: 'new',
-                    badgeLabel: 'NEW',
                 },
                 {
                     id: 'conciliar_delivery',
@@ -648,8 +636,6 @@ function InicioHubContent() {
                     icon: <ShieldCheck size={20} />,
                     iconColorClass: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
                     roles: ['admin', 'supervisor'],
-                    badgeType: 'new',
-                    badgeLabel: 'NEW',
                 },
                 {
                     id: 'external_accounting',
@@ -659,8 +645,6 @@ function InicioHubContent() {
                     icon: <DollarSign size={20} />,
                     iconColorClass: 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 border-emerald-500/30',
                     roles: ['admin'],
-                    badgeType: 'new',
-                    badgeLabel: 'NEW',
                 },
                 {
                     id: 'ronos',
@@ -670,7 +654,8 @@ function InicioHubContent() {
                     icon: <Clock size={20} />,
                     iconColorClass: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
                     roles: ['admin'],
-                    badgeType: 'building',
+                    badgeType: 'beta',
+                    badgeLabel: 'BETA',
                 },
                 {
                     id: 'miles_finance',
@@ -742,8 +727,6 @@ function InicioHubContent() {
                     icon: <Globe size={20} />,
                     iconColorClass: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
                     roles: ['asistente', 'manager', 'supervisor', 'admin'],
-                    badgeType: 'new',
-                    badgeLabel: 'new',
                 },
                 {
                     id: 'customer_app',
@@ -753,7 +736,8 @@ function InicioHubContent() {
                     icon: <Smartphone size={20} />,
                     iconColorClass: 'bg-rose-500/10 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400 border-rose-500/20',
                     roles: ['asistente', 'manager', 'supervisor', 'admin'],
-                    badgeType: 'building',
+                    badgeType: 'beta',
+                    badgeLabel: 'BETA',
                 },
                 {
                     id: 'gavilan_pos',
@@ -792,6 +776,8 @@ function InicioHubContent() {
                     icon: <Monitor size={20} />,
                     iconColorClass: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
                     roles: ['admin'],
+                    badgeType: 'new',
+                    badgeLabel: 'NEW',
                 },
             ],
         },
@@ -904,6 +890,12 @@ function InicioHubContent() {
             0
         )
     }, [roleFilteredGroups])
+
+    useEffect(() => {
+        if (activeCategory === 'new' && newModulesCount === 0) {
+            setActiveCategory('all')
+        }
+    }, [activeCategory, newModulesCount])
 
     const firstName = user?.name?.split(' ')[0] || 'Usuario'
 
