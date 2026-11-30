@@ -27,7 +27,9 @@ import { useLanguage } from '@/lib/i18n'
 import {
   Activity,
   BatteryCharging,
+  Camera,
   CheckCircle2,
+  Copy,
   Cpu,
   ExternalLink,
   HardDrive,
@@ -55,6 +57,7 @@ import {
   Wifi,
   WifiOff,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react'
 import {
@@ -154,6 +157,8 @@ function RemoteControlContent() {
   const [configDevice, setConfigDevice] = useState<FleetDeviceUI | null>(null)
   const [psDevice, setPsDevice] = useState<FleetDeviceUI | null>(null)
   const [liveScreenDevice, setLiveScreenDevice] = useState<FleetDeviceUI | null>(null)
+  const [photoLightboxDevice, setPhotoLightboxDevice] = useState<FleetDeviceUI | null>(null)
+  const [uploadingPhotoId, setUploadingPhotoId] = useState<string | null>(null)
   const [showAddModal, setShowAddModal] = useState(false)
 
   // Acciones masivas (15 sucursales)
@@ -346,6 +351,34 @@ function RemoteControlContent() {
     }
   }
 
+  const handleQuickPhotoUpload = async (device: FleetDeviceUI, file: File | null) => {
+    if (!file) return
+    setUploadingPhotoId(device.id)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const headers: Record<string, string> = {}
+      const token = typeof window !== 'undefined' ? localStorage.getItem('teg_token') : null
+      if (token && token !== 'null' && token !== 'undefined') {
+        headers['Authorization'] = `Bearer ${token}`
+      }
+      const res = await fetch(`/api/remote-control/devices/${device.id}/photo`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: fd,
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success) throw new Error(data?.error || `HTTP ${res.status}`)
+      notify(t('remoteControl.asset_photo_uploaded'), 'success')
+      void fetchFleet(true)
+    } catch (err: any) {
+      notify(err?.message || t('remoteControl.toast_error'), 'error')
+    } finally {
+      setUploadingPhotoId(null)
+    }
+  }
+
   const filteredDevices = useMemo(() => {
     const q = searchTerm.trim().toLowerCase()
     return devices.filter((d) => {
@@ -361,6 +394,11 @@ function RemoteControlContent() {
           d.display_name,
           d.device_key,
           d.last_ip || '',
+          d.hardware_brand || '',
+          d.hardware_model || '',
+          d.serial_number || '',
+          d.mac_address || '',
+          d.cpu_model || '',
           d.telemetry?.hostname || '',
           d.telemetry?.localIp || '',
         ]
@@ -656,6 +694,126 @@ function RemoteControlContent() {
                           <StatusIcon className="w-3 h-3" />
                           <span>{statusBadge.label}</span>
                         </span>
+                      </div>
+
+                      {/* Ficha Técnica del Dispositivo: Foto + Marca, Modelo, S/N e IP */}
+                      <div className="flex items-start gap-3 rounded-xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-2.5">
+                        {/* Foto del Dispositivo (clic para ampliar o subir foto en 1 toque) */}
+                        {d.photo_url ? (
+                          <button
+                            type="button"
+                            onClick={() => setPhotoLightboxDevice(d)}
+                            className="relative group w-16 h-16 rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 shrink-0 cursor-pointer"
+                            title={t('remoteControl.asset_photo')}
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={d.photo_url}
+                              alt={d.display_name}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                          </button>
+                        ) : (
+                          <label
+                            className="w-16 h-16 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-500 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 flex flex-col items-center justify-center text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 shrink-0 cursor-pointer transition"
+                            title={t('remoteControl.asset_upload_photo')}
+                          >
+                            {uploadingPhotoId === d.id ? (
+                              <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                            ) : (
+                              <>
+                                <Camera className="w-4 h-4" />
+                                <span className="text-[10px] font-bold mt-0.5">
+                                  {t('remoteControl.asset_add_photo')}
+                                </span>
+                              </>
+                            )}
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              disabled={uploadingPhotoId === d.id}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0] || null
+                                void handleQuickPhotoUpload(d, f)
+                                e.target.value = ''
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        )}
+
+                        {/* Marca, Modelo, S/N e IP */}
+                        <div className="flex-1 min-w-0 grid grid-cols-2 gap-x-2.5 gap-y-1 text-[11px]">
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block leading-none">
+                              {t('remoteControl.asset_brand')}
+                            </span>
+                            <span className="font-bold text-slate-800 dark:text-slate-100 truncate block mt-0.5">
+                              {d.hardware_brand || tel.hardwareBrand || '—'}
+                            </span>
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block leading-none">
+                              {t('remoteControl.asset_model')}
+                            </span>
+                            <span
+                              className="font-bold text-slate-800 dark:text-slate-100 truncate block mt-0.5"
+                              title={d.hardware_model || tel.hardwareModel || ''}
+                            >
+                              {d.hardware_model || tel.hardwareModel || '—'}
+                            </span>
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block leading-none">
+                              {t('remoteControl.asset_serial')}
+                            </span>
+                            {d.serial_number || tel.serialNumber ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const sn = d.serial_number || tel.serialNumber || ''
+                                  navigator.clipboard?.writeText(sn).catch(() => {})
+                                  notify(t('remoteControl.asset_sn_copied'), 'success')
+                                }}
+                                className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700 dark:text-indigo-300 hover:underline mt-0.5 max-w-full cursor-pointer"
+                                title={d.serial_number || tel.serialNumber || ''}
+                              >
+                                <span className="truncate">{d.serial_number || tel.serialNumber}</span>
+                                <Copy className="w-2.5 h-2.5 shrink-0 opacity-70" />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfigDevice(d)}
+                                className="text-slate-400 hover:text-indigo-500 font-semibold mt-0.5 cursor-pointer"
+                              >
+                                —
+                              </button>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block leading-none">
+                              {t('remoteControl.asset_ip')}
+                            </span>
+                            <span
+                              className="font-mono font-bold text-slate-700 dark:text-slate-200 truncate block mt-0.5"
+                              title={[
+                                tel.localIp ? `${t('remoteControl.asset_ip_local')}: ${tel.localIp}` : '',
+                                d.last_ip && d.last_ip !== '::1' && d.last_ip !== 'unknown'
+                                  ? `${t('remoteControl.asset_ip_public')}: ${d.last_ip}`
+                                  : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' | ')}
+                            >
+                              {tel.localIp
+                                ? tel.localIp
+                                : d.last_ip && d.last_ip !== '::1' && d.last_ip !== 'unknown'
+                                  ? d.last_ip
+                                  : '—'}
+                            </span>
+                          </div>
+                        </div>
                       </div>
 
                       {/* Estado cruzado con Order Ready Speaker (en vivo en las 15 sucursales) */}
@@ -1613,6 +1771,61 @@ function RemoteControlContent() {
         onSendQuickCommand={sendSingleCommand}
         notify={notify}
       />
+      {photoLightboxDevice && photoLightboxDevice.photo_url && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4"
+          onClick={() => setPhotoLightboxDevice(null)}
+        >
+          <div
+            className="max-w-3xl w-full rounded-2xl bg-slate-900 border border-slate-700 overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 text-white">
+              <div className="min-w-0">
+                <h3 className="text-sm font-black truncate">{photoLightboxDevice.display_name}</h3>
+                <p className="text-[11px] text-slate-400 font-mono truncate">
+                  {[
+                    photoLightboxDevice.hardware_brand,
+                    photoLightboxDevice.hardware_model,
+                    photoLightboxDevice.serial_number ? `S/N: ${photoLightboxDevice.serial_number}` : null,
+                    photoLightboxDevice.telemetry?.localIp || photoLightboxDevice.last_ip,
+                  ]
+                    .filter(Boolean)
+                    .join(' • ')}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = photoLightboxDevice
+                    setPhotoLightboxDevice(null)
+                    setConfigDevice(target)
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  {t('remoteControl.asset_change_photo')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPhotoLightboxDevice(null)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="bg-black flex items-center justify-center p-3">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={photoLightboxDevice.photo_url}
+                alt={photoLightboxDevice.display_name}
+                className="max-h-[75vh] w-auto object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

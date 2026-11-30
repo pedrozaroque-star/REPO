@@ -22,6 +22,7 @@ import {
   buildDeviceKey,
   getRemoteStoreDisplayName,
   normalizeRemoteStoreCode,
+  parseHardwareFromWebClient,
   sanitizePlainOverlayText,
   TV_COMMANDS,
 } from '@/lib/remote-control'
@@ -62,7 +63,7 @@ export async function POST(request: Request) {
 
     let { data: device, error: findErr } = await supabaseAdmin
       .from('remote_fleet_devices')
-      .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at')
+      .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model')
       .eq('device_key', deviceKey)
       .maybeSingle()
 
@@ -79,6 +80,8 @@ export async function POST(request: Request) {
       userAgent: typeof rawTel.userAgent === 'string' ? rawTel.userAgent.slice(0, 220) : null,
     }
 
+    const inferredHw = parseHardwareFromWebClient({ userAgent: safeTelemetry.userAgent })
+
     if (!device) {
       const storeName = getRemoteStoreDisplayName(storeCode)
       const { data: created, error: insErr } = await supabaseAdmin
@@ -91,13 +94,15 @@ export async function POST(request: Request) {
           display_name: `${storeName} — TV Pantalla ${screenNumber}`,
           enrollment_status: 'enrolled',
           remote_tool_provider: 'none',
+          hardware_brand: inferredHw.brand,
+          hardware_model: inferredHw.model,
           desired_config: { screenNumber, blackoutMode: false, overlayMessage: null },
           telemetry: safeTelemetry,
           last_heartbeat_at: nowIso,
           last_ip: ip,
           updated_at: nowIso,
         })
-        .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at')
+        .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model')
         .single()
 
       if (insErr) throw insErr
@@ -105,14 +110,18 @@ export async function POST(request: Request) {
     } else if (device.enrollment_status === 'revoked') {
       return NextResponse.json({ success: true, commands: [], state: {} })
     } else if (action === 'sync') {
+      const upd: Record<string, any> = {
+        telemetry: { ...(device.telemetry || {}), ...safeTelemetry },
+        last_heartbeat_at: nowIso,
+        last_ip: ip,
+        updated_at: nowIso,
+      }
+      if (!device.hardware_brand && inferredHw.brand) upd.hardware_brand = inferredHw.brand
+      if (!device.hardware_model && inferredHw.model) upd.hardware_model = inferredHw.model
+
       await supabaseAdmin
         .from('remote_fleet_devices')
-        .update({
-          telemetry: { ...(device.telemetry || {}), ...safeTelemetry },
-          last_heartbeat_at: nowIso,
-          last_ip: ip,
-          updated_at: nowIso,
-        })
+        .update(upd)
         .eq('id', device.id)
     }
 

@@ -106,8 +106,11 @@ function resolveCurrentTabletStoreCode(role: 'prep_tablet' | 'delivery_tablet'):
 async function collectClientTelemetry(pathname: string): Promise<Record<string, any>> {
   let batteryPct: number | null = null
   let isCharging: boolean | null = null
+  let clientHintsModel: string | null = null
+  let clientHintsPlatform: string | null = null
+  let clientHintsPlatformVersion: string | null = null
+  const nav = typeof navigator !== 'undefined' ? (navigator as any) : null
   try {
-    const nav = navigator as any
     if (typeof nav?.getBattery === 'function') {
       const bat = await nav.getBattery()
       if (bat && typeof bat.level === 'number') {
@@ -117,6 +120,26 @@ async function collectClientTelemetry(pathname: string): Promise<Record<string, 
     }
   } catch {
     // Battery API not supported
+  }
+  try {
+    if (typeof nav?.userAgentData?.getHighEntropyValues === 'function') {
+      const hints = await nav.userAgentData.getHighEntropyValues([
+        'model',
+        'platform',
+        'platformVersion',
+      ])
+      if (hints?.model && typeof hints.model === 'string') {
+        clientHintsModel = hints.model.trim().slice(0, 80) || null
+      }
+      if (hints?.platform && typeof hints.platform === 'string') {
+        clientHintsPlatform = hints.platform.trim().slice(0, 60) || null
+      }
+      if (hints?.platformVersion && typeof hints.platformVersion === 'string') {
+        clientHintsPlatformVersion = hints.platformVersion.trim().slice(0, 40) || null
+      }
+    }
+  } catch {
+    // UA Client Hints API not supported
   }
 
   return {
@@ -130,6 +153,9 @@ async function collectClientTelemetry(pathname: string): Promise<Record<string, 
     ),
     screenResolution: `${window.screen?.width || window.innerWidth}x${window.screen?.height || window.innerHeight}`,
     userAgent: navigator.userAgent?.slice(0, 220) || null,
+    clientHintsModel,
+    clientHintsPlatform,
+    clientHintsPlatformVersion,
   }
 }
 

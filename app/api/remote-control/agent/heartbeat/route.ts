@@ -13,7 +13,7 @@
 
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { sanitizePcWatchdogConfig } from '@/lib/remote-control'
+import { REMOTE_AGENT_LATEST_VERSION, sanitizePcWatchdogConfig } from '@/lib/remote-control'
 import { authenticateWindowsAgent, extractClientIp } from '@/lib/remote-control-server'
 
 export const dynamic = 'force-dynamic'
@@ -38,19 +38,69 @@ export async function POST(request: Request) {
     const nowIso = new Date().toISOString()
     const clientIp = extractClientIp(request)
 
+    const cleanHwField = (val: unknown, maxLen = 120): string | null => {
+      if (typeof val !== 'string') return null
+      const s = val.trim().slice(0, maxLen)
+      return s || null
+    }
+
+    const hwBrand = cleanHwField(incomingTelemetry.hardwareBrand, 80)
+    const hwModel = cleanHwField(incomingTelemetry.hardwareModel, 140)
+    const hwSerial = cleanHwField(incomingTelemetry.serialNumber, 100)
+    const hwCpu = cleanHwField(incomingTelemetry.cpuModel, 140)
+    const hwMac = cleanHwField(incomingTelemetry.macAddress, 48)
+
+    const updatePayload: Record<string, any> = {
+      last_heartbeat_at: nowIso,
+      last_ip: clientIp,
+      agent_version: agentVersion || '1.2.0',
+      telemetry: mergedTelemetry,
+      enrollment_status: 'enrolled',
+      updated_at: nowIso,
+    }
+    if (hwBrand) updatePayload.hardware_brand = hwBrand
+    if (hwModel) updatePayload.hardware_model = hwModel
+    if (hwSerial) updatePayload.serial_number = hwSerial
+    if (hwCpu) updatePayload.cpu_model = hwCpu
+    if (hwMac) updatePayload.mac_address = hwMac
+
     const { error } = await supabaseAdmin
       .from('remote_fleet_devices')
-      .update({
-        last_heartbeat_at: nowIso,
-        last_ip: clientIp,
-        agent_version: agentVersion || '1.0.0',
-        telemetry: mergedTelemetry,
-        enrollment_status: 'enrolled',
-        updated_at: nowIso,
-      })
+      .update(updatePayload)
       .eq('id', auth.device.id)
 
     if (error) throw error
+
+    // Auto-actualización sin intervención humana: si la PC corre una versión anterior del agente,
+    // encolar `update_agent` automáticamente con cooldown de 30 minutos para nunca ciclar.
+    const reportedVersion = typeof body?.agentVersion === 'string' ? body.agentVersion.trim() : ''
+    if (reportedVersion && reportedVersion !== REMOTE_AGENT_LATEST_VERSION) {
+      try {
+        const cutoffIso = new Date(Date.now() - 30 * 60_000).toISOString()
+        const { data: recentUpd } = await supabaseAdmin
+          .from('remote_fleet_commands')
+          .select('id')
+          .eq('device_id', auth.device.id)
+          .eq('command_type', 'update_agent')
+          .gte('created_at', cutoffIso)
+          .limit(1)
+
+        if (!recentUpd || recentUpd.length === 0) {
+          await supabaseAdmin.from('remote_fleet_commands').insert({
+            device_id: auth.device.id,
+            store_code: auth.device.store_code,
+            device_type: 'windows_pc',
+            command_type: 'update_agent',
+            payload: { targetVersion: REMOTE_AGENT_LATEST_VERSION, autoTriggered: true },
+            status: 'pending',
+            requested_by_name: 'Auto-Update',
+            expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+          })
+        }
+      } catch (autoUpdErr) {
+        console.warn('⚠️ [heartbeat] Auto-update enqueue warning:', autoUpdErr)
+      }
+    }
 
     return NextResponse.json({
       success: true,

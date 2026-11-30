@@ -37,7 +37,7 @@ export type RemoteCommandStatus =
   | 'expired'
   | 'cancelled'
 
-export const REMOTE_AGENT_LATEST_VERSION = '1.1.0'
+export const REMOTE_AGENT_LATEST_VERSION = '1.2.0'
 
 export const REMOTE_ONLINE_THRESHOLDS_MS: Record<RemoteDeviceType, number> = {
   windows_pc: 420_000,
@@ -226,6 +226,11 @@ export interface RemoteDeviceTelemetry {
   hostname?: string | null
   osVersion?: string | null
   localIp?: string | null
+  hardwareBrand?: string | null
+  hardwareModel?: string | null
+  serialNumber?: string | null
+  cpuModel?: string | null
+  macAddress?: string | null
   cpuPct?: number | null
   ramUsedPct?: number | null
   ramTotalGb?: number | null
@@ -248,6 +253,9 @@ export interface RemoteDeviceTelemetry {
   isFullscreen?: boolean | null
   screenResolution?: string | null
   userAgent?: string | null
+  clientHintsModel?: string | null
+  clientHintsPlatform?: string | null
+  clientHintsPlatformVersion?: string | null
   wakeLockActive?: boolean | null
   // TV fields
   screenNumber?: number | null
@@ -268,6 +276,13 @@ export interface RemoteFleetDevice {
   remote_tool_provider: RemoteToolProvider
   remote_tool_url: string | null
   remote_tool_device_id: string | null
+  hardware_brand: string | null
+  hardware_model: string | null
+  serial_number: string | null
+  mac_address: string | null
+  cpu_model: string | null
+  photo_url: string | null
+  photo_storage_path: string | null
   desired_config: Record<string, any>
   telemetry: RemoteDeviceTelemetry
   agent_version: string | null
@@ -277,6 +292,94 @@ export interface RemoteFleetDevice {
   notes: string | null
   created_at: string
   updated_at: string
+}
+
+/**
+ * Infiere Marca y Modelo de tabletas Android, ChromeOS, Windows y TVs Smart a partir de
+ * User-Agent Client Hints de alta entropía (`navigator.userAgentData`) y `userAgent`.
+ */
+export function parseHardwareFromWebClient(input: {
+  userAgent?: string | null
+  clientHintsModel?: string | null
+  clientHintsPlatform?: string | null
+  clientHintsPlatformVersion?: string | null
+}): { brand: string | null; model: string | null } {
+  const ua = String(input.userAgent || '').trim()
+  const chModel = String(input.clientHintsModel || '').trim()
+  const chPlatform = String(input.clientHintsPlatform || '').trim()
+  const chVer = String(input.clientHintsPlatformVersion || '').trim()
+
+  const inferBrandFromModel = (modelStr: string): string | null => {
+    const u = modelStr.toUpperCase()
+    if (/^SM-|^GT-|^SCH-|^SAMSUNG/.test(u)) return 'Samsung'
+    if (/^MESWAO|^B3\b|^A2\b|^A3\b/.test(u)) return 'MESWAO'
+    if (/^TB-|^YT-|^LENOVO|^TAB /.test(u)) return 'Lenovo'
+    if (/^KF[A-Z0-9]{3,}/.test(u)) return 'Amazon Fire'
+    if (/^PIXEL/.test(u)) return 'Google'
+    if (/^IPAD|^IPHONE/.test(u)) return 'Apple'
+    if (/^MOTO|^XT\d/.test(u)) return 'Motorola'
+    if (/^REDMI|^MI |^POCO|^XIAOMI/.test(u)) return 'Xiaomi'
+    if (/^ONN|^1000/.test(u)) return 'onn.'
+    if (/^TCL|^T\d{3}/.test(u)) return 'TCL'
+    if (/^AFT/.test(u)) return 'Amazon Fire TV'
+    return null
+  }
+
+  // 1. Smart TVs (Samsung Tizen, LG webOS, Fire TV, Android TV)
+  if (/Tizen/i.test(ua)) {
+    const m = ua.match(/Tizen\s+([0-9.]+)/i)
+    return {
+      brand: 'Samsung',
+      model: m ? `Smart TV (Tizen ${m[1]})` : 'Samsung Smart TV',
+    }
+  }
+  if (/Web0S|webOS/i.test(ua)) {
+    return { brand: 'LG', model: 'LG Smart TV (webOS)' }
+  }
+
+  // 2. High-Entropy Client Hints model (Chrome moderno en Android)
+  if (chModel && chModel !== 'K') {
+    const brand = inferBrandFromModel(chModel)
+    const osTag = chPlatform
+      ? `${chPlatform}${chVer ? ` ${chVer.split('.')[0]}` : ''}`
+      : ''
+    return {
+      brand,
+      model: osTag ? `${chModel} (${osTag})` : chModel,
+    }
+  }
+
+  // 3. ChromeOS / Chromebook
+  if (/CrOS/i.test(ua) || /Chrome OS/i.test(chPlatform)) {
+    return { brand: 'Google', model: 'Chromebook (ChromeOS)' }
+  }
+
+  // 4. iPad / iPhone
+  if (/iPad/i.test(ua)) return { brand: 'Apple', model: 'iPad' }
+  if (/iPhone/i.test(ua)) return { brand: 'Apple', model: 'iPhone' }
+
+  // 5. Android UA clásico (cuando incluye modelo antes de Build/)
+  const androidBuildMatch = ua.match(/Android\s+([0-9.]+);\s*([^;)]+?)\s*(?:Build\/|\))/i)
+  if (androidBuildMatch) {
+    const ver = androidBuildMatch[1]
+    const rawModel = androidBuildMatch[2].trim()
+    if (rawModel && rawModel !== 'K' && rawModel.toLowerCase() !== 'wv') {
+      return {
+        brand: inferBrandFromModel(rawModel),
+        model: `${rawModel} (Android ${ver})`,
+      }
+    }
+  }
+
+  // 6. Fallback Windows / Linux browser
+  if (/Windows NT 10\.0/i.test(ua)) {
+    return { brand: 'Windows PC', model: 'Windows 10/11 Browser' }
+  }
+  if (/Linux x86_64/i.test(ua) && !/Android/i.test(ua)) {
+    return { brand: 'Linux', model: 'Linux Desktop Browser' }
+  }
+
+  return { brand: null, model: null }
 }
 
 export interface RemoteFleetCommand {

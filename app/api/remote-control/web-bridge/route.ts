@@ -25,6 +25,7 @@ import {
   buildDeviceKey,
   getRemoteStoreDisplayName,
   normalizeRemoteStoreCode,
+  parseHardwareFromWebClient,
   TABLET_COMMANDS,
 } from '@/lib/remote-control'
 import {
@@ -86,7 +87,7 @@ export async function POST(request: Request) {
     // Buscar o crear el registro preservando configuraciones administrativas existentes (proyección explícita, cero SELECT *)
     let { data: device, error: findErr } = await supabaseAdmin
       .from('remote_fleet_devices')
-      .select('id, enrollment_status, telemetry, last_heartbeat_at')
+      .select('id, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model')
       .eq('device_key', deviceKey)
       .maybeSingle()
 
@@ -110,9 +111,28 @@ export async function POST(request: Request) {
         typeof incomingTelemetry.userAgent === 'string'
           ? incomingTelemetry.userAgent.slice(0, 220)
           : null,
+      clientHintsModel:
+        typeof incomingTelemetry.clientHintsModel === 'string'
+          ? incomingTelemetry.clientHintsModel.slice(0, 80)
+          : null,
+      clientHintsPlatform:
+        typeof incomingTelemetry.clientHintsPlatform === 'string'
+          ? incomingTelemetry.clientHintsPlatform.slice(0, 60)
+          : null,
+      clientHintsPlatformVersion:
+        typeof incomingTelemetry.clientHintsPlatformVersion === 'string'
+          ? incomingTelemetry.clientHintsPlatformVersion.slice(0, 40)
+          : null,
       wakeLockActive:
         typeof incomingTelemetry.wakeLockActive === 'boolean' ? incomingTelemetry.wakeLockActive : null,
     }
+
+    const inferredHw = parseHardwareFromWebClient({
+      userAgent: safeTelemetry.userAgent,
+      clientHintsModel: safeTelemetry.clientHintsModel,
+      clientHintsPlatform: safeTelemetry.clientHintsPlatform,
+      clientHintsPlatformVersion: safeTelemetry.clientHintsPlatformVersion,
+    })
 
     if (!device) {
       const storeName = getRemoteStoreDisplayName(storeCode)
@@ -129,12 +149,14 @@ export async function POST(request: Request) {
           display_name: `${storeName} — ${roleLabel}`,
           enrollment_status: 'enrolled',
           remote_tool_provider: 'rustdesk',
+          hardware_brand: inferredHw.brand,
+          hardware_model: inferredHw.model,
           telemetry: safeTelemetry,
           last_heartbeat_at: nowIso,
           last_ip: ip,
           updated_at: nowIso,
         })
-        .select('id, enrollment_status, telemetry, last_heartbeat_at')
+        .select('id, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model')
         .single()
 
       if (insErr) throw insErr
@@ -148,18 +170,26 @@ export async function POST(request: Request) {
         prevTel.route !== safeTelemetry.route ||
         prevTel.batteryPct !== safeTelemetry.batteryPct ||
         prevTel.isCharging !== safeTelemetry.isCharging ||
-        prevTel.isFullscreen !== safeTelemetry.isFullscreen
+        prevTel.isFullscreen !== safeTelemetry.isFullscreen ||
+        prevTel.clientHintsModel !== safeTelemetry.clientHintsModel
+      const needsHwFill =
+        (!device.hardware_brand && Boolean(inferredHw.brand)) ||
+        (!device.hardware_model && Boolean(inferredHw.model))
       const heartbeatStale = !Number.isFinite(prevHbMs) || Date.now() - prevHbMs >= 110_000
 
-      if (heartbeatStale || telemetryChanged) {
+      if (heartbeatStale || telemetryChanged || needsHwFill) {
+        const upd: Record<string, any> = {
+          telemetry: { ...prevTel, ...safeTelemetry },
+          last_heartbeat_at: nowIso,
+          last_ip: ip,
+          updated_at: nowIso,
+        }
+        if (!device.hardware_brand && inferredHw.brand) upd.hardware_brand = inferredHw.brand
+        if (!device.hardware_model && inferredHw.model) upd.hardware_model = inferredHw.model
+
         await supabaseAdmin
           .from('remote_fleet_devices')
-          .update({
-            telemetry: { ...prevTel, ...safeTelemetry },
-            last_heartbeat_at: nowIso,
-            last_ip: ip,
-            updated_at: nowIso,
-          })
+          .update(upd)
           .eq('id', device.id)
       }
     }

@@ -19,6 +19,7 @@
 
 import React, { useEffect, useState } from 'react'
 import {
+  Camera,
   CheckCircle2,
   Download,
   KeyRound,
@@ -314,6 +315,13 @@ export function ConfigureDeviceModal({
   const [remoteUrl, setRemoteUrl] = useState('')
   const [remoteDeviceId, setRemoteDeviceId] = useState('')
   const [notes, setNotes] = useState('')
+  const [hardwareBrand, setHardwareBrand] = useState('')
+  const [hardwareModel, setHardwareModel] = useState('')
+  const [serialNumber, setSerialNumber] = useState('')
+  const [cpuModel, setCpuModel] = useState('')
+  const [macAddress, setMacAddress] = useState('')
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null)
+  const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [watchdog, setWatchdog] = useState<PcWatchdogConfig>(DEFAULT_PC_WATCHDOG_CONFIG)
 
   useEffect(() => {
@@ -323,6 +331,12 @@ export function ConfigureDeviceModal({
     setRemoteUrl(device.remote_tool_url || '')
     setRemoteDeviceId(device.remote_tool_device_id || '')
     setNotes(device.notes || '')
+    setHardwareBrand(device.hardware_brand || '')
+    setHardwareModel(device.hardware_model || '')
+    setSerialNumber(device.serial_number || '')
+    setCpuModel(device.cpu_model || '')
+    setMacAddress(device.mac_address || '')
+    setPhotoUrl(device.photo_url || null)
     setWatchdog(sanitizePcWatchdogConfig(device.desired_config))
   }, [device])
 
@@ -338,6 +352,11 @@ export function ConfigureDeviceModal({
         remoteToolUrl: remoteUrl,
         remoteToolDeviceId: remoteDeviceId,
         notes,
+        hardwareBrand,
+        hardwareModel,
+        serialNumber,
+        cpuModel,
+        macAddress,
       }
       if (device.device_type === 'windows_pc') {
         payload.desiredConfig = watchdog
@@ -360,6 +379,60 @@ export function ConfigureDeviceModal({
       notify(err?.message || t('remoteControl.toast_error'), 'error')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handlePhotoUpload = async (file: File | null) => {
+    if (!file || !device) return
+    setUploadingPhoto(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const headers: Record<string, string> = {}
+      const token = typeof window !== 'undefined' ? localStorage.getItem('teg_token') : null
+      if (token && token !== 'null' && token !== 'undefined') {
+        headers['Authorization'] = `Bearer ${token}`
+      }
+      const res = await fetch(`/api/remote-control/devices/${device.id}/photo`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: fd,
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `HTTP ${res.status}`)
+      }
+      setPhotoUrl(data.photoUrl || null)
+      notify(t('remoteControl.asset_photo_uploaded'), 'success')
+      onUpdated()
+    } catch (err: any) {
+      notify(err?.message || t('remoteControl.toast_error'), 'error')
+    } finally {
+      setUploadingPhoto(false)
+    }
+  }
+
+  const handlePhotoRemove = async () => {
+    if (!device) return
+    setUploadingPhoto(true)
+    try {
+      const res = await fetch(`/api/remote-control/devices/${device.id}/photo`, {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `HTTP ${res.status}`)
+      }
+      setPhotoUrl(null)
+      notify(t('remoteControl.asset_photo_removed'), 'success')
+      onUpdated()
+    } catch (err: any) {
+      notify(err?.message || t('remoteControl.toast_error'), 'error')
+    } finally {
+      setUploadingPhoto(false)
     }
   }
 
@@ -486,6 +559,141 @@ export function ConfigureDeviceModal({
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white"
               />
             </div>
+          </div>
+
+          {/* Inventario Físico & Foto del Dispositivo */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+            <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+              {t('remoteControl.asset_section_title')}
+            </h3>
+
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3.5">
+              {photoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={photoUrl}
+                  alt={displayName}
+                  className="w-24 h-24 rounded-xl object-cover border border-slate-300 dark:border-slate-700 shrink-0"
+                />
+              ) : (
+                <div className="w-24 h-24 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 flex flex-col items-center justify-center text-slate-400 shrink-0">
+                  <Camera className="w-6 h-6" />
+                  <span className="text-[10px] font-bold mt-1">{t('remoteControl.asset_photo')}</span>
+                </div>
+              )}
+
+              <div className="space-y-2 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer">
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>
+                      {uploadingPhoto
+                        ? t('remoteControl.asset_uploading_photo')
+                        : photoUrl
+                          ? t('remoteControl.asset_change_photo')
+                          : t('remoteControl.asset_upload_photo')}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={uploadingPhoto}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null
+                        void handlePhotoUpload(f)
+                        e.target.value = ''
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                  {photoUrl && (
+                    <button
+                      type="button"
+                      disabled={uploadingPhoto}
+                      onClick={() => void handlePhotoRemove()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 text-xs font-bold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t('remoteControl.asset_remove_photo')}</span>
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {t('remoteControl.asset_photo_hint')}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  {t('remoteControl.asset_brand')}
+                </label>
+                <input
+                  type="text"
+                  value={hardwareBrand}
+                  onChange={(e) => setHardwareBrand(e.target.value)}
+                  placeholder="LENOVO / Samsung / MESWAO"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  {t('remoteControl.asset_model')}
+                </label>
+                <input
+                  type="text"
+                  value={hardwareModel}
+                  onChange={(e) => setHardwareModel(e.target.value)}
+                  placeholder="ThinkCentre / B3 / Smart TV"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  {t('remoteControl.asset_serial')}
+                </label>
+                <input
+                  type="text"
+                  value={serialNumber}
+                  onChange={(e) => setSerialNumber(e.target.value)}
+                  placeholder="S/N"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  {t('remoteControl.asset_cpu')}
+                </label>
+                <input
+                  type="text"
+                  value={cpuModel}
+                  onChange={(e) => setCpuModel(e.target.value)}
+                  placeholder="Intel(R) N100"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  {t('remoteControl.asset_mac')}
+                </label>
+                <input
+                  type="text"
+                  value={macAddress}
+                  onChange={(e) => setMacAddress(e.target.value)}
+                  placeholder="AA:BB:CC:DD:EE:FF"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {device.device_type === 'windows_pc' && (
+              <p className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                {t('remoteControl.asset_auto_windows_hint')}
+              </p>
+            )}
           </div>
 
           {device.device_type === 'windows_pc' && (

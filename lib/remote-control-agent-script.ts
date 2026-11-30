@@ -535,7 +535,78 @@ function Launch-StoreBrowser {
     return "Navegador $($browser.Name) abierto hacia $Url"
 }
 
+$script:HardwareInfo = $null
+function Get-CachedHardwareInfo {
+    if ($null -ne $script:HardwareInfo) { return $script:HardwareInfo }
+    $brand = $null
+    $model = $null
+    $serial = $null
+    $cpuName = $null
+    $mac = $null
+    $placeholderPattern = '^(to be filled.*|default string.*|system product.*|system version.*|system manufacturer.*|system serial.*|chassis serial.*|type1productconfigid|not specified|not applicable|none|n/a|o\.e\.m\..*|0+|123456789)$'
+
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($cs) {
+            $b = ([string]$cs.Manufacturer).Trim()
+            if ($b -and ($b -notmatch $placeholderPattern)) { $brand = $b }
+            $m = ([string]$cs.Model).Trim()
+            if ($m -and ($m -notmatch $placeholderPattern)) { $model = $m }
+        }
+    } catch {}
+
+    try {
+        $csp = Get-CimInstance Win32_ComputerSystemProduct -ErrorAction SilentlyContinue
+        if ($csp) {
+            $ver = ([string]$csp.Version).Trim()
+            $isTrivialVer = ($ver -match '^(rev\s*|v)?\d+(\.\d+)*$') -or ($ver.Length -lt 3)
+            if ($ver -and (-not $isTrivialVer) -and ($ver -notmatch $placeholderPattern)) {
+                if ($model -and ($model -ne $ver) -and ($ver -notlike "*$model*") -and ($model -notlike "*$ver*")) {
+                    $model = "$ver ($model)"
+                } elseif (-not $model) {
+                    $model = $ver
+                }
+            }
+            if (-not $serial) {
+                $idn = ([string]$csp.IdentifyingNumber).Trim()
+                if ($idn -and ($idn -notmatch $placeholderPattern)) { $serial = $idn }
+            }
+        }
+    } catch {}
+
+    try {
+        $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue
+        if ($bios) {
+            $sn = ([string]$bios.SerialNumber).Trim()
+            if ($sn -and ($sn -notmatch $placeholderPattern)) { $serial = $sn }
+        }
+    } catch {}
+
+    try {
+        $proc = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($proc -and $proc.Name) { $cpuName = ([string]$proc.Name).Trim() }
+    } catch {}
+
+    try {
+        $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPEnabled -and $_.MACAddress } |
+            Sort-Object { -not [bool]$_.DefaultIPGateway } |
+            Select-Object -First 1
+        if ($nic) { $mac = ([string]$nic.MACAddress).Trim() }
+    } catch {}
+
+    $script:HardwareInfo = @{
+        hardwareBrand = $brand
+        hardwareModel = $model
+        serialNumber  = $serial
+        cpuModel      = $cpuName
+        macAddress    = $mac
+    }
+    return $script:HardwareInfo
+}
+
 function Get-SystemTelemetry {
+    $hw = Get-CachedHardwareInfo
     $cpuPct = $null
     $ramUsedPct = $null
     $ramTotalGb = $null
@@ -616,6 +687,11 @@ function Get-SystemTelemetry {
         hostname           = $env:COMPUTERNAME
         osVersion          = $osVersion
         localIp            = $localIp
+        hardwareBrand      = $hw.hardwareBrand
+        hardwareModel      = $hw.hardwareModel
+        serialNumber       = $hw.serialNumber
+        cpuModel           = $hw.cpuModel
+        macAddress         = $hw.macAddress
         cpuPct             = $cpuPct
         ramUsedPct         = $ramUsedPct
         ramTotalGb         = $ramTotalGb
