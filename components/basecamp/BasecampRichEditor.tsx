@@ -29,9 +29,12 @@
  *   con `editorKey` incremental sin perder posición del cursor en cada pulsación.
  * - Usa manipulación determinista de `Range` DOM al insertar `@menciones` para evitar inconsistencias de
  *   `document.execCommand('insertHTML')` con custom elements `<bc-attachment contenteditable="false">`.
- * - El popover de `@menciones` se renderiza vía `createPortal(..., document.body)` con `position: fixed` y
- *   `zIndex: 9999` calculando coordenadas de viewport (`getBoundingClientRect`) e invirtiendo hacia arriba
- *   cerca del borde inferior para nunca ser recortado por modales `overflow-y-auto` / `overflow-hidden`.
+ * - El popover de `@menciones` se renderiza vía `createPortal(..., document.body)` con `position: fixed`,
+ *   `zIndex: 9999` y **únicamente `top` + `transform: translateY(-100%)`** (jamás `bottom:`), porque en iOS Safari
+ *   con teclado virtual abierto `fixed; bottom:` se mide desde el borde superior del teclado mientras `window.innerHeight`
+ *   conserva la altura completa, restando dos veces el teclado (~320px). En móvil (`< 640px`) se ancla al ancho completo
+ *   del recuadro del editor `6px` arriba del compositor, con cabecera compacta (`@` + contador + botón `X`), filas táctiles
+ *   de `44px`, `overscroll-contain`, `ResizeObserver` y re-sincronización `rAF` tras animaciones de teclado.
  * - La barra Trix usa `relative z-20` sobre el área editable `relative z-10` para que `T▾` y `Color▾` floten siempre encima.
  * - Móvil iOS Safari (2026-11-28): la superficie editable y los inputs de enlace usan `text-[16px]` en `< sm` para evitar
  *   auto-zoom forzado de Safari; en modo `compact` limita su altura dinámica con `visualViewport` + `28dvh` para hacer scroll
@@ -64,6 +67,7 @@ import {
   Trash2,
   Loader2,
   AtSign,
+  X,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { getSupabaseWithAuth } from '@/lib/supabase'
@@ -359,16 +363,19 @@ export function BasecampRichEditor({
   const [tableRows, setTableRows] = useState(3)
   const [tableCols, setTableCols] = useState(3)
 
-  // @Mentions floating menu state (viewport-fixed via Portal)
+  // @Mentions floating menu state (viewport-fixed via Portal — uses ONLY `top` + `translateY(-100%)`, NEVER `bottom`,
+  // because iOS Safari shifts `fixed; bottom:` upward by keyboard height when `visualViewport.height < window.innerHeight`)
   const [mentionOpen, setMentionOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState('')
   const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0)
   const [mentionCoords, setMentionCoords] = useState<{
-    top?: number
-    bottom?: number
+    top: number
     left: number
+    width: number
     maxHeight: number
-  }>({ top: 42, left: 12, maxHeight: 224 })
+    flippedUp: boolean
+    isMobile: boolean
+  }>({ top: 42, left: 12, width: 280, maxHeight: 224, flippedUp: false, isMobile: false })
 
   // Deduplicated & normalized people directory
   const uniquePeople = useMemo(() => {
@@ -666,41 +673,68 @@ export function BasecampRichEditor({
 
     activeMentionRef.current = ctx
     const editorRect = editor.getBoundingClientRect()
+    const wrapperRect = wrapper.getBoundingClientRect()
     const hasCaretRect = Boolean(ctx.rect && (ctx.rect.width > 0 || ctx.rect.height > 0))
     const anchorTop = hasCaretRect && ctx.rect ? ctx.rect.top : editorRect.top + (compact ? 8 : 10)
     const anchorBottom = hasCaretRect && ctx.rect ? ctx.rect.bottom : editorRect.top + (compact ? 30 : 34)
     const anchorLeft = hasCaretRect && ctx.rect ? ctx.rect.left : editorRect.left + 12
 
     const vv = typeof window !== 'undefined' ? window.visualViewport : null
-    const vw = typeof window !== 'undefined' ? window.innerWidth || 1024 : 1024
+    const vw = typeof window !== 'undefined' ? (vv?.width || window.innerWidth || 1024) : 1024
     const vh = typeof window !== 'undefined' ? window.innerHeight || 768 : 768
+    const isMobile = vw < 640
     const visibleTop = vv ? Math.max(0, vv.offsetTop) : 0
-    const visibleBottom = vv ? Math.min(vh, vv.offsetTop + vv.height) : vh
-    const MENU_W = 280
-    const MENU_MAX_H = 224
-    const PAD = 10
+    const visibleHeight = vv ? vv.height : vh
+    const visibleBottom = visibleTop + visibleHeight
+    const PAD = 8
     const GAP = 6
+    // Reserve breathing room below the sticky modal/page top bar on mobile so the menu never collides with the header
+    const SAFE_TOP_MARGIN = isMobile ? 60 : PAD
+    const MENU_MAX_H = isMobile ? 216 : 224
 
-    const effectiveW = Math.min(MENU_W, Math.max(180, vw - PAD * 2))
-    const left = Math.min(Math.max(PAD, anchorLeft), Math.max(PAD, vw - effectiveW - PAD))
+    // On mobile, dock directly above the full editor card when flipping up (or below the caret when opening down)
+    // and match the editor's exact width for a clean, easy-to-tap Slack/WhatsApp mention tray.
+    const upAnchorY = isMobile ? wrapperRect.top - GAP : anchorTop - GAP
+    const downAnchorY = anchorBottom + GAP
 
-    const spaceBelow = visibleBottom - anchorBottom - PAD
-    const spaceAbove = anchorTop - visibleTop - PAD
-    const shouldFlipUp = spaceBelow < MENU_MAX_H + GAP && spaceAbove > spaceBelow
+    const spaceBelow = visibleBottom - downAnchorY - PAD
+    const spaceAbove = upAnchorY - (visibleTop + SAFE_TOP_MARGIN)
+    const shouldFlipUp = spaceBelow < (isMobile ? 155 : MENU_MAX_H + GAP) && spaceAbove > spaceBelow
 
+    const menuWidth = isMobile
+      ? Math.min(Math.round(vw - PAD * 2), Math.max(240, Math.round(wrapperRect.width)))
+      : Math.min(280, Math.max(180, Math.round(vw - PAD * 2)))
+    const left = isMobile
+      ? Math.max(PAD, Math.min(Math.round(wrapperRect.left), Math.round(vw - menuWidth - PAD)))
+      : Math.min(Math.max(PAD, Math.round(anchorLeft)), Math.max(PAD, Math.round(vw - menuWidth - PAD)))
+
+    // CRITICAL iOS SAFARI FIX:
+    // NEVER use CSS `bottom:` on a `position: fixed` element when the iOS virtual keyboard is open!
+    // iOS Safari anchors `fixed; bottom:` to the top of the keyboard while `window.innerHeight` remains full-screen,
+    // double-subtracting keyboard height (~320px) and launching the dropdown off the top of the screen.
+    // Using ONLY `top:` + `transform: translateY(-100%)` stays 100% locked in the exact same layout-viewport
+    // coordinate space as `getBoundingClientRect().top`, millimeter-perfect on real iPhone Safari & Desktop.
     if (shouldFlipUp) {
+      const clampedUpAnchorY = Math.max(visibleTop + SAFE_TOP_MARGIN + 96, Math.round(upAnchorY))
+      const availAbove = Math.max(96, Math.round(clampedUpAnchorY - (visibleTop + SAFE_TOP_MARGIN)))
       setMentionCoords({
-        top: undefined,
-        bottom: Math.max(PAD, vh - anchorTop + GAP),
+        top: clampedUpAnchorY,
         left,
-        maxHeight: Math.min(MENU_MAX_H, Math.max(120, spaceAbove - GAP)),
+        width: menuWidth,
+        maxHeight: Math.min(MENU_MAX_H, availAbove),
+        flippedUp: true,
+        isMobile,
       })
     } else {
+      const clampedDownAnchorY = Math.max(visibleTop + PAD, Math.round(downAnchorY))
+      const availBelow = Math.max(96, Math.round(visibleBottom - clampedDownAnchorY - PAD))
       setMentionCoords({
-        top: Math.max(PAD, anchorBottom + GAP),
-        bottom: undefined,
+        top: clampedDownAnchorY,
         left,
-        maxHeight: Math.min(MENU_MAX_H, Math.max(120, spaceBelow - GAP)),
+        width: menuWidth,
+        maxHeight: Math.min(MENU_MAX_H, availBelow),
+        flippedUp: false,
+        isMobile,
       })
     }
 
@@ -713,21 +747,48 @@ export function BasecampRichEditor({
     setMentionOpen(true)
   }, [compact, disabled, uniquePeople.length])
 
-  // Keep fixed @mention portal aligned when scrolling a modal/page or resizing viewport
+  // Keep fixed @mention portal aligned when scrolling a modal/page, resizing viewport, or after iOS keyboard reflows
   useEffect(() => {
     if (!mentionOpen) return
+    let rafId: number | null = null
+    let settleTimer: number | null = null
+
+    const scheduleReposition = () => {
+      updateMentionTriggerFromCaret()
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        updateMentionTriggerFromCaret()
+      })
+    }
+
     const handleViewportChange = (ev: Event) => {
       if (mentionListRef.current && ev.target instanceof Node && mentionListRef.current.contains(ev.target)) {
         return
       }
-      updateMentionTriggerFromCaret()
+      scheduleReposition()
     }
+
+    // Re-sync one frame + 180ms after opening in case iOS keyboard/modal animation finishes right after `@` is tapped
+    scheduleReposition()
+    settleTimer = window.setTimeout(() => updateMentionTriggerFromCaret(), 180)
+
     const vv = typeof window !== 'undefined' ? window.visualViewport : null
     window.addEventListener('scroll', handleViewportChange, true)
     window.addEventListener('resize', handleViewportChange)
     vv?.addEventListener('resize', handleViewportChange)
     vv?.addEventListener('scroll', handleViewportChange)
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined' && wrapperRef.current) {
+      ro = new ResizeObserver(() => scheduleReposition())
+      ro.observe(wrapperRef.current)
+    }
+
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      if (settleTimer !== null) window.clearTimeout(settleTimer)
+      ro?.disconnect()
       window.removeEventListener('scroll', handleViewportChange, true)
       window.removeEventListener('resize', handleViewportChange)
       vv?.removeEventListener('resize', handleViewportChange)
@@ -2240,124 +2301,164 @@ export function BasecampRichEditor({
         )}
       </div>
 
-      {/* Floating @Mentions Autocomplete Popover (Portal to document.body to escape modal overflow) */}
+      {/* Floating @Mentions Autocomplete Popover (Portal to document.body, ONLY `top` + `translateY(-100%)` for iOS Safari) */}
       {mentionOpen &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             ref={mentionListRef}
             data-bc-mention-portal="true"
+            data-bc-mention-flipped={mentionCoords.flippedUp ? 'up' : 'down'}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-slate-900 border border-[#CBD5E1] dark:border-slate-700"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex flex-col overflow-hidden"
             style={{
               position: 'fixed',
-              top: mentionCoords.top !== undefined ? mentionCoords.top : 'auto',
-              bottom: mentionCoords.bottom !== undefined ? mentionCoords.bottom : 'auto',
+              top: mentionCoords.top,
+              bottom: 'auto',
               left: mentionCoords.left,
-              width: 280,
-              maxWidth: 'calc(100vw - 20px)',
+              width: mentionCoords.width,
+              maxWidth: 'calc(100vw - 16px)',
               maxHeight: mentionCoords.maxHeight,
-              overflowY: 'auto',
-              borderRadius: 8,
-              boxShadow: '0 16px 36px rgba(15, 23, 42, 0.24)',
+              transform: mentionCoords.flippedUp ? 'translateY(-100%)' : 'none',
+              borderRadius: mentionCoords.isMobile ? 14 : 10,
+              boxShadow: '0 14px 34px rgba(15, 23, 42, 0.22)',
               zIndex: 9999,
-              padding: '4px 0',
             }}
           >
-          {filteredMentionPeople.length > 0 ? (
-            filteredMentionPeople.map((person, idx) => {
-              const active = idx === mentionHighlightIdx
-              const rawAvatar = person.avatar || person.avatar_url || ''
-              const safeAvatar = rawAvatar ? proxyBasecampUrl(rawAvatar) : ''
-              const subtitle =
-                person.title ||
-                (!isMaskedOrEmptyEmail(person.email) ? person.email : '') ||
-                ''
-
-              return (
-                <div
-                  key={person.id}
-                  data-mention-idx={idx}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setMentionHighlightIdx(idx)}
-                  onClick={() => insertMentionPerson(person)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 9,
-                    padding: '7px 12px',
-                    cursor: 'pointer',
-                    background: active ? '#1D7DB5' : 'transparent',
-                    color: active ? '#ffffff' : '#1E293B',
-                  }}
-                >
-                  {safeAvatar ? (
-                    <img
-                      src={safeAvatar}
-                      alt={person.name}
-                      data-bc-avatar="true"
-                      style={{
-                        width: 24,
-                        height: 24,
-                        borderRadius: '50%',
-                        objectFit: 'cover',
-                        flexShrink: 0,
-                      }}
-                    />
-                  ) : (
-                    <span
-                      style={{
-                        width: 24,
-                        height: 24,
-                        borderRadius: '50%',
-                        background: getAvatarColor(person.name || 'U'),
-                        color: '#ffffff',
-                        fontSize: 10,
-                        fontWeight: 700,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {getInitials(person.name || 'U')}
-                    </span>
-                  )}
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      className={active ? 'text-white' : 'text-slate-800 dark:text-slate-100'}
-                      style={{
-                        fontSize: 13,
-                        fontWeight: active ? 600 : 500,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {person.name}
-                    </div>
-                    {subtitle && (
-                      <div
-                        style={{
-                          fontSize: 11,
-                          color: active ? 'rgba(255,255,255,0.85)' : '#64748B',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {subtitle}
-                      </div>
-                    )}
-                  </div>
+            {/* Compact header strip on mobile so users know they can scroll & dismiss cleanly */}
+            {mentionCoords.isMobile && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-800/80 shrink-0">
+                <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  <AtSign size={12} className="text-[#1D7DB5] shrink-0" />
+                  <span className="truncate">{t('basecamp.type_at_to_mention')}</span>
+                  <span className="px-1.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-700 text-[10px] font-extrabold text-slate-600 dark:text-slate-200 shrink-0">
+                    {filteredMentionPeople.length}
+                  </span>
                 </div>
-              )
-            })
-          ) : (
-            <div style={{ padding: '10px 12px', fontSize: 12.5, color: '#94A3B8', fontStyle: 'italic' }}>
-              {t('basecamp.mention_no_matches')}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (activeMentionRef.current) {
+                      dismissedMentionAnchorRef.current = activeMentionRef.current.anchorKey
+                    }
+                    setMentionOpen(false)
+                  }}
+                  title={t('basecamp.cancel')}
+                  aria-label={t('basecamp.cancel')}
+                  className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            <div
+              style={{
+                overflowY: 'auto',
+                WebkitOverflowScrolling: 'touch',
+                overscrollBehavior: 'contain',
+                padding: '4px 0',
+                flex: 1,
+                minHeight: 0,
+              }}
+            >
+              {filteredMentionPeople.length > 0 ? (
+                filteredMentionPeople.map((person, idx) => {
+                  const active = idx === mentionHighlightIdx
+                  const rawAvatar = person.avatar || person.avatar_url || ''
+                  const safeAvatar = rawAvatar ? proxyBasecampUrl(rawAvatar) : ''
+                  const subtitle =
+                    person.title ||
+                    (!isMaskedOrEmptyEmail(person.email) ? person.email : '') ||
+                    ''
+
+                  return (
+                    <div
+                      key={person.id}
+                      data-mention-idx={idx}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setMentionHighlightIdx(idx)}
+                      onClick={() => insertMentionPerson(person)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: mentionCoords.isMobile ? '9px 12px' : '7px 12px',
+                        minHeight: mentionCoords.isMobile ? 44 : undefined,
+                        cursor: 'pointer',
+                        background: active ? '#1D7DB5' : 'transparent',
+                        color: active ? '#ffffff' : '#1E293B',
+                      }}
+                    >
+                      {safeAvatar ? (
+                        <img
+                          src={safeAvatar}
+                          alt={person.name}
+                          data-bc-avatar="true"
+                          style={{
+                            width: mentionCoords.isMobile ? 28 : 24,
+                            height: mentionCoords.isMobile ? 28 : 24,
+                            borderRadius: '50%',
+                            objectFit: 'cover',
+                            flexShrink: 0,
+                          }}
+                        />
+                      ) : (
+                        <span
+                          style={{
+                            width: mentionCoords.isMobile ? 28 : 24,
+                            height: mentionCoords.isMobile ? 28 : 24,
+                            borderRadius: '50%',
+                            background: getAvatarColor(person.name || 'U'),
+                            color: '#ffffff',
+                            fontSize: mentionCoords.isMobile ? 11 : 10,
+                            fontWeight: 700,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {getInitials(person.name || 'U')}
+                        </span>
+                      )}
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          className={active ? 'text-white' : 'text-slate-800 dark:text-slate-100'}
+                          style={{
+                            fontSize: mentionCoords.isMobile ? 13.5 : 13,
+                            fontWeight: active ? 600 : 500,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {person.name}
+                        </div>
+                        {subtitle && (
+                          <div
+                            className={active ? 'text-white/85' : 'text-slate-500 dark:text-slate-400'}
+                            style={{
+                              fontSize: 11,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {subtitle}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })
+              ) : (
+                <div style={{ padding: '10px 12px', fontSize: 12.5, color: '#94A3B8', fontStyle: 'italic' }}>
+                  {t('basecamp.mention_no_matches')}
+                </div>
+              )}
             </div>
-          )}
           </div>,
           document.body
         )}
