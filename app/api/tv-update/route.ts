@@ -4,14 +4,17 @@
  * @businessRules
  * - Resuelve la imagen asignada a un par `(screen, store)` priorizando variación específica de sucursal sobre la imagen universal.
  * - Datos 100% públicos (sin sesión ni estado de usuario), idénticos para cualquier pantalla que consulte los mismos parámetros `screen` y `store`.
+ * - Incluye `tvViewerVersion` para permitir auto-actualización en madrugada (`04:30–05:30 AM PT`) sin sacrificar caché Edge CDN.
  * @dataFlow
- * - Pantalla TV (`/tv`) -> GET `/api/tv-update?screen=1&store=LYNWOOD` -> Vercel Edge CDN (`s-maxage=300`, `stale-while-revalidate=600`) -> Supabase (`tv_images`) -> `{ url }`.
+ * - Pantalla TV (`/tv`) -> GET `/api/tv-update?screen=1&store=LYNWOOD` -> Vercel Edge CDN (`s-maxage=300`, `stale-while-revalidate=600`) -> Supabase (`tv_images`) -> `{ url, tvViewerVersion }`.
  * @notes
  * - [2026-11-19] Agregado `Cache-Control: public, s-maxage=300, stale-while-revalidate=600` en respuestas 200, validación segura de `screen` contra `NaN` y proyección explícita de columnas (`storage_path, is_universal, store_assignments`).
+ * - [2026-11-30] Reutiliza singleton `supabaseAdmin` y expone `tvViewerVersion` cacheable en Edge CDN.
  */
 
 import { NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { supabaseAdmin } from '@/lib/supabase'
+import { TV_VIEWER_VERSION } from '@/lib/remote-control'
 
 export const dynamic = 'force-dynamic'
 
@@ -23,11 +26,7 @@ export async function GET(req: Request) {
         let storeParam = searchParams.get('store') || 'ALL'
         storeParam = storeParam.toUpperCase()
 
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-        const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-        const supabase = createClient(supabaseUrl, supabaseKey)
-
-        const { data: imgs, error } = await supabase
+        const { data: imgs, error } = await supabaseAdmin
             .from('tv_images')
             .select('storage_path, is_universal, store_assignments')
             .eq('screen_number', screenParam)
@@ -52,7 +51,7 @@ export async function GET(req: Request) {
 
         if (activeImage) {
             return NextResponse.json(
-                { url: activeImage.storage_path },
+                { url: activeImage.storage_path, tvViewerVersion: TV_VIEWER_VERSION },
                 {
                     headers: {
                         'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600'

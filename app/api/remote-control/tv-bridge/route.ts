@@ -21,10 +21,13 @@ import { checkRateLimit } from '@/lib/auth-server'
 import {
   buildDeviceKey,
   getRemoteStoreDisplayName,
+  getTvScheduleWindow,
+  isPublicRoutableIp,
   normalizeRemoteStoreCode,
   parseHardwareFromWebClient,
   sanitizePlainOverlayText,
   TV_COMMANDS,
+  TV_VIEWER_VERSION,
 } from '@/lib/remote-control'
 import { resolveAutoInternetDevicePhoto } from '@/lib/remote-control-auto-photo'
 import {
@@ -36,6 +39,48 @@ export const dynamic = 'force-dynamic'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ALLOWED_TV_CMD_SET = new Set<string>(TV_COMMANDS)
+const IP_STORE_CACHE_TTL_MS = 5 * 60_000
+const ipToStoreCache = new Map<string, { storeCode: string | null; expiresAt: number }>()
+
+/**
+ * Infiere la sucursal de una TV abierta sin `?store=` (`ALL`) usando la IP pública única
+ * reportada por las tabletas o PCs de esa tienda. Solo resuelve cuando la coincidencia es 100% unívoca.
+ */
+async function resolveStoreCodeByPublicIp(ip: string): Promise<string | null> {
+  if (!isPublicRoutableIp(ip)) return null
+
+  const nowMs = Date.now()
+  const cached = ipToStoreCache.get(ip)
+  if (cached && cached.expiresAt > nowMs) {
+    return cached.storeCode
+  }
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('remote_fleet_devices')
+      .select('store_code')
+      .eq('last_ip', ip)
+      .not('last_heartbeat_at', 'is', null)
+      .limit(10)
+
+    if (error) throw error
+
+    const uniqueStores = new Set<string>()
+    for (const row of data || []) {
+      const code = normalizeRemoteStoreCode(row?.store_code)
+      if (code && code !== 'BODEGA') {
+        uniqueStores.add(code)
+      }
+    }
+
+    const resolved = uniqueStores.size === 1 ? Array.from(uniqueStores)[0] : null
+    if (ipToStoreCache.size > 200) ipToStoreCache.clear()
+    ipToStoreCache.set(ip, { storeCode: resolved, expiresAt: nowMs + IP_STORE_CACHE_TTL_MS })
+    return resolved
+  } catch {
+    return null
+  }
+}
 
 export async function POST(request: Request) {
   const ip = extractClientIp(request)
@@ -50,7 +95,16 @@ export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}))
     const action = String(body?.action || 'sync').trim().toLowerCase()
-    const storeCode = normalizeRemoteStoreCode(body?.storeCode)
+    const rawStoreInput = String(body?.storeCode || '').trim().toUpperCase()
+    let storeCode = normalizeRemoteStoreCode(rawStoreInput)
+    let resolvedViaIp = false
+
+    // Si la TV se abrió sin sucursal (`/tv?screen=1` -> `ALL`), identificar tienda por IP pública unívoca
+    if (!storeCode && (!rawStoreInput || rawStoreInput === 'ALL')) {
+      storeCode = await resolveStoreCodeByPublicIp(ip)
+      resolvedViaIp = Boolean(storeCode)
+    }
+
     const parsedScreen = parseInt(String(body?.screenNumber ?? '1'), 10)
     const screenNumber = Number.isFinite(parsedScreen) ? Math.min(Math.max(parsedScreen, 1), 20) : 1
 
@@ -71,8 +125,11 @@ export async function POST(request: Request) {
     if (findErr) throw findErr
 
     const rawTel = body?.telemetry && typeof body.telemetry === 'object' ? body.telemetry : {}
+    const viewerVersion =
+      typeof rawTel.viewerVersion === 'string' ? rawTel.viewerVersion.trim().slice(0, 24) || null : null
     const safeTelemetry = {
       screenNumber,
+      viewerVersion,
       activeImageUrl:
         typeof rawTel.activeImageUrl === 'string' ? rawTel.activeImageUrl.slice(0, 500) : null,
       isFullscreen: typeof rawTel.isFullscreen === 'boolean' ? rawTel.isFullscreen : null,
@@ -102,6 +159,7 @@ export async function POST(request: Request) {
           remote_tool_provider: 'none',
           hardware_brand: inferredHw.brand,
           hardware_model: inferredHw.model,
+          agent_version: viewerVersion,
           photo_url: autoPhoto,
           desired_config: { screenNumber, blackoutMode: false, overlayMessage: null },
           telemetry: safeTelemetry,
@@ -123,6 +181,7 @@ export async function POST(request: Request) {
         last_ip: ip,
         updated_at: nowIso,
       }
+      if (viewerVersion) upd.agent_version = viewerVersion
       const modelChanged =
         (Boolean(inferredHw.brand) && inferredHw.brand !== device.hardware_brand) ||
         (Boolean(inferredHw.model) && inferredHw.model !== device.hardware_model)
@@ -201,9 +260,17 @@ export async function POST(request: Request) {
     }
 
     const dc = (device.desired_config || {}) as Record<string, any>
+    const schedule = getTvScheduleWindow()
+    const resolvedStoreMenuName = getRemoteStoreDisplayName(storeCode).toUpperCase()
     return NextResponse.json({
       success: true,
       deviceId: device.id,
+      resolvedStoreCode: storeCode,
+      resolvedStoreMenuName,
+      resolvedViaIp,
+      tvViewerVersion: TV_VIEWER_VERSION,
+      maintenanceWindow: schedule.maintenanceWindow,
+      nextPollMs: schedule.nextPollMs,
       commands: safeCommands,
       state: {
         blackoutMode: Boolean(dc.blackoutMode),

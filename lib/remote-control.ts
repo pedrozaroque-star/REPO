@@ -38,6 +38,62 @@ export type RemoteCommandStatus =
   | 'cancelled'
 
 export const REMOTE_AGENT_LATEST_VERSION = '1.2.0'
+export const TV_VIEWER_VERSION = '2.0.0'
+
+/**
+ * Valida si una dirección IP es pública y enrutable (descarta localhost, privadas RFC1918,
+ * link-local y cadenas vacías) para permitir inferir sucursal de forma segura en TVs sin `?store=`.
+ */
+export function isPublicRoutableIp(rawIp: string | null | undefined): boolean {
+  const ip = String(rawIp || '').trim().toLowerCase()
+  if (!ip || ip === 'unknown' || ip === '::1' || ip === 'localhost') return false
+  if (ip.startsWith('127.') || ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) {
+    return false
+  }
+  if (/^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(ip)) return false
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return false
+  return /^[0-9a-f:.]{7,45}$/.test(ip)
+}
+
+/**
+ * Calcula la ventana horaria de California (`America/Los_Angeles`) para pantallas TV:
+ * - `maintenanceWindow`: `04:30–05:30 AM PT` (recarga silenciosa automática si cambió `TV_VIEWER_VERSION`).
+ * - `nextPollMs`: `180_000 ms` (3 min) en horas muertas `04:15–06:59 AM PT`, `60_000 ms` el resto del día.
+ */
+export function getTvScheduleWindow(now: Date = new Date()): {
+  maintenanceWindow: boolean
+  deadHours: boolean
+  nextPollMs: number
+  californiaMinutes: number
+} {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(now)
+    const rawHour = parseInt(parts.find((p) => p.type === 'hour')?.value || '12', 10)
+    const hh = rawHour === 24 ? 0 : rawHour
+    const mm = parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10)
+    const mins = hh * 60 + mm
+    const maintenanceWindow = mins >= 270 && mins <= 330 // 04:30 - 05:30 AM PT
+    const deadHours = mins >= 255 && mins < 420 // 04:15 - 06:59 AM PT
+    return {
+      maintenanceWindow,
+      deadHours,
+      nextPollMs: deadHours ? 180_000 : 60_000,
+      californiaMinutes: mins,
+    }
+  } catch {
+    return {
+      maintenanceWindow: false,
+      deadHours: false,
+      nextPollMs: 60_000,
+      californiaMinutes: 720,
+    }
+  }
+}
 
 export const REMOTE_ONLINE_THRESHOLDS_MS: Record<RemoteDeviceType, number> = {
   windows_pc: 420_000,

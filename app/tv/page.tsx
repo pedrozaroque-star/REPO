@@ -3,14 +3,19 @@
  * @description Visor de menú digital en pantalla completa para televisores de comedor de Tacos Gavilan (`/tv`).
  * @businessRules
  * - Resuelve códigos cortos de sucursal (`AZ`, `LY`, `SL`, etc.) y selecciona la imagen de variación específica o la imagen universal por `screen`.
- * - Tras activar pantalla completa, consulta silenciosamente `/api/tv-update` cada 5 minutos para actualizar menús sin recargar la TV.
+ * - Inicia automáticamente la actualización silenciosa de menús (`/api/tv-update` cada 5 min) al cargar la página, sin requerir clic manual.
+ * - Puente `tv-bridge` 100% compatible con Samsung Tizen 4.0 (Chrome 56 / ES5): soporta inferencia automática de tienda por IP pública cuando `store=ALL`,
+ *   pausa polling si `document.visibilityState === 'hidden'`, espacia sondeo a 3 min en madrugada (`04:15–06:59 AM PT`) y auto-recarga una sola vez
+ *   entre `04:30–05:30 AM PT` si detecta una nueva `TV_VIEWER_VERSION`, ocultando el botón azul tras recarga desatendida para no tapar el menú.
  * @dataFlow
- * - SSR (`app/tv/page.tsx`) -> Supabase (`tv_images`) -> HTML + auto-updater cliente -> GET `/api/tv-update` (`cache: "no-cache"`, Edge CDN `s-maxage=300`).
+ * - SSR (`app/tv/page.tsx`) -> `supabaseAdmin` (`tv_images`) -> HTML + auto-updater cliente -> GET `/api/tv-update` (`Edge CDN s-maxage=300`) & POST `/api/remote-control/tv-bridge`.
  * @notes
- * - [2026-11-19] Actualizado a revalidación `cache: "no-cache"` con intervalo de 5 min (`300000`) para aprovechar Vercel Edge CDN (`s-maxage=300`) sin sacrificar actualizaciones de menú.
+ * - [2026-11-19] Actualizado a revalidación `cache: "no-cache"` con intervalo de 5 min (`300000`) para aprovechar Vercel Edge CDN (`s-maxage=300`).
+ * - [2026-11-30] Reutiliza `supabaseAdmin` + proyección explícita, agrega `TV_VIEWER_VERSION` (`2.0.0`) con auto-actualización en madrugada y compatibilidad ES5 para Tizen 4.0.
  */
 
-import { createClient } from '@supabase/supabase-js'
+import { supabaseAdmin } from '@/lib/supabase'
+import { TV_VIEWER_VERSION } from '@/lib/remote-control'
 
 export const dynamic = 'force-dynamic';
 
@@ -44,18 +49,13 @@ export default async function TvViewerPage({
     ? Math.min(Math.max(parseInt(rawScreenInput, 10) || 1, 1), 20)
     : 1
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-  // Usamos el SERVICE_KEY para brincarnos cualquier regla estructural en el Server Component y asegurar la lectura
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-  const supabase = createClient(supabaseUrl, supabaseKey)
-
   let activeImage = null
   let errorStatus = null
 
   try {
-    const { data: imgs, error: imgsError } = await supabase
+    const { data: imgs, error: imgsError } = await supabaseAdmin
       .from('tv_images')
-      .select('*')
+      .select('storage_path, is_universal, store_assignments')
       .eq('screen_number', screenParam)
       .order('sort_order', { ascending: true })
 
@@ -225,10 +225,61 @@ export default async function TvViewerPage({
                   __html: `(function(){
                     if (window.__tegTvBridgeInit) return;
                     window.__tegTvBridgeInit = true;
+                    var viewerVersion = ${JSON.stringify(TV_VIEWER_VERSION)};
                     var storeParam = ${JSON.stringify(storeParam)};
                     var screenNum = ${screenParam};
-                    var safeStoreQuery = ${JSON.stringify(safeStoreQuery)};
+                    var effectiveStoreQuery = ${JSON.stringify(safeStoreQuery)};
                     var doneIds = {};
+                    var currentPollMs = 60000;
+                    var pollTimer = null;
+
+                    // Si la TV se auto-recargo en madrugada o remotamente, no tapar el menu con el boton azul
+                    try {
+                      if (window.sessionStorage && window.sessionStorage.getItem('teg_tv_auto_reloaded') === '1') {
+                        window.sessionStorage.removeItem('teg_tv_auto_reloaded');
+                        var fsBtn = document.getElementById('fs-btn');
+                        if (fsBtn) fsBtn.style.display = 'none';
+                        document.body.classList.add('hide-cursor');
+                        document.documentElement.style.cursor = 'none';
+                      }
+                    } catch(e) {}
+
+                    function checkMenuImageUpdate(bypassCache) {
+                      try {
+                        var url = '/api/tv-update?screen=' + screenNum + '&store=' + effectiveStoreQuery + (bypassCache ? '&_t=' + Date.now() : '');
+                        fetch(url, { cache: bypassCache ? 'no-store' : 'no-cache', keepalive: true })
+                          .then(function(res){ return res.ok ? res.json() : null; })
+                          .then(function(data){
+                            if (data && data.url) {
+                              var img = document.getElementById('tv-image');
+                              if (img && img.src !== data.url) {
+                                img.src = data.url;
+                              }
+                            }
+                          })
+                          .catch(function(){});
+                      } catch(e) {}
+                    }
+
+                    // Iniciar auto-actualizacion silenciosa de menu cada 5 min automaticamente al cargar
+                    if (!window.tvSilentUpdateStarted) {
+                      window.tvSilentUpdateStarted = true;
+                      setInterval(function(){
+                        if (document.visibilityState === 'hidden') return;
+                        checkMenuImageUpdate(false);
+                      }, 300000);
+                    }
+
+                    function markAutoReloadIfClean() {
+                      try {
+                        var fsBtn = document.getElementById('fs-btn');
+                        var btnHidden = fsBtn && fsBtn.style.display === 'none';
+                        var isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+                        if ((isFs || btnHidden) && window.sessionStorage) {
+                          window.sessionStorage.setItem('teg_tv_auto_reloaded', '1');
+                        }
+                      } catch(e) {}
+                    }
 
                     function applyRemoteState(state) {
                       if (!state) return;
@@ -278,12 +329,13 @@ export default async function TvViewerPage({
                       var t = cmd.command_type;
                       var p = cmd.payload || {};
                       if (t === 'reload_page') {
+                        markAutoReloadIfClean();
                         ackTv(cmd.id, 'succeeded', 'Recargando pantalla TV');
                         setTimeout(function(){ window.location.reload(); }, 250);
                         return;
                       }
                       if (t === 'refresh_menu') {
-                        fetch('/api/tv-update?screen=' + screenNum + '&store=' + safeStoreQuery + '&_t=' + Date.now(), { cache: 'no-store' })
+                        fetch('/api/tv-update?screen=' + screenNum + '&store=' + effectiveStoreQuery + '&_t=' + Date.now(), { cache: 'no-store' })
                           .then(function(r){ return r.json(); })
                           .then(function(d){
                             var img = document.getElementById('tv-image');
@@ -300,9 +352,10 @@ export default async function TvViewerPage({
                       if (t === 'switch_screen') {
                         var nextSc = parseInt(p.screenNumber, 10);
                         if (nextSc >= 1 && nextSc <= 20) {
+                          markAutoReloadIfClean();
                           ackTv(cmd.id, 'succeeded', 'Cambiando TV a pantalla ' + nextSc);
                           setTimeout(function(){
-                            window.location.assign('/tv?screen=' + nextSc + '&store=' + safeStoreQuery);
+                            window.location.assign('/tv?screen=' + nextSc + '&store=' + effectiveStoreQuery);
                           }, 250);
                         } else {
                           ackTv(cmd.id, 'failed', '', 'Número de pantalla inválido');
@@ -326,7 +379,16 @@ export default async function TvViewerPage({
                       }
                     }
 
+                    function scheduleNextPoll() {
+                      if (pollTimer) clearTimeout(pollTimer);
+                      pollTimer = setTimeout(pollTvBridge, currentPollMs);
+                    }
+
                     function pollTvBridge() {
+                      if (document.visibilityState === 'hidden') {
+                        scheduleNextPoll();
+                        return;
+                      }
                       try {
                         var img = document.getElementById('tv-image');
                         fetch('/api/remote-control/tv-bridge', {
@@ -339,6 +401,7 @@ export default async function TvViewerPage({
                             screenNumber: screenNum,
                             telemetry: {
                               screenNumber: screenNum,
+                              viewerVersion: viewerVersion,
                               activeImageUrl: img ? img.src : null,
                               isFullscreen: !!(document.fullscreenElement || document.webkitFullscreenElement),
                               screenResolution: (window.screen ? window.screen.width : window.innerWidth) + 'x' + (window.screen ? window.screen.height : window.innerHeight),
@@ -349,19 +412,53 @@ export default async function TvViewerPage({
                         .then(function(r){ return r.ok ? r.json() : null; })
                         .then(function(data){
                           if (!data || !data.success) return;
+                          if (typeof data.nextPollMs === 'number' && data.nextPollMs >= 30000) {
+                            currentPollMs = data.nextPollMs;
+                          }
+                          if (data.resolvedStoreCode && storeParam === 'ALL') {
+                            storeParam = data.resolvedStoreCode;
+                            if (data.resolvedStoreMenuName) {
+                              effectiveStoreQuery = encodeURIComponent(data.resolvedStoreMenuName);
+                              checkMenuImageUpdate(false);
+                            }
+                          }
                           if (data.state) applyRemoteState(data.state);
                           if (Array.isArray(data.commands)) {
                             for (var i = 0; i < data.commands.length; i++) {
                               runTvCommand(data.commands[i]);
                             }
                           }
+                          // Auto-recarga inteligente en ventana segura de madrugada (04:30-05:30 AM PT) si salio nueva version
+                          if (data.tvViewerVersion && data.tvViewerVersion !== viewerVersion && data.maintenanceWindow === true) {
+                            var lastVer = null;
+                            try { lastVer = window.sessionStorage ? window.sessionStorage.getItem('teg_tv_last_auto_reload_ver') : null; } catch(e) {}
+                            if (lastVer !== data.tvViewerVersion) {
+                              try {
+                                if (window.sessionStorage) {
+                                  window.sessionStorage.setItem('teg_tv_last_auto_reload_ver', data.tvViewerVersion);
+                                }
+                              } catch(e) {}
+                              markAutoReloadIfClean();
+                              setTimeout(function(){ window.location.reload(); }, 500);
+                              return;
+                            }
+                          }
                         })
-                        .catch(function(){});
-                      } catch(e) {}
+                        .catch(function(){})
+                        .then(function(){ scheduleNextPoll(); });
+                      } catch(e) {
+                        scheduleNextPoll();
+                      }
                     }
 
-                    setTimeout(pollTvBridge, 3500);
-                    setInterval(pollTvBridge, 60000);
+                    document.addEventListener('visibilitychange', function() {
+                      if (document.visibilityState === 'visible') {
+                        if (pollTimer) clearTimeout(pollTimer);
+                        pollTimer = setTimeout(pollTvBridge, 1500);
+                      }
+                    });
+
+                    pollTimer = setTimeout(pollTvBridge, 3500);
                   })();`
               }}
           />
