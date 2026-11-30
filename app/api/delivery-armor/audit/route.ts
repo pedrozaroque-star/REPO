@@ -15,6 +15,38 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { saveAuditProgress, confirmHandoffToDriver, reopenDeliveredAudit, undoPackingAudit } from '@/lib/delivery-armor'
 
+/**
+ * Clasifica errores esperados de negocio/validación en 400/401/409 para que nunca se reporten como HTTP 500 en Vercel.
+ */
+function resolveAuditErrorStatus(rawMsg: string): number {
+  const msg = String(rawMsg || '')
+  if (
+    msg.startsWith('SESSION_REPLACED:') ||
+    msg === 'SESSION_EXPIRED' ||
+    msg.startsWith('DELIVERY_CONFLICT:') ||
+    /ya fue liberada|ya fue entregada|duplicate key|unique constraint/i.test(msg)
+  ) {
+    return 409
+  }
+  if (
+    /pin incorrecto|pin no válido|pin inválido|no fue posible validar al colaborador en ronos|no se encontró ningún colaborador|no está activo en ronos|no pertenece a la sucursal|acceso denegado/i.test(msg)
+  ) {
+    return 401
+  }
+  if (
+    /faltan campos|es inválida|no coincide|debe concluirse|debe observarse|primero debes concluir|no está confirmada|se requiere el pin/i.test(msg)
+  ) {
+    return 400
+  }
+  return 500
+}
+
+function cleanAuditErrorMessage(rawMsg: string, fallback: string): string {
+  const msg = String(rawMsg || '').trim()
+  if (!msg) return fallback
+  return msg.replace(/^DELIVERY_CONFLICT:\s*/i, '')
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json()
@@ -55,6 +87,8 @@ export async function POST(req: NextRequest) {
       expected_bag_count,
       confirmedBagCount,
       confirmed_bag_count,
+      cateringBoxCount,
+      catering_box_count,
       riskLevel,
       risk_level,
       riskReasons,
@@ -73,6 +107,15 @@ export async function POST(req: NextRequest) {
         error: 'Faltan campos obligatorios (storeId, toastOrderGuid, itemsJson).'
       }, { status: 400 })
     }
+
+    const rawExpectedBags = expectedBagCount ?? expected_bag_count
+    const rawConfirmedBags = confirmedBagCount ?? confirmed_bag_count
+    const rawCateringBoxes = cateringBoxCount ?? catering_box_count
+    const parsedCateringBoxes = rawCateringBoxes !== undefined && rawCateringBoxes !== null ? Number(rawCateringBoxes) : 0
+    const parsedExpectedBags =
+      rawExpectedBags !== undefined && rawExpectedBags !== null ? Number(rawExpectedBags) : parsedCateringBoxes > 0 ? 0 : 1
+    const parsedConfirmedBags =
+      rawConfirmedBags !== undefined && rawConfirmedBags !== null ? Number(rawConfirmedBags) : parsedExpectedBags
 
     const audit = await saveAuditProgress({
       storeId: targetStoreId,
@@ -93,8 +136,9 @@ export async function POST(req: NextRequest) {
       packerPin: packerPin || packer_pin,
       sessionToken: sessionToken || session_token || undefined,
       quickChecks: quickChecks || quick_checks || {},
-      expectedBagCount: Number(expectedBagCount || expected_bag_count || 1),
-      confirmedBagCount: Number(confirmedBagCount || confirmed_bag_count || 1),
+      expectedBagCount: parsedExpectedBags,
+      confirmedBagCount: parsedConfirmedBags,
+      cateringBoxCount: parsedCateringBoxes,
       riskLevel: riskLevel || risk_level || 'NORMAL',
       riskReasons: Array.isArray(riskReasons || risk_reasons) ? (riskReasons || risk_reasons) : [],
       evidencePolicy: evidencePolicy || evidence_policy || 'NONE'
@@ -105,13 +149,13 @@ export async function POST(req: NextRequest) {
       audit
     })
   } catch (err: any) {
-    console.error('Error en POST /api/delivery-armor/audit:', err)
     const msg = String(err?.message || '')
-    const isSessionError = msg.startsWith('SESSION_REPLACED:') || msg === 'SESSION_EXPIRED'
+    const status = resolveAuditErrorStatus(msg)
+    if (status >= 500) console.error('Error en POST /api/delivery-armor/audit:', err)
     return NextResponse.json({
       ok: false,
-      error: msg || 'Error al guardar progreso de auditoría'
-    }, { status: isSessionError ? 409 : 500 })
+      error: cleanAuditErrorMessage(msg, 'Error al guardar progreso de auditoría')
+    }, { status })
   }
 }
 
@@ -176,13 +220,13 @@ export async function PUT(req: NextRequest) {
       audit
     })
   } catch (err: any) {
-    console.error('Error en PUT /api/delivery-armor/audit:', err)
     const msg = String(err?.message || '')
-    const isSessionError = msg.startsWith('SESSION_REPLACED:') || msg === 'SESSION_EXPIRED'
+    const status = resolveAuditErrorStatus(msg)
+    if (status >= 500) console.error('Error en PUT /api/delivery-armor/audit:', err)
     return NextResponse.json({
       ok: false,
-      error: msg || 'Error al registrar entrega al chofer'
-    }, { status: isSessionError ? 409 : 500 })
+      error: cleanAuditErrorMessage(msg, 'Error al registrar entrega al chofer')
+    }, { status })
   }
 }
 
@@ -227,12 +271,12 @@ export async function PATCH(req: NextRequest) {
       audit
     })
   } catch (err: any) {
-    console.error('Error en PATCH /api/delivery-armor/audit:', err)
     const msg = String(err?.message || '')
-    const isSessionError = msg.startsWith('SESSION_REPLACED:') || msg === 'SESSION_EXPIRED'
+    const status = resolveAuditErrorStatus(msg)
+    if (status >= 500) console.error('Error en PATCH /api/delivery-armor/audit:', err)
     return NextResponse.json({
       ok: false,
-      error: msg || 'Error al reabrir la orden'
-    }, { status: isSessionError ? 409 : 500 })
+      error: cleanAuditErrorMessage(msg, 'Error al reabrir la orden')
+    }, { status })
   }
 }

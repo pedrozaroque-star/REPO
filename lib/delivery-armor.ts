@@ -77,6 +77,7 @@ export interface DeliveryQuickChecks {
   drinksComplete: boolean
   bagCountCorrect: boolean
   bagSealed: boolean
+  cateringBoxCount?: number
   platformOrderKey?: string
   shortOrderKey?: string
   kdsStatus?: KdsPrepStatus
@@ -108,6 +109,8 @@ export interface OffPremiseOrder {
   shortOrderKey: string
   assignedDriverHint?: string | null
   openedDate: string
+  isScheduledFuture?: boolean
+  scheduledFor?: string | null
   kdsStatus: KdsPrepStatus
   kdsSentAt: string
   kdsReadyAt: string | null
@@ -131,6 +134,7 @@ export interface OffPremiseOrder {
     quickChecks?: DeliveryQuickChecks
     expectedBagCount?: number
     confirmedBagCount?: number | null
+    cateringBoxCount?: number
     riskLevel?: DeliveryRiskLevel
     riskReasons?: string[]
     evidencePolicy?: EvidencePolicy
@@ -276,13 +280,16 @@ export function isOrderUnclaimedByDriver(params: {
   packedAt?: string | null
   handedAt?: string | null
   status?: string | null
+  isScheduledFuture?: boolean
   nowMs?: number
 }): boolean {
-  const { openedDate, packedAt, handedAt, status, nowMs = Date.now() } = params
+  const { openedDate, packedAt, handedAt, status, isScheduledFuture, nowMs = Date.now() } = params
+  if (isScheduledFuture) return false
   if (status === 'DELIVERED' || status === 'released' || handedAt) return false
   if (status === 'UNCLAIMED_2H' || status === 'unclaimed') return true
 
   const openedMs = openedDate ? new Date(openedDate).getTime() : NaN
+  if (Number.isFinite(openedMs) && openedMs > nowMs) return false
   const packedMs = packedAt ? new Date(packedAt).getTime() : NaN
   const referenceMs = Number.isFinite(openedMs) ? openedMs : packedMs
 
@@ -634,6 +641,58 @@ export function extractKdsTiming(rawOrder: any): KdsTimingInfo {
   }
 }
 
+/**
+ * Detecta si una orden de Toast está programada para el futuro (`approvalStatus === 'FUTURE'`
+ * o `promisedDate / estimatedFulfillmentDate > now + 15 min` sin platillos disparados al KDS).
+ * En cuanto Toast la envía a cocina (`APPROVED` / platillos en `SENT` o `READY`), deja de ser futura
+ * y pasa automáticamente al flujo normal de PREPARACIÓN / EMPACANDO.
+ */
+export function resolveScheduledFutureInfo(
+  rawOrder: any,
+  nowMs: number = Date.now()
+): { isScheduledFuture: boolean; scheduledFor: string | null } {
+  const approvalStatus = String(rawOrder?.approvalStatus || '').trim().toUpperCase()
+  const checks = Array.isArray(rawOrder?.checks) ? rawOrder.checks : []
+  const nonVoidedSelections: any[] = []
+  for (const chk of checks) {
+    if (Array.isArray(chk?.selections)) {
+      for (const sel of chk.selections) {
+        if (!sel?.voided) nonVoidedSelections.push(sel)
+      }
+    }
+  }
+
+  const foodSelections = nonVoidedSelections.filter(s => {
+    const name = s?.displayName || s?.itemGroup?.name || ''
+    return !isHighRiskBeverage(name)
+  })
+  const checkSelections = foodSelections.length > 0 ? foodSelections : nonVoidedSelections
+  const anyFiredOrReady = checkSelections.some(s => {
+    const st = String(s?.fulfillmentStatus || '').trim().toUpperCase()
+    return st === 'SENT' || st === 'READY' || st === 'FULFILLED'
+  })
+
+  if (anyFiredOrReady) {
+    return { isScheduledFuture: false, scheduledFor: null }
+  }
+
+  const candidateRaw =
+    rawOrder?.promisedDate ||
+    rawOrder?.estimatedFulfillmentDate ||
+    rawOrder?.openedDate ||
+    null
+  const candidateMs = candidateRaw ? new Date(candidateRaw).getTime() : NaN
+  const scheduledIso = Number.isFinite(candidateMs) ? new Date(candidateMs).toISOString() : null
+
+  const isFutureByApproval = approvalStatus === 'FUTURE'
+  const isFutureByTime = Number.isFinite(candidateMs) && candidateMs - nowMs > 15 * 60 * 1000
+
+  if (isFutureByApproval || isFutureByTime) {
+    return { isScheduledFuture: true, scheduledFor: scheduledIso }
+  }
+  return { isScheduledFuture: false, scheduledFor: null }
+}
+
 export function areQuickChecksComplete(checks: Partial<DeliveryQuickChecks> | null | undefined): boolean {
   return !!(
     checks?.foodComplete &&
@@ -647,11 +706,13 @@ export function calculateDeliveryRisk(params: {
   hasRefrigeratedBeverages: boolean
   totalItemsCount: number
   confirmedBagCount: number
+  cateringBoxCount?: number
 }): { level: DeliveryRiskLevel; reasons: string[]; evidencePolicy: EvidencePolicy } {
   const reasons: string[] = []
   if (params.hasRefrigeratedBeverages) reasons.push('BEBIDA_REFRIGERADA')
   if (params.totalItemsCount >= 8) reasons.push('ORDEN_GRANDE')
   if (params.confirmedBagCount > 1) reasons.push('MULTIPLES_BOLSAS')
+  if (Number(params.cateringBoxCount || 0) > 0) reasons.push('CAJA_CATERING')
   const level: DeliveryRiskLevel = reasons.length > 0 ? 'HIGH' : 'NORMAL'
   return { level, reasons, evidencePolicy: level === 'HIGH' ? 'SEALED_BAG' : 'NONE' }
 }
@@ -1552,6 +1613,7 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
           packedAt: existingAudit?.packed_at,
           handedAt: existingAudit?.handed_at,
           status: existingAudit?.status,
+          isScheduledFuture: !!baseOrder.isScheduledFuture,
           nowMs
         })
         return {
@@ -1574,9 +1636,13 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
                 driverName: existingAudit.driver_name || baseOrder.assignedDriverHint || null,
                 driverConfirmed: existingAudit.driver_confirmed,
                 quickChecks: existingAudit.quick_checks || undefined,
-                expectedBagCount: Number(existingAudit.expected_bag_count || 1),
+                expectedBagCount:
+                  existingAudit.expected_bag_count == null ? 1 : Number(existingAudit.expected_bag_count),
                 confirmedBagCount:
                   existingAudit.confirmed_bag_count == null ? null : Number(existingAudit.confirmed_bag_count),
+                cateringBoxCount: Number(
+                  existingAudit.catering_box_count ?? existingAudit.quick_checks?.cateringBoxCount ?? 0
+                ),
                 riskLevel: existingAudit.risk_level || 'NORMAL',
                 riskReasons: Array.isArray(existingAudit.risk_reasons) ? existingAudit.risk_reasons : [],
                 evidencePolicy: existingAudit.evidence_policy || 'NONE',
@@ -1728,11 +1794,13 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
 
     if (items.length === 0) continue
 
+    const scheduledInfo = resolveScheduledFutureInfo(o, nowMs)
     const isUnclaimed2h = isOrderUnclaimedByDriver({
       openedDate: openedRaw,
       packedAt: existingAudit?.packed_at,
       handedAt: existingAudit?.handed_at,
       status: existingAudit?.status,
+      isScheduledFuture: scheduledInfo.isScheduledFuture,
       nowMs
     })
 
@@ -1774,6 +1842,8 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
       shortOrderKey: identity.shortOrderKey,
       assignedDriverHint: identity.assignedDriverHint,
       openedDate: openedRaw,
+      isScheduledFuture: scheduledInfo.isScheduledFuture,
+      scheduledFor: scheduledInfo.scheduledFor,
       kdsStatus: kds.kdsStatus,
       kdsSentAt: kds.kdsSentAt,
       kdsReadyAt: kds.kdsReadyAt,
@@ -1799,9 +1869,13 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
             driverName: resolvedDriverName,
             driverConfirmed: existingAudit.driver_confirmed,
             quickChecks: existingAudit.quick_checks || undefined,
-            expectedBagCount: Number(existingAudit.expected_bag_count || 1),
+            expectedBagCount:
+              existingAudit.expected_bag_count == null ? 1 : Number(existingAudit.expected_bag_count),
             confirmedBagCount:
               existingAudit.confirmed_bag_count == null ? null : Number(existingAudit.confirmed_bag_count),
+            cateringBoxCount: Number(
+              existingAudit.catering_box_count ?? existingAudit.quick_checks?.cateringBoxCount ?? 0
+            ),
             riskLevel: existingAudit.risk_level || 'NORMAL',
             riskReasons: Array.isArray(existingAudit.risk_reasons) ? existingAudit.risk_reasons : [],
             evidencePolicy: existingAudit.evidence_policy || 'NONE',
@@ -1836,8 +1910,16 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
     })
   }
 
-  // Ordenar: las más recientes primero (openedDate descendente)
-  offPremiseOrders.sort((a, b) => new Date(b.openedDate).getTime() - new Date(a.openedDate).getTime())
+  // Ordenar: órdenes vivas primero (openedDate descendente); programadas al final ordenadas por la más próxima
+  offPremiseOrders.sort((a, b) => {
+    const aFut = !!a.isScheduledFuture
+    const bFut = !!b.isScheduledFuture
+    if (aFut !== bFut) return aFut ? 1 : -1
+    if (aFut && bFut) {
+      return new Date(a.scheduledFor || a.openedDate).getTime() - new Date(b.scheduledFor || b.openedDate).getTime()
+    }
+    return new Date(b.openedDate).getTime() - new Date(a.openedDate).getTime()
+  })
 
   if (offPremiseOrders.length > 0 && !toastRateLimitedOrFailed) {
     lastBuiltOrdersByStoreCache.set(cacheKey, { at: nowMs, orders: offPremiseOrders })
@@ -1879,6 +1961,7 @@ export async function saveAuditProgress(params: {
   quickChecks: DeliveryQuickChecks
   expectedBagCount: number
   confirmedBagCount: number
+  cateringBoxCount?: number
   riskLevel: DeliveryRiskLevel
   riskReasons: string[]
   evidencePolicy: EvidencePolicy
@@ -1902,16 +1985,24 @@ export async function saveAuditProgress(params: {
     quickChecks,
     expectedBagCount,
     confirmedBagCount,
+    cateringBoxCount = 0,
     riskLevel,
     riskReasons,
     evidencePolicy
   } = params
 
-  if (!Number.isInteger(expectedBagCount) || expectedBagCount < 1 || expectedBagCount > 20) {
+  const safeCateringBoxes = Math.floor(Number(cateringBoxCount ?? 0))
+  if (!Number.isInteger(safeCateringBoxes) || safeCateringBoxes < 0 || safeCateringBoxes > 20) {
+    throw new Error('La cantidad de cajas catering es inválida.')
+  }
+  if (!Number.isInteger(expectedBagCount) || expectedBagCount < 0 || expectedBagCount > 20) {
     throw new Error('La cantidad esperada de bolsas es inválida.')
   }
   if (confirmedBagCount !== expectedBagCount) {
     throw new Error('La cantidad confirmada de bolsas no coincide con la esperada.')
+  }
+  if (expectedBagCount + safeCateringBoxes < 1) {
+    throw new Error('Debes confirmar al menos 1 bolsa o 1 caja catering antes de dejar lista la orden.')
   }
   if (!areQuickChecksComplete(quickChecks) || !matchCompleted) {
     throw new Error('Debe concluirse el sellado de empaque antes de dejar lista la orden.')
@@ -1955,9 +2046,13 @@ export async function saveAuditProgress(params: {
     packer_ronos_user_id: verifiedPacker.employeeUserId,
     packer_ronos_name: verifiedPacker.fullName,
     packer_pin: null,
-    quick_checks: quickChecks,
+    quick_checks: {
+      ...quickChecks,
+      cateringBoxCount: safeCateringBoxes
+    },
     expected_bag_count: expectedBagCount,
     confirmed_bag_count: confirmedBagCount,
+    catering_box_count: safeCateringBoxes,
     risk_level: riskLevel,
     risk_reasons: riskReasons,
     evidence_policy: evidencePolicy,
@@ -1974,7 +2069,7 @@ export async function saveAuditProgress(params: {
 
   if (existing) {
     if (existing.status === 'DELIVERED') {
-      throw new Error('La orden ya fue liberada al chofer y no puede regresar a empaque.')
+      throw new Error('DELIVERY_CONFLICT: La orden ya fue liberada al chofer y no puede regresar a empaque.')
     }
     const { data: updated, error } = await supabaseAdmin
       .from('delivery_packing_audits')
@@ -1995,7 +2090,38 @@ export async function saveAuditProgress(params: {
       .select('*')
       .single()
 
-    if (error) throw new Error(`Error registrando auditoría: ${error.message}`)
+    if (error) {
+      // Protección idempotente ante double-tap / carrera TOCTOU sobre idx_delivery_audits_toast_guid_unique (23505)
+      const isUniqueConflict =
+        error.code === '23505' ||
+        /duplicate key|unique constraint/i.test(String(error.message || ''))
+      if (isUniqueConflict) {
+        const { data: raceExisting } = await supabaseAdmin
+          .from('delivery_packing_audits')
+          .select('*')
+          .eq('toast_order_guid', toastOrderGuid)
+          .maybeSingle()
+        if (raceExisting) {
+          if (raceExisting.status === 'DELIVERED') {
+            throw new Error('DELIVERY_CONFLICT: La orden ya fue liberada al chofer y no puede regresar a empaque.')
+          }
+          const { data: raceUpdated, error: raceUpdateErr } = await supabaseAdmin
+            .from('delivery_packing_audits')
+            .update(payload)
+            .eq('id', raceExisting.id)
+            .select('*')
+            .single()
+          if (!raceUpdateErr && raceUpdated) {
+            if (raceUpdated.toast_order_guid) {
+              lastKnownAuditsByGuid.set(raceUpdated.toast_order_guid, raceUpdated)
+            }
+            return raceUpdated
+          }
+          return raceExisting
+        }
+      }
+      throw new Error(`Error registrando auditoría: ${error.message}`)
+    }
     if (inserted?.toast_order_guid) {
       lastKnownAuditsByGuid.set(inserted.toast_order_guid, inserted)
     }
@@ -2060,7 +2186,7 @@ export async function confirmHandoffToDriver(params: {
 
   if (currentError || !current) throw new Error('Primero debes concluir el sellado de empaque antes de entregar la orden.')
   if (Number(current.store_id) !== storeId) throw new Error('La orden no pertenece a la sucursal activa.')
-  if (current.status === 'DELIVERED') throw new Error('La orden ya fue liberada al chofer.')
+  if (current.status === 'DELIVERED') throw new Error('DELIVERY_CONFLICT: La orden ya fue liberada al chofer.')
   if (
     (current.status !== 'PACKED_AND_SEALED' && current.status !== 'UNCLAIMED_2H') ||
     !current.match_completed ||
@@ -2098,9 +2224,32 @@ export async function confirmHandoffToDriver(params: {
     .eq('id', current.id)
     .in('status', ['PACKED_AND_SEALED', 'UNCLAIMED_2H'])
     .select('*')
-    .single()
+    .maybeSingle()
 
   if (error) throw new Error(`Error confirmando entrega de orden: ${error.message}`)
+  if (!updated) {
+    // Protección idempotente ante double-tap concurrente desde tableta Android (evita PGRST116 -> HTTP 500)
+    const { data: latestRow } = await supabaseAdmin
+      .from('delivery_packing_audits')
+      .select('*')
+      .eq('id', current.id)
+      .maybeSingle()
+    if (latestRow?.status === 'DELIVERED') {
+      const handedMs = latestRow.handed_at ? Date.parse(latestRow.handed_at) : NaN
+      const isRecentSameEmployee =
+        Number(latestRow.handed_by_ronos_user_id) === Number(verifiedEmployee.employeeUserId) &&
+        Number.isFinite(handedMs) &&
+        Date.now() - handedMs <= 60_000
+      if (isRecentSameEmployee) {
+        if (latestRow.toast_order_guid) {
+          lastKnownAuditsByGuid.set(latestRow.toast_order_guid, latestRow)
+        }
+        return latestRow
+      }
+      throw new Error('DELIVERY_CONFLICT: La orden ya fue liberada al chofer.')
+    }
+    throw new Error('DELIVERY_CONFLICT: El estado de la orden cambió antes de confirmar la entrega. Actualiza la pantalla.')
+  }
   if (updated?.toast_order_guid) {
     lastKnownAuditsByGuid.set(updated.toast_order_guid, updated)
   }

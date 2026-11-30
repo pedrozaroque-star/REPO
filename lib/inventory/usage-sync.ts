@@ -51,6 +51,10 @@ import {
   PARTY_TRAY_NAPKINS_PER_PACK,
   resolvePartyTraySize,
 } from './party-tray-guidelines'
+import {
+  fetchExtraDeliveryCateringBoxesByStore,
+  PARTY_TRAY_CATERING_BOX_ITEM_ID,
+} from './delivery-catering-boxes-cogs'
 import { calculateHistoricalAllocation, type HistoricalOrder } from './historical-allocation'
 import { ACTIVE_PROTEIN_IDS, parseProteinAllocation } from './meat-allocation'
 import { calculateDailyOrderConsumption, type RawToastTicket } from './daily-order-consumption-engine'
@@ -576,7 +580,8 @@ export async function syncDailyInventoryUsage(
           rawUsage.quantity * qtySold,
           rawUsage.unit,
           item.unit_type || 'pza',
-          item.quantity_per_unit
+          item.quantity_per_unit,
+          item.unit_measure
         )
 
         const current = usageAccumulator.get(item.id) || 0
@@ -621,7 +626,8 @@ export async function syncDailyInventoryUsage(
             rawUsage.quantity * effectiveModCount,
             rawUsage.unit,
             modItem.unit_type || 'pza',
-            modItem.quantity_per_unit
+            modItem.quantity_per_unit,
+            modItem.unit_measure
           )
 
           const current = usageAccumulator.get(modItem.id) || 0
@@ -641,13 +647,46 @@ export async function syncDailyInventoryUsage(
           rawWax.quantity * burritoCut.fallbackWaxUnits,
           rawWax.unit,
           waxItem.unit_type || 'pza',
-          waxItem.quantity_per_unit
+          waxItem.quantity_per_unit,
+          waxItem.unit_measure
         )
         if (waxUsage > 0) {
           usageAccumulator.set(WAX_EL1254_ITEM_ID, (usageAccumulator.get(WAX_EL1254_ITEM_ID) || 0) + waxUsage)
         }
       }
     }
+  }
+
+  // 4b. Sumar Cajas Catering extra confirmadas en Entrega Blindada (SKU 231880, sin doble conteo de Party Trays)
+  try {
+    const extraBoxesByStore = await fetchExtraDeliveryCateringBoxesByStore({
+      supabase,
+      startDate: businessDate,
+      endDate: businessDate,
+      storeNumericId: dbStoreId,
+    })
+    const storeExtraBoxes = Array.from(extraBoxesByStore.values()).reduce(
+      (sum, row) => sum + (row.extraBoxesForCogs || 0),
+      0
+    )
+    if (storeExtraBoxes > 0 && inventoryItemsMap.has(PARTY_TRAY_CATERING_BOX_ITEM_ID)) {
+      const boxItem = inventoryItemsMap.get(PARTY_TRAY_CATERING_BOX_ITEM_ID)!
+      const boxUsage = calculateInventoryUsage(
+        storeExtraBoxes,
+        'pza',
+        boxItem.unit_type || 'pza',
+        boxItem.quantity_per_unit,
+        boxItem.unit_measure
+      )
+      if (boxUsage > 0) {
+        usageAccumulator.set(
+          PARTY_TRAY_CATERING_BOX_ITEM_ID,
+          (usageAccumulator.get(PARTY_TRAY_CATERING_BOX_ITEM_ID) || 0) + boxUsage
+        )
+      }
+    }
+  } catch (boxErr: any) {
+    console.warn(`[UsageSync] Advertencia cargando cajas catering de Entrega Blindada:`, boxErr?.message)
   }
 
   // 5. Preparar filas para upsert en `inventory_usage_log`

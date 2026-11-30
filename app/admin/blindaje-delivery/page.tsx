@@ -107,6 +107,8 @@ interface DeliveryAuditRow {
   courier_verification_method?: string
   courier_order_reference?: string
   live_pickup_confirmed?: boolean
+  confirmed_bag_count?: number | null
+  catering_box_count?: number
 }
 
 export default function BovedaDisputasBlindajeDeliveryPage() {
@@ -253,7 +255,9 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
         evidence_policy: a.evidence_policy || 'NONE',
         courier_verification_method: a.courier_verification_method,
         courier_order_reference: a.courier_order_reference,
-        live_pickup_confirmed: !!a.live_pickup_confirmed
+        live_pickup_confirmed: !!a.live_pickup_confirmed,
+        confirmed_bag_count: a.confirmed_bag_count == null ? null : Number(a.confirmed_bag_count),
+        catering_box_count: Number(a.catering_box_count ?? a.quick_checks?.cateringBoxCount ?? 0)
       }))
       setAudits(normalizedAudits)
     } catch (err: any) {
@@ -731,6 +735,14 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
                           <span className="text-[10px] font-mono font-bold text-red-600 dark:text-red-400">
                             PIN: {audit.packer_pin}
                           </span>
+                          {(audit.catering_box_count || 0) > 0 && (
+                            <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800/50 text-amber-900 dark:text-amber-300 text-[10px] font-bold">
+                              📦 {audit.catering_box_count}{' '}
+                              {audit.catering_box_count === 1
+                                ? t('blindaje_delivery.catering_box_singular')
+                                : t('blindaje_delivery.catering_box_plural')}
+                            </span>
+                          )}
                         </td>
 
                         {/* Custodia Entrega */}

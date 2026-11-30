@@ -60,6 +60,13 @@ import { getSupabaseAdminClient } from '@/lib/supabase'
 import { calculateRecipeCost } from '@/lib/inventory/costs'
 import { normalizeToLbs } from '@/lib/inventory/conversions'
 import { buildPartyTrayVirtualIngredients, isPartyTrayMenuItem } from '@/lib/inventory/party-tray-guidelines'
+import {
+    DELIVERY_ARMOR_CATERING_BOX_DISPLAY_NAME,
+    DELIVERY_ARMOR_CATERING_BOX_FALLBACK_COST,
+    DELIVERY_ARMOR_CATERING_BOX_PMIX_GUID,
+    fetchExtraDeliveryCateringBoxesByStore,
+    PARTY_TRAY_CATERING_BOX_ITEM_ID,
+} from '@/lib/inventory/delivery-catering-boxes-cogs'
 import { ACTIVE_PROTEIN_IDS, detectNonGrillSideProteinKind, parseProteinAllocation } from '@/lib/inventory/meat-allocation'
 import {
     applyBurritoCutInHalfFoilReduction,
@@ -1120,6 +1127,71 @@ async function computeFoodCostReport(params: {
                 modifier_guids: item.modifier_guids
             }
         })
+
+        // ═══ CAJAS CATERING EXTRAS DE ENTREGA BLINDADA (SKU 231880 → COGS PACKAGING, CERO DOBLE CONTEO) ═══
+        try {
+            const singleTargetGuid =
+                storeId !== 'all' && succeededStoreIds.size === 1 ? Array.from(succeededStoreIds)[0] : null
+            const extraBoxesByStore = await fetchExtraDeliveryCateringBoxesByStore({
+                supabase,
+                startDate,
+                endDate,
+                storeExternalId: storeId === 'all' ? 'all' : singleTargetGuid,
+            })
+
+            if (extraBoxesByStore.size > 0) {
+                const cateringBoxItem = inventoryItemMap.get(PARTY_TRAY_CATERING_BOX_ITEM_ID)
+                const rawUnitCost =
+                    cateringBoxItem && Number(cateringBoxItem.purchase_unit_cost) > 0
+                        ? Number(cateringBoxItem.purchase_unit_cost) /
+                          Math.max(1, Number(cateringBoxItem.quantity_per_unit || 1))
+                        : DELIVERY_ARMOR_CATERING_BOX_FALLBACK_COST
+                const boxUnitCost = Number(rawUnitCost.toFixed(4))
+
+                extraBoxesByStore.forEach((boxSummary) => {
+                    if (boxSummary.extraBoxesForCogs <= 0) return
+                    if (failedStoreIds.has(boxSummary.storeExternalId)) return
+                    if (succeededStoreIds.size > 0 && !succeededStoreIds.has(boxSummary.storeExternalId)) return
+
+                    const boxTotalCost = Number((boxSummary.extraBoxesForCogs * boxUnitCost).toFixed(4))
+                    report.push({
+                        guid: DELIVERY_ARMOR_CATERING_BOX_PMIX_GUID,
+                        name: DELIVERY_ARMOR_CATERING_BOX_DISPLAY_NAME,
+                        group_name: 'Delivery',
+                        quantity: boxSummary.extraBoxesForCogs,
+                        gross_sales: 0,
+                        net_sales: 0,
+                        discounts: 0,
+                        voided_quantity: 0,
+                        modifier_gross_sales: 0,
+                        unit_price: 0,
+                        total_modifier_cost: 0,
+                        unit_cost: 0,
+                        unit_packaging_cost: boxUnitCost,
+                        food_cost: 0,
+                        packaging_cost: boxTotalCost,
+                        total_cost: 0,
+                        total_cogs: boxTotalCost,
+                        food_cost_percent: 0,
+                        packaging_cost_percent: 0,
+                        total_cogs_percent: 0,
+                        meat_cost: 0,
+                        total_meat_lbs: 0,
+                        asada_raw_lbs: 0,
+                        asada_cost: 0,
+                        has_recipe: true,
+                        matched_by_name: false,
+                        missing_prices: false,
+                        store_id: boxSummary.storeExternalId,
+                        store_name: boxSummary.storeName,
+                        modifier_guids: [],
+                    })
+                })
+            }
+        } catch (cateringBoxErr: any) {
+            console.warn('[FoodCostAPI] ⚠️ Delivery catering boxes COGS query skipped:', cateringBoxErr?.message)
+        }
+        // ═══ FIN CAJAS CATERING ENTREGA BLINDADA ═══
 
         // ═══ DEBUG: Log items without recipes ═══
         const noRecipeItems = report.filter(r => !r.has_recipe && r.quantity > 0)

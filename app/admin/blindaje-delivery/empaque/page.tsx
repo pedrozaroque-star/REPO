@@ -29,7 +29,9 @@ import { purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
 import {
   AlertTriangle,
   BellRing,
+  Calendar,
   CheckCircle2,
+  Package,
   PhoneCall,
   Clock,
   Delete,
@@ -231,6 +233,8 @@ interface Order {
   shortOrderKey: string
   assignedDriverHint?: string | null
   openedAt: string
+  isScheduledFuture?: boolean
+  scheduledFor?: string | null
   kdsStatus: 'IN_KITCHEN' | 'READY'
   kdsSentAt: string
   kdsReadyAt: string | null
@@ -242,6 +246,7 @@ interface Order {
   audit?: {
     status: 'pending' | 'ready' | 'released' | 'unclaimed'
     bags?: number
+    cateringBoxes?: number
     packedBy?: string
     packedAt?: string
     handedBy?: string
@@ -261,9 +266,45 @@ const label = (platform: Platform) =>
     ? 'Toast Delivery'
     : 'Delivery'
 
-type OrderStage = 'PREPARACION' | 'EMPACANDO' | 'LISTA' | 'ENTREGADA' | 'NO_RECOGIDA'
+type OrderStage = 'PROGRAMADA' | 'PREPARACION' | 'EMPACANDO' | 'LISTA' | 'ENTREGADA' | 'NO_RECOGIDA'
+
+function formatScheduledTimeLA(iso?: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString('en-US', {
+    timeZone: 'America/Los_Angeles',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true
+  })
+}
+
+function formatContainersSummary(
+  bagsCount: number,
+  cateringBoxesCount: number,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string {
+  const parts: string[] = []
+  if (bagsCount > 0 || cateringBoxesCount <= 0) {
+    parts.push(
+      `${bagsCount} ${bagsCount === 1 ? t('blindaje_delivery.bag_singular') : t('blindaje_delivery.bag_plural')}`
+    )
+  }
+  if (cateringBoxesCount > 0) {
+    parts.push(
+      `📦 ${cateringBoxesCount} ${
+        cateringBoxesCount === 1
+          ? t('blindaje_delivery.catering_box_singular')
+          : t('blindaje_delivery.catering_box_plural')
+      }`
+    )
+  }
+  return parts.join(' + ')
+}
 
 function isOrderUnclaimedAfter2Hours(order: Order, now: number = Date.now()): boolean {
+  if (order.isScheduledFuture) return false
   if (order.audit?.status === 'released') return false
   if (order.audit?.status === 'unclaimed') return true
   const openedAgeMs = now - new Date(order.openedAt).getTime()
@@ -309,6 +350,17 @@ function getOrderStageInfo(
       dotClass: 'bg-emerald-200',
       cardClass: 'border-emerald-400 bg-emerald-50/60',
       cardSelectedClass: 'border-emerald-600 bg-emerald-50 ring-4 ring-emerald-500/25'
+    }
+  }
+  if (order.isScheduledFuture) {
+    const timeLabel = formatScheduledTimeLA(order.scheduledFor || order.openedAt)
+    return {
+      stage: 'PROGRAMADA',
+      label: timeLabel ? `${t('blindaje_delivery.stage_scheduled')} • ${timeLabel}` : t('blindaje_delivery.stage_scheduled'),
+      badgeClass: 'bg-purple-600 text-white border border-purple-700',
+      dotClass: 'bg-purple-200',
+      cardClass: 'border-purple-400 bg-purple-50/70',
+      cardSelectedClass: 'border-purple-700 bg-purple-50 ring-4 ring-purple-500/25'
     }
   }
   if (order.kdsStatus === 'IN_KITCHEN') {
@@ -454,6 +506,7 @@ function isOrderCurrentlyActive(order: Order, dismissedVoided?: Record<string, b
     }
     return false
   }
+  if (order.isScheduledFuture && order.audit?.status !== 'ready' && order.audit?.status !== 'released') return false
   if (order.audit?.status === 'released' || isOrderUnclaimedAfter2Hours(order)) return false
   const now = Date.now()
   const openedAgeMs = now - new Date(order.openedAt).getTime()
@@ -475,6 +528,7 @@ function getOrderOperationalPriority(order: Order): number {
   if (order.isVoided && order.audit?.status === 'ready') return -1 // Alerta crítica arriba de todo: retirar bolsa cancelada del estante
   if (order.audit?.status === 'released') return 4
   if (isOrderUnclaimedAfter2Hours(order)) return 3
+  if (order.isScheduledFuture && order.audit?.status !== 'ready') return 2.5
   if (order.kdsStatus === 'IN_KITCHEN' && order.audit?.status !== 'ready') return 2 // En cocina KDS va debajo de lo que ya salió
   if (order.audit?.status === 'ready') return 1 // Lista esperando chofer
   return 0 // EMPACANDO (Ya salió de cocina y requiere armar bolsas) va primero arriba
@@ -515,6 +569,7 @@ export default function BlindajeDeliveryEmpaquePage() {
   const [selected, setSelected] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [bags, setBags] = useState<Record<string, number>>({})
+  const [cateringBoxes, setCateringBoxes] = useState<Record<string, number>>({})
   const [editingPacking, setEditingPacking] = useState<Record<string, boolean>>({})
   const [allowEarlyPack, setAllowEarlyPack] = useState<Record<string, boolean>>({})
   const [releaseCooldownUntil, setReleaseCooldownUntil] = useState<Record<string, number>>({})
@@ -529,6 +584,7 @@ export default function BlindajeDeliveryEmpaquePage() {
   const [selectedVoice, setSelectedVoice] = useState<'Kore' | 'Aoede' | 'Zephyr' | 'Puck' | 'Orus'>('Kore')
   const [activeAnnouncement, setActiveAnnouncement] = useState<string | null>(null)
   const [showHistory, setShowHistory] = useState(false)
+  const [showScheduled, setShowScheduled] = useState(false)
   const [showWakeUpModal, setShowWakeUpModal] = useState(false)
   const [wakingUpTablet, setWakingUpTablet] = useState(false)
   const [wakeToast, setWakeToast] = useState(false)
@@ -544,6 +600,7 @@ export default function BlindajeDeliveryEmpaquePage() {
   const initializedStoreRef = useRef<number | null>(null)
   const packerRef = useRef<Packer | null>(null)
   const showHistoryRef = useRef<boolean>(false)
+  const showScheduledRef = useRef<boolean>(false)
   const searchRef = useRef<string>('')
   const dismissedVoidedRef = useRef<Record<string, boolean>>({})
   const lastActivityAtRef = useRef<number>(Date.now())
@@ -1391,7 +1448,8 @@ export default function BlindajeDeliveryEmpaquePage() {
                   : raw.audit.status === 'PACKED_AND_SEALED'
                   ? 'ready'
                   : 'pending',
-              bags: raw.audit.confirmedBagCount,
+              bags: raw.audit.confirmedBagCount ?? 0,
+              cateringBoxes: Number(raw.audit.cateringBoxCount ?? raw.audit.quickChecks?.cateringBoxCount ?? 0),
               packedBy: raw.audit.packerName || undefined,
               packedAt: raw.audit.packedAt || undefined,
               handedBy: raw.audit.handedByName,
@@ -1431,6 +1489,8 @@ export default function BlindajeDeliveryEmpaquePage() {
           shortOrderKey: raw.shortOrderKey || `#${raw.displayNumber}`,
           assignedDriverHint: raw.assignedDriverHint || null,
           openedAt: raw.openedDate,
+          isScheduledFuture: !!raw.isScheduledFuture,
+          scheduledFor: raw.scheduledFor || null,
           kdsStatus: raw.kdsStatus || 'READY',
           kdsSentAt: raw.kdsSentAt || raw.openedDate,
           kdsReadyAt: raw.kdsReadyAt || null,
@@ -1459,6 +1519,7 @@ export default function BlindajeDeliveryEmpaquePage() {
         prevKdsStatusRef.current.set(item.guid, item.kdsStatus)
 
         const isUnpackedDelivery =
+          !item.isScheduledFuture &&
           item.kdsStatus === 'READY' &&
           !item.isVoided &&
           item.audit?.status !== 'ready' &&
@@ -1564,7 +1625,7 @@ export default function BlindajeDeliveryEmpaquePage() {
         if (!current) return null
         const currentObj = next.find(o => o.guid === current) || null
         if (!currentObj) return null
-        if (showHistoryRef.current) {
+        if (showHistoryRef.current || (showScheduledRef.current && currentObj.isScheduledFuture)) {
           return current
         }
         return isOrderCurrentlyActive(currentObj, dismissedVoidedRef.current) ? current : null
@@ -1803,9 +1864,27 @@ export default function BlindajeDeliveryEmpaquePage() {
     }
   }, [phoneNotes, orders])
 
+  useEffect(() => {
+    showScheduledRef.current = showScheduled
+  }, [showScheduled])
+
+  const scheduledOrders = useMemo(() => {
+    return orders
+      .filter(o => !!o.isScheduledFuture && !o.isVoided && o.audit?.status !== 'released' && o.audit?.status !== 'ready')
+      .sort(
+        (a, b) =>
+          new Date(a.scheduledFor || a.openedAt).getTime() - new Date(b.scheduledFor || b.openedAt).getTime()
+      )
+  }, [orders])
+
   const activeQueueOrders = useMemo(() => {
-    const base = showHistory ? [...orders] : orders.filter(o => isOrderCurrentlyActive(o, dismissedVoided))
-    return base.sort((a, b) => {
+    const base = showScheduled
+      ? scheduledOrders
+      : showHistory
+      ? [...orders]
+      : orders.filter(o => isOrderCurrentlyActive(o, dismissedVoided))
+    if (showScheduled) return base
+    return [...base].sort((a, b) => {
       const aHasPhone = (phoneNotesByGuid.get(a.guid) || []).some(n => n.status === 'pending' || n.status === 'acknowledged')
       const bHasPhone = (phoneNotesByGuid.get(b.guid) || []).some(n => n.status === 'pending' || n.status === 'acknowledged')
       if (aHasPhone !== bHasPhone) return aHasPhone ? -1 : 1
@@ -1813,7 +1892,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       if (prioDiff !== 0) return prioDiff
       return new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime()
     })
-  }, [orders, showHistory, dismissedVoided, phoneNotesByGuid])
+  }, [orders, scheduledOrders, showHistory, showScheduled, dismissedVoided, phoneNotesByGuid])
 
   // Detectar colisiones de nombres (mismo nombre exacto, mismo primer nombre con apellido diferente, o nombre muy parecido)
   // únicamente entre órdenes activas pendientes de entregar (cuando ya se entregó una de las 2 al chofer, se quita el color rojo de inmediato)
@@ -1844,7 +1923,8 @@ export default function BlindajeDeliveryEmpaquePage() {
   }, [orders, dismissedVoided, t])
 
   const order = useMemo(() => orders.find(value => value.guid === selected) || null, [orders, selected])
-  const bagCount = order ? bags[order.guid] || order.audit?.bags || 1 : 1
+  const bagCount = order ? (bags[order.guid] ?? order.audit?.bags ?? 1) : 1
+  const cateringBoxCount = order ? (cateringBoxes[order.guid] ?? order.audit?.cateringBoxes ?? 0) : 0
   const currentCollisions = useMemo(
     () => (order ? collisionsByGuid.get(order.guid) || [] : []),
     [order, collisionsByGuid]
@@ -2068,11 +2148,16 @@ export default function BlindajeDeliveryEmpaquePage() {
   async function savePackingRecord(targetOrder: Order) {
     if (!packer) return
     const targetCollisions = collisionsByGuid.get(targetOrder.guid) || []
-    const currentBags = bags[targetOrder.guid] || targetOrder.audit?.bags || 1
+    const currentBags = bags[targetOrder.guid] ?? targetOrder.audit?.bags ?? 1
+    const currentCateringBoxes = cateringBoxes[targetOrder.guid] ?? targetOrder.audit?.cateringBoxes ?? 0
+    if (currentBags + currentCateringBoxes < 1) {
+      throw new Error(t('blindaje_delivery.error_need_bag_or_box'))
+    }
     const currentReasons = [
       targetOrder.hasDrinks ? 'con bebidas' : '',
       targetOrder.itemCount >= 8 ? '8+ artículos' : '',
       currentBags > 1 ? 'múltiples bolsas' : '',
+      currentCateringBoxes > 0 ? `caja catering (${currentCateringBoxes})` : '',
       targetCollisions.length > 0
         ? `nombre repetido/parecido (${targetCollisions.map(c => `${c.order.customer} #${c.order.ticket}`).join(', ')})`
         : ''
@@ -2104,6 +2189,7 @@ export default function BlindajeDeliveryEmpaquePage() {
         session_token: packer.sessionToken,
         quick_checks: {
           ...COMPLETED_CHECKS,
+          cateringBoxCount: currentCateringBoxes,
           platformOrderKey: targetOrder.platformOrderKey,
           shortOrderKey: targetOrder.shortOrderKey,
           kdsStatus: targetOrder.kdsStatus,
@@ -2113,6 +2199,7 @@ export default function BlindajeDeliveryEmpaquePage() {
         },
         expected_bag_count: currentBags,
         confirmed_bag_count: currentBags,
+        catering_box_count: currentCateringBoxes,
         risk_level: isHighRisk ? 'HIGH' : 'NORMAL',
         risk_reasons: currentReasons,
         evidence_policy: 'NONE'
@@ -2138,7 +2225,12 @@ export default function BlindajeDeliveryEmpaquePage() {
     if (!recordCashierActivity()) return
     void ensureFullscreen()
     const targetGuid = order.guid
-    const confirmedBags = bags[targetGuid] || order.audit?.bags || 1
+    const confirmedBags = bags[targetGuid] ?? order.audit?.bags ?? 1
+    const confirmedCateringBoxes = cateringBoxes[targetGuid] ?? order.audit?.cateringBoxes ?? 0
+    if (confirmedBags + confirmedCateringBoxes < 1) {
+      setError(t('blindaje_delivery.error_need_bag_or_box'))
+      return
+    }
     // Invalidar cualquier polling de 4s que haya iniciado antes de este toque
     fetchSeqRef.current += 1
     setBusy(true)
@@ -2150,6 +2242,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       const optimisticAudit: NonNullable<Order['audit']> = {
         status: 'ready',
         bags: confirmedBags,
+        cateringBoxes: confirmedCateringBoxes,
         packedBy: packer.name,
         packedAt: new Date().toISOString()
       }
@@ -2828,24 +2921,57 @@ export default function BlindajeDeliveryEmpaquePage() {
                     {orders.filter(o => getOrderStageInfo(o, t).stage === 'NO_RECOGIDA').length}
                   </span>
                 )}
+                {scheduledOrders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowScheduled(prev => !prev)
+                      setShowHistory(false)
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-black transition-colors cursor-pointer ${
+                      showScheduled
+                        ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
+                        : 'bg-purple-100 text-purple-950 border-purple-400 hover:bg-purple-200'
+                    }`}
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>
+                      {t('blindaje_delivery.scheduled_pill_label')}: {scheduledOrders.length}
+                    </span>
+                  </button>
+                )}
               </div>
 
-              {orders.length > activeQueueOrders.length || showHistory ? (
-                <button
-                  type="button"
-                  onClick={() => setShowHistory(prev => !prev)}
-                  className={`px-2.5 py-1.5 rounded-xl border text-xs font-black transition-colors ${
-                    showHistory
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
-                  }`}
-                >
-                  {showHistory
-                    ? t('blindaje_delivery.hide_past_orders')
-                    : `${t('blindaje_delivery.show_past_orders')} (${Math.max(0, orders.length - activeQueueOrders.length)})`}
-                </button>
-              ) : null}
+              {(() => {
+                const liveActiveCount = orders.filter(o => isOrderCurrentlyActive(o, dismissedVoided)).length
+                const pastOrdersCount = Math.max(0, orders.length - liveActiveCount - scheduledOrders.length)
+                if (pastOrdersCount <= 0 && !showHistory) return null
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHistory(prev => !prev)
+                      setShowScheduled(false)
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl border text-xs font-black transition-colors ${
+                      showHistory
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+                    }`}
+                  >
+                    {showHistory
+                      ? t('blindaje_delivery.hide_past_orders')
+                      : `${t('blindaje_delivery.show_past_orders')} (${pastOrdersCount})`}
+                  </button>
+                )
+              })()}
             </div>
+            {showScheduled && (
+              <div className="px-3 py-2 rounded-xl bg-purple-100 border border-purple-300 text-purple-950 text-xs font-black flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-purple-700 shrink-0" />
+                <span>{t('blindaje_delivery.scheduled_empty_hint')}</span>
+              </div>
+            )}
 
             <div className="flex gap-3 overflow-x-auto pb-1 landscape:flex-col landscape:overflow-x-hidden landscape:overflow-y-auto landscape:max-h-[calc(100vh-250px)] lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:max-h-[calc(100vh-250px)]">
               {visible.map(value => {
@@ -2897,12 +3023,21 @@ export default function BlindajeDeliveryEmpaquePage() {
                       Ticket #{value.ticket} • {t('blindaje_delivery.key_label')}: {value.platformOrderKey}
                       {value.hasDrinks ? ` • ${t('blindaje_delivery.with_drinks_badge')}` : ''}
                     </small>
+                    {value.isScheduledFuture && value.audit?.status !== 'ready' && value.audit?.status !== 'released' && (
+                      <div className="mt-2 px-3 py-1.5 rounded-xl bg-purple-600 text-white text-xs sm:text-sm font-black flex items-center gap-1.5">
+                        <Calendar className="w-4 h-4 flex-shrink-0" />
+                        <span>
+                          {t('blindaje_delivery.scheduled_card_for_time', {
+                            time: formatScheduledTimeLA(value.scheduledFor || value.openedAt)
+                          })}{' '}
+                          • {t('blindaje_delivery.scheduled_card_not_in_kitchen')}
+                        </span>
+                      </div>
+                    )}
                     {value.audit?.packedBy && value.audit?.status !== 'released' && (
                       <small className="text-emerald-800 text-xs font-black block mt-1 truncate">
-                        ✓ {t('blindaje_delivery.packed_by_staff')} {value.audit.packedBy} • {value.audit.bags || 1}{' '}
-                        {(value.audit.bags || 1) === 1
-                          ? t('blindaje_delivery.bag_singular')
-                          : t('blindaje_delivery.bag_plural')}
+                        ✓ {t('blindaje_delivery.packed_by_staff')} {value.audit.packedBy} •{' '}
+                        {formatContainersSummary(value.audit.bags ?? 1, value.audit.cateringBoxes ?? 0, t)}
                       </small>
                     )}
                     {hasPendingPhoneNote && (
@@ -3222,6 +3357,19 @@ export default function BlindajeDeliveryEmpaquePage() {
                     </div>
                   )}
 
+                  {order.isScheduledFuture && order.audit?.status !== 'ready' && order.audit?.status !== 'released' && (
+                    <div className="mt-4 p-4 sm:p-5 rounded-2xl bg-purple-600 text-white border-2 border-purple-800 space-y-1.5 shadow-md">
+                      <strong className="block text-xl sm:text-2xl font-black">
+                        {t('blindaje_delivery.scheduled_banner_title', {
+                          time: formatScheduledTimeLA(order.scheduledFor || order.openedAt)
+                        })}
+                      </strong>
+                      <p className="text-sm sm:text-base font-bold text-purple-100">
+                        {t('blindaje_delivery.scheduled_banner_desc')}
+                      </p>
+                    </div>
+                  )}
+
                   {order.hasDrinks && (
                     <div className="mt-4 inline-block px-4 py-2 rounded-xl bg-slate-100 border-2 border-slate-300 text-slate-900 text-base font-black">
                       {t('blindaje_delivery.with_drinks_badge')}
@@ -3235,52 +3383,111 @@ export default function BlindajeDeliveryEmpaquePage() {
                     order.audit?.status === 'ready' ||
                     (order.audit?.status === 'unclaimed' && order.audit?.bags != null)
                   const hasBagCountChanged =
-                    isOrderPacked && order.audit?.bags != null && bagCount !== order.audit.bags
+                    isOrderPacked &&
+                    ((order.audit?.bags != null && bagCount !== order.audit.bags) ||
+                      cateringBoxCount !== (order.audit?.cateringBoxes ?? 0))
                   const isEditingStep1 = !!editingPacking[order.guid] || hasBagCountChanged
+                  const isScheduledLocked = !!order.isScheduledFuture && !isOrderPacked
                   const isInKitchenBlocked =
-                    order.kdsStatus === 'IN_KITCHEN' && !isOrderPacked && !allowEarlyPack[order.guid]
+                    isScheduledLocked ||
+                    (order.kdsStatus === 'IN_KITCHEN' && !isOrderPacked && !allowEarlyPack[order.guid])
                   const isReleaseInCooldown = (releaseCooldownUntil[order.guid] || 0) > Date.now()
                   const isDriverPresentConfirmed = !!driverPresentAck[order.guid]
                   const cashierShortName = packer.name.split(' ')[0]
+                  const minBagsAllowed = cateringBoxCount > 0 ? 0 : 1
 
                   return (
                     <section className="bg-white border rounded-3xl p-6 sm:p-7 shadow-sm space-y-6">
                       {/* PASO 1: CONFIRMAR ORDEN COMPLETA Y SELLADA (OBLIGATORIO) */}
                       <div className="space-y-4">
-                        <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex flex-wrap items-start justify-between gap-4">
                           <div>
                             <h3 className="text-2xl font-black">{t('blindaje_delivery.step1_title')}</h3>
                             <p className="text-base text-slate-500 font-medium">{t('blindaje_delivery.step1_desc')}</p>
                           </div>
 
-                          <div className="flex items-center gap-3">
-                            <strong className="text-lg font-black">{t('blindaje_delivery.bags_label')}</strong>
-                            <button
-                              type="button"
-                              disabled={order.audit?.status === 'released' || order.isVoided}
-                              {...bindInstantTouch(() =>
-                                setBags(previous => ({ ...previous, [order.guid]: Math.max(1, bagCount - 1) }))
-                              )}
-                              className="w-14 h-14 rounded-2xl bg-slate-200 active:scale-95 text-2xl font-black disabled:opacity-30 touch-manipulation"
+                          <div className="flex flex-wrap items-center gap-4">
+                            {/* CONTADOR DE BOLSAS */}
+                            <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-2xl">
+                              <strong className="text-lg font-black text-slate-900">{t('blindaje_delivery.bags_label')}</strong>
+                              <button
+                                type="button"
+                                disabled={order.audit?.status === 'released' || order.isVoided || bagCount <= minBagsAllowed}
+                                {...bindInstantTouch(() =>
+                                  setBags(previous => ({ ...previous, [order.guid]: Math.max(minBagsAllowed, bagCount - 1) }))
+                                )}
+                                className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-slate-200 active:scale-95 text-2xl font-black disabled:opacity-30 touch-manipulation"
+                              >
+                                −
+                              </button>
+                              <span className="text-3xl font-black w-9 text-center">{bagCount}</span>
+                              <button
+                                type="button"
+                                disabled={order.audit?.status === 'released' || order.isVoided}
+                                {...bindInstantTouch(() =>
+                                  setBags(previous => ({ ...previous, [order.guid]: Math.min(20, bagCount + 1) }))
+                                )}
+                                className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-slate-950 active:scale-95 text-white text-2xl font-black disabled:opacity-30 touch-manipulation"
+                              >
+                                +
+                              </button>
+                            </div>
+
+                            {/* CONTADOR DE CAJAS CATERING (SKU 231880 — DESCUENTA EN COGS) */}
+                            <div
+                              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border-2 transition-colors ${
+                                cateringBoxCount > 0
+                                  ? 'bg-amber-50 border-amber-500'
+                                  : 'bg-slate-50 border-slate-200'
+                              }`}
                             >
-                              −
-                            </button>
-                            <span className="text-3xl font-black w-10 text-center">{bagCount}</span>
-                            <button
-                              type="button"
-                              disabled={order.audit?.status === 'released' || order.isVoided}
-                              {...bindInstantTouch(() =>
-                                setBags(previous => ({ ...previous, [order.guid]: Math.min(20, bagCount + 1) }))
-                              )}
-                              className="w-14 h-14 rounded-2xl bg-slate-950 active:scale-95 text-white text-2xl font-black disabled:opacity-30 touch-manipulation"
-                            >
-                              +
-                            </button>
+                              <div>
+                                <strong className="text-lg font-black text-slate-950 flex items-center gap-1.5 leading-tight">
+                                  <Package className="w-5 h-5 text-amber-600" />
+                                  <span>{t('blindaje_delivery.catering_boxes_label')}</span>
+                                </strong>
+                                {cateringBoxCount > 0 && (
+                                  <span className="block text-[11px] font-black text-amber-800">
+                                    {t('blindaje_delivery.catering_box_cogs_hint')}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={order.audit?.status === 'released' || order.isVoided || cateringBoxCount <= 0}
+                                {...bindInstantTouch(() => {
+                                  const nextBoxes = Math.max(0, cateringBoxCount - 1)
+                                  setCateringBoxes(previous => ({ ...previous, [order.guid]: nextBoxes }))
+                                  if (nextBoxes === 0 && bagCount === 0) {
+                                    setBags(previous => ({ ...previous, [order.guid]: 1 }))
+                                  }
+                                })}
+                                className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-amber-200/80 active:scale-95 text-amber-950 text-2xl font-black disabled:opacity-30 touch-manipulation"
+                              >
+                                −
+                              </button>
+                              <span className="text-3xl font-black w-9 text-center text-amber-950">
+                                {cateringBoxCount}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={order.audit?.status === 'released' || order.isVoided}
+                                {...bindInstantTouch(() =>
+                                  setCateringBoxes(previous => ({
+                                    ...previous,
+                                    [order.guid]: Math.min(20, cateringBoxCount + 1)
+                                  }))
+                                )}
+                                className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-amber-600 active:scale-95 text-white text-2xl font-black disabled:opacity-30 touch-manipulation"
+                              >
+                                +
+                              </button>
+                            </div>
                           </div>
                         </div>
 
                         {/* CANDADO PREVENTIVO SI LA ORDEN AÚN ESTÁ EN PREPARACIÓN EN EL KDS DE COCINA */}
-                        {order.kdsStatus === 'IN_KITCHEN' && !isOrderPacked && order.audit?.status !== 'released' && (
+                        {!isScheduledLocked && order.kdsStatus === 'IN_KITCHEN' && !isOrderPacked && order.audit?.status !== 'released' && (
                           <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex flex-wrap items-center justify-between gap-3">
                             <div className="space-y-0.5">
                               <strong className="block text-base sm:text-lg font-black">
@@ -3315,10 +3522,19 @@ export default function BlindajeDeliveryEmpaquePage() {
                             {...bindForgivingTap(`markReady:${order.guid}`, () => {
                               void markReady()
                             })}
-                            disabled={busy || isInKitchenBlocked || selectedPendingPhoneNotes.length > 0}
+                            disabled={
+                              busy ||
+                              isInKitchenBlocked ||
+                              selectedPendingPhoneNotes.length > 0 ||
+                              bagCount + cateringBoxCount < 1
+                            }
                             className="w-full h-16 sm:h-20 rounded-2xl bg-slate-950 active:scale-[0.98] text-white text-xl sm:text-2xl font-black disabled:opacity-30 transition-transform touch-manipulation"
                           >
-                            {isOrderPacked
+                            {isScheduledLocked
+                              ? t('blindaje_delivery.scheduled_lock_btn', {
+                                  time: formatScheduledTimeLA(order.scheduledFor || order.openedAt)
+                                })
+                              : isOrderPacked
                               ? `${t('blindaje_delivery.update_bags_and_reconfirm_btn')} (${cashierShortName})`
                               : `${t('blindaje_delivery.confirm_complete_sealed_btn')} (${cashierShortName})`}
                           </button>
@@ -3338,10 +3554,11 @@ export default function BlindajeDeliveryEmpaquePage() {
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-lg font-black px-3 py-1 rounded-xl bg-emerald-100 text-emerald-950">
-                                {order.audit?.bags || bagCount}{' '}
-                                {(order.audit?.bags || bagCount) === 1
-                                  ? t('blindaje_delivery.bag_singular')
-                                  : t('blindaje_delivery.bag_plural')}
+                                {formatContainersSummary(
+                                  order.audit?.bags ?? bagCount,
+                                  order.audit?.cateringBoxes ?? cateringBoxCount,
+                                  t
+                                )}
                               </span>
                               {!isEditingStep1 && !order.isVoided && (
                                 <button
