@@ -580,8 +580,7 @@ export async function syncDailyInventoryUsage(
           rawUsage.quantity * qtySold,
           rawUsage.unit,
           item.unit_type || 'pza',
-          item.quantity_per_unit,
-          item.unit_measure
+          item.quantity_per_unit
         )
 
         const current = usageAccumulator.get(item.id) || 0
@@ -626,8 +625,7 @@ export async function syncDailyInventoryUsage(
             rawUsage.quantity * effectiveModCount,
             rawUsage.unit,
             modItem.unit_type || 'pza',
-            modItem.quantity_per_unit,
-            modItem.unit_measure
+            modItem.quantity_per_unit
           )
 
           const current = usageAccumulator.get(modItem.id) || 0
@@ -647,8 +645,7 @@ export async function syncDailyInventoryUsage(
           rawWax.quantity * burritoCut.fallbackWaxUnits,
           rawWax.unit,
           waxItem.unit_type || 'pza',
-          waxItem.quantity_per_unit,
-          waxItem.unit_measure
+          waxItem.quantity_per_unit
         )
         if (waxUsage > 0) {
           usageAccumulator.set(WAX_EL1254_ITEM_ID, (usageAccumulator.get(WAX_EL1254_ITEM_ID) || 0) + waxUsage)
@@ -675,8 +672,7 @@ export async function syncDailyInventoryUsage(
         storeExtraBoxes,
         'pza',
         boxItem.unit_type || 'pza',
-        boxItem.quantity_per_unit,
-        boxItem.unit_measure
+        boxItem.quantity_per_unit
       )
       if (boxUsage > 0) {
         usageAccumulator.set(
