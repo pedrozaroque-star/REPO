@@ -16,6 +16,9 @@
  * @notes
  * - [2026-11-23] Agregado Spotlight Banner de Carne Asada (`$60/bolsa 10 lb = $6/lb` Tienda, `$50/bolsa = $5/lb` Bodega),
  *   selector `1D/7D/14D/30D`, categoría `Packaging`, manejo explícito de `'unmeasured'` y protección CSV con `escapeCsvCell`.
+ * - [2026-11-28] Agregada categoría `Salsabar` (Aguas Frescas, Salsabar y Granel evaluados con `Ritmo Histórico` causal),
+ *   tarjeta bilingüe de 4 pasos **Puente Food Cost Real (POS vs. Facturado Bodega QBO)** excluyendo COGS/empaques Viele,
+ *   y columna `Measurement Mode` en el exportador CSV.
  */
 
 'use client'
@@ -50,10 +53,43 @@ import {
 
 type SpanPreset = '1d' | '7d' | '14d' | '30d' | 'custom'
 
+interface QboFoodCostBridge {
+  netSalesUsd: number
+  theoreticalPosFoodUsd: number
+  theoreticalPosFoodPct: number
+  salsabarBulkBaselineUsd: number
+  salsabarBulkBaselinePct: number
+  salsabarIncrementalUsd?: number
+  salsabarIncrementalPct?: number
+  measuredPhysicalFoodStoreUsd: number
+  measuredPhysicalFoodBodegaUsd: number
+  measuredPhysicalFoodPct: number
+  measuredVarianceGrossLossStoreUsd: number
+  measuredVarianceNetStoreUsd: number
+  measuredVarianceNetBodegaUsd: number
+  measuredVarianceNetPct: number
+  bodegaFoodBilledStoreUsd: number
+  bodegaFoodBilledCostUsd: number
+  bodegaFoodBilledPct: number
+  bodegaFoodBilledCostPct: number
+  coolerInventoryDeltaStoreUsd: number
+  impliedConsumedFromBodegaUsd: number
+  impliedConsumedFromBodegaPct: number
+  dailyOrdersCount: number
+  qbInvoicedDailyOrdersCount: number
+  qbInvoicedPct: number
+  foodLiquidsOrdersCount: number
+  measuredFoodItemsCount: number
+  meatsMeasuredCount: number
+  posFoodMeasuredCount: number
+  salsabarMeasuredCount: number
+}
+
 interface AvTItem {
   id: string
   name: string
-  category: 'Meat' | 'Dairy' | 'Produce' | 'Grocery' | 'Packaging'
+  category: 'Meat' | 'Salsabar' | 'Dairy' | 'Produce' | 'Grocery' | 'Packaging'
+  measurement_mode?: 'pos_recipe' | 'salsabar_benchmark'
   unit_measure: string
   unit_cost: number
   bodega_unit_cost?: number
@@ -108,6 +144,29 @@ interface AvTResponse {
   measuredItemsCount?: number
   unmeasuredItemsCount?: number
   asadaSpotlight?: AvTItem | null
+  qboFoodCostBridge?: QboFoodCostBridge | null
+  cogsBridge?: {
+    netSalesUsd: number
+    theoreticalPosPackagingUsd: number
+    theoreticalPosPackagingPct: number
+    vieleDirectPackagingUsd: number
+    liquidsDirectPackagingUsd: number
+    totalDirectPackagingRealUsd: number
+    totalDirectPackagingRealPct: number
+    salsabarSelfServeUsd: number
+    salsabarSelfServePct: number
+    totalCustomerPackagingRealUsd: number
+    totalCustomerPackagingRealPct: number
+    operatingCleaningSuppliesUsd: number
+    operatingCleaningSuppliesPct: number
+    totalNonFoodCogsUsd: number
+    totalNonFoodCogsPct: number
+    sodaBibSyrupsUsd: number
+    sodaBibSyrupsPct: number
+    telescopedCoveragePct: number
+    vieleOrdersCount: number
+    liquidsOrdersCount: number
+  } | null
   items: AvTItem[]
   dataQuality?: 'real' | 'mixed' | 'unmeasured'
   message?: string
@@ -291,6 +350,7 @@ export default function AvTVariancePage() {
     const headers = [
       isEn ? 'Ingredient' : 'Ingrediente',
       isEn ? 'Category' : 'Categoría',
+      isEn ? 'Measurement Mode' : 'Método',
       isEn ? 'Unit' : 'Unidad',
       isEn ? 'Store Unit Cost (USD)' : 'Costo Unit. Tienda (USD)',
       isEn ? 'Bodega Unit Cost (USD)' : 'Costo Unit. Bodega (USD)',
@@ -306,6 +366,15 @@ export default function AvTVariancePage() {
     const rows = scopedView.items.map((i) => [
       escapeCsvCell(i.name),
       escapeCsvCell(i.category),
+      escapeCsvCell(
+        i.measurement_mode === 'salsabar_benchmark'
+          ? isEn
+            ? 'Historical Baseline'
+            : 'Ritmo Histórico'
+          : isEn
+            ? 'POS Recipe'
+            : 'Receta POS'
+      ),
       escapeCsvCell(i.unit_measure),
       escapeCsvCell(i.unit_cost.toFixed(2)),
       escapeCsvCell((i.bodega_unit_cost ?? i.unit_cost).toFixed(2)),
@@ -471,10 +540,11 @@ export default function AvTVariancePage() {
           {[
             { id: 'all', label: t('avt.cat_all') || (isEn ? 'All' : 'Todas') },
             { id: 'Meat', label: t('avt.cat_meat') || (isEn ? '🥩 Meats' : '🥩 Carnes') },
+            { id: 'Salsabar', label: t('avt.cat_salsabar') },
             { id: 'Dairy', label: t('avt.cat_dairy') || (isEn ? '🧀 Dairy' : '🧀 Lácteos') },
             { id: 'Grocery', label: t('avt.cat_grocery') || (isEn ? '🌾 Grocery' : '🌾 Abarrotes') },
             { id: 'Produce', label: t('avt.cat_produce') || (isEn ? '🥑 Produce' : '🥑 Verduras') },
-            { id: 'Packaging', label: isEn ? '📦 Packaging' : '📦 Empaques' },
+            { id: 'Packaging', label: t('avt.cat_packaging') },
           ].map((c) => (
             <button
               key={c.id}
@@ -598,6 +668,179 @@ export default function AvTVariancePage() {
         <div className="mb-4 p-3.5 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl text-xs flex items-center gap-2.5 text-blue-900 dark:text-blue-200">
           <Info className="w-4 h-4 flex-shrink-0 text-blue-600" />
           <span>{data.message}</span>
+        </div>
+      )}
+
+      {/* #4 Puente Food Cost Real (51+ Productos vs. Facturado Bodega QBO — Exclusivo Alimentos/Bebidas) */}
+      {data?.qboFoodCostBridge && !loading && (
+        <div className="mb-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 md:p-5 shadow-sm">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div>
+              <h2 className="text-sm md:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <span>🔗 {t('avt.bridge_title')}</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  {data.qboFoodCostBridge.measuredFoodItemsCount} SKUs ({data.qboFoodCostBridge.meatsMeasuredCount}🥩 · {data.qboFoodCostBridge.posFoodMeasuredCount}🍽️ · {data.qboFoodCostBridge.salsabarMeasuredCount}🥤)
+                </span>
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{t('avt.bridge_subtitle')}</p>
+            </div>
+            <div className="text-right text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              <span>
+                {t('avt.bridge_qbo_invoiced')}:{' '}
+                <strong className="text-slate-900 dark:text-white">
+                  {data.qboFoodCostBridge.qbInvoicedDailyOrdersCount}/{data.qboFoodCostBridge.dailyOrdersCount} ({data.qboFoodCostBridge.qbInvoicedPct}%)
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-3">
+              <div className="text-[10px] font-black uppercase text-slate-500 tracking-wider">{t('avt.bridge_step1_title')}</div>
+              <div className="text-lg font-black font-mono text-slate-900 dark:text-white mt-0.5">
+                {formatSignedUSD(data.qboFoodCostBridge.theoreticalPosFoodUsd, { decimals: 0 })}
+                <span className="text-xs font-bold text-slate-500 ml-1.5">({data.qboFoodCostBridge.theoreticalPosFoodPct}%)</span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">{t('avt.bridge_step1_sub')}</div>
+            </div>
+
+            <div className="rounded-xl border border-cyan-200 dark:border-cyan-900/50 bg-cyan-50/50 dark:bg-cyan-950/20 p-3">
+              <div className="text-[10px] font-black uppercase text-cyan-700 dark:text-cyan-400 tracking-wider">{t('avt.bridge_step2_title')}</div>
+              <div className="text-lg font-black font-mono text-cyan-900 dark:text-cyan-200 mt-0.5">
+                {formatSignedUSD(
+                  data.qboFoodCostBridge.salsabarIncrementalUsd ?? data.qboFoodCostBridge.salsabarBulkBaselineUsd,
+                  { decimals: 0, showPlus: true }
+                )}
+                <span className="text-xs font-bold text-cyan-700 dark:text-cyan-400 ml-1.5">
+                  (+{data.qboFoodCostBridge.salsabarIncrementalPct ?? data.qboFoodCostBridge.salsabarBulkBaselinePct}%)
+                </span>
+              </div>
+              <div className="text-[10px] text-cyan-800/80 dark:text-cyan-300/80 mt-0.5 font-mono">
+                {t('avt.bridge_step2_sub')} · Total {formatSignedUSD(data.qboFoodCostBridge.salsabarBulkBaselineUsd, { decimals: 0 })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 p-3">
+              <div className="text-[10px] font-black uppercase text-rose-700 dark:text-rose-400 tracking-wider">{t('avt.bridge_step3_title')}</div>
+              <div className={`text-lg font-black font-mono mt-0.5 ${data.qboFoodCostBridge.measuredVarianceNetStoreUsd > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                {formatSignedUSD(data.qboFoodCostBridge.measuredVarianceNetStoreUsd, { decimals: 0, showPlus: true })}
+                <span className="text-xs font-bold ml-1.5">
+                  ({data.qboFoodCostBridge.measuredVarianceNetPct > 0 ? '+' : ''}{data.qboFoodCostBridge.measuredVarianceNetPct}%)
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                {t('avt.bridge_gross_shortages')}: <strong className="text-rose-600 dark:text-rose-400">{formatSignedUSD(data.qboFoodCostBridge.measuredVarianceGrossLossStoreUsd, { decimals: 0, showPlus: true })}</strong>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/25 p-3">
+              <div className="text-[10px] font-black uppercase text-indigo-700 dark:text-indigo-400 tracking-wider">{t('avt.bridge_step4_title')}</div>
+              <div className="text-lg font-black font-mono text-indigo-950 dark:text-indigo-200 mt-0.5">
+                {formatSignedUSD(data.qboFoodCostBridge.bodegaFoodBilledStoreUsd, { decimals: 0 })}
+                <span className="text-xs font-bold text-indigo-700 dark:text-indigo-400 ml-1.5">({data.qboFoodCostBridge.bodegaFoodBilledPct}%)</span>
+              </div>
+              <div className="text-[10px] text-indigo-900/80 dark:text-indigo-300/80 mt-0.5 font-mono">
+                {t('avt.bridge_step4_sub')} ({data.qboFoodCostBridge.dailyOrdersCount} + {data.qboFoodCostBridge.foodLiquidsOrdersCount})
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 rounded-lg px-3 py-2 text-slate-600 dark:text-slate-300">
+            <span>
+              {t('avt.bridge_cooler_delta')}:{' '}
+              <strong className="text-slate-900 dark:text-white">
+                {formatSignedUSD(data.qboFoodCostBridge.coolerInventoryDeltaStoreUsd, { decimals: 0, showPlus: true })}
+              </strong>
+            </span>
+            <span>
+              {t('avt.bridge_implied_consumed')}:{' '}
+              <strong className="text-slate-900 dark:text-white">
+                {formatSignedUSD(data.qboFoodCostBridge.impliedConsumedFromBodegaUsd, { decimals: 0 })} ({data.qboFoodCostBridge.impliedConsumedFromBodegaPct}%)
+              </strong>
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Real Packaging & COGS Bridge (Viele & Sons leftovers + Liquids non-food, 100% separated from Pure Food Cost) */}
+      {data?.cogsBridge && !loading && (
+        <div className="mb-6 rounded-2xl border border-sky-200 dark:border-sky-900/50 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <span>📦 {t('avt.cogs_bridge_title')}</span>
+                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                  {t('avt.cogs_bridge_telescoped')}: {data.cogsBridge.telescopedCoveragePct}%
+                </span>
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{t('avt.cogs_bridge_subtitle')}</p>
+            </div>
+            <div className="text-right text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              Viele: <strong className="text-slate-900 dark:text-white">{data.cogsBridge.vieleOrdersCount}</strong> · {isEn ? 'Liq.' : 'Líq.'}:{' '}
+              <strong className="text-slate-900 dark:text-white">{data.cogsBridge.liquidsOrdersCount}</strong>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+              <div className="text-[10px] font-black uppercase text-slate-500 tracking-wider">{t('avt.cogs_bridge_step1')}</div>
+              <div className="text-lg font-black font-mono text-slate-900 dark:text-white mt-0.5">
+                {formatSignedUSD(data.cogsBridge.theoreticalPosPackagingUsd, { decimals: 0 })}
+                <span className="text-xs font-bold text-slate-500 ml-1.5">({data.cogsBridge.theoreticalPosPackagingPct}%)</span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">{t('avt.cogs_bridge_step1_sub')}</div>
+            </div>
+
+            <div className="rounded-xl border border-sky-200 dark:border-sky-900/50 bg-sky-50/60 dark:bg-sky-950/25 p-3">
+              <div className="text-[10px] font-black uppercase text-sky-700 dark:text-sky-400 tracking-wider">{t('avt.cogs_bridge_step2')}</div>
+              <div className="text-lg font-black font-mono text-sky-950 dark:text-sky-200 mt-0.5">
+                {formatSignedUSD(data.cogsBridge.totalDirectPackagingRealUsd, { decimals: 0 })}
+                <span className="text-xs font-bold text-sky-700 dark:text-sky-400 ml-1.5">({data.cogsBridge.totalDirectPackagingRealPct}%)</span>
+              </div>
+              <div className="text-[10px] text-sky-900/80 dark:text-sky-300/80 mt-0.5 font-mono">
+                V&amp;S {formatSignedUSD(data.cogsBridge.vieleDirectPackagingUsd, { decimals: 0 })} + {isEn ? 'Liq.' : 'Líq.'} {formatSignedUSD(data.cogsBridge.liquidsDirectPackagingUsd, { decimals: 0 })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/25 p-3">
+              <div className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-400 tracking-wider">{t('avt.cogs_bridge_step3')}</div>
+              <div className="text-lg font-black font-mono text-amber-950 dark:text-amber-200 mt-0.5">
+                {formatSignedUSD(data.cogsBridge.salsabarSelfServeUsd, { decimals: 0 })}
+                <span className="text-xs font-bold text-amber-700 dark:text-amber-400 ml-1.5">({data.cogsBridge.salsabarSelfServePct}%)</span>
+              </div>
+              <div className="text-[10px] text-amber-900/80 dark:text-amber-300/80 mt-0.5">{t('avt.cogs_bridge_step3_sub')}</div>
+            </div>
+
+            <div className="rounded-xl border border-violet-200 dark:border-violet-900/50 bg-violet-50/60 dark:bg-violet-950/25 p-3">
+              <div className="text-[10px] font-black uppercase text-violet-700 dark:text-violet-400 tracking-wider">{t('avt.cogs_bridge_step4')}</div>
+              <div className="text-lg font-black font-mono text-violet-950 dark:text-violet-200 mt-0.5">
+                {formatSignedUSD(data.cogsBridge.operatingCleaningSuppliesUsd, { decimals: 0 })}
+                <span className="text-xs font-bold text-violet-700 dark:text-violet-400 ml-1.5">({data.cogsBridge.operatingCleaningSuppliesPct}%)</span>
+              </div>
+              <div className="text-[10px] text-violet-900/80 dark:text-violet-300/80 mt-0.5">{t('avt.cogs_bridge_step4_sub')}</div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 rounded-lg px-3 py-2 text-slate-600 dark:text-slate-300">
+            <span>
+              {t('avt.cogs_bridge_total_customer')}:{' '}
+              <strong className="text-slate-900 dark:text-white">
+                {formatSignedUSD(data.cogsBridge.totalCustomerPackagingRealUsd, { decimals: 0 })} ({data.cogsBridge.totalCustomerPackagingRealPct}%)
+              </strong>
+            </span>
+            <span>
+              {t('avt.cogs_bridge_total_nonfood')}:{' '}
+              <strong className="text-slate-900 dark:text-white">
+                {formatSignedUSD(data.cogsBridge.totalNonFoodCogsUsd, { decimals: 0 })} ({data.cogsBridge.totalNonFoodCogsPct}%)
+              </strong>
+            </span>
+            <span>
+              {t('avt.cogs_bridge_bib_ref')}:{' '}
+              <strong className="text-slate-900 dark:text-white">
+                {formatSignedUSD(data.cogsBridge.sodaBibSyrupsUsd, { decimals: 0 })} ({data.cogsBridge.sodaBibSyrupsPct}%)
+              </strong>
+            </span>
+          </div>
         </div>
       )}
 
@@ -732,6 +975,11 @@ export default function AvTVariancePage() {
                               #1
                             </span>
                           )}
+                          {item.measurement_mode === 'salsabar_benchmark' && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
+                              {t('avt.badge_historical')}
+                            </span>
+                          )}
                           {item.wip_cooler_note && !isUnmeasured && (
                             <span
                               title={
@@ -757,7 +1005,9 @@ export default function AvTVariancePage() {
                           className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                             item.category === 'Meat'
                               ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
-                              : item.category === 'Dairy'
+                              : item.category === 'Salsabar'
+                                ? 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300'
+                                : item.category === 'Dairy'
                                 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                                 : item.category === 'Produce'
                                   ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'

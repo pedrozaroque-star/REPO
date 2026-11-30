@@ -6,8 +6,9 @@
  * y registrando cambios en `inventory_price_history`.
  *
  * @businessRules
- * - PRECIO CORRECTO: Se usa `UnitPrice` (precio que la bodega cobra al restaurante),
- *   que refleja el costo real del restaurante. `PurchaseCost` es fallback o usado cuando `multiplier > 1`.
+ * - PRECIO CORRECTO: Se usa estrictamente `UnitPrice` (precio al que la sucursal le compra a La Bodega de Gavilan)
+ *   para el 100% de los insumos (incluyendo `multiplier > 1` como `271W Papelito Para Torta`, `$0.58 × 60 = $34.80`),
+ *   usando `PurchaseCost` solo como fallback si `UnitPrice` falta o excede `3x` de forma anómala.
  * - QuickBooks gobierna todos los insumos explícitamente vinculados en `quickbooks_mappings` (incluyendo las 8 carnes y abarrotes ordenables por restaurante con `is_bodega = false`), excluyendo ÚNICAMENTE artículos gobernados por proveedores externos (`supplier_item_mappings`, p. ej. Viele & Sons). El filtro `is_bodega === true` solo restringe el auto-matching de ítems no mapeados (Case B/C).
  * - Solo se procesan items de QB con Type = 'Inventory' o 'NonInventory'.
  * - `max_drop_percent`: bloquea caídas sospechosas > 50% salvo cambio legítimo de empaque.
@@ -21,6 +22,7 @@
  * - [2026-07-26] Added packaging auto-sync from QB RecurringTransactions.
  * - [2026-11-10] Added QBO Invoice return reconciliation (`reconcileStoreOrdersWithQbInvoices`).
  * - [2026-11-23] Enforced `allowedRoles: ['admin', 'supervisor', 'manager']` with `allowCron: true`, paginated `qbo.findItems` beyond 100 items, added `MAXRESULTS 1000` to PASO 0 `RecurringTransaction` pre-scan, `.limit(5000)` on `inventory_items`, blocked `$0` (`rate <= 0`) price overwrites, unfroze QB-mapped restaurant items/meats (`is_bodega = false`) by skipping only `supplier_item_mappings` external SKUs on mapped items, removed duplicate manual `inventory_price_history` inserts, and aligned cache invalidation to 7 LA business days.
+ * - [2026-11-30] Hardening Wave 2: `export const dynamic = 'force-dynamic'`, blindaje `271W Papelito Para Torta` (`fb83420e-8c32-4e85-a29d-e74de2055807`, qty 60) en `LOCKED_PACKAGING_OVERRIDES`, paginación real `.order('id').range()` (`MAX_PAGES = 20`) + columnas escalares explícitas + throw en `{ error }` para `inventory_items`, `quickbooks_mappings` y `supplier_item_mappings`, verificación directa de `externalSupplierItemIds.has(...)` sin gatear por `targetItem`/`currentItem` + exclusión en Case B y `autoResolveQbItem` (sanitizando `.or()`), `AbortSignal.timeout(25_000)` en llamadas REST a QBO, y sincronización segura upsert-then-prune en `store_order_template` (cero `DELETE` destructivo previo a insert).
  * - Blindaje Fail-Closed (`verifyStaffAuth`): exige `CRON_SECRET` o sesión `admin`/`supervisor`/`manager` en GET y POST (rechaza tokens de `employee` y llamadas anónimas).
  */
 import { NextResponse } from 'next/server';
@@ -40,6 +42,7 @@ import { addDaysIso, getBusinessDateLA } from '@/lib/inventory/food-cost-sales-r
 const LOCKED_PACKAGING_OVERRIDES: Record<string, { qty: number; unit: string; description: string }> = {
     '62968b74-7877-4650-aa43-4ec6e9eb1888': { qty: 440, unit: 'oz', description: '(Case of 440 oz)' }, // Amarillo Cheese (4 bolsas x 110 oz)
     '8ba55664-5ca9-4886-8ac8-acf1fd070713': { qty: 1, unit: 'pza', description: '(Per Unit)' },        // Cheesecake individual
+    'fb83420e-8c32-4e85-a29d-e74de2055807': { qty: 60, unit: 'pza', description: '(Case of 60)' },     // 271W Papelito Para Torta (multiplier 60)
 };
 
 function parsePackaging(description: string | undefined | null): { qty: number; unit: string; description: string } | null {
@@ -91,7 +94,153 @@ function parsePackaging(description: string | undefined | null): { qty: number; 
     };
 }
 
+export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
+
+const SUPABASE_PAGE_SIZE = 1000;
+const SUPABASE_MAX_PAGES = 20;
+
+async function fetchAllPaginated<T>(
+    label: string,
+    queryFactory: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
+): Promise<T[]> {
+    const allRows: T[] = [];
+    for (let page = 0; page < SUPABASE_MAX_PAGES; page++) {
+        const from = page * SUPABASE_PAGE_SIZE;
+        const to = from + SUPABASE_PAGE_SIZE - 1;
+        const { data, error } = await queryFactory(from, to);
+        if (error) {
+            throw new Error(`Error paginando ${label} (página ${page + 1}): ${error.message}`);
+        }
+        const rows = data || [];
+        allRows.push(...rows);
+        if (rows.length < SUPABASE_PAGE_SIZE) break;
+    }
+    return allRows;
+}
+
+interface StoreOrderTemplateRow {
+    store_id: number;
+    inventory_item_id: string;
+    qb_item_id: string;
+    qb_item_name: string;
+    sort_position: number;
+    order_type: 'daily' | 'liquids' | 'uniforms';
+}
+
+/**
+ * Sincroniza `store_order_template` para un `order_type` (y opcionalmente un `store_id`) usando patrón seguro
+ * upsert-then-prune por PK `id` (compatible con UNIQUE(store_id, inventory_item_id) y UNIQUE(..., order_type)).
+ * Nunca borra plantillas existentes antes de que todas las actualizaciones/inserciones concluyan sin error.
+ */
+async function syncStoreOrderTemplateScope(
+    supabase: Awaited<ReturnType<typeof getSupabaseAdminClient>>,
+    orderType: 'daily' | 'liquids' | 'uniforms',
+    desiredRows: StoreOrderTemplateRow[],
+    storeId?: number
+): Promise<{ upserted: number; inserted: number; pruned: number }> {
+    const desiredByKey = new Map<string, StoreOrderTemplateRow>();
+    for (const row of desiredRows) {
+        const key = `${row.store_id}::${row.inventory_item_id}`;
+        if (!desiredByKey.has(key)) {
+            desiredByKey.set(key, row);
+        }
+    }
+
+    const existingRows = await fetchAllPaginated<{
+        id: string;
+        store_id: number;
+        inventory_item_id: string;
+        qb_item_id: string;
+        qb_item_name: string;
+        sort_position: number | null;
+        order_type: string;
+    }>(`store_order_template:${orderType}${storeId !== undefined ? `:${storeId}` : ''}`, (from, to) => {
+        let q = supabase
+            .from('store_order_template')
+            .select('id, store_id, inventory_item_id, qb_item_id, qb_item_name, sort_position, order_type')
+            .eq('order_type', orderType);
+        if (storeId !== undefined) {
+            q = q.eq('store_id', storeId);
+        }
+        return q.order('id', { ascending: true }).range(from, to);
+    });
+
+    const existingByKey = new Map<string, typeof existingRows[number]>();
+    const duplicateExistingIds: string[] = [];
+    for (const row of existingRows) {
+        const key = `${row.store_id}::${row.inventory_item_id}`;
+        if (!existingByKey.has(key)) {
+            existingByKey.set(key, row);
+        } else {
+            duplicateExistingIds.push(row.id);
+        }
+    }
+
+    const rowsToUpdate: Array<StoreOrderTemplateRow & { id: string }> = [];
+    const rowsToInsert: StoreOrderTemplateRow[] = [];
+
+    for (const [key, desired] of desiredByKey.entries()) {
+        const existing = existingByKey.get(key);
+        if (existing) {
+            if (
+                existing.qb_item_id !== desired.qb_item_id ||
+                existing.qb_item_name !== desired.qb_item_name ||
+                existing.sort_position !== desired.sort_position
+            ) {
+                rowsToUpdate.push({ id: existing.id, ...desired });
+            }
+        } else {
+            rowsToInsert.push(desired);
+        }
+    }
+
+    const WRITE_BATCH_SIZE = 100;
+    for (let i = 0; i < rowsToUpdate.length; i += WRITE_BATCH_SIZE) {
+        const batch = rowsToUpdate.slice(i, i + WRITE_BATCH_SIZE);
+        const { error: upsertErr } = await supabase
+            .from('store_order_template')
+            .upsert(batch, { onConflict: 'id' });
+        if (upsertErr) {
+            throw new Error(`Error actualizando batch store_order_template (${orderType}): ${upsertErr.message}`);
+        }
+    }
+
+    for (let i = 0; i < rowsToInsert.length; i += WRITE_BATCH_SIZE) {
+        const batch = rowsToInsert.slice(i, i + WRITE_BATCH_SIZE);
+        const { error: insertErr } = await supabase
+            .from('store_order_template')
+            .insert(batch);
+        if (insertErr) {
+            throw new Error(`Error insertando batch store_order_template (${orderType}): ${insertErr.message}`);
+        }
+    }
+
+    const staleIds: string[] = [...duplicateExistingIds];
+    for (const [key, existing] of existingByKey.entries()) {
+        if (!desiredByKey.has(key)) {
+            staleIds.push(existing.id);
+        }
+    }
+
+    const PRUNE_CHUNK_SIZE = 150;
+    for (let i = 0; i < staleIds.length; i += PRUNE_CHUNK_SIZE) {
+        const chunk = staleIds.slice(i, i + PRUNE_CHUNK_SIZE);
+        const { error: delErr } = await supabase
+            .from('store_order_template')
+            .delete()
+            .in('id', chunk);
+        if (delErr) {
+            throw new Error(`Error podando filas obsoletas de store_order_template (${orderType}): ${delErr.message}`);
+        }
+    }
+
+    return {
+        upserted: rowsToUpdate.length,
+        inserted: rowsToInsert.length,
+        pruned: staleIds.length,
+    };
+}
 
 export async function GET(request: Request) {
     return POST(request);
@@ -192,28 +341,39 @@ export async function POST(request: Request) {
         }
         console.log(`[QB-Sync] 📋 Fetched ${qbItems.length} active QB items across paginated query.`);
 
-        // 5. Fetch Internal Items (explicit limit above PostgREST 1,000-row default)
-        const { data: internalItems } = await supabase.from('inventory_items').select('*').limit(5000);
-        if (!internalItems) throw new Error('No internal items found');
+        // 5. Fetch Internal Items, QBO Mappings, and External Supplier Mappings (paginated, scalar columns, fail-loud on error)
+        const internalItems = await fetchAllPaginated<any>('inventory_items', (from, to) =>
+            supabase
+                .from('inventory_items')
+                .select('id, name, sku, purchase_unit_cost, quantity_per_unit, unit_measure, order_unit_description, is_bodega')
+                .order('id', { ascending: true })
+                .range(from, to)
+        );
+        if (internalItems.length === 0) throw new Error('No internal items found');
 
         // Fetch mappings with protection columns (multiplier, max_drop_percent)
-        // If columns don't exist yet (pre-migration), the select still works — those fields will be undefined
-        const { data: existingMappings } = await supabase
-            .from('quickbooks_mappings')
-            .select('qb_item_id, inventory_item_id, multiplier, max_drop_percent')
-            .limit(5000);
-        const mappedQbIds = new Set(existingMappings?.map(m => m.qb_item_id));
-        const usedInternalIds = new Set(existingMappings?.map(m => m.inventory_item_id));
+        const existingMappings = await fetchAllPaginated<any>('quickbooks_mappings', (from, to) =>
+            supabase
+                .from('quickbooks_mappings')
+                .select('id, qb_item_id, inventory_item_id, multiplier, max_drop_percent')
+                .order('id', { ascending: true })
+                .range(from, to)
+        );
+        const mappedQbIds = new Set(existingMappings.map(m => m.qb_item_id));
+        const usedInternalIds = new Set(existingMappings.map(m => m.inventory_item_id));
 
         // Fetch external distributor mappings (e.g. Viele & Sons) so QB never overwrites external supplier prices,
         // while allowing QB-mapped restaurant items (`is_bodega = false` such as all 8 active meats) to sync cleanly.
-        const { data: supplierMappings } = await supabase
-            .from('supplier_item_mappings')
-            .select('master_item_id')
-            .not('master_item_id', 'is', null)
-            .limit(5000);
+        const supplierMappings = await fetchAllPaginated<any>('supplier_item_mappings', (from, to) =>
+            supabase
+                .from('supplier_item_mappings')
+                .select('id, master_item_id')
+                .not('master_item_id', 'is', null)
+                .order('id', { ascending: true })
+                .range(from, to)
+        );
         const externalSupplierItemIds = new Set<string>(
-            (supplierMappings || [])
+            supplierMappings
                 .map((sm: any) => sm.master_item_id)
                 .filter(Boolean)
         );
@@ -254,7 +414,8 @@ export async function POST(request: Request) {
             console.log('[QB-Sync] 📦 PASO 0: Pre-scanning RecurringTransactions para datos de empaque...');
             const qbQueryPreScan = async (sql: string) => {
                 const res = await fetch(`https://quickbooks.api.intuit.com/v3/company/${integration.realm_id}/query?query=${encodeURIComponent(sql)}&minorversion=75`, {
-                    headers: { 'Authorization': `Bearer ${accessToken}`, 'Accept': 'application/json' }
+                    headers: { 'Authorization': `Bearer ${accessToken}`, 'Accept': 'application/json' },
+                    signal: AbortSignal.timeout(25_000),
                 });
                 if (!res.ok) throw new Error(`QB Query Failed: ${res.statusText}`);
                 const data = await res.json();
@@ -281,15 +442,12 @@ export async function POST(request: Request) {
             if (qbItem.Type !== 'Inventory' && qbItem.Type !== 'NonInventory') continue;
 
             // PRICE FIELD SELECTION:
-            // La bodega compra al proveedor externo (PurchaseCost) y revende al restaurante (UnitPrice).
-            // El food cost del RESTAURANTE debe usar UnitPrice (lo que realmente paga).
-            // Fallback: PurchaseCost si UnitPrice no existe.
-            // EXCEPCIÓN: Items con multiplier > 1 (ej: Papelito) usan PurchaseCost × multiplier
-            //   porque QB tiene precio unitario ($0.58/pza) y el multiplier lo convierte a case ($34.80).
-            //   UnitPrice para estos items suele ser un precio de venta inflado ($18) que no aplica.
+            // La bodega compra al proveedor externo (PurchaseCost) y revende a las sucursales (UnitPrice).
+            // El Food Cost de Tacos Gavilan usa estrictamente `UnitPrice` (precio al que la sucursal le compra a La Bodega),
+            // incluso en items con `multiplier > 1` (ej: `271W Papelito Para Torta`, `$0.58/pza × 60 = $34.80/caja`).
+            // Solo cae a `PurchaseCost` si `UnitPrice` falta o si en un item con `multiplier > 1` supera `3x PurchaseCost` por error de captura.
             const purchaseCost = Number(qbItem.PurchaseCost || 0);
             const unitPrice = Number(qbItem.UnitPrice || 0);
-            // Default: UnitPrice first, PurchaseCost as fallback
             const baseRate = unitPrice > 0 ? unitPrice : purchaseCost;
 
             // Case A: Already mapped in `quickbooks_mappings`
@@ -299,8 +457,8 @@ export async function POST(request: Request) {
                 // Items explícitamente mapeados a distribuidores externos (`supplier_item_mappings`, ej. Viele & Sons)
                 // son gobernados exclusivamente por el Radar de Precios. Los ítems de restaurante abastecidos por
                 // La Bodega (incluyendo las 8 carnes con `is_bodega = false`) SÍ sincronizan precio/empaque desde QBO.
-                const targetItem = internalItems.find(i => i.id === existingMapping.inventory_item_id);
-                if (targetItem && externalSupplierItemIds.has(targetItem.id)) {
+                // Verificar DIRECTAMENTE por inventory_item_id sin depender de búsqueda previa en internalItems.
+                if (externalSupplierItemIds.has(existingMapping.inventory_item_id)) {
                     continue;
                 }
 
@@ -308,9 +466,12 @@ export async function POST(request: Request) {
                 // 1. Get multiplier: from DB column (post-migration) or fallback map (pre-migration)
                 const dbMultiplier = Number((existingMapping as any).multiplier);
                 const multiplier = (dbMultiplier && dbMultiplier > 0) ? dbMultiplier : (FALLBACK_MULTIPLIERS[qbItem.Id] || 1);
-                // Items con multiplier > 1 (ej: Papelito) deben usar PurchaseCost × multiplier
-                // porque QB tiene precio unitario y UnitPrice es un precio de venta inflado.
-                const effectiveBase = multiplier > 1 ? (purchaseCost > 0 ? purchaseCost : baseRate) : baseRate;
+                const unitPriceIsSaneForMultiplier =
+                    unitPrice > 0 && (purchaseCost <= 0 || unitPrice <= purchaseCost * 3);
+                const effectiveBase =
+                    multiplier > 1
+                        ? (unitPriceIsSaneForMultiplier ? unitPrice : (purchaseCost > 0 ? purchaseCost : baseRate))
+                        : baseRate;
                 const rate = effectiveBase * multiplier;
 
                 const oldPrice = currentPriceMap.get(existingMapping.inventory_item_id) || 0;
@@ -329,7 +490,7 @@ export async function POST(request: Request) {
                     if (dropPercent >= maxDrop) {
                         // Check if this is a legitimate packaging change
                         // If the Description shows a different bag size, compare cost-per-unit-measure
-                        const pkgInfo = packagingMap.get(qbItem.Id);
+                        const pkgInfo = LOCKED_PACKAGING_OVERRIDES[existingMapping.inventory_item_id] || packagingMap.get(qbItem.Id);
                         const oldQtyPerUnit = currentQtyPerUnitMap.get(existingMapping.inventory_item_id) || 1;
                         let isLegitPackagingChange = false;
 
@@ -380,10 +541,11 @@ export async function POST(request: Request) {
                 continue;
             }
 
-            // Case B: Not mapped, try to find a FREE internal item by Name exactly (solo para items de Bodega)
+            // Case B: Not mapped, try to find a FREE internal item by Name exactly (solo para items de Bodega no-externos)
             let internal = internalItems.find(i =>
                 !usedInternalIds.has(i.id) &&
-                (i.name.toLowerCase().trim() === qbItem.Name.toLowerCase().trim()) &&
+                !externalSupplierItemIds.has(i.id) &&
+                ((i.name || '').toLowerCase().trim() === (qbItem.Name || '').toLowerCase().trim()) &&
                 i.is_bodega === true
             );
 
@@ -427,8 +589,8 @@ export async function POST(request: Request) {
                 const mapping = existingMappings?.find(m => m.qb_item_id === qbItemId);
                 if (!mapping) continue;
                 const invItemId = mapping.inventory_item_id;
+                if (externalSupplierItemIds.has(invItemId)) continue;
                 const currentItem = internalItems.find(i => i.id === invItemId);
-                if (currentItem && externalSupplierItemIds.has(currentItem.id)) continue;
                 const pkgInfo = LOCKED_PACKAGING_OVERRIDES[invItemId] || rawPkgInfo;
 
                 // PROTECCIÓN DE PIEZAS: Si el item se vende por pieza (pza/unit/dz), NO permitir que el sync cambie unit_measure a peso/volumen (lb, oz, gal)
@@ -467,8 +629,12 @@ export async function POST(request: Request) {
             // 2d. Invalidate food cost cache across the last 7 LA business days if any packaging, price, or new item changes occurred
             if (packagingChanges > 0 || priceChanges > 0 || createdCount > 0) {
                 const cutoffStr = addDaysIso(getBusinessDateLA(), -7);
-                await supabase.from('food_cost_daily_cache').delete().gte('business_date', cutoffStr);
-                console.log(`[QB-Sync] 🗑️ Caché de food cost invalidada (últimos 7 días LA desde ${cutoffStr}) por ${packagingChanges} cambios de empaque + ${priceChanges} cambios de precio.`);
+                const { error: cacheDelErr } = await supabase.from('food_cost_daily_cache').delete().gte('business_date', cutoffStr);
+                if (cacheDelErr) {
+                    console.error('[QB-Sync] ❌ Error invalidando food_cost_daily_cache:', cacheDelErr.message);
+                } else {
+                    console.log(`[QB-Sync] 🗑️ Caché de food cost invalidada (últimos 7 días LA desde ${cutoffStr}) por ${packagingChanges} cambios de empaque + ${priceChanges} cambios de precio.`);
+                }
             }
         } catch (cascadeErr: any) {
             console.error('[QB-Sync] ❌ Error en cascada de empaques:', cascadeErr.message);
@@ -561,38 +727,94 @@ export async function POST(request: Request) {
         try {
             console.log('[QB-Sync] 🔄 Sincronizando templates de QB por tienda...');
             // 1. Obtener todas las tiendas activas con qb_customer_id
-            const { data: activeStores } = await supabase
+            const { data: activeStores, error: activeStoresErr } = await supabase
                 .from('stores')
                 .select('id, name, qb_customer_id')
                 .not('qb_customer_id', 'is', null);
+            if (activeStoresErr) {
+                throw new Error(`Error consultando stores para templates: ${activeStoresErr.message}`);
+            }
 
-            // 2. Obtener mappings
-            const { data: allMappings } = await supabase
-                .from('quickbooks_mappings')
-                .select('qb_item_id, inventory_item_id, qb_item_name');
+            // 2. Obtener mappings (paginado, columnas escalares explícitas, fail-loud on error)
+            const allMappings = await fetchAllPaginated<any>('quickbooks_mappings (templates)', (from, to) =>
+                supabase
+                    .from('quickbooks_mappings')
+                    .select('id, qb_item_id, inventory_item_id, qb_item_name')
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            );
             
             const qbToInternal = new Map<string, any>();
-            allMappings?.forEach(m => qbToInternal.set(m.qb_item_id, m));
+            const mappedInternalIds = new Set<string>();
+            allMappings.forEach(m => {
+                qbToInternal.set(m.qb_item_id, m);
+                if (m.inventory_item_id) mappedInternalIds.add(m.inventory_item_id);
+            });
+
+            // Sanitiza cadenas antes de interpolar en PostgREST `.or()` para neutralizar `,().` y comodines
+            const sanitizePostgrestOrTerm = (raw: string): string =>
+                raw.replace(/[,().\\"%*_]/g, ' ').replace(/\s+/g, ' ').trim();
 
             // Helper: auto-resolver un item de QB que no tiene mapping
-            // Busca en inventory_items por nombre, si no existe lo crea, y luego crea el mapping
+            // Busca en inventory_items por nombre (excluyendo ítems de proveedores externos y ya mapeados),
+            // si no existe lo crea, y luego crea el mapping.
             const autoResolveQbItem = async (qbItemId: string, qbItemName: string): Promise<any | null> => {
                 try {
                     // Limpiar prefijo de categoría QB (e.g. "CLEANING SUPPLIES:Hand Sanitizer" → "Hand Sanitizer")
-                    const cleanName = qbItemName.includes(':') ? qbItemName.split(':').pop()!.trim() : qbItemName;
-                    
-                    // Buscar en inventory_items por nombre (exacto o parcial)
-                    const { data: existingItems } = await supabase
-                        .from('inventory_items')
-                        .select('id, name')
-                        .or(`name.ilike.%${cleanName}%,name.ilike.%${qbItemName}%`)
-                        .limit(1);
-                    
+                    const cleanName = qbItemName.includes(':') ? qbItemName.split(':').pop()!.trim() : qbItemName.trim();
+                    const cleanLower = cleanName.toLowerCase();
+                    const fullLower = qbItemName.trim().toLowerCase();
+
+                    // 1. Buscar primero coincidencia exacta en memoria (segura ante comas/paréntesis/puntos y excluyendo externos)
+                    let matchedItem: { id: string; name: string } | null =
+                        internalItems.find(
+                            (i: any) =>
+                                i?.id &&
+                                !externalSupplierItemIds.has(i.id) &&
+                                !mappedInternalIds.has(i.id) &&
+                                i.is_bodega === true &&
+                                ((i.name || '').toLowerCase().trim() === cleanLower || (i.name || '').toLowerCase().trim() === fullLower)
+                        ) || null;
+
+                    // 2. Si no hubo match exacto en memoria, búsqueda parcial sanitizada en DB excluyendo proveedores externos
+                    if (!matchedItem) {
+                        const safeCleanName = sanitizePostgrestOrTerm(cleanName);
+                        const safeQbName = sanitizePostgrestOrTerm(qbItemName);
+                        const orClauses: string[] = [];
+                        if (safeCleanName) orClauses.push(`name.ilike.%${safeCleanName}%`);
+                        if (safeQbName && safeQbName !== safeCleanName) orClauses.push(`name.ilike.%${safeQbName}%`);
+
+                        if (orClauses.length > 0) {
+                            const { data: candidateItems, error: searchErr } = await supabase
+                                .from('inventory_items')
+                                .select('id, name, is_bodega')
+                                .or(orClauses.join(','))
+                                .limit(20);
+
+                            if (searchErr) {
+                                console.error(`[QB-Sync] ❌ Error buscando "${qbItemName}" en inventory_items:`, searchErr.message);
+                                return null;
+                            }
+
+                            const eligible = (candidateItems || []).filter(
+                                (item: any) =>
+                                    item?.id &&
+                                    !externalSupplierItemIds.has(item.id) &&
+                                    !mappedInternalIds.has(item.id)
+                            );
+                            matchedItem =
+                                eligible.find((i: any) => i.is_bodega === true && (i.name || '').toLowerCase().trim() === cleanLower) ||
+                                eligible.find((i: any) => i.is_bodega === true) ||
+                                eligible[0] ||
+                                null;
+                        }
+                    }
+
                     let inventoryItemId: string;
-                    
-                    if (existingItems && existingItems.length > 0) {
-                        inventoryItemId = existingItems[0].id;
-                        console.log(`[QB-Sync] 🔗 Auto-linked: "${qbItemName}" (QB:${qbItemId}) → existing item "${existingItems[0].name}"`);
+
+                    if (matchedItem) {
+                        inventoryItemId = matchedItem.id;
+                        console.log(`[QB-Sync] 🔗 Auto-linked: "${qbItemName}" (QB:${qbItemId}) → existing item "${matchedItem.name}"`);
                     } else {
                         // Crear nuevo inventory_item
                         const { data: newItem, error: createErr } = await supabase
@@ -605,7 +827,7 @@ export async function POST(request: Request) {
                             })
                             .select('id, name')
                             .single();
-                        
+
                         if (createErr || !newItem) {
                             console.error(`[QB-Sync] ❌ No se pudo crear item "${cleanName}":`, createErr?.message);
                             return null;
@@ -613,7 +835,7 @@ export async function POST(request: Request) {
                         inventoryItemId = newItem.id;
                         console.log(`[QB-Sync] ✨ Auto-created: "${newItem.name}" (QB:${qbItemId}) → new item ${newItem.id}`);
                     }
-                    
+
                     // Crear mapping en quickbooks_mappings
                     const { error: mapErr } = await supabase
                         .from('quickbooks_mappings')
@@ -622,15 +844,16 @@ export async function POST(request: Request) {
                             qb_item_name: qbItemName,
                             inventory_item_id: inventoryItemId
                         }, { onConflict: 'qb_item_id' });
-                    
+
                     if (mapErr) {
                         console.error(`[QB-Sync] ❌ No se pudo crear mapping para "${qbItemName}":`, mapErr.message);
                         return null;
                     }
-                    
+
                     // Agregar al mapa en memoria para este ciclo
                     const newMapping = { qb_item_id: qbItemId, inventory_item_id: inventoryItemId, qb_item_name: qbItemName };
                     qbToInternal.set(qbItemId, newMapping);
+                    mappedInternalIds.add(inventoryItemId);
                     return newMapping;
                 } catch (err: any) {
                     console.error(`[QB-Sync] ❌ Error auto-resolviendo "${qbItemName}":`, err.message);
@@ -638,13 +861,14 @@ export async function POST(request: Request) {
                 }
             };
 
-            // Helper para hacer queries a QB (usando fetch nativo)
+            // Helper para hacer queries a QB (usando fetch nativo con timeout explícito)
             const qbQuery = async (sql: string) => {
                 const res = await fetch(`https://quickbooks.api.intuit.com/v3/company/${integration.realm_id}/query?query=${encodeURIComponent(sql)}&minorversion=75`, {
                     headers: {
                         'Authorization': `Bearer ${accessToken}`,
                         'Accept': 'application/json'
-                    }
+                    },
+                    signal: AbortSignal.timeout(25_000),
                 });
                 if (!res.ok) throw new Error(`QB Query Failed: ${res.statusText}`);
                 const data = await res.json();
@@ -706,7 +930,7 @@ export async function POST(request: Request) {
                         }
 
                         const lines = est.Line || [];
-                        const toInsert: any[] = [];
+                        const toInsert: StoreOrderTemplateRow[] = [];
                         let pos = 1;
                         for (const line of lines) {
                             if (line.DetailType === 'SalesItemLineDetail' && line.SalesItemLineDetail?.ItemRef?.value) {
@@ -734,18 +958,12 @@ export async function POST(request: Request) {
                         }
 
                         if (toInsert.length > 0) {
-                            // Limpiar template anterior diario
-                            await supabase.from('store_order_template').delete().eq('store_id', store.id).eq('order_type', 'daily');
-
-                            // Insertar nuevo template diario
-                            const { error: insertErr } = await supabase.from('store_order_template').insert(toInsert);
-                            if (insertErr) {
-                                console.error(`[QB-Sync] ❌ Error insertando template para ${store.name}:`, insertErr.message);
-                            } else {
-                                console.log(`[QB-Sync] ✅ Template de ${store.name} sincronizado (${toInsert.length} items)`);
-                                templatesUpdated++;
-                                templateItemsSynced += toInsert.length;
-                            }
+                            const syncRes = await syncStoreOrderTemplateScope(supabase, 'daily', toInsert, store.id);
+                            console.log(`[QB-Sync] ✅ Template diario de ${store.name} sincronizado (${toInsert.length} items; +${syncRes.inserted} nuevos, ~${syncRes.upserted} actualizados, -${syncRes.pruned} podados)`);
+                            templatesUpdated++;
+                            templateItemsSynced += toInsert.length;
+                            itemsAdded += syncRes.inserted;
+                            itemsRemoved += syncRes.pruned;
                         }
                     } catch (storeError: any) {
                         console.error(`[QB-Sync] ❌ Error en template de ${store.name}:`, storeError.message);
@@ -791,11 +1009,8 @@ export async function POST(request: Request) {
                         }
 
                         if (liquidsItems.length > 0) {
-                            // Limpiar todos los templates de líquidos anteriores en la DB
-                            await supabase.from('store_order_template').delete().eq('order_type', 'liquids');
-
                             // Preparar registros para todas las tiendas
-                            const allStoresLiquids: any[] = [];
+                            const allStoresLiquids: StoreOrderTemplateRow[] = [];
                             activeStores.forEach(store => {
                                 liquidsItems.forEach(item => {
                                     allStoresLiquids.push({
@@ -809,15 +1024,8 @@ export async function POST(request: Request) {
                                 });
                             });
 
-                            // Insertar en lotes de 100
-                            for (let i = 0; i < allStoresLiquids.length; i += 100) {
-                                const batch = allStoresLiquids.slice(i, i + 100);
-                                const { error: insertErr } = await supabase.from('store_order_template').insert(batch);
-                                if (insertErr) {
-                                    console.error(`[QB-Sync] ❌ Error insertando batch de líquidos:`, insertErr.message);
-                                }
-                            }
-                            console.log(`[QB-Sync] 🧴 Template único de Líquidos sincronizado para las ${activeStores.length} tiendas (${liquidsItems.length} items c/u)`);
+                            const syncRes = await syncStoreOrderTemplateScope(supabase, 'liquids', allStoresLiquids);
+                            console.log(`[QB-Sync] 🧴 Template único de Líquidos sincronizado para las ${activeStores.length} tiendas (${liquidsItems.length} items c/u; +${syncRes.inserted} nuevos, ~${syncRes.upserted} actualizados, -${syncRes.pruned} podados)`);
                         }
                     } else {
                         console.log('[QB-Sync] ⚠️ No se encontró ningún Template de Líquidos en Recurring Transactions de QBO.');
@@ -858,11 +1066,8 @@ export async function POST(request: Request) {
                         }
 
                         if (uniformsItems.length > 0) {
-                            // Limpiar todos los templates de uniformes anteriores en la DB
-                            await supabase.from('store_order_template').delete().eq('order_type', 'uniforms');
-
                             // Preparar registros para todas las tiendas
-                            const allStoresUniforms: any[] = [];
+                            const allStoresUniforms: StoreOrderTemplateRow[] = [];
                             activeStores.forEach(store => {
                                 uniformsItems.forEach(item => {
                                     allStoresUniforms.push({
@@ -876,15 +1081,8 @@ export async function POST(request: Request) {
                                 });
                             });
 
-                            // Insertar en lotes de 100
-                            for (let i = 0; i < allStoresUniforms.length; i += 100) {
-                                const batch = allStoresUniforms.slice(i, i + 100);
-                                const { error: insertErr } = await supabase.from('store_order_template').insert(batch);
-                                if (insertErr) {
-                                    console.error(`[QB-Sync] ❌ Error insertando batch de uniformes:`, insertErr.message);
-                                }
-                            }
-                            console.log(`[QB-Sync] 🎽 Template único de Uniformes sincronizado para las ${activeStores.length} tiendas (${uniformsItems.length} items c/u)`);
+                            const syncRes = await syncStoreOrderTemplateScope(supabase, 'uniforms', allStoresUniforms);
+                            console.log(`[QB-Sync] 🎽 Template único de Uniformes sincronizado para las ${activeStores.length} tiendas (${uniformsItems.length} items c/u; +${syncRes.inserted} nuevos, ~${syncRes.upserted} actualizados, -${syncRes.pruned} podados)`);
                         }
                     } else {
                         console.log('[QB-Sync] ⚠️ No se encontró ningún Template de Uniformes en Recurring Transactions de QBO.');

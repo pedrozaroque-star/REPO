@@ -7,12 +7,14 @@
  *     charolas térmicas, vasos, cubiertos y servilletas clasificados como `cogs_takeout` y comestibles como `'cooked'` / `'raw'`.
  *   - Cada renglón de `breakdown[]` incluye explícitamente `type: r.type || 'food'` para que `ProductDetailModal`
  *     separe Comida vs Empaque estrictamente por `ing.type.startsWith('cogs_')` (jamás por subcadenas como `"bolsa"`).
- *   - Usa `getSupabaseAdminClient()` con paginación `.limit(5000)` / `.range()` tras `verifyStaffAuth` para compatibilidad con RLS.
+ *   - Usa `getSupabaseAdminClient()` con paginación `.order('id').range()` y columnas escalares explícitas tras `verifyStaffAuth` para compatibilidad con RLS y protección de servidor.
  * @dataFlow
  *   Toast item + modifiers + price + dining_option -> `recipes` / `party-tray-guidelines` + `parseProteinAllocation` -> `calculateRecipeCost` -> JSON.
  * @notes
  *   - [2026-11-23] Paginación de `recipes`, `inventory_items` y `toast_menu_items`, `type` incluido en cada elemento de `breakdown[]`,
  *     separación explícita `food_cost` vs `packaging_cost` y paridad con `parseProteinAllocation`.
+ *   - [2026-11-30] Endurecimiento DB/API: `force-dynamic`, `maxDuration = 60`, paginación determinista `.range()` sin `SELECT *`,
+ *     fragmentación `.in('guid', ...)` en lotes `<= 150`, validación estricta de `quantity` y propagación explícita de errores DB.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -20,12 +22,42 @@ import { getSupabaseAdminClient } from '@/lib/supabase'
 import { calculateRecipeCost } from '@/lib/inventory/costs'
 import { buildPartyTrayVirtualIngredients, isPartyTrayMenuItem } from '@/lib/inventory/party-tray-guidelines'
 import { ACTIVE_PROTEIN_IDS, parseProteinAllocation } from '@/lib/inventory/meat-allocation'
+import {
+    applyBurritoCutInHalfFoilReduction,
+    computeBurritoCutInHalfContext,
+    getBurritoCutInHalfWaxQtyPerUnit,
+    resolveCogsTypeForDiningOption,
+    WAX_EL1254_ITEM_ID,
+} from '@/lib/inventory/recipe-channels'
 import { Recipe, InventoryItem } from '@/types/inventory'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
+
+const PAGE_SIZE = 1000
+const MAX_PAGES = 20
+const IN_CHUNK_SIZE = 150
+const MAX_MODIFIER_GUIDS = 500
+
+async function fetchAllRows<T = any>(
+    buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
+): Promise<T[]> {
+    const rows: T[] = []
+    for (let page = 0; page < MAX_PAGES; page++) {
+        const from = page * PAGE_SIZE
+        const { data, error } = await buildQuery(from, from + PAGE_SIZE - 1)
+        if (error) throw error
+        if (!data || data.length === 0) break
+        rows.push(...data)
+        if (data.length < PAGE_SIZE) break
+    }
+    return rows
+}
+
 export async function GET(request: NextRequest) {
     try {
-        const auth = await verifyStaffAuth(request)
+        const auth = verifyStaffAuth(request)
         if (!auth.authorized) {
             return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
         }
@@ -33,9 +65,12 @@ export async function GET(request: NextRequest) {
         const guid = request.nextUrl.searchParams.get('guid')
         const itemName = request.nextUrl.searchParams.get('name') || ''
         const quantityParam = request.nextUrl.searchParams.get('quantity')
-        const quantity = quantityParam ? parseFloat(quantityParam) : 1
+        const parsedQuantity = quantityParam !== null && quantityParam.trim() !== '' ? Number(quantityParam) : 1
+        const quantity = Number.isFinite(parsedQuantity) && parsedQuantity > 0 ? parsedQuantity : 1
         const modifiersParam = request.nextUrl.searchParams.get('modifiers')
-        const modifiers = modifiersParam ? modifiersParam.split(',').filter(Boolean) : []
+        const modifiers = modifiersParam
+            ? modifiersParam.split(',').map((s) => s.trim()).filter(Boolean).slice(0, MAX_MODIFIER_GUIDS)
+            : []
         const diningOptionParam = request.nextUrl.searchParams.get('dining_option') || ''
 
         if (!guid) {
@@ -44,35 +79,59 @@ export async function GET(request: NextRequest) {
 
         const supabase = await getSupabaseAdminClient()
 
-        // 1. Fetch all recipes and inventory items (with .limit(5000) to avoid PostgREST 1,000-row cap)
-        const [{ data: recipesData, error: rErr }, { data: inventoryData, error: iErr }] = await Promise.all([
-            supabase.from('recipes').select('*').limit(5000),
-            supabase.from('inventory_items').select('*').limit(5000)
+        // 1. Fetch all recipes and inventory items with deterministic pagination and explicit scalar columns (Law #1 & #4)
+        const [recipesData, inventoryData] = await Promise.all([
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('recipes')
+                    .select('id, toast_menu_item_guid, inventory_item_id, quantity, unit, type')
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('inventory_items')
+                    .select('id, sku, name, unit_type, unit_measure, quantity_per_unit, purchase_unit_cost, yield_percent')
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            )
         ])
 
-        if (rErr) throw rErr
-        if (iErr) throw iErr
-
-        const invList = (inventoryData || []) as InventoryItem[]
+        const invList = inventoryData as InventoryItem[]
         const itemMap = new Map<string, InventoryItem>(invList.map(i => [i.id, i]))
 
-        // 2. Determine allowed COGS type based on dining option
-        const doUpper = diningOptionParam.toUpperCase()
-        let allowedCogsType = 'cogs_takeout'
-        if (doUpper.includes('HERE') || doUpper.includes('DINE')) allowedCogsType = 'cogs_dine_in'
-        else if (doUpper.includes('UBER') || doUpper.includes('DOOR') || doUpper.includes('DELIVERY') || doUpper.includes('GRUB')) allowedCogsType = 'cogs_delivery'
-        else if (doUpper.includes('GO') || doUpper.includes('TAKE')) allowedCogsType = 'cogs_takeout'
+        // 2. Determine allowed COGS type based on dining option (4-channel canonical resolver + fallback DT->takeout)
+        const resolvedCogsType = resolveCogsTypeForDiningOption(diningOptionParam)
+        const allowedCogsType = resolvedCogsType
+
+        const guidsWithExplicitDriveThru = new Set<string>()
+        recipesData.forEach((row: any) => {
+            const normalizedType = String(row.type || '').trim().toLowerCase()
+            if (
+                normalizedType === 'cogs_drive_thru' &&
+                row.toast_menu_item_guid &&
+                itemMap.has(row.inventory_item_id)
+            ) {
+                guidsWithExplicitDriveThru.add(String(row.toast_menu_item_guid))
+            }
+        })
 
         const recipeMap = new Map<string, Recipe>()
-        ;(recipesData || []).forEach((row: any) => {
+        recipesData.forEach((row: any) => {
             const g = row.toast_menu_item_guid
             if (!recipeMap.has(g)) {
                 recipeMap.set(g, { id: g, toast_menu_item_guid: g, ingredients: [] })
             }
 
-            const rType = row.type || 'food'
-            if (rType.startsWith('cogs_') && rType !== allowedCogsType) {
-                return
+            const rType = String(row.type || 'food').trim().toLowerCase() || 'food'
+            if (rType.startsWith('cogs_')) {
+                const effectiveAllowed =
+                    allowedCogsType === 'cogs_drive_thru' && !guidsWithExplicitDriveThru.has(String(g))
+                        ? 'cogs_takeout'
+                        : allowedCogsType
+                if (rType !== effectiveAllowed) {
+                    return
+                }
             }
 
             recipeMap.get(g)!.ingredients.push({
@@ -90,11 +149,12 @@ export async function GET(request: NextRequest) {
         // 4. Fallback: name-based match & Party Tray detection
         let effectiveItemName = itemName
         if (!effectiveItemName) {
-            const { data: requestedMeta } = await supabase
+            const { data: requestedMeta, error: requestedMetaErr } = await supabase
                 .from('toast_menu_items')
                 .select('name')
                 .eq('guid', guid)
                 .maybeSingle()
+            if (requestedMetaErr) throw requestedMetaErr
             if (requestedMeta?.name) {
                 effectiveItemName = requestedMeta.name
             }
@@ -107,19 +167,22 @@ export async function GET(request: NextRequest) {
             const productName = effectiveItemName
             if (productName) {
                 const baseName = productName.trim().toLowerCase()
-                const { data: menuItemsWithRecipes } = await supabase
-                    .from('toast_menu_items')
-                    .select('guid, name')
-                    .in('guid', Array.from(recipeMap.keys()))
-                    .limit(5000)
+                const recipeGuids = Array.from(recipeMap.keys())
+                for (let i = 0; i < recipeGuids.length; i += IN_CHUNK_SIZE) {
+                    const chunk = recipeGuids.slice(i, i + IN_CHUNK_SIZE)
+                    const { data: menuItemsWithRecipes, error: menuMatchErr } = await supabase
+                        .from('toast_menu_items')
+                        .select('guid, name')
+                        .in('guid', chunk)
+                    if (menuMatchErr) throw menuMatchErr
 
-                if (menuItemsWithRecipes) {
-                    const match = menuItemsWithRecipes.find(
-                        mi => mi.name.trim().toLowerCase() === baseName
+                    const match = (menuItemsWithRecipes || []).find(
+                        (mi: any) => String(mi.name || '').trim().toLowerCase() === baseName
                     )
                     if (match) {
                         recipe = recipeMap.get(match.guid)
                         matchMethod = 'name_fallback'
+                        break
                     }
                 }
             }
@@ -150,15 +213,19 @@ export async function GET(request: NextRequest) {
             const priceParam = Number(request.nextUrl.searchParams.get('price') || 0)
             const modNames: string[] = []
             if (modifiers.length > 0) {
-                const { data: modRows } = await supabase
-                    .from('toast_menu_items')
-                    .select('name')
-                    .in('guid', modifiers)
-                    .limit(5000)
-                if (modRows) {
-                    modRows.forEach((m: any) => {
-                        if (m?.name) modNames.push(String(m.name))
-                    })
+                const uniqueModGuids = Array.from(new Set(modifiers))
+                for (let i = 0; i < uniqueModGuids.length; i += IN_CHUNK_SIZE) {
+                    const chunk = uniqueModGuids.slice(i, i + IN_CHUNK_SIZE)
+                    const { data: modRows, error: modErr } = await supabase
+                        .from('toast_menu_items')
+                        .select('name')
+                        .in('guid', chunk)
+                    if (modErr) throw modErr
+                    if (modRows) {
+                        modRows.forEach((m: any) => {
+                            if (m?.name) modNames.push(String(m.name))
+                        })
+                    }
                 }
             }
             const virtualParty = buildPartyTrayVirtualIngredients({
@@ -169,11 +236,9 @@ export async function GET(request: NextRequest) {
                 modifierTexts: modNames,
                 inventoryItems: invList,
             })
-            const filteredVirtualIngredients = virtualParty.ingredients.filter(
-                ing => !ing.type.startsWith('cogs_') || ing.type === allowedCogsType
-            )
-
-            recipe = { id: 'virtual-party-tray', toast_menu_item_guid: guid, ingredients: filteredVirtualIngredients }
+            // Paridad exacta con `costs.ts` (excepción `virtual-party-tray`): conservar SIEMPRE el kit completo
+            // de charolas, tapas, galones, cajas catering y utensilios en todos los canales (incl. Delivery y Dine-In).
+            recipe = { id: 'virtual-party-tray', toast_menu_item_guid: guid, ingredients: virtualParty.ingredients }
             matchMethod = 'party_tray_heuristic'
             skipModCostCalculation = true
         }
@@ -201,8 +266,37 @@ export async function GET(request: NextRequest) {
             }
         }
 
+        // 5b. Regla "Burrito Partido en Dos / Cut in Half": sustituye 721PR aluminio por WAX EL1254
+        //     (1× EL1254 For Here, 2× EL1254 To Go / Drive Thru / Delivery) sin doble cobro.
+        const burritoCutCtx =
+            !isPartyTray && !skipModCostCalculation
+                ? computeBurritoCutInHalfContext({
+                      itemName: effectiveItemName,
+                      quantity,
+                      modifierGuids: modifiers,
+                      hasModifierWaxCogs: (g) => {
+                          const mr = recipeMap.get(g)
+                          return Boolean(
+                              mr &&
+                                  mr.ingredients.some(
+                                      (ing) =>
+                                          ing.inventory_item_id === WAX_EL1254_ITEM_ID &&
+                                          String(ing.type || '').trim().toLowerCase().startsWith('cogs_')
+                                  )
+                          )
+                      },
+                  })
+                : { cutInHalfUnits: 0, cutInHalfShare: 0, fallbackWaxUnits: 0 }
+
+        if (burritoCutCtx.cutInHalfShare > 0) {
+            finalRecipe = {
+                ...finalRecipe,
+                ingredients: applyBurritoCutInHalfFoilReduction(finalRecipe.ingredients, burritoCutCtx.cutInHalfShare),
+            }
+        }
+
         const validBaseIngredients = finalRecipe.ingredients.filter(ing => itemMap.has(ing.inventory_item_id))
-        const result = calculateRecipeCost(finalRecipe, invList)
+        const result = calculateRecipeCost(finalRecipe, invList, undefined, itemMap)
 
         let totalCost = result.totalCost
         let totalFoodCost = result.foodCost
@@ -248,7 +342,7 @@ export async function GET(request: NextRequest) {
                 }
 
                 const validModIngs = modRecipe.ingredients.filter(ing => itemMap.has(ing.inventory_item_id))
-                const modRes = calculateRecipeCost(modRecipe, invList)
+                const modRes = calculateRecipeCost(modRecipe, invList, undefined, itemMap)
 
                 const perUnitModCost = quantity > 0 ? (modRes.totalCost / quantity) : 0
                 const perUnitModFood = quantity > 0 ? (modRes.foodCost / quantity) : 0
@@ -291,6 +385,37 @@ export async function GET(request: NextRequest) {
                     yieldPercent: groupedExtra.yieldPercent,
                     cost: Number(fractionalCost.toFixed(4)),
                     isMissingPrice: groupedExtra.isMissingPrice
+                })
+            })
+        }
+
+        // 6b. Fallback papel WAX (EL1254) si "Partido en Dos" / "Cut in Half" vino solo en el texto sin modifier GUID
+        if (!skipModCostCalculation && burritoCutCtx.fallbackWaxUnits > 0 && itemMap.has(WAX_EL1254_ITEM_ID)) {
+            const waxQtyPerUnit = getBurritoCutInHalfWaxQtyPerUnit(diningOptionParam)
+            const waxRecipe: Recipe = {
+                id: 'burrito-cut-in-half-wax-fallback',
+                toast_menu_item_guid: guid,
+                ingredients: [
+                    {
+                        inventory_item_id: WAX_EL1254_ITEM_ID,
+                        quantity: waxQtyPerUnit,
+                        unit: 'pza',
+                        type: allowedCogsType,
+                    },
+                ],
+            }
+            const waxRes = calculateRecipeCost(waxRecipe, invList, undefined, itemMap)
+            const share = quantity > 0 ? burritoCutCtx.fallbackWaxUnits / quantity : 0
+            totalCost += waxRes.totalCost * share
+            totalPackagingCost += waxRes.packagingCost * share
+            missingPrices += waxRes.missingPrices
+            waxRes.breakdown.forEach((b) => {
+                aggregatedBreakdown.push({
+                    ...b,
+                    itemName: `[Extra] ${b.itemName}`,
+                    quantity: Number((b.quantity * share).toFixed(4)),
+                    cost: Number((b.cost * share).toFixed(4)),
+                    type: allowedCogsType,
                 })
             })
         }

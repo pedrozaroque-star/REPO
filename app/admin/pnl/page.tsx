@@ -509,7 +509,7 @@ export default function PnLPage() {
                     {formatPct(data.consolidated.prime_cost_pct)}
                   </span>
                 </div>
-                <span className="text-[10px] text-slate-400 block mt-0.5">{t('pnl.kpi_prime_sub') || 'Comida + Nómina + Beneficios'}</span>
+                <span className="text-[10px] text-slate-400 block mt-0.5">{t('pnl.kpi_prime_sub') || 'Comida + Salarios Directos'}</span>
               </div>
 
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-xl shadow-sm">
@@ -522,7 +522,7 @@ export default function PnLPage() {
                     {formatPct(data.consolidated.gross_profit_pct)}
                   </span>
                 </div>
-                <span className="text-[10px] text-slate-400 block mt-0.5">{t('pnl.kpi_gross_sub') || 'Ventas Netas - Costo Primo'}</span>
+                <span className="text-[10px] text-slate-400 block mt-0.5">{t('pnl.kpi_gross_sub') || 'Ventas Netas - Primo - Empaque - Benef.'}</span>
               </div>
 
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-xl shadow-sm">
@@ -893,7 +893,7 @@ export default function PnLPage() {
 
                         <tr className="border-b border-slate-100 dark:border-slate-800/50 hover:bg-slate-50/50 dark:hover:bg-slate-800/20">
                           <td className="p-2.5 pl-6 sticky left-0 z-10 bg-white dark:bg-slate-900 font-medium text-slate-600 dark:text-slate-400 border-r border-slate-200 dark:border-slate-700">
-                            {t('pnl.supplies') || 'Supplies (Viele & Sons)'}
+                            {t('pnl.supplies') || 'Limpieza y Suministros Operativos (sin empaque cliente)'}
                           </td>
                           {data.stores.map(s => (
                             <td key={s.id} className="p-2.5 text-right font-mono tabular-nums border-r border-slate-200 dark:border-slate-700/60">

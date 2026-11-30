@@ -15,7 +15,8 @@
  *     • 'food' | 'raw' | 'cooked' → foodCost (costo de materia prima / alimento)
  *     • 'cogs_dine_in'            → packagingCost SOLO para pedidos "For Here" / "Dine In"
  *     • 'cogs_delivery'           → packagingCost SOLO para Uber Eats, DoorDash, etc.
- *     • 'cogs_takeout'            → packagingCost SOLO para To Go (ni dine-in ni delivery)
+ *     • 'cogs_drive_thru'         → packagingCost SOLO para Drive-Thru (fallback a `cogs_takeout` si no hay fila válida)
+ *     • 'cogs_takeout'            → packagingCost SOLO para To Go (ni dine-in, drive-thru ni delivery)
  * - Si `diningOption` no se pasa, se incluyen TODOS los tipos de packaging.
  * - Items sin precio (`purchase_unit_cost <= 0`) se marcan como `isMissingPrice`.
  *
@@ -31,22 +32,23 @@
  *                      → classify food vs packaging → aggregate → RecipeCostResult
  *
  * Dependencias:
- * - `./conversions` → `calculateRawUsage`, `normalizeToLbs` (yield adjustment)
+ * - `./conversions` → `calculateRawUsage` (yield adjustment)
  * - `./recipe-calculations` → `calculateIngredientCost` (unit conversion + pricing)
- * - `@/types/inventory` → `InventoryItem`, `Recipe`, `RecipeIngredient`
+ * - `@/types/inventory` → `InventoryItem`, `Recipe`
  *
  * NOTES:
  * - `calculateRawUsage()` se llama SOLO para mostrar la cantidad cruda en el
  *   breakdown de la UI. El costo real lo calcula `calculateIngredientCost()`.
  * - Los valores de retorno se redondean a 4 decimales para evitar errores
  *   de punto flotante en acumulaciones grandes.
- * - El filtro de dining option usa substring matching (case-insensitive):
- *   'here'/'dine' → dine-in, 'uber'/'door'/'grub'/'delivery' → delivery,
- *   cualquier otro → takeout.
+ * - [2026-11-30] `recipeHasExplicitDriveThru` valida `itemMap.has(i.inventory_item_id)` para evitar
+ *   que filas huérfanas rompan el fallback Drive-Thru → Takeout; normalización `.trim().toLowerCase()`
+ *   en `ing.type` y guardias `Number.isFinite` contra contaminación por `NaN`.
  */
-import { InventoryItem, Recipe, RecipeIngredient } from '@/types/inventory'
-import { calculateRawUsage, normalizeToLbs } from './conversions'
+import { InventoryItem, Recipe } from '@/types/inventory'
+import { calculateRawUsage } from './conversions'
 import { calculateIngredientCost } from './recipe-calculations'
+import { resolveCogsTypeForDiningOption } from './recipe-channels'
 
 export interface CostBreakdown {
     inventoryItemId: string
@@ -86,47 +88,59 @@ export function calculateRecipeCost(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const itemMap = precomputedItemMap ?? new Map<string, InventoryItem>(inventoryItems.map((i: any) => [i.id, i]))
 
+    const resolvedDiningCogs =
+        diningOption !== undefined ? resolveCogsTypeForDiningOption(diningOption) : undefined
+    const recipeHasExplicitDriveThru =
+        resolvedDiningCogs === 'cogs_drive_thru' &&
+        recipe.ingredients.some(
+            (i) =>
+                String(i.type || '').trim().toLowerCase() === 'cogs_drive_thru' &&
+                itemMap.has(i.inventory_item_id)
+        )
+    const effectiveDiningCogs =
+        resolvedDiningCogs === 'cogs_drive_thru' && !recipeHasExplicitDriveThru
+            ? 'cogs_takeout'
+            : resolvedDiningCogs
+
     recipe.ingredients.forEach(ing => {
         const item = itemMap.get(ing.inventory_item_id)
         if (!item) return
-        
-        // --- Filter Packaging by Dining Option ---
-        // Excepción: `virtual-party-tray` incluye siempre su kit completo de charolas, tapas, galones y utensilios en todos los canales (incl. Delivery)
-        const type = ing.type || 'food'
-        if (type !== 'food' && diningOption !== undefined && recipe.id !== 'virtual-party-tray') {
-            const doLower = diningOption.toLowerCase()
-            
-            const isDineIn = doLower.includes('here') || doLower.includes('dine')
-            const isDelivery = doLower.includes('uber') || doLower.includes('door') || doLower.includes('grub') || doLower.includes('delivery')
-            const isTakeout = !isDineIn && !isDelivery // Default to takeout if not dine-in or delivery
-            
-            if (type === 'cogs_dine_in' && !isDineIn) return
-            if (type === 'cogs_delivery' && !isDelivery) return
-            if (type === 'cogs_takeout' && !isTakeout) return
+
+        // --- Filter Packaging by Dining Option (4 canales canónicos: dine_in, takeout, drive_thru, delivery) ---
+        // Excepción: `virtual-party-tray` incluye siempre su kit completo de charolas, tapas, galones, cajas y utensilios en todos los canales
+        const type = String(ing.type || 'food').trim().toLowerCase() || 'food'
+        if (type.startsWith('cogs_') && effectiveDiningCogs !== undefined && recipe.id !== 'virtual-party-tray') {
+            if (type !== effectiveDiningCogs) return
         }
 
         // 1. Calculate Raw Usage (Apply Yield)
         // If yield is 0 or missing, default to 100% to avoid division by zero
-        const yieldPct = item.yield_percent ? Number(item.yield_percent) : 100
+        const parsedYield = Number(item.yield_percent)
+        const yieldPct = Number.isFinite(parsedYield) && parsedYield > 0 ? parsedYield : 100
+
+        const parsedQty = Number(ing.quantity)
+        const safeQty = Number.isFinite(parsedQty) && parsedQty >= 0 ? parsedQty : 0
 
         // This returns the amount of RAW product needed in the RECIPE'S unit
         // e.g. Recipe needs 1.5 oz Cooked -> Returns 2.46 oz Raw
         // We STILL call calculateRawUsage ONLY to show in the breakdown UI what the raw "quantity requirement" is.
         // But for COST, we use the central calculator directly.
         const rawUsage = calculateRawUsage(
-            ing.quantity,
+            safeQty,
             ing.unit,
             yieldPct,
-            ing.type // 'raw' or 'cooked'
+            type // 'raw', 'cooked', 'food' or 'cogs_*'
         )
 
         let isMissingPrice = false
-        const unitCost = Number(item.purchase_unit_cost || 0)
+        const parsedUnitCost = Number(item.purchase_unit_cost || 0)
+        const unitCost = Number.isFinite(parsedUnitCost) ? parsedUnitCost : 0
 
         // Calculate Cost Using Central Logic
-        const cost = calculateIngredientCost(ing.quantity, ing.unit, item, ing.type)
+        const rawCost = calculateIngredientCost(safeQty, ing.unit, item, type)
+        const cost = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0
 
-        if (unitCost <= 0 || cost === 0 && ing.quantity > 0) {
+        if (unitCost <= 0 || (cost === 0 && safeQty > 0)) {
              // If calculation fails entirely due to missing data or unit cost is missing
              if (unitCost <= 0) { // Only increment missing price if the unit cost is genuinely 0
                 isMissingPrice = true
@@ -134,10 +148,12 @@ export function calculateRecipeCost(
              }
          }
 
+        const safeBreakdownQty = Number.isFinite(rawUsage.quantity) ? rawUsage.quantity : 0
+
         breakdown.push({
             inventoryItemId: item.id,
             itemName: item.name,
-            quantity: rawUsage.quantity,
+            quantity: safeBreakdownQty,
             unit: rawUsage.unit,
             yieldPercent: yieldPct,
             cost: Number(cost.toFixed(4)),
@@ -145,7 +161,7 @@ export function calculateRecipeCost(
         })
 
         // 'food', 'raw', 'cooked' are all food ingredients
-        // Only 'cogs_*' types (cogs_dine_in, cogs_delivery, cogs_takeout) are packaging/supplies
+        // Only 'cogs_*' types (cogs_dine_in, cogs_takeout, cogs_drive_thru, cogs_delivery) are packaging/supplies
         const isFood = (type === 'food' || type === 'raw' || type === 'cooked')
         if (isFood) {
             foodCost += cost

@@ -33,6 +33,10 @@
  *     desglose Supervisor/Sucursal/Día) del monitoreo diario de `/api/cron/check-portion-alerts`.
  *   - [2026-11-27] Activada distribución semanal oficial a los 4 Supervisores (Estefani en EN, resto en ES)
  *     con `CC: gonzalo@tacosgavilan.com` y `BCC: carlos@tacosgavilan.com`, más consolidado de 15 sucursales.
+ *   - [2026-11-30] Blindaje fail-closed: `readDigestState` y `persistDigestState` verifican `{ error }` en
+ *     select/update/insert sin silenciar errores transitorios de DB (evita reenvíos duplicados y filas duplicadas),
+ *     validación HTTP 400 para `start_date`/`end_date` inválidos antes de `isManualOverride`, y exposición de
+ *     `otherMajorShortagesCount` en la respuesta oficial `weekly_supervisors_and_exec`.
  */
 
 import { NextResponse } from 'next/server'
@@ -57,6 +61,7 @@ import {
   sendWeeklySobrantesFullDistribution,
   validateWeeklyDigestTestTo,
 } from '@/lib/inventory/sobrantes-executive-email'
+import { computeOtherMajorWeeklyShortages } from '@/lib/inventory/sobrantes-other-shortages'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -84,17 +89,22 @@ interface DigestStatePayload {
 }
 
 async function readDigestState(): Promise<DigestStatePayload | null> {
+  const supabase = await getSupabaseAdminClient()
+  const { data, error } = await supabase
+    .from('integrations')
+    .select('access_token')
+    .eq('service_name', DIGEST_STATE_SERVICE_NAME)
+    .maybeSingle()
+  if (error) {
+    throw new Error(`Error leyendo estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${error.message}`)
+  }
+  if (!data?.access_token) return null
   try {
-    const supabase = await getSupabaseAdminClient()
-    const { data } = await supabase
-      .from('integrations')
-      .select('access_token')
-      .eq('service_name', DIGEST_STATE_SERVICE_NAME)
-      .maybeSingle()
-    if (!data?.access_token) return null
     return JSON.parse(String(data.access_token)) as DigestStatePayload
-  } catch {
-    return null
+  } catch (parseErr: any) {
+    throw new Error(
+      `Estado de idempotencia corrupto (${DIGEST_STATE_SERVICE_NAME}): ${parseErr?.message || String(parseErr)}`
+    )
   }
 }
 
@@ -102,14 +112,18 @@ async function persistDigestState(payload: DigestStatePayload): Promise<void> {
   const supabase = await getSupabaseAdminClient()
   const nowIso = new Date().toISOString()
   const serialized = JSON.stringify(payload)
-  const { data: existing } = await supabase
+  const { data: existing, error: selectErr } = await supabase
     .from('integrations')
     .select('id')
     .eq('service_name', DIGEST_STATE_SERVICE_NAME)
     .maybeSingle()
 
+  if (selectErr) {
+    throw new Error(`Error consultando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${selectErr.message}`)
+  }
+
   if (existing?.id) {
-    await supabase
+    const { error: updateErr } = await supabase
       .from('integrations')
       .update({
         realm_id: payload.lastSentKey || null,
@@ -119,8 +133,11 @@ async function persistDigestState(payload: DigestStatePayload): Promise<void> {
         updated_at: nowIso,
       })
       .eq('id', existing.id)
+    if (updateErr) {
+      throw new Error(`Error actualizando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${updateErr.message}`)
+    }
   } else {
-    await supabase.from('integrations').insert({
+    const { error: insertErr } = await supabase.from('integrations').insert({
       service_name: DIGEST_STATE_SERVICE_NAME,
       realm_id: payload.lastSentKey || null,
       access_token: serialized,
@@ -129,6 +146,9 @@ async function persistDigestState(payload: DigestStatePayload): Promise<void> {
       expires_at: '2036-12-31T00:00:00.000Z',
       updated_at: nowIso,
     })
+    if (insertErr) {
+      throw new Error(`Error insertando estado de idempotencia (${DIGEST_STATE_SERVICE_NAME}): ${insertErr.message}`)
+    }
   }
 }
 
@@ -169,6 +189,20 @@ async function handleWeeklySobrantesDigest(req: Request) {
       return NextResponse.json({ success: false, error: testCheck.error }, { status: 400 })
     }
 
+    if (rawStart && !isValidIsoDate(rawStart)) {
+      return NextResponse.json(
+        { success: false, error: `Fecha start_date inválida: ${rawStart} (usa formato YYYY-MM-DD)` },
+        { status: 400 }
+      )
+    }
+
+    if (rawEnd && !isValidIsoDate(rawEnd)) {
+      return NextResponse.json(
+        { success: false, error: `Fecha end_date inválida: ${rawEnd} (usa formato YYYY-MM-DD)` },
+        { status: 400 }
+      )
+    }
+
     const isManualOverride = Boolean(
       dryRun || forceResend || rawStart || rawEnd || rawTestTo || rawLang || rawSupervisorFilter
     )
@@ -189,8 +223,8 @@ async function handleWeeklySobrantesDigest(req: Request) {
     }
 
     const defaultWeek = getPreviousCompletedWeekMonSunLA()
-    const startDate = rawStart && isValidIsoDate(rawStart) ? rawStart : defaultWeek.startDate
-    const endDate = rawEnd && isValidIsoDate(rawEnd) ? rawEnd : defaultWeek.endDate
+    const startDate = rawStart ?? defaultWeek.startDate
+    const endDate = rawEnd ?? defaultWeek.endDate
 
     if (startDate > endDate) {
       return NextResponse.json(
@@ -229,6 +263,23 @@ async function handleWeeklySobrantesDigest(req: Request) {
       ctx,
     })
 
+    // #3: Otras fugas fuertes (>= $150 USD) en las otras 7 carnes y los ~43 alimentos de Orden Diaria/Líquidos
+    // reutilizando el MISMO `ctx` (0 lecturas extra de `pmix_daily_cache`).
+    const otherMajorShortages =
+      rawMeat === 'asada'
+        ? await computeOtherMajorWeeklyShortages({
+            ctx,
+            startDate,
+            endDate,
+            minLossUsd: 150,
+            minExcessPct: 10,
+            minSpanDays: 4,
+          }).catch((err) => {
+            console.warn('[WeeklySobrantesDigest] Error calculando otherMajorShortages (no bloqueante):', err)
+            return []
+          })
+        : []
+
     // MODO PRUEBA AISLADA (`?test_to=...`): envía 1 solo correo a ese buzón sin tocar supervisores ni Gonzalo
     if (testCheck.email) {
       let scopedSupName: string | null = null
@@ -256,6 +307,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
           lang: resolvedLang,
           scopedSupervisorName: scopedSupName,
           scopedStoreSummaries: scopedStores,
+          otherMajorShortages,
         })
         return NextResponse.json(
           {
@@ -268,6 +320,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
             meatKey: rawMeat,
             scopedSupervisorName: scopedSupName,
             storesEvaluated: preview.storesCount,
+            otherMajorShortagesCount: otherMajorShortages.length,
             subject: preview.subject,
             shortageCount: preview.shortageCount,
             totalMissingBags: preview.totalMissingBags,
@@ -288,6 +341,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
         lang: resolvedLang,
         scopedSupervisorName: scopedSupName,
         scopedStoreSummaries: scopedStores,
+        otherMajorShortages,
       })
       return NextResponse.json(
         {
@@ -299,6 +353,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
           endDate,
           meatKey: rawMeat,
           scopedSupervisorName: scopedSupName,
+          otherMajorShortagesCount: otherMajorShortages.length,
           to: sent.to,
           fromEmail: sent.mailRes.fromEmail,
           providerUsed: sent.mailRes.providerUsed,
@@ -323,6 +378,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
       dryRun,
       alreadySentScopes,
       forceResend,
+      otherMajorShortages,
     })
 
     if (!dryRun && distribution.totalSent > 0) {
@@ -348,6 +404,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
         meatKey: rawMeat,
         idempotencyKey,
         storesEvaluated: meter.storesSummaries.length,
+        otherMajorShortagesCount: otherMajorShortages.length,
         totalSent: distribution.totalSent,
         totalFailed: distribution.totalFailed,
         sentScopes: distribution.sentScopes,

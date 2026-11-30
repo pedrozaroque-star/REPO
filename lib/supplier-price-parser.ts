@@ -24,6 +24,11 @@
  *     `KNOWN_SKU_PACK_MAP` + `bareSlashMatch` (`10/100`, `20/250`) ANTES de `countMatch` y `csMatch` (`10CS`/`20CS`),
  *     eliminando los errores `100x–1000x` en `6STIR`, `PFLAVI`, `PFMEVI`, `PFXLVI`, `PFLAVIBLK`, `LDGLGE`, `TSCO` y
  *     corrigiendo `EL4OZ` a `1000` (paridad 87/87 = 100% con `viele-catalog-87.ts`).
+ *   - [2026-11-30] Hardening Wave 2: `countMatch`/`slashCaseMatch` antes de `bottleMatch`, exclusión explícita de
+ *     `Fits 12/16 oz`, soporte plural `gallons`, `Number.isFinite` en `cleanPriceNumber`, validación estricta de celda
+ *     monetaria `/^\$?[\d,]+(?:\.\d{1,4})?$/` excluyendo SKU/índice en fallbacks de precio `0`, split CSV preservando
+ *     celdas vacías `,,`, y Strategy 3 (`parseKnownMasterItems`) cortando DESPUÉS del SKU con centavos `\.\d{2}` +
+ *     cobertura de `KNOWN_SKU_PACK_MAP`.
  */
 
 import { VIELE_CATALOG_87 } from './seeds/viele-catalog-87'
@@ -50,11 +55,51 @@ export interface ParseResult {
  * Limpia y convierte un string de precio a número (ej. "$118.32" -> 118.32)
  */
 export function cleanPriceNumber(val: any): number {
-  if (typeof val === 'number') return isNaN(val) ? 0 : val
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0
   if (!val) return 0
   const str = String(val).replace(/[$€£\s,]/g, '').trim()
   const num = parseFloat(str)
-  return isNaN(num) ? 0 : num
+  return Number.isFinite(num) ? num : 0
+}
+
+/**
+ * Regex estricto para validar celdas de precio/moneda y evitar que SKUs alfanuméricos ("412W")
+ * o texto descriptivo sean interpretados como precio por parseFloat.
+ */
+const STRICT_PRICE_CELL_REGEX = /^\$?[\d,]+(?:\.\d{1,4})?$/
+
+function isStrictPriceCell(val?: string): boolean {
+  if (!val) return false
+  return STRICT_PRICE_CELL_REGEX.test(val.trim())
+}
+
+/**
+ * Divide una línea CSV respetando comillas RFC-4180 y preservando celdas vacías (`,,`)
+ * para que las columnas nunca se desplacen hacia la izquierda.
+ */
+function splitCsvLine(line: string): string[] {
+  const cols: string[] = []
+  let current = ''
+  let inQuotes = false
+
+  for (let idx = 0; idx < line.length; idx++) {
+    const ch = line[idx]
+    if (ch === '"') {
+      if (inQuotes && line[idx + 1] === '"') {
+        current += '"'
+        idx++
+      } else {
+        inQuotes = !inQuotes
+      }
+    } else if (ch === ',' && !inQuotes) {
+      cols.push(current.trim())
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  cols.push(current.trim())
+  return cols
 }
 
 /**
@@ -128,9 +173,12 @@ function cleanCommentText(rawComment?: string): string {
 const KNOWN_SKU_PACK_MAP: Record<string, number> = {
   EP9PR: 500,
   EL4OZ: 1000,
+  EL4LID: 1000,
+  KDL76PP: 1000,
   ELDP32: 500,
   ELDP24: 500,
   ELDP16: 1000,
+  ELDP22: 1000,
   '1175YLPR': 1800,
   '117SYLPR': 1800,
   '12PR': 1000,
@@ -147,8 +195,12 @@ const KNOWN_SKU_PACK_MAP: Record<string, number> = {
   '44OZ': 1000,
   PFLAVI: 1000,
   PFMEVI: 1000,
+  PFSMVI: 1000,
   PFXLVI: 1000,
   PFLAVIBLK: 1000,
+  PFXLVIBLK: 1000,
+  EF4CLEA: 4,
+  BDRPE: 5,
   LDGLGE: 5000,
   TSCO: 5000,
 }
@@ -175,28 +227,15 @@ export function inferPackQuantity(unitStr: string, descStr?: string, skuStr?: st
   // Limpiar comas en números de miles como 2,500
   combined = combined.replace(/(\d+),(\d{3})\b/g, '$1$2')
 
-  // Eliminar descriptores fraccionales de charolas/insertos/pliegues/pulgadas para que jamás se confundan con sub-empaques
+  // Eliminar descriptores de compatibilidad ("Fits 12/16 oz") y fracciones de charolas/insertos/pliegues/pulgadas
   const sanitizedForPacks = combined
+    .replace(/\bfits\s+\d+(?:\s*(?:\/|-|to|&)\s*\d+)*\s*(?:oz|fl\.?\s*oz|ounce|ounces)?\b/gi, ' ')
     .replace(/\b\d+\s*-\s*\d+\s*\/\s*\d+\b/gi, ' ')
-    .replace(/\b(?:1\s*\/\s*(?:2|3|4|6|8|9|12|16)|2\s*\/\s*3|3\s*\/\s*(?:4|8))\s*(?:size|pan|pans|lid|lids|hotel|insert|inserts|deep|shallow|medium|fold|folded|in\.?|inch(?:es)?|")?/gi, ' ')
+    .replace(/\b(?:1\s*\/\s*(?:2|3|4|6|8|9|12|16)|2\s*\/\s*3|3\s*\/\s*(?:4|8))\s*(?:size|pan|pans|lid|lids|hotel|insert|inserts|deep|shallow|medium|fold|folded|in\.?|inch(?:es)?|")?(?!\s*(?:gal|gallons?|galones?|oz|fl\.?\s*oz|ounce|ounces|lb|lbs|count|ct|cs|pk|pza|pzas|pcs)\b)/gi, ' ')
     .replace(/\b\d+\s*\/\s*\d+\s*(?:size|pan|pans|lid|lids|hotel|insert|inserts|deep|shallow|medium|fold|folded|in\.?|inch(?:es)?|")/gi, ' ')
 
-  // 1. Formato tipo botellas / líquidos: 12/32 OZ -> 12 unidades
-  const bottleMatch = sanitizedForPacks.match(/(\d+)\s*\/\s*(\d+)\s*(?:oz|fl\.?\s*oz|ounce|ounces|lb|lbs)\b/i)
-  if (bottleMatch) {
-    const p1 = parseInt(bottleMatch[1], 10)
-    if (!isNaN(p1) && p1 > 0) return p1
-  }
-
-  // 1b. Latas institucionales foodservice (#10 Cans / #5 Cans): "6/#10 Cans", "6/#10" -> 6 latas
-  const numberCanMatch = sanitizedForPacks.match(/(\d+)\s*\/\s*#\s*\d+\b/i)
-  if (numberCanMatch) {
-    const p1 = parseInt(numberCanMatch[1], 10)
-    if (!isNaN(p1) && p1 > 0) return p1
-  }
-
-  // 2. Sub-empaque explícito con unidad de conteo/volumen: 12/1000 count, 4/1 gal, 24/300 count, 6/500 count
-  const explicitSlashMatch = sanitizedForPacks.match(/(\d+)\s*\/\s*(\d+)\s*(?:count|ct|cs|pk|pza|pzas|pcs|pieces|gal|gallon|rolls|sheets|gloves|napkins|bags|totes)\b/i)
+  // 1. Sub-empaque explícito con unidad de conteo/volumen: 12/1000 count, 4/1 gal, 4/1 gallons, 24/300 count, 6/500 count
+  const explicitSlashMatch = sanitizedForPacks.match(/(\d+)\s*\/\s*(\d+)\s*(?:count|ct|cs|pk|pza|pzas|pcs|pieces|gal|gallons?|galones?|rolls|sheets|gloves|napkins|bags|totes)\b/i)
   if (explicitSlashMatch) {
     const p1 = parseInt(explicitSlashMatch[1], 10)
     const p2 = parseInt(explicitSlashMatch[2], 10)
@@ -205,18 +244,9 @@ export function inferPackQuantity(unitStr: string, descStr?: string, skuStr?: st
     }
   }
 
-  // 3. Sub-empaque sin palabra "count" (ej. "24/250", "20/250", "10/100", "10/500") ANTES de conteos genéricos
-  const bareSlashMatch = sanitizedForPacks.match(/\b(\d+)\s*\/\s*(\d+)\b/i)
-  if (bareSlashMatch) {
-    const p1 = parseInt(bareSlashMatch[1], 10)
-    const p2 = parseInt(bareSlashMatch[2], 10)
-    if (!isNaN(p1) && !isNaN(p2) && p1 >= 2 && p2 >= 6) {
-      return p1 * p2
-    }
-  }
-
-  // 4. Conteo explícito con diagonal de caja/empaque (ej. "2500/cs", "12/box") o palabra de conteo
-  //    NOTA: Excluye "10CS"/"20CS" sin diagonal para que jamás eclipse sub-empaques ni SKUs maestros
+  // 2. Conteo explícito con diagonal de caja/empaque ("2500/cs", "500/cs", "12/box") o palabra de conteo
+  //    ("1000 count", "1000 ct", "1000 pcs") ANTES de bottleMatch para que tapas/vasos jamás se lean por sus oz.
+  //    NOTA: Excluye "10CS"/"20CS" sin diagonal para que jamás eclipse sub-empaques ni SKUs maestros.
   const slashCaseMatch = sanitizedForPacks.match(/(?:^|[^\d/])(\d+)\s*\/\s*(?:cs|case|box)\b/i)
   if (slashCaseMatch) {
     const p = parseInt(slashCaseMatch[1], 10)
@@ -229,8 +259,32 @@ export function inferPackQuantity(unitStr: string, descStr?: string, skuStr?: st
     if (!isNaN(p) && p > 0) return p
   }
 
-  // 5. Galones / BIB: 5 gal, 4 gal, 3 gal, 10 gal
-  const galMatch = sanitizedForPacks.match(/(\d+)\s*(?:gal|gallon|galones|bib)\b/i)
+  // 3. Formato tipo botellas / líquidos: 12/32 OZ -> 12 unidades (excluyendo explícitamente "fits 12/16 oz")
+  const bottleMatch = sanitizedForPacks.match(/(?<!\bfits\s+)(\d+)\s*\/\s*(\d+)\s*(?:oz|fl\.?\s*oz|ounce|ounces|lb|lbs)\b/i)
+  if (bottleMatch) {
+    const p1 = parseInt(bottleMatch[1], 10)
+    if (!isNaN(p1) && p1 > 0) return p1
+  }
+
+  // 3b. Latas institucionales foodservice (#10 Cans / #5 Cans): "6/#10 Cans", "6/#10" -> 6 latas
+  const numberCanMatch = sanitizedForPacks.match(/(\d+)\s*\/\s*#\s*\d+\b/i)
+  if (numberCanMatch) {
+    const p1 = parseInt(numberCanMatch[1], 10)
+    if (!isNaN(p1) && p1 > 0) return p1
+  }
+
+  // 4. Sub-empaque sin palabra "count" (ej. "24/250", "20/250", "10/100", "10/500")
+  const bareSlashMatch = sanitizedForPacks.match(/\b(\d+)\s*\/\s*(\d+)\b/i)
+  if (bareSlashMatch) {
+    const p1 = parseInt(bareSlashMatch[1], 10)
+    const p2 = parseInt(bareSlashMatch[2], 10)
+    if (!isNaN(p1) && !isNaN(p2) && p1 >= 2 && p2 >= 6) {
+      return p1 * p2
+    }
+  }
+
+  // 5. Galones / BIB: 5 gal, 5 gallons, 4 gal, 3 gal, 10 gal
+  const galMatch = sanitizedForPacks.match(/(\d+)\s*(?:gal|gallons?|galones?|bib)\b/i)
   if (galMatch) {
     const p = parseInt(galMatch[1], 10)
     if (!isNaN(p) && p > 0) return p
@@ -391,6 +445,8 @@ function parseHorizontalTable(rawLines: string[], detectedFormat: 'tab_separated
   let colPrice = -1
   let colUnit = -1
   let colComment = -1
+  let colQty = -1
+  let colRowIdx = -1
 
   // Buscar fila de encabezados REAL de la tabla
   for (let i = 0; i < Math.min(rawLines.length, 30); i++) {
@@ -401,21 +457,35 @@ function parseHorizontalTable(rawLines: string[], detectedFormat: 'tab_separated
       continue
     }
 
-    const cols = (detectedFormat === 'tab_separated_table' ? line.split('\t') : line.split(',')).map(c => c.replace(/^["']|["']$/g, '').trim())
+    const cols = (
+      detectedFormat === 'tab_separated_table'
+        ? line.split('\t')
+        : detectedFormat === 'csv'
+          ? splitCsvLine(line)
+          : line.split(/\s{2,}|\s*\|\s*/)
+    ).map(c => c.replace(/^["']|["']$/g, '').trim())
 
     let foundSku = -1
     let foundDesc = -1
     let foundPrice = -1
     let foundUnit = -1
     let foundComment = -1
+    let foundQty = -1
+    let foundRowIdx = -1
 
     cols.forEach((c, idx) => {
       const lower = c.toLowerCase()
+      if (lower === '#' || lower === 'line' || lower === 'no.' || lower === 'row' || lower === 'index') {
+        foundRowIdx = idx
+      }
       if (lower === 'item code' || lower === 'sku' || lower === 'código' || lower === 'item#' || lower === 'item number') {
         foundSku = idx
       }
       if (lower.includes('description') || lower.includes('descripción') || lower.includes('articulo') || lower.includes('producto')) {
         foundDesc = idx
+      }
+      if (lower === 'qty' || lower === 'quantity' || lower === 'cantidad') {
+        foundQty = idx
       }
       if (lower === 'price' || lower === 'precio' || lower === 'cost' || lower.includes('case price') || lower.includes('unit price')) {
         foundPrice = idx
@@ -435,6 +505,8 @@ function parseHorizontalTable(rawLines: string[], detectedFormat: 'tab_separated
       colPrice = foundPrice
       colUnit = foundUnit
       colComment = foundComment
+      colQty = foundQty
+      colRowIdx = foundRowIdx
       break
     }
   }
@@ -454,8 +526,7 @@ function parseHorizontalTable(rawLines: string[], detectedFormat: 'tab_separated
     if (detectedFormat === 'tab_separated_table') {
       cols = line.split('\t').map(c => c.trim())
     } else if (detectedFormat === 'csv') {
-      const matches = line.match(/"(?:[^"]|"")*"|[^,]+/g)
-      cols = matches ? matches.map(m => m.replace(/^"|"$/g, '').replace(/""/g, '"').trim()) : line.split(',').map(c => c.trim())
+      cols = splitCsvLine(line)
     } else {
       cols = line.split(/\s{2,}|\s*\|\s*/).map(c => c.trim())
     }
@@ -470,6 +541,7 @@ function parseHorizontalTable(rawLines: string[], detectedFormat: 'tab_separated
     let price = 0
     let unit = 'CS'
     let comment = ''
+    const ignoredPriceCols = new Set<number>()
 
     // Caso A: Formato estándar Viele & Sons Web / Tab:
     // [Index (1..86), SKU (BCLCO), Description (...), Qty (0), Unit (EACH/CS), Price (118.32), ExtAmt (0.00), Comment?]
@@ -477,21 +549,38 @@ function parseHorizontalTable(rawLines: string[], detectedFormat: 'tab_separated
       sku = cols[1]
       desc = cols[2]
       unit = cols[4] || 'CS'
-      price = cleanPriceNumber(cols[5])
+      price = isStrictPriceCell(cols[5]) ? cleanPriceNumber(cols[5]) : 0
       comment = cols[7] || ''
-    } 
+      ignoredPriceCols.add(0)
+      ignoredPriceCols.add(1)
+      ignoredPriceCols.add(2)
+      ignoredPriceCols.add(3)
+      ignoredPriceCols.add(4)
+      ignoredPriceCols.add(7)
+    }
     // Caso B: Con encabezados mapeados válidos
     else if (colSku !== -1 && cols[colSku] && isPotentialSku(cols[colSku])) {
       sku = cols[colSku]
       desc = colDesc !== -1 && cols[colDesc] ? cols[colDesc] : ''
-      price = colPrice !== -1 && cols[colPrice] ? cleanPriceNumber(cols[colPrice]) : 0
+      price = colPrice !== -1 && isStrictPriceCell(cols[colPrice]) ? cleanPriceNumber(cols[colPrice]) : 0
       unit = colUnit !== -1 && cols[colUnit] ? cols[colUnit] : 'CS'
       comment = colComment !== -1 && cols[colComment] ? cols[colComment] : ''
 
-      // Si el precio tomado es 0 pero hay una columna decimal con precio real en la fila:
+      ignoredPriceCols.add(colSku)
+      if (colDesc !== -1) ignoredPriceCols.add(colDesc)
+      if (colUnit !== -1) ignoredPriceCols.add(colUnit)
+      if (colComment !== -1) ignoredPriceCols.add(colComment)
+      if (colQty !== -1) ignoredPriceCols.add(colQty)
+      if (colRowIdx !== -1) ignoredPriceCols.add(colRowIdx)
+      if (colSku > 0 && /^\d+$/.test(cols[0])) ignoredPriceCols.add(0)
+
+      // Si el precio tomado es 0 pero hay una columna estrictamente monetaria/numérica real en la fila:
       if (price === 0) {
-        for (const c of cols) {
-          const p = cleanPriceNumber(c)
+        for (let colIdx = 0; colIdx < cols.length; colIdx++) {
+          if (ignoredPriceCols.has(colIdx)) continue
+          if (colIdx === 0 && /^\d+$/.test(cols[0])) continue
+          if (!isStrictPriceCell(cols[colIdx])) continue
+          const p = cleanPriceNumber(cols[colIdx])
           if (p > 0.05) {
             price = p
             break
@@ -503,21 +592,29 @@ function parseHorizontalTable(rawLines: string[], detectedFormat: 'tab_separated
     else if (isPotentialSku(cols[0])) {
       sku = cols[0]
       desc = cols[1] || ''
+      ignoredPriceCols.add(0)
+      ignoredPriceCols.add(1)
       if (cols.length >= 5) {
         unit = cols[3] || 'CS'
-        price = cleanPriceNumber(cols[4])
+        ignoredPriceCols.add(2)
+        ignoredPriceCols.add(3)
+        price = isStrictPriceCell(cols[4]) ? cleanPriceNumber(cols[4]) : 0
       } else if (cols.length === 4) {
         unit = cols[2] || 'CS'
-        price = cleanPriceNumber(cols[3])
+        ignoredPriceCols.add(2)
+        price = isStrictPriceCell(cols[3]) ? cleanPriceNumber(cols[3]) : 0
       } else if (cols.length === 3) {
-        price = cleanPriceNumber(cols[2])
+        price = isStrictPriceCell(cols[2]) ? cleanPriceNumber(cols[2]) : 0
       }
     }
 
-    // Validación y corrección de precio si se tomó 0
+    // Validación y corrección de precio si se tomó 0 (solo aceptando celdas estrictamente numéricas/monetarias)
     if (sku && isPotentialSku(sku)) {
       if (price === 0) {
         for (let colIdx = cols.length - 1; colIdx >= 0; colIdx--) {
+          if (ignoredPriceCols.has(colIdx)) continue
+          if (colIdx === 0 && /^\d+$/.test(cols[0])) continue
+          if (!isStrictPriceCell(cols[colIdx])) continue
           const p = cleanPriceNumber(cols[colIdx])
           if (p > 0.05) {
             price = p
@@ -551,38 +648,77 @@ function parseHorizontalTable(rawLines: string[], detectedFormat: 'tab_separated
  */
 function parseKnownMasterItems(rawText: string): ParsedSupplierItem[] {
   const items: ParsedSupplierItem[] = []
+  const seenSkus = new Set<string>()
 
-  for (let idx = 0; idx < VIELE_CATALOG_87.length; idx++) {
-    const catItem = VIELE_CATALOG_87[idx]
+  const candidates: Array<{
+    sku: string
+    description: string
+    packUnit: string
+    packQuantity: number
+    recentPrice: number
+  }> = []
+
+  for (const catItem of VIELE_CATALOG_87) {
+    const sku = catItem.sku.toUpperCase()
+    seenSkus.add(sku)
+    candidates.push({
+      sku: catItem.sku,
+      description: catItem.description,
+      packUnit: catItem.packUnit || 'CS',
+      packQuantity: catItem.packQuantity,
+      recentPrice: catItem.recentPrice
+    })
+  }
+
+  for (const [knownSku, packQty] of Object.entries(KNOWN_SKU_PACK_MAP)) {
+    const skuUpper = knownSku.toUpperCase()
+    if (seenSkus.has(skuUpper)) continue
+    seenSkus.add(skuUpper)
+    candidates.push({
+      sku: skuUpper,
+      description: skuUpper,
+      packUnit: 'CS',
+      packQuantity: packQty,
+      recentPrice: 0
+    })
+  }
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const catItem = candidates[idx]
     const sku = catItem.sku.toUpperCase()
 
-    // Buscar SKU como palabra delimitada
-    const regex = new RegExp(`(?:^|[\\s\\t\\n>#])(${sku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?:[\\s\\t\\n<,]|$|\\.)`, 'i')
+    // Buscar SKU como palabra delimitada usando lookahead final para poder cortar justo DESPUÉS del SKU
+    const regex = new RegExp(`(?:^|[\\s\\t\\n>#])(${sku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?=[\\s\\t\\n<,]|$|\\.)`, 'i')
     const match = regex.exec(rawText)
 
     if (match) {
-      const matchPos = match.index
-      const windowSnippet = rawText.slice(matchPos, Math.min(rawText.length, matchPos + 350))
+      const afterSkuPos = match.index + match[0].length
+      const windowSnippet = rawText.slice(afterSkuPos, Math.min(rawText.length, afterSkuPos + 350))
 
-      // Buscar precios en la ventana del SKU (soporta formato con comas de miles ej: $1,250.00)
-      const priceMatches = windowSnippet.match(/\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d{1,4}(?:\.\d{2})?)/g)
+      // Exigir centavos decimales (\.\d{2}) y excluir dimensiones tipo 12.53x6.5 o 10.25"
+      const priceRegex = /(?<![\dxX.])(?:\$\s*)?(\d{1,3}(?:,\d{3})*\.\d{2}|\d{1,5}\.\d{2})(?![\dxX"'.\w])/g
       let price = catItem.recentPrice
+      let matchedPriceIndex = -1
 
-      if (priceMatches && priceMatches.length > 0) {
-        for (const pm of priceMatches) {
-          const num = cleanPriceNumber(pm)
-          if (num > 0.05) {
-            price = num
-            break
-          }
+      let pm: RegExpExecArray | null
+      while ((pm = priceRegex.exec(windowSnippet)) !== null) {
+        const num = cleanPriceNumber(pm[1])
+        if (num > 0.05) {
+          price = num
+          matchedPriceIndex = pm.index
+          break
         }
       }
 
-      // Buscar unidad
+      // Buscar unidad: priorizar el token inmediatamente anterior al precio detectado para evitar leer "5 gal" en la descripción
       let unit = catItem.packUnit || 'CS'
-      const unitMatch = windowSnippet.match(/\b(EACH|EA|CS|\d+CS|PAIL|PKG|BOX|BAG|ROLL|CASE|BOTTLE|TUB|CAN|JUG|GAL|LB|OZ|CT)\b/i)
-      if (unitMatch) {
-        unit = unitMatch[1].toUpperCase()
+      const unitTokenRegex = /\b(EACH|EA|\d+CS|CS|PAIL|PKG|BOX|BAG|ROLL|CASE|BOTTLE|TUB|CAN|JUG|GAL|LB|OZ|CT)\b/gi
+      const unitSearchSlice = matchedPriceIndex > 0
+        ? windowSnippet.slice(Math.max(0, matchedPriceIndex - 24), matchedPriceIndex)
+        : windowSnippet
+      const unitMatches = Array.from(unitSearchSlice.matchAll(unitTokenRegex))
+      if (unitMatches.length > 0) {
+        unit = unitMatches[unitMatches.length - 1][1].toUpperCase()
       }
 
       items.push({

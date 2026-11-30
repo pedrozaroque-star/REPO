@@ -31,12 +31,17 @@
  * - [2026-11-23] Migrado GET a `getSupabaseAdminClient()` tras `verifyStaffAuth` (`no-store`),
  *   validación de cantidades numéricas no negativas y alineación de invalidación de caché
  *   a 7 días laborales `America/Los_Angeles` (`getBusinessDateLA()` - 7 días).
+ * - [2026-11-30] Agregado `force-dynamic` + `maxDuration = 60` y movida la validación de `ingredients`
+ *   ANTES de cualquier `UPDATE`/`DELETE` para que un `400` nunca borre recetas existentes.
  */
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { calculateIngredientCost } from '@/lib/inventory/recipe-calculations'
 import { addDaysIso, getBusinessDateLA } from '@/lib/inventory/food-cost-sales-resolver'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 const RECIPE_WRITE_ROLES = [
     'admin',
@@ -112,11 +117,52 @@ export async function POST(request: Request) {
     const auth = verifyStaffAuth(request, { allowedRoles: RECIPE_WRITE_ROLES, allowCron: true })
     if (!auth.authorized) return auth.response!
 
-    const body = await request.json()
-    const { toast_guid, ingredients, recipe_na } = body
+    let body: any
+    try {
+        body = await request.json()
+    } catch {
+        return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 })
+    }
+    const { toast_guid, ingredients, recipe_na } = body || {}
 
     if (!toast_guid || (!Array.isArray(ingredients) && !recipe_na)) {
         return NextResponse.json({ error: 'Invalid data' }, { status: 400 })
+    }
+
+    // Validate ALL ingredients BEFORE any DB mutation (UPDATE / DELETE) so a 400 never wipes an existing recipe
+    let payload: Array<{
+        toast_menu_item_guid: string
+        inventory_item_id: string
+        quantity: number
+        unit: string
+        type: string
+    }> = []
+
+    if (!recipe_na && Array.isArray(ingredients) && ingredients.length > 0) {
+        for (const ing of ingredients) {
+            const rawQty = ing?.quantity
+            const qtyNum = typeof rawQty === 'string' && rawQty.trim() === '' ? NaN : Number(rawQty)
+            if (
+                !ing?.inventory_item_id ||
+                rawQty === null ||
+                rawQty === undefined ||
+                !Number.isFinite(qtyNum) ||
+                qtyNum < 0
+            ) {
+                return NextResponse.json(
+                    { error: 'Invalid ingredient quantity or missing inventory_item_id' },
+                    { status: 400 }
+                )
+            }
+        }
+
+        payload = ingredients.map((ing: any) => ({
+            toast_menu_item_guid: toast_guid,
+            inventory_item_id: ing.inventory_item_id,
+            quantity: Number(ing.quantity),
+            unit: ing.unit,
+            type: ing.type || 'food'
+        }))
     }
 
     // Use Admin Client for writes (bypassing RLS per user request for consistency)
@@ -144,33 +190,12 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: deleteError.message }, { status: 500 })
     }
 
-    // 3. Insert new ingredients (if any AND not N/A)
-    // If recipe_na is true, we should probably ignore ingredients or ensure they are empty.
-    // User might want to save N/A and clear ingredients.
     // ============================================================
     // 3. Insert new ingredients + VALIDATE for anomalies
     // ============================================================
     const warnings: string[] = []
 
-    if (!recipe_na && ingredients && ingredients.length > 0) {
-        for (const ing of ingredients) {
-            const qtyNum = Number(ing?.quantity)
-            if (!ing?.inventory_item_id || !Number.isFinite(qtyNum) || qtyNum < 0) {
-                return NextResponse.json(
-                    { error: 'Invalid ingredient quantity or missing inventory_item_id' },
-                    { status: 400 }
-                )
-            }
-        }
-
-        const payload = ingredients.map((ing: any) => ({
-            toast_menu_item_guid: toast_guid,
-            inventory_item_id: ing.inventory_item_id,
-            quantity: Number(ing.quantity),
-            unit: ing.unit,
-            type: ing.type || 'food'
-        }))
-
+    if (!recipe_na && payload.length > 0) {
         const { error: insertError } = await supabase
             .from('recipes')
             .insert(payload)
@@ -184,26 +209,37 @@ export async function POST(request: Request) {
         // Previene bugs tipo Milaneza (FC 560% por 5 meses sin detectar)
         // ============================================================
         try {
-            const itemIds = payload.map((p: any) => p.inventory_item_id)
+            const itemIds = Array.from(new Set(payload.map((p) => p.inventory_item_id)))
             const { data: invItems } = await supabase
                 .from('inventory_items')
                 .select('id, name, purchase_unit_cost, quantity_per_unit, unit_measure, unit_type, yield_percent')
                 .in('id', itemIds)
             const invMap = new Map((invItems || []).map((i: any) => [i.id, i]))
 
-            let totalRecipeCost = 0
+            let foodCostSum = 0
+            const cogsByChannel: Record<string, number> = {
+                cogs_dine_in: 0,
+                cogs_takeout: 0,
+                cogs_drive_thru: 0,
+                cogs_delivery: 0,
+            }
 
             for (const ing of payload) {
                 const inv = invMap.get(ing.inventory_item_id)
                 if (!inv) continue
 
+                const rType = String(ing.type || 'cooked')
                 const cost = calculateIngredientCost(
                     Number(ing.quantity) || 0,
                     ing.unit || '',
                     inv,
-                    ing.type || 'cooked'
+                    rType
                 )
-                totalRecipeCost += cost
+                if (rType.startsWith('cogs_')) {
+                    cogsByChannel[rType] = (cogsByChannel[rType] || 0) + cost
+                } else {
+                    foodCostSum += cost
+                }
 
                 // CAPA C: Detección de mismatch de unidades (pza vs lb/gal)
                 const rUnit = (ing.unit || '').toLowerCase().trim()
@@ -224,7 +260,15 @@ export async function POST(request: Request) {
                 }
             }
 
-            // CAPA A: Costo total de receta demasiado alto
+            const worstChannelCogs = Math.max(
+                cogsByChannel.cogs_dine_in || 0,
+                cogsByChannel.cogs_takeout || 0,
+                cogsByChannel.cogs_drive_thru || 0,
+                cogsByChannel.cogs_delivery || 0
+            )
+            const totalRecipeCost = foodCostSum + worstChannelCogs
+
+            // CAPA A: Costo total de receta demasiado alto (comida + peor canal de empaque, nunca suma de 4 canales)
             if (totalRecipeCost > 20) {
                 warnings.push(
                     `🔴 HIGH RECIPE COST: Total theoretical cost = $${totalRecipeCost.toFixed(2)} per unit. ` +

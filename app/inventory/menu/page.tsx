@@ -3,19 +3,21 @@
 /**
  * @module app/inventory/menu/page
  * @description Catálogo de productos y modificadores del menú de Toast POS con cálculo en vivo
- *   de Food Cost, COGS de empaque por canal (Dine-In, Takeout, Delivery) y margen teórico.
+ *   de Food Cost, COGS de empaque por canal (Dine-In, Takeout, Drive-Thru, Delivery) y margen teórico.
  *
  * @businessRules
  *   - Los ingredientes con `type` `'food'`, `'raw'` y `'cooked'` pertenecen todos a Food Cost.
- *   - Los ingredientes `'cogs_dine_in'`, `'cogs_takeout'` y `'cogs_delivery'` pertenecen a empaque/COGS.
- *   - Los Party Trays generan sus ingredientes virtuales mediante `buildPartyTrayVirtualIngredients`.
+ *   - Los ingredientes `'cogs_dine_in'`, `'cogs_takeout'`, `'cogs_drive_thru'` y `'cogs_delivery'` pertenecen a empaque/COGS.
+ *   - Los Party Trays generan sus ingredientes virtuales mediante `buildPartyTrayVirtualIngredients` (reseteando `cogs_dine_in` a 0).
  *
  * @dataFlow
- *   `toast_menu_items` + `recipes` + `inventory_items` -> `calculateIngredientCost()` -> tabla ordenable + `RecipeModal`.
+ *   `toast_menu_items` + `recipes` + `inventory_items` (paginados determinísticamente `.range()`, columnas escalares) -> `calculateIngredientCost()` -> tabla ordenable + `RecipeModal`.
  *
  * @notes
  *   - [2026-11-20] FIX: Incluido `'raw'` y `'cooked'` junto a `'food'` y pasado `r.type` a `calculateIngredientCost()`
  *     para paridad exacta con `lib/inventory/costs.ts`.
+ *   - [2026-11-30] Paginación determinista `.range()` (`MAX_PAGES = 20`) sin `SELECT *`, manejo visible de errores DB,
+ *     reset de `itemCogsDineIn = 0` en Party Trays y guía modal bilingüe actualizada a 4 canales COGS.
  */
 
 import { useState, useEffect } from 'react'
@@ -27,16 +29,36 @@ import { buildPartyTrayVirtualIngredients, isPartyTrayMenuItem } from '@/lib/inv
 import { getFoodCostStatus } from '@/lib/inventory/food-cost-sales-resolver'
 import { useLanguage } from '@/lib/i18n'
 
+const PAGE_SIZE = 1000
+const MAX_PAGES = 20
+
+async function fetchAllPages<T>(
+    buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
+): Promise<T[]> {
+    const rows: T[] = []
+    for (let page = 0; page < MAX_PAGES; page++) {
+        const from = page * PAGE_SIZE
+        const { data, error } = await buildQuery(from, from + PAGE_SIZE - 1)
+        if (error) throw new Error(error.message)
+        if (!data || data.length === 0) break
+        rows.push(...data)
+        if (data.length < PAGE_SIZE) break
+    }
+    return rows
+}
+
 export default function MenuCatalogPage() {
     const [items, setItems] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
+    const [loadError, setLoadError] = useState<string | null>(null)
     const [syncing, setSyncing] = useState(false)
     const [filter, setFilter] = useState('')
     const [showInfoModal, setShowInfoModal] = useState(false)
     const [selectedItem, setSelectedItem] = useState<any>(null)
     const [sortConfig, setSortConfig] = useState<{ key: string, direction: 'asc' | 'desc' } | null>({ key: 'foodCostPercent', direction: 'desc' })
 
-    const { t } = useLanguage()
+    const { t, language } = useLanguage()
+    const isEn = language === 'en'
 
     useEffect(() => {
         fetchLocalMenu()
@@ -44,84 +66,80 @@ export default function MenuCatalogPage() {
 
     async function fetchLocalMenu(silent = false) { // Accept silent flag
         if (!silent) setLoading(true)
+        setLoadError(null)
 
-        // 1. Fetch Menu Items (include recipe_na)
-        const { data: menuItems, error } = await supabase
-            .from('toast_menu_items')
-            .select('*')
-            .order('group_name', { ascending: true })
-            .order('name', { ascending: true })
-            .limit(20000)
+        try {
+            // Fetch Menu Items, Recipes, and Inventory Items with deterministic pagination & explicit scalar columns
+            const [menuItems, recipes, allInventoryItems] = await Promise.all([
+                fetchAllPages<any>((from, to) =>
+                    supabase
+                        .from('toast_menu_items')
+                        .select('guid, name, sku, price, group_name, is_modifier, active, recipe_na')
+                        .order('guid', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllPages<any>((from, to) =>
+                    supabase
+                        .from('recipes')
+                        .select('id, toast_menu_item_guid, inventory_item_id, quantity, unit, type')
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllPages<any>((from, to) =>
+                    supabase
+                        .from('inventory_items')
+                        .select('id, name, purchase_unit_cost, quantity_per_unit, yield_percent, unit_measure, unit_type')
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                )
+            ])
 
-        // 2. Fetch Recipes with Ingredients and Costs
-        console.log("Fetching recipes...")
-        const [{ data: recipes, error: recipeError }, { data: allInventoryItems }] = await Promise.all([
-            supabase
-                .from('recipes')
-                .select(`
-                    toast_menu_item_guid,
-                    quantity,
-                    unit,
-                    type,
-                    inventory_items (
-                        purchase_unit_cost,
-                        quantity_per_unit,
-                        yield_percent,
-                        unit_measure,
-                        unit_type
-                    )
-                `)
-                .limit(20000),
-            supabase
-                .from('inventory_items')
-                .select('id, name, purchase_unit_cost, quantity_per_unit, yield_percent, unit_measure, unit_type')
-                .limit(5000)
-        ])
-        const invMap = new Map<string, any>((allInventoryItems || []).map((inv: any) => [inv.id, inv]))
+            const invMap = new Map<string, any>(allInventoryItems.map((inv: any) => [inv.id, inv]))
 
-        if (recipeError) console.error("Recipe Fetch Error:", recipeError)
-        console.log(`Recipes Loaded: ${recipes?.length}`)
-        if (recipes && recipes.length > 0) console.log("Sample Recipe:", recipes[0])
+            // Calculate Costs per Item
+            const itemCosts: Record<string, number> = {} // Only Food
+            const cogsDineIn: Record<string, number> = {}
+            const cogsTakeout: Record<string, number> = {}
+            const cogsDriveThru: Record<string, number> = {}
+            const cogsDelivery: Record<string, number> = {}
+            const ingredientCounts: Record<string, number> = {} // Only Food
 
-        // Calculate Costs per Item
-        const itemCosts: Record<string, number> = {} // Only Food
-        const cogsDineIn: Record<string, number> = {}
-        const cogsTakeout: Record<string, number> = {}
-        const cogsDelivery: Record<string, number> = {}
-        const ingredientCounts: Record<string, number> = {} // Only Food
+            recipes.forEach((r: any) => {
+                const guid = r.toast_menu_item_guid
+                const inv = invMap.get(r.inventory_item_id)
+                if (inv) {
+                    const type = String(r.type || 'food').trim().toLowerCase() || 'food'
+                    const rawCost = calculateIngredientCost(r.quantity, r.unit, inv, type)
+                    const ingredientCost = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0
 
-        let calculatedCount = 0
-        recipes?.forEach((r: any) => {
-            const guid = r.toast_menu_item_guid
-            
-            const inv = r.inventory_items
-            if (inv) {
-                const type = r.type || 'food'
-                const ingredientCost = calculateIngredientCost(r.quantity, r.unit, inv, type)
-
-                if (type === 'food' || type === 'raw' || type === 'cooked') {
-                    ingredientCounts[guid] = (ingredientCounts[guid] || 0) + 1
-                    itemCosts[guid] = (itemCosts[guid] || 0) + ingredientCost
-                } else if (type === 'cogs_dine_in') {
-                    cogsDineIn[guid] = (cogsDineIn[guid] || 0) + ingredientCost
-                } else if (type === 'cogs_takeout') {
-                    cogsTakeout[guid] = (cogsTakeout[guid] || 0) + ingredientCost
-                } else if (type === 'cogs_delivery') {
-                    cogsDelivery[guid] = (cogsDelivery[guid] || 0) + ingredientCost
+                    if (type === 'food' || type === 'raw' || type === 'cooked') {
+                        ingredientCounts[guid] = (ingredientCounts[guid] || 0) + 1
+                        itemCosts[guid] = (itemCosts[guid] || 0) + ingredientCost
+                    } else if (type === 'cogs_dine_in') {
+                        cogsDineIn[guid] = (cogsDineIn[guid] || 0) + ingredientCost
+                    } else if (type === 'cogs_takeout') {
+                        cogsTakeout[guid] = (cogsTakeout[guid] || 0) + ingredientCost
+                    } else if (type === 'cogs_drive_thru') {
+                        cogsDriveThru[guid] = (cogsDriveThru[guid] || 0) + ingredientCost
+                    } else if (type === 'cogs_delivery') {
+                        cogsDelivery[guid] = (cogsDelivery[guid] || 0) + ingredientCost
+                    }
                 }
+            })
 
-                calculatedCount++
-            }
-        })
-        console.log(`Calculated costs for ${Object.keys(itemCosts).length} items (Total ingredients procesed: ${calculatedCount})`)
+            menuItems.sort((a, b) => {
+                const groupCmp = String(a.group_name || '').localeCompare(String(b.group_name || ''))
+                if (groupCmp !== 0) return groupCmp
+                return String(a.name || '').localeCompare(String(b.name || ''))
+            })
 
-        if (!error && menuItems) {
             // Merge status
-            const items = menuItems.map(i => {
+            const mergedItems = menuItems.map(i => {
                 const isPartyTray = !i.is_modifier && isPartyTrayMenuItem(i.name, i.guid)
                 let cost = itemCosts[i.guid] || 0
                 let itemCogsDineIn = cogsDineIn[i.guid] || 0
                 let itemCogsTakeout = cogsTakeout[i.guid] || 0
+                let itemCogsDriveThru = cogsDriveThru[i.guid] || 0
                 let itemCogsDelivery = cogsDelivery[i.guid] || 0
                 let ingCount = ingredientCounts[i.guid] || 0
 
@@ -132,7 +150,7 @@ export default function MenuCatalogPage() {
                         unitPrice: Number(i.price) || 0,
                         toastGuid: i.guid,
                         isDeliveryChannel: groupLower.includes('3rd party') || groupLower.includes('delivery'),
-                        inventoryItems: allInventoryItems || [],
+                        inventoryItems: allInventoryItems,
                     })
                     let vFood = 0
                     let vTakeout = 0
@@ -141,23 +159,26 @@ export default function MenuCatalogPage() {
                         const inv = invMap.get(vIng.inventory_item_id)
                         if (!inv) return
                         const c = calculateIngredientCost(vIng.quantity, vIng.unit, inv, vIng.type)
-                        if (vIng.type === 'cogs_takeout') {
-                            vTakeout += c
-                        } else if (!vIng.type.startsWith('cogs_')) {
-                            vFood += c
+                        const safeC = Number.isFinite(c) && c >= 0 ? c : 0
+                        if (vIng.type.startsWith('cogs_')) {
+                            vTakeout += safeC
+                        } else {
+                            vFood += safeC
                             vCount += 1
                         }
                     })
                     cost = vFood
+                    itemCogsDineIn = 0
                     itemCogsTakeout = vTakeout
+                    itemCogsDriveThru = vTakeout
                     itemCogsDelivery = vTakeout
                     ingCount = vCount
                 }
 
-                const price = i.price || 0
+                const price = Number(i.price) || 0
                 const isNa = !!i.recipe_na
 
-                const worstCogs = Math.max(itemCogsDineIn, itemCogsTakeout, itemCogsDelivery)
+                const worstCogs = Math.max(itemCogsDineIn, itemCogsTakeout, itemCogsDriveThru, itemCogsDelivery)
                 const totalWorstCost = cost + worstCogs
 
                 const foodCostPercent = (price > 0 && cost > 0 && !isNa) ? (cost / price) * 100 : null
@@ -175,6 +196,7 @@ export default function MenuCatalogPage() {
                     packagingCost: worstCogs,
                     cogsDineIn: itemCogsDineIn,
                     cogsTakeout: itemCogsTakeout,
+                    cogsDriveThru: itemCogsDriveThru,
                     cogsDelivery: itemCogsDelivery,
                     marginPercent: margin, // can be null
                     foodCostPercent,      // pure food cost %, can be null
@@ -182,9 +204,18 @@ export default function MenuCatalogPage() {
                     netProfit             // can be null
                 }
             })
-            setItems(items)
+            setItems(mergedItems)
+        } catch (err: any) {
+            console.error('Menu Catalog Fetch Error:', err)
+            setLoadError(
+                err?.message ||
+                    (isEn
+                        ? 'Failed to load menu catalog and recipes. Please retry.'
+                        : 'Error al cargar el catálogo de menú y recetas. Intenta nuevamente.')
+            )
+        } finally {
+            setLoading(false)
         }
-        setLoading(false)
     }
 
     async function handleSync() {
@@ -193,17 +224,21 @@ export default function MenuCatalogPage() {
             const res = await fetch('/api/cron/sync-menu')
             if (!res.ok) throw new Error('Error syncing')
             const data = await res.json()
-            alert(`Sincronización Completada: ${data.count} items procesados.`)
+            alert(
+                isEn
+                    ? `Sync completed: ${data.count} items processed.`
+                    : `Sincronización Completada: ${data.count} items procesados.`
+            )
             fetchLocalMenu() // Refresh list
         } catch (e) {
-            alert('Error syncing with Toast.')
+            alert(isEn ? 'Error syncing with Toast.' : 'Error al sincronizar con Toast.')
         } finally {
             setSyncing(false)
         }
     }
 
     const filteredItems = items.filter(i =>
-        (i.name.toLowerCase().includes(filter.toLowerCase()) || i.group_name?.toLowerCase().includes(filter.toLowerCase()))
+        (i.name?.toLowerCase().includes(filter.toLowerCase()) || i.group_name?.toLowerCase().includes(filter.toLowerCase()))
     )
 
     // Sorting Logic
@@ -263,7 +298,7 @@ export default function MenuCatalogPage() {
                         <button
                             onClick={() => setShowInfoModal(true)}
                             className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-all"
-                            title="Guía de uso / User guide"
+                            title={isEn ? 'User guide' : 'Guía de uso'}
                         >
                             <Info size={18} />
                         </button>
@@ -280,6 +315,20 @@ export default function MenuCatalogPage() {
                     </button>
                 </div>
             </div>
+
+            {loadError && (
+                <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 dark:border-rose-800 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-800 dark:text-rose-200 flex items-center justify-between gap-4">
+                    <span>
+                        ⚠️ {isEn ? 'Error loading menu catalog:' : 'Error al cargar el catálogo:'} {loadError}
+                    </span>
+                    <button
+                        onClick={() => fetchLocalMenu()}
+                        className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0"
+                    >
+                        {isEn ? 'Retry' : 'Reintentar'}
+                    </button>
+                </div>
+            )}
 
             <div className="bg-white dark:bg-slate-800 rounded-lg shadow border border-slate-200 dark:border-slate-700 overflow-hidden">
                 <div className="p-4 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50">
@@ -379,7 +428,9 @@ export default function MenuCatalogPage() {
                                                 </span>
                                             )}
                                         </td>
-                                        <td className="px-4 py-3 text-right text-slate-600 font-medium">${item.price?.toFixed(2)}</td>
+                                        <td className="px-4 py-3 text-right text-slate-600 font-medium">
+                                            ${item.price != null && Number.isFinite(Number(item.price)) ? Number(item.price).toFixed(2) : '0.00'}
+                                        </td>
 
                                         {/* Costo Receta */}
                                         <td className="px-4 py-3 text-right text-slate-500">
@@ -394,14 +445,15 @@ export default function MenuCatalogPage() {
                                         <td className="px-4 py-3 text-right text-slate-500 text-xs">
                                             {item.isNa ? (
                                                 <span className="text-xs text-slate-400 italic">N/A</span>
-                                            ) : (item.cogsDineIn > 0 || item.cogsTakeout > 0 || item.cogsDelivery > 0) ? (
+                                            ) : (item.cogsDineIn > 0 || item.cogsTakeout > 0 || item.cogsDriveThru > 0 || item.cogsDelivery > 0) ? (
                                                 <div className="flex flex-col items-end gap-1">
                                                     <div className="flex flex-wrap justify-end gap-1">
                                                         {item.cogsDineIn > 0 && <span className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-[10px] px-1.5 py-0.5 rounded shadow-sm border border-slate-200 dark:border-slate-700 font-mono" title="For Here">🏠 ${item.cogsDineIn.toFixed(2)}</span>}
                                                         {item.cogsTakeout > 0 && <span className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-[10px] px-1.5 py-0.5 rounded shadow-sm border border-slate-200 dark:border-slate-700 font-mono" title="To Go">🛍️ ${item.cogsTakeout.toFixed(2)}</span>}
+                                                        {item.cogsDriveThru > 0 && <span className="bg-amber-50 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300 text-[10px] px-1.5 py-0.5 rounded shadow-sm border border-amber-200 dark:border-amber-800 font-mono" title="Drive Thru">🚗 ${item.cogsDriveThru.toFixed(2)}</span>}
                                                     </div>
                                                     <div>
-                                                        {item.cogsDelivery > 0 && <span className="bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300 text-[10px] px-1.5 py-0.5 rounded shadow-sm border border-indigo-200 dark:border-indigo-800 font-mono font-bold" title="Uber/DD">🛵 ${item.cogsDelivery.toFixed(2)}</span>}
+                                                        {item.cogsDelivery > 0 && <span className="bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300 text-[10px] px-1.5 py-0.5 rounded shadow-sm border border-indigo-200 dark:border-indigo-800 font-mono font-bold" title="Uber/DD/Online">🛵 ${item.cogsDelivery.toFixed(2)}</span>}
                                                     </div>
                                                 </div>
                                             ) : (
@@ -522,7 +574,7 @@ export default function MenuCatalogPage() {
                             <div className="flex items-center gap-2">
                                 <span className="text-xl">ℹ️</span>
                                 <h3 className="text-lg font-black text-slate-800 uppercase tracking-wider font-sans">
-                                    Guía de Recetas y Costos (Menú Toast)
+                                    {isEn ? 'Recipes & Costs Guide (Toast Menu)' : 'Guía de Recetas y Costos (Menú Toast)'}
                                 </h3>
                             </div>
                             <button
@@ -538,63 +590,100 @@ export default function MenuCatalogPage() {
                             {/* INTRODUCCION */}
                             <div className="bg-indigo-50/50 border border-indigo-100 p-4 rounded-xl">
                                 <h4 className="font-bold text-indigo-900 text-sm flex items-center gap-1.5 mb-1.5">
-                                    🍳 ¿Para qué sirve este Módulo?
+                                    {isEn ? '🍳 What is this module for?' : '🍳 ¿Para qué sirve este Módulo?'}
                                 </h4>
                                 <p className="text-indigo-900/80">
-                                    En esta pantalla administras las <strong>Recetas</strong> de cada producto que vendes en los restaurantes. Sirve para relacionar los platillos del menú (Toast POS) con tus <strong>Insumos de Bodega</strong> (ingredientes reales) y así calcular de manera precisa y automática el <strong>Food Cost (Costo de Comida)</strong> y el margen real de ganancias.
+                                    {isEn ? (
+                                        <>
+                                            Here you manage the <strong>Recipes</strong> for every product sold across our restaurants. Link each Toast POS menu item with your <strong>Warehouse / Inventory Supplies</strong> (real ingredients and packaging) to accurately and automatically calculate <strong>Food Cost</strong>, packaging cost across all 4 service channels, and real profit margins.
+                                        </>
+                                    ) : (
+                                        <>
+                                            En esta pantalla administras las <strong>Recetas</strong> de cada producto que vendes en los restaurantes. Sirve para relacionar los platillos del menú (Toast POS) con tus <strong>Insumos de Bodega</strong> (ingredientes reales y empaques) y así calcular de manera precisa y automática el <strong>Food Cost (Costo de Comida)</strong>, el empaque por canal y el margen real de ganancias.
+                                        </>
+                                    )}
                                 </p>
                             </div>
 
                             {/* PASO A PASO */}
                             <div>
                                 <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
-                                    🚀 ¿Cómo configurar una Receta? (Paso a Paso)
+                                    {isEn ? '🚀 How to configure a Recipe (Step by Step)' : '🚀 ¿Cómo configurar una Receta? (Paso a Paso)'}
                                 </h4>
-                                <ol className="list-decimal pl-5 space-y-1.5">
-                                    <li><strong>Sincroniza con el POS:</strong> Si acabas de agregar un platillo nuevo en Toast POS o cambió un precio de venta, presiona <strong>Sincronizar Ahora</strong> para actualizar la lista.</li>
-                                    <li><strong>Selecciona un Producto:</strong> Busca el platillo usando la barra de búsqueda o filtra por grupo (tacos, bebidas, combos, etc.).</li>
-                                    <li><strong>Edita la Receta:</strong> Haz clic en el botón <strong>"Editar Receta"</strong> a la derecha del producto. Se abrirá la ventana de composición.</li>
-                                    <li><strong>Agrega Insumos:</strong> Selecciona de la lista de tus insumos de bodega el ingrediente correspondiente (ej. carne asada, cebolla, tortilla, etc.).</li>
-                                    <li><strong>Ingresa las Cantidades:</strong> Define la cantidad exacta necesaria para preparar una porción del producto, utilizando la unidad de medida del insumo (ej. 0.20 libras de carne, 1 unidad de tortilla, etc.).</li>
-                                    <li><strong>Clasifica el Tipo de Ingrediente (COGS):</strong>
-                                        <ul className="list-disc pl-5 mt-1 space-y-1 text-slate-500">
-                                            <li><strong>Alimento (Food):</strong> Ingredientes comestibles que entran directamente en el cálculo de Food Cost de comida.</li>
-                                            <li><strong>Dine-in / Takeout / Delivery (Empaques):</strong> Platones, servilletas, servilleteros o bolsas específicas de entrega. Al separarlo por canal, el sistema te dará el porcentaje de costo real y rentabilidad según el tipo de servicio.</li>
-                                        </ul>
-                                    </li>
-                                    <li><strong>Guarda Cambios:</strong> Al presionar guardar, el costo unitario de cada ingrediente se sumará y verás actualizados los costos y márgenes de ganancia al instante.</li>
-                                </ol>
+                                {isEn ? (
+                                    <ol className="list-decimal pl-5 space-y-1.5">
+                                        <li><strong>Sync with POS:</strong> If you added a new Toast POS item or changed a selling price, click <strong>Sync Now</strong> to refresh the catalog.</li>
+                                        <li><strong>Select a Product:</strong> Search by item name or filter by group (tacos, drinks, combos, etc.).</li>
+                                        <li><strong>Edit Recipe:</strong> Click <strong>&quot;Edit Recipe&quot;</strong> on the right side of the item to open the recipe editor.</li>
+                                        <li><strong>Add Supplies:</strong> Pick each ingredient or packaging item from your warehouse/inventory list (e.g. carne asada, onion, tortilla, containers).</li>
+                                        <li><strong>Enter Quantities:</strong> Define the exact quantity required per serving using the supply unit of measure (e.g. 0.20 lb meat, 1 tortilla, etc.).</li>
+                                        <li><strong>Classify Ingredient Type (Food vs. 4-Channel COGS):</strong>
+                                            <ul className="list-disc pl-5 mt-1 space-y-1 text-slate-500">
+                                                <li><strong>Food:</strong> Edible ingredients counted directly toward Food Cost.</li>
+                                                <li><strong>Dine-In / Takeout / Drive-Thru / Delivery (Packaging COGS):</strong> Plates, napkins, containers, cups, or bags per service channel. Separating all four channels gives you accurate packaging cost and profitability for each service type.</li>
+                                            </ul>
+                                        </li>
+                                        <li><strong>Save Changes:</strong> Saving updates unit costs, packaging per channel, and margins immediately.</li>
+                                    </ol>
+                                ) : (
+                                    <ol className="list-decimal pl-5 space-y-1.5">
+                                        <li><strong>Sincroniza con el POS:</strong> Si acabas de agregar un platillo nuevo en Toast POS o cambió un precio de venta, presiona <strong>Sincronizar Ahora</strong> para actualizar la lista.</li>
+                                        <li><strong>Selecciona un Producto:</strong> Busca el platillo usando la barra de búsqueda o filtra por grupo (tacos, bebidas, combos, etc.).</li>
+                                        <li><strong>Edita la Receta:</strong> Haz clic en el botón <strong>&quot;Editar Receta&quot;</strong> a la derecha del producto. Se abrirá la ventana de composición.</li>
+                                        <li><strong>Agrega Insumos:</strong> Selecciona de la lista de tus insumos de bodega el ingrediente o empaque correspondiente (ej. carne asada, cebolla, tortilla, contenedores, etc.).</li>
+                                        <li><strong>Ingresa las Cantidades:</strong> Define la cantidad exacta necesaria para preparar una porción del producto, utilizando la unidad de medida del insumo (ej. 0.20 libras de carne, 1 unidad de tortilla, etc.).</li>
+                                        <li><strong>Clasifica el Tipo de Ingrediente (Comida vs. COGS de 4 Canales):</strong>
+                                            <ul className="list-disc pl-5 mt-1 space-y-1 text-slate-500">
+                                                <li><strong>Alimento (Food):</strong> Ingredientes comestibles que entran directamente en el cálculo de Food Cost de comida.</li>
+                                                <li><strong>Dine-In / Takeout / Drive-Thru / Delivery (Empaques):</strong> Platones, servilletas, contenedores, vasos o bolsas específicas por canal de servicio. Al separarlo en los cuatro canales, el sistema calcula el costo real y rentabilidad según el tipo de servicio.</li>
+                                            </ul>
+                                        </li>
+                                        <li><strong>Guarda Cambios:</strong> Al presionar guardar, el costo unitario de cada ingrediente se sumará y verás actualizados los costos y márgenes de ganancia al instante.</li>
+                                    </ol>
+                                )}
                             </div>
 
                             {/* SIGNIFICA CADA COSA */}
                             <div>
                                 <h4 className="font-bold text-slate-800 text-sm flex items-center gap-1.5 mb-2">
-                                    📋 ¿Qué significa cada columna de la Tabla?
+                                    {isEn ? '📋 What does each table column mean?' : '📋 ¿Qué significa cada columna de la Tabla?'}
                                 </h4>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                                     <div className="border border-slate-100 p-3 rounded-lg">
-                                        <span className="font-bold text-slate-800 block mb-0.5">Precio</span>
-                                        El precio de venta actual al cliente cargado desde Toast POS.
+                                        <span className="font-bold text-slate-800 block mb-0.5">{isEn ? 'Price' : 'Precio'}</span>
+                                        {isEn
+                                            ? 'Current customer selling price synced from Toast POS.'
+                                            : 'El precio de venta actual al cliente cargado desde Toast POS.'}
                                     </div>
                                     <div className="border border-slate-100 p-3 rounded-lg">
-                                        <span className="font-bold text-indigo-600 block mb-0.5">Costo</span>
-                                        El costo de preparación del platillo (la suma del costo de los insumos de comida según los precios de compra vigentes a proveedores).
+                                        <span className="font-bold text-indigo-600 block mb-0.5">{isEn ? 'Cost' : 'Costo'}</span>
+                                        {isEn
+                                            ? 'Food preparation cost (sum of edible ingredients based on current vendor purchase prices).'
+                                            : 'El costo de preparación del platillo (la suma del costo de los insumos de comida según los precios de compra vigentes a proveedores).'}
                                     </div>
                                     <div className="border border-slate-100 p-3 rounded-lg">
-                                        <span className="font-bold text-slate-700 block mb-0.5">Empaques</span>
-                                        El costo total de empaques para los tres canales: comedor, llevar y delivery.
+                                        <span className="font-bold text-slate-700 block mb-0.5">{isEn ? 'Packaging' : 'Empaques'}</span>
+                                        {isEn
+                                            ? 'Packaging cost across all four service channels: Dine-In (For Here), Takeout (To Go), Drive-Thru, and Delivery (Uber/DD).'
+                                            : 'El costo de empaques para los cuatro canales: comedor (For Here), para llevar (To Go), Drive-Thru y Delivery (Uber/DD).'}
                                     </div>
                                     <div className="border border-slate-100 p-3 rounded-lg bg-red-50/20">
-                                        <span className="font-bold text-red-600 block mb-0.5">Costo % (Food Cost %)</span>
-                                        El porcentaje de costo de comida contra el precio de venta. Si el platillo se vende en $10 y cuesta hacerlo $3, tu costo es 30%.
+                                        <span className="font-bold text-red-600 block mb-0.5">{isEn ? 'Cost % (Food Cost %)' : 'Costo % (Food Cost %)'}</span>
+                                        {isEn
+                                            ? 'Food cost as a percentage of selling price. If an item sells for $10 and food costs $3, Food Cost is 30%.'
+                                            : 'El porcentaje de costo de comida contra el precio de venta. Si el platillo se vende en $10 y cuesta hacerlo $3, tu costo es 30%.'}
                                     </div>
                                     <div className="border border-slate-100 p-3 rounded-lg bg-emerald-50/20">
-                                        <span className="font-bold text-emerald-600 block mb-0.5">Utilidad % y Utilidad ($)</span>
-                                        El margen de utilidad neto de tu ganancia tanto en porcentaje como en dólares físicos por plato vendido.
+                                        <span className="font-bold text-emerald-600 block mb-0.5">{isEn ? 'Margin % & Profit ($)' : 'Utilidad % y Utilidad ($)'}</span>
+                                        {isEn
+                                            ? 'Net profit margin in both percentage and USD per dish sold (accounting for food + highest-cost packaging channel).'
+                                            : 'El margen de utilidad neto de tu ganancia tanto en porcentaje como en dólares físicos por plato vendido (considerando comida + canal de empaque más alto).'}
                                     </div>
                                     <div className="border border-slate-100 p-3 rounded-lg">
-                                        <span className="font-bold text-slate-800 block mb-0.5">Insumos</span>
-                                        El conteo total de ingredientes que contiene la receta. Si tiene un check verde ✅, la receta está lista.
+                                        <span className="font-bold text-slate-800 block mb-0.5">{isEn ? 'Ingredients' : 'Insumos'}</span>
+                                        {isEn
+                                            ? 'Total food ingredients in the recipe. A green checkmark ✅ means the recipe is configured.'
+                                            : 'El conteo total de ingredientes que contiene la receta. Si tiene un check verde ✅, la receta está lista.'}
                                     </div>
                                 </div>
                             </div>
@@ -606,7 +695,7 @@ export default function MenuCatalogPage() {
                                 onClick={() => setShowInfoModal(false)}
                                 className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-5 py-2.5 rounded-xl shadow-sm transition-all"
                             >
-                                Entendido
+                                {isEn ? 'Got it' : 'Entendido'}
                             </button>
                         </div>
                     </div>

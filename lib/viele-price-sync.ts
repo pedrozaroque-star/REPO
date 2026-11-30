@@ -32,12 +32,17 @@
  * - Respeta las reglas de no mutar columnas generadas en PostgreSQL.
  * - Las variaciones detectadas alimentan los semáforos de compras e informes ejecutivos.
  * - 2026-09-07 Fix: EL4LID migrado automáticamente a KDL76PP preservando PAR y orden.
+ * - [2026-11-30] Hardening Wave 2: check estricto de `{ error }` en queries/writes de `supplier_item_mappings` e
+ *   `inventory_items`, cascada de `purchase_unit_cost` antes de actualizar `viele_items.unit_price`, skip limpio de
+ *   glitches `$0`/no finitos, preservación de `pack_quantity`/`pack_unit`/`base_unit` curados, deduplicación por SKU
+ *   en `inventory_items`, clasificación segura de `baseUnit` para accesorios químicos (`QT10`, `POURSC`, `AEASFR`, `AEDISP`),
+ *   `cleanPriceNumber` y `AbortSignal.timeout(15_000)` + guardado seguro `EROFS` en descarga de imágenes.
  */
 
 import fs from 'fs';
 import path from 'path';
 import { getSupabaseAdminClient } from '@/lib/supabase';
-import { ParsedSupplierItem } from './supplier-price-parser';
+import { ParsedSupplierItem, cleanPriceNumber } from './supplier-price-parser';
 import { isVieleSoda, isVieleChemical } from './viele-catalog-data';
 import { parseVieleNonnegativeInteger } from './viele-catalog-validation';
 import { loginViele, fetchVieleOrderGuide } from './viele-api';
@@ -76,6 +81,38 @@ export interface VieleSyncSummary {
   }>;
   durationMs: number;
   errorMessage?: string;
+}
+
+/**
+ * Accesorios químicos que NO se miden por galón aunque pertenezcan a categoría de limpieza/químicos.
+ */
+const NON_GALLON_CHEMICAL_SKUS = new Set(['QT10', 'POURSC', 'AEASFR', 'AEDISP']);
+
+/**
+ * Infiere la unidad base (`gal` vs `pza`) para nuevos artículos de Viele & Sons.
+ * Default `'pza'` salvo sodas BIB o químicos explícitamente líquidos/galón.
+ */
+function inferVieleBaseUnit(
+  itemCode: string,
+  description: string,
+  packUnit: string,
+  isSoda: boolean,
+  isChemical: boolean
+): 'gal' | 'pza' {
+  if (isSoda) return 'gal';
+  const upperCode = (itemCode || '').trim().toUpperCase();
+  if (NON_GALLON_CHEMICAL_SKUS.has(upperCode)) return 'pza';
+
+  if (isChemical) {
+    const combined = `${description || ''} ${packUnit || ''}`.toLowerCase();
+    const isNonLiquidAccessory = /\b(?:aerosol|dispenser|screen|paper|strip|roll|tablet|powder|pad|bag|bags)\b/i.test(combined);
+    const isExplicitLiquidOrGallon = /\b(?:gal|gallons?|galones?|pail|jug|liquid|bleach)\b/i.test(combined);
+    if (isExplicitLiquidOrGallon && !isNonLiquidAccessory) {
+      return 'gal';
+    }
+  }
+
+  return 'pza';
 }
 
 /**
@@ -170,7 +207,10 @@ export async function syncVielePurchasesCatalog(
       if (!code) continue;
 
       const newPrice = scraped.casePrice;
-      if (!Number.isFinite(newPrice) || newPrice < 0) throw new Error(`Precio inválido para ${code}`);
+      if (!Number.isFinite(newPrice) || newPrice <= 0) {
+        console.warn(`[VielePriceSync] ⚠️ Saltando ${code} por precio inválido o $0 (${String(newPrice)}) para evitar corrupción en catálogo/inventario.`);
+        continue;
+      }
       const existing = itemsMap.get(code);
 
       if (!existing) {
@@ -208,21 +248,110 @@ export async function syncVielePurchasesCatalog(
 
         if (insertErr) {
           throw new Error(`Error al insertar ${code}: ${insertErr.message}`);
-        } else {
-          console.log(`[VielePriceSync] ✨ Nuevo producto registrado en viele_items: ${code} - ${scraped.description} ($${newPrice})`);
         }
+        itemsMap.set(code, newItemPayload);
+        console.log(`[VielePriceSync] ✨ Nuevo producto registrado en viele_items: ${code} - ${scraped.description} ($${newPrice})`);
 
-        // Registrar también en supplier_item_mappings si no existe
+        // Crear/vincular también en inventory_items + supplier_item_mappings para que quede visible en Recetas y Food Cost
         if (supplierId) {
-          await supabase.from('supplier_item_mappings').upsert({
-            supplier_id: supplierId,
-            supplier_sku: code,
-            supplier_description: scraped.description,
-            pack_quantity: scraped.packQuantity || 1,
-            pack_unit: scraped.packUnit || 'CS',
-            base_unit: 'pza',
-            is_primary: true
-          }, { onConflict: 'supplier_id,supplier_sku' }).throwOnError();
+          const packQty = Number.isFinite(scraped.packQuantity) && scraped.packQuantity > 0 ? scraped.packQuantity : 1;
+          const packUnit = scraped.packUnit || 'CS';
+          const baseUnit = inferVieleBaseUnit(code, scraped.description, packUnit, isSoda, isChemical);
+
+          const { data: existingMap, error: existingMapErr } = await supabase
+            .from('supplier_item_mappings')
+            .select('id, master_item_id, pack_quantity, pack_unit, base_unit')
+            .eq('supplier_id', supplierId)
+            .eq('supplier_sku', code)
+            .maybeSingle();
+
+          if (existingMapErr) {
+            throw new Error(`Error al consultar supplier_item_mappings para ${code}: ${existingMapErr.message}`);
+          }
+
+          let masterItemId: string | null = existingMap?.master_item_id || null;
+
+          if (!masterItemId) {
+            // Verificar si ya existe un inventory_items con el mismo SKU antes de insertar duplicado
+            const { data: existingInv, error: existingInvErr } = await supabase
+              .from('inventory_items')
+              .select('id')
+              .eq('sku', code)
+              .order('id', { ascending: true })
+              .limit(1)
+              .maybeSingle();
+
+            if (existingInvErr) {
+              throw new Error(`Error al buscar inventory_items existente por SKU ${code}: ${existingInvErr.message}`);
+            }
+
+            if (existingInv?.id) {
+              masterItemId = existingInv.id;
+            } else {
+              const { data: createdInv, error: createInvErr } = await supabase
+                .from('inventory_items')
+                .insert({
+                  sku: code,
+                  name: scraped.description || code,
+                  purchase_unit_cost: newPrice,
+                  quantity_per_unit: packQty,
+                  unit_type: packUnit,
+                  unit_measure: baseUnit,
+                  is_bodega: false,
+                  yield_percent: 100,
+                })
+                .select('id')
+                .single();
+
+              if (createInvErr || !createdInv?.id) {
+                throw new Error(`Error al crear inventory_items para ${code}: ${createInvErr?.message || 'sin ID retornado'}`);
+              }
+              masterItemId = createdInv.id;
+            }
+          }
+
+          if (existingMap) {
+            // Preservar pack_quantity / pack_unit / base_unit curados positivos en conflictos existentes;
+            // solo vincular master_item_id si estaba nulo (y rellenar campos faltantes).
+            const mapPatch: Record<string, any> = {};
+            if (!existingMap.master_item_id && masterItemId) {
+              mapPatch.master_item_id = masterItemId;
+            }
+            if (!(Number(existingMap.pack_quantity) > 0)) {
+              mapPatch.pack_quantity = packQty;
+            }
+            if (!existingMap.pack_unit) {
+              mapPatch.pack_unit = packUnit;
+            }
+            if (!existingMap.base_unit) {
+              mapPatch.base_unit = baseUnit;
+            }
+            if (Object.keys(mapPatch).length > 0) {
+              const { error: patchMapErr } = await supabase
+                .from('supplier_item_mappings')
+                .update(mapPatch)
+                .eq('id', existingMap.id);
+              if (patchMapErr) {
+                throw new Error(`Error al actualizar supplier_item_mappings para ${code}: ${patchMapErr.message}`);
+              }
+            }
+          } else {
+            const { error: insertMapErr } = await supabase
+              .from('supplier_item_mappings')
+              .insert({
+                supplier_id: supplierId,
+                supplier_sku: code,
+                supplier_description: scraped.description,
+                master_item_id: masterItemId,
+                pack_quantity: packQty,
+                pack_unit: packUnit,
+                base_unit: baseUnit,
+                is_primary: true
+              });
+            if (insertMapErr) {
+              throw new Error(`Error al insertar supplier_item_mappings para ${code}: ${insertMapErr.message}`);
+            }
+          }
         }
       } else {
         // PRODUCTO EXISTENTE: VERIFICAR VARIACIÓN DE PRECIO
@@ -249,6 +378,34 @@ export async function syncVielePurchasesCatalog(
             status
           });
 
+          // 1. Cascada a `inventory_items.purchase_unit_cost` ANTES de actualizar `viele_items.unit_price`.
+          //    Si la lectura del mapeo o la escritura en inventory_items falla, lanzamos error antes de marcar
+          //    viele_items como actualizado para que ningún fallo transitorio deje Food Cost obsoleto permanentemente.
+          if (supplierId) {
+            const { data: mapRow, error: mapErr } = await supabase
+              .from('supplier_item_mappings')
+              .select('master_item_id')
+              .eq('supplier_id', supplierId)
+              .eq('supplier_sku', code)
+              .maybeSingle();
+
+            if (mapErr) {
+              throw new Error(`Error al consultar supplier_item_mappings para ${code}: ${mapErr.message}`);
+            }
+
+            if (mapRow?.master_item_id) {
+              const { error: invUpdateErr } = await supabase
+                .from('inventory_items')
+                .update({ purchase_unit_cost: newPrice, updated_at: nowIso })
+                .eq('id', mapRow.master_item_id);
+
+              if (invUpdateErr) {
+                throw new Error(`Error al actualizar purchase_unit_cost en inventory_items para ${code}: ${invUpdateErr.message}`);
+              }
+            }
+          }
+
+          // 2. Actualizar `viele_items.unit_price` solo tras confirmar cascada exitosa
           const { error: updateErr } = await supabase
             .from('viele_items')
             .update({
@@ -265,6 +422,8 @@ export async function syncVielePurchasesCatalog(
           if (updateErr) {
             throw new Error(`Error al actualizar ${code}: ${updateErr.message}`);
           }
+
+          itemsMap.set(code, { ...existing, unit_price: newPrice });
         } else {
           // PRECIO SIN CAMBIO
           totalUnchanged++;
@@ -549,7 +708,8 @@ export async function syncVieleOrderGuides(): Promise<OrderGuideSyncResult> {
           const isSoda = isVieleSoda(itemCode);
           const isChemical = isVieleChemical(itemCode);
           const category = inferVieleCategory(item.Description || '', itemCode);
-          const price = parseFloat(item.Price) || 0;
+          const parsedPrice = cleanPriceNumber(item.Price);
+          const price = parsedPrice > 0 ? parsedPrice : 0;
 
           const { error: insertErr } = await supabase
             .from('viele_items')
@@ -578,17 +738,32 @@ export async function syncVieleOrderGuides(): Promise<OrderGuideSyncResult> {
             // Descargar imagen oficial desde CDN de Viele & Sons si está disponible
             if (item.ImageFile) {
               try {
-                const imgUrl = `https://shop.vieleandsons.com/catalog/items/${item.ImageFile}`;
-                const imgRes = await fetch(imgUrl, { headers: { Cookie: loginRes.cookieHeader } });
-                if (imgRes.ok) {
-                  const imgBuf = Buffer.from(await imgRes.arrayBuffer());
-                  const imgDir = path.join(process.cwd(), 'public', 'images', 'viele');
-                  if (!fs.existsSync(imgDir)) fs.mkdirSync(imgDir, { recursive: true });
-                  fs.writeFileSync(path.join(imgDir, `${itemCode}.jpg`), imgBuf);
-                  console.log(`[OrderGuideSync] 🖼️ Imagen oficial descargada para ${itemCode} desde Viele CDN`);
+                const safeRemoteFile = path.basename(String(item.ImageFile).trim());
+                const safeLocalCode = itemCode.replace(/[^A-Z0-9_-]/gi, '');
+                if (safeRemoteFile && safeLocalCode) {
+                  const imgUrl = `https://shop.vieleandsons.com/catalog/items/${encodeURIComponent(safeRemoteFile)}`;
+                  const imgRes = await fetch(imgUrl, {
+                    headers: { Cookie: loginRes.cookieHeader },
+                    signal: AbortSignal.timeout(15_000),
+                  });
+                  if (imgRes.ok) {
+                    const imgBuf = Buffer.from(await imgRes.arrayBuffer());
+                    const imgDir = path.join(process.cwd(), 'public', 'images', 'viele');
+                    try {
+                      if (!fs.existsSync(imgDir)) fs.mkdirSync(imgDir, { recursive: true });
+                      fs.writeFileSync(path.join(imgDir, `${safeLocalCode}.jpg`), imgBuf);
+                      console.log(`[OrderGuideSync] 🖼️ Imagen oficial descargada para ${safeLocalCode} desde Viele CDN`);
+                    } catch (fsErr: any) {
+                      if (fsErr?.code === 'EROFS' || fsErr?.code === 'EACCES' || fsErr?.code === 'EPERM') {
+                        console.warn(`[OrderGuideSync] ℹ️ Sistema de archivos de solo lectura (${fsErr.code}); omitiendo guardado local de imagen para ${safeLocalCode}`);
+                      } else {
+                        throw fsErr;
+                      }
+                    }
+                  }
                 }
               } catch (imgErr: any) {
-                console.warn(`[OrderGuideSync] ⚠️ No se pudo descargar imagen para ${itemCode}:`, imgErr.message);
+                console.warn(`[OrderGuideSync] ⚠️ No se pudo descargar imagen para ${itemCode}:`, imgErr?.message || imgErr);
               }
             }
           }

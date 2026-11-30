@@ -11,6 +11,9 @@
  *        (nunca para `'raw'` ni `'cooked'`), preservando `'raw'`/`'cooked'`/`'food'` al guardar,
  *        pasando `ing.type` como 4to argumento a `calculateIngredientCost`, e inspeccionando
  *        `ing.unit_measure` (con fallback seguro a `unit_type`) en el selector de unidades.
+ *        [2026-11-30] Soporte completo 4 canales COGS (`dine_in`, `takeout`, `drive_thru`, `delivery`)
+ *        con cantidades independientes por canal (`channelQty`), filtro anti-duplicados QBO `qpu=1` en búsqueda,
+ *        y desglose separado de Comida vs Empaque por canal en el pie del modal.
  */
 'use client'
 
@@ -19,9 +22,26 @@ import { X, Plus, Trash2, Save, Search, AlertCircle } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { calculateIngredientCost } from '@/lib/inventory/recipe-calculations'
 import { getPartyTrayDozenCounts, getPartyTrayFoodTrayAllocation, isPartyTrayMenuItem, PARTY_TRAY_GUIDELINES, resolvePartyTraySizeWithChannel } from '@/lib/inventory/party-tray-guidelines'
+import { useLanguage } from '@/lib/i18n'
+
+type CogsChannelKey = 'dine_in' | 'takeout' | 'drive_thru' | 'delivery'
+
+const COGS_CHANNELS: Array<{ key: CogsChannelKey; recipeType: string; icon: string; label: string }> = [
+    { key: 'dine_in', recipeType: 'cogs_dine_in', icon: '🏠', label: 'For Here' },
+    { key: 'takeout', recipeType: 'cogs_takeout', icon: '🛍️', label: 'To Go' },
+    { key: 'drive_thru', recipeType: 'cogs_drive_thru', icon: '🚗', label: 'Drive Thru' },
+    { key: 'delivery', recipeType: 'cogs_delivery', icon: '🛵', label: 'Uber/DD' },
+]
 
 function isPackagingRecipeType(type?: string | null): boolean {
     return typeof type === 'string' && type.trim().toLowerCase().startsWith('cogs_')
+}
+
+function extractLeadingSkuToken(item: { sku?: string | null; name?: string | null }): string {
+    const sku = String(item.sku || '').trim().toUpperCase()
+    if (sku) return sku
+    const first = String(item.name || '').trim().split(/[\s—–-]+/)[0] || ''
+    return /^[A-Z0-9][A-Z0-9_-]{2,}$/.test(first.toUpperCase()) ? first.toUpperCase() : ''
 }
 
 function buildSmartUnitOptions(ing: { unit?: string; unit_measure?: string; unit_type?: string }): string[] {
@@ -77,6 +97,8 @@ interface RecipeModalProps {
 // Helper removed in favor of calculateIngredientCost from recipe-calculations
 
 export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModalProps) {
+    const { language } = useLanguage()
+    const isEn = language === 'en'
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
     const [ingredients, setIngredients] = useState<any[]>([]) // Current recipe ingredients
@@ -124,11 +146,12 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                 const isPkg = isPackagingRecipeType(rType)
 
                 if (!map.has(id)) {
+                    const baseQty = r.quantity
                     map.set(id, {
                         inventory_item_id: id,
                         name: r.inventory_item.name,
                         unit_type: r.inventory_item.unit_type,
-                        quantity: r.quantity,
+                        quantity: baseQty,
                         unit: r.unit,
                         purchase_unit_cost: r.inventory_item.purchase_unit_cost,
                         quantity_per_unit: r.inventory_item.quantity_per_unit,
@@ -140,16 +163,37 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                         channels: {
                             dine_in: rType === 'cogs_dine_in',
                             takeout: rType === 'cogs_takeout',
-                            delivery: rType === 'cogs_delivery'
-                        }
+                            drive_thru: rType === 'cogs_drive_thru',
+                            delivery: rType === 'cogs_delivery',
+                        },
+                        channelQty: {
+                            dine_in: rType === 'cogs_dine_in' ? baseQty : baseQty,
+                            takeout: rType === 'cogs_takeout' ? baseQty : baseQty,
+                            drive_thru: rType === 'cogs_drive_thru' ? baseQty : baseQty,
+                            delivery: rType === 'cogs_delivery' ? baseQty : baseQty,
+                        },
                     })
                 } else {
                     const itemConf = map.get(id)
                     if (isPkg) {
                         itemConf.is_packaging = true
-                        if (rType === 'cogs_dine_in') itemConf.channels.dine_in = true
-                        if (rType === 'cogs_takeout') itemConf.channels.takeout = true
-                        if (rType === 'cogs_delivery') itemConf.channels.delivery = true
+                        if (rType === 'cogs_dine_in') {
+                            itemConf.channels.dine_in = true
+                            itemConf.channelQty.dine_in = r.quantity
+                        }
+                        if (rType === 'cogs_takeout') {
+                            itemConf.channels.takeout = true
+                            itemConf.channelQty.takeout = r.quantity
+                            itemConf.quantity = r.quantity
+                        }
+                        if (rType === 'cogs_drive_thru') {
+                            itemConf.channels.drive_thru = true
+                            itemConf.channelQty.drive_thru = r.quantity
+                        }
+                        if (rType === 'cogs_delivery') {
+                            itemConf.channels.delivery = true
+                            itemConf.channelQty.delivery = r.quantity
+                        }
                     } else {
                         itemConf.is_packaging = false
                         itemConf.type = rType
@@ -199,7 +243,8 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
             type: 'food',
             food_type: 'food',
             is_packaging: false,
-            channels: { dine_in: false, takeout: false, delivery: false }
+            channels: { dine_in: false, takeout: false, drive_thru: false, delivery: false },
+            channelQty: { dine_in: 1, takeout: 1, drive_thru: 1, delivery: 1 }
         }])
         setSearchTerm('')
     }
@@ -209,14 +254,51 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
     }
 
     function updateIngredient(invId: string, field: string, value: any) {
-        setIngredients(ingredients.map(i => i.inventory_item_id === invId ? { ...i, [field]: value } : i))
+        setIngredients(ingredients.map(i => {
+            if (i.inventory_item_id !== invId) return i
+            if (field === 'quantity' && i.is_packaging) {
+                const prevQty = String(i.quantity)
+                const nextChannelQty = { ...(i.channelQty || {}) }
+                for (const ch of COGS_CHANNELS) {
+                    if (
+                        nextChannelQty[ch.key] === undefined ||
+                        String(nextChannelQty[ch.key]) === prevQty
+                    ) {
+                        nextChannelQty[ch.key] = value
+                    }
+                }
+                return { ...i, quantity: value, channelQty: nextChannelQty }
+            }
+            return { ...i, [field]: value }
+        }))
     }
 
-    function updateIngredientChannel(invId: string, channel: string, value: boolean) {
-        setIngredients(ingredients.map(i => i.inventory_item_id === invId ? {
-            ...i,
-            channels: { ...i.channels, [channel]: value }
-        } : i))
+    function updateIngredientChannel(invId: string, channel: CogsChannelKey, value: boolean) {
+        setIngredients(ingredients.map(i => {
+            if (i.inventory_item_id !== invId) return i
+            const existingQty = i.channelQty?.[channel]
+            return {
+                ...i,
+                channels: { ...i.channels, [channel]: value },
+                channelQty: {
+                    ...(i.channelQty || {}),
+                    [channel]: existingQty !== undefined && existingQty !== '' ? existingQty : i.quantity,
+                },
+            }
+        }))
+    }
+
+    function updateIngredientChannelQty(invId: string, channel: CogsChannelKey, value: string) {
+        setIngredients(ingredients.map(i => {
+            if (i.inventory_item_id !== invId) return i
+            return {
+                ...i,
+                channelQty: {
+                    ...(i.channelQty || {}),
+                    [channel]: value,
+                },
+            }
+        }))
     }
 
     function updateAutomationRule(ruleType: string, enabled: boolean) {
@@ -251,45 +333,79 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
     }
 
     async function handleSave() {
+        const flatIngredients: any[] = []
+
         if (!isNa) {
             const missingChannelPkg = ingredients.find(
-                ing => ing.is_packaging && !ing.channels.dine_in && !ing.channels.takeout && !ing.channels.delivery
+                ing =>
+                    ing.is_packaging &&
+                    !ing.channels.dine_in &&
+                    !ing.channels.takeout &&
+                    !ing.channels.drive_thru &&
+                    !ing.channels.delivery
             )
             if (missingChannelPkg) {
-                alert(`Selecciona al menos un canal (For Here, To Go o Uber/DD) para el empaque "${missingChannelPkg.name}".`)
+                alert(
+                    isEn
+                        ? `Select at least one channel (For Here, To Go, Drive Thru, or Uber/DD) for packaging "${missingChannelPkg.name}".`
+                        : `Selecciona al menos un canal (For Here, To Go, Drive Thru o Uber/DD) para el empaque "${missingChannelPkg.name}".`
+                )
                 return
+            }
+
+            for (const ing of ingredients) {
+                if (!ing.is_packaging) {
+                    const rawQtyStr = String(ing.quantity ?? '').trim()
+                    const qVal = rawQtyStr === '' ? NaN : Number(rawQtyStr)
+                    if (!Number.isFinite(qVal) || qVal <= 0) {
+                        alert(
+                            isEn
+                                ? `Enter a valid quantity greater than 0 for "${ing.name}".`
+                                : `Ingresa una cantidad válida mayor a 0 para "${ing.name}".`
+                        )
+                        return
+                    }
+                    const preservedType =
+                        ing.type && !isPackagingRecipeType(ing.type)
+                            ? ing.type
+                            : (ing.food_type && !isPackagingRecipeType(ing.food_type) ? ing.food_type : 'food')
+                    flatIngredients.push({
+                        inventory_item_id: ing.inventory_item_id,
+                        quantity: qVal,
+                        unit: ing.unit,
+                        type: preservedType
+                    })
+                } else {
+                    for (const ch of COGS_CHANNELS) {
+                        if (ing.channels?.[ch.key]) {
+                            const rawChannelVal = ing.channelQty?.[ch.key]
+                            const rawStr =
+                                rawChannelVal !== undefined && rawChannelVal !== null
+                                    ? String(rawChannelVal).trim()
+                                    : String(ing.quantity ?? '').trim()
+                            const qVal = rawStr === '' ? NaN : Number(rawStr)
+                            if (!Number.isFinite(qVal) || qVal <= 0) {
+                                alert(
+                                    isEn
+                                        ? `Enter a valid quantity greater than 0 for packaging "${ing.name}" in channel "${ch.label}".`
+                                        : `Ingresa una cantidad válida mayor a 0 para el empaque "${ing.name}" en el canal "${ch.label}".`
+                                )
+                                return
+                            }
+                            flatIngredients.push({
+                                inventory_item_id: ing.inventory_item_id,
+                                quantity: qVal,
+                                unit: ing.unit,
+                                type: ch.recipeType,
+                            })
+                        }
+                    }
+                }
             }
         }
 
         setSaving(true)
         try {
-            const flatIngredients: any[] = []
-            
-            ingredients.forEach(ing => {
-                 if (!ing.is_packaging) {
-                     const preservedType =
-                         ing.type && !isPackagingRecipeType(ing.type)
-                             ? ing.type
-                             : (ing.food_type && !isPackagingRecipeType(ing.food_type) ? ing.food_type : 'food')
-                     flatIngredients.push({
-                         inventory_item_id: ing.inventory_item_id,
-                         quantity: Number(ing.quantity),
-                         unit: ing.unit,
-                         type: preservedType
-                     })
-                 } else {
-                     if (ing.channels.dine_in) {
-                         flatIngredients.push({ inventory_item_id: ing.inventory_item_id, quantity: Number(ing.quantity), unit: ing.unit, type: 'cogs_dine_in' })
-                     }
-                     if (ing.channels.takeout) {
-                         flatIngredients.push({ inventory_item_id: ing.inventory_item_id, quantity: Number(ing.quantity), unit: ing.unit, type: 'cogs_takeout' })
-                     }
-                     if (ing.channels.delivery) {
-                         flatIngredients.push({ inventory_item_id: ing.inventory_item_id, quantity: Number(ing.quantity), unit: ing.unit, type: 'cogs_delivery' })
-                     }
-                 }
-            })
-
             const payload = {
                 toast_guid: item?.guid,
                 ingredients: flatIngredients,
@@ -340,15 +456,48 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
         }
     }
 
-    // Filter available items based on search
+    // Hide legacy QBO qpu=1 duplicate packaging rows when a canonical multi-pack SKU (qpu > 1) exists
+    const canonicalMultiPackSkus = new Set<string>()
+    for (const av of availableItems) {
+        if (Number(av.quantity_per_unit) > 1) {
+            const tok = extractLeadingSkuToken(av)
+            if (tok) canonicalMultiPackSkus.add(tok)
+        }
+    }
+
     const searchResults = searchTerm
-        ? availableItems.filter(i => i.name.toLowerCase().includes(searchTerm.toLowerCase()))
+        ? availableItems.filter(i => {
+              const q = searchTerm.toLowerCase().trim()
+              const matchesQuery =
+                  String(i.name || '').toLowerCase().includes(q) ||
+                  String(i.sku || '').toLowerCase().includes(q)
+              if (!matchesQuery) return false
+              if (Number(i.quantity_per_unit || 1) <= 1) {
+                  const tok = extractLeadingSkuToken(i)
+                  if (tok && canonicalMultiPackSkus.has(tok)) return false
+              }
+              return true
+          })
         : []
 
     function renderIngredientRow(ing: any) {
         const unitOptions = buildSmartUnitOptions(ing)
         const effectiveType = ing.is_packaging ? 'cogs_takeout' : (ing.type || ing.food_type || 'food')
-        const recipeCost = calculateIngredientCost(ing.quantity, ing.unit, ing, effectiveType)
+        const activePkgCosts = ing.is_packaging
+            ? COGS_CHANNELS.filter(ch => ing.channels?.[ch.key]).map(ch => {
+                  const rawCh = ing.channelQty?.[ch.key]
+                  const parsed = rawCh !== undefined && rawCh !== null && String(rawCh).trim() !== ''
+                      ? Number(rawCh)
+                      : Number(ing.quantity)
+                  const safeQty = Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+                  return calculateIngredientCost(safeQty, ing.unit, ing, ch.recipeType)
+              })
+            : []
+        const recipeCost = ing.is_packaging
+            ? (activePkgCosts.length > 0 ? Math.max(...activePkgCosts) : calculateIngredientCost(ing.quantity, ing.unit, ing, 'cogs_takeout'))
+            : calculateIngredientCost(ing.quantity, ing.unit, ing, effectiveType)
+        const minPkgCost = activePkgCosts.length > 0 ? Math.min(...activePkgCosts) : recipeCost
+        const hasDiffPkgCosts = ing.is_packaging && activePkgCosts.length > 1 && Math.abs(recipeCost - minPkgCost) > 0.0005
         const usageSelectValue = ing.is_packaging ? 'packaging' : (effectiveType === 'raw' ? 'raw' : 'food')
 
         return (
@@ -417,7 +566,7 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
 
                             <div className="ml-auto">
                                  <p className="text-sm font-mono font-bold text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/30 px-3 py-1 rounded-md border border-indigo-100 dark:border-indigo-800/50">
-                                    = ${recipeCost.toFixed(3)}
+                                    = {hasDiffPkgCosts ? `$${minPkgCost.toFixed(3)}–$${recipeCost.toFixed(3)}` : `$${recipeCost.toFixed(3)}`}
                                  </p>
                             </div>
                         </div>
@@ -431,37 +580,41 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                                     exit={{ height: 0, opacity: 0 }}
                                     className="mt-3 overflow-hidden"
                                 >
-                                    <p className="text-xs text-indigo-600 dark:text-indigo-400 font-medium mb-2 flex items-center gap-1">📍 Selecciona en qué canales aplica el cobro de este empaque:</p>
-                                    <div className="flex flex-wrap gap-3">
-                                        <label className={`flex items-center gap-1.5 text-sm border px-3 py-1.5 rounded-full cursor-pointer shadow-sm transition-colors ${ing.channels.dine_in ? 'bg-indigo-50 border-indigo-300 text-indigo-800 dark:bg-indigo-900/40 dark:border-indigo-500/50 dark:text-indigo-200' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-600 dark:text-slate-300'}`}>
-                                            <input 
-                                                type="checkbox" 
-                                                checked={ing.channels.dine_in} 
-                                                onChange={e => updateIngredientChannel(ing.inventory_item_id, 'dine_in', e.target.checked)} 
-                                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 bg-transparent"
-                                            />
-                                            <span>🏠 For Here</span>
-                                        </label>
-                                        <label className={`flex items-center gap-1.5 text-sm border px-3 py-1.5 rounded-full cursor-pointer shadow-sm transition-colors ${ing.channels.takeout ? 'bg-indigo-50 border-indigo-300 text-indigo-800 dark:bg-indigo-900/40 dark:border-indigo-500/50 dark:text-indigo-200' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-600 dark:text-slate-300'}`}>
-                                            <input 
-                                                type="checkbox" 
-                                                checked={ing.channels.takeout} 
-                                                onChange={e => updateIngredientChannel(ing.inventory_item_id, 'takeout', e.target.checked)} 
-                                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 bg-transparent"
-                                            />
-                                            <span>🛍️ To Go</span>
-                                        </label>
-                                        <label className={`flex items-center gap-1.5 text-sm border px-3 py-1.5 rounded-full cursor-pointer shadow-sm transition-colors ${ing.channels.delivery ? 'bg-indigo-50 border-indigo-300 text-indigo-800 dark:bg-indigo-900/40 dark:border-indigo-500/50 dark:text-indigo-200' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-600 dark:text-slate-300'}`}>
-                                            <input 
-                                                type="checkbox" 
-                                                checked={ing.channels.delivery} 
-                                                onChange={e => updateIngredientChannel(ing.inventory_item_id, 'delivery', e.target.checked)} 
-                                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 bg-transparent"
-                                            />
-                                            <span>🛵 Uber/DD</span>
-                                        </label>
+                                    <p className="text-xs text-indigo-600 dark:text-indigo-400 font-medium mb-2 flex items-center gap-1">📍 Selecciona canales y cantidad exacta por canal (puedes variar cant. entre For Here, To Go, Drive Thru y Delivery):</p>
+                                    <div className="flex flex-wrap gap-2">
+                                        {COGS_CHANNELS.map(ch => {
+                                            const active = !!ing.channels?.[ch.key]
+                                            return (
+                                                <div
+                                                    key={ch.key}
+                                                    className={`flex items-center gap-1.5 text-sm border px-2.5 py-1.5 rounded-full shadow-sm transition-colors ${active ? 'bg-indigo-50 border-indigo-300 text-indigo-800 dark:bg-indigo-900/40 dark:border-indigo-500/50 dark:text-indigo-200' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-600 dark:text-slate-300'}`}
+                                                >
+                                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={active}
+                                                            onChange={e => updateIngredientChannel(ing.inventory_item_id, ch.key, e.target.checked)}
+                                                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 bg-transparent"
+                                                        />
+                                                        <span>{ch.icon} {ch.label}</span>
+                                                    </label>
+                                                    {active && (
+                                                        <input
+                                                            type="number"
+                                                            step="any"
+                                                            min="0"
+                                                            title={`Cantidad en ${ch.label}`}
+                                                            value={ing.channelQty?.[ch.key] ?? ing.quantity}
+                                                            onClick={e => e.stopPropagation()}
+                                                            onChange={e => updateIngredientChannelQty(ing.inventory_item_id, ch.key, e.target.value)}
+                                                            className="w-14 ml-1 px-1.5 py-0.5 bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-600 rounded text-right font-mono text-xs text-indigo-900 dark:text-indigo-100 focus:ring-1 focus:ring-indigo-500"
+                                                        />
+                                                    )}
+                                                </div>
+                                            )
+                                        })}
                                     </div>
-                                    {ing.is_packaging && !ing.channels.dine_in && !ing.channels.takeout && !ing.channels.delivery && (
+                                    {ing.is_packaging && !ing.channels.dine_in && !ing.channels.takeout && !ing.channels.drive_thru && !ing.channels.delivery && (
                                         <p className="text-xs text-red-500 mt-2 font-medium">⚠️ Debes seleccionar al menos un canal para que se guarde este empaque.</p>
                                     )}
                                 </motion.div>
@@ -517,7 +670,7 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                                             <strong>{ptDozens.cornDozens} docenas Maíz ({ptGuide.cornPacks} paq)</strong> o <strong>{ptDozens.flourDozens} docenas Harina 8&quot; ({ptGuide.flourPacks} paq)</strong>.
                                         </p>
                                         <p>
-                                            <strong>Charolas y Desechables:</strong> {trayDesc} · RC478+709DO (1 par / 60 tortillas) · {ptGuide.salsaRojaPacks} Salsa Roja · {ptGuide.salsaVerdePacks} Salsa Verde · {ptGuide.mixtaBags} Mixta · {ptGuide.limeBags} Limón · {ptGuide.jalapenoOz} oz Jalapeño · {ptGuide.plates} Platos · {ptGuide.forks} Tenedores · {ptGuide.spoons} Cucharas · {ptGuide.cups} Vasos · {ptGuide.napkinPacks} paq Servilletas.
+                                            <strong>Charolas y Desechables:</strong> {trayDesc} · RC478+709DO (1 par / 60 tortillas) · {ptGuide.salsaRojaPacks} Salsa Roja · {ptGuide.salsaVerdePacks} Salsa Verde · {ptGuide.mixtaBags} Mixta · {ptGuide.limeBags} Limón · {ptGuide.jalapenoOz} oz Jalapeño · {ptGuide.plates} Platos · {ptGuide.forks} Tenedores · {ptGuide.spoons} Cucharas · {ptGuide.cups} Vasos · {ptGuide.napkinPacks} paq Servilletas · {ptSize === '15-20' || ptSize === '20-25' ? '1' : '2'}× Caja Catering (231880) · 3× Cuchara Servir 10&quot; (10SPOON).
                                         </p>
                                     </div>
                                 )
@@ -563,8 +716,13 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                                                         onClick={() => addIngredient(res)}
                                                         className="w-full text-left px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-700 flex justify-between items-center group transition-colors"
                                                     >
-                                                        <span className="font-medium text-slate-800 dark:text-slate-200 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">{res.name}</span>
-                                                        <span className="text-xs text-slate-400 bg-slate-100 dark:bg-slate-900 px-2 py-1 rounded">{res.unit_type}</span>
+                                                        <span className="font-medium text-slate-800 dark:text-slate-200 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                                                            {res.sku ? <span className="font-mono text-xs text-indigo-500 mr-1.5">[{res.sku}]</span> : null}
+                                                            {res.name}
+                                                        </span>
+                                                        <span className="text-xs text-slate-500 bg-slate-100 dark:bg-slate-900 px-2 py-1 rounded font-mono shrink-0">
+                                                            {res.quantity_per_unit > 1 ? `${res.quantity_per_unit} ${res.unit_measure || 'pza'}/${res.unit_type}` : res.unit_type}
+                                                        </span>
                                                     </button>
                                                 ))}
                                             </div>
@@ -611,19 +769,51 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                                 </div>
                             )}
 
-                            {/* Total Footer */}
-                            {ingredients.length > 0 && (
-                                <div className="mt-4 p-4 bg-indigo-50 dark:bg-indigo-900/20 rounded-xl border border-indigo-100 dark:border-indigo-800/50 flex justify-between items-center">
-                                    <span className="font-semibold text-indigo-900 dark:text-indigo-200">Costo Total Receta:</span>
-                                    <span className="text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
-                                        ${ingredients.reduce((sum, ing) => {
-                                            const effectiveType = ing.is_packaging ? 'cogs_takeout' : (ing.type || ing.food_type || 'food')
-                                            const cost = calculateIngredientCost(ing.quantity, ing.unit, ing, effectiveType)
-                                            return sum + cost
-                                        }, 0).toFixed(3)}
-                                    </span>
-                                </div>
-                            )}
+                            {/* Total Footer: Food Cost + 4-Channel COGS */}
+                            {ingredients.length > 0 && (() => {
+                                const foodTotal = ingredients
+                                    .filter(ing => !ing.is_packaging)
+                                    .reduce((sum, ing) => sum + calculateIngredientCost(ing.quantity, ing.unit, ing, ing.type || ing.food_type || 'food'), 0)
+                                const pkgByCh: Record<CogsChannelKey, number> = { dine_in: 0, takeout: 0, drive_thru: 0, delivery: 0 }
+                                for (const ing of ingredients) {
+                                    if (!ing.is_packaging) continue
+                                    for (const ch of COGS_CHANNELS) {
+                                        if (ing.channels?.[ch.key]) {
+                                            const rawCh = ing.channelQty?.[ch.key]
+                                            const parsed =
+                                                rawCh !== undefined && rawCh !== null && String(rawCh).trim() !== ''
+                                                    ? Number(rawCh)
+                                                    : Number(ing.quantity)
+                                            const q = Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+                                            pkgByCh[ch.key] += calculateIngredientCost(q, ing.unit, ing, ch.recipeType)
+                                        }
+                                    }
+                                }
+                                const maxPkg = Math.max(pkgByCh.dine_in, pkgByCh.takeout, pkgByCh.drive_thru, pkgByCh.delivery)
+                                return (
+                                    <div className="mt-4 p-4 bg-indigo-50 dark:bg-indigo-900/20 rounded-xl border border-indigo-100 dark:border-indigo-800/50 space-y-2">
+                                        <div className="flex justify-between items-center">
+                                            <div>
+                                                <span className="font-semibold text-indigo-900 dark:text-indigo-200 block">Costo Total (Comida + Peor Canal Empaque):</span>
+                                                <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">
+                                                    🍽️ Comida: ${foodTotal.toFixed(3)} · 📦 Máx Empaque: ${maxPkg.toFixed(3)}
+                                                </span>
+                                            </div>
+                                            <span className="text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
+                                                ${(foodTotal + maxPkg).toFixed(3)}
+                                            </span>
+                                        </div>
+                                        {maxPkg > 0 && (
+                                            <div className="flex flex-wrap gap-2 pt-2 border-t border-indigo-200/60 dark:border-indigo-800/60 text-xs font-mono">
+                                                <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">🏠 For Here: ${pkgByCh.dine_in.toFixed(3)}</span>
+                                                <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">🛍️ To Go: ${pkgByCh.takeout.toFixed(3)}</span>
+                                                <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">🚗 Drive Thru: ${pkgByCh.drive_thru.toFixed(3)}</span>
+                                                <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300">🛵 Uber/DD: ${pkgByCh.delivery.toFixed(3)}</span>
+                                            </div>
+                                        )}
+                                    </div>
+                                )
+                            })()}
 
                         </>
                     )}

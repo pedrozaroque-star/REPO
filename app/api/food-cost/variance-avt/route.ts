@@ -35,7 +35,13 @@
  * - [2026-11-23] Reconstrucción integral: eliminada consulta rota a `food_cost_daily_cache.details` y erradicados benchmarks `theoPer1k`;
  *   implementada Ley Telescópica `[t0, t1)` por tienda, normalización `MEAT_DEFAULT_BAG_LBS` + corte `2026-07-24` y paginación anti-1,000 filas.
  * - [2026-11-25] Calibraciones confirmadas por Carlos: `251W Cheesecake` y `253W Whole Cheese Cake` marcados como
- *   proveedor externo directo (`bodegaRatio = 1.0`, sin descuento `0.90x` de Bodega) y `029W Queso Fresco` habilitado como `pos_recipe`.
+ *   proveedor externo directo (`bodegaRatio = 1.0`, sin descuento `0.90x` de Bodega), y `029W Queso Tortas/platos/Desayuno`
+ *   mantenido en `salsabar_benchmark` (sin doble cobro en Tortas regulares porque el queso va incluido 1:1 en `271W Papelito Para Torta`).
+ * - [2026-11-28] Cobertura total de los 51+ productos de Food Cost puro (Orden Diaria + 6 alimentos de Orden Líquidos,
+ *   excluyendo estrictamente COGS/empaques Viele, químicos de limpieza, bolsas y uniformes vía `lib/inventory/food-cost-item-scope.ts`):
+ *   desbloqueados los ~21 insumos de Aguas Frescas, Salsabar y Granel (`category: 'Salsabar'`, `measurement_mode: 'salsabar_benchmark'`)
+ *   contra su mediana histórica causal `weekday/weekend` sin fuga del futuro, y agregado `qboFoodCostBridge` (Puente Conciliatorio
+ *   Teórico POS + Aguas/Salsabar + Varianza Física + Δ Cámara Fría vs. Facturado Bodega QBO).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -47,7 +53,28 @@ import {
   MEAT_DEFAULT_BAG_LBS,
   type ActiveProteinKey,
 } from '@/lib/inventory/meat-allocation'
-import { isHistoricalMassBalanceItem } from '@/lib/inventory/historical-mass-balance'
+import {
+  calculateCausalMassBalanceFromSeries,
+  computeRobustMedian,
+  isSeasonalBeverageMassBalanceItem,
+  type HistoricalCountPoint,
+  type HistoricalDailySalesPoint,
+  type HistoricalOrderArrivalPoint,
+} from '@/lib/inventory/historical-mass-balance'
+import {
+  applyBurritoCutInHalfFoilReduction,
+  computeBurritoCutInHalfContext,
+  getBurritoCutInHalfWaxQtyPerUnit,
+  resolveCogsTypeForDiningOption,
+  WAX_EL1254_ITEM_ID,
+} from '@/lib/inventory/recipe-channels'
+import { computeCogsReconciliationBridge, type CogsReconciliationBridge } from '@/lib/inventory/cogs-reconciliation-bridge'
+import {
+  computeNormalizedFoodLineStoreUsd,
+  isFoodOrderLineForBridge,
+  isNonFoodCogsOrSupplyItem,
+  isPureFoodMassBalanceItem,
+} from '@/lib/inventory/food-cost-item-scope'
 import { EXTERNAL_TRACK_ONLY_ITEM_IDS } from '@/app/inventory/orders/utils'
 import {
   addDaysIso,
@@ -135,10 +162,43 @@ const BODEGA_COST_RATIO_BY_PROTEIN: Record<ActiveProteinKey, number> = {
   buche: 1.32 / 1.6,     // $1.32 / $1.60 (6 oz -> $3.52/lb Bodega vs $4.2667/lb Tienda)
 }
 
+export interface QboFoodCostBridge {
+  netSalesUsd: number
+  theoreticalPosFoodUsd: number
+  theoreticalPosFoodPct: number
+  salsabarBulkBaselineUsd: number
+  salsabarBulkBaselinePct: number
+  salsabarIncrementalUsd: number
+  salsabarIncrementalPct: number
+  measuredPhysicalFoodStoreUsd: number
+  measuredPhysicalFoodBodegaUsd: number
+  measuredPhysicalFoodPct: number
+  measuredVarianceGrossLossStoreUsd: number
+  measuredVarianceNetStoreUsd: number
+  measuredVarianceNetBodegaUsd: number
+  measuredVarianceNetPct: number
+  bodegaFoodBilledStoreUsd: number
+  bodegaFoodBilledCostUsd: number
+  bodegaFoodBilledPct: number
+  bodegaFoodBilledCostPct: number
+  coolerInventoryDeltaStoreUsd: number
+  impliedConsumedFromBodegaUsd: number
+  impliedConsumedFromBodegaPct: number
+  dailyOrdersCount: number
+  qbInvoicedDailyOrdersCount: number
+  qbInvoicedPct: number
+  foodLiquidsOrdersCount: number
+  measuredFoodItemsCount: number
+  meatsMeasuredCount: number
+  posFoodMeasuredCount: number
+  salsabarMeasuredCount: number
+}
+
 export interface AvTItem {
   id: string
   name: string
-  category: 'Meat' | 'Dairy' | 'Produce' | 'Grocery' | 'Packaging'
+  category: 'Meat' | 'Salsabar' | 'Dairy' | 'Produce' | 'Grocery' | 'Packaging'
+  measurement_mode?: 'pos_recipe' | 'salsabar_benchmark'
   unit_measure: string
   unit_cost: number
   bodega_unit_cost?: number
@@ -202,6 +262,7 @@ function classifyInventoryCategory(
   isMeat: boolean
 ): AvTItem['category'] {
   if (isMeat) return 'Meat'
+  if (isPureFoodMassBalanceItem({ id: item.id, name: item.name })) return 'Salsabar'
   const n = String(item.name || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -499,8 +560,8 @@ async function computeVarianceAvtPayload(params: {
     const targetNumericIdSet = new Set<number>(targetNumericIds)
     const targetGuids = targetStores.map((s) => s.external_id).filter((g): g is string => Boolean(g))
 
-    // 2. Catálogo de inventario completo (paginado) + mapeo de proveedores externos + ventas netas del periodo
-    const [rawItems, supplierMappingRows, salesRows] = await Promise.all([
+    // 2. Catálogo de inventario completo (paginado) + mapeo de proveedores externos + ventas netas y caché Food Cost (concurrencia <= 2)
+    const [rawItems, supplierMappingRows] = await Promise.all([
       fetchAllRows<any>((from, to) =>
         supabase
           .from('inventory_items')
@@ -516,6 +577,9 @@ async function computeVarianceAvtPayload(params: {
           .order('master_item_id', { ascending: true })
           .range(from, to)
       ).catch(() => []),
+    ])
+    let fcCacheLoaded = true
+    const [salesRows, fcCacheRows] = await Promise.all([
       fetchAllRows<any>((from, to) => {
         let q = supabase
           .from('sales_daily_cache')
@@ -528,6 +592,22 @@ async function computeVarianceAvtPayload(params: {
           q = q.in('store_id', targetGuids)
         }
         return q
+      }),
+      fetchAllRows<any>((from, to) => {
+        let q = supabase
+          .from('food_cost_daily_cache')
+          .select('id, store_id, business_date, food_cost, packaging_cost, net_sales')
+          .gte('business_date', startDate)
+          .lte('business_date', endDate)
+          .order('id', { ascending: true })
+          .range(from, to)
+        if (storeId.toLowerCase() !== 'all' && targetGuids.length > 0) {
+          q = q.in('store_id', targetGuids)
+        }
+        return q
+      }).catch(() => {
+        fcCacheLoaded = false
+        return []
       }),
     ])
 
@@ -632,7 +712,8 @@ async function computeVarianceAvtPayload(params: {
     //    - Si `categoryFilter` excluye Carnes, omitir completamente `loadToastMeatContext` (0 lecturas de `pmix_daily_cache`!).
     //    - Si `categoryFilter === 'Meat'`, omitir completamente `inventory_usage_log`.
     const needsMeats = categoryFilter === 'all' || categoryFilter === 'Meat'
-    const needsNonMeatUsage = categoryFilter !== 'Meat'
+    const needsNonMeatUsage = categoryFilter !== 'Meat' && categoryFilter !== 'Salsabar'
+    const needsSalsabar = categoryFilter === 'all' || categoryFilter === 'Salsabar'
 
     const toastMeatCtx = needsMeats
       ? await loadToastMeatContext({
@@ -643,17 +724,18 @@ async function computeVarianceAvtPayload(params: {
         })
       : null
 
-    const [orderLineRows, usageLogRows, sobranteRows, confirmedTransfers] = await Promise.all([
+    // Batch 1 & Batch 2 sequentially (concurrency <= 2 per server-db-protection.md)
+    const [orderLineRows, usageLogRows] = await Promise.all([
       fetchAllRows<any>((from, to) => {
         let q = supabase
           .from('inventory_order_lines')
           .select(
-            'id, inventory_item_id, final_qty, adjusted_qty, calculated_qty, inventory_orders!inner(id, store_id, order_date, status, order_type)'
+            'id, inventory_item_id, final_qty, adjusted_qty, calculated_qty, inventory_orders!inner(id, store_id, order_date, status, order_type, qb_invoice_id)'
           )
           .in('inventory_orders.status', ['sent', 'received'])
           .in('inventory_orders.order_type', ['daily', 'liquids'])
           .gte('inventory_orders.order_date', globalMinT0)
-          .lt('inventory_orders.order_date', globalMaxT1)
+          .lte('inventory_orders.order_date', endDate)
           .order('id', { ascending: true })
           .range(from, to)
         if (storeId.toLowerCase() !== 'all') {
@@ -676,6 +758,9 @@ async function computeVarianceAvtPayload(params: {
             return q
           })
         : Promise.resolve([]),
+    ])
+
+    const [sobranteRows, confirmedTransfers] = await Promise.all([
       needsMeats
         ? fetchAllRows<any>((from, to) => {
             let q = supabase
@@ -979,25 +1064,29 @@ async function computeVarianceAvtPayload(params: {
           for (const pmixItem of pmixItems) {
             const qtySold = Number(pmixItem.quantity) || 0
             if (qtySold <= 0) continue
-            const dbIngs = recipesByMenuGuid.get(pmixItem.guid) || []
+            const rawDbIngs = recipesByMenuGuid.get(pmixItem.guid) || []
+            const channelForCogs =
+              pmixItem.group_name && pmixItem.group_name !== 'Uncategorized' ? pmixItem.group_name : 'To Go'
+            const burritoCut = computeBurritoCutInHalfContext({
+              itemName: pmixItem.name,
+              quantity: qtySold,
+              modifierGuids: pmixItem.modifier_guids,
+              hasModifierWaxCogs: () => false,
+            })
+            const dbIngs =
+              burritoCut.cutInHalfShare > 0
+                ? applyBurritoCutInHalfFoilReduction(rawDbIngs, burritoCut.cutInHalfShare)
+                : rawDbIngs
+            const hasExplicitDriveThru = rawDbIngs.some((r: any) => String(r.type || '') === 'cogs_drive_thru')
+            const resolvedCogsChannel = resolveCogsTypeForDiningOption(channelForCogs)
+            const effectiveCogsChannel =
+              resolvedCogsChannel === 'cogs_drive_thru' && !hasExplicitDriveThru
+                ? 'cogs_takeout'
+                : resolvedCogsChannel
             for (const ing of dbIngs) {
               if (codexHandledIds.has(ing.inventory_item_id)) continue
               const rType = String(ing.type || 'food')
-              if (rType.startsWith('cogs_')) {
-                const doLower = (
-                  pmixItem.group_name && pmixItem.group_name !== 'Uncategorized' ? pmixItem.group_name : 'To Go'
-                ).toLowerCase()
-                const isDineIn = doLower.includes('here') || doLower.includes('dine')
-                const isDelivery =
-                  doLower.includes('uber') ||
-                  doLower.includes('door') ||
-                  doLower.includes('grub') ||
-                  doLower.includes('delivery')
-                const isTakeout = !isDineIn && !isDelivery
-                if (rType === 'cogs_dine_in' && !isDineIn) continue
-                if (rType === 'cogs_delivery' && !isDelivery) continue
-                if (rType === 'cogs_takeout' && !isTakeout) continue
-              }
+              if (rType.startsWith('cogs_') && rType !== effectiveCogsChannel) continue
               const catItem = itemsByIdMap.get(String(ing.inventory_item_id))
               if (!catItem) continue
               const rawU = calculateRawUsage(
@@ -1014,6 +1103,22 @@ async function computeVarianceAvtPayload(params: {
               )
               if (invU > 0) {
                 dayUsageMap.set(String(catItem.id), (dayUsageMap.get(String(catItem.id)) || 0) + invU)
+              }
+            }
+            if (burritoCut.fallbackWaxUnits > 0 && !codexHandledIds.has(WAX_EL1254_ITEM_ID)) {
+              const waxCat = itemsByIdMap.get(WAX_EL1254_ITEM_ID)
+              if (waxCat) {
+                const waxQtyPerUnit = getBurritoCutInHalfWaxQtyPerUnit(channelForCogs)
+                const rawW = calculateRawUsage(waxQtyPerUnit, 'pza', waxCat.yield_percent || 100, effectiveCogsChannel)
+                const invW = calculateInventoryUsage(
+                  rawW.quantity * burritoCut.fallbackWaxUnits,
+                  rawW.unit,
+                  waxCat.unit_type || 'pza',
+                  waxCat.quantity_per_unit
+                )
+                if (invW > 0) {
+                  dayUsageMap.set(WAX_EL1254_ITEM_ID, (dayUsageMap.get(WAX_EL1254_ITEM_ID) || 0) + invW)
+                }
               }
             }
           }
@@ -1079,16 +1184,189 @@ async function computeVarianceAvtPayload(params: {
       return found ? { lbs: round2(total), date: latestDate, by: latestBy } : null
     }
 
-    // 5. Construir matriz AvT limpia
+    // 4.5 Lookback causal ligero (28d) acotado EXCLUSIVAMENTE a los ~21 insumos de Aguas/Salsabar/Granel (Food Cost puro)
+    const pureFoodMassBalanceItems = rawItems.filter(
+      (it: any) =>
+        it?.id &&
+        !PROTEIN_ID_TO_KEY.has(String(it.id)) &&
+        isPureFoodMassBalanceItem({ id: String(it.id), name: String(it.name || '') })
+    )
+    const pureFoodMbIds = pureFoodMassBalanceItems.map((it: any) => String(it.id))
+    const pureFoodMbIdSet = new Set<string>(pureFoodMbIds)
+
+    const storeMbRates = new Map<number, { weekday: Map<string, number>; weekend: Map<string, number> }>()
+    const salesByStoreDate = new Map<string, number>()
+    for (const sr of salesRows) {
+      const rawS = String(sr.store_id || '').trim()
+      const sId = /^\d+$/.test(rawS) ? Number(rawS) : storeByGuid.get(rawS)?.id ?? null
+      if (sId === null || !targetNumericIdSet.has(sId)) continue
+      salesByStoreDate.set(`${sId}::${String(sr.business_date)}`, Math.max(0, Number(sr.net_sales || 0)))
+    }
+
+    if (needsSalsabar && pureFoodMbIds.length > 0) {
+      const histStart = addDaysIso(startDate, -35)
+      const [histMbCounts, histMbOrders] = await Promise.all([
+        fetchAllRows<any>((from, to) => {
+          let q = supabase
+            .from('inventory_counts')
+            .select('id, store_id, inventory_item_id, count_date, quantity_on_hand, counted_by, notes')
+            .or('counted_by.is.null,counted_by.neq.AUTO_CYCLE_V2')
+            .in('inventory_item_id', pureFoodMbIds)
+            .gte('count_date', histStart)
+            .lt('count_date', anchorLookbackStart)
+            .order('count_date', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to)
+          if (storeId.toLowerCase() !== 'all' && possibleCountStoreTokens.length > 0) {
+            q = q.in('store_id', possibleCountStoreTokens)
+          }
+          return q
+        }),
+        fetchAllRows<any>((from, to) => {
+          let q = supabase
+            .from('inventory_order_lines')
+            .select(
+              'id, inventory_item_id, final_qty, adjusted_qty, calculated_qty, inventory_orders!inner(id, store_id, order_date, status, order_type)'
+            )
+            .in('inventory_item_id', pureFoodMbIds)
+            .in('inventory_orders.status', ['sent', 'received'])
+            .in('inventory_orders.order_type', ['daily', 'liquids'])
+            .gte('inventory_orders.order_date', histStart)
+            .lt('inventory_orders.order_date', globalMinT0)
+            .order('id', { ascending: true })
+            .range(from, to)
+          if (storeId.toLowerCase() !== 'all') {
+            q = q.in('inventory_orders.store_id', targetNumericIds)
+          }
+          return q
+        }),
+      ])
+      const histMbSales = await fetchAllRows<any>((from, to) => {
+        let q = supabase
+          .from('sales_daily_cache')
+          .select('id, store_id, business_date, net_sales, order_count')
+          .gte('business_date', histStart)
+          .lt('business_date', startDate)
+          .order('id', { ascending: true })
+          .range(from, to)
+        if (storeId.toLowerCase() !== 'all' && targetGuids.length > 0) {
+          q = q.in('store_id', targetGuids)
+        }
+        return q
+      })
+
+      const histSalesByStore = new Map<number, HistoricalDailySalesPoint[]>()
+      for (const sr of histMbSales) {
+        const rawS = String(sr.store_id || '').trim()
+        const sId = /^\d+$/.test(rawS) ? Number(rawS) : storeByGuid.get(rawS)?.id ?? null
+        if (sId === null || !targetNumericIdSet.has(sId)) continue
+        const bDate = String(sr.business_date || '')
+        const netS = Math.max(0, Number(sr.net_sales || 0))
+        salesByStoreDate.set(`${sId}::${bDate}`, netS)
+        const arr = histSalesByStore.get(sId) || []
+        arr.push({ businessDate: bDate, netSales: netS, orderCount: Number(sr.order_count || 0) })
+        histSalesByStore.set(sId, arr)
+      }
+
+      const histCountsByStore = new Map<number, HistoricalCountPoint[]>()
+      for (const c of [...histMbCounts, ...rawCounts]) {
+        const iid = String(c.inventory_item_id || '')
+        if (!pureFoodMbIdSet.has(iid) || !isHumanPhysicalCount(c)) continue
+        const cDate = String(c.count_date || '')
+        if (cDate >= startDate) continue
+        const rawS = String(c.store_id || '').trim()
+        const sId = /^\d+$/.test(rawS) ? Number(rawS) : storeByGuid.get(rawS)?.id ?? null
+        if (sId === null || !targetNumericIdSet.has(sId)) continue
+        const arr = histCountsByStore.get(sId) || []
+        arr.push({
+          inventoryItemId: iid,
+          countDate: cDate,
+          quantityOnHand: Number(c.quantity_on_hand),
+          countedBy: c.counted_by,
+          notes: c.notes,
+        })
+        histCountsByStore.set(sId, arr)
+      }
+
+      const histArrivalsByStore = new Map<number, HistoricalOrderArrivalPoint[]>()
+      for (const ln of [...histMbOrders, ...orderLineRows]) {
+        const iid = String(ln.inventory_item_id || '')
+        if (!pureFoodMbIdSet.has(iid)) continue
+        const ord = Array.isArray(ln.inventory_orders) ? ln.inventory_orders[0] : ln.inventory_orders
+        if (!ord || String(ord.order_date || '') >= startDate) continue
+        const sId = Number(ord.store_id)
+        if (!targetNumericIdSet.has(sId)) continue
+        const qty = Number(ln.final_qty ?? ln.adjusted_qty ?? ln.calculated_qty ?? 0)
+        if (!Number.isFinite(qty) || qty <= 0) continue
+        const arr = histArrivalsByStore.get(sId) || []
+        arr.push({
+          inventoryItemId: iid,
+          orderDate: String(ord.order_date),
+          deliveredQty: qty,
+          parValue: 0,
+          calculatedQty: qty,
+        })
+        histArrivalsByStore.set(sId, arr)
+      }
+
+      const mbCatalog = pureFoodMassBalanceItems.map((it: any) => ({
+        id: String(it.id),
+        name: String(it.name || ''),
+      }))
+      const sDow = new Date(`${startDate}T12:00:00Z`).getUTCDay()
+      const weekdayRef = sDow === 0 || sDow === 6 ? addDaysIso(startDate, 2) : startDate
+      const weekendRef = sDow === 0 ? startDate : addDaysIso(startDate, 7 - sDow)
+
+      for (const sId of targetNumericIds) {
+        const sCounts = histCountsByStore.get(sId) || []
+        const sSales = histSalesByStore.get(sId) || []
+        if (sCounts.length === 0 || sSales.length === 0) continue
+        const sArrivals = histArrivalsByStore.get(sId) || []
+
+        const wdRes = calculateCausalMassBalanceFromSeries({
+          businessDate: weekdayRef,
+          items: mbCatalog,
+          counts: sCounts,
+          arrivals: sArrivals,
+          // Ancla sintética de $1,000 en la fecha objetivo (estrictamente fuera de `< startDate`) para extraer
+          // `ratePer1kNetSales` causal sin leer ventas futuras ni disparar `status: 'unavailable'`.
+          sales: [...sSales, { businessDate: weekdayRef, netSales: 1000, orderCount: 50 }],
+        })
+        const weRes = calculateCausalMassBalanceFromSeries({
+          businessDate: weekendRef,
+          items: mbCatalog,
+          counts: sCounts,
+          arrivals: sArrivals,
+          sales: [
+            ...sSales,
+            { businessDate: addDaysIso(weekendRef, -1), netSales: 1000, orderCount: 50 },
+            { businessDate: weekendRef, netSales: 1000, orderCount: 50 },
+          ],
+        })
+        const wdMap = new Map<string, number>()
+        const weMap = new Map<string, number>()
+        for (const [iid, det] of wdRes.detailsByItemId.entries()) {
+          if (det.sampleCount >= 2 && det.ratePer1kNetSales > 0) wdMap.set(iid, det.ratePer1kNetSales)
+        }
+        for (const [iid, det] of weRes.detailsByItemId.entries()) {
+          if (det.sampleCount >= 2 && det.ratePer1kNetSales > 0) weMap.set(iid, det.ratePer1kNetSales)
+        }
+        storeMbRates.set(sId, { weekday: wdMap, weekend: weMap })
+      }
+    }
+
+    // 5. Construir matriz AvT limpia (8 carnes + alimentos con receta POS + ~21 Aguas/Salsabar/Granel)
     const avtList: AvTItem[] = []
+    const salsabarPosOverlapUsdByItemId = new Map<string, number>()
 
     for (const item of rawItems) {
       const itemId = String(item.id)
       const proteinKey = PROTEIN_ID_TO_KEY.get(itemId)
       const isMeat = Boolean(proteinKey)
+      const isSalsabarFood = !isMeat && pureFoodMbIdSet.has(itemId)
 
-      // Excluir insumos de autoservicio/salsabar libre (no observables por ticket POS)
-      if (!isMeat && isHistoricalMassBalanceItem({ id: itemId, name: String(item.name || '') })) {
+      // Excluir empaques/químicos/uniformes que no pertenecen al Food Cost puro cuando no se pide explícitamente Packaging
+      if (!isMeat && !isSalsabarFood && categoryFilter !== 'Packaging' && isNonFoodCogsOrSupplyItem({ id: itemId, name: String(item.name || '') })) {
         continue
       }
 
@@ -1229,6 +1507,7 @@ async function computeVarianceAvtPayload(params: {
             status,
             dataSource: 'real',
             hasRealInventoryData: true,
+            measurement_mode: 'pos_recipe',
             is_meat: true,
             meat_key: proteinKey,
             bag_weight_lbs: currentBagLbs,
@@ -1285,6 +1564,7 @@ async function computeVarianceAvtPayload(params: {
             status: 'unmeasured',
             dataSource: 'unmeasured',
             hasRealInventoryData: false,
+            measurement_mode: 'pos_recipe',
             is_meat: true,
             meat_key: proteinKey,
             bag_weight_lbs: currentBagLbs,
@@ -1326,6 +1606,7 @@ async function computeVarianceAvtPayload(params: {
 
       let totalActualPurchaseUnits = 0
       let totalTheoPurchaseUnits = 0
+      let totalSalsabarPosOverlapUnits = 0
       let totalOpeningUnits = 0
       let totalArrivedUnits = 0
       let totalEndingUnits = 0
@@ -1333,6 +1614,23 @@ async function computeVarianceAvtPayload(params: {
       let minAnchorT0 = ''
       let maxAnchorT1 = ''
       const measuredStoreIds: number[] = []
+
+      const isSeasonalBev =
+        isSalsabarFood && isSeasonalBeverageMassBalanceItem({ id: itemId, name: String(item.name || '') })
+
+      interface StoreNonMeatRow {
+        storeId: number
+        t0: string
+        t1: string
+        spanDays: number
+        openingNorm: number
+        arrivedNorm: number
+        endingNorm: number
+        actualNorm: number
+        theoNorm: number
+        posAlreadyNorm: number
+      }
+      const perStoreRows: StoreNonMeatRow[] = []
 
       for (const sp of itemSpans) {
         const arrivalMap = arrivalsByStoreItemDate.get(`${sp.storeId}::${itemId}`)
@@ -1353,23 +1651,81 @@ async function computeVarianceAvtPayload(params: {
         const clampedStoreActual = Math.max(0, rawStoreActual)
         const storeActualNorm = clampedStoreActual / purchaseUnitDivisor
 
-        measuredStoreIds.push(sp.storeId)
-        if (!minAnchorT0 || sp.t0 < minAnchorT0) minAnchorT0 = sp.t0
-        if (!maxAnchorT1 || sp.t1 > maxAnchorT1) maxAnchorT1 = sp.t1
-        totalSpanDaysWeighted += sp.spanDays
-
         const theoMap = usageTheoByStoreItemDate.get(`${sp.storeId}::${itemId}`)
-        let rawStoreTheo = 0
+        let rawPosUsage = 0
         for (let step = 1; step <= sp.spanDays; step++) {
-          rawStoreTheo += theoMap?.get(addDaysIso(sp.t0, step)) || 0
+          rawPosUsage += theoMap?.get(addDaysIso(sp.t0, step)) || 0
         }
-        const storeTheoNorm = rawStoreTheo / purchaseUnitDivisor
+        const posAlreadyNorm = rawPosUsage / purchaseUnitDivisor
 
-        totalOpeningUnits += sp.countT0 / purchaseUnitDivisor
-        totalArrivedUnits += (storeArrived + storeTransfer) / purchaseUnitDivisor
-        totalEndingUnits += sp.countT1 / purchaseUnitDivisor
-        totalActualPurchaseUnits += storeActualNorm
-        totalTheoPurchaseUnits += storeTheoNorm
+        let storeTheoNorm = 0
+        if (isSalsabarFood) {
+          const rates = storeMbRates.get(sp.storeId)
+          const wdRate = rates?.weekday.get(itemId) || 0
+          const weRate = rates?.weekend.get(itemId) || wdRate
+          // Si esta sucursal específica carece de línea base histórica válida (`sampleCount >= 2`), omitirla
+          // del agregado para no inflar `dollar_loss` comparando real > 0 contra esperado = 0.
+          if (wdRate <= 0 && weRate <= 0) {
+            continue
+          }
+          let expectedRaw = 0
+          for (let step = 1; step <= sp.spanDays; step++) {
+            const dBiz = addDaysIso(sp.t0, step)
+            const dow = new Date(`${dBiz}T12:00:00Z`).getUTCDay()
+            const daySales = salesByStoreDate.get(`${sp.storeId}::${dBiz}`) || 0
+            const rate = dow === 0 || dow === 6 ? (weRate || wdRate) : (wdRate || weRate)
+            expectedRaw += (daySales / 1000) * rate
+          }
+          storeTheoNorm = expectedRaw / purchaseUnitDivisor
+        } else {
+          storeTheoNorm = posAlreadyNorm
+        }
+
+        perStoreRows.push({
+          storeId: sp.storeId,
+          t0: sp.t0,
+          t1: sp.t1,
+          spanDays: sp.spanDays,
+          openingNorm: sp.countT0 / purchaseUnitDivisor,
+          arrivedNorm: (storeArrived + storeTransfer) / purchaseUnitDivisor,
+          endingNorm: sp.countT1 / purchaseUnitDivisor,
+          actualNorm: storeActualNorm,
+          theoNorm: storeTheoNorm,
+          posAlreadyNorm,
+        })
+      }
+
+      // Normalización climática de cadena para bebidas estacionales (Champurrado/Aguas): si un frente frío u ola
+      // de calor mueve >=15% a TODA la cadena (>=5 tiendas), escalar el baseline por la mediana de la cadena para
+      // aislar fugas reales de sucursal sin falsas alarmas por clima.
+      let seasonalChainFactor = 1
+      if (isSeasonalBev && perStoreRows.length >= 5) {
+        const ratios = perStoreRows
+          .filter((r) => r.theoNorm > 0 && r.actualNorm > 0)
+          .map((r) => r.actualNorm / r.theoNorm)
+        if (ratios.length >= 5) {
+          const med = computeRobustMedian(ratios)
+          if (Number.isFinite(med) && (med > 1.15 || med < 0.85)) {
+            seasonalChainFactor = med
+          }
+        }
+      }
+
+      for (const r of perStoreRows) {
+        measuredStoreIds.push(r.storeId)
+        if (!minAnchorT0 || r.t0 < minAnchorT0) minAnchorT0 = r.t0
+        if (!maxAnchorT1 || r.t1 > maxAnchorT1) maxAnchorT1 = r.t1
+        totalSpanDaysWeighted += r.spanDays
+        totalOpeningUnits += r.openingNorm
+        totalArrivedUnits += r.arrivedNorm
+        totalEndingUnits += r.endingNorm
+        totalActualPurchaseUnits += r.actualNorm
+        totalTheoPurchaseUnits += r.theoNorm * seasonalChainFactor
+        totalSalsabarPosOverlapUnits += r.posAlreadyNorm
+      }
+
+      if (isSalsabarFood && totalSalsabarPosOverlapUnits > 0) {
+        salsabarPosOverlapUsdByItemId.set(itemId, round2(totalSalsabarPosOverlapUnits * unitCost))
       }
 
       if (measuredStoreIds.length > 0) {
@@ -1427,6 +1783,7 @@ async function computeVarianceAvtPayload(params: {
           status,
           dataSource: 'real',
           hasRealInventoryData: true,
+          measurement_mode: isSalsabarFood ? 'salsabar_benchmark' : 'pos_recipe',
           is_meat: false,
           span_days: avgSpanDays,
           measured_stores_count: measuredStoreIds.length,
@@ -1474,6 +1831,7 @@ async function computeVarianceAvtPayload(params: {
           status: 'unmeasured',
           dataSource: 'unmeasured',
           hasRealInventoryData: false,
+          measurement_mode: isSalsabarFood ? 'salsabar_benchmark' : 'pos_recipe',
           is_meat: false,
           span_days: 0,
           measured_stores_count: 0,
@@ -1514,6 +1872,160 @@ async function computeVarianceAvtPayload(params: {
 
     const asadaItem = avtList.find((i) => i.meat_key === 'asada') || null
 
+    // 6. Puente Conciliatorio Food Cost Puro (Teórico POS + Aguas/Salsabar + Varianza Física vs. Facturado Bodega QBO)
+    const rawItemById = new Map<string, any>(rawItems.map((it: any) => [String(it.id), it]))
+    let theoreticalPosFoodUsd = 0
+    let theoreticalPosPackagingUsd = 0
+    for (const fc of fcCacheRows || []) {
+      const val = Number(fc.food_cost || 0)
+      if (Number.isFinite(val) && val > 0) theoreticalPosFoodUsd += val
+      const pkgVal = Number(fc.packaging_cost || 0)
+      if (Number.isFinite(pkgVal) && pkgVal > 0) theoreticalPosPackagingUsd += pkgVal
+    }
+    theoreticalPosFoodUsd = round2(theoreticalPosFoodUsd)
+    theoreticalPosPackagingUsd = round2(theoreticalPosPackagingUsd)
+
+    let bodegaFoodBilledStoreUsd = 0
+    let bodegaFoodBilledCostUsd = 0
+    const dailyOrderIdsSet = new Set<string>()
+    const qbInvoicedDailyOrderIdsSet = new Set<string>()
+    const foodLiquidsOrderIdsSet = new Set<string>()
+
+    for (const ln of orderLineRows) {
+      const ord = Array.isArray(ln.inventory_orders) ? ln.inventory_orders[0] : ln.inventory_orders
+      if (!ord) continue
+      const oDate = String(ord.order_date || '')
+      if (oDate < startDate || oDate > endDate) continue
+      const sId = Number(ord.store_id)
+      if (!targetNumericIdSet.has(sId)) continue
+      const iid = String(ln.inventory_item_id || '')
+      const it = rawItemById.get(iid)
+      if (!it) continue
+      const oType = String(ord.order_type || 'daily').toLowerCase()
+      if (!isFoodOrderLineForBridge({ id: iid, name: String(it.name || '') }, oType)) continue
+
+      const qty = Number(ln.final_qty ?? ln.adjusted_qty ?? ln.calculated_qty ?? 0)
+      if (!Number.isFinite(qty) || qty <= 0) continue
+
+      const storeLineUsd = computeNormalizedFoodLineStoreUsd({
+        itemId: iid,
+        qty,
+        purchaseUnitCost: Number(it.purchase_unit_cost || 0),
+        quantityPerUnit: Number(it.quantity_per_unit || 1),
+      })
+      const pKey = PROTEIN_ID_TO_KEY.get(iid)
+      const isExt =
+        externalSupplierIds.has(iid) ||
+        EXTERNAL_DIRECT_SUPPLIER_ITEM_IDS.has(iid) ||
+        it.sku === '251W' ||
+        it.sku === '253W'
+      const bodegaRatio = pKey ? (BODEGA_COST_RATIO_BY_PROTEIN[pKey] ?? 1 / 1.2) : isExt ? 1.0 : 0.9
+
+      bodegaFoodBilledStoreUsd += storeLineUsd
+      bodegaFoodBilledCostUsd += storeLineUsd * bodegaRatio
+
+      if (oType === 'daily') {
+        dailyOrderIdsSet.add(String(ord.id))
+        if (ord.qb_invoice_id) qbInvoicedDailyOrderIdsSet.add(String(ord.id))
+      } else if (oType === 'liquids') {
+        foodLiquidsOrderIdsSet.add(String(ord.id))
+      }
+    }
+
+    const measuredFoodOnly = measuredItems.filter((i) => i.category !== 'Packaging')
+    const salsabarMeasured = measuredFoodOnly.filter((i) => i.measurement_mode === 'salsabar_benchmark')
+    const meatsMeasured = measuredFoodOnly.filter((i) => i.is_meat)
+    const posFoodMeasured = measuredFoodOnly.filter((i) => !i.is_meat && i.measurement_mode !== 'salsabar_benchmark')
+
+    const salsabarBulkBaselineUsd = round2(salsabarMeasured.reduce((s, i) => s + i.theoretical_dollar, 0))
+    const salsabarIncrementalUsd = round2(
+      salsabarMeasured.reduce(
+        (s, i) => s + Math.max(0, i.theoretical_dollar - (salsabarPosOverlapUsdByItemId.get(i.id) || 0)),
+        0
+      )
+    )
+    const measuredPhysicalFoodStoreUsd = round2(measuredFoodOnly.reduce((s, i) => s + i.actual_dollar, 0))
+    const measuredPhysicalFoodBodegaUsd = round2(
+      measuredFoodOnly.reduce((s, i) => {
+        const ratio = i.actual_dollar > 0 && i.bodega_unit_cost && i.unit_cost > 0 ? i.bodega_unit_cost / i.unit_cost : 0.9
+        return s + i.actual_dollar * ratio
+      }, 0)
+    )
+    const measuredVarianceGrossLossStoreUsd = round2(
+      measuredFoodOnly.reduce((s, i) => s + (i.dollar_loss > 0 ? i.dollar_loss : 0), 0)
+    )
+    const measuredVarianceNetStoreUsd = round2(measuredFoodOnly.reduce((s, i) => s + i.dollar_loss, 0))
+    const measuredVarianceNetBodegaUsd = round2(
+      measuredFoodOnly.reduce((s, i) => s + (i.bodega_dollar_loss ?? i.dollar_loss * 0.9), 0)
+    )
+
+    let coolerInventoryDeltaStoreUsd = 0
+    for (const i of measuredFoodOnly) {
+      const openU = Number(i.opening_count_units || 0)
+      const endU = Number(i.ending_count_units || 0)
+      const unitDollar = i.is_meat ? Number(i.bag_cost || 0) : Number(i.unit_cost || 0)
+      coolerInventoryDeltaStoreUsd += (endU - openU) * unitDollar
+    }
+    coolerInventoryDeltaStoreUsd = round2(coolerInventoryDeltaStoreUsd)
+    bodegaFoodBilledStoreUsd = round2(bodegaFoodBilledStoreUsd)
+    bodegaFoodBilledCostUsd = round2(bodegaFoodBilledCostUsd)
+    const impliedConsumedFromBodegaUsd = round2(bodegaFoodBilledStoreUsd - coolerInventoryDeltaStoreUsd)
+    const pctOfSales = (v: number) => (totalNetSales > 0 ? round2((v / totalNetSales) * 100) : 0)
+
+    const qboFoodCostBridge: QboFoodCostBridge = {
+      netSalesUsd: totalNetSales,
+      theoreticalPosFoodUsd,
+      theoreticalPosFoodPct: pctOfSales(theoreticalPosFoodUsd),
+      salsabarBulkBaselineUsd,
+      salsabarBulkBaselinePct: pctOfSales(salsabarBulkBaselineUsd),
+      salsabarIncrementalUsd,
+      salsabarIncrementalPct: pctOfSales(salsabarIncrementalUsd),
+      measuredPhysicalFoodStoreUsd,
+      measuredPhysicalFoodBodegaUsd,
+      measuredPhysicalFoodPct: pctOfSales(measuredPhysicalFoodStoreUsd),
+      measuredVarianceGrossLossStoreUsd,
+      measuredVarianceNetStoreUsd,
+      measuredVarianceNetBodegaUsd,
+      measuredVarianceNetPct: pctOfSales(measuredVarianceNetStoreUsd),
+      bodegaFoodBilledStoreUsd,
+      bodegaFoodBilledCostUsd,
+      bodegaFoodBilledPct: pctOfSales(bodegaFoodBilledStoreUsd),
+      bodegaFoodBilledCostPct: pctOfSales(bodegaFoodBilledCostUsd),
+      coolerInventoryDeltaStoreUsd,
+      impliedConsumedFromBodegaUsd,
+      impliedConsumedFromBodegaPct: pctOfSales(impliedConsumedFromBodegaUsd),
+      dailyOrdersCount: dailyOrderIdsSet.size,
+      qbInvoicedDailyOrdersCount: qbInvoicedDailyOrderIdsSet.size,
+      qbInvoicedPct: dailyOrderIdsSet.size > 0 ? Math.round((qbInvoicedDailyOrderIdsSet.size / dailyOrderIdsSet.size) * 100) : 0,
+      foodLiquidsOrdersCount: foodLiquidsOrderIdsSet.size,
+      measuredFoodItemsCount: measuredFoodOnly.length,
+      meatsMeasuredCount: meatsMeasured.length,
+      posFoodMeasuredCount: posFoodMeasured.length,
+      salsabarMeasuredCount: salsabarMeasured.length,
+    }
+
+    // Puente Conciliatorio de Empaques & COGS (Viele & Sons telescópico con sobrantes + Orden de Líquidos no-food)
+    // Estrictamente separado del Food Cost Puro y de Uniformes.
+    let cogsBridge: CogsReconciliationBridge | null = null
+    try {
+      const singleStore = targetStores.length === 1 ? targetStores[0] : null
+      const invCostMap = new Map<string, number>(
+        (rawItems || []).map((it: any) => [String(it.id), Number(it.purchase_unit_cost || 0)])
+      )
+      cogsBridge = await computeCogsReconciliationBridge({
+        supabase,
+        startDate,
+        endDate,
+        storeIdNum: singleStore ? Number(singleStore.id) : null,
+        storeExternalId: singleStore ? String(singleStore.external_id || '') || null : null,
+        netSalesUsd: totalNetSales,
+        theoreticalPosPackagingUsd: fcCacheLoaded ? theoreticalPosPackagingUsd : null,
+        inventoryCostById: invCostMap,
+      })
+    } catch (cogsErr) {
+      console.warn('[VarianceAvT] cogsBridge computation warning (non-fatal):', cogsErr)
+    }
+
     const dataQuality =
       measuredItems.length === 0
         ? 'unmeasured'
@@ -1547,6 +2059,8 @@ async function computeVarianceAvtPayload(params: {
         measuredItemsCount: measuredItems.length,
         unmeasuredItemsCount: avtList.length - measuredItems.length,
         asadaSpotlight: asadaItem,
+        qboFoodCostBridge,
+        cogsBridge,
         items: avtList,
         dataQuality,
         message,

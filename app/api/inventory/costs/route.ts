@@ -2,15 +2,17 @@
  * @module app/api/inventory/costs
  * @description Reporte teórico de costos (Comida vs Empaque separado) y márgenes del catálogo maestro de Toast POS (`/inventory/costs`).
  * @businessRules
- *   - Calcula `foodCost` (`'food' | 'raw' | 'cooked'`) y `packagingCost` (`worstCogs = max(cogs_dine_in, cogs_takeout, cogs_delivery)`) por separado.
+ *   - Calcula `foodCost` (`'food' | 'raw' | 'cooked'`) y `packagingCost` (`worstCogs = max(cogs_dine_in, cogs_takeout, cogs_drive_thru, cogs_delivery)`) por separado.
  *   - `foodCostPercent = (foodCost / price) * 100` (estrictamente comida pura, sin mezclar empaque).
  *   - `packagingPercent = (packagingCost / price) * 100` (empaque separado).
  *   - Para Party Trays / Fiesta Platters, construye la receta virtual completa desde `buildPartyTrayVirtualIngredients`.
- *   - Usa `getSupabaseAdminClient()` con `.limit(10000)` tras `verifyStaffAuth` para compatibilidad con RLS.
+ *   - Usa `getSupabaseAdminClient()` con paginación `.range()` y columnas escalares explícitas tras `verifyStaffAuth` para compatibilidad con RLS.
  * @dataFlow
  *   `toast_menu_items` + `recipes` + `inventory_items` + `PARTY_TRAY_GUIDELINES` -> `calculateRecipeCost` -> JSON.
  * @notes
  *   - [2026-11-23] Separados `foodCost`, `packagingCost`, `foodCostPercent` y `packagingPercent`, y añadido `.limit(10000)` con `getSupabaseAdminClient()`.
+ *   - [2026-11-30] Agregado `force-dynamic` + `maxDuration = 60`, eliminados `SELECT *` en `toast_menu_items` e `inventory_items`,
+ *     restringido `?nocache=1` a `admin`/`supervisor`/cron y deduplicación `costsInFlight` contra estampidas concurrentes.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -19,6 +21,9 @@ import { calculateRecipeCost } from '@/lib/inventory/costs'
 import { buildPartyTrayVirtualIngredients, isPartyTrayMenuItem } from '@/lib/inventory/party-tray-guidelines'
 import { InventoryItem, Recipe } from '@/types/inventory'
 import { verifyStaffAuth } from '@/lib/auth-server'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 let costsResponseCache: { expiresAt: number; payload: any } | null = null
 let costsInFlight: Promise<any> | null = null
@@ -42,13 +47,19 @@ async function fetchAllCostRows<T = any>(
 }
 
 export async function GET(request: Request) {
-    const auth = await verifyStaffAuth(request)
+    const auth = verifyStaffAuth(request)
     if (!auth.authorized) {
         return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }
 
     const url = new URL(request.url)
-    const bypassCache = url.searchParams.get('nocache') === '1'
+    const userRole = (auth.user?.role || auth.user?.user_role || '').trim().toLowerCase()
+    const canBypassCache =
+        !auth.user ||
+        userRole === 'admin' ||
+        userRole === 'administrador' ||
+        userRole === 'supervisor'
+    const bypassCache = url.searchParams.get('nocache') === '1' && canBypassCache
     if (!bypassCache && costsResponseCache && costsResponseCache.expiresAt > Date.now()) {
         return NextResponse.json(costsResponseCache.payload, {
             headers: { 'Cache-Control': 'private, max-age=120' },
@@ -56,7 +67,7 @@ export async function GET(request: Request) {
     }
 
     try {
-        let loader = !bypassCache ? costsInFlight : null
+        let loader = costsInFlight
         if (!loader) {
             loader = (async () => {
                 const supabase = await getSupabaseAdminClient()
@@ -64,7 +75,7 @@ export async function GET(request: Request) {
                     fetchAllCostRows<any>((from, to) =>
                         supabase
                             .from('toast_menu_items')
-                            .select('*')
+                            .select('guid, name, sku, price, group_name, is_modifier, active, recipe_na')
                             .order('name', { ascending: true })
                             .order('guid', { ascending: true })
                             .range(from, to)
@@ -79,7 +90,7 @@ export async function GET(request: Request) {
                     fetchAllCostRows<any>((from, to) =>
                         supabase
                             .from('inventory_items')
-                            .select('*')
+                            .select('id, sku, name, unit_type, unit_measure, quantity_per_unit, purchase_unit_cost, yield_percent')
                             .order('id', { ascending: true })
                             .range(from, to)
                     ),
@@ -95,7 +106,7 @@ export async function GET(request: Request) {
                         inventory_item_id: row.inventory_item_id,
                         quantity: row.quantity,
                         unit: row.unit,
-                        type: row.type || 'cooked'
+                        type: String(row.type || 'cooked').trim().toLowerCase() || 'cooked'
                     })
                 })
 
@@ -124,6 +135,7 @@ export async function GET(request: Request) {
                     )
                     const cogsDineInIngs = ingredients.filter((i: any) => i.type === 'cogs_dine_in')
                     const cogsTakeoutIngs = ingredients.filter((i: any) => i.type === 'cogs_takeout')
+                    const cogsDriveThruIngs = ingredients.filter((i: any) => i.type === 'cogs_drive_thru')
                     const cogsDeliveryIngs = ingredients.filter((i: any) => i.type === 'cogs_delivery')
 
                     const hasRecipe = foodIngredients.length > 0 || ingredients.length > 0
@@ -131,6 +143,7 @@ export async function GET(request: Request) {
                     let foodCost = 0
                     let cogsDineIn = 0
                     let cogsTakeout = 0
+                    let cogsDriveThru = 0
                     let cogsDelivery = 0
                     let packagingCost = 0
                     let foodCostPercent = 0
@@ -171,6 +184,16 @@ export async function GET(request: Request) {
                             cogsTakeout = res.packagingCost
                             missingPrices += res.missingPrices
                         }
+                        if (cogsDriveThruIngs.length > 0) {
+                            const res = calculateRecipeCost(
+                                { id: `${menuItem.guid}_dt`, toast_menu_item_guid: menuItem.guid, ingredients: cogsDriveThruIngs } as Recipe,
+                                invList,
+                                undefined,
+                                invItemMap
+                            )
+                            cogsDriveThru = res.packagingCost
+                            missingPrices += res.missingPrices
+                        }
                         if (cogsDeliveryIngs.length > 0) {
                             const res = calculateRecipeCost(
                                 { id: `${menuItem.guid}_del`, toast_menu_item_guid: menuItem.guid, ingredients: cogsDeliveryIngs } as Recipe,
@@ -181,7 +204,7 @@ export async function GET(request: Request) {
                             cogsDelivery = res.packagingCost
                             missingPrices += res.missingPrices
                         }
-                        packagingCost = Number(Math.max(cogsDineIn, cogsTakeout, cogsDelivery).toFixed(4))
+                        packagingCost = Number(Math.max(cogsDineIn, cogsTakeout, cogsDriveThru, cogsDelivery).toFixed(4))
                     }
 
                     const price = Number(menuItem.price) || 0
@@ -192,7 +215,7 @@ export async function GET(request: Request) {
                         packagingPercent = Number(((packagingCost / price) * 100).toFixed(2))
                     }
                     if (price > 0 && (foodCost > 0 || packagingCost > 0)) {
-                        margin = Number((price - foodCost).toFixed(4))
+                        margin = Number((price - foodCost - packagingCost).toFixed(4))
                     }
 
                     return {
@@ -203,6 +226,7 @@ export async function GET(request: Request) {
                         packagingCost,
                         cogsDineIn,
                         cogsTakeout,
+                        cogsDriveThru,
                         cogsDelivery,
                         foodCostPercent,
                         packagingPercent,
@@ -226,7 +250,7 @@ export async function GET(request: Request) {
                 costsResponseCache = { expiresAt: Date.now() + COSTS_CACHE_TTL_MS, payload: built }
                 return built
             })()
-            if (!bypassCache) costsInFlight = loader
+            costsInFlight = loader
         }
 
         let payload: any
@@ -237,7 +261,7 @@ export async function GET(request: Request) {
         }
 
         return NextResponse.json(payload, {
-            headers: { 'Cache-Control': 'private, max-age=120' },
+            headers: { 'Cache-Control': bypassCache ? 'no-store' : 'private, max-age=120' },
         })
     } catch (e: any) {
         return NextResponse.json({ error: e.message }, { status: 500 })

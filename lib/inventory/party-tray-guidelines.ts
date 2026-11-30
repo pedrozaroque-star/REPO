@@ -85,8 +85,16 @@ export const PARTY_TRAY_EMPTY_GALLON_ITEM_ID = '2fba5d5d-2af8-437d-8eae-844ed531
 export const PARTY_TRAY_NAPKIN_ITEM_ID = '328d996f-fed0-4731-b7eb-0b930e126dc4'
 
 /** Conjunto de UUIDs de inventario que constituyen el empaque y desechables incluidos en un Fiesta Platter. */
+/** Caja oficial de Catering (`231880`, `$2.49/pza` Orden de Líquidos): 1 en 15–25p, 2 en 25–40p. */
+export const PARTY_TRAY_CATERING_BOX_ITEM_ID = 'b8572de9-d11a-4a3c-84eb-49ae0cb732bd'
+
+/** Cuchara grande negra de servir 10" (`10SPOON`, 144 pza/caja Viele): 3 por Party Tray (carne, arroz, frijol). */
+export const PARTY_TRAY_SERVING_SPOON_ITEM_ID = '83116081-bb7d-4f99-aa57-2d9cf7f0b8ba'
+
 export const PARTY_TRAY_PACKAGING_ITEM_IDS = new Set<string>([
   PARTY_TRAY_EMPTY_GALLON_ITEM_ID,
+  PARTY_TRAY_CATERING_BOX_ITEM_ID,
+  PARTY_TRAY_SERVING_SPOON_ITEM_ID,
   '85533c59-b2df-4af3-bf2b-e684d3d6c125', // RC478 9" Round Aluminum Container
   'eba87715-ea18-4f9c-8f22-44c745e86572', // 709DO 9" Clear Dome Lid
   PARTY_TRAY_FOOD_TRAY_ITEMS.third.containerId,
@@ -471,6 +479,18 @@ export function buildPartyTrayVirtualIngredients(params: {
     unit: 'pza',
     type: 'cogs_takeout',
   }) // Servilletas DX900GE (250 por paquete)
+  ingredients.push({
+    inventory_item_id: PARTY_TRAY_CATERING_BOX_ITEM_ID,
+    quantity: size === '15-20' || size === '20-25' ? 1 : 2,
+    unit: 'pza',
+    type: 'cogs_takeout',
+  }) // Caja de Catering Gavilan 231880 (1 en 15–25p, 2 en 25–40p)
+  ingredients.push({
+    inventory_item_id: PARTY_TRAY_SERVING_SPOON_ITEM_ID,
+    quantity: 3,
+    unit: 'pza',
+    type: 'cogs_takeout',
+  }) // 3 cucharas grandes de servir 10" (10SPOON: carne, arroz, frijol)
 
   return { size, guideline, ingredients }
 }

@@ -43,6 +43,9 @@
  *   - [2026-11-27] Simplificado visualmente + soporte bilingüe nativo `ES`/`EN` + distribución semanal por
  *     Supervisor (Estefani en `EN`, resto en `ES`) con `CC: gonzalo@tacosgavilan.com` y `BCC: carlos@tacosgavilan.com`,
  *     más Resumen Consolidado de las 15 sucursales para Carlos con `CC: gonzalo@tacosgavilan.com`.
+ *   - [2026-11-30] Blindaje fail-closed: propagación de error en consulta `users` de supervisores (Law #4),
+ *     rechazo explícito cuando `rawTestTo` es inválido en `sendSobrantesExecutiveDigest`, copy honesto en
+ *     asunto/banner cuando `shortageStores === 0` pero existen `otherMajorShortages`, y pluralización exacta.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -68,6 +71,7 @@ import {
   CORPORATE_EMAIL_GUARD_REGEX,
   normalizeCorporateEmail,
 } from '@/lib/inventory/portion-control-alerts'
+import type { SecondaryWeeklyShortageItem } from '@/lib/inventory/sobrantes-other-shortages'
 
 export type UnifiedMeterResult = Awaited<ReturnType<typeof computeToastVsFridgeForIngredient>>
 export type SobrantesEmailLang = 'es' | 'en'
@@ -241,6 +245,8 @@ export function buildSobrantesExecutiveEmailHtml(params: {
   scopedSupervisorName?: string | null
   /** Lista opcional de `storesSummaries` ya filtradas para un supervisor específico. */
   scopedStoreSummaries?: StoreFridgeVsToastSummary[]
+  /** Otras fugas fuertes (>= $150 USD) en las otras 7 carnes y alimentos de Orden Diaria/Líquidos. */
+  otherMajorShortages?: SecondaryWeeklyShortageItem[]
 }): {
   subject: string
   html: string
@@ -289,6 +295,7 @@ export function buildSobrantesExecutiveEmailHtml(params: {
 
   const bagsWord = isEn ? 'bags' : 'bolsas'
   const storeWordFor = (n: number) => (isEn ? (n === 1 ? 'store' : 'stores') : n === 1 ? 'tienda' : 'tiendas')
+  const sucursalWordFor = (n: number) => (n === 1 ? 'sucursal' : 'sucursales')
 
   const cleanSummaryName = (s: { storeId: number | string; storeName: string }) =>
     formatStoreDisplayName({ id: s.storeId, name: s.storeName }) || s.storeName
@@ -308,6 +315,14 @@ export function buildSobrantesExecutiveEmailHtml(params: {
   )
   const totalShortageUsd = Math.round(
     shortageStores.reduce((acc, s) => acc + Math.abs(s.cumulativeFridgeBalanceDollarStore || 0), 0)
+  )
+
+  const activeStoreIdSet = new Set(activeSummaries.map((s) => Number(s.storeId)))
+  const filteredOtherShortages = (params.otherMajorShortages || [])
+    .filter((item) => activeStoreIdSet.has(Number(item.storeId)))
+    .sort((a, b) => b.lossUsdStore - a.lossUsdStore)
+  const totalOtherShortageUsd = Math.round(
+    filteredOtherShortages.reduce((acc, o) => acc + Math.max(0, o.lossUsdStore || 0), 0)
   )
 
   const renderStoreShortageCard = (s: StoreFridgeVsToastSummary): string => {
@@ -392,17 +407,35 @@ export function buildSobrantesExecutiveEmailHtml(params: {
   // 1. Sección principal: SOLO sucursales con faltante
   let shortageSectionsHtml = ''
   if (shortageStores.length === 0) {
-    shortageSectionsHtml = `<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:14px 16px;text-align:center;color:#065F46;font-size:14px;font-weight:800;margin-bottom:16px;">
-      ${
-        isSingleSupervisorView
-          ? isEn
-            ? '✅ None of your stores had a shortage this week.'
-            : '✅ Ninguna de tus sucursales tuvo faltante esta semana.'
-          : isEn
-            ? '✅ No stores had a shortage this week.'
-            : '✅ Ninguna sucursal tuvo faltante esta semana.'
-      }
-    </div>`
+    if (filteredOtherShortages.length > 0) {
+      const otherLabelEn =
+        filteredOtherShortages.length === 1 ? 'other major shortage' : 'other major shortages'
+      const otherLabelEs =
+        filteredOtherShortages.length === 1 ? 'otra fuga fuerte' : 'otras fugas fuertes'
+      shortageSectionsHtml = `<div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:14px 16px;text-align:center;color:#92400E;font-size:14px;font-weight:800;margin-bottom:16px;">
+        ${
+          isSingleSupervisorView
+            ? isEn
+              ? `✅ ${escapeHtml(displayIngredient)} on track in your stores — ⚠️ ${filteredOtherShortages.length} ${otherLabelEn} (&gt;= $150) flagged below.`
+              : `✅ ${escapeHtml(displayIngredient)} en regla en tus sucursales — ⚠️ ${filteredOtherShortages.length} ${otherLabelEs} (&gt;= $150) abajo.`
+            : isEn
+              ? `✅ ${escapeHtml(displayIngredient)} on track across stores — ⚠️ ${filteredOtherShortages.length} ${otherLabelEn} (&gt;= $150) flagged below.`
+              : `✅ ${escapeHtml(displayIngredient)} en regla en las sucursales — ⚠️ ${filteredOtherShortages.length} ${otherLabelEs} (&gt;= $150) abajo.`
+        }
+      </div>`
+    } else {
+      shortageSectionsHtml = `<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:14px 16px;text-align:center;color:#065F46;font-size:14px;font-weight:800;margin-bottom:16px;">
+        ${
+          isSingleSupervisorView
+            ? isEn
+              ? '✅ None of your stores had a shortage this week.'
+              : '✅ Ninguna de tus sucursales tuvo faltante esta semana.'
+            : isEn
+              ? '✅ No stores had a shortage this week.'
+              : '✅ Ninguna sucursal tuvo faltante esta semana.'
+        }
+      </div>`
+    }
   } else if (isSingleSupervisorView) {
     const ordered = [...shortageStores].sort((a, b) => {
       const diff = (a.cumulativeFridgeBalanceBags ?? 0) - (b.cumulativeFridgeBalanceBags ?? 0)
@@ -533,21 +566,36 @@ export function buildSobrantesExecutiveEmailHtml(params: {
         </div>`
       : ''
 
+  const otherSubjectTag =
+    filteredOtherShortages.length > 0
+      ? isEn
+        ? `${displayIngredient} on track · ⚠️ ${filteredOtherShortages.length} ${filteredOtherShortages.length === 1 ? 'other shortage' : 'other shortages'} (-$${totalOtherShortageUsd.toLocaleString('en-US')})`
+        : `${displayIngredient} en regla · ⚠️ ${filteredOtherShortages.length} ${filteredOtherShortages.length === 1 ? 'otra fuga' : 'otras fugas'} (-$${totalOtherShortageUsd.toLocaleString('en-US')})`
+      : null
+
   const subject = isSingleSupervisorView
     ? shortageStores.length > 0
       ? isEn
         ? `📦 Weekly Leftovers — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} short (-$${totalShortageUsd.toLocaleString('en-US')})`
         : `📦 Sobrantes Semanales — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} con faltante (-$${totalShortageUsd.toLocaleString('en-US')})`
-      : isEn
-        ? `📦 Weekly Leftovers — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${storeWordFor(okStores.length)} on track`
-        : `📦 Sobrantes Semanales — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${okStores.length === 1 ? 'sucursal' : 'sucursales'} en regla`
+      : otherSubjectTag
+        ? isEn
+          ? `📦 Weekly Leftovers — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
+          : `📦 Sobrantes Semanales — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
+        : isEn
+          ? `📦 Weekly Leftovers — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${storeWordFor(okStores.length)} on track`
+          : `📦 Sobrantes Semanales — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${sucursalWordFor(okStores.length)} en regla`
     : shortageStores.length > 0
       ? isEn
         ? `📦 Weekly Leftovers Summary (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} short (-$${totalShortageUsd.toLocaleString('en-US')})`
         : `📦 Resumen Semanal de Sobrantes (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} con faltante (-$${totalShortageUsd.toLocaleString('en-US')})`
-      : isEn
-        ? `📦 Weekly Leftovers Summary (${displayIngredient} · ${rangeLabel}): ${okStores.length} stores on track`
-        : `📦 Resumen Semanal de Sobrantes (${displayIngredient} · ${rangeLabel}): ${okStores.length} sucursales en regla`
+      : otherSubjectTag
+        ? isEn
+          ? `📦 Weekly Leftovers Summary (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
+          : `📦 Resumen Semanal de Sobrantes (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
+        : isEn
+          ? `📦 Weekly Leftovers Summary (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${storeWordFor(okStores.length)} on track`
+          : `📦 Resumen Semanal de Sobrantes (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${sucursalWordFor(okStores.length)} en regla`
 
   const headerKicker = isSingleSupervisorView
     ? isEn
@@ -564,6 +612,56 @@ export function buildSobrantesExecutiveEmailHtml(params: {
     : isEn
       ? `Week of ${rangeLabel} · Toast Sales vs. Logged Leftovers`
       : `Semana del ${rangeLabel} · Ventas Toast vs. Sobrante Capturado`
+
+  // 2.5 Bloque compacto de Otras Fugas Fuertes (>= $150 USD en otras 7 carnes y alimentos Orden Diaria/Líquidos)
+  const otherCap = isSingleSupervisorView ? 8 : 12
+  const visibleOtherShortages = filteredOtherShortages.slice(0, otherCap)
+  const hiddenOtherCount = Math.max(0, filteredOtherShortages.length - visibleOtherShortages.length)
+
+  const otherMajorShortagesHtml =
+    visibleOtherShortages.length === 0
+      ? ''
+      : `<div style="margin:16px 0;border:1px solid #FDE68A;border-radius:10px;overflow:hidden;">
+          <div style="background:#FFFBEB;padding:9px 12px;border-bottom:1px solid #FDE68A;">
+            <table width="100%" cellpadding="0" cellspacing="0"><tr>
+              <td style="font-size:13px;font-weight:900;color:#92400E;">${
+                isEn
+                  ? '⚠️ Other Major Shortages (>= $150 · Meats &amp; Food Items)'
+                  : '⚠️ Otras Fugas Fuertes de la Semana (>= $150 · Carnes y Alimentos)'
+              }</td>
+              <td style="text-align:right;font-size:11px;font-weight:800;color:#B45309;">${filteredOtherShortages.length} ${
+                isEn ? (filteredOtherShortages.length === 1 ? 'alert' : 'alerts') : filteredOtherShortages.length === 1 ? 'alerta' : 'alertas'
+              }</td>
+            </tr></table>
+          </div>
+          <table class="dt" width="100%" cellpadding="0" cellspacing="0">
+            <thead><tr>
+              <th class="tl">${isEn ? 'Store · Item' : 'Sucursal · Producto'}</th>
+              <th class="tc">${isEn ? 'Exp / Used' : 'Esp / Usó'}</th>
+              <th class="tr">${isEn ? 'Shortage' : 'Faltante'}</th>
+              <th class="tr">${isEn ? 'Cost' : 'Costo'}</th>
+            </tr></thead>
+            <tbody>${visibleOtherShortages
+              .map((o) => {
+                const itemLabel = isEn ? o.itemNameEn : o.itemName
+                const unitLbl = isEn ? o.unitLabelEn : o.unitLabelEs
+                const modeHint =
+                  o.kind === 'salsabar'
+                    ? ` <span class="dn">(${isEn ? 'vs baseline' : 'vs ritmo'})</span>`
+                    : ''
+                return `<tr class="r-anm"><td class="dlb">${escapeHtml(o.storeName)} · <span style="font-weight:700;color:#374151;">${escapeHtml(itemLabel)}</span>${modeHint}</td><td class="dc">${formatBags1(o.expectedUnits)} / ${formatBags1(o.actualUnits)}</td><td class="dr"><span class="ca">-${formatBags1(o.missingUnits)} ${escapeHtml(unitLbl)} (+${o.excessPct}%)</span></td><td class="dr"><span class="cd">-$${o.lossUsdStore.toLocaleString('en-US')}</span></td></tr>`
+              })
+              .join('')}</tbody>
+          </table>${
+            hiddenOtherCount > 0
+              ? `<div style="background:#FFFBEB;padding:6px 12px;font-size:11px;color:#92400E;border-top:1px solid #FDE68A;">+${hiddenOtherCount} ${
+                  isEn
+                    ? `${hiddenOtherCount === 1 ? 'more item' : 'more items'} in the Variance AvT panel.`
+                    : `${hiddenOtherCount === 1 ? 'producto adicional' : 'productos adicionales'} en el panel de Varianza AvT.`
+                }</div>`
+              : ''
+          }
+        </div>`
 
   const shortageHeading = isSingleSupervisorView
     ? isEn
@@ -620,6 +718,8 @@ export function buildSobrantesExecutiveEmailHtml(params: {
 
           <div style="font-size:14px;font-weight:900;color:#111827;margin-bottom:10px;">${escapeHtml(shortageHeading)}</div>
           ${shortageSectionsHtml}
+
+          ${otherMajorShortagesHtml}
 
           ${uncountedSectionHtml}
 
@@ -678,10 +778,14 @@ export async function sendSobrantesExecutiveDigest(params: {
   lang?: SobrantesEmailLang
   scopedSupervisorName?: string | null
   scopedStoreSummaries?: StoreFridgeVsToastSummary[]
+  otherMajorShortages?: SecondaryWeeklyShortageItem[]
   cc?: string[]
   bcc?: string[]
 }) {
   const recipientCheck = validateWeeklyDigestTestTo(params.rawTestTo)
+  if (!recipientCheck.valid) {
+    throw new Error(recipientCheck.error || 'Correo corporativo inválido en test_to')
+  }
   const targetEmail = recipientCheck.email || CARLOS_EXEC_EMAIL
   const resolvedLang = resolveSobrantesEmailLang(targetEmail, params.lang)
   const built = buildSobrantesExecutiveEmailHtml({
@@ -743,6 +847,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
   dryRun?: boolean
   alreadySentScopes?: Set<string>
   forceResend?: boolean
+  otherMajorShortages?: SecondaryWeeklyShortageItem[]
 }): Promise<{
   dispatches: SupervisorWeeklyDispatchItem[]
   sentScopes: string[]
@@ -765,10 +870,13 @@ export async function sendWeeklySobrantesFullDistribution(params: {
 
   const supEmailById = new Map<number, { email: string; name: string }>()
   if (supervisorIds.length > 0) {
-    const { data: supUsers } = await supabase
+    const { data: supUsers, error: supUsersErr } = await supabase
       .from('users')
       .select('id, full_name, email, google_email_connected, is_active')
       .in('id', supervisorIds)
+    if (supUsersErr) {
+      throw new Error(`Error consultando correos de supervisores en users: ${supUsersErr.message}`)
+    }
     for (const u of supUsers || []) {
       if (u.is_active === false) continue
       const email = normalizeCorporateEmail(u.google_email_connected || u.email)
@@ -825,6 +933,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
       lang,
       scopedSupervisorName: grp.supervisorName,
       scopedStoreSummaries: grp.stores,
+      otherMajorShortages: params.otherMajorShortages,
     })
 
     if (!forceResend && alreadySent.has(scopeKey)) {
@@ -931,6 +1040,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
       meter,
       recipientEmail: execTo,
       lang: 'es',
+      otherMajorShortages: params.otherMajorShortages,
     })
 
     if (!forceResend && alreadySent.has(scopeKey)) {

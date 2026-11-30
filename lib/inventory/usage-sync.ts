@@ -34,6 +34,7 @@
  *     (`guid -> name`) con conteo agrupado `quantity` y fallback parentético para sub-tacos de `Taco Plate`;
  *     (2) Tickets sintéticos agrupados por canal real `diningOptionName: p.group_name || 'To Go'` en vez de `'Take Out'` fijo;
  *     (3) Paginación `.range()` en catálogos y filtro de empaque por canal en Stage B sin inflación `qtySold²`.
+ *   - [2026-11-30] Paridad de fallback Drive-Thru → Takeout en modificadores Stage B (`modHasExplicitDt` validado contra `inventoryItemsMap`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -503,29 +504,62 @@ export async function syncDailyInventoryUsage(
   }
 
   // B) Fallback para insumos/ingredientes adicionales que tengan receta directa en DB pero no estén en el motor de bodega
-  const matchesChannelType = (recipeType: string, groupName?: string) => {
-    if (!recipeType || !recipeType.startsWith('cogs_')) return true
-    const doLower = (groupName && groupName !== 'Uncategorized' ? groupName : 'To Go').toLowerCase()
-    const isDineIn = doLower.includes('here') || doLower.includes('dine')
-    const isDelivery = doLower.includes('uber') || doLower.includes('door') || doLower.includes('grub') || doLower.includes('delivery')
-    const isTakeout = !isDineIn && !isDelivery
-    if (recipeType === 'cogs_dine_in') return isDineIn
-    if (recipeType === 'cogs_delivery') return isDelivery
-    if (recipeType === 'cogs_takeout') return isTakeout
-    return true
+  const {
+    applyBurritoCutInHalfFoilReduction,
+    computeBurritoCutInHalfContext,
+    getBurritoCutInHalfWaxQtyPerUnit,
+    resolveCogsTypeForDiningOption,
+    WAX_EL1254_ITEM_ID,
+  } = await import('@/lib/inventory/recipe-channels')
+  const matchesChannelType = (recipeType: string, groupName?: string, recipeHasExplicitDt?: boolean) => {
+    const normalizedType = String(recipeType || '').trim().toLowerCase()
+    if (!normalizedType || !normalizedType.startsWith('cogs_')) return true
+    const resolved = resolveCogsTypeForDiningOption(groupName)
+    const effective = resolved === 'cogs_drive_thru' && !recipeHasExplicitDt ? 'cogs_takeout' : resolved
+    return normalizedType === effective
   }
 
   for (const pmixItem of pmixItems) {
     const qtySold = pmixItem.quantity || 0
     if (qtySold <= 0) continue
 
+    const burritoCut = computeBurritoCutInHalfContext({
+      itemName: pmixItem.name,
+      quantity: qtySold,
+      modifierGuids: pmixItem.modifier_guids,
+      menuItemNameByGuid: menuItemNameMap,
+      hasModifierWaxCogs: (g) => {
+        const mIngs = recipeMap.get(g) || []
+        const mHasDt = mIngs.some(
+          (x: any) =>
+            String(x.type || '').trim().toLowerCase() === 'cogs_drive_thru' &&
+            inventoryItemsMap.has(x.inventory_item_id)
+        )
+        return mIngs.some(
+          (x: any) =>
+            x.inventory_item_id === WAX_EL1254_ITEM_ID &&
+            String(x.type || '').trim().toLowerCase().startsWith('cogs_') &&
+            matchesChannelType(x.type || 'food', pmixItem.group_name, mHasDt)
+        )
+      },
+    })
+
     const dbIngredients = recipeMap.get(pmixItem.guid)
     if (dbIngredients && dbIngredients.length > 0) {
-      for (const ing of dbIngredients) {
+      const recipeHasExplicitDt = dbIngredients.some(
+        (x: any) =>
+          String(x.type || '').trim().toLowerCase() === 'cogs_drive_thru' &&
+          inventoryItemsMap.has(x.inventory_item_id)
+      )
+      const effectiveDbIngredients =
+        burritoCut.cutInHalfShare > 0
+          ? applyBurritoCutInHalfFoilReduction(dbIngredients, burritoCut.cutInHalfShare)
+          : dbIngredients
+      for (const ing of effectiveDbIngredients) {
         if (codexHandledItemIds.has(ing.inventory_item_id)) continue
 
         const recipeType = ing.type || 'food'
-        if (!matchesChannelType(recipeType, pmixItem.group_name)) continue
+        if (!matchesChannelType(recipeType, pmixItem.group_name, recipeHasExplicitDt)) continue
 
         const item = inventoryItemsMap.get(ing.inventory_item_id)
         if (!item) continue
@@ -561,11 +595,16 @@ export async function syncDailyInventoryUsage(
         const modIngredients = recipeMap.get(modGuid)
         if (!modIngredients || modIngredients.length === 0) continue
 
+        const modHasExplicitDt = modIngredients.some(
+          (x: any) =>
+            String(x.type || '').trim().toLowerCase() === 'cogs_drive_thru' &&
+            inventoryItemsMap.has(x.inventory_item_id)
+        )
         for (const modIng of modIngredients) {
           if (codexHandledItemIds.has(modIng.inventory_item_id)) continue
 
           const modRecipeType = modIng.type || 'food'
-          if (!matchesChannelType(modRecipeType, pmixItem.group_name)) continue
+          if (!matchesChannelType(modRecipeType, pmixItem.group_name, modHasExplicitDt)) continue
 
           const modItem = inventoryItemsMap.get(modIng.inventory_item_id)
           if (!modItem) continue
@@ -587,6 +626,25 @@ export async function syncDailyInventoryUsage(
 
           const current = usageAccumulator.get(modItem.id) || 0
           usageAccumulator.set(modItem.id, current + itemUsage)
+        }
+      }
+    }
+
+    // Fallback WAX (EL1254) si "Partido en Dos" / "Cut in Half" vino en el nombre sin modifier GUID cubierto
+    if (burritoCut.fallbackWaxUnits > 0 && !codexHandledItemIds.has(WAX_EL1254_ITEM_ID)) {
+      const waxItem = inventoryItemsMap.get(WAX_EL1254_ITEM_ID)
+      if (waxItem) {
+        const waxQtyPerUnit = getBurritoCutInHalfWaxQtyPerUnit(pmixItem.group_name)
+        const waxType = resolveCogsTypeForDiningOption(pmixItem.group_name)
+        const rawWax = calculateRawUsage(waxQtyPerUnit, 'pza', waxItem.yield_percent || 100, waxType)
+        const waxUsage = calculateInventoryUsage(
+          rawWax.quantity * burritoCut.fallbackWaxUnits,
+          rawWax.unit,
+          waxItem.unit_type || 'pza',
+          waxItem.quantity_per_unit
+        )
+        if (waxUsage > 0) {
+          usageAccumulator.set(WAX_EL1254_ITEM_ID, (usageAccumulator.get(WAX_EL1254_ITEM_ID) || 0) + waxUsage)
         }
       }
     }

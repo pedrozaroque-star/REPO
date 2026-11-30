@@ -206,6 +206,7 @@ export async function GET(request: Request) {
 
                             const row: Record<string, any> = {
                                 business_date: dateStr,
+                                store_id: matchedStore?.external_id || a.store_id || null,
                                 item_name: labeledItemName,
                                 toast_item_guid: a.guid || a.toast_guid || null,
                                 food_cost_percent: Number(Number(a.food_cost_percent || 0).toFixed(2)),

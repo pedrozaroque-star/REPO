@@ -50,6 +50,9 @@
  *        específicos (`Jamaica`/`Piña`/`Tamarindo` o `Drive Thru`/`Delivery`) 1:1 en su sabor exacto.
  *     2) `Taco Plate` con `Double Meat` (`+1.5 oz` × 3 = `+4.5 oz`) y/o `Carne Dorada` (`+0.4 oz` × 3 = `+1.2 oz`).
  *     3) Modificador `No Queso Fresco` (`88c87efd...`) descuenta `-1 pza` de `029W` en platillos con `029W`.
+ *   - [2026-11-30] Regla `Burrito Partido en Dos` / `Cut in Half`: en todos los Burritos, sustituye el aluminio
+ *     `721PR` (`c037c42a...`) de la receta base por papel WAX `EL1254` (`1×` For Here, `2×` To Go/Drive Thru/Delivery)
+ *     usando el helper compartido en `lib/inventory/recipe-channels.ts`, sin doble cobro ni doble conteo de WAX.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getProductMix } from '@/lib/toast-pmix'
@@ -58,6 +61,13 @@ import { calculateRecipeCost } from '@/lib/inventory/costs'
 import { normalizeToLbs } from '@/lib/inventory/conversions'
 import { buildPartyTrayVirtualIngredients, isPartyTrayMenuItem } from '@/lib/inventory/party-tray-guidelines'
 import { ACTIVE_PROTEIN_IDS, detectNonGrillSideProteinKind, parseProteinAllocation } from '@/lib/inventory/meat-allocation'
+import {
+    applyBurritoCutInHalfFoilReduction,
+    computeBurritoCutInHalfContext,
+    getBurritoCutInHalfWaxQtyPerUnit,
+    resolveCogsTypeForDiningOption,
+    WAX_EL1254_ITEM_ID,
+} from '@/lib/inventory/recipe-channels'
 import {
     addDaysIso,
     buildLAInstant,
@@ -683,6 +693,44 @@ async function computeFoodCostReport(params: {
                 }
             }
 
+            // Regla "Burrito Partido en Dos / Cut in Half":
+            // Sustituye el papel aluminio 721PR de la receta base por papel WAX EL1254
+            // (1× EL1254 For Here, 2× EL1254 To Go / Drive Thru / Delivery) sin doble cobro.
+            const burritoCutCtx =
+                !isPartyTray && !skipModCostCalculation && recipeForCost
+                    ? computeBurritoCutInHalfContext({
+                          itemName: item.name,
+                          quantity: item.quantity,
+                          modifierGuids: item.modifier_guids,
+                          menuItemNameByGuid,
+                          hasModifierWaxCogs: (g) => {
+                              const mr = recipeMap.get(g)
+                              if (!mr) return false
+                              const resolvedCh = resolveCogsTypeForDiningOption(channelName)
+                              const hasExplicitDt = mr.ingredients.some(
+                                  (ing) => String(ing.type || '').trim().toLowerCase() === 'cogs_drive_thru'
+                              )
+                              const effCh =
+                                  resolvedCh === 'cogs_drive_thru' && !hasExplicitDt ? 'cogs_takeout' : resolvedCh
+                              return mr.ingredients.some(
+                                  (ing) =>
+                                      ing.inventory_item_id === WAX_EL1254_ITEM_ID &&
+                                      String(ing.type || '').trim().toLowerCase() === effCh
+                              )
+                          },
+                      })
+                    : { cutInHalfUnits: 0, cutInHalfShare: 0, fallbackWaxUnits: 0 }
+
+            if (recipeForCost && burritoCutCtx.cutInHalfShare > 0) {
+                recipeForCost = {
+                    ...recipeForCost,
+                    ingredients: applyBurritoCutInHalfFoilReduction(
+                        recipeForCost.ingredients,
+                        burritoCutCtx.cutInHalfShare
+                    ),
+                }
+            }
+
             // 1. Calculate base recipe unit cost (both foodCost and channel-filtered packagingCost)
             if (recipeForCost) {
                 const costResult = calculateRecipeCost(recipeForCost as Recipe, inventoryData as InventoryItem[], channelName, inventoryItemMap)
@@ -998,6 +1046,32 @@ async function computeFoodCostReport(params: {
                     )
                     totalModFoodCost -= qfUnitRes.foodCost * cappedNoQf
                 }
+            }
+
+            // 3d. Fallback papel WAX (EL1254) para Burrito "Partido en Dos" / "Cut in Half" cuando Toast
+            //     lo reporta solo en el texto del platillo (sin modifier GUID cubierto por EL1254).
+            if (!skipModCostCalculation && burritoCutCtx.fallbackWaxUnits > 0) {
+                const waxCogsType = resolveCogsTypeForDiningOption(channelName)
+                const waxQtyPerUnit = getBurritoCutInHalfWaxQtyPerUnit(channelName)
+                const waxUnitRes = calculateRecipeCost(
+                    {
+                        id: 'burrito-cut-in-half-wax-fallback',
+                        toast_menu_item_guid: item.guid,
+                        ingredients: [
+                            {
+                                inventory_item_id: WAX_EL1254_ITEM_ID,
+                                quantity: waxQtyPerUnit,
+                                unit: 'pza',
+                                type: waxCogsType,
+                            },
+                        ],
+                    },
+                    inventoryData as InventoryItem[],
+                    channelName,
+                    inventoryItemMap
+                )
+                totalModPackagingCost += waxUnitRes.packagingCost * burritoCutCtx.fallbackWaxUnits
+                missingPrices += waxUnitRes.missingPrices
             }
 
             const foodCost = Number(Math.max(0, totalBaseFoodCost + totalModFoodCost).toFixed(4))
