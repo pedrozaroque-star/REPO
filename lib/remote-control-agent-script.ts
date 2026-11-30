@@ -821,8 +821,9 @@ function Invoke-RemoteCommand {
                 }
                 Set-Content -Path $ScriptPath -Value $newSource -Encoding UTF8
                 Send-CommandAck -CommandId $cmdId -Status 'succeeded' -ExitCode 0 -Output 'Agente actualizado exitosamente. Reiniciando servicio local...'
+                try { $agentMutex.ReleaseMutex() } catch {}
+                try { $agentMutex.Dispose() } catch {}
                 Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $ScriptPath)
-                $agentMutex.ReleaseMutex()
                 exit 0
             }
             'start_screen_session' {
