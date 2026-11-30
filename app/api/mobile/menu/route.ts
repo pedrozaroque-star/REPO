@@ -21,7 +21,7 @@
  * - Normaliza nombres de categorías de DoorDash Storefront (ej. `"Tacos (In Store)"` -> `"Tacos"`) y cruza contra
  *   la categoría canónica de `app_menu_cache` para que `Menu2` (`buildCompactedMenuSections`) compacte el 100%
  *   de platillos y bebidas sin pérdida.
- * - 2026-11-19 (Paquete 2A): Agregado `Cache-Control: public, s-maxage=300, stale-while-revalidate=600` en respuestas 200 de solo lectura (sin campos por usuario).
+ * - [2026-11-30] Wave 1A: `dynamic = 'force-dynamic'`, `maxDuration = 30`, validación estricta de `storeId` (`/^\d+$/`) y `channel` (`PICKUP`|`DELIVERY`), más `.limit(500)` defensivo.
  */
 
 import { type NextRequest, NextResponse } from 'next/server'
@@ -37,6 +37,9 @@ import {
   type StorefrontMenu,
 } from '@/lib/storefront/order-session-contract'
 import { corsResponse, jsonOk, jsonError, PUBLIC_CACHE_HEADERS } from '../_helpers'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 export interface ModifierOption {
   guid: string
@@ -235,11 +238,16 @@ export function buildStorefrontHydratedCatalog(
 export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
     const { searchParams } = new URL(request.url)
-    const storeIdParam = searchParams.get('storeId')
-    const channelParam = (searchParams.get('channel') || 'PICKUP').toUpperCase()
+    const storeIdParam = (searchParams.get('storeId') || '').trim()
+    const rawChannel = (searchParams.get('channel') || 'PICKUP').trim().toUpperCase()
+    const channelParam: 'PICKUP' | 'DELIVERY' = rawChannel === 'DELIVERY' ? 'DELIVERY' : 'PICKUP'
 
     if (!storeIdParam) {
       return jsonError('El parámetro storeId es requerido', 400)
+    }
+
+    if (!/^\d{1,4}$/.test(storeIdParam)) {
+      return jsonError('storeId debe ser un número entero positivo', 400)
     }
 
     const storeId = parseInt(storeIdParam, 10)
@@ -247,8 +255,6 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       return jsonError('storeId debe ser un número entero positivo', 400)
     }
 
-    // Ordenar estrictamente por last_synced ASC (que codifica la secuencia exacta de Toast Online Ordering:
-    // Online Menu -> Online Drinks -> Desayunos (Toast), respetando el orden de grupos e ítems de Toast)
     const { data, error } = await supabaseAdmin
       .from('app_menu_cache')
       .select(MENU_SELECT)
@@ -256,6 +262,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       .eq('is_available', true)
       .order('last_synced', { ascending: true })
       .order('id', { ascending: true })
+      .limit(500)
 
     if (error) {
       console.error('❌ [mobile/menu] Error al consultar menú:', error.message)
@@ -264,10 +271,6 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
     const rows = (data ?? []) as MenuCacheRow[]
 
-    // Si el flujo de sesiones DoorDash Storefront está activo y el proveedor autoriza la lectura
-    // del menú de la sucursal (`GET /storefront/api/v1/stores/{store_id}/menus`), hidratamos el
-    // catálogo con los IDs autoritativos de Storefront (`menu.id`, `item.id`, `extra.id`, `option.id`)
-    // preservando la fotografía y categoría canónica de `app_menu_cache`.
     if (isStorefrontOrderSessionEnabled()) {
       const storeMapping = getDoorDashStoreMapping(storeId)
       const token = storeMapping ? generateDoorDashAuthToken() : null

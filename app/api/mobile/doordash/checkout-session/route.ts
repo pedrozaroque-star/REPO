@@ -5,28 +5,25 @@
  * (`action: 'quote'`) claramente marcada como sandbox.
  *
  * @businessRules
- * - Requiere usuario autenticado (Bearer de Supabase Auth, `getAuthUser`).
- * - Límite de frecuencia por usuario+IP (mejor esfuerzo en memoria) y tamaño máximo de cuerpo (64 KB).
+ * - Requiere estrictamente usuario autenticado (Bearer JWT válido de Supabase Auth vía `getAuthUser`).
+ *   PROHIBIDO aceptar `X-Gavilan-Client` sin sesión autenticada como sustituto de autorización.
+ * - Límite de frecuencia acotado por usuario Y por IP confiable (`x-vercel-forwarded-for` / `x-real-ip`)
+ *   y tamaño máximo de cuerpo (64 KB).
  * - Esquema estricto (`parseCheckoutRequest`): cantidades enteras 1..25, ≤40 líneas, IDs seguros, textos acotados.
  *   Precios/totales enviados por el cliente se ignoran: solo cuentan los precios del menú Storefront autorizado.
  * - `checkoutUrl` SOLO se devuelve cuando DoorDash creó la sesión (`order_session_id` + URL HTTPS en host permitido
  *   que no es la página principal de la tienda). En cualquier otro caso: `ok:false` + `code` + HTTP 4xx/5xx, sin URL.
- * - Idempotencia: la misma `idempotencyKey` del mismo usuario devuelve la misma sesión durante 10 minutos
- *   (evita sesiones duplicadas por doble toque o reintento). No se reintenta el POST a DoorDash.
- * - No se solicita repartidor por Drive: el checkout de Storefront gestiona el reparto (evita entregas duplicadas).
+ * - Idempotencia acotada (`MAX_IDEMPOTENCY_ENTRIES = 2000`, TTL 10 min): la misma `idempotencyKey` del mismo usuario
+ *   devuelve la misma sesión sin duplicar POST a DoorDash.
  *
  * @dataFlow
- * - Menu2 → POST (Bearer) → `parseCheckoutRequest` → `createStorefrontOrderSession` (lib/doordash-storefront.ts)
+ * - Menu2 → POST (Bearer JWT) → `parseCheckoutRequest` → `createStorefrontOrderSession` (lib/doordash-storefront.ts)
  *   → `{ ok, orderSessionId, checkoutUrl, storeId, fulfillmentType }` | `{ ok:false, code, error }`.
  *
  * @notes
- * - 2026-10-16: reescrito. Antes devolvía `ok:true` con la página principal de la tienda cuando DoorDash respondía
- *   403, no validaba nada, confiaba en precios del cliente (y sumaba modificadores dos veces) y era público.
- * - Integración productiva deshabilitada por defecto (`STOREFRONT_ORDER_SESSION_ENABLED` ≠ 'true').
- * - Logs: solo códigos y estados HTTP; nunca tokens, teléfonos, direcciones ni cuerpos de error del proveedor.
+ * - [2026-11-30] Wave 1A: `dynamic = 'force-dynamic'`, `maxDuration = 30`, eliminación del bypass no autenticado vía `X-Gavilan-Client`, doble límite por usuario+IP confiable y tope `MAX_IDEMPOTENCY_ENTRIES = 2000`.
  */
 
-import { createHash } from 'crypto'
 import { type NextRequest, NextResponse } from 'next/server'
 import { corsResponse, jsonOk, jsonError, getAuthUser, isAuthSuccess } from '../../_helpers'
 import {
@@ -39,8 +36,13 @@ import { CHECKOUT_LIMITS, parseCheckoutRequest } from '@/lib/storefront/order-se
 import { checkRateLimit, getClientIp } from '@/lib/storefront/rate-limit'
 import type { DoorDashAddress } from '@/lib/doordash-drive'
 
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
 const RATE_LIMIT_PER_MINUTE = 10
+const IP_RATE_LIMIT_PER_MINUTE = 20
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000
+const MAX_IDEMPOTENCY_ENTRIES = 2000
 
 interface CachedSession {
   expiresAt: number
@@ -48,8 +50,15 @@ interface CachedSession {
 }
 const idempotencyCache = new Map<string, CachedSession>()
 
-function sweepIdempotency(now: number): void {
-  for (const [k, v] of idempotencyCache) if (v.expiresAt <= now) idempotencyCache.delete(k)
+function sweepAndCapIdempotency(now: number): void {
+  for (const [k, v] of idempotencyCache) {
+    if (v.expiresAt <= now) idempotencyCache.delete(k)
+  }
+  while (idempotencyCache.size >= MAX_IDEMPOTENCY_ENTRIES) {
+    const oldest = idempotencyCache.keys().next().value
+    if (oldest === undefined) break
+    idempotencyCache.delete(oldest)
+  }
 }
 
 /** Mensajes de cliente bilingües y breves; el detalle técnico queda en logs del servidor. */
@@ -114,11 +123,11 @@ async function readJsonBody(
   request: NextRequest
 ): Promise<{ ok: true; body: unknown } | { ok: false; status: number; code: string; message: string }> {
   const declared = Number(request.headers.get('content-length') || '0')
-  if (declared > CHECKOUT_LIMITS.maxBodyBytes) {
+  if (Number.isFinite(declared) && declared > CHECKOUT_LIMITS.maxBodyBytes) {
     return { ok: false, status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'Request body too large' }
   }
   const text = await request.text()
-  if (text.length > CHECKOUT_LIMITS.maxBodyBytes) {
+  if (Buffer.byteLength(text, 'utf8') > CHECKOUT_LIMITS.maxBodyBytes) {
     return { ok: false, status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'Request body too large' }
   }
   try {
@@ -149,41 +158,36 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const lang = pickLang(request)
   try {
     const ip = getClientIp(request.headers)
-    const authHeader = request.headers.get('authorization')?.trim() || ''
-    const clientToken = request.headers.get('x-gavilan-client')?.trim() || ''
-
-    let callerKey = `guest:${ip}`
-    let isAuthenticatedUser = false
-
-    if (authHeader) {
-      const auth = await getAuthUser(request)
-      if (!isAuthSuccess(auth)) {
-        return jsonError(
-          lang === 'es' ? 'Sesión inválida. Inicia sesión nuevamente.' : 'Invalid session. Please sign in again.',
-          401,
-          'AUTH_REQUIRED'
-        )
-      }
-      callerKey = `user:${auth.userId}`
-      isAuthenticatedUser = true
-    } else if (!clientToken || clientToken.length < 6 || clientToken.length > 64) {
-      return jsonError(
-        lang === 'es' ? 'Inicia sesión para continuar al pago.' : 'Please sign in to continue to checkout.',
-        401,
-        'AUTH_REQUIRED'
-      )
-    } else {
-      const clientHash = createHash('sha256').update(clientToken).digest('hex').slice(0, 16)
-      callerKey = `guest:${ip}:${clientHash}`
-    }
-
-    const rl = checkRateLimit(`checkout-session:${callerKey}`, RATE_LIMIT_PER_MINUTE, 60_000)
-    if (!rl.allowed) {
+    const ipRl = checkRateLimit(`checkout-session:ip:${ip}`, IP_RATE_LIMIT_PER_MINUTE, 60_000)
+    if (!ipRl.allowed) {
       return jsonError(
         lang === 'es' ? 'Demasiados intentos. Espera un momento.' : 'Too many attempts. Please wait a moment.',
         429,
         'RATE_LIMITED',
-        { retryAfterSeconds: rl.retryAfterSeconds }
+        { retryAfterSeconds: ipRl.retryAfterSeconds }
+      )
+    }
+
+    // Autenticación obligatoria estricta (sin bypass por cabeceras de cliente no firmadas)
+    const auth = await getAuthUser(request)
+    if (!isAuthSuccess(auth)) {
+      return jsonError(
+        lang === 'es'
+          ? 'Inicia sesión para continuar al pago.'
+          : 'Please sign in to continue to checkout.',
+        401,
+        'AUTH_REQUIRED'
+      )
+    }
+
+    const callerKey = `user:${auth.userId}`
+    const userRl = checkRateLimit(`checkout-session:${callerKey}`, RATE_LIMIT_PER_MINUTE, 60_000)
+    if (!userRl.allowed) {
+      return jsonError(
+        lang === 'es' ? 'Demasiados intentos. Espera un momento.' : 'Too many attempts. Please wait a moment.',
+        429,
+        'RATE_LIMITED',
+        { retryAfterSeconds: userRl.retryAfterSeconds }
       )
     }
 
@@ -191,16 +195,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (!read.ok) return jsonError(read.message, read.status, read.code)
     const body = read.body as Record<string, unknown> | null
 
-    // ── Cotización Drive (sandbox; requiere usuario autenticado; no se usa en el checkout ni se muestra como cargo real) ──
+    // ── Cotización Drive (sandbox; usuario autenticado) ──
     if (body && body.action === 'quote') {
-      if (!isAuthenticatedUser) {
-        return jsonError(
-          lang === 'es' ? 'Autenticación requerida para cotización.' : 'Authentication required for quote.',
-          401,
-          'AUTH_REQUIRED'
-        )
-      }
-      const storeId = typeof body.storeId === 'number' ? body.storeId : NaN
+      const storeId = typeof body.storeId === 'number' && Number.isInteger(body.storeId) ? body.storeId : NaN
       const store = getDoorDashStoreMapping(storeId)
       const address = toDriveAddress(body.dropoffAddress)
       const phone = typeof body.dropoffPhoneNumber === 'string' ? body.dropoffPhoneNumber : ''
@@ -240,7 +237,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const req = parsed.value
 
     const now = Date.now()
-    sweepIdempotency(now)
+    sweepAndCapIdempotency(now)
     const idemKey = `${callerKey}:${req.idempotencyKey}`
     const cached = idempotencyCache.get(idemKey)
     if (cached && cached.expiresAt > now) {
@@ -268,6 +265,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       fulfillmentType: result.fulfillmentType,
       menuId: result.menuId,
     }
+    sweepAndCapIdempotency(now)
     idempotencyCache.set(idemKey, { expiresAt: now + IDEMPOTENCY_TTL_MS, body: responseBody })
     return jsonOk(responseBody)
   } catch (err: unknown) {

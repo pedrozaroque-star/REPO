@@ -204,7 +204,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next()
   }
 
-  // Bloqueo estricto en Edge para el laboratorio de App Clientes (/app, /app/v1, /app/v2, /ordenar)
+  // Bloqueo estricto en Edge para el laboratorio interno de App Clientes (/app, /app/v1, /app/v2; /ordenar es público)
   if (isProtectedCustomerAppLabRoute(pathname)) {
     const authHeader = request.headers.get('authorization') || request.headers.get('Authorization')
     const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.substring(7).trim() : undefined

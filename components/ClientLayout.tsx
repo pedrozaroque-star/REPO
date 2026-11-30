@@ -5,8 +5,8 @@
  * rastreador de millas de supervisores y rutas públicas sin navegación administrativa.
  * 
  * @businessRules
- * - Las rutas públicas (login, kioscos, tableros de clientes y aplicación de pedidos /app)
- *   se renderizan a pantalla completa sin elementos de administración (sidebar ni tab bar).
+ * - Las rutas públicas (login, kioscos, tableros de clientes, portal público /ordenar y páginas legales /app/{privacy,terms,support,delete-account})
+ *   se renderizan a pantalla completa sin elementos de administración (sidebar ni tab bar), mientras que el laboratorio /app, /app/v1 y /app/v2 exige sesión TEG vía ProtectedRoute.
  * - En rutas administrativas, el estado colapsado del sidebar se persiste en localStorage,
  *   excepto en `/inicio` donde inicia colapsado por defecto y se despliega al seleccionar un módulo.
  * 

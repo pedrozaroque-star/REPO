@@ -5,50 +5,44 @@
  * de Supabase Auth (`auth.users` + `public.app_users`) para Tacos Gavilan App.
  *
  * @businessRules
- * - Acepta correo electrónico (`email` / `identifier` / `phone` con `@`) o teléfono de 10 dígitos (`2135550199`) + código de 6 dígitos.
+ * - Acepta correo electrónico válido (`email` / `identifier` / `phone` con `@`, rechazando comodines `%`)
+ *   o teléfono de 10 dígitos (`2135550199`) + código de 6 dígitos.
+ * - Normaliza el identificador (correo minúsculas o teléfono de 10 dígitos) ANTES del rate limit por identificador.
  * - Verifica criptográficamente el código de 6 dígitos contra `public.app_mobile_otp_challenges` (`verifyEmailOtpAndSignIn`),
- *   bloquea tras 5 intentos fallidos (`HTTP 429 LOCKED`), crea/recupera la cuenta en `auth.users` solo tras verificación real,
- *   e invalida el challenge tras su consumo atómico emitiendo una sesión JWT real de Supabase Auth.
- * - Soporta cuentas restringidas de revisión (`APP_REVIEW_ALLOWED_PHONES`, default `2135550199`, y `reviewer@tacosgavilan.com`
- *   con código `123456` cuando `ENABLE_APP_REVIEW_TEST_ACCOUNTS !== 'false'`).
- * - Sincroniza el perfil del comensal en `public.app_users` usando el `auth.users.id` autoritativo y falla explícitamente (`500`)
- *   si la escritura de perfil falla.
+ *   bloquea tras 5 intentos fallidos (`HTTP 429 LOCKED`), emite sesión vía magiclink sin sobrescribir contraseñas en `auth.users`
+ *   (protegiendo cuentas internas de personal TEG) e invalida el challenge atómicamente.
+ * - Soporta cuentas restringidas de revisión (`APP_REVIEW_ALLOWED_PHONES` y `EXPLICIT_REVIEWER_EMAIL_ALLOWLIST`)
+ *   ÚNICAMENTE cuando `ENABLE_APP_REVIEW_TEST_ACCOUNTS !== 'false'` y, en producción, `ALLOW_REVIEWER_TEST_OTP === 'true'`.
+ * - Sincroniza el perfil en `public.app_users` usando proyección explícita (CERO `SELECT *`, CERO `.ilike`) y falla
+ *   explícitamente (`500`) ante cualquier error de reconciliación o persistencia.
  *
  * @dataFlow
- * - App Móvil POST `/api/mobile/auth/verify-otp` -> `verifyEmailOtpAndSignIn` / `supabaseAdmin.auth` -> `public.app_users` -> Retorna `session`, `token` y `user`.
+ * - App Móvil POST `/api/mobile/auth/verify-otp` -> `verifyEmailOtpAndSignIn` / `mintSupabaseSessionForEmail` -> `public.app_users` -> Retorna `session`, `token`, `refreshToken`, `userId`, `user` y `rewards`.
  *
  * @notes
  * - Normaliza `user.phone` en la respuesta para ocultar el prefijo interno `em_` cuando el usuario aún no ha registrado teléfono.
- * - Nov 2026: Endurecido sin secretos hardcodeados de respaldo, con bloqueo `429 LOCKED` y manejo estricto de errores en `app_users`.
- * - Blindaje de Seguridad (2026-11-21): rate limit acotado por IP (`x-vercel-forwarded-for` / `x-real-ip`) e identificador + comparación constante de hashes OTP mediante `crypto.timingSafeEqual`.
+ * - [2026-11-30] Wave 1A: `dynamic = 'force-dynamic'`, `maxDuration = 30`, cero `SELECT *`, cero `.ilike`, normalización de teléfono previa al rate limit, verificación estricta de errores en `reconcileLegacyAppUserToAuthId` y emisión de sesión reviewer resiliente a rotación de secretos.
  */
 
 import crypto from 'crypto'
 import { NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
 import { supabaseAdmin } from '@/lib/supabase'
-import { corsHeaders, corsResponse } from '@/app/api/mobile/_helpers'
+import { corsHeaders, corsResponse, extractTrustedClientIp } from '@/app/api/mobile/_helpers'
 import {
-  EMAIL_REGEX,
   buildUniqueEmailPhonePlaceholder,
+  createStatelessAnonAuthClient,
+  isValidMobileEmail,
+  mintSupabaseSessionForEmail,
   normalizeDisplayPhone,
+  normalizeMobileEmail,
   verifyEmailOtpAndSignIn,
 } from '@/lib/mobile-auth-email'
 
-function createEphemeralAuthClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
-  const key =
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    ''
-  return createClient(url, key, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  })
-}
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
+const APP_USER_SELECT_COLUMNS =
+  'id, phone, first_name, last_name, email, avatar_url, created_at, updated_at' as const
 
 interface AppUserProfile {
   id: string
@@ -113,7 +107,7 @@ const TIER_RANK: Record<RewardsBalance['tier'], number> = {
 }
 
 async function reconcileLegacyAppUserToAuthId(
-  legacyUser: AppUserProfile & Record<string, unknown>,
+  legacyUser: AppUserProfile,
   authUserId: string,
   opts: { verifiedPhone?: string; verifiedEmail?: string }
 ): Promise<AppUserProfile> {
@@ -122,11 +116,15 @@ async function reconcileLegacyAppUserToAuthId(
     return legacyUser
   }
 
-  const { data: existingTarget } = await supabaseAdmin
+  const { data: existingTarget, error: targetFetchErr } = await supabaseAdmin
     .from('app_users')
-    .select('*')
+    .select(APP_USER_SELECT_COLUMNS)
     .eq('id', authUserId)
     .maybeSingle()
+
+  if (targetFetchErr) {
+    throw new Error(`Error consultando perfil destino en reconciliación: ${targetFetchErr.message}`)
+  }
 
   const tempPlaceholderPhone = `mig_${legacyUserId.replace(/-/g, '').slice(0, 14)}`
   const { error: releaseErr } = await supabaseAdmin
@@ -139,8 +137,7 @@ async function reconcileLegacyAppUserToAuthId(
     .eq('id', legacyUserId)
 
   if (releaseErr) {
-    console.error('[MOBILE AUTH] Error liberando phone/email temporal en migración app_users:', releaseErr.message)
-    return legacyUser
+    throw new Error(`Error liberando campos únicos temporales en migración: ${releaseErr.message}`)
   }
 
   const resolvedPhone =
@@ -149,7 +146,7 @@ async function reconcileLegacyAppUserToAuthId(
       ? String(existingTarget.phone)
       : legacyUser.phone)
 
-  const upsertPayload: Record<string, unknown> = {
+  const upsertPayload = {
     id: authUserId,
     phone: resolvedPhone,
     first_name: existingTarget?.first_name || legacyUser.first_name || '',
@@ -159,21 +156,10 @@ async function reconcileLegacyAppUserToAuthId(
     updated_at: new Date().toISOString(),
   }
 
-  if ('wallet_balance' in legacyUser || (existingTarget && 'wallet_balance' in existingTarget)) {
-    upsertPayload.wallet_balance =
-      Number((existingTarget as Record<string, unknown> | null)?.wallet_balance || 0) +
-      Number(legacyUser.wallet_balance || 0)
-  }
-  if ('loyalty_points' in legacyUser || (existingTarget && 'loyalty_points' in existingTarget)) {
-    upsertPayload.loyalty_points =
-      Number((existingTarget as Record<string, unknown> | null)?.loyalty_points || 0) +
-      Number(legacyUser.loyalty_points || 0)
-  }
-
   const { data: targetRow, error: targetUpsertErr } = await supabaseAdmin
     .from('app_users')
     .upsert(upsertPayload, { onConflict: 'id' })
-    .select('*')
+    .select(APP_USER_SELECT_COLUMNS)
     .single()
 
   if (targetUpsertErr || !targetRow) {
@@ -186,11 +172,10 @@ async function reconcileLegacyAppUserToAuthId(
         updated_at: new Date().toISOString(),
       })
       .eq('id', legacyUserId)
-    console.error('[MOBILE AUTH] Error creando fila destino en migración app_users:', targetUpsertErr?.message)
-    return legacyUser
+    throw new Error(`Error creando fila destino en migración app_users: ${targetUpsertErr?.message || 'unknown'}`)
   }
 
-  // 1. Merge app_rewards_balances (preserving points_balance, points_accumulated, points_redeemed & highest tier)
+  // 1. Merge app_rewards_balances (preserving points & highest tier)
   const [{ data: legacyRewards }, { data: targetRewards }] = await Promise.all([
     supabaseAdmin
       .from('app_rewards_balances')
@@ -209,7 +194,7 @@ async function reconcileLegacyAppUserToAuthId(
     const tgtTier = (targetRewards?.tier as RewardsBalance['tier']) || 'BRONZE'
     const bestTier = (TIER_RANK[legTier] ?? 0) >= (TIER_RANK[tgtTier] ?? 0) ? legTier : tgtTier
 
-    await supabaseAdmin.from('app_rewards_balances').upsert(
+    const { error: rwUpsertErr } = await supabaseAdmin.from('app_rewards_balances').upsert(
       {
         user_id: authUserId,
         points_balance: Number(targetRewards?.points_balance || 0) + Number(legacyRewards.points_balance || 0),
@@ -220,26 +205,45 @@ async function reconcileLegacyAppUserToAuthId(
       },
       { onConflict: 'user_id' }
     )
-    await supabaseAdmin.from('app_rewards_balances').delete().eq('user_id', legacyUserId)
+    if (rwUpsertErr) {
+      throw new Error(`Error fusionando app_rewards_balances: ${rwUpsertErr.message}`)
+    }
+    const { error: rwDelErr } = await supabaseAdmin
+      .from('app_rewards_balances')
+      .delete()
+      .eq('user_id', legacyUserId)
+    if (rwDelErr) {
+      throw new Error(`Error limpiando saldo legacy: ${rwDelErr.message}`)
+    }
   }
 
-  // 2. Preserve rewards transactions, favorite orders, historical orders & quotes
-  await Promise.all([
+  // 2. Preserve rewards transactions, favorite orders, historical orders & quotes (concurrency = 2 batches)
+  const [txRes, favRes] = await Promise.all([
     supabaseAdmin.from('app_rewards_transactions').update({ user_id: authUserId }).eq('user_id', legacyUserId),
     supabaseAdmin.from('app_favorite_orders').update({ user_id: authUserId }).eq('user_id', legacyUserId),
+  ])
+  if (txRes.error) throw new Error(`Error migrando app_rewards_transactions: ${txRes.error.message}`)
+  if (favRes.error) throw new Error(`Error migrando app_favorite_orders: ${favRes.error.message}`)
+
+  const [ordRes, quoteRes] = await Promise.all([
     supabaseAdmin.from('app_orders').update({ user_id: authUserId }).eq('user_id', legacyUserId),
     supabaseAdmin.from('app_quotes').update({ user_id: authUserId }).eq('user_id', legacyUserId),
   ])
+  if (ordRes.error) throw new Error(`Error migrando app_orders: ${ordRes.error.message}`)
+  if (quoteRes.error) throw new Error(`Error migrando app_quotes: ${quoteRes.error.message}`)
 
-  // 3. Preserve non-conflicting carts & devices
+  // 3. Preserve non-conflicting carts & devices (app_carts has UNIQUE(user_id))
   const [{ data: legacyCarts }, { data: targetCarts }] = await Promise.all([
     supabaseAdmin.from('app_carts').select('id, store_id').eq('user_id', legacyUserId),
-    supabaseAdmin.from('app_carts').select('store_id').eq('user_id', authUserId),
+    supabaseAdmin.from('app_carts').select('id').eq('user_id', authUserId),
   ])
-  const targetCartStores = new Set((targetCarts || []).map((c: any) => String(c.store_id)))
-  for (const c of legacyCarts || []) {
-    if (!targetCartStores.has(String(c.store_id))) {
-      await supabaseAdmin.from('app_carts').update({ user_id: authUserId }).eq('id', c.id)
+  if ((!targetCarts || targetCarts.length === 0) && legacyCarts && legacyCarts.length > 0) {
+    const { error: cartMoveErr } = await supabaseAdmin
+      .from('app_carts')
+      .update({ user_id: authUserId })
+      .eq('id', legacyCarts[0].id)
+    if (cartMoveErr) {
+      console.warn('[MOBILE AUTH] Advertencia migrando app_carts:', cartMoveErr.message)
     }
   }
 
@@ -247,7 +251,7 @@ async function reconcileLegacyAppUserToAuthId(
     supabaseAdmin.from('app_devices').select('id, push_token').eq('user_id', legacyUserId),
     supabaseAdmin.from('app_devices').select('push_token').eq('user_id', authUserId),
   ])
-  const targetTokens = new Set((targetDevices || []).map((d: any) => String(d.push_token)))
+  const targetTokens = new Set((targetDevices || []).map((d: { push_token: string }) => String(d.push_token)))
   for (const d of legacyDevices || []) {
     if (!targetTokens.has(String(d.push_token))) {
       await supabaseAdmin.from('app_devices').update({ user_id: authUserId }).eq('id', d.id)
@@ -255,7 +259,10 @@ async function reconcileLegacyAppUserToAuthId(
   }
 
   // 4. Clean up empty legacy shell row after all child rows are safely re-pointed
-  await supabaseAdmin.from('app_users').delete().eq('id', legacyUserId)
+  const { error: legacyDelErr } = await supabaseAdmin.from('app_users').delete().eq('id', legacyUserId)
+  if (legacyDelErr) {
+    console.warn('[MOBILE AUTH] Advertencia eliminando fila legacy tras reconciliación:', legacyDelErr.message)
+  }
 
   return targetRow as AppUserProfile
 }
@@ -269,35 +276,11 @@ function normalizeUsPhone10(raw?: string): string {
   return digits
 }
 
-function buildReviewerCredentials(phone10: string): { email: string; password: string } {
-  const email = `app.reviewer.${phone10}@tacosgavilan.test`
-  const secretSeed =
-    process.env.MOBILE_OTP_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_JWT_SECRET
-  if (!secretSeed || !secretSeed.trim()) {
-    throw new Error('Configuración de seguridad faltante: MOBILE_OTP_SECRET / SUPABASE_SERVICE_ROLE_KEY.')
-  }
-  const hash = crypto.createHmac('sha256', secretSeed.trim()).update(`reviewer:${phone10}`).digest('hex')
-  const password = `TG!${hash.slice(0, 24)}#9a`
-  return { email, password }
-}
-
 const MAX_VERIFY_OTP_BUCKETS = 2000
 const VERIFY_OTP_IP_LIMIT = 15
 const VERIFY_OTP_IDENTIFIER_LIMIT = 6
 const VERIFY_OTP_WINDOW_MS = 10 * 60_000
 const verifyOtpBuckets = new Map<string, number[]>()
-
-function extractTrustedClientIp(headers: Headers): string {
-  const vercelFwd = headers.get('x-vercel-forwarded-for') || ''
-  const firstVercel = vercelFwd.split(',')[0]?.trim()
-  if (firstVercel) return firstVercel.slice(0, 64)
-  const realIp = headers.get('x-real-ip')?.trim()
-  if (realIp) return realIp.slice(0, 64)
-  const fwd = headers.get('x-forwarded-for') || ''
-  return fwd.split(',')[0]?.trim().slice(0, 64) || 'unknown'
-}
 
 function checkBoundedVerifyOtpLimit(key: string, limit: number): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now()
@@ -353,6 +336,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         { status: 429, headers: { ...headers, 'Retry-After': String(ipRl.retryAfterSec) } }
       )
     }
+
     let body: { email?: string; phone?: string; identifier?: string; code?: string }
     try {
       body = (await request.json()) as {
@@ -371,8 +355,8 @@ export async function POST(request: Request): Promise<NextResponse> {
       )
     }
 
-    const rawIdentifier = (body.email || body.identifier || body.phone || '').trim()
-    const code = (body.code || '').trim()
+    const rawIdentifier = String(body?.email || body?.identifier || body?.phone || '').trim()
+    const code = String(body?.code || '').trim()
 
     if (!rawIdentifier || !code) {
       return NextResponse.json<VerifyErrorResponse>(
@@ -397,7 +381,13 @@ export async function POST(request: Request): Promise<NextResponse> {
       )
     }
 
-    const idRl = checkBoundedVerifyOtpLimit(`ident:${rawIdentifier.toLowerCase().slice(0, 120)}`, VERIFY_OTP_IDENTIFIER_LIMIT)
+    const isEmailIdentifier = rawIdentifier.includes('@')
+    // Normalizar ANTES de construir la clave de rate limit para evitar bypass con formatos distintos de teléfono
+    const normalizedRateKey = isEmailIdentifier
+      ? `email:${normalizeMobileEmail(rawIdentifier).slice(0, 120)}`
+      : `phone:${normalizeUsPhone10(rawIdentifier).slice(0, 20) || rawIdentifier.toLowerCase().slice(0, 32)}`
+
+    const idRl = checkBoundedVerifyOtpLimit(`ident:${normalizedRateKey}`, VERIFY_OTP_IDENTIFIER_LIMIT)
     if (!idRl.allowed) {
       return NextResponse.json<VerifyErrorResponse>(
         {
@@ -420,9 +410,9 @@ export async function POST(request: Request): Promise<NextResponse> {
     // -------------------------------------------------------------------------
     // CASO A: Verificación por Correo Electrónico Real (Opción 1 Principal)
     // -------------------------------------------------------------------------
-    if (rawIdentifier.includes('@')) {
-      const cleanEmail = rawIdentifier.toLowerCase()
-      if (!EMAIL_REGEX.test(cleanEmail)) {
+    if (isEmailIdentifier) {
+      const cleanEmail = normalizeMobileEmail(rawIdentifier)
+      if (!isValidMobileEmail(cleanEmail)) {
         return NextResponse.json<VerifyErrorResponse>(
           {
             ok: false,
@@ -490,14 +480,12 @@ export async function POST(request: Request): Promise<NextResponse> {
           )
         }
 
-        const { email, password } = buildReviewerCredentials(phone)
-        const ephemeralAuth = createEphemeralAuthClient()
-        let signInRes = await ephemeralAuth.auth.signInWithPassword({ email, password })
-
-        if (signInRes.error || !signInRes.data.session || !signInRes.data.user) {
+        const reviewerEmail = `app.reviewer.${phone}@tacosgavilan.test`
+        let minted = await mintSupabaseSessionForEmail(reviewerEmail)
+        if (!minted.ok) {
           const { error: createAuthErr } = await supabaseAdmin.auth.admin.createUser({
-            email,
-            password,
+            email: reviewerEmail,
+            password: `TG!${crypto.randomBytes(24).toString('hex')}#9a`,
             email_confirm: true,
             user_metadata: { phone, is_app_reviewer: true },
           })
@@ -505,28 +493,39 @@ export async function POST(request: Request): Promise<NextResponse> {
           if (createAuthErr && !createAuthErr.message.toLowerCase().includes('already')) {
             console.error('[MOBILE AUTH] Error creando usuario reviewer:', createAuthErr.message)
             return NextResponse.json<VerifyErrorResponse>(
-              { ok: false, error: 'Error al crear sesión de revisión. Intenta de nuevo.' },
+              {
+                ok: false,
+                error: isEn
+                  ? 'Could not create reviewer session. Please try again.'
+                  : 'Error al crear sesión de revisión. Intenta de nuevo.',
+              },
               { status: 500, headers }
             )
           }
 
-          signInRes = await ephemeralAuth.auth.signInWithPassword({ email, password })
+          minted = await mintSupabaseSessionForEmail(reviewerEmail)
         }
 
-        if (signInRes.error || !signInRes.data.session || !signInRes.data.user) {
+        if (!minted.ok) {
+          console.error('[MOBILE AUTH] Error emitiendo sesión reviewer:', minted.error)
           return NextResponse.json<VerifyErrorResponse>(
-            { ok: false, error: 'Error al iniciar sesión de revisión. Intenta de nuevo.' },
+            {
+              ok: false,
+              error: isEn
+                ? 'Could not sign into reviewer account. Please try again.'
+                : 'Error al iniciar sesión de revisión. Intenta de nuevo.',
+            },
             { status: 500, headers }
           )
         }
 
-        authUserId = signInRes.data.user.id
-        accessToken = signInRes.data.session.access_token
-        refreshToken = signInRes.data.session.refresh_token
-        expiresAt = signInRes.data.session.expires_at
+        authUserId = minted.authUserId
+        accessToken = minted.accessToken
+        refreshToken = minted.refreshToken
+        expiresAt = minted.expiresAt
       } else {
         const phoneE164 = `+1${phone}`
-        const ephemeralAuth = createEphemeralAuthClient()
+        const ephemeralAuth = createStatelessAnonAuthClient()
         const { data: verifyData, error: verifyError } = await ephemeralAuth.auth.verifyOtp({
           phone: phoneE164,
           token: code,
@@ -553,40 +552,59 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     // -------------------------------------------------------------------------
-    // 3. Obtener o crear perfil en public.app_users
+    // 3. Obtener o crear perfil en public.app_users (proyección explícita, CERO .ilike)
     // -------------------------------------------------------------------------
     let userProfile: AppUserProfile | null = null
 
     if (verifiedEmail) {
-      const { data: existingById } = await supabaseAdmin
+      const { data: existingById, error: existingByIdErr } = await supabaseAdmin
         .from('app_users')
-        .select('*')
+        .select(APP_USER_SELECT_COLUMNS)
         .eq('id', authUserId)
         .maybeSingle()
 
+      if (existingByIdErr) {
+        console.error('[MOBILE AUTH] Error consultando app_users por id:', existingByIdErr.message)
+        return NextResponse.json<VerifyErrorResponse>(
+          { ok: false, error: isEn ? 'Error syncing user profile.' : 'Error sincronizando perfil de usuario.' },
+          { status: 500, headers }
+        )
+      }
+
       if (existingById) {
-        if (existingById.email !== verifiedEmail) {
-          const { data: updated } = await supabaseAdmin
+        if (normalizeMobileEmail(existingById.email) !== verifiedEmail) {
+          const { data: updated, error: updErr } = await supabaseAdmin
             .from('app_users')
             .update({ email: verifiedEmail, updated_at: new Date().toISOString() })
             .eq('id', authUserId)
-            .select('*')
+            .select(APP_USER_SELECT_COLUMNS)
             .single()
+          if (updErr) {
+            console.error('[MOBILE AUTH] Error actualizando email en app_users:', updErr.message)
+          }
           userProfile = (updated || existingById) as AppUserProfile
         } else {
           userProfile = existingById as AppUserProfile
         }
       } else {
-        const { data: legacyByEmail } = await supabaseAdmin
+        const { data: legacyByEmail, error: legacyEmailErr } = await supabaseAdmin
           .from('app_users')
-          .select('*')
-          .ilike('email', verifiedEmail)
+          .select(APP_USER_SELECT_COLUMNS)
+          .eq('email', verifiedEmail)
           .limit(1)
           .maybeSingle()
 
+        if (legacyEmailErr) {
+          console.error('[MOBILE AUTH] Error buscando legacy app_users por email:', legacyEmailErr.message)
+          return NextResponse.json<VerifyErrorResponse>(
+            { ok: false, error: isEn ? 'Error syncing user profile.' : 'Error sincronizando perfil de usuario.' },
+            { status: 500, headers }
+          )
+        }
+
         if (legacyByEmail && legacyByEmail.id !== authUserId) {
           userProfile = await reconcileLegacyAppUserToAuthId(
-            legacyByEmail as AppUserProfile & Record<string, unknown>,
+            legacyByEmail as AppUserProfile,
             authUserId,
             { verifiedEmail }
           )
@@ -605,13 +623,18 @@ export async function POST(request: Request): Promise<NextResponse> {
               },
               { onConflict: 'id' }
             )
-            .select('*')
+            .select(APP_USER_SELECT_COLUMNS)
             .single()
 
           if (createProfileErr || !created) {
             console.error('[MOBILE AUTH] Error sincronizando perfil app_users por correo:', createProfileErr?.message)
             return NextResponse.json<VerifyErrorResponse>(
-              { ok: false, error: 'Error sincronizando perfil de usuario. Intenta de nuevo.' },
+              {
+                ok: false,
+                error: isEn
+                  ? 'Error syncing user profile. Please try again.'
+                  : 'Error sincronizando perfil de usuario. Intenta de nuevo.',
+              },
               { status: 500, headers }
             )
           }
@@ -619,49 +642,82 @@ export async function POST(request: Request): Promise<NextResponse> {
         }
       }
     } else {
-      const candidatePhones = [verifiedPhone, `+1${verifiedPhone}`, `1${verifiedPhone}`]
-      const { data: existingUser } = await supabaseAdmin
+      // Primero verificar si ya existe perfil por id autoritativo para evitar colisiones por teléfono duplicado
+      const { data: existingPhoneById, error: phoneByIdErr } = await supabaseAdmin
         .from('app_users')
-        .select('*')
-        .in('phone', candidatePhones)
-        .limit(1)
+        .select(APP_USER_SELECT_COLUMNS)
+        .eq('id', authUserId)
         .maybeSingle()
 
-      if (existingUser) {
-        userProfile = existingUser as AppUserProfile
-        if (userProfile.id !== authUserId) {
-          userProfile = await reconcileLegacyAppUserToAuthId(
-            existingUser as AppUserProfile & Record<string, unknown>,
-            authUserId,
-            { verifiedPhone }
-          )
-        }
-      } else {
-        const { data: createdUser, error: createPhoneErr } = await supabaseAdmin
-          .from('app_users')
-          .upsert(
-            {
-              id: authUserId,
-              phone: verifiedPhone,
-              first_name: '',
-              last_name: '',
-              email: null,
-              avatar_url: null,
-            },
-            { onConflict: 'id' }
-          )
-          .select('*')
-          .single()
+      if (phoneByIdErr) {
+        console.error('[MOBILE AUTH] Error consultando app_users por id (teléfono):', phoneByIdErr.message)
+        return NextResponse.json<VerifyErrorResponse>(
+          { ok: false, error: isEn ? 'Error syncing user profile.' : 'Error sincronizando perfil de usuario.' },
+          { status: 500, headers }
+        )
+      }
 
-        if (createPhoneErr || !createdUser) {
-          console.error('[MOBILE AUTH] Error sincronizando perfil app_users por teléfono:', createPhoneErr?.message)
+      if (existingPhoneById) {
+        userProfile = existingPhoneById as AppUserProfile
+      } else {
+        const candidatePhones = [verifiedPhone, `+1${verifiedPhone}`, `1${verifiedPhone}`]
+        const { data: existingUser, error: existingPhoneErr } = await supabaseAdmin
+          .from('app_users')
+          .select(APP_USER_SELECT_COLUMNS)
+          .in('phone', candidatePhones)
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle()
+
+        if (existingPhoneErr) {
+          console.error('[MOBILE AUTH] Error buscando app_users por teléfono:', existingPhoneErr.message)
           return NextResponse.json<VerifyErrorResponse>(
-            { ok: false, error: 'Error sincronizando perfil de usuario. Intenta de nuevo.' },
+            { ok: false, error: isEn ? 'Error syncing user profile.' : 'Error sincronizando perfil de usuario.' },
             { status: 500, headers }
           )
         }
 
-        userProfile = createdUser as AppUserProfile
+        if (existingUser) {
+          userProfile = existingUser as AppUserProfile
+          if (userProfile.id !== authUserId) {
+            userProfile = await reconcileLegacyAppUserToAuthId(
+              existingUser as AppUserProfile,
+              authUserId,
+              { verifiedPhone }
+            )
+          }
+        } else {
+          const { data: createdUser, error: createPhoneErr } = await supabaseAdmin
+            .from('app_users')
+            .upsert(
+              {
+                id: authUserId,
+                phone: verifiedPhone,
+                first_name: '',
+                last_name: '',
+                email: null,
+                avatar_url: null,
+              },
+              { onConflict: 'id' }
+            )
+            .select(APP_USER_SELECT_COLUMNS)
+            .single()
+
+          if (createPhoneErr || !createdUser) {
+            console.error('[MOBILE AUTH] Error sincronizando perfil app_users por teléfono:', createPhoneErr?.message)
+            return NextResponse.json<VerifyErrorResponse>(
+              {
+                ok: false,
+                error: isEn
+                  ? 'Error syncing user profile. Please try again.'
+                  : 'Error sincronizando perfil de usuario. Intenta de nuevo.',
+              },
+              { status: 500, headers }
+            )
+          }
+
+          userProfile = createdUser as AppUserProfile
+        }
       }
     }
 
@@ -723,7 +779,12 @@ export async function POST(request: Request): Promise<NextResponse> {
     console.error('[MOBILE AUTH] Error inesperado en verify-otp:', errorMessage)
 
     return NextResponse.json<VerifyErrorResponse>(
-      { ok: false, error: 'Error interno del servidor. Intenta de nuevo.' },
+      {
+        ok: false,
+        error: isEn
+          ? 'Internal server error. Please try again.'
+          : 'Error interno del servidor. Intenta de nuevo.',
+      },
       { status: 500, headers }
     )
   }

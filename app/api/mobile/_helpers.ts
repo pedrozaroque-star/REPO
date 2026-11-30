@@ -1,11 +1,14 @@
 /**
  * @module app/api/mobile/_helpers
- * @description Utilidades compartidas de autenticación JWT, respuestas JSON estructuradas y cabeceras CORS
- * para todos los endpoints de la API móvil de Tacos Gavilan.
+ * @description Utilidades compartidas de autenticación JWT, respuestas JSON estructuradas, cabeceras CORS,
+ * validación UUID, extracción confiable de IP y normalización segura de `items_json` para todos los endpoints
+ * de la API móvil de Tacos Gavilan.
  *
  * @businessRules
  * - Valida estrictamente tokens Bearer contra Supabase Auth (`supabaseAdmin.auth.getUser`).
  * - Estandariza códigos de error (`VALIDATION_ERROR`, `TOAST_SCOPE_BLOCKED`, `PAYMENT_PROVIDER_DISABLED`, etc.).
+ * - Preserva arreglos en `app_orders.items_json` mediante `normalizeItemsJsonRecord` para jamás corromper
+ *   órdenes legacy/modernas al adjuntar metadatos operativos (`curbsideArrival`, `deliveryLogistics`, etc.).
  *
  * @dataFlow
  * - Petición HTTP entrante -> `getAuthUser` / `jsonOk` / `jsonError` -> Respuesta NextResponse con CORS.
@@ -13,13 +16,14 @@
  * @notes
  * - Exporta `isAuthSuccess` como type guard seguro en TypeScript.
  * - 2026-11-19 (Paquete 2A): `jsonOk` acepta `extraHeaders` opcional y se exporta `PUBLIC_CACHE_HEADERS` (`public, s-maxage=300, stale-while-revalidate=600`) para catálogos públicos de solo lectura (`/api/mobile/stores`, `/api/mobile/menu`).
+ * - 2026-11-30 (Wave 1A): Agregados `MOBILE_UUID_REGEX`, `extractTrustedClientIp`, `normalizeItemsJsonRecord` y `readBoundedJsonBody` para eliminar corrupción de `items_json` tipo Array y estandarizar validación de entrada.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 
 // ============================================================================
-// Tipos compartidos para la API móvil
+// Tipos y constantes compartidas para la API móvil
 // ============================================================================
 
 /** Resultado de autenticación exitoso */
@@ -35,6 +39,88 @@ interface AuthFailure {
 
 /** Tipo de retorno de getAuthUser */
 type AuthResult = AuthSuccess | AuthFailure
+
+/** Expresión regular estricta de UUID (v1-v5) */
+export const MOBILE_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Extrae la IP confiable priorizando `x-vercel-forwarded-for` -> `x-real-ip` -> `x-forwarded-for`.
+ */
+export function extractTrustedClientIp(headers: Headers): string {
+  const vercelFwd = headers.get('x-vercel-forwarded-for') || ''
+  const firstVercel = vercelFwd.split(',')[0]?.trim()
+  if (firstVercel) return firstVercel.slice(0, 64)
+  const realIp = headers.get('x-real-ip')?.trim()
+  if (realIp) return realIp.slice(0, 64)
+  const fwd = headers.get('x-forwarded-for') || ''
+  const firstFwd = fwd.split(',')[0]?.trim()
+  return firstFwd ? firstFwd.slice(0, 64) : 'unknown'
+}
+
+/**
+ * Normaliza `app_orders.items_json` a un objeto mutable sin corromper arreglos legacy.
+ * Si el valor almacenado en Postgres es un Array (`[...]`), lo preserva intacto bajo `{ items: [...] }`.
+ */
+export function normalizeItemsJsonRecord(raw: unknown): Record<string, unknown> {
+  if (Array.isArray(raw)) {
+    return { items: raw }
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    return { ...(raw as Record<string, unknown>) }
+  }
+  return {}
+}
+
+/**
+ * Lee y parsea un cuerpo JSON respetando un tope estricto de bytes para proteger Vercel/Supabase.
+ */
+export async function readBoundedJsonBody<T = unknown>(
+  request: Request,
+  maxBytes = 64 * 1024
+): Promise<
+  | { ok: true; body: T }
+  | { ok: false; status: number; code: 'PAYLOAD_TOO_LARGE' | 'VALIDATION_ERROR'; message: string }
+> {
+  const declaredLen = Number(request.headers.get('content-length') || '0')
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    return {
+      ok: false,
+      status: 413,
+      code: 'PAYLOAD_TOO_LARGE',
+      message: 'El cuerpo de la solicitud excede el tamaño máximo permitido.',
+    }
+  }
+  let text: string
+  try {
+    text = await request.text()
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'No se pudo leer el cuerpo de la solicitud.',
+    }
+  }
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    return {
+      ok: false,
+      status: 413,
+      code: 'PAYLOAD_TOO_LARGE',
+      message: 'El cuerpo de la solicitud excede el tamaño máximo permitido.',
+    }
+  }
+  try {
+    return { ok: true, body: JSON.parse(text) as T }
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'Cuerpo JSON de solicitud inválido.',
+    }
+  }
+}
 
 // ============================================================================
 // CORS Headers — Permitir acceso desde la app móvil (Expo)

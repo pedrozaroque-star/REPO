@@ -134,7 +134,7 @@ export default function CustomerAppV2Pro(props: CustomerAppV2ProProps) {
                 islandOverlayMode={islandOverlayMode}
                 fullscreenNative={fullscreenNative}
                 isDemoPreview={ctrl.isDemoPreview}
-                demoBadgeLabel={ctrl.t('mobile_legal.v2_demo_preview_badge')}
+                demoBadgeLabel={ctrl.t('mobile_legal.v2_demo_badge_short')}
                 onOpenStoreModal={() => ctrl.setStoreModalOpen(true)}
                 onToggleLang={ctrl.toggleLang}
               />

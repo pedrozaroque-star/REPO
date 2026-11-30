@@ -376,8 +376,16 @@ export function HomeShowcaseTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                     className="rounded-[16px] bg-[#141414] border border-white/10 hover:border-[#F5C424]/55 overflow-hidden flex flex-col transition-all"
                   >
                     <div
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setCustomizingItem(item)}
-                      className="relative w-full h-[138px] bg-black border-b border-white/6 flex items-center justify-center overflow-hidden cursor-pointer group"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setCustomizingItem(item)
+                        }
+                      }}
+                      className="relative w-full h-[138px] bg-black border-b border-white/6 flex items-center justify-center overflow-hidden cursor-pointer group focus:outline-none focus:ring-2 focus:ring-[#FFC72C]"
                     >
                       <img
                         src={photo}

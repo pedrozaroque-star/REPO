@@ -191,7 +191,7 @@ export function StoriesOnboardingStage({
                         {t('mobile_legal.wrapper_pickup_mode')}
                       </span>
                       <span className="text-[10px] font-bold text-emerald-400">
-                        15 Stores
+                        {t('mobile_legal.v2_story_15_stores_pill')}
                       </span>
                     </div>
                     <p className="text-xs font-extrabold text-white mt-0.5 truncate">

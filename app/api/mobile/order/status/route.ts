@@ -3,20 +3,20 @@
  * @description Endpoint autoritativo de consulta de estado para órdenes móviles de Tacos Gavilan.
  * Implementa la Máquina de Tres Estados (Kitchen Status, Payment Status, Delivery Status)
  * tanto para retiros en sucursal (Pickup) como para entregas a domicilio (Delivery vía DoorDash).
- * 
+ *
  * @businessRules
  * - Máquina de Tres Estados:
  *   1. Kitchen Status: Estado en POS/KDS ('HOLDING' | 'FIRED' | 'PREPARING' | 'READY' | 'COMPLETED' | 'CANCELLED').
  *   2. Payment Status: Estado en pasarela Stripe ('PENDING' | 'PAID' | 'REFUNDED').
  *   3. Delivery/Pickup Status: Estado logístico de retiro o traslado según el canal.
  * - Seguridad y Aislamiento: El usuario solo puede consultar órdenes asociadas a su UUID autenticado.
- * - Cero Éxito Ficticio: Reporta fielmente el identificador toast_order_guid generado por Toast POS.
- * 
+ * - Valida estrictamente que `orderId` tenga formato UUID antes de consultar PostgreSQL.
+ *
  * @dataFlow
  * - App Móvil GET /api/mobile/order/status?orderId=X (Bearer JWT) -> Consulta app_orders -> Formatea 3-State -> Retorna JSON.
- * 
+ *
  * @notes
- * - Soporta tanto canales PICKUP (mostrador / curbside) como DELIVERY (`pickup_method === 'delivery'`), leyendo `items_json.deliveryLogistics.deliveryStatus` (camelCase de DoorDash) con fallback seguro.
+ * - [2026-11-30] Wave 1A: `maxDuration = 30`, validación estricta `MOBILE_UUID_REGEX` para `orderId` y eliminación de fuga de `err.message` en HTTP 500.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -27,9 +27,11 @@ import {
   isAuthSuccess,
   jsonOk,
   jsonError,
+  MOBILE_UUID_REGEX,
 } from '@/app/api/mobile/_helpers'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 export async function OPTIONS(): Promise<NextResponse> {
   return corsResponse()
@@ -43,15 +45,15 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       return jsonError(authResult.error, 401)
     }
 
-    // 2. Obtener orderId del query string
+    // 2. Obtener y validar orderId UUID del query string
     const { searchParams } = new URL(request.url)
-    const orderId = searchParams.get('orderId')
+    const orderId = (searchParams.get('orderId') || '').trim()
 
-    if (!orderId) {
-      return jsonError('El parámetro orderId es requerido.', 400)
+    if (!orderId || !MOBILE_UUID_REGEX.test(orderId)) {
+      return jsonError('Se requiere un parámetro orderId UUID válido.', 400, 'VALIDATION_ERROR')
     }
 
-    // 3. Consultar orden completa desde app_orders
+    // 3. Consultar orden completa desde app_orders (proyección explícita)
     const { data: order, error: orderError } = await supabaseAdmin
       .from('app_orders')
       .select(
@@ -61,7 +63,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       .single()
 
     if (orderError || !order) {
-      return jsonError(`Orden ${orderId} no encontrada.`, 404)
+      return jsonError('Orden no encontrada.', 404)
     }
 
     // 4. Verificar autorización de propiedad
@@ -70,9 +72,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     }
 
     // 5. Determinar Canal (PICKUP vs DELIVERY)
-    const itemsJsonObj = typeof order.items_json === 'object' && order.items_json !== null
-      ? (order.items_json as Record<string, any>)
-      : {}
+    const itemsJsonObj =
+      typeof order.items_json === 'object' && order.items_json !== null && !Array.isArray(order.items_json)
+        ? (order.items_json as Record<string, any>)
+        : {}
 
     const isDelivery =
       itemsJsonObj.channel === 'DELIVERY' ||
@@ -106,8 +109,6 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           deliveryStatus = 'AWAITING_ARRIVAL'
       }
     } else {
-      // Canal DELIVERY: Prohibido inventar estados de chofer a partir de kitchenStatus.
-      // Lee deliveryLogistics.deliveryStatus (camelCase autoritativo de delivery/webhook) con compatibilidad legacy.
       const logisticsObj =
         typeof itemsJsonObj.deliveryLogistics === 'object' && itemsJsonObj.deliveryLogistics !== null
           ? (itemsJsonObj.deliveryLogistics as Record<string, unknown>)
@@ -161,8 +162,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       ...formattedOrder,
     })
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Error interno desconocido'
+    const message = error instanceof Error ? error.message : 'unknown'
     console.error('[MOBILE ORDER STATUS] Error crítico en consulta de estado:', message)
-    return jsonError(message, 500)
+    return jsonError('Error interno al consultar el estado de la orden.', 500)
   }
 }

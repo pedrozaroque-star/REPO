@@ -38,6 +38,9 @@ export function ProductCustomizerModal({ ctrl }: { ctrl: CustomerAppV2Controller
     recordOrderHandoff,
     v2AccessToken,
     isDemoPreview,
+    favoriteDishIds,
+    toggleFavoriteDish,
+    serverFavorites,
     saveLiveItemToServerFavorites,
     t,
   } = ctrl
@@ -68,8 +71,16 @@ export function ProductCustomizerModal({ ctrl }: { ctrl: CustomerAppV2Controller
 
   if (!customizingItem) return null
 
+  const matchedShowcaseDish = matchShowcaseDishForLiveItem(customizingItem.name)
   const fallbackImg =
-    customizingItem.imageUrl || matchShowcaseDishForLiveItem(customizingItem.name)?.image || '/logo.png?v=75'
+    customizingItem.imageUrl || matchedShowcaseDish?.image || '/logo.png?v=75'
+  const isLocallySaved = Boolean(
+    matchedShowcaseDish && favoriteDishIds.includes(matchedShowcaseDish.id)
+  )
+  const isServerSaved = serverFavorites.some((fav) =>
+    fav.items?.some((it) => it.itemGuid === customizingItem.guid || it.name === customizingItem.name)
+  )
+  const isFavoriteActive = isLocallySaved || isServerSaved
 
   const branchName = formatCustomerStoreName(currentStore, lang)
 
@@ -132,18 +143,40 @@ export function ProductCustomizerModal({ ctrl }: { ctrl: CustomerAppV2Controller
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {v2AccessToken && !isDemoPreview && (
+            {(matchedShowcaseDish || (v2AccessToken && !isDemoPreview)) && (
               <button
                 type="button"
-                onClick={() => saveLiveItemToServerFavorites(customizingItem)}
-                title={t('mobile_legal.v2_customizer_save_fav')}
-                className="p-2 rounded-full bg-white/10 text-white hover:text-[#DA291C] hover:bg-white/20 cursor-pointer"
+                aria-pressed={isFavoriteActive}
+                aria-label={
+                  isFavoriteActive
+                    ? t('mobile_legal.v2_customizer_saved_fav')
+                    : t('mobile_legal.v2_customizer_save_fav')
+                }
+                onClick={() => {
+                  if (matchedShowcaseDish) {
+                    toggleFavoriteDish(matchedShowcaseDish.id)
+                  }
+                  if (v2AccessToken && !isDemoPreview && !isServerSaved) {
+                    void saveLiveItemToServerFavorites(customizingItem)
+                  }
+                }}
+                title={
+                  isFavoriteActive
+                    ? t('mobile_legal.v2_customizer_saved_fav')
+                    : t('mobile_legal.v2_customizer_save_fav')
+                }
+                className={`p-2 rounded-full border transition-colors cursor-pointer ${
+                  isFavoriteActive
+                    ? 'bg-[#DA291C]/25 border-[#DA291C] text-[#DA291C]'
+                    : 'bg-white/10 border-transparent text-white hover:text-[#DA291C] hover:bg-white/20'
+                }`}
               >
-                <Heart size={15} />
+                <Heart size={15} className={isFavoriteActive ? 'fill-current' : ''} />
               </button>
             )}
             <button
               type="button"
+              aria-label={t('mobile_legal.v2_close_modal_aria')}
               onClick={() => setCustomizingItem(null)}
               className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer"
             >

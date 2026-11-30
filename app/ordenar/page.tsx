@@ -109,7 +109,7 @@ function buildDirectionsHref(store: V2AuthoritativeStore, isAppleDevice: boolean
 export default function PublicOrderHubPage() {
   const [lang, setLang] = useState<'en' | 'es'>('en')
   const [stores, setStores] = useState<V2AuthoritativeStore[]>(V2_STORES)
-  const [selectedStoreId, setSelectedStoreId] = useState<number>(V2_STORES[0]?.id ?? 6)
+  const [selectedStoreId, setSelectedStoreId] = useState<number>(6)
   const [mode, setMode] = useState<FulfillmentMode>('pickup')
   const [searchQuery, setSearchQuery] = useState('')
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null)
@@ -543,8 +543,17 @@ export default function PublicOrderHubPage() {
               return (
                 <article
                   key={st.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => handleSelectStore(st.id)}
-                  className={`p-4 sm:p-5 rounded-2xl border transition-all flex flex-col justify-between gap-4 cursor-pointer ${
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      handleSelectStore(st.id)
+                    }
+                  }}
+                  className={`p-4 sm:p-5 rounded-2xl border transition-all flex flex-col justify-between gap-4 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FFC72C] ${
                     isSelected
                       ? 'bg-[#DA291C]/12 border-[#FFC72C]'
                       : 'bg-[#161619] border-white/10 hover:border-white/25'
@@ -686,16 +695,28 @@ export default function PublicOrderHubPage() {
       {/* Clean Public Legal Footer */}
       <footer className="border-t border-white/10 bg-[#111114] mt-6">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-white/60">
-          <p className="font-bold text-white/80">{t('ordenar_footer_legal')}</p>
-          <div className="flex items-center gap-4 font-bold">
+          <div className="text-center sm:text-left">
+            <p className="font-bold text-white/85">{t('ordenar_footer_legal')}</p>
+            <p className="text-[11px] text-white/55 mt-0.5">{t('corporate_address_value')}</p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-4 font-bold">
             <Link href="/app/support" className="hover:text-[#FFC72C] transition-colors">
               {t('nav_support')}
+            </Link>
+            <Link
+              href="/app/support#allergens-accessibility"
+              className="hover:text-[#FFC72C] transition-colors"
+            >
+              {t('nav_allergens')}
             </Link>
             <Link href="/app/privacy" className="hover:text-[#FFC72C] transition-colors">
               {t('nav_privacy')}
             </Link>
             <Link href="/app/terms" className="hover:text-[#FFC72C] transition-colors">
               {t('nav_terms')}
+            </Link>
+            <Link href="/app/delete-account" className="hover:text-[#FFC72C] transition-colors">
+              {t('nav_delete')}
             </Link>
           </div>
         </div>

@@ -9,18 +9,23 @@
  * - Terceros que reciben el texto escrito (desde nuestro servidor, no desde el teléfono):
  *   1) Esri ArcGIS World Geocoder `suggest` (sin llave); 2) Google Geocoding API (solo si hay < 2 resultados y existe
  *   `GOOGLE_MAPS_API_KEY`). Debe reflejarse en la Política de Privacidad de la app.
- * - Límite acotado por IP (`x-vercel-forwarded-for` / `x-real-ip`, 35 solicitudes/min, máx 2,000 cubetas en RAM) + validación de `Origin`/`Referer` para bloquear abuso cross-origin de cuota de Google Maps.
+ * - Límite acotado por IP (`x-vercel-forwarded-for` / `x-real-ip`, 35 solicitudes/min, máx 2,000 cubetas en RAM) +
+ *   validación estricta de lista exacta de orígenes (`Origin`/`Referer`, CERO comodines `.includes()` en `.vercel.app`).
  *
  * @dataFlow
  * Cliente Móvil/Web (`GET /api/mobile/address/autocomplete?q=...&lat=...&lng=...`) -> Origin Check + Rate Limit -> Proveedor de Geocodificación -> Lista de `AddressSuggestion`.
  *
  * @notes
  * - 2026-10-16: se retiró OpenStreetMap Nominatim y los errores ya no devuelven `err.message` al cliente.
- * - 2026-11-21: blindado con validación estricta de `Origin`/`Referer` para navegadores web y `Map` acotado por IP (`x-vercel-forwarded-for` / `x-real-ip`).
+ * - 2026-11-21: blindado con validación estricta de `Origin`/`Referer` para navegadores web y `Map` acotado por IP.
+ * - 2026-11-30 (Wave 1A): `dynamic = 'force-dynamic'`, `maxDuration = 30`, eliminado comodín `.includes('tacosgavilan')` sobre `.vercel.app` (rechaza `evil-tacosgavilan.vercel.app`) y exportado `isAllowedAutocompleteOrigin` para pruebas.
  */
 
 import { NextResponse } from 'next/server'
-import { corsHeaders } from '../../_helpers'
+import { corsHeaders, extractTrustedClientIp } from '../../_helpers'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 export interface AddressSuggestionDTO {
   id: string
@@ -47,15 +52,12 @@ const RATE_WINDOW_MS = 60_000
 const MAX_IP_BUCKETS = 2000
 const ipBuckets = new Map<string, number[]>()
 
-function extractTrustedClientIp(headers: Headers): string {
-  const vercelFwd = headers.get('x-vercel-forwarded-for') || ''
-  const firstVercel = vercelFwd.split(',')[0]?.trim()
-  if (firstVercel) return firstVercel.slice(0, 64)
-  const realIp = headers.get('x-real-ip')?.trim()
-  if (realIp) return realIp.slice(0, 64)
-  const fwd = headers.get('x-forwarded-for') || ''
-  return fwd.split(',')[0]?.trim().slice(0, 64) || 'unknown'
-}
+const EXACT_TRUSTED_HOSTS = new Set([
+  'tacosgavilan.com',
+  'www.tacosgavilan.com',
+  'tacosgavilan.vercel.app',
+  'teg-modernizado.vercel.app',
+])
 
 function checkBoundedAutocompleteRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: number } {
   const now = Date.now()
@@ -83,7 +85,7 @@ function checkBoundedAutocompleteRateLimit(ip: string): { allowed: boolean; retr
   return { allowed: true, retryAfterSeconds: 0 }
 }
 
-function isAllowedAutocompleteOrigin(request: Request): { allowed: boolean; resolvedOrigin: string | null } {
+export function isAllowedAutocompleteOrigin(request: Request): { allowed: boolean; resolvedOrigin: string | null } {
   const rawOrigin = request.headers.get('origin')?.trim() || ''
   const rawReferer = request.headers.get('referer')?.trim() || ''
 
@@ -102,6 +104,10 @@ function isAllowedAutocompleteOrigin(request: Request): { allowed: boolean; reso
   try {
     parsed = new URL(candidateUrlStr)
   } catch {
+    return { allowed: false, resolvedOrigin: null }
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return { allowed: false, resolvedOrigin: null }
   }
 
@@ -129,12 +135,11 @@ function isAllowedAutocompleteOrigin(request: Request): { allowed: boolean; reso
     })
     .filter(Boolean)
 
+  // Lista blanca estricta por coincidencia exacta de host o subdominio oficial de tacosgavilan.com
+  // (PROHIBIDO usar host.includes('tacosgavilan') sobre *.vercel.app para evitar bypass de terceros).
   const isTrustedProdHost =
-    host === 'tacosgavilan.com' ||
+    EXACT_TRUSTED_HOSTS.has(host) ||
     host.endsWith('.tacosgavilan.com') ||
-    host === 'tacosgavilan.vercel.app' ||
-    host === 'teg-modernizado.vercel.app' ||
-    (host.endsWith('.vercel.app') && (host.includes('tacosgavilan') || host.includes('teg-modernizado'))) ||
     (reqHost !== '' && host === reqHost) ||
     envHostCandidates.includes(host)
 

@@ -429,8 +429,24 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && Array.isArray(data.favorites)) {
+        if (!data) return
+        if (Array.isArray(data.favorites)) {
           setServerFavorites(data.favorites)
+        }
+        if (Array.isArray(data.v2DishIds)) {
+          const validCloudIds = data.v2DishIds.filter(
+            (id: unknown): id is string =>
+              typeof id === 'string' && SIGNATURE_DISHES.some((d) => d.id === id)
+          )
+          setFavoriteDishIds((prev) => {
+            const merged = Array.from(new Set([...validCloudIds, ...prev]))
+            try {
+              localStorage.setItem('gavilan_v2_favorite_dishes', JSON.stringify(merged))
+            } catch {
+              // ignore
+            }
+            return merged
+          })
         }
       })
       .catch(() => {})
@@ -532,11 +548,23 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
           } catch {
             // ignore
           }
+          if (v2AccessToken) {
+            fetch('/api/mobile/favorites', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${v2AccessToken}`,
+              },
+              body: JSON.stringify({ dishIds: next, storeId: currentStore.id }),
+            }).catch(() => {
+              // Graceful offline/guest fallback: localStorage remains authoritative locally
+            })
+          }
         }
         return next
       })
     },
-    [isDemoPreview]
+    [currentStore.id, isDemoPreview, v2AccessToken]
   )
 
   const saveLiveItemToServerFavorites = useCallback(
@@ -810,7 +838,7 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
 
       const nextFirst = editFirstName.trim() || effectiveLoggedUser.firstName
       const nextLast = editLastName.trim()
-      const nextEmail = editEmail.trim() || effectiveLoggedUser.email
+      const nextEmail = editEmail.trim()
       const nextPhoneDigits = normalizeUsPhone10(editPhone)
       const nextPhoneFormatted =
         nextPhoneDigits.length === 10 ? formatUsPhoneDisplay(nextPhoneDigits) : editPhone.trim()
@@ -922,6 +950,7 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
       setRealLoggedUser(null)
       setV2AccessToken(null)
       setServerFavorites([])
+      setFavoriteDishIds([])
       setIsEditingProfile(false)
       setV2DeleteModalOpen(false)
       setRecentOrderSessions([])
@@ -929,6 +958,7 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
         localStorage.removeItem('gavilan_v2_user_profile')
         localStorage.removeItem('gavilan_v2_access_token')
         localStorage.removeItem('gavilan_v2_order_sessions')
+        localStorage.removeItem('gavilan_v2_favorite_dishes')
         localStorage.removeItem('gavilan_v2_bag_v1')
       } catch {
         // ignore

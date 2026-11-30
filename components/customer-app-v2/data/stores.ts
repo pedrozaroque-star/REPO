@@ -8,7 +8,7 @@
  * - Día operativo real en America/Los_Angeles: horas menores a 5:00 AM pertenecen a la ventana del día anterior
  *   y cuando `isOpen` es verdadero bajo esa ventana se muestra el horario de la jornada en curso (`prevWindow`).
  * - Normaliza `hour === 24 -> 0` para relojes Intl en medianoche.
- * - Lista blanca HTTPS estricta (`order.online`, `tacosgavilan.com`, `checkout.stripe.com`, Google/Apple Maps).
+ * - Lista blanca HTTPS estricta (`order.online`, `tacosgavilan.com`, `doordash.com`, Google/Apple Maps).
  *
  * @dataFlow
  * - Importado por `useCustomerAppV2`, `StoresTab`, `OrderHubTab` y `StoreAndMapModals`.
@@ -645,13 +645,26 @@ const ALLOWED_ORDER_HOSTS = [
   'www.order.online',
   'tacosgavilan.com',
   'www.tacosgavilan.com',
-  'checkout.stripe.com',
   'doordash.com',
   'www.doordash.com',
   'maps.google.com',
   'www.google.com',
   'maps.apple.com',
 ]
+
+/**
+ * Construye URL de direcciones respetando Apple Maps en dispositivos iOS/Apple
+ * y Google Maps en Android/Desktop.
+ */
+export function buildPlatformDirectionsUrl(address: string): string {
+  const isApple =
+    typeof navigator !== 'undefined' &&
+    /iPhone|iPad|iPod|Macintosh/i.test(navigator.userAgent || '')
+  if (isApple) {
+    return `https://maps.apple.com/?daddr=${encodeURIComponent(address)}`
+  }
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address)}`
+}
 
 /**
  * Política deny-by-default para abrir enlaces externos únicamente en dominios HTTPS verificados.

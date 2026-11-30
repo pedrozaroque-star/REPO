@@ -12,21 +12,30 @@
  * - Si Toast devuelve `HTTP 403 / code 10010`, responde `TOAST_SCOPE_BLOCKED` con `quoteId: null`
  *   y expone únicamente `catalogSubtotal` como referencia no pagable (`nonPayableEstimate: true`).
  * - Delivery permanece deshabilitado por feature flag (`ENABLE_MOBILE_DELIVERY === 'true'`).
- * - Cero creación de perfiles de usuario ficticios en `app_users`.
+ * - Aplica límites estrictos: tope de cuerpo 64 KB, máximo 50 líneas (`<= 50` UUIDs en `.in(...)`),
+ *   `storeId` entero positivo, `tipAmount` finito (`0..500`), `pickupMethod` incluido en `cart_hash`
+ *   y rate limit doble (IP confiable `x-vercel-forwarded-for` + usuario).
  *
  * @dataFlow
  * - POST /api/mobile/order/quote -> `app_menu_cache` -> `validateCartLineAgainstMenuV3`
  *   -> `calculateToastPrices` (`/orders/v2/prices`) -> `app_quotes` (solo si `toast_prices`).
  *
  * @notes
- * - Unificado con `validateCartLineAgainstMenuV3` y removido `STORE_TAX_RATES` de producción.
- * - Aplica rate limiting (30 req/min), parsing seguro JSON 400, filtro `is_active = true` en sucursal y `pickup_method: 'delivery'` cuando `channel === 'DELIVERY'`.
+ * - [2026-11-30] Wave 1A: `dynamic = 'force-dynamic'`, `maxDuration = 30`, tope `MAX_QUOTE_ITEMS = 50`,
+ *   validación entera de `storeId` y finita de `tipAmount`, `pickupMethod` en `computeCartHash` y IP confiable.
  */
 
 import { type NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase'
-import { corsResponse, jsonOk, getAuthUser, isAuthSuccess, corsHeaders } from '../../_helpers'
+import {
+  corsResponse,
+  jsonOk,
+  getAuthUser,
+  isAuthSuccess,
+  corsHeaders,
+  readBoundedJsonBody,
+} from '../../_helpers'
 import { checkRateLimit, getClientIp } from '@/lib/storefront/rate-limit'
 import { calculateToastPrices } from '@/lib/toast/prices-client'
 import { formatCustomerStoreName, getCustomerStoreCrossStreets } from '@/lib/customer-store-names'
@@ -38,7 +47,12 @@ import {
   type ToastModifierGroupV3,
 } from '@/lib/toast/menus-v3-contract'
 
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
 const DELIVERY_ENABLED = process.env.ENABLE_MOBILE_DELIVERY === 'true'
+const MAX_QUOTE_ITEMS = 50
+const MAX_TIP_USD = 500
 
 function pickQuoteLang(request: NextRequest): 'en' | 'es' {
   const header = (request.headers.get('accept-language') || '').toLowerCase()
@@ -90,11 +104,21 @@ export function computeCartHash(params: {
     }))
     .sort((a, b) => a.guid.localeCompare(b.guid))
 
+  const normalizedTip = Number.isFinite(Number(params.tipAmount ?? 0))
+    ? Number(Number(params.tipAmount ?? 0).toFixed(2))
+    : 0
+  const normalizedPickupMethod = String(
+    params.pickupMethod || (params.channel === 'DELIVERY' ? 'delivery' : 'in_store')
+  )
+    .trim()
+    .toLowerCase()
+
   const payload = JSON.stringify({
     storeId: Number(params.storeId),
     channel: params.channel,
+    pickupMethod: normalizedPickupMethod,
     items: normalizedItems,
-    tipAmount: Number(Number(params.tipAmount ?? 0).toFixed(2)),
+    tipAmount: normalizedTip,
     zipCode: (params.zipCode || '').trim(),
   })
 
@@ -135,27 +159,40 @@ interface QuoteRequestBody {
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const lang = pickQuoteLang(request)
   try {
-    const authUser = await getAuthUser(request)
-    const rateKey = isAuthSuccess(authUser)
-      ? `quote:user:${authUser.userId}`
-      : `quote:ip:${getClientIp(request.headers)}`
-    const rl = checkRateLimit(rateKey, 30, 60_000)
-    if (!rl.allowed) {
+    const clientIp = getClientIp(request.headers)
+    const ipRl = checkRateLimit(`quote:ip:${clientIp}`, 30, 60_000)
+    if (!ipRl.allowed) {
       return quoteError(
-        `Demasiadas solicitudes de cotización. Intenta en ${rl.retryAfterSeconds}s.`,
+        `Demasiadas solicitudes de cotización. Intenta en ${ipRl.retryAfterSeconds}s.`,
         429,
         'RATE_LIMITED',
         { retryable: true }
       )
     }
 
-    let body: QuoteRequestBody
-    try {
-      body = (await request.json()) as QuoteRequestBody
-    } catch {
-      return quoteError('Cuerpo JSON inválido', 400, 'VALIDATION_ERROR', {
+    const authUser = await getAuthUser(request)
+    if (isAuthSuccess(authUser)) {
+      const userRl = checkRateLimit(`quote:user:${authUser.userId}`, 30, 60_000)
+      if (!userRl.allowed) {
+        return quoteError(
+          `Demasiadas solicitudes de cotización. Intenta en ${userRl.retryAfterSeconds}s.`,
+          429,
+          'RATE_LIMITED',
+          { retryable: true }
+        )
+      }
+    }
+
+    const parsedBody = await readBoundedJsonBody<QuoteRequestBody>(request, 64 * 1024)
+    if (!parsedBody.ok) {
+      return quoteError(parsedBody.message, parsedBody.status, parsedBody.code, {
         retryable: false,
       })
+    }
+    const body = parsedBody.body
+
+    if (!body || typeof body !== 'object') {
+      return quoteError('Cuerpo JSON inválido', 400, 'VALIDATION_ERROR', { retryable: false })
     }
 
     const {
@@ -167,8 +204,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       deliveryAddress,
     } = body
 
-    if (!storeId || typeof storeId !== 'number') {
-      return quoteError('storeId numérico es requerido', 400, 'VALIDATION_ERROR', {
+    if (typeof storeId !== 'number' || !Number.isInteger(storeId) || storeId <= 0) {
+      return quoteError('storeId entero positivo es requerido', 400, 'VALIDATION_ERROR', {
         retryable: false,
       })
     }
@@ -202,6 +239,25 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       )
     }
 
+    if (items.length > MAX_QUOTE_ITEMS) {
+      return quoteError(
+        `El carrito permite máximo ${MAX_QUOTE_ITEMS} artículos por cotización`,
+        400,
+        'VALIDATION_ERROR',
+        { retryable: false }
+      )
+    }
+
+    const parsedTipNum = Number(tipAmount ?? 0)
+    if (!Number.isFinite(parsedTipNum) || parsedTipNum < 0 || parsedTipNum > MAX_TIP_USD) {
+      return quoteError(
+        `Propina inválida. Debe ser un número entre $0 y $${MAX_TIP_USD}.`,
+        400,
+        'VALIDATION_ERROR',
+        { retryable: false }
+      )
+    }
+
     const { data: store, error: storeErr } = await supabaseAdmin
       .from('stores')
       .select('id, name, address, phone, external_id')
@@ -219,16 +275,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     const normalizedInputItems = items.map((reqItem) => ({
-      guid: String(reqItem.guid || reqItem.itemGuid || '').trim(),
-      qty: Number(reqItem.qty ?? reqItem.quantity ?? 0),
-      modifiers: reqItem.modifiers || [],
-      specialInstructions: reqItem.specialInstructions,
+      guid: String(reqItem?.guid || reqItem?.itemGuid || '').trim(),
+      qty: Number(reqItem?.qty ?? reqItem?.quantity ?? 0),
+      modifiers: Array.isArray(reqItem?.modifiers) ? reqItem.modifiers : [],
+      specialInstructions:
+        typeof reqItem?.specialInstructions === 'string'
+          ? reqItem.specialInstructions.trim().slice(0, 200)
+          : undefined,
     }))
 
     for (const reqItem of normalizedInputItems) {
       if (!reqItem.guid || !UUID_REGEX.test(String(reqItem.guid))) {
         return quoteError(
-          `GUID de artículo inválido: "${String(reqItem.guid)}"`,
+          `GUID de artículo inválido: "${String(reqItem.guid).slice(0, 60)}"`,
           400,
           'VALIDATION_ERROR',
           { retryable: false }
@@ -248,9 +307,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     const { data: menuRows, error: menuErr } = await supabaseAdmin
       .from('app_menu_cache')
-      .select(
-        'toast_item_guid, name, price, is_available, modifier_groups_json'
-      )
+      .select('toast_item_guid, name, price, is_available, modifier_groups_json')
       .eq('store_id', storeId)
       .in('toast_item_guid', itemGuids)
 
@@ -374,16 +431,23 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         modifiers: validation.resolvedItem.modifiers,
         unitPrice: validation.resolvedItem.unitPrice,
         lineTotal: validation.resolvedItem.lineTotal,
-        specialInstructions: reqItem.specialInstructions?.trim() || undefined,
+        specialInstructions: reqItem.specialInstructions || undefined,
       })
     }
 
     catalogSubtotal = Math.round(catalogSubtotal * 100) / 100
-    const requestedTip = Math.max(0, Math.round(Number(tipAmount || 0) * 100) / 100)
+    const requestedTip = Math.round(parsedTipNum * 100) / 100
+    const resolvedPickupMethod =
+      channel === 'DELIVERY'
+        ? 'delivery'
+        : pickupSubType === 'CURBSIDE'
+        ? 'curbside'
+        : 'in_store'
 
     const cartHash = computeCartHash({
       storeId,
       channel,
+      pickupMethod: resolvedPickupMethod,
       items: validatedItems.map((i) => ({
         guid: i.guid,
         qty: i.qty,
@@ -465,37 +529,41 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     // Caso 3: Toast /orders/v2/prices respondió con cálculo autoritativo
+    // Para persistir una cotización pagable en app_quotes exigimos sesión autenticada
     const authResult = toastPricesResp.result
-
     const authenticatedUserId = isAuthSuccess(authUser) ? authUser.userId : null
+    if (!authenticatedUserId) {
+      return quoteError(
+        lang === 'es'
+          ? 'Inicia sesión para generar una cotización oficial de compra.'
+          : 'Please sign in to create an authoritative order quote.',
+        401,
+        'AUTH_REQUIRED',
+        { retryable: false }
+      )
+    }
 
-    if (authenticatedUserId) {
-      try {
-        await supabaseAdmin
-          .from('app_quotes')
-          .update({ status: 'EXPIRED' })
-          .eq('user_id', authenticatedUserId)
-          .eq('store_id', storeId)
-          .eq('status', 'OPEN')
-      } catch (expireErr) {
-        console.warn('[mobile/order/quote] Error expirando quotes previas:', expireErr)
-      }
+    try {
+      await supabaseAdmin
+        .from('app_quotes')
+        .update({ status: 'EXPIRED' })
+        .eq('user_id', authenticatedUserId)
+        .eq('store_id', storeId)
+        .eq('status', 'OPEN')
+    } catch (expireErr) {
+      console.warn('[mobile/order/quote] Error expirando quotes previas:', expireErr)
     }
 
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString()
 
     // Verificar si el usuario autenticado ya tiene fila en app_users (sin inventar datos falsos)
-    let validAppUserId: string | null = null
-    if (authenticatedUserId) {
-      const { data: existingProfile } = await supabaseAdmin
-        .from('app_users')
-        .select('id')
-        .eq('id', authenticatedUserId)
-        .maybeSingle()
-      if (existingProfile?.id) {
-        validAppUserId = existingProfile.id
-      }
-    }
+    const { data: existingProfile } = await supabaseAdmin
+      .from('app_users')
+      .select('id')
+      .eq('id', authenticatedUserId)
+      .maybeSingle()
+
+    const validAppUserId = existingProfile?.id || null
 
     const { data: savedQuote, error: quoteInsertErr } = await supabaseAdmin
       .from('app_quotes')
@@ -503,12 +571,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         user_id: validAppUserId,
         store_id: storeId,
         channel,
-        pickup_method:
-          channel === 'DELIVERY'
-            ? 'delivery'
-            : pickupSubType === 'CURBSIDE'
-            ? 'curbside'
-            : 'in_store',
+        pickup_method: resolvedPickupMethod,
         delivery_address:
           channel === 'DELIVERY' && deliveryAddress ? deliveryAddress : null,
         items_json: validatedItems,

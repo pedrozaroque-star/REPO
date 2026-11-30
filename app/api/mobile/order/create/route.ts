@@ -18,8 +18,9 @@
  *   -> RPC `app_order_create_transaction` -> `app_orders` + `app_order_outbox`.
  *
  * @notes
- * - Eliminados el import muerto `getStoreTaxRate`, la creación de perfiles ficticios y la confianza
- *   en `body.items[i].price`.
+ * - [2026-11-30] Wave 1A: `dynamic = 'force-dynamic'`, `maxDuration = 30`, lectura JSON acotada (`400` en JSON inválido),
+ *   cabeceras CORS en respuesta `503 PAYMENT_PROVIDER_DISABLED`, proyección explícita en `app_quotes` (cero `SELECT *`),
+ *   tope `items.length <= 50` y `pickupMethod` alineado en `computeCartHash`.
  */
 
 import { type NextRequest, NextResponse } from 'next/server'
@@ -30,6 +31,8 @@ import {
   corsResponse,
   jsonOk,
   jsonError,
+  MOBILE_UUID_REGEX,
+  readBoundedJsonBody,
 } from '../../_helpers'
 import { computeCartHash } from '../quote/route'
 import {
@@ -37,18 +40,23 @@ import {
   type NativePaymentFinancialStatus,
 } from '@/lib/mobile/payment-provider'
 
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
 const VALID_PICKUP_METHODS = ['curbside', 'in_store', 'drive_thru'] as const
 type PickupMethod = (typeof VALID_PICKUP_METHODS)[number]
 
 const VALID_CHANNELS = ['PICKUP', 'DELIVERY'] as const
 type OrderChannel = (typeof VALID_CHANNELS)[number]
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 const DELIVERY_ENABLED = process.env.ENABLE_MOBILE_DELIVERY === 'true'
 const LOYALTY_ENABLED = process.env.ENABLE_MOBILE_LOYALTY === 'true'
 const POINTS_PER_DOLLAR = 1
+const MAX_ORDER_ITEMS = 50
+const MAX_TIP_USD = 500
+
+const QUOTE_SELECT_COLUMNS =
+  'id, user_id, store_id, channel, pickup_method, price_source, status, expires_at, cart_hash, items_json, delivery_address, subtotal, tax_amount, delivery_fee, tip_amount, discount_amount, total_amount' as const
 
 interface OrderItemInput {
   guid: string
@@ -110,7 +118,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       )
     }
 
-    const body = (await request.json()) as CreateOrderBody
+    const parsedBody = await readBoundedJsonBody<CreateOrderBody>(request, 64 * 1024)
+    if (!parsedBody.ok) {
+      return jsonError(parsedBody.message, parsedBody.status, parsedBody.code)
+    }
+    const body = parsedBody.body
+    if (!body || typeof body !== 'object') {
+      return jsonError('Cuerpo JSON inválido', 400, 'VALIDATION_ERROR')
+    }
+
     const {
       storeId,
       quoteId,
@@ -124,35 +140,39 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       idempotencyKey,
     } = body
 
-    if (!storeId || typeof storeId !== 'number') {
-      return jsonError('storeId numérico es requerido', 400)
+    if (typeof storeId !== 'number' || !Number.isInteger(storeId) || storeId <= 0) {
+      return jsonError('storeId entero positivo es requerido', 400, 'VALIDATION_ERROR')
     }
 
-    if (!quoteId || !UUID_REGEX.test(quoteId)) {
+    if (!quoteId || typeof quoteId !== 'string' || !MOBILE_UUID_REGEX.test(quoteId)) {
       return jsonError(
         'quoteId válido es obligatorio para crear una orden',
-        400
+        400,
+        'VALIDATION_ERROR'
       )
     }
 
     if (!VALID_CHANNELS.includes(channel)) {
       return jsonError(
         `channel inválido. Opciones válidas: ${VALID_CHANNELS.join(', ')}`,
-        400
+        400,
+        'VALIDATION_ERROR'
       )
     }
 
     if (channel === 'DELIVERY' && !DELIVERY_ENABLED) {
       return jsonError(
         'El servicio de Delivery nativo se encuentra temporalmente deshabilitado hasta confirmar la configuración contractual oficial con Toast / DoorDash.',
-        409
+        409,
+        'DELIVERY_DISABLED'
       )
     }
 
     if (!pickupMethod || !VALID_PICKUP_METHODS.includes(pickupMethod)) {
       return jsonError(
         `pickupMethod inválido. Opciones válidas: ${VALID_PICKUP_METHODS.join(', ')}`,
-        400
+        400,
+        'VALIDATION_ERROR'
       )
     }
 
@@ -163,26 +183,32 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     ) {
       return jsonError(
         'curbsideStall es requerido cuando pickupMethod es "curbside"',
-        400
+        400,
+        'VALIDATION_ERROR'
       )
     }
 
-    if (!Array.isArray(items) || items.length === 0) {
-      return jsonError('La orden debe contener al menos un artículo', 400)
+    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_ORDER_ITEMS) {
+      return jsonError(
+        `La orden debe contener entre 1 y ${MAX_ORDER_ITEMS} artículos`,
+        400,
+        'VALIDATION_ERROR'
+      )
     }
 
-    // 1. Verificar proveedor de pago activo
+    const parsedTipNum = Number(tipAmount ?? 0)
+    if (!Number.isFinite(parsedTipNum) || parsedTipNum < 0 || parsedTipNum > MAX_TIP_USD) {
+      return jsonError('Propina inválida.', 400, 'VALIDATION_ERROR')
+    }
+
+    // 1. Verificar proveedor de pago activo (con cabeceras CORS completas)
     const paymentProvider = getActivePaymentProvider()
     if (!paymentProvider.isEnabled) {
-      return NextResponse.json(
-        {
-          ok: false,
-          code: 'PAYMENT_PROVIDER_DISABLED',
-          error:
-            'El procesamiento de pagos nativo aún no está habilitado hasta completar la certificación del mecanismo oficial de cobro con Toast POS.',
-          retryable: false,
-        },
-        { status: 503 }
+      return jsonError(
+        'El procesamiento de pagos nativo aún no está habilitado hasta completar la certificación del mecanismo oficial de cobro con Toast POS.',
+        503,
+        'PAYMENT_PROVIDER_DISABLED',
+        { retryable: false }
       )
     }
 
@@ -193,10 +219,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       )
     }
 
-    // 2. Cargar y validar la cotización autoritativa (app_quotes)
+    // 2. Cargar y validar la cotización autoritativa (app_quotes, proyección explícita)
     const { data: quote, error: quoteErr } = await supabaseAdmin
       .from('app_quotes')
-      .select('*')
+      .select(QUOTE_SELECT_COLUMNS)
       .eq('id', quoteId)
       .eq('store_id', storeId)
       .single()
@@ -241,11 +267,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       )
     }
 
-    // 3. Verificar integridad criptográfica (cart_hash)
-    const sanitizedTip = Math.max(0, Math.round(Number(tipAmount || 0) * 100) / 100)
+    // 3. Verificar integridad criptográfica (cart_hash incluyendo pickupMethod)
+    const sanitizedTip = Math.round(parsedTipNum * 100) / 100
+    const resolvedPickupMethod = channel === 'DELIVERY' ? 'delivery' : pickupMethod
     const calculatedCartHash = computeCartHash({
       storeId,
       channel,
+      pickupMethod: resolvedPickupMethod,
       items: items.map((i) => ({
         guid: i.guid,
         qty: i.qty,
@@ -257,7 +285,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       tipAmount: sanitizedTip,
       zipCode:
         channel === 'DELIVERY'
-          ? deliveryAddress?.zipCode || quote.delivery_address?.zipCode
+          ? deliveryAddress?.zipCode || (quote.delivery_address as DeliveryAddressInput | null)?.zipCode
           : null,
     })
 
@@ -353,7 +381,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         p_quote_id: quoteId,
         p_cart_hash: calculatedCartHash,
         p_channel: channel,
-        p_pickup_method: pickupMethod,
+        p_pickup_method: resolvedPickupMethod,
         p_curbside_stall:
           pickupMethod === 'curbside'
             ? (curbsideStall?.trim() || '').slice(0, 20) || null
@@ -373,10 +401,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     if (rpcError || !rpcResult) {
       console.error('❌ [mobile/order/create] Error en RPC atómico:', rpcError?.message)
-      return jsonError(
-        rpcError?.message || 'Error transaccional al procesar la orden',
-        409
-      )
+      return jsonError('Error transaccional al procesar la orden', 409)
     }
 
     const createdOrderId = (rpcResult.order_id || rpcResult.orderId) as string
@@ -395,7 +420,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         channel,
         status: finalStatus,
         paymentStatus,
-        idempotentReplay: Boolean(rpcResult.idempotentReplay),
+        idempotentReplay: false,
         financials: {
           subtotal: netAmount,
           taxAmount,
@@ -406,7 +431,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         },
         pointsEarned,
       },
-      rpcResult.idempotentReplay ? 200 : 201
+      201
     )
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Error desconocido'

@@ -1,37 +1,42 @@
 /**
  * @module app/api/mobile/auth/send-otp/route
- * @description Endpoint de envío de código OTP de 6 dígitos (vía Correo Electrónico Real con Gmail SMTP
- * de Tacos Gavilan + soporte determinístico acotado para cuentas oficiales de App Review).
+ * @description Endpoint de envío de código OTP de 6 dígitos (vía Correo Electrónico Real con Gmail OAuth2/SMTP
+ * oficial de Tacos Gavilan + soporte determinístico acotado para cuentas oficiales de App Review).
  *
  * @businessRules
- * - Acepta correo electrónico (`email` / `identifier` / `phone` con `@`) y envía al instante un código real de 6 dígitos
- *   mediante el transporte SMTP oficial de Tacos Gavilan (`lib/mobile-auth-email.ts`), guardando el hash HMAC-SHA256
- *   con vigencia de 10 minutos en `public.app_mobile_otp_challenges` sin crear cuentas fantasma previas en `auth.users`.
+ * - Acepta correo electrónico válido (`email` / `identifier` / `phone` con `@`, rechazando `%` y caracteres inválidos)
+ *   y envía al instante un código real de 6 dígitos mediante `lib/mobile-auth-email.ts`, invalidando retos previos
+ *   no consumidos (anti-OTP zombi) y guardando el hash HMAC-SHA256 con vigencia de 10 minutos en
+ *   `public.app_mobile_otp_challenges` sin crear cuentas fantasma previas en `auth.users`.
  * - Aplica rate limiting en memoria acotado por IP (`x-vercel-forwarded-for` / `x-real-ip`) tanto para correo como para teléfono,
- *   además de `checkEmailOtpRateLimit` en base de datos; si el envío SMTP falla, revoca el challenge recién emitido.
- * - Soporta cuentas restringidas de Apple/Google App Review (`APP_REVIEW_ALLOWED_PHONES`, default `2135550199`,
- *   cuando `ENABLE_APP_REVIEW_TEST_ACCOUNTS !== 'false'`).
+ *   además de `checkEmailOtpRateLimit` fail-closed en base de datos (`503` ante error DB); si el envío falla, revoca el challenge recién emitido.
+ * - Soporta cuentas restringidas de Apple/Google App Review (`APP_REVIEW_ALLOWED_PHONES`, default `2135550199`)
+ *   ÚNICAMENTE cuando `ENABLE_APP_REVIEW_TEST_ACCOUNTS !== 'false'` y, en producción, `ALLOW_REVIEWER_TEST_OTP === 'true'`.
  *
  * @dataFlow
- * - App Móvil POST `/api/mobile/auth/send-otp` -> Rate Limit IP (`x-vercel-forwarded-for`) -> `checkEmailOtpRateLimit` + `issueEmailOtpChallenge` + `sendMobileOtpEmail` -> Buzón del comensal.
+ * - App Móvil POST `/api/mobile/auth/send-otp` -> Rate Limit IP -> `checkEmailOtpRateLimit` + `issueEmailOtpChallenge` + `sendMobileOtpEmail` -> Buzón del comensal.
  *
  * @notes
  * - Usa `corsHeaders()` y `corsResponse()` de `@/app/api/mobile/_helpers` para soportar preflight `OPTIONS` (`HTTP 204`).
  * - Responde en inglés o español según la cabecera `Accept-Language`.
- * - Blindaje de Seguridad (2026-11-21): rate limit acotado por IP (`x-vercel-forwarded-for` / `x-real-ip`) cubriendo tanto Email OTP como SMS OTP, y candado de producción en teléfonos de App Review.
+ * - [2026-11-30] Wave 1A: `dynamic = 'force-dynamic'`, `maxDuration = 30`, validación estricta `isValidMobileEmail`, fail-closed `503` en `db_error` y JSDoc alineado con candado `ALLOW_REVIEWER_TEST_OTP`.
  */
 
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { corsHeaders, corsResponse } from '@/app/api/mobile/_helpers'
+import { corsHeaders, corsResponse, extractTrustedClientIp } from '@/app/api/mobile/_helpers'
 import {
-  EMAIL_REGEX,
   checkEmailOtpRateLimit,
   generateEmailOtpCode,
+  isValidMobileEmail,
   issueEmailOtpChallenge,
+  normalizeMobileEmail,
   revokeEmailOtpChallenge,
   sendMobileOtpEmail,
 } from '@/lib/mobile-auth-email'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 const APP_REVIEW_ALLOWED_PHONES = new Set(
   (process.env.APP_REVIEW_TEST_PHONES || '2135550199')
@@ -45,16 +50,6 @@ const IP_SEND_OTP_LIMIT = 12
 const IDENTIFIER_SEND_OTP_LIMIT = 4
 const SEND_OTP_WINDOW_MS = 10 * 60_000
 const sendOtpBuckets = new Map<string, number[]>()
-
-function extractTrustedClientIp(headers: Headers): string {
-  const vercelFwd = headers.get('x-vercel-forwarded-for') || ''
-  const firstVercel = vercelFwd.split(',')[0]?.trim()
-  if (firstVercel) return firstVercel.slice(0, 64)
-  const realIp = headers.get('x-real-ip')?.trim()
-  if (realIp) return realIp.slice(0, 64)
-  const fwd = headers.get('x-forwarded-for') || ''
-  return fwd.split(',')[0]?.trim().slice(0, 64) || 'unknown'
-}
 
 function checkBoundedSendOtpLimit(key: string, limit: number, windowMs = SEND_OTP_WINDOW_MS): {
   allowed: boolean
@@ -141,14 +136,14 @@ export async function POST(request: Request): Promise<NextResponse> {
       )
     }
 
-    const rawEmailCandidate = (body.email || body.identifier || body.phone || '').trim()
+    const rawEmailCandidate = String(body?.email || body?.identifier || body?.phone || '').trim()
 
     // -------------------------------------------------------------------------
     // CASO A: Autenticación por Correo Electrónico Real (Opción 1 Principal)
     // -------------------------------------------------------------------------
     if (rawEmailCandidate.includes('@')) {
-      const cleanEmail = rawEmailCandidate.toLowerCase()
-      if (!EMAIL_REGEX.test(cleanEmail) || cleanEmail.length > 120) {
+      const cleanEmail = normalizeMobileEmail(rawEmailCandidate)
+      if (!isValidMobileEmail(cleanEmail)) {
         return NextResponse.json(
           {
             ok: false,
@@ -163,6 +158,24 @@ export async function POST(request: Request): Promise<NextResponse> {
 
       const rl = await checkEmailOtpRateLimit(cleanEmail, clientIp)
       if (!rl.allowed) {
+        if (rl.reason === 'db_error') {
+          return NextResponse.json(
+            {
+              ok: false,
+              code: 'SERVICE_UNAVAILABLE',
+              error: isEn
+                ? 'Verification service is temporarily busy. Please try again in a few seconds.'
+                : 'El servicio de verificación está temporalmente ocupado. Intenta en unos segundos.',
+            },
+            {
+              status: 503,
+              headers: {
+                ...headers,
+                'Retry-After': String(rl.retryAfterSec || 15),
+              },
+            }
+          )
+        }
         const retrySec = rl.retryAfterSec || 60
         return NextResponse.json(
           {

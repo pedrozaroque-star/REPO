@@ -745,6 +745,18 @@ async function runComplianceSuite(): Promise<void> {
     path.join(TEG_ROOT, 'app/app/support/page.tsx'),
     'utf8'
   )
+  const webStoresCatalogContent = fs.readFileSync(
+    path.join(TEG_ROOT, 'components/customer-app-v2/data/stores.ts'),
+    'utf8'
+  )
+  check(
+    supportPageContent.includes("from '@/components/customer-app-v2/data/stores'") &&
+      supportPageContent.includes('V2_STORES') &&
+      supportPageContent.includes('branch.phone') &&
+      supportPageContent.includes('branch.address') &&
+      supportPageContent.includes('?hideModal=true&pickup=true'),
+    '/app/support debe consumir la fuente canónica V2_STORES con teléfono, dirección y URLs verificadas'
+  )
 
   const normalizeAddressStyle = (addr: string) =>
     addr.replace(/\b(E|W|N|S|Rd|St|Ave|Blvd|Hwy)\./g, '$1').trim()
@@ -760,8 +772,9 @@ async function runComplianceSuite(): Promise<void> {
       `Dirección de ${appStore.name} debe coincidir entre app (${appStore.address}) y DB (${dbStore.address})`
     )
     check(
-      supportPageContent.includes(appStore.phone) && supportPageContent.includes(appStore.address),
-      `/app/support debe incluir teléfono y dirección exactos de ${appStore.name}`
+      webStoresCatalogContent.includes(appStore.phone) &&
+        webStoresCatalogContent.includes(appStore.address),
+      `Fuente canónica web de /app/support (stores.ts) debe incluir teléfono y dirección exactos de ${appStore.name}`
     )
   }
 

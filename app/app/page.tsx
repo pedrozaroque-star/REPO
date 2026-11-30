@@ -79,6 +79,13 @@ function IPhoneStatusBarWithIsland({
   overlay?: boolean
   darkIcons?: boolean
 }) {
+  const [clockLabel, setClockLabel] = React.useState<string>(() => getLaStatusClock())
+  React.useEffect(() => {
+    setClockLabel(getLaStatusClock())
+    const timer = setInterval(() => setClockLabel(getLaStatusClock()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
+
   return (
     <div
       className={`${
@@ -92,7 +99,7 @@ function IPhoneStatusBarWithIsland({
       {/* Left: Live Los Angeles Time */}
       <div className="w-[74px] flex items-center pl-1">
         <span className="text-[13px] font-black tracking-tight leading-none">
-          {getLaStatusClock()}
+          {clockLabel}
         </span>
       </div>
 

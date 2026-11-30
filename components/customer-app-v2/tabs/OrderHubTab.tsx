@@ -42,6 +42,7 @@ import {
 } from 'lucide-react'
 import type { CustomerAppV2Controller } from '../hooks/useCustomerAppV2'
 import { formatCustomerStoreName, getCustomerStoreCrossStreets } from '@/lib/customer-store-names'
+import { buildPlatformDirectionsUrl } from '../data/stores'
 
 export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
   const {
@@ -271,9 +272,7 @@ export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
               <span>{t('mobile_legal.wrapper_call_store_support')}</span>
             </a>
             <a
-              href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-                currentStore.address
-              )}`}
+              href={buildPlatformDirectionsUrl(currentStore.address)}
               target="_blank"
               rel="noopener noreferrer"
               className="py-2.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-[#FFC72C] text-[11px] font-bold flex items-center justify-center gap-1.5"
@@ -317,7 +316,10 @@ export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-black text-white truncate">
-                        {formatCustomerStoreName(st, lang)} · {sess.mode.toUpperCase()}
+                        {formatCustomerStoreName(st, lang)} ·{' '}
+                        {sess.mode === 'delivery'
+                          ? t('mobile_legal.v2_delivery_short')
+                          : t('mobile_legal.v2_pickup_short')}
                       </p>
                       <p className="text-[10px] text-white/55 truncate">
                         {t('mobile_legal.v2_orders_session_opened_at')} {formatSessionTime(sess.openedAt)}

@@ -3,8 +3,10 @@
  * @description Ruta de confirmación de pago autenticada y deshabilitada por seguridad arquitectónica.
  *
  * @businessRules
- * - Exige autenticación válida de comensal (`getAuthUser(request)`) + validación de titularidad de `orderId` en `public.app_orders` cuando se envía, más límite de tasa acotado por IP (`x-vercel-forwarded-for` / `x-real-ip`).
- * - La captura de pago permanece deshabilitada (`503 PAYMENT_PROVIDER_DISABLED`) hasta recibir el mecanismo autorizado por Toast y completar la evaluación de cumplimiento correspondiente.
+ * - Exige autenticación válida de comensal (`getAuthUser(request)`) + validación UUID y titularidad de `orderId`
+ *   en `public.app_orders` cuando se envía, más límite de tasa acotado por IP (`x-vercel-forwarded-for` / `x-real-ip`).
+ * - La captura de pago permanece deshabilitada (`503 PAYMENT_PROVIDER_DISABLED`) hasta recibir el mecanismo autorizado
+ *   por Toast y completar la evaluación de cumplimiento correspondiente.
  * - Prohibición absoluta de recolección, recepción o transporte de PAN/CVC en servidor propio.
  *
  * @dataFlow
@@ -12,30 +14,28 @@
  *
  * @notes
  * - Mantiene el código `PAYMENT_PROVIDER_DISABLED` alineado con `lib/mobile/payment-provider.ts`.
- * - Blindaje de Seguridad (2026-11-21): agregado `getAuthUser(request)`, verificación de titularidad de `orderId` y rate limit acotado por IP.
+ * - [2026-11-30] Wave 1A: agregado `maxDuration = 30`, reutilización de `extractTrustedClientIp` y `MOBILE_UUID_REGEX` compartidos.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { corsHeaders, corsResponse, getAuthUser, isAuthSuccess, jsonError } from '../../_helpers'
+import {
+  corsHeaders,
+  corsResponse,
+  extractTrustedClientIp,
+  getAuthUser,
+  isAuthSuccess,
+  jsonError,
+  MOBILE_UUID_REGEX,
+} from '../../_helpers'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_IP_BUCKETS = 2000
 const RATE_LIMIT_PER_MINUTE = 15
 const RATE_WINDOW_MS = 60_000
 const paymentIpBuckets = new Map<string, number[]>()
-
-function extractTrustedClientIp(headers: Headers): string {
-  const vercelFwd = headers.get('x-vercel-forwarded-for') || ''
-  const firstVercel = vercelFwd.split(',')[0]?.trim()
-  if (firstVercel) return firstVercel.slice(0, 64)
-  const realIp = headers.get('x-real-ip')?.trim()
-  if (realIp) return realIp.slice(0, 64)
-  const fwd = headers.get('x-forwarded-for') || ''
-  return fwd.split(',')[0]?.trim().slice(0, 64) || 'unknown'
-}
 
 function checkPaymentConfirmRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now()
@@ -93,10 +93,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const body = await request.json().catch(() => null)
-  const orderId = body && typeof body === 'object' ? String((body as any).orderId || (body as any).order_id || '').trim() : ''
+  const orderId =
+    body && typeof body === 'object'
+      ? String((body as Record<string, unknown>).orderId || (body as Record<string, unknown>).order_id || '').trim()
+      : ''
 
   if (orderId) {
-    if (!UUID_RE.test(orderId)) {
+    if (!MOBILE_UUID_REGEX.test(orderId)) {
       return jsonError('Identificador de orden inválido.', 400, 'VALIDATION_ERROR')
     }
     const { data: orderRow, error: orderErr } = await supabaseAdmin

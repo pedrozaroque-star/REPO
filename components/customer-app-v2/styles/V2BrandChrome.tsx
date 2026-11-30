@@ -38,15 +38,26 @@ import type {
 /**
  * Inyecta exactamente las fuentes oficiales Gotham Ultra / Outfit / Inter y los lockups
  * tipográficos dorados `.v2-showcase-lockup--*` del sitio oficial tacosgavilan.com.
+ * Carga Outfit/Inter vía `<link rel="stylesheet">` no bloqueante en `<head>` (sin `@import` CSS bloqueante).
  */
 export function V2BrandStyles() {
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return
+    const LINK_ID = 'v2-brand-google-fonts'
+    if (document.getElementById(LINK_ID)) return
+    const link = document.createElement('link')
+    link.id = LINK_ID
+    link.rel = 'stylesheet'
+    link.href =
+      'https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Inter:wght@300;400;500;600;700&display=swap'
+    document.head.appendChild(link)
+  }, [])
+
   return (
     <style>{`
-      @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Inter:wght@300;400;500;600;700&display=swap');
       @font-face {
         font-family: 'Gotham Ultra';
-        src: url('/tacosgavilan-web/fonts/GothamUltra.otf') format('opentype'),
-             url('/tacosgavilan-web/fonts/Gotham%20Ultra.otf') format('opentype');
+        src: url('/tacosgavilan-web/fonts/GothamUltra.otf') format('opentype');
         font-weight: 900;
         font-style: normal;
         font-display: swap;
@@ -377,7 +388,7 @@ export function TopStoreBar({
         <div className="flex items-center gap-1.5 shrink-0">
           {isDemoPreview && demoBadgeLabel && (
             <span className="px-2 py-0.5 rounded-full bg-[#FFC72C]/20 border border-[#FFC72C]/50 text-[#FFC72C] text-[9px] font-black uppercase tracking-wider">
-              Demo #12
+              {demoBadgeLabel}
             </span>
           )}
           <button

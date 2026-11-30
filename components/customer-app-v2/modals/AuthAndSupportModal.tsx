@@ -65,7 +65,7 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
               <div>
                 <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-[#FDC82F]">
                   <Mail size={12} />
-                  <span>{t('mobile_legal.v2_auth_modal_title')}</span>
+                  <span>Tacos Gavilan</span>
                 </span>
                 <h3 className="text-base font-black text-white mt-0.5">
                   {otpStep === 1
@@ -81,6 +81,7 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
 
               <button
                 type="button"
+                aria-label={t('mobile_legal.v2_close_modal_aria')}
                 onClick={() => {
                   setAuthSheet(null)
                   setAuthError(null)
@@ -96,6 +97,7 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
                 <button
                   type="button"
                   onClick={() => {
+                    if (authMethod !== 'email') setPhoneInput('')
                     setAuthMethod('email')
                     setAuthError(null)
                   }}
@@ -110,6 +112,7 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
                 <button
                   type="button"
                   onClick={() => {
+                    if (authMethod !== 'sms') setPhoneInput('')
                     setAuthMethod('sms')
                     setAuthError(null)
                   }}
@@ -236,6 +239,7 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
               </div>
               <button
                 type="button"
+                aria-label={t('mobile_legal.v2_close_modal_aria')}
                 onClick={() => setAuthSheet(null)}
                 className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer shrink-0"
               >

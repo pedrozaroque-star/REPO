@@ -1,12 +1,12 @@
 /**
  * @module app/app/v1/page
- * @description Vista Pública Directa para Teléfono — Versión 1 de la Aplicación Móvil de Tacos Gavilan.
+ * @description Vista Protegida Directa de Laboratorio para Teléfono — Versión 1 de la Aplicación Móvil de Tacos Gavilan.
  * Renderiza la Versión 1 al 100% de la pantalla del teléfono real (100dvh) sin barras administrativas de TEG
  * ni marcos simulados de teléfono.
  *
  * @businessRules
  * - **Marca Oficial**: Tacos Gavilan.
- * - **Acceso Público**: Ruta pública (`/app/v1`) lista para abrirse directamente en dispositivos móviles (iOS / Android).
+ * - **Acceso Protegido (TEG Auth)**: Ruta interna protegida (`/app/v1`, requiere sesión TEG vía `middleware.ts` + `ProtectedRoute`); los clientes públicos ordenan en `/ordenar`.
  * - **Conmutación Rápida**: Incluye una píldora flotante discreta (ocultable con 1 toque) para reiniciar el splash o saltar a la Versión 2 (`/app/v2`).
  *
  * @dataFlow
@@ -21,8 +21,12 @@
 import React, { useState } from 'react'
 import Link from 'next/link'
 import { RotateCcw, EyeOff, Sparkles } from 'lucide-react'
+import { useLanguage } from '@/lib/i18n'
 
 export default function MobileCustomerAppV1Page() {
+  const { language } = useLanguage()
+  const isEn = language === 'en'
+
   const [reloadKey, setReloadKey] = useState(0)
   const [withSplash, setWithSplash] = useState(false)
   const [hideControls, setHideControls] = useState(false)
@@ -43,7 +47,8 @@ export default function MobileCustomerAppV1Page() {
         <button
           type="button"
           onClick={() => setHideControls(false)}
-          title="Mostrar controles"
+          title={isEn ? 'Show controls' : 'Mostrar controles'}
+          aria-label={isEn ? 'Show controls' : 'Mostrar controles'}
           className="fixed top-2 left-2 z-[10020] w-7 h-7 rounded-full bg-black/45 hover:bg-black/80 border border-white/25 text-[#FDC82F] flex items-center justify-center text-[10px] font-black backdrop-blur-md shadow-lg cursor-pointer"
         >
           V1
@@ -51,7 +56,7 @@ export default function MobileCustomerAppV1Page() {
       ) : (
         <div className="fixed top-2.5 left-1/2 -translate-x-1/2 z-[10020] flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/80 border border-[#FDC82F]/50 shadow-[0_8px_25px_rgba(0,0,0,0.5)] backdrop-blur-md">
           <span className="px-2 py-0.5 rounded-full bg-white/15 text-white text-[10px] font-black uppercase tracking-wider">
-            Versión 1
+            {isEn ? 'Version 1' : 'Versión 1'}
           </span>
 
           <button
@@ -71,13 +76,14 @@ export default function MobileCustomerAppV1Page() {
             className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FDC82F] hover:bg-amber-400 text-[#121212] text-[10px] font-black transition-all"
           >
             <Sparkles size={11} />
-            <span>Ir a V2</span>
+            <span>{isEn ? 'Go to V2' : 'Ir a V2'}</span>
           </Link>
 
           <button
             type="button"
             onClick={() => setHideControls(true)}
-            title="Ocultar barra"
+            title={isEn ? 'Hide bar' : 'Ocultar barra'}
+            aria-label={isEn ? 'Hide bar' : 'Ocultar barra'}
             className="w-6 h-6 rounded-full bg-white/10 hover:bg-white/20 text-white/80 flex items-center justify-center cursor-pointer"
           >
             <EyeOff size={12} />
@@ -89,7 +95,7 @@ export default function MobileCustomerAppV1Page() {
         key={`v1-mobile-${reloadKey}-${withSplash ? 'splash' : 'nosplash'}`}
         src={withSplash ? '/app/index.html' : '/app/index.html?nosplash=1'}
         className="w-full h-full border-0"
-        title="Tacos Gavilan App — Versión 1"
+        title={isEn ? 'Tacos Gavilan App — Version 1' : 'Tacos Gavilan App — Versión 1'}
       />
     </div>
   )

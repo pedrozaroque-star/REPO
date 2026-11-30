@@ -1,29 +1,40 @@
 /**
  * @module app/app/privacy/page
- * @description Política de Privacidad pública oficial de Tacos Gavilan App (`/app/privacy`).
+ * @description Política de Privacidad pública oficial de Tacos Gavilan App (`/app/privacy`),
+ * en paridad legal 1:1 con el centro nativo `V2LegalSupportModal.tsx` (California CCPA/CPRA,
+ * CalOPPA, COPPA, Apple App Store Guideline 5.1.1 y Google Play Data Safety).
  *
  * @businessRules
  * - Describe con exactitud qué datos guarda y procesa Tacos Gavilan App:
- *   1) Preferencias locales en el dispositivo (`gavilan_selected_store_id`, modalidad Pickup/Delivery, idioma e historial de últimas tiendas abiertas).
- *   2) Cuenta opcional de teléfono verificada por SMS OTP (`app_users`, `app_sessions`) cuando el usuario inicia sesión.
- *   3) Permiso opcional de ubicación en primer plano (`When In Use`: `NSLocationWhenInUseUsageDescription`, `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`) solicitado únicamente cuando el cliente toca "Cerca de mí / Near Me" para calcular en memoria local (`userCoords`) la distancia Haversine en millas hacia las 15 sucursales. Nunca se envía al backend, nunca se persiste en disco ni en servidor, nunca se vende y nunca se usa para publicidad o rastreo.
+ *   1) Preferencias y favoritos locales en el dispositivo (`gavilan_selected_store_id`, modalidad Pickup/Delivery, idioma, `gavilan_v2_favorites_v1` / `gavilan_v2_favorite_dishes`).
+ *   2) Cuenta opcional verificada mediante código de 6 dígitos (Correo Electrónico OTP o Teléfono SMS OTP) en Supabase (`auth.users`, `app_users`).
+ *   3) Permiso opcional de ubicación en primer plano (`When In Use`) únicamente al tocar "Cerca de mí / Near Me" para calcular distancia Haversine local en millas hacia las 15 sucursales. Nunca se envía ni guarda en servidor.
  *   4) Sin permisos de ubicación en segundo plano, cámara, micrófono ni agenda de contactos.
- *   5) El flujo de pedido en línea es provisto por Toast Online Ordering (`https://order.online`) dentro de un WebView nativo en iOS/Android o pestaña externa segura en Web.
- *   6) Los pagos y datos de tarjeta son procesados por Toast y sus proveedores de pago certificados PCI-DSS, nunca almacenados por Tacos Gavilan App.
- *   7) Instrucciones y enlaces directos para eliminación de cuenta dentro de la app y vía web (`/app/delete-account`).
+ *   5) Pedidos en línea y pagos PCI-DSS procesados por DoorDash Storefront (`https://order.online`) en integración con Toast POS; estilo visual seguro sin lectura de formularios ni tarjetas.
+ *   6) Derechos completos de California (CCPA/CPRA: Acceso, Eliminación, Corrección, No Venta/No Compartir, No Discriminación, plazo 45 días, Shine the Light `Cal. Civ. Code § 1798.83`), CalOPPA (DNT/GPC), COPPA (<13 y <16), retención y dirección postal corporativa (`5182 Malabar Street, Vernon, CA 90058`).
  *
  * @dataFlow
- * - Enlazada desde `app/(tabs)/account.tsx` en `gavilan-app`, App Store Connect y Google Play Console Data Safety.
+ * - Enlazada desde App Store Connect, Google Play Console Data Safety, `/ordenar` y Tacos Gavilan App.
  *
  * @notes
- * - Ruta pública accesible con `HTTP 200` sin requerir inicio de sesión.
+ * - Ruta pública accesible con `HTTP 200` sin requerir inicio de sesión administrativo.
  */
 
 'use client'
 
 import React from 'react'
 import Link from 'next/link'
-import { ShieldCheck, Lock, Smartphone, CreditCard, Trash2 } from 'lucide-react'
+import {
+  ShieldCheck,
+  Lock,
+  Smartphone,
+  CreditCard,
+  Trash2,
+  Scale,
+  EyeOff,
+  Clock,
+  Mail,
+} from 'lucide-react'
 import MobileLegalShell from '@/components/mobile-legal/MobileLegalShell'
 import { useLanguage } from '@/lib/i18n'
 
@@ -36,7 +47,7 @@ export default function MobilePrivacyPolicyPage(): React.JSX.Element {
       subtitle={t('mobile_legal.privacy_subtitle')}
     >
       <div className="space-y-6">
-        {/* Section 1 */}
+        {/* Section 1: Scope & Architecture */}
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg mb-3">
             <Smartphone size={20} />
@@ -47,7 +58,7 @@ export default function MobilePrivacyPolicyPage(): React.JSX.Element {
           </p>
         </section>
 
-        {/* Section 2 */}
+        {/* Section 2: Categories of Information Collected */}
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg mb-4">
             <ShieldCheck size={20} />
@@ -83,7 +94,7 @@ export default function MobilePrivacyPolicyPage(): React.JSX.Element {
           </div>
         </section>
 
-        {/* Section 3 */}
+        {/* Section 3: Online Ordering, DoorDash Storefront & Payment Processing */}
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg mb-3">
             <CreditCard size={20} />
@@ -97,7 +108,7 @@ export default function MobilePrivacyPolicyPage(): React.JSX.Element {
           </p>
         </section>
 
-        {/* Section 4 */}
+        {/* Section 4: Navigation Security & Visual-Only Styling Disclosure */}
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg mb-3">
             <Lock size={20} />
@@ -108,14 +119,25 @@ export default function MobilePrivacyPolicyPage(): React.JSX.Element {
           </p>
         </section>
 
-        {/* Section 5 */}
+        {/* Section 5: California Privacy Rights (CCPA / CPRA & Shine the Light) */}
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg mb-3">
-            <Trash2 size={20} />
+            <Scale size={20} />
             <h2>{t('mobile_legal.privacy_s5_title')}</h2>
           </div>
-          <p className="text-sm text-slate-700 leading-relaxed mb-4">
-            {t('mobile_legal.privacy_s5_body')}
+          <p className="text-sm text-slate-700 leading-relaxed mb-3">
+            {t('mobile_legal.privacy_s5_ccpa_intro')}
+          </p>
+          <ul className="space-y-2 text-sm text-slate-700 leading-relaxed list-disc pl-5 mb-4">
+            <li>{t('mobile_legal.privacy_s5_ccpa_know')}</li>
+            <li>{t('mobile_legal.privacy_s5_ccpa_delete')}</li>
+            <li>{t('mobile_legal.privacy_s5_ccpa_correct')}</li>
+            <li>{t('mobile_legal.privacy_s5_ccpa_optout')}</li>
+            <li>{t('mobile_legal.privacy_s5_ccpa_nondiscrim')}</li>
+            <li>{t('mobile_legal.privacy_s5_ccpa_shine')}</li>
+          </ul>
+          <p className="text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3 mb-4">
+            {t('mobile_legal.privacy_s5_ccpa_sla')} {t('mobile_legal.privacy_s5_body')}
           </p>
           <div className="flex flex-wrap gap-3">
             <Link
@@ -125,12 +147,48 @@ export default function MobilePrivacyPolicyPage(): React.JSX.Element {
               <Trash2 size={15} />
               <span>{t('mobile_legal.nav_delete')}</span>
             </Link>
+            <a
+              href="mailto:support@tacosgavilan.com?subject=California%20Privacy%20Rights%20Request%20-%20Tacos%20Gavilan"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold hover:bg-slate-800 transition-colors"
+            >
+              <Mail size={15} />
+              <span>{t('mobile_legal.contact_email_value')}</span>
+            </a>
             <Link
               href="/app/support"
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold hover:bg-slate-800 transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-300 text-slate-900 text-xs font-extrabold hover:bg-slate-200 transition-colors"
             >
               <span>{t('mobile_legal.nav_support')}</span>
             </Link>
+          </div>
+        </section>
+
+        {/* Section 6: CalOPPA, DNT & GPC */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg mb-3">
+            <EyeOff size={20} />
+            <h2>{t('mobile_legal.privacy_s6_caloppa_title')}</h2>
+          </div>
+          <p className="text-sm text-slate-700 leading-relaxed mb-3">
+            {t('mobile_legal.privacy_s6_caloppa_dnt')}
+          </p>
+          <p className="text-sm text-slate-700 leading-relaxed">
+            {t('mobile_legal.privacy_s6_caloppa_changes')}
+          </p>
+        </section>
+
+        {/* Section 7: Data Retention, COPPA & Corporate Privacy Contact */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg mb-3">
+            <Clock size={20} />
+            <h2>{t('mobile_legal.privacy_s7_coppa_title')}</h2>
+          </div>
+          <div className="space-y-3 text-sm text-slate-700 leading-relaxed">
+            <p>{t('mobile_legal.privacy_s7_retention_body')}</p>
+            <p>{t('mobile_legal.privacy_s7_coppa_body')}</p>
+            <p className="font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+              {t('mobile_legal.privacy_s7_contact_body')}
+            </p>
           </div>
         </section>
       </div>

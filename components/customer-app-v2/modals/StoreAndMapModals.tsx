@@ -7,7 +7,7 @@
  *
  * @businessRules
  * - Usa `nowDate` reactivo (cada 60s) para mostrar estado Abierto/Cerrado real en LA.
- * - Cambiar sucursal llama a `selectStoreSafely` para evitar bolsas inconsistentes entre tiendas.
+ * - Cambiar sucursal llama a `selectStoreSafely` para mantener la sucursal activa sincronizada.
  * - Textos bilingües vía `t('mobile_legal.*')`.
  *
  * @dataFlow
@@ -30,7 +30,7 @@ import {
   Phone,
   X,
 } from 'lucide-react'
-import { getStoreStatusInLA } from '../data/stores'
+import { buildPlatformDirectionsUrl, getStoreStatusInLA } from '../data/stores'
 import type { CustomerAppV2Controller } from '../hooks/useCustomerAppV2'
 import { formatCustomerStoreName, getCustomerStoreCrossStreets } from '@/lib/customer-store-names'
 
@@ -97,28 +97,59 @@ export function StoreAndMapModals({
     if (!container) return
 
     const SCRIPT_ID = 'tacos-gavilan-google-maps'
-    const MAPS_KEY =
-      process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ||
-      'AIzaSyCdu1R10kWbD-FaSMh4MMyxgqmhEG8xVko'
+    const MAPS_KEY = (process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || '').trim()
+    if (!MAPS_KEY) {
+      setMapSdkFailed(true)
+      return
+    }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const w = window as any
-    w.gm_authFailure = () => setMapSdkFailed(true)
+    const prevAuthFailure = w.gm_authFailure
+    const handleAuthFailure = () => setMapSdkFailed(true)
+    w.gm_authFailure = handleAuthFailure
 
     const loadScript = (): Promise<void> => {
       if (w.google?.maps) return Promise.resolve()
       return new Promise((resolve, reject) => {
         const existing = document.getElementById(SCRIPT_ID) as HTMLScriptElement | null
+        if (existing && (existing.dataset.loadState === 'error' || existing.dataset.loadState === 'loaded')) {
+          if (w.google?.maps) {
+            resolve()
+          } else {
+            reject(new Error('Google Maps previously failed'))
+          }
+          return
+        }
         const script = existing || document.createElement('script')
-        const onLoad = () =>
-          w.google?.maps ? resolve() : reject(new Error('Google Maps unavailable'))
-        const onError = () => reject(new Error('Google Maps script error'))
+        let settled = false
+        const finish = (err?: Error) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timeoutId)
+          if (err) reject(err)
+          else resolve()
+        }
+        const timeoutId = setTimeout(() => {
+          script.dataset.loadState = 'error'
+          finish(new Error('Google Maps load timeout'))
+        }, 8000)
+        const onLoad = () => {
+          script.dataset.loadState = 'loaded'
+          if (w.google?.maps) finish()
+          else finish(new Error('Google Maps unavailable'))
+        }
+        const onError = () => {
+          script.dataset.loadState = 'error'
+          finish(new Error('Google Maps script error'))
+        }
         script.addEventListener('load', onLoad, { once: true })
         script.addEventListener('error', onError, { once: true })
         if (!existing) {
           script.id = SCRIPT_ID
           script.async = true
           script.defer = true
+          script.dataset.loadState = 'loading'
           script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(MAPS_KEY)}`
           document.head.appendChild(script)
         }
@@ -198,6 +229,10 @@ export function StoreAndMapModals({
 
         googleMapMarkersRef.current.forEach((marker, stId) => {
           const isTarget = stId === mapFocusedStore.id
+          const matchedStore = storesWithDistance.find((s) => s.id === stId)
+          if (matchedStore) {
+            marker.setTitle(`Tacos Gavilan ${formatCustomerStoreName(matchedStore, lang)}`)
+          }
           marker.setIcon(isTarget ? activePinIcon : pinIcon)
           marker.setZIndex(isTarget ? 9990 : 100)
         })
@@ -235,8 +270,12 @@ export function StoreAndMapModals({
 
     return () => {
       cancelled = true
+      if (w.gm_authFailure === handleAuthFailure) {
+        w.gm_authFailure = prevAuthFailure
+      }
     }
   }, [
+    lang,
     mapFocusedStore,
     mapModalOpen,
     mapSdkFailed,
@@ -285,6 +324,7 @@ export function StoreAndMapModals({
                 </div>
                 <button
                   type="button"
+                  aria-label={t('mobile_legal.v2_close_modal_aria')}
                   onClick={() => setStoreModalOpen(false)}
                   className="p-1.5 rounded-full bg-white/10 text-white cursor-pointer"
                 >
@@ -365,6 +405,7 @@ export function StoreAndMapModals({
                   </h3>
                   <button
                     type="button"
+                    aria-label={t('mobile_legal.v2_close_modal_aria')}
                     onClick={() => setMapModalOpen(false)}
                     className="w-8 h-8 rounded-full bg-gray-100 hover:bg-[#DA291C] text-gray-700 hover:text-white border border-black/10 flex items-center justify-center transition-all cursor-pointer shrink-0"
                   >
@@ -374,20 +415,28 @@ export function StoreAndMapModals({
 
                 <div className="flex items-center justify-between gap-1.5 flex-wrap">
                   <div className="inline-flex items-center bg-gray-100 border border-black/10 rounded-full p-0.5 gap-0.5">
-                    {(['dark', 'light', 'satellite'] as const).map((themeKey) => (
-                      <button
-                        key={themeKey}
-                        type="button"
-                        onClick={() => setMapTheme(themeKey)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase cursor-pointer ${
-                          mapTheme === themeKey
-                            ? 'bg-[#121212] text-[#FFC72C]'
-                            : 'text-gray-600 hover:text-[#121212]'
-                        }`}
-                      >
-                        {themeKey}
-                      </button>
-                    ))}
+                    {(['dark', 'light', 'satellite'] as const).map((themeKey) => {
+                      const themeLabel =
+                        themeKey === 'dark'
+                          ? t('mobile_legal.v2_map_theme_dark')
+                          : themeKey === 'light'
+                            ? t('mobile_legal.v2_map_theme_light')
+                            : t('mobile_legal.v2_map_theme_satellite')
+                      return (
+                        <button
+                          key={themeKey}
+                          type="button"
+                          onClick={() => setMapTheme(themeKey)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase cursor-pointer ${
+                            mapTheme === themeKey
+                              ? 'bg-[#121212] text-[#FFC72C]'
+                              : 'text-gray-600 hover:text-[#121212]'
+                          }`}
+                        >
+                          {themeLabel}
+                        </button>
+                      )
+                    })}
                   </div>
 
                   <div className="flex items-center gap-1">
@@ -405,14 +454,16 @@ export function StoreAndMapModals({
 
                     <button
                       type="button"
+                      aria-label={t('mobile_legal.v2_map_all_15_aria')}
+                      title={t('mobile_legal.v2_map_all_15_aria')}
                       onClick={() => setMapViewAll((prev) => !prev)}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer ${
                         mapViewAll
                           ? 'bg-[#DA291C] text-white border-[#DA291C]'
                           : 'bg-gray-100 text-gray-700 border-black/10'
                       }`}
                     >
-                      15
+                      {t('mobile_legal.v2_map_all_15_btn')}
                     </button>
                   </div>
                 </div>
@@ -531,9 +582,7 @@ export function StoreAndMapModals({
                   </a>
 
                   <a
-                    href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-                      mapFocusedStore.address
-                    )}`}
+                    href={buildPlatformDirectionsUrl(mapFocusedStore.address)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="py-2.5 px-3 rounded-xl bg-white/8 hover:bg-white/15 text-[#FFC72C] text-xs font-extrabold uppercase tracking-wider border border-[#FFC72C]/35 flex items-center justify-center gap-1.5"

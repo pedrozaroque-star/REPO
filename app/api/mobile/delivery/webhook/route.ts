@@ -2,31 +2,30 @@
  * @module app/api/mobile/delivery/webhook/route
  * @description Receptor seguro de webhooks de DoorDash Drive para actualización en tiempo real de entregas a domicilio.
  * Actualiza el estado logístico del repartidor (Dasher), la comanda y el tracker del comensal en app_orders.
- * 
+ *
  * @businessRules
  * - Seguridad y Protección Criptográfica: Valida la firma HMAC-SHA256 (header 'x-doordash-signature')
- *   contra DOORDASH_WEBHOOK_SECRET. Si las credenciales no están configuradas, responde HTTP 503 (Bloqueado Externamente).
- * - Cero Simulación Ficticia: Si DoorDash no está activo comercialmente, no se procesan eventos simulados.
- * - Máquina de Tres Estados Logísticos:
- *   * 'DASHER_CONFIRMED' / 'DASHER_EN_ROUTE_TO_PICKUP' -> DISPATCHING_DRIVER / DRIVER_ASSIGNED
- *   * 'DASHER_PICKED_UP' -> OUT_FOR_DELIVERY (Comanda retirada del mostrador)
- *   * 'DELIVERY_COMPLETED' -> DELIVERED (Comanda entregada exitosamente al cliente)
- * - Protección de Idempotencia: Los webhooks se identifican por external_delivery_id (order_id)
- *   para garantizar que eventos duplicados o desordenados no corrompan el estado final.
- * 
+ *   contra DOORDASH_WEBHOOK_SECRET con `crypto.timingSafeEqual`. Si no está configurado, responde HTTP 503.
+ * - Transiciones Monotónicas de Estado: Un evento tardío o reenviado (ej. `DASHER_PICKED_UP`) JAMÁS
+ *   puede regresar una orden `COMPLETED` o `CANCELLED` a `READY`.
+ * - Integridad de `items_json`: Usa `normalizeItemsJsonRecord` para jamás corromper `items_json` tipo Array.
+ * - Validación UUID estricta en `external_delivery_id`.
+ *
  * @dataFlow
- * - DoorDash Drive Webhook -> POST /api/mobile/delivery/webhook -> app_orders (Supabase) + app_order_outbox ->
- *   Notificación en vivo a la app móvil.
- * 
+ * - DoorDash Drive Webhook -> POST /api/mobile/delivery/webhook -> HMAC -> app_orders + app_order_outbox.
+ *
  * @notes
- * - Guarda detalles del Dasher (nombre, teléfono de contacto y foto de entrega) en app_orders.items_json.deliveryLogistics; normaliza prefijo `sha256=` en HMAC, mapea eventos `DASHER_*`/`DELIVERY_*` y marca `CANCELLED`/`FAILED` ante cancelación.
+ * - [2026-11-30] Wave 1A: `maxDuration = 30`, validación UUID de `external_delivery_id`, guardia monotónica de estado,
+ *   `normalizeItemsJsonRecord` anti-corrupción Array->Objeto y cero fugas de `err.message` en HTTP 500.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import crypto from 'crypto'
+import { MOBILE_UUID_REGEX, normalizeItemsJsonRecord } from '@/app/api/mobile/_helpers'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 interface DoorDashWebhookPayload {
   event_type: string
@@ -40,6 +39,26 @@ interface DoorDashWebhookPayload {
   actual_pickup_time?: string
   actual_delivery_time?: string
   dropoff_photo_url?: string
+}
+
+const ORDER_STATUS_RANK: Readonly<Record<string, number>> = {
+  HOLDING: 0,
+  FIRED: 1,
+  PREPARING: 2,
+  READY: 3,
+  COMPLETED: 4,
+  CANCELLED: 5,
+}
+
+function shouldTransitionOrderStatus(currentStatus: string, nextStatus: string): boolean {
+  const curUpper = String(currentStatus || '').toUpperCase()
+  const nextUpper = String(nextStatus || '').toUpperCase()
+  if (curUpper === 'COMPLETED' || curUpper === 'CANCELLED') {
+    return false
+  }
+  const curRank = ORDER_STATUS_RANK[curUpper] ?? -1
+  const nextRank = ORDER_STATUS_RANK[nextUpper] ?? -1
+  return nextRank > curRank
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
@@ -106,17 +125,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       dropoff_photo_url,
     } = payload
 
-    if (!external_delivery_id) {
-      return NextResponse.json({ ok: false, error: 'external_delivery_id es requerido.' }, { status: 400 })
+    const cleanOrderId = typeof external_delivery_id === 'string' ? external_delivery_id.trim() : ''
+    if (!cleanOrderId || !MOBILE_UUID_REGEX.test(cleanOrderId)) {
+      return NextResponse.json(
+        { ok: false, error: 'external_delivery_id UUID válido es requerido.' },
+        { status: 400 }
+      )
     }
 
-    console.log(`🚚 [DoorDash Webhook] Evento verificado '${event_type}' recibido para orden ${external_delivery_id}`)
+    console.log(`🚚 [DoorDash Webhook] Evento verificado '${event_type}' recibido para orden ${cleanOrderId}`)
 
     // 5. Consultar orden existente
     const { data: order, error: orderErr } = await supabaseAdmin
       .from('app_orders')
       .select('id, status, items_json')
-      .eq('id', external_delivery_id)
+      .eq('id', cleanOrderId)
       .maybeSingle()
 
     if (orderErr) {
@@ -125,14 +148,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     if (!order) {
-      console.warn(`[DoorDash Webhook] Orden ${external_delivery_id} no encontrada en DB`)
+      console.warn(`[DoorDash Webhook] Orden ${cleanOrderId} no encontrada en DB`)
       return NextResponse.json({ ok: false, error: 'Orden no encontrada.' }, { status: 404 })
     }
 
-    // 6. Normalizar y mapear estado logístico de entrega (camelCase deliveryStatus)
-    const currentItemsJson = typeof order.items_json === 'object' && order.items_json !== null
-      ? (order.items_json as Record<string, any>)
-      : {}
+    // 6. Normalizar items_json sin corromper arreglos y mapear estado logístico monotónico
+    const currentItemsJson = normalizeItemsJsonRecord(order.items_json)
+    const prevLogistics =
+      typeof currentItemsJson.deliveryLogistics === 'object' && currentItemsJson.deliveryLogistics !== null
+        ? (currentItemsJson.deliveryLogistics as Record<string, unknown>)
+        : {}
 
     const mapEventToDeliveryStatus = (): string => {
       switch (event_type) {
@@ -146,26 +171,25 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         case 'DELIVERY_CANCELLED':
           return 'CANCELLED'
         default:
-          return (
-            delivery_status ||
-            currentItemsJson.deliveryLogistics?.deliveryStatus ||
-            event_type
-          )
+          return String(delivery_status || prevLogistics.deliveryStatus || event_type || 'UNKNOWN')
       }
     }
 
     const normalizedDeliveryStatus = mapEventToDeliveryStatus()
+    const isOrderTerminal =
+      String(order.status || '').toUpperCase() === 'COMPLETED' ||
+      String(order.status || '').toUpperCase() === 'CANCELLED'
 
     const updatedLogistics = {
-      ...(currentItemsJson.deliveryLogistics || {}),
-      doordashDeliveryId: delivery_id || currentItemsJson.deliveryLogistics?.doordashDeliveryId,
+      ...prevLogistics,
+      doordashDeliveryId: delivery_id || prevLogistics.doordashDeliveryId,
       lastEvent: event_type,
-      deliveryStatus: normalizedDeliveryStatus,
-      rawDeliveryStatus: delivery_status || currentItemsJson.deliveryLogistics?.rawDeliveryStatus || null,
-      dasherName: dasher_name || currentItemsJson.deliveryLogistics?.dasherName,
-      dasherPhone: dasher_phone_number || currentItemsJson.deliveryLogistics?.dasherPhone,
-      estimatedDeliveryTime: estimated_delivery_time || currentItemsJson.deliveryLogistics?.estimatedDeliveryTime,
-      dropoffPhotoUrl: dropoff_photo_url || currentItemsJson.deliveryLogistics?.dropoffPhotoUrl,
+      deliveryStatus: isOrderTerminal ? prevLogistics.deliveryStatus || normalizedDeliveryStatus : normalizedDeliveryStatus,
+      rawDeliveryStatus: delivery_status || prevLogistics.rawDeliveryStatus || null,
+      dasherName: dasher_name || prevLogistics.dasherName,
+      dasherPhone: dasher_phone_number || prevLogistics.dasherPhone,
+      estimatedDeliveryTime: estimated_delivery_time || prevLogistics.estimatedDeliveryTime,
+      dropoffPhotoUrl: dropoff_photo_url || prevLogistics.dropoffPhotoUrl,
       updatedAt: new Date().toISOString(),
     }
 
@@ -177,22 +201,27 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       updated_at: new Date().toISOString(),
     }
 
-    // Transición de estados de entrega
+    // Transición estrictamente monotónica (nunca regresar COMPLETED/CANCELLED -> READY)
+    let proposedNextStatus: string | null = null
     if (event_type === 'DASHER_PICKED_UP') {
-      updatePayload.status = 'READY'
+      proposedNextStatus = 'READY'
     } else if (event_type === 'DELIVERY_COMPLETED') {
-      updatePayload.status = 'COMPLETED'
+      proposedNextStatus = 'COMPLETED'
     } else if (event_type === 'DELIVERY_CANCELLED') {
-      updatePayload.status = 'CANCELLED'
+      proposedNextStatus = 'CANCELLED'
+    }
+
+    if (proposedNextStatus && shouldTransitionOrderStatus(order.status, proposedNextStatus)) {
+      updatePayload.status = proposedNextStatus
     }
 
     const { error: updateErr } = await supabaseAdmin
       .from('app_orders')
       .update(updatePayload)
-      .eq('id', external_delivery_id)
+      .eq('id', cleanOrderId)
 
     if (updateErr) {
-      console.error('[DoorDash Webhook] Error actualizando app_orders:', updateErr)
+      console.error('[DoorDash Webhook] Error actualizando app_orders:', updateErr.message)
       return NextResponse.json({ ok: false, error: 'Error actualizando base de datos.' }, { status: 500 })
     }
 
@@ -204,13 +233,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           event_type === 'DELIVERY_COMPLETED'
             ? 'SUCCEEDED'
             : event_type === 'DELIVERY_CANCELLED'
-              ? 'FAILED'
-              : 'PROCESSING',
+            ? 'FAILED'
+            : 'PROCESSING',
         external_reference: delivery_id,
         response_payload: payload,
         updated_at: new Date().toISOString(),
       })
-      .eq('order_id', external_delivery_id)
+      .eq('order_id', cleanOrderId)
       .eq('integration', 'doordash_drive')
 
     if (outboxErr) {
@@ -221,11 +250,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       ok: true,
       received: true,
       eventType: event_type,
-      deliveryStatus: normalizedDeliveryStatus,
+      deliveryStatus: updatedLogistics.deliveryStatus,
     })
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Error desconocido en webhook'
+    const msg = err instanceof Error ? err.message : 'unknown'
     console.error('[DoorDash Webhook] Excepción:', msg)
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 })
+    return NextResponse.json({ ok: false, error: 'Error interno procesando webhook.' }, { status: 500 })
   }
 }

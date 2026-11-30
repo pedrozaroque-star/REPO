@@ -4,10 +4,10 @@
  * Tacos Gavilan App (`/app/delete-account`).
  *
  * @businessRules
- * - Cumple con Apple App Store Review Guideline 5.1.1(v) y Google Play Account Deletion Policy:
- *   1) Documenta los pasos para iniciar y completar la eliminación inmediata dentro de la aplicación (`Account` -> `Delete My Account Permanently`).
- *   2) Permite a cualquier usuario (incluso si ya desinstaló la app) verificar su teléfono vía SMS OTP de 6 dígitos (`/api/mobile/auth/send-otp` + `/api/mobile/auth/verify-otp`) y ejecutar la eliminación real en base de datos (`DELETE /api/mobile/user/delete`).
- *   3) Distingue con transparencia qué registros se eliminan en Tacos Gavilan App (`auth.users`, `app_users`, `app_rewards_balances`, `app_rewards_transactions`, `app_carts`, `app_favorite_orders`, y anonimización de `app_orders` y `app_quotes`) y qué datos son gestionados independientemente por Toast Online Ordering (`order.online`).
+ * - Cumple con Apple App Store Review Guideline 5.1.1(v), Google Play Account Deletion Policy y CCPA/CPRA:
+ *   1) Documenta los pasos para iniciar y completar la eliminación inmediata dentro de la aplicación (`Account` -> `Delete My Tacos Gavilan Account`).
+ *   2) Permite a cualquier usuario (incluso si ya desinstaló la app) elegir Correo Electrónico (OTP) o Teléfono (SMS) con teclado móvil nativo correcto (`type="email"` / `type="tel"`), validar estrictamente el formato (rechazando `%` y correos inválidos) y ejecutar la eliminación real en base de datos (`DELETE /api/mobile/user/delete`).
+ *   3) Distingue con transparencia qué registros se eliminan en Tacos Gavilan App (`auth.users`, `app_users`, `app_rewards_balances`, `app_rewards_transactions`, `app_carts`, `app_favorite_orders`, retos OTP y anonimización de `app_orders` y `app_quotes`) y qué recibos fiscales son gestionados por DoorDash Storefront (`order.online`) y Toast POS.
  *
  * @dataFlow
  * - Formulario Web -> `POST /api/mobile/auth/send-otp` -> `POST /api/mobile/auth/verify-otp` -> `DELETE /api/mobile/user/delete`.
@@ -23,37 +23,66 @@ import { Trash2, Smartphone, ShieldAlert, CheckCircle2, Phone, Mail } from 'luci
 import MobileLegalShell from '@/components/mobile-legal/MobileLegalShell'
 import { useLanguage } from '@/lib/i18n'
 
+type DeleteAuthMethod = 'email' | 'sms'
+
+// Strict RFC-practical email check that explicitly forbids SQL wildcard '%' and whitespace
+const STRICT_EMAIL_REGEX =
+  /^[a-z0-9.!#$&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i
+
+function normalizePhone10(raw: string): string {
+  const digits = raw.replace(/\D/g, '')
+  if (digits.length === 11 && digits.startsWith('1')) {
+    return digits.slice(1)
+  }
+  return digits
+}
+
+function isValidStrictEmail(raw: string): boolean {
+  const clean = raw.trim().toLowerCase()
+  if (!clean || clean.length > 160 || clean.includes('%')) return false
+  return STRICT_EMAIL_REGEX.test(clean)
+}
+
 export default function MobileDeleteAccountPage(): React.JSX.Element {
   const { language, t } = useLanguage()
 
-  const [phone, setPhone] = useState('')
+  const [authMethod, setAuthMethod] = useState<DeleteAuthMethod>('email')
+  const [identifierInput, setIdentifierInput] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [otpSent, setOtpSent] = useState(false)
   const [loading, setLoading] = useState(false)
   const [deletedSuccess, setDeletedSuccess] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  const normalizeIdentifier = (raw: string): string => {
-    const trimmed = raw.trim()
-    if (trimmed.includes('@')) {
-      return trimmed.toLowerCase()
+  const switchAuthMethod = (next: DeleteAuthMethod) => {
+    if (otpSent || loading || next === authMethod) return
+    setAuthMethod(next)
+    setIdentifierInput('')
+    setErrorMessage(null)
+  }
+
+  const getValidatedPayload = (): { email: string } | { phone: string } | null => {
+    if (authMethod === 'email') {
+      const cleanEmail = identifierInput.trim().toLowerCase()
+      if (!isValidStrictEmail(cleanEmail)) {
+        setErrorMessage(t('mobile_legal.delete_err_invalid_email'))
+        return null
+      }
+      return { email: cleanEmail }
     }
-    const digits = trimmed.replace(/\D/g, '')
-    if (digits.length === 11 && digits.startsWith('1')) {
-      return digits.slice(1)
+    const phone10 = normalizePhone10(identifierInput)
+    if (phone10.length !== 10) {
+      setErrorMessage(t('mobile_legal.delete_err_invalid_phone'))
+      return null
     }
-    return digits
+    return { phone: phone10 }
   }
 
   const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMessage(null)
-    const identifier = normalizeIdentifier(phone)
-    const isEmail = identifier.includes('@')
-    if (!isEmail && identifier.length !== 10) {
-      setErrorMessage(t('mobile_legal.delete_err_invalid_phone'))
-      return
-    }
+    const identityPayload = getValidatedPayload()
+    if (!identityPayload) return
 
     setLoading(true)
     try {
@@ -63,12 +92,19 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
           'Content-Type': 'application/json',
           'Accept-Language': language,
         },
-        body: JSON.stringify(isEmail ? { email: identifier } : { phone: identifier }),
+        body: JSON.stringify(identityPayload),
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        if (data.code === 'SMS_PROVIDER_UNAVAILABLE' || res.status === 503) {
+        if (data.code === 'SMS_PROVIDER_UNAVAILABLE') {
           throw new Error(t('mobile_legal.delete_err_sms_unavailable'))
+        }
+        if (res.status === 503) {
+          throw new Error(
+            authMethod === 'sms'
+              ? t('mobile_legal.delete_err_sms_unavailable')
+              : t('mobile_legal.delete_err_provider_unavailable')
+          )
         }
         throw new Error(data.error || t('mobile_legal.delete_err_send_otp'))
       }
@@ -83,13 +119,10 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
   const handleVerifyAndDelete = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMessage(null)
-    const identifier = normalizeIdentifier(phone)
-    const isEmail = identifier.includes('@')
+    const identityPayload = getValidatedPayload()
+    if (!identityPayload) return
+
     const cleanOtp = otpCode.replace(/\D/g, '')
-    if (!isEmail && identifier.length !== 10) {
-      setErrorMessage(t('mobile_legal.delete_err_invalid_phone'))
-      return
-    }
     if (cleanOtp.length !== 6) {
       setErrorMessage(t('mobile_legal.delete_err_invalid_otp'))
       return
@@ -103,13 +136,12 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
           'Content-Type': 'application/json',
           'Accept-Language': language,
         },
-        body: JSON.stringify(
-          isEmail
-            ? { email: identifier, code: cleanOtp }
-            : { phone: identifier, code: cleanOtp }
-        ),
+        body: JSON.stringify({
+          ...identityPayload,
+          code: cleanOtp,
+        }),
       })
-      const verifyData = await verifyRes.json()
+      const verifyData = await verifyRes.json().catch(() => ({}))
       const jwtToken =
         verifyData.session?.access_token || verifyData.token || verifyData.sessionToken
       if (!verifyRes.ok || !jwtToken) {
@@ -123,14 +155,16 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
           Authorization: `Bearer ${jwtToken}`,
         },
       })
-      const deleteData = await deleteRes.json()
+      const deleteData = await deleteRes.json().catch(() => ({}))
       if (!deleteRes.ok || !deleteData.deleted) {
         throw new Error(deleteData.error || t('mobile_legal.delete_err_delete_failed'))
       }
 
       setDeletedSuccess(true)
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : t('mobile_legal.delete_err_delete_failed'))
+      setErrorMessage(
+        err instanceof Error ? err.message : t('mobile_legal.delete_err_delete_failed')
+      )
     } finally {
       setLoading(false)
     }
@@ -155,7 +189,7 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
           </ul>
         </section>
 
-        {/* Option 2: Direct Web Deletion */}
+        {/* Option 2: Direct Web Deletion (Email OTP or Phone SMS) */}
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg mb-3">
             <Trash2 size={20} />
@@ -191,21 +225,78 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
               onSubmit={otpSent ? handleVerifyAndDelete : handleSendOtp}
               className="max-w-md space-y-4 bg-slate-50 border border-slate-200 rounded-2xl p-5"
             >
+              {/* Dual Method Selector: Email OTP | Phone SMS */}
+              {!otpSent && (
+                <div
+                  role="tablist"
+                  aria-label="Verification method"
+                  className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-200/80 border border-slate-300"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authMethod === 'email'}
+                    onClick={() => switchAuthMethod('email')}
+                    className={`py-2 px-2.5 rounded-lg text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      authMethod === 'email'
+                        ? 'bg-[#DA291C] text-white shadow-sm'
+                        : 'text-slate-700 hover:text-slate-900'
+                    }`}
+                  >
+                    <Mail size={13} />
+                    <span>{t('mobile_legal.delete_method_email')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authMethod === 'sms'}
+                    onClick={() => switchAuthMethod('sms')}
+                    className={`py-2 px-2.5 rounded-lg text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      authMethod === 'sms'
+                        ? 'bg-[#DA291C] text-white shadow-sm'
+                        : 'text-slate-700 hover:text-slate-900'
+                    }`}
+                  >
+                    <Phone size={13} />
+                    <span>{t('mobile_legal.delete_method_sms')}</span>
+                  </button>
+                </div>
+              )}
+
               <div>
-                <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-1.5">
-                  {t('mobile_legal.delete_phone_label')}
+                <label
+                  htmlFor="delete-account-identifier"
+                  className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-1.5"
+                >
+                  {authMethod === 'email'
+                    ? t('mobile_legal.delete_email_label')
+                    : t('mobile_legal.delete_phone_label')}
                 </label>
                 <div className="relative">
-                  <Phone
-                    size={15}
-                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-                  />
+                  {authMethod === 'email' ? (
+                    <Mail
+                      size={15}
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+                  ) : (
+                    <Phone
+                      size={15}
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+                  )}
                   <input
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    id="delete-account-identifier"
+                    type={authMethod === 'email' ? 'email' : 'tel'}
+                    inputMode={authMethod === 'email' ? 'email' : 'tel'}
+                    autoComplete={authMethod === 'email' ? 'email' : 'tel'}
+                    value={identifierInput}
+                    onChange={(e) => setIdentifierInput(e.target.value)}
                     disabled={otpSent || loading}
-                    placeholder={t('mobile_legal.delete_phone_placeholder')}
+                    placeholder={
+                      authMethod === 'email'
+                        ? t('mobile_legal.delete_email_placeholder')
+                        : t('mobile_legal.delete_phone_placeholder')
+                    }
                     className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#DA291C]"
                     required
                   />
@@ -214,15 +305,20 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
 
               {otpSent && (
                 <div>
-                  <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-1.5">
+                  <label
+                    htmlFor="delete-account-otp"
+                    className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-1.5"
+                  >
                     {t('mobile_legal.delete_otp_label')}
                   </label>
                   <input
+                    id="delete-account-otp"
                     type="text"
                     inputMode="numeric"
+                    autoComplete="one-time-code"
                     maxLength={6}
                     value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
                     disabled={loading}
                     placeholder={t('mobile_legal.delete_otp_placeholder')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-sm font-bold tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#DA291C]"
@@ -232,7 +328,10 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
               )}
 
               {errorMessage && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700">
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700"
+                >
                   {errorMessage}
                 </div>
               )}
@@ -240,7 +339,7 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#DA291C] hover:bg-red-700 disabled:opacity-60 text-white text-xs font-black tracking-wide transition-colors"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#DA291C] hover:bg-red-700 disabled:opacity-60 text-white text-xs font-black tracking-wide transition-colors cursor-pointer"
               >
                 <Trash2 size={15} />
                 <span>
@@ -250,7 +349,9 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
                       : t('mobile_legal.delete_sending_otp')
                     : otpSent
                       ? t('mobile_legal.delete_confirm_btn')
-                      : t('mobile_legal.delete_send_otp_btn')}
+                      : authMethod === 'email'
+                        ? t('mobile_legal.delete_send_email_otp_btn')
+                        : t('mobile_legal.delete_send_otp_btn')}
                 </span>
               </button>
 
@@ -263,9 +364,9 @@ export default function MobileDeleteAccountPage(): React.JSX.Element {
                     setOtpCode('')
                     setErrorMessage(null)
                   }}
-                  className="w-full py-2 text-xs font-bold text-slate-600 hover:text-slate-900 underline transition-colors"
+                  className="w-full py-2 text-xs font-bold text-slate-600 hover:text-slate-900 underline transition-colors cursor-pointer"
                 >
-                  {t('mobile_legal.delete_change_phone_btn')}
+                  {t('mobile_legal.delete_change_identifier_btn')}
                 </button>
               )}
             </form>

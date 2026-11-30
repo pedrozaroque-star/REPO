@@ -5,15 +5,19 @@
  *
  * @businessRules
  * - Requiere autenticación válida mediante Bearer JWT de Supabase Auth (`getAuthUser`).
- * - Permite consultar (`GET`) y actualizar (`PUT` / `POST`) `first_name`, `last_name`, `email` y `phone` del propio comensal.
- * - Sanitiza longitudes de cadenas y valida el formato de correo electrónico o teléfono si se proporciona.
- * - Oculta en la respuesta de lectura/escritura el placeholder técnico `em_...` de la columna `phone` cuando el usuario inició sesión por correo y aún no registra teléfono.
+ * - Permite consultar (`GET`) y actualizar (`PUT` / `POST`) `first_name`, `last_name` y `phone` del propio comensal.
+ * - Impide modificar `app_users.email` hacia un correo no verificado en cuentas autenticadas por correo
+ *   (`400 EMAIL_CHANGE_REQUIRES_VERIFICATION`); en cuentas creadas por teléfono sin correo, permite registrar
+ *   un correo válido validado contra `isValidMobileEmail` y colisiones exactas `.eq('email', rawEmail)` (CERO `.ilike`).
+ * - Valida colisiones de teléfono abarcando formatos legacy y normalizados (`.in('phone', [p10, '+1'+p10, '1'+p10])`).
+ * - Oculta en la respuesta el placeholder técnico `em_...` de la columna `phone` cuando el usuario aún no registra teléfono.
  *
  * @dataFlow
  * - App Móvil (`GET` / `PUT` `/api/mobile/user/profile`) -> `getAuthUser` -> `supabaseAdmin.from('app_users')` -> JSON `{ ok: true, user }`.
  *
  * @notes
- * - Sincronizado con `AuthContext.updateProfile`, `app/(tabs)/account.tsx` (V1) y `components/customer-app-v2/*` (V2); devuelve HTTP 409 (`PHONE_CONFLICT`/`EMAIL_CONFLICT`) en duplicados, valida teléfono 10 dígitos y preserva nombres en actualizaciones parciales.
+ * - Sincronizado con `AuthContext.updateProfile`, `app/(tabs)/account.tsx` (V1) y `components/customer-app-v2/*` (V2).
+ * - [2026-11-30] Wave 1A: `maxDuration = 30`, eliminación de `.ilike`, validación de colisión telefónica multi-formato (`+1`/`1`/10 dígitos), bloqueo de cambio de correo sin verificación OTP y remoción de fugas `err.message` en HTTP 500.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -24,14 +28,20 @@ import {
   isAuthSuccess,
   jsonOk,
   jsonError,
+  readBoundedJsonBody,
 } from '@/app/api/mobile/_helpers'
 import {
-  EMAIL_REGEX,
   buildUniqueEmailPhonePlaceholder,
+  isValidMobileEmail,
   normalizeDisplayPhone,
+  normalizeMobileEmail,
 } from '@/lib/mobile-auth-email'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
+const PROFILE_SELECT_COLUMNS =
+  'id, phone, first_name, last_name, email, avatar_url, created_at, updated_at' as const
 
 export async function OPTIONS(): Promise<NextResponse> {
   return corsResponse()
@@ -46,7 +56,45 @@ function normalizePhone10Optional(raw: unknown): string {
   return digits.slice(0, 10)
 }
 
+async function checkPhoneConflict(
+  rawPhone10: string,
+  excludeUserId: string
+): Promise<{ conflict: boolean; error?: string }> {
+  const candidates = [rawPhone10, `+1${rawPhone10}`, `1${rawPhone10}`]
+  const { data, error } = await supabaseAdmin
+    .from('app_users')
+    .select('id')
+    .in('phone', candidates)
+    .neq('id', excludeUserId)
+    .limit(1)
+    .maybeSingle()
+
+  if (error) {
+    return { conflict: false, error: error.message }
+  }
+  return { conflict: Boolean(data?.id) }
+}
+
+async function checkEmailConflict(
+  normalizedEmail: string,
+  excludeUserId: string
+): Promise<{ conflict: boolean; error?: string }> {
+  const { data, error } = await supabaseAdmin
+    .from('app_users')
+    .select('id')
+    .eq('email', normalizedEmail)
+    .neq('id', excludeUserId)
+    .limit(1)
+    .maybeSingle()
+
+  if (error) {
+    return { conflict: false, error: error.message }
+  }
+  return { conflict: Boolean(data?.id) }
+}
+
 export async function GET(request: NextRequest): Promise<NextResponse> {
+  const isEn = (request.headers.get('Accept-Language') || '').toLowerCase().startsWith('en')
   try {
     const authResult = await getAuthUser(request)
     if (!isAuthSuccess(authResult)) {
@@ -55,12 +103,17 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
     const { data: userRecord, error } = await supabaseAdmin
       .from('app_users')
-      .select('id, phone, first_name, last_name, email, avatar_url, created_at, updated_at')
+      .select(PROFILE_SELECT_COLUMNS)
       .eq('id', authResult.userId)
       .maybeSingle()
 
     if (error) {
-      return jsonError(error.message, 500)
+      console.error('[MOBILE PROFILE] Error consultando app_users:', error.message)
+      return jsonError(
+        isEn ? 'Could not load profile.' : 'No fue posible consultar tu perfil.',
+        500,
+        'DATABASE_ERROR'
+      )
     }
 
     return jsonOk({
@@ -72,38 +125,37 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         : null,
     })
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Error al consultar perfil'
-    return jsonError(msg, 500)
+    const msg = err instanceof Error ? err.message : 'unknown'
+    console.error('[MOBILE PROFILE] GET Excepción:', msg)
+    return jsonError(
+      isEn ? 'Error loading profile.' : 'Error al consultar el perfil.',
+      500,
+      'INTERNAL_ERROR'
+    )
   }
 }
 
 export async function PUT(request: NextRequest): Promise<NextResponse> {
+  const isEn = (request.headers.get('Accept-Language') || '').toLowerCase().startsWith('en')
   try {
     const authResult = await getAuthUser(request)
     if (!isAuthSuccess(authResult)) {
       return jsonError(authResult.error, 401)
     }
 
-    let body: {
+    const parsed = await readBoundedJsonBody<{
       first_name?: unknown
       firstName?: unknown
       last_name?: unknown
       lastName?: unknown
       email?: unknown
       phone?: unknown
+    }>(request, 16 * 1024)
+
+    if (!parsed.ok) {
+      return jsonError(parsed.message, parsed.status, parsed.code)
     }
-    try {
-      body = (await request.json()) as {
-        first_name?: unknown
-        firstName?: unknown
-        last_name?: unknown
-        lastName?: unknown
-        email?: unknown
-        phone?: unknown
-      }
-    } catch {
-      return jsonError('Cuerpo JSON de solicitud inválido.', 400, 'VALIDATION_ERROR')
-    }
+    const body = parsed.body && typeof parsed.body === 'object' ? parsed.body : {}
 
     const hasFirstField =
       typeof body.first_name === 'string' || typeof body.firstName === 'string'
@@ -123,15 +175,21 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
         : ''
     const firstName = rawFirst.trim().slice(0, 60)
     const lastName = rawLast.trim().slice(0, 60)
-    const hasEmailField = typeof body.email === 'string'
+    const hasEmailField =
+      'email' in body && (typeof body.email === 'string' || body.email === null)
     const rawEmail =
-      hasEmailField ? String(body.email).trim().toLowerCase().slice(0, 120) : ''
-    const hasPhoneField = body.phone !== undefined && body.phone !== null && String(body.phone).trim().length > 0
+      typeof body.email === 'string'
+        ? normalizeMobileEmail(body.email).slice(0, 120)
+        : ''
+    const hasPhoneField =
+      body.phone !== undefined && body.phone !== null && String(body.phone).trim().length > 0
     const rawPhone10 = normalizePhone10Optional(body.phone)
 
-    if (rawEmail.length > 0 && !EMAIL_REGEX.test(rawEmail)) {
+    if (rawEmail.length > 0 && !isValidMobileEmail(rawEmail)) {
       return jsonError(
-        'Por favor ingresa un correo electrónico válido.',
+        isEn
+          ? 'Please enter a valid email address.'
+          : 'Por favor ingresa un correo electrónico válido.',
         400,
         'VALIDATION_ERROR'
       )
@@ -139,81 +197,131 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
 
     if (hasPhoneField && rawPhone10.length !== 10) {
       return jsonError(
-        'Por favor ingresa un número telefónico válido de 10 dígitos.',
+        isEn
+          ? 'Please enter a valid 10-digit phone number.'
+          : 'Por favor ingresa un número telefónico válido de 10 dígitos.',
         400,
         'VALIDATION_ERROR'
       )
     }
 
+    // Proteger identidad verificada: cuentas iniciadas con correo real no pueden mutar email sin OTP
+    const verifiedAuthEmail = normalizeMobileEmail(authResult.email)
+    const isSyntheticPhoneReviewerEmail = /^app\.reviewer\.\d{10}@tacosgavilan\.test$/.test(
+      verifiedAuthEmail
+    )
+    const isEmailAuthenticatedAccount = Boolean(
+      verifiedAuthEmail && !isSyntheticPhoneReviewerEmail
+    )
+    if (isEmailAuthenticatedAccount && hasEmailField && rawEmail !== verifiedAuthEmail) {
+      return jsonError(
+        isEn
+          ? 'Your email address is tied to your verified sign-in identity and cannot be changed here.'
+          : 'Tu correo electrónico está vinculado a tu inicio de sesión verificado y no puede modificarse desde aquí.',
+        400,
+        'EMAIL_CHANGE_REQUIRES_VERIFICATION'
+      )
+    }
+
     const nowIso = new Date().toISOString()
 
-    const { data: existingUser } = await supabaseAdmin
+    const { data: existingUser, error: existingErr } = await supabaseAdmin
       .from('app_users')
       .select('id, phone, first_name, last_name, email, avatar_url, created_at')
       .eq('id', authResult.userId)
       .maybeSingle()
 
+    if (existingErr) {
+      console.error('[MOBILE PROFILE] Error leyendo app_users:', existingErr.message)
+      return jsonError(
+        isEn ? 'Could not update profile.' : 'No fue posible actualizar el perfil.',
+        500,
+        'DATABASE_ERROR'
+      )
+    }
+
+    if (rawPhone10.length === 10) {
+      const phoneCheck = await checkPhoneConflict(rawPhone10, authResult.userId)
+      if (phoneCheck.error) {
+        console.error('[MOBILE PROFILE] Error verificando conflicto de teléfono:', phoneCheck.error)
+        return jsonError(
+          isEn ? 'Could not verify phone number.' : 'No fue posible verificar el número telefónico.',
+          500,
+          'DATABASE_ERROR'
+        )
+      }
+      if (phoneCheck.conflict) {
+        return jsonError(
+          isEn
+            ? 'This phone number is already registered to another account.'
+            : 'Este número telefónico ya está registrado en otra cuenta.',
+          409,
+          'PHONE_CONFLICT'
+        )
+      }
+    }
+
+    if (rawEmail.length > 0 && !isEmailAuthenticatedAccount) {
+      const emailCheck = await checkEmailConflict(rawEmail, authResult.userId)
+      if (emailCheck.error) {
+        console.error('[MOBILE PROFILE] Error verificando conflicto de correo:', emailCheck.error)
+        return jsonError(
+          isEn ? 'Could not verify email address.' : 'No fue posible verificar el correo electrónico.',
+          500,
+          'DATABASE_ERROR'
+        )
+      }
+      if (emailCheck.conflict) {
+        return jsonError(
+          isEn
+            ? 'This email address is already linked to another account.'
+            : 'Este correo electrónico ya está asociado a otra cuenta.',
+          409,
+          'EMAIL_CONFLICT'
+        )
+      }
+    }
+
     if (existingUser) {
-      let nextPhoneDb = existingUser.phone || buildUniqueEmailPhonePlaceholder(authResult.userId)
-      if (rawPhone10.length === 10) {
-        const { data: phoneConflict } = await supabaseAdmin
-          .from('app_users')
-          .select('id')
-          .eq('phone', rawPhone10)
-          .neq('id', authResult.userId)
-          .maybeSingle()
-        if (phoneConflict) {
-          return jsonError(
-            'Este número telefónico ya está registrado en otra cuenta.',
-            409,
-            'PHONE_CONFLICT'
-          )
-        }
-        nextPhoneDb = rawPhone10
-      }
+      const nextPhoneDb =
+        rawPhone10.length === 10
+          ? rawPhone10
+          : existingUser.phone || buildUniqueEmailPhonePlaceholder(authResult.userId)
 
-      if (rawEmail.length > 0) {
-        const { data: emailConflict } = await supabaseAdmin
-          .from('app_users')
-          .select('id')
-          .ilike('email', rawEmail)
-          .neq('id', authResult.userId)
-          .maybeSingle()
-        if (emailConflict) {
-          return jsonError(
-            'Este correo electrónico ya está asociado a otra cuenta.',
-            409,
-            'EMAIL_CONFLICT'
-          )
-        }
-      }
-
-      const nextEmail =
-        hasEmailField
-          ? rawEmail || null
-          : existingUser.email || authResult.email || null
+      const nextEmail = isEmailAuthenticatedAccount
+        ? verifiedAuthEmail
+        : hasEmailField
+        ? rawEmail || null
+        : existingUser.email || null
 
       const { data: updatedUser, error: updateError } = await supabaseAdmin
         .from('app_users')
         .update({
-          first_name: hasFirstField ? firstName : (existingUser.first_name || ''),
-          last_name: hasLastField ? lastName : (existingUser.last_name || ''),
+          first_name: hasFirstField ? firstName : existingUser.first_name || '',
+          last_name: hasLastField ? lastName : existingUser.last_name || '',
           email: nextEmail,
           phone: nextPhoneDb,
           updated_at: nowIso,
         })
         .eq('id', authResult.userId)
-        .select('id, phone, first_name, last_name, email, avatar_url, created_at, updated_at')
+        .select(PROFILE_SELECT_COLUMNS)
         .single()
 
-      if (updateError) {
+      if (updateError || !updatedUser) {
         const isUniqueViolation =
-          updateError.code === '23505' ||
-          updateError.message.toLowerCase().includes('duplicate key')
+          updateError?.code === '23505' ||
+          Boolean(updateError?.message.toLowerCase().includes('duplicate key'))
+        if (!isUniqueViolation) {
+          console.error('[MOBILE PROFILE] Error actualizando app_users:', updateError?.message)
+        }
         return jsonError(
           isUniqueViolation
-            ? 'El teléfono o correo electrónico ya está asociado a otra cuenta.'
-            : updateError.message,
+            ? isEn
+              ? 'This phone or email is already associated with another account.'
+              : 'El teléfono o correo electrónico ya está asociado a otra cuenta.'
+            : isEn
+            ? 'Could not update profile.'
+            : 'No fue posible actualizar tu perfil.',
           isUniqueViolation ? 409 : 500,
           isUniqueViolation ? 'PROFILE_CONFLICT' : 'DATABASE_ERROR'
         )
@@ -227,42 +335,16 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
       })
     }
 
-    if (rawPhone10.length === 10) {
-      const { data: phoneConflict } = await supabaseAdmin
-        .from('app_users')
-        .select('id')
-        .eq('phone', rawPhone10)
-        .neq('id', authResult.userId)
-        .maybeSingle()
-      if (phoneConflict) {
-        return jsonError(
-          'Este número telefónico ya está registrado en otra cuenta.',
-          409,
-          'PHONE_CONFLICT'
-        )
-      }
-    }
-
-    if (rawEmail.length > 0) {
-      const { data: emailConflict } = await supabaseAdmin
-        .from('app_users')
-        .select('id')
-        .ilike('email', rawEmail)
-        .neq('id', authResult.userId)
-        .maybeSingle()
-      if (emailConflict) {
-        return jsonError(
-          'Este correo electrónico ya está asociado a otra cuenta.',
-          409,
-          'EMAIL_CONFLICT'
-        )
-      }
-    }
-
     const fallbackPhoneDb =
       rawPhone10.length === 10
         ? rawPhone10
         : buildUniqueEmailPhonePlaceholder(authResult.userId)
+
+    const initialEmail = isEmailAuthenticatedAccount
+      ? verifiedAuthEmail
+      : rawEmail.length > 0
+      ? rawEmail
+      : null
 
     const { data: insertedUser, error: insertError } = await supabaseAdmin
       .from('app_users')
@@ -271,20 +353,27 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
         phone: fallbackPhoneDb,
         first_name: firstName,
         last_name: lastName,
-        email: rawEmail.length > 0 ? rawEmail : authResult.email || null,
+        email: initialEmail,
         avatar_url: null,
       })
-      .select('id, phone, first_name, last_name, email, avatar_url, created_at, updated_at')
+      .select(PROFILE_SELECT_COLUMNS)
       .single()
 
-    if (insertError) {
+    if (insertError || !insertedUser) {
       const isUniqueViolation =
-        insertError.code === '23505' ||
-        insertError.message.toLowerCase().includes('duplicate key')
+        insertError?.code === '23505' ||
+        Boolean(insertError?.message.toLowerCase().includes('duplicate key'))
+      if (!isUniqueViolation) {
+        console.error('[MOBILE PROFILE] Error insertando app_users:', insertError?.message)
+      }
       return jsonError(
         isUniqueViolation
-          ? 'El teléfono o correo electrónico ya está asociado a otra cuenta.'
-          : insertError.message,
+          ? isEn
+            ? 'This phone or email is already associated with another account.'
+            : 'El teléfono o correo electrónico ya está asociado a otra cuenta.'
+          : isEn
+          ? 'Could not create profile.'
+          : 'No fue posible crear tu perfil.',
         isUniqueViolation ? 409 : 500,
         isUniqueViolation ? 'PROFILE_CONFLICT' : 'DATABASE_ERROR'
       )
@@ -297,8 +386,13 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
       },
     })
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Error al actualizar perfil'
-    return jsonError(msg, 500)
+    const msg = err instanceof Error ? err.message : 'unknown'
+    console.error('[MOBILE PROFILE] PUT Excepción:', msg)
+    return jsonError(
+      isEn ? 'Error updating profile.' : 'Error al actualizar el perfil.',
+      500,
+      'INTERNAL_ERROR'
+    )
   }
 }
 

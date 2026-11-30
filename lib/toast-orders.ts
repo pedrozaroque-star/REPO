@@ -137,10 +137,12 @@ async function syncOutboxAfterAttempt(orderId: string, result: ToastInjectionRes
  */
 export async function injectOrderToToast(orderId: string): Promise<ToastInjectionResult> {
   try {
-    // 1. Obtener la orden de la base de datos
+    // 1. Obtener la orden de la base de datos (proyección explícita, CERO SELECT *)
     const { data: order, error: orderErr } = await supabaseAdmin
       .from('app_orders')
-      .select('*')
+      .select(
+        'id, store_id, status, payment_status, pickup_method, curbside_stall, total_amount, net_amount, tax_amount, discount_amount, items_json, toast_order_guid'
+      )
       .eq('id', orderId)
       .single()
 
@@ -309,9 +311,11 @@ export async function injectOrderToToast(orderId: string): Promise<ToastInjectio
         details: typeof parsedError === 'object' ? parsedError : { raw: errorText },
       }
 
-      // Actualizar error en app_orders sin alterar estado a FIRED
-      const currentItemsJson = typeof order.items_json === 'object' && order.items_json !== null
-        ? (order.items_json as Record<string, any>)
+      // Actualizar error en app_orders sin alterar estado a FIRED ni corromper items_json si es Array
+      const currentItemsJson: Record<string, unknown> = Array.isArray(order.items_json)
+        ? { items: order.items_json }
+        : typeof order.items_json === 'object' && order.items_json !== null
+        ? { ...(order.items_json as Record<string, unknown>) }
         : {}
 
       await supabaseAdmin

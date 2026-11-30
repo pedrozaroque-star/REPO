@@ -31,7 +31,9 @@ import {
 } from './menus-v3-contract'
 
 const TOAST_API_HOST =
-  process.env.TOAST_API_HOSTNAME || 'https://ws-api.toasttab.com'
+  process.env.TOAST_API_HOST ||
+  process.env.TOAST_API_HOSTNAME ||
+  'https://ws-api.toasttab.com'
 
 export interface ToastPriceSelectionInput {
   itemGuid: string
