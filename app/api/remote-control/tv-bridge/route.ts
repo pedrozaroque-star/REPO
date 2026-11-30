@@ -23,6 +23,7 @@ import {
   getRemoteStoreDisplayName,
   normalizeRemoteStoreCode,
   parseHardwareFromWebClient,
+  resolveCatalogDevicePhotoUrl,
   sanitizePlainOverlayText,
   TV_COMMANDS,
 } from '@/lib/remote-control'
@@ -63,7 +64,7 @@ export async function POST(request: Request) {
 
     let { data: device, error: findErr } = await supabaseAdmin
       .from('remote_fleet_devices')
-      .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model')
+      .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
       .eq('device_key', deviceKey)
       .maybeSingle()
 
@@ -84,6 +85,11 @@ export async function POST(request: Request) {
 
     if (!device) {
       const storeName = getRemoteStoreDisplayName(storeCode)
+      const autoPhoto = resolveCatalogDevicePhotoUrl({
+        deviceType: 'tv_display',
+        brand: inferredHw.brand,
+        model: inferredHw.model,
+      })
       const { data: created, error: insErr } = await supabaseAdmin
         .from('remote_fleet_devices')
         .insert({
@@ -96,13 +102,14 @@ export async function POST(request: Request) {
           remote_tool_provider: 'none',
           hardware_brand: inferredHw.brand,
           hardware_model: inferredHw.model,
+          photo_url: autoPhoto,
           desired_config: { screenNumber, blackoutMode: false, overlayMessage: null },
           telemetry: safeTelemetry,
           last_heartbeat_at: nowIso,
           last_ip: ip,
           updated_at: nowIso,
         })
-        .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model')
+        .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
         .single()
 
       if (insErr) throw insErr
@@ -118,6 +125,14 @@ export async function POST(request: Request) {
       }
       if (!device.hardware_brand && inferredHw.brand) upd.hardware_brand = inferredHw.brand
       if (!device.hardware_model && inferredHw.model) upd.hardware_model = inferredHw.model
+      if (!device.photo_storage_path) {
+        const autoPhoto = resolveCatalogDevicePhotoUrl({
+          deviceType: 'tv_display',
+          brand: device.hardware_brand || inferredHw.brand,
+          model: device.hardware_model || inferredHw.model,
+        })
+        if (device.photo_url !== autoPhoto) upd.photo_url = autoPhoto
+      }
 
       await supabaseAdmin
         .from('remote_fleet_devices')

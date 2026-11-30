@@ -26,6 +26,7 @@ import {
   getRemoteStoreDisplayName,
   normalizeRemoteStoreCode,
   parseHardwareFromWebClient,
+  resolveCatalogDevicePhotoUrl,
   TABLET_COMMANDS,
 } from '@/lib/remote-control'
 import {
@@ -87,7 +88,7 @@ export async function POST(request: Request) {
     // Buscar o crear el registro preservando configuraciones administrativas existentes (proyección explícita, cero SELECT *)
     let { data: device, error: findErr } = await supabaseAdmin
       .from('remote_fleet_devices')
-      .select('id, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model')
+      .select('id, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
       .eq('device_key', deviceKey)
       .maybeSingle()
 
@@ -138,6 +139,11 @@ export async function POST(request: Request) {
       const storeName = getRemoteStoreDisplayName(storeCode)
       const roleLabel =
         deviceRole === 'prep_tablet' ? 'Tableta Preparador Cocina' : 'Tableta Blindaje Delivery'
+      const autoPhoto = resolveCatalogDevicePhotoUrl({
+        deviceType: 'android_tablet',
+        brand: inferredHw.brand,
+        model: inferredHw.model,
+      })
 
       const { data: created, error: insErr } = await supabaseAdmin
         .from('remote_fleet_devices')
@@ -151,12 +157,13 @@ export async function POST(request: Request) {
           remote_tool_provider: 'rustdesk',
           hardware_brand: inferredHw.brand,
           hardware_model: inferredHw.model,
+          photo_url: autoPhoto,
           telemetry: safeTelemetry,
           last_heartbeat_at: nowIso,
           last_ip: ip,
           updated_at: nowIso,
         })
-        .select('id, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model')
+        .select('id, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
         .single()
 
       if (insErr) throw insErr
@@ -172,9 +179,20 @@ export async function POST(request: Request) {
         prevTel.isCharging !== safeTelemetry.isCharging ||
         prevTel.isFullscreen !== safeTelemetry.isFullscreen ||
         prevTel.clientHintsModel !== safeTelemetry.clientHintsModel
+      const effectiveBrand = device.hardware_brand || inferredHw.brand
+      const effectiveModel = device.hardware_model || inferredHw.model
+      const autoPhoto = !device.photo_storage_path
+        ? resolveCatalogDevicePhotoUrl({
+            deviceType: 'android_tablet',
+            brand: effectiveBrand,
+            model: effectiveModel,
+          })
+        : null
+      const needsPhotoFill = Boolean(autoPhoto && device.photo_url !== autoPhoto)
       const needsHwFill =
         (!device.hardware_brand && Boolean(inferredHw.brand)) ||
-        (!device.hardware_model && Boolean(inferredHw.model))
+        (!device.hardware_model && Boolean(inferredHw.model)) ||
+        needsPhotoFill
       const heartbeatStale = !Number.isFinite(prevHbMs) || Date.now() - prevHbMs >= 110_000
 
       if (heartbeatStale || telemetryChanged || needsHwFill) {
@@ -186,6 +204,7 @@ export async function POST(request: Request) {
         }
         if (!device.hardware_brand && inferredHw.brand) upd.hardware_brand = inferredHw.brand
         if (!device.hardware_model && inferredHw.model) upd.hardware_model = inferredHw.model
+        if (needsPhotoFill && autoPhoto) upd.photo_url = autoPhoto
 
         await supabaseAdmin
           .from('remote_fleet_devices')

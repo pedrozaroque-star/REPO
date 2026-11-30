@@ -13,7 +13,11 @@
 
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { REMOTE_AGENT_LATEST_VERSION, sanitizePcWatchdogConfig } from '@/lib/remote-control'
+import {
+  REMOTE_AGENT_LATEST_VERSION,
+  resolveCatalogDevicePhotoUrl,
+  sanitizePcWatchdogConfig,
+} from '@/lib/remote-control'
 import { authenticateWindowsAgent, extractClientIp } from '@/lib/remote-control-server'
 
 export const dynamic = 'force-dynamic'
@@ -63,6 +67,18 @@ export async function POST(request: Request) {
     if (hwSerial) updatePayload.serial_number = hwSerial
     if (hwCpu) updatePayload.cpu_model = hwCpu
     if (hwMac) updatePayload.mac_address = hwMac
+
+    // Foto de catálogo automática por modelo (nunca reemplaza fotos personalizadas con photo_storage_path)
+    if (!auth.device.photo_storage_path) {
+      const autoPhoto = resolveCatalogDevicePhotoUrl({
+        deviceType: 'windows_pc',
+        brand: hwBrand || auth.device.hardware_brand,
+        model: hwModel || auth.device.hardware_model,
+      })
+      if (auth.device.photo_url !== autoPhoto) {
+        updatePayload.photo_url = autoPhoto
+      }
+    }
 
     const { error } = await supabaseAdmin
       .from('remote_fleet_devices')

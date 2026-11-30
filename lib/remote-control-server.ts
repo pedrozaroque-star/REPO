@@ -147,7 +147,7 @@ export async function authenticateWindowsAgent(request: Request): Promise<AgentA
   const { data: device, error } = await supabaseAdmin
     .from('remote_fleet_devices')
     .select(
-      'id, store_code, device_type, device_role, device_key, display_name, agent_token_hash, enrollment_status, desired_config, telemetry, agent_version'
+      'id, store_code, device_type, device_role, device_key, display_name, agent_token_hash, enrollment_status, desired_config, telemetry, agent_version, hardware_brand, hardware_model, photo_url, photo_storage_path'
     )
     .eq('agent_token_hash', candidateHash)
     .maybeSingle()

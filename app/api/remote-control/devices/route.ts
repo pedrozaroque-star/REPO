@@ -20,6 +20,7 @@ import {
   getRemoteStoreDisplayName,
   isSafeHttpOrHttpsUrl,
   normalizeRemoteStoreCode,
+  resolveCatalogDevicePhotoUrl,
   sanitizePcWatchdogConfig,
   type RemoteDeviceType,
   type RemoteToolProvider,
@@ -86,6 +87,8 @@ export async function POST(request: Request) {
         ? sanitizePcWatchdogConfig(body?.desiredConfig || DEFAULT_PC_WATCHDOG_CONFIG)
         : (body?.desiredConfig && typeof body.desiredConfig === 'object' ? body.desiredConfig : {})
 
+    const autoPhotoUrl = resolveCatalogDevicePhotoUrl({ deviceType })
+
     const { data, error } = await supabaseAdmin
       .from('remote_fleet_devices')
       .insert({
@@ -98,6 +101,7 @@ export async function POST(request: Request) {
         remote_tool_provider: safeProvider,
         remote_tool_url: rawUrl || null,
         remote_tool_device_id: remoteToolDeviceId,
+        photo_url: autoPhotoUrl,
         desired_config: desiredConfig,
         notes,
       })
