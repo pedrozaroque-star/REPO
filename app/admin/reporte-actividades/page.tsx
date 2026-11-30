@@ -552,16 +552,30 @@ function ExecutiveReportDashboard() {
                             </div>
                         </div>
                         <div className="space-y-0.5">
-                            <div className="text-base font-black text-slate-900 dark:text-white truncate">
-                                {selectedMonth === 'noviembre' && `Contestadora IA, Conciliar Delivery, QBO Reconcile & ${SYSTEM_VERSION.version}`}
+                            <div
+                                className="text-base font-black text-slate-900 dark:text-white truncate"
+                                title={
+                                    selectedMonth === 'noviembre'
+                                        ? `Kore IA, Basecamp 1:1, Control Remoto & ${SYSTEM_VERSION.version}`
+                                        : undefined
+                                }
+                            >
+                                {selectedMonth === 'noviembre' && `Kore IA, Basecamp 1:1, Control Remoto & ${SYSTEM_VERSION.version}`}
                                 {selectedMonth === 'octubre' && `Blindaje Delivery, Actividades, KDS & ${SYSTEM_VERSION.version}`}
                                 {selectedMonth === 'septiembre' && `Cohesion, Viele, RONOS & ${SYSTEM_VERSION.version}`}
                                 {selectedMonth === 'agosto' && 'RONOS HR, MilesIQ & Viele v3'}
                                 {selectedMonth === 'julio' && 'Preparador KDS & Tableros TV'}
                                 {selectedMonth === 'junio' && 'Telemetría Drive-Thru Nitro'}
                             </div>
-                            <div className="text-xs text-slate-400 font-medium truncate">
-                                {selectedMonth === 'noviembre' && 'IT La Bodega, 15 Sucursales, Voz Kore y Cruce Bidireccional'}
+                            <div
+                                className="text-xs text-slate-400 font-medium truncate"
+                                title={
+                                    selectedMonth === 'noviembre'
+                                        ? '217/217 RLS, Food Cost/COGS, Salud v2, 43 Crons & 15 Tiendas'
+                                        : undefined
+                                }
+                            >
+                                {selectedMonth === 'noviembre' && '217/217 RLS, Food Cost/COGS, Salud v2, 43 Crons & 15 Tiendas'}
                                 {selectedMonth === 'octubre' && 'IT La Bodega, Mantenimiento CCTV, Motor V29 y 15 Sucursales'}
                                 {selectedMonth === 'septiembre' && 'Compras V&S, ausencias RONOS, QBO y centinela'}
                                 {selectedMonth === 'agosto' && 'Auditoría Cingular, nóminas y geofencing'}

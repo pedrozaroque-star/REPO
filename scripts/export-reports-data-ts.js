@@ -75,11 +75,69 @@ const octoberTasks = septemberTasks.map(t => {
 
 const novemberTasks = octoberTasks.map(t => {
     const task = { ...t };
-    if (t.num === 26) {
+    if (t.num === 1) {
         task.status = 'completado';
         task.statusLabel = 'Completado';
-        task.title = '26. App Móvil de Clientes (/app), Contestadora IA (/admin/llamadas) & tacosgavilan.com';
-        task.audit = '<strong>✓ Completado y Operativo (Noviembre 2026).</strong> tacosgavilan.com 100% en vivo en Vercel con WP Engine cancelado, App Móvil Clientes V1/V2 con Camino 1 Storefront conectado, y nuevo módulo Contestadora IA Multi-Sucursal (/admin/llamadas) con voz Kore y recados prioritarios en tiempo real.';
+        task.audit = '<strong>✓ Completado y Consolidado (Noviembre 2026).</strong> Control Diario de Sobrantes en modo <code>shadow_blind</code> en las 15 sucursales, puente Toast POS + Salsa Bar vs. La Bodega calibrado al 99.86% (<code>UnitPrice</code>), Reporte Ejecutivo Teórico vs. Físico, Food Cost Shield 5-Capas y Resumen Semanal Bilingüe ES/EN automático todos los lunes 10:00 AM a 4 Supervisores + Dirección.';
+    } else if (t.num === 2) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.audit = '<strong>✓ Completado y Expandido (Noviembre 2026).</strong> Mapeo 100% de 92/92 SKUs activos de Viele &amp; Sons en <code>inventory_items</code> + <code>supplier_item_mappings</code> con cascada automática de precios, separación estricta Food Cost vs. Empaque/COGS, reglas por canal (incluyendo Burritos Partido en Dos en papel WAX) y Hoja de Conteo Imprimible actualizada.';
+    } else if (t.num === 6) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.audit = '<strong>✓ Completado y Modernizado (Noviembre 2026).</strong> Arquitectura modular de tabletas Preparador y Bodega (<code>components/preparador/*</code> + <code>lib/kitchen-touch.ts</code>), Escudo Triple Anti-Toque Fantasma, tirador retráctil anclado para 10.9"–1920px y adquisición de flota comercial de 15 tabletas Samsung Galaxy Tab S10 FE para cocina.';
+    } else if (t.num === 7) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.title = '7. App de Tacos Gavilan (Imitar King Taco)';
+        task.audit = '<strong>✓ Completado y Certificado en 4 Oleadas (Noviembre 2026).</strong> App Móvil de Clientes Tacos Gavilan V2 (<code>com.tacosgavilan.mobile</code>) remediada y certificada en 4 oleadas (1,436+ aserciones PASS): migración <code>harden_mobile_app_grants_and_email_auth</code> en vivo, 20 rutas <code>/api/mobile/*</code> blindadas (0 <code>ILIKE</code>, refresh JWT, favoritos nube, protección staff TEG), paridad legal 1:1 en <code>/app/privacy|terms|support|delete-account</code> (Email OTP + SMS), limpieza V1 (~6,000 líneas) y paquete <code>public/app/</code> Expo SDK 58.';
+    } else if (t.num === 8) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.audit = '<strong>✓ Completado — Corte Standalone 1:1 (Noviembre 2026).</strong> Independencia total de Basecamp 3 con 100% de media rescatada en Supabase Storage (14,915 tareas y 34,547 comentarios), rediseño completo UX/UI Web y Móvil (17 archivos), motor tipográfico unificado, selector nativo de suscriptores 1-clic, botones Replicar siempre visibles y fixes de teclado/<code>@mentions</code> en iOS.';
+    } else if (t.num === 9) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.title = '9. Página Web Oficial de Tacos Gavilan (tacosgavilan.com)';
+        task.audit = '<strong>✓ Completado y en Producción en Vercel (Noviembre 2026).</strong> Dominio transferido a Vercel (renovado a 2028 con SPF/DMARC) y WP Engine cancelado; 38 páginas en vivo, accesibilidad legal WCAG 2.2 AA California 2026 con voz neuronal Kore, banner perpetuo bilingüe de 7 festivos oficiales, Schema.org JSON-LD en 15 sucursales y formulario V4 anti-spam Turnstile.';
+    } else if (t.num === 10) {
+        task.status = 'progreso';
+        task.statusLabel = 'En Progreso';
+        task.audit = '<strong>⚡ En Progreso Activo (Noviembre 2026).</strong> Consumo de insumos del Salsa Bar integrado dentro del puente Food Cost Teórico vs. Físico (Toast POS + Salsa Bar vs. La Bodega al 99.86%) y mapeo de vasos/condimentos en Viele &amp; Sons; continúa calibración fina de merma por comensal.';
+    } else if (t.num === 11) {
+        task.status = 'progreso';
+        task.statusLabel = 'En Progreso';
+        task.audit = '<strong>⚡ En Progreso Activo (Noviembre 2026).</strong> Auditoría de las 15 sucursales en Apple Business Connect con corrección de 15/15 URLs oficiales y actualización de horarios regulares y festivos (incluyendo HP/Downey y Thanksgiving); pendiente sesión fotográfica dedicada para Slauson.';
+    } else if (t.num === 12) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.audit = '<strong>✓ Completado y en Producción (Noviembre 2026).</strong> Portal público móvil sin contraseña (<code>/mantenimiento/registro</code>) con detección automática por código QR (<code>?store=</code>) o GPS Haversine, fotos obligatorias antes/después, Diagnóstico Visual IA y Escaneo de Factura (<code>gemini-3.8-flash</code>), firma táctil del encargado en turno (o Protocolo CCTV) y stickers QR enviados a producción con ON Graphics.';
+    } else if (t.num === 14) {
+        task.status = 'progreso';
+        task.statusLabel = 'En Progreso';
+        task.audit = '<strong>⚡ En Progreso Activo (Noviembre 2026).</strong> Rediseño integral del Módulo de Entrenamiento SOP (<code>/training</code> y <code>/training/portal</code>) con pestaña ADMIN Revisión Directa, 9 videos <code>.mp4</code> reales corregidos cuadro por cuadro, voces neurales Orus ES/EN, quizzes y procesador automático listo para cargar el resto de videos de cocina.';
+    } else if (t.num === 16) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.audit = '<strong>✓ Completado y Certificado 1:1 en Producción (Noviembre 2026).</strong> Reemplazo definitivo de Cohesion ($450/mes ahorrados) con paridad certificada línea por línea en 166/166 paquetes de ventas diarias al centavo, órdenes pre-pagadas (cuenta puente 12049), reembolsos de fechas cruzadas, depósitos Toast Cash Management (HTTP 422), cron Centinela 6:30 AM con ventana rodante de 7 días, Centro de Configuración Cohesion (9 pestañas) y Contabilidad Externa (8 empresas QBO V3 cada 15 min + 537 sesiones conciliadas).';
+    } else if (t.num === 21) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.audit = '<strong>✓ Completado y Expandido a 15 Sucursales (Noviembre 2026).</strong> Order Ready con Playback ACK y triple blindaje anti-duplicación, Preparador modular con Escudo Triple Anti-Toque Fantasma, Blindaje Delivery operativo en las 15 sucursales con tableta física registrada en LA Central (#6), alertas parpadeantes en vivo desde Contestadora IA (<code>delivery_armor_phone_notes</code>) y tipografía ampliada de condimentos.';
+    } else if (t.num === 22) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.audit = '<strong>✓ Completado y Evolucionado a Motor V31 Universal (Noviembre 2026).</strong> Motor inteligente V30/V31 con Rol Piso y rebalanceo automático de ausencias (Escenarios 1 y 2), Planificador con renderizado instantáneo en Realtime, calibración confidencial estricta de cumplimiento laboral CA y notificaciones institucionales vía <code>noreply@tacosgavilan.com</code>.';
+    } else if (t.num === 26) {
+        task.status = 'completado';
+        task.statusLabel = 'Completado';
+        task.title = '26. Kore IA Omnicanal (Telefonía & Drive-Thru), Control Remoto PCs, Salud v2 & Seguridad 217 RLS';
+        task.audit = '<strong>✓ Completado y en Producción (Noviembre 2026).</strong> Contestadora IA Kore 3.8 Live (<code>v24</code> / Deploy <code>v26</code>, -56% costo y herramientas de cocina en vivo) + Kore Drive-Thru Fase 29 (lectura hablada obligatoria de modificadores), nuevo Centro de Control Remoto PCs v1.1.0 con visor nativo de pantalla en vivo (<code>/admin/control-remoto</code>), Salud del Sistema Centinela v2 (<code>/admin/salud-sistema</code>), Conciliación Delivery (Cron 3 lotes + 45/45 festivo) y Seguridad Defense-in-Depth (217/217 tablas RLS, 55 migraciones y 43 crons sin colisiones).';
+    } else if (t.num === 27) {
+        task.status = 'progreso';
+        task.statusLabel = 'En Progreso';
+        task.audit = '<strong>⚡ En Progreso Activo (Noviembre 2026).</strong> Identidad visual oficial Gmail-safe de RONOS desplegada en producción, nuevo cron semanal automático de auditoría Salarios Simplify HR vs. Toast POS (53/53 PASS), integración de PIN RONOS en Blindaje Delivery y Planificador Instant-Realtime; pendientes cierres documentales y conciliación final de agencia.';
     }
     return task;
 });

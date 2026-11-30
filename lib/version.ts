@@ -20,20 +20,40 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.38.0',
-    versionNumber: '2.38.0',
+    version: 'v2.39.0',
+    versionNumber: '2.39.0',
     releaseMonthEs: 'Noviembre 2026',
     releaseMonthEn: 'November 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Noviembre 2026 • SM TEG v2.38.0',
-    labelEn: 'November 2026 • SM TEG v2.38.0',
+    labelEs: 'Noviembre 2026 • SM TEG v2.39.0',
+    labelEn: 'November 2026 • SM TEG v2.39.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-11-27'
+    lastUpdated: '2026-11-30'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.39.0',
+        date: '30-Nov-2026',
+        titleEs: 'Remediación Integral App Clientes 4 Oleadas (1,436+ PASS, 20 APIs, Legal 1:1 & Expo SDK 58), COGS 4-Canales Wave 1/2 (Viele 92/92 & Burritos WAX), Control Remoto v1.1.0, Salud v2, Planificador Instant-Realtime, Basecamp iOS y Cierre Noviembre 2026 (201.9h / 22 de 27 Roadmap)',
+        titleEn: 'Customer App 4-Wave Deep Remediation (1,436+ PASS, 20 APIs, 1:1 Legal & Expo SDK 58), 4-Channel COGS Wave 1/2 (Viele 92/92 & Burritos WAX), Remote Control v1.1.0, Health Sentinel v2, Instant-Realtime Planner, Basecamp iOS & November 2026 Closure (201.9h / 22 of 27 Roadmap)',
+        highlightsEs: [
+            'Remediación Integral App de Clientes Tacos Gavilan en 4 Oleadas (1,436+ aserciones PASS · migración Supabase 20261130181026): grants estrictos SELECT en las 8 tablas app_*, 20 rutas /api/mobile/* endurecidas (0 .ilike(), protección staff TEG con magiclink, refresh JWT y favoritos en la nube), paridad legal 1:1 en /app/privacy|terms|support|delete-account (Email OTP + SMS, 422 ES == 422 EN), corrección de 8 dishId rotos, limpieza de ~6,000 líneas V1 y paquete public/app/ Expo SDK 58',
+            'Motor COGS 4-Canales Wave 1 + Wave 2 (commit f67d0e9d) & Ajuste Bebidas Frías Delivery: 92/92 SKUs activos de Viele & Sons con cascada de precios, regla Burritos Partido en Dos en papel WAX (1 comedor / 2 para llevar) y cobro exacto de bolsas de bebidas en Delivery (Orden de Líquidos)',
+            'Control Remoto de Sucursales v1.1.0 (d8c4daed + fix mutex auto-actualización) y Salud del Sistema Centinela v2 (cba47687 + 3 migraciones): visor nativo de pantalla en vivo y control mouse/teclado embebido en /admin/control-remoto, RPCs SQL exactas Postgres/Storage, detección OOM, diseño Gmail-safe y cron cada 2h',
+            'Planificador Instant-Realtime (57e94242), Basecamp Móvil iOS (bedeae9d, 092597b1, 52f447d7) y Blindaje Delivery LA Central #6 (36918fb5, 9c64a0bf, 8db7e571): renderizado inmediato sin cambiar semana, botones sobre teclado iOS y popover @mentions sin salto, cierre semántico Kore v24/v26 y tableta física activa en LA Central',
+            'Cierre Integral de Noviembre 2026: 201.9h auditadas en 27 días activos (55 migraciones Supabase, 217/217 tablas públicas con RLS activo, 43 crons sin colisiones y Roadmap Canónico actualizado a 22/27 = 81% completadas)'
+        ],
+        highlightsEn: [
+            'Customer App 4-Wave Deep Remediation (1,436+ assertions PASS · live Supabase migration 20261130181026): strict SELECT grants across all 8 app_* tables, all 20 /api/mobile/* routes hardened (0 .ilike(), magiclink TEG staff protection, auto JWT refresh & cloud favorites), 1:1 legal parity across /app/privacy|terms|support|delete-account (Email OTP + SMS, 422 ES == 422 EN), 8 broken dishId fixed, ~6,000 dead V1 lines removed, and clean Expo SDK 58 public/app/ export',
+            '4-Channel COGS Engine Wave 1 + Wave 2 (commit f67d0e9d) & Delivery Cold-Drink Plastic Bag Alignment: 92/92 active Viele & Sons SKUs with price cascade, Burrito Partido en Dos WAX paper rule (1 Dine-In / 2 To-Go), and exact Orden de Líquidos drink bags on Delivery',
+            'Remote Branch Control v1.1.0 (d8c4daed + self-update mutex release fix) & System Health Sentinel v2 (cba47687 + 3 migrations): native live screen viewer and mouse/keyboard control inside /admin/control-remoto, exact Postgres/Storage SQL RPCs, OOM restart detection, Gmail-safe reports, and 2-hour cron',
+            'Instant-Realtime Schedule Planner (57e94242), Basecamp Mobile iOS Polish (bedeae9d, 092597b1, 52f447d7) & LA Central #6 Delivery Armor (36918fb5, 9c64a0bf, 8db7e571): instant shift rendering without week-switching, jump-free iOS keyboard/@mentions, Kore v24/v26 semantic end-call, and physical Delivery Armor tablet at LA Central',
+            'Complete November 2026 Closure: 201.9 audited hours across 27 active days (55 Supabase migrations, 217/217 public RLS tables, 43 collision-free crons, and Canonical Roadmap updated to 22/27 = 81% completed)'
+        ]
+    },
     {
         version: 'v2.38.0',
         date: '27-Nov-2026',
@@ -247,16 +267,16 @@ export const VERSION_HISTORY: readonly VersionMilestone[] = [
     {
         version: 'v2.29.0',
         date: '16-Nov-2026',
-        titleEs: 'Remitente Institucional Sistema de Monitoreo (40+ Módulos) & Tolerancia 1 Min Descansos, Entrenamiento SOP Modo Admin + 9 Videos Corregidos, Descansos Motor V31 Universal, Order Ready Playback ACK + Triple Blindaje y Optimización Vercel (-86% Build CPU)',
-        titleEn: 'Institutional Monitoring System Sender (40+ Modules) & 1-Min Break Tolerance, SOP Training Admin Direct Review + 9 Videos Fixed, Breaks Engine V31 Universal, Order Ready Playback ACK + Triple Shield & Vercel Cost Optimization (-86% Build CPU)',
+        titleEs: 'Remitente Institucional Sistema de Monitoreo (40+ Módulos) & Calibración Confidencial de Tolerancia en Descansos, Entrenamiento SOP Modo Admin + 9 Videos Corregidos, Descansos Motor V31 Universal, Order Ready Playback ACK + Triple Blindaje y Optimización Vercel (-86% Build CPU)',
+        titleEn: 'Institutional Monitoring System Sender (40+ Modules) & Confidential Break Tolerance Calibration, SOP Training Admin Direct Review + 9 Videos Fixed, Breaks Engine V31 Universal, Order Ready Playback ACK + Triple Shield & Vercel Cost Optimization (-86% Build CPU)',
         highlightsEs: [
-            'Remitente Institucional Sistema de Monitoreo (noreply@tacosgavilan.com en 40+ módulos y 36 crons, lib/system-mailer.ts) y Política Confidencial de 1 Minuto en Descansos y Comidas (lib/break-violations-policy.ts): estandarización integral sin exposición de cuentas personales en From:/CC: (copias ejecutivas en BCC y atribución de Manager únicamente en horarios del Planificador, validada con 20/20 correos reales de prueba) y ajuste de tolerancia a 1 minuto confidencial notificando a empleado y Manager',
+            'Remitente Institucional Sistema de Monitoreo (noreply@tacosgavilan.com en 40+ módulos y 36 crons, lib/system-mailer.ts) y Calibración Estricta Confidencial en Descansos y Comidas (lib/break-violations-policy.ts): estandarización integral sin exposición de cuentas personales en From:/CC: (copias ejecutivas en BCC y atribución de Manager únicamente en horarios del Planificador, validada con 20/20 correos reales de prueba) y ajuste confidencial de cumplimiento laboral notificando a empleado y Manager',
             'Rediseño Integral de Entrenamiento SOP (/training, /training/portal, lib/training-sop-catalog.ts, lib/training-video-analyzer.ts y scripts/process-training-videos.ts): nueva pestaña exclusiva ADMIN (Revisar Videos y Pasos sin seleccionar empleado), corrección cuadro por cuadro de los 9 videos .mp4 reales contra public.training_sop_modules (recetas, utensilios, tiempos y quizzes) con regeneración de voces neurales Orus ES/EN y procesador automatizado para futuros videos',
             'Descansos IA Motor V31 Universal (lib/breaks-engine.ts, commit 886bfaf4) y Order Ready Playback ACK + Auditoría de Mute + Triple Blindaje Anti-Duplicación (/order-ready-board, migración 20261116202438 y commit cc4d25d3): soporte de roles de piso y rebalanceo automático de descansos pendientes ante ausencias/plantilla incompleta (Escenarios 1 y 2); más nuevas tablas order_ready_device_status y order_ready_voice_playbacks (196/196 tablas con RLS activo), detección en vivo de Mute en las 15 sucursales y triple escudo anti-duplicación de toque y voz',
             'Contestadora IA Cero Desvíos Personales (commit f3ecb78d), Optimización de Costos en Vercel (-86% Build CPU en máquina Standard 4 vCPU, caché CDN HIT en /api/system/version y calibración de crons sin tocar Order Ready Live, commits c8bca1ba y 9dcdf927) y Stickers Transparentes 600 DPI de Nivel de Picor para Salsa Bar (3 opciones Salsa Verde Medium 2/4 y Salsa Roja Hot 3/4 en docs/letreros-salsa-bar/spicy-level/*), con 79.0 horas consolidadas en Noviembre 2026'
         ],
         highlightsEn: [
-            'Institutional Monitoring System Sender (noreply@tacosgavilan.com across 40+ modules & 36 crons, lib/system-mailer.ts) & Confidential 1-Minute Break/Meal Tolerance Policy (lib/break-violations-policy.ts): system-wide sender standardization with zero personal From:/CC: exposure (executive copies in BCC and Store Manager attribution solely on Planner schedule dispatches, verified via 20/20 live test emails) plus confidential 1-minute grace tolerance notifying both employee and Store Manager',
+            'Institutional Monitoring System Sender (noreply@tacosgavilan.com across 40+ modules & 36 crons, lib/system-mailer.ts) & Confidential Break/Meal Tolerance Policy Calibration (lib/break-violations-policy.ts): system-wide sender standardization with zero personal From:/CC: exposure (executive copies in BCC and Store Manager attribution solely on Planner schedule dispatches, verified via 20/20 live test emails) plus confidential labor-compliance calibration notifying both employee and Store Manager',
             'SOP Training Overhaul (/training, /training/portal, lib/training-sop-catalog.ts, lib/training-video-analyzer.ts & scripts/process-training-videos.ts): dedicated ADMIN Direct Review tab (Review Videos & Steps without employee selection), frame-by-frame correction of all 9 real .mp4 SOP videos against public.training_sop_modules (portions, utensils, timestamps, and quizzes) with regenerated ES/EN Orus neural audio and an automated video ingestion pipeline',
             'AI Breaks Engine V31 Universal (lib/breaks-engine.ts, commit 886bfaf4) & Order Ready Playback ACK + Mute Audit + Triple Anti-Duplicate Shield (/order-ready-board, migration 20261116202438 & commit cc4d25d3): floor-role support and automatic pending-break rebalancing on understaffed/absent shifts (Scenarios 1 & 2); plus order_ready_device_status and order_ready_voice_playbacks tables (196/196 RLS-enabled public tables), live 15-store Mute detection, and triple anti-duplicate tap/voice protection',
             'AI Receptionist Zero Personal Manager Transfers (commit f3ecb78d), Vercel Cost Optimization (-86% Build CPU on Standard 4 vCPU builds, X-Vercel-Cache: HIT on /api/system/version, and tuned crons/intervals with zero lines touched on live Order Ready calling, commits c8bca1ba & 9dcdf927), and 600 DPI Transparent Spicy Level Salsa Bar Stickers (3 options for Salsa Verde Medium 2/4 & Salsa Roja Hot 3/4 in docs/letreros-salsa-bar/spicy-level/*), with 79.0 consolidated hours in November 2026'
