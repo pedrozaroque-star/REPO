@@ -22,13 +22,14 @@
  * - FIX (2026-11-20, Escudo Anti-Falso-Recall por Webhook Tardío — La Puente #228): bloquea transiciones `READY -> IN_PROGRESS` (y `COMPLETED -> IN_PROGRESS` sin ítems) cuando el webhook `order_updated` carece de `selections` (`evaluation.activeItems === 0`) o cuando su timestamp de modificación (`getLatestToastOrderSnapshotMs`) es anterior o igual al bump real del KDS (`existing.ready_at`), preservando intacto el RECALL legítimo en KDS (`latestSnapshotMs > existingReadyMs`).
  * - BLINDAJE CRIPTOGRÁFICO Y ANTI-SPOOFING WEBHOOK (2026-11-21): cuando `TOAST_WEBHOOK_SECRET` está configurado valida `Toast-Signature` HMAC-SHA256 / Bearer con `crypto.timingSafeEqual`; cuando no está configurado en entorno, exige `restaurantGuid` oficial en `TOAST_STORE_MAP` + `orderGuid` UUID válido y verifica/hidrata la orden directamente contra la API oficial de Toast (`ws-api.toasttab.com`) antes de tocar Supabase (cero downtime en producción y cero inyección de órdenes falsas).
  * - FIX (2026-11-23, Hidratación de Webhooks de Cabecera y Protección de IN_PROGRESS — Huntington Park #74): impide que un webhook parcial sin `selections` (ej. `approvalStatus: 'APPROVED'`) degrade una orden activa (`IN_PROGRESS`/`READY`) a `COMPLETED`, e hidrata automáticamente desde `GET /orders/v2/orders/{guid}` las órdenes nuevas firmadas cuando el webhook trae `displayNumber` pero omite `selections`, logrando aparición inmediata (<0.3s) en la tableta.
+ * - FIX (2026-12-01, Recuperación HTTP 401 en Rotación JWT 24h Toast — Slauson #55/#59/#60): verificación directa e hidratación contra Toast API ahora incluyen `AbortSignal.timeout` y, ante `401 Unauthorized`, invalidan caché (`invalidateAuthToken`), renuevan con `getAuthToken(true)` y reintentan 1 vez al instante.
  */
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { checkRateLimit } from '@/lib/auth-server'
-import { getAuthToken } from '@/lib/toast-api'
+import { getAuthToken, invalidateAuthToken } from '@/lib/toast-api'
 import { TOAST_STORE_MAP, STORE_GUID_BY_CODE, evaluateToastOrder, classifyDiningName, getDiningMap, extractOrderItemsSummary, areOrderItemsSummariesEqual, getLatestToastOrderSnapshotMs } from '@/lib/order-ready-sync'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
 
@@ -132,17 +133,32 @@ export async function POST(request: Request) {
         )
       }
 
-      const toastToken = await getAuthToken()
+      let toastToken = await getAuthToken()
       if (!toastToken) {
         return NextResponse.json({ error: 'Servicio Toast temporalmente no disponible' }, { status: 503 })
       }
 
-      const verifyRes = await fetch(`${getToastApiHost()}/orders/v2/orders/${orderGuid}`, {
+      let verifyRes = await fetch(`${getToastApiHost()}/orders/v2/orders/${encodeURIComponent(orderGuid)}`, {
         headers: {
           Authorization: `Bearer ${toastToken}`,
           'Toast-Restaurant-External-ID': restaurantId,
         },
+        signal: AbortSignal.timeout(8000),
       })
+      if (verifyRes.status === 401) {
+        invalidateAuthToken(toastToken)
+        const freshToken = await getAuthToken(true).catch(() => null)
+        if (freshToken) {
+          toastToken = freshToken
+          verifyRes = await fetch(`${getToastApiHost()}/orders/v2/orders/${encodeURIComponent(orderGuid)}`, {
+            headers: {
+              Authorization: `Bearer ${toastToken}`,
+              'Toast-Restaurant-External-ID': restaurantId,
+            },
+            signal: AbortSignal.timeout(8000),
+          })
+        }
+      }
       if (!verifyRes.ok) {
         return NextResponse.json(
           { error: 'No autorizado: orden no verificada en Toast POS API' },
@@ -400,15 +416,29 @@ export async function POST(request: Request) {
     let fetchedEval: ReturnType<typeof evaluateToastOrder> | null = null
     if ((!finalOrderNumber || !hasRawSelections) && orderGuid && restaurantId && rawStatus !== 'VOIDED') {
       try {
-        const token = await getAuthToken()
+        let token = await getAuthToken()
         if (token) {
-          const res = await fetch(`${getToastApiHost()}/orders/v2/orders/${encodeURIComponent(orderGuid)}`, {
+          let res = await fetch(`${getToastApiHost()}/orders/v2/orders/${encodeURIComponent(orderGuid)}`, {
             headers: {
               Authorization: `Bearer ${token}`,
               'Toast-Restaurant-External-ID': restaurantId
             },
             signal: AbortSignal.timeout(4500)
           })
+          if (res.status === 401) {
+            invalidateAuthToken(token)
+            const freshToken = await getAuthToken(true).catch(() => null)
+            if (freshToken) {
+              token = freshToken
+              res = await fetch(`${getToastApiHost()}/orders/v2/orders/${encodeURIComponent(orderGuid)}`, {
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'Toast-Restaurant-External-ID': restaurantId
+                },
+                signal: AbortSignal.timeout(4500)
+              })
+            }
+          }
           if (res.ok) {
             fetchedToastOrder = await res.json()
             fetchedEval = evaluateToastOrder(fetchedToastOrder)

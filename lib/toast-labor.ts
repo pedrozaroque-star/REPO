@@ -14,38 +14,17 @@
  * @notes
  * - **Protección contra Bucles Infinitos**: El flujo de paginación incluye protección contra bucles de llamadas infinitos si el API retorna repetidamente el mismo set de IDs.
  * - **Safety Check**: Si se reciben cero (0) registros para un rango multidía, el sync abortará para evitar eliminaciones masivas accidentales en la base de datos local.
+ * - **FIX (2026-12-01)**: Reutiliza `getAuthToken` central de `lib/toast-api.ts` (expiración real de JWT Toast + single-flight) en lugar de un caché duplicado con TTL fijo de 1h.
  */
 import { getSupabaseClient } from '@/lib/supabase'
-import { fetchToastData } from '@/lib/toast-api' // Re-using auth helpers if possible, or refactoring
-// Duplicate Fetch Logic for cleanliness or refactor toast-api later.
-// For now, I'll implement a clean isolated fetcher here to avoid breaking existing toast-api
+import { fetchToastData, getAuthToken as getSharedToastAuthToken } from '@/lib/toast-api'
 
 const TOAST_API_HOST = process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
-const TOAST_CLIENT_ID = process.env.TOAST_CLIENT_ID
-const TOAST_CLIENT_SECRET = process.env.TOAST_CLIENT_SECRET
 
-// --- AUTH HELPER (Duplicated for safety/isolation) ---
-let cachedToken: string | null = null
-let tokenExpiry: number = 0
-
-async function getAuthToken() {
-    if (cachedToken && Date.now() < tokenExpiry - 300000) return cachedToken
-
-    const res = await fetch(`${TOAST_API_HOST}/authentication/v1/authentication/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            clientId: TOAST_CLIENT_ID,
-            clientSecret: TOAST_CLIENT_SECRET,
-            userAccessType: 'TOAST_MACHINE_CLIENT'
-        })
-    })
-
-    if (!res.ok) throw new Error(`Toast Auth Failed: ${res.status}`)
-    const data = await res.json()
-    cachedToken = data.token.accessToken
-    tokenExpiry = Date.now() + (3600 * 1000)
-    return cachedToken
+async function getAuthToken(): Promise<string> {
+    const token = await getSharedToastAuthToken()
+    if (!token) throw new Error('Toast Auth Failed: empty access token')
+    return token
 }
 
 // --- SYNC JOBS ---

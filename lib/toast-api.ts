@@ -19,6 +19,7 @@
  * - [Paquete 2C] `logDebug` escribe vía `console.error` en lugar de `fs.appendFileSync('server-debug.log')` para evitar que `@vercel/nft` empaquete `server-debug.log` (1.46 MB) en 46 Serverless Functions (~67.2 MB por deploy) y evitar fallos `EROFS` en Vercel.
  * - [2026-11-23] FIX CRÍTICO: Bloqueado cacheo de fechas futuras (`r.date >= todayStr`) que pre-insertaban filas `$0` en `sales_daily_cache`, y propagado `hasError?: boolean` en `MetricRow` para que `sales-live`, `sync-sales` y `sync-sales-today` jamás sobrescriban ventas válidas con `$0` ante un fallo transitorio de Toast API.
  * - [2026-11-26] Blindaje Supabase `ci_small` (Critical #4): propagación explícita de errores de DB (`SalesCacheReadError`) en `sales_daily_cache` (prohibido silenciar `522/524/57014` en tormentas de Toast/Upserts), tope `MAX_PAGES = 30`, proyección explícita de columnas (soporte `excludeHourly`), `AbortSignal.timeout(25_000)` en todos los `fetch()` externos a Toast y tope de reintentos `429` (`<= 4`).
+ * - [2026-12-01] FIX CRÍTICO ROTACIÓN JWT 24H TOAST (`Slauson #55/#59/#60`): `getAuthToken` ahora calcula la expiración real desde el claim `exp` del JWT y `data.token.expiresIn` vía `resolveToastTokenCacheUntilMs` (jamás sobre-cachea un token próximo a vencer en la rotación de 24h), deduplica logins concurrentes (single-flight), expone `invalidateAuthToken(failedToken?)` + `getAuthToken(forceRefresh)` y `getToastRestaurants` reintenta 1 vez automáticamente tras `401 Unauthorized`.
  */
 import { getSupabaseClient } from '@/lib/supabase'
 
@@ -143,62 +144,170 @@ const TOAST_GUID_MAP: Record<string, string> = {
 
 // Token Cache
 let cachedToken: string | null = null
-let tokenExpiry: number = 0
+let tokenCacheUntilMs: number = 0
+let authTokenInflight: Promise<string | null> | null = null
+
+/**
+ * Calcula hasta qué instante (ms epoch) es seguro reutilizar un JWT de Toast POS en caché RAM.
+ * Toast reutiliza el mismo JWT de 24h entre logins hasta que rota; si un contenedor serverless lo obtiene
+ * minutos antes de la rotación, asumir 1h fija causaba 401 Unauthorized durante 3–55 min en todas las tiendas.
+ */
+export function resolveToastTokenCacheUntilMs(
+    accessToken: string,
+    expiresInSeconds?: unknown,
+    nowMs: number = Date.now()
+): number {
+    const candidates: number[] = []
+
+    // 1. Leer claim `exp` real del JWT (fuente más autoritativa)
+    if (typeof accessToken === 'string' && accessToken.includes('.')) {
+        try {
+            const parts = accessToken.split('.')
+            if (parts.length >= 2 && parts[1]) {
+                const payloadRaw = Buffer.from(parts[1], 'base64url').toString('utf8')
+                const payload = JSON.parse(payloadRaw)
+                const expSec = Number(payload?.exp)
+                if (Number.isFinite(expSec) && expSec > 0) {
+                    candidates.push(expSec * 1000)
+                }
+            }
+        } catch {
+            // Si no es un JWT estándar o viene malformado, caer a expiresIn / fallback
+        }
+    }
+
+    // 2. Leer `expiresIn` (segundos) devuelto por /authentication/v1/authentication/login
+    const expInNum = Number(expiresInSeconds)
+    if (Number.isFinite(expInNum) && expInNum > 0) {
+        candidates.push(nowMs + expInNum * 1000)
+    }
+
+    const realExpiryMs = candidates.length > 0 ? Math.min(...candidates) : nowMs + 3600 * 1000
+    const remainingMs = realExpiryMs - nowMs
+    if (remainingMs <= 0) {
+        return 0
+    }
+
+    // Si quedan > 6 min: renovar 5 min antes del vencimiento real o tras 55 min en RAM (lo que ocurra primero).
+    if (remainingMs > 360_000) {
+        return Math.min(realExpiryMs - 300_000, nowMs + 55 * 60 * 1000)
+    }
+
+    // En los últimos 6 min previos a la rotación 24h de Toast: conservar caché con margen seguro de 15s (o 1/3 del remanente)
+    // para evitar tormentas de /login y renovar ANTES del vencimiento real.
+    if (remainingMs > 15_000) {
+        const bufferMs = Math.min(15_000, Math.floor(remainingMs / 3))
+        return realExpiryMs - bufferMs
+    }
+
+    return Math.max(0, realExpiryMs - 2_000)
+}
+
+/**
+ * Invalida el token Toast en memoria cuando una API responde HTTP 401/403.
+ * Si se pasa `failedToken`, solo limpia si coincide con el token actualmente cacheado
+ * (evita borrar un token fresco recién obtenido por otra petición concurrente).
+ */
+export function invalidateAuthToken(failedToken?: string | null): void {
+    if (!failedToken || cachedToken === failedToken) {
+        cachedToken = null
+        tokenCacheUntilMs = 0
+    }
+}
 
 // --- AUTHENTICATION ---
-export async function getAuthToken() {
+export async function getAuthToken(forceRefresh = false): Promise<string | null> {
+    if (forceRefresh) {
+        cachedToken = null
+        tokenCacheUntilMs = 0
+    }
 
-    // Return cached token if valid (buffer 5 min)
-    if (cachedToken && Date.now() < tokenExpiry - 300000) {
+    // Return cached token if still safely before real JWT expiry
+    if (!forceRefresh && cachedToken && Date.now() < tokenCacheUntilMs) {
         return cachedToken
     }
 
-    try {
-        const res = await fetch(`${TOAST_API_HOST}/authentication/v1/authentication/login`, {
-            method: 'POST',
-            signal: AbortSignal.timeout(TOAST_FETCH_TIMEOUT_MS),
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                clientId: TOAST_CLIENT_ID,
-                clientSecret: TOAST_CLIENT_SECRET,
-                userAccessType: 'TOAST_MACHINE_CLIENT'
+    // Single-flight: evitar tormenta de logins simultáneos en el mismo contenedor serverless
+    if (authTokenInflight) {
+        return authTokenInflight
+    }
+
+    let loginPromise: Promise<string | null> | null = null
+    loginPromise = (async () => {
+        try {
+            const res = await fetch(`${TOAST_API_HOST}/authentication/v1/authentication/login`, {
+                method: 'POST',
+                signal: AbortSignal.timeout(TOAST_FETCH_TIMEOUT_MS),
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    clientId: TOAST_CLIENT_ID,
+                    clientSecret: TOAST_CLIENT_SECRET,
+                    userAccessType: 'TOAST_MACHINE_CLIENT'
+                })
             })
-        })
 
-        if (!res.ok) {
-            const err = await res.text()
-            throw new Error(`Auth Failed: ${res.status} ${err}`)
+            if (!res.ok) {
+                const err = await res.text()
+                throw new Error(`Auth Failed: ${res.status} ${err}`)
+            }
+
+            const data = await res.json()
+            const nextToken: string | null = data?.token?.accessToken || null
+            if (!nextToken) {
+                throw new Error('Auth Failed: Missing token.accessToken')
+            }
+            cachedToken = nextToken
+            tokenCacheUntilMs = resolveToastTokenCacheUntilMs(nextToken, data?.token?.expiresIn)
+            return cachedToken
+        } finally {
+            if (authTokenInflight === loginPromise) {
+                authTokenInflight = null
+            }
         }
+    })()
 
-        const data = await res.json()
-        cachedToken = data.token.accessToken
-        // Assuming typical 1h expiry, set local expiry
-        tokenExpiry = Date.now() + (3600 * 1000)
-        return cachedToken
-    } catch (error) {
-        throw error
-    }
+    authTokenInflight = loginPromise
+    return loginPromise
 }
 
 
 // --- HELPER: GET RESTAURANTS (Dynamic Scalability) ---
 export async function getToastRestaurants(token: string) {
-    const res = await fetch(`${TOAST_API_HOST}/partners/v1/restaurants`, {
+    let activeToken = token
+    let res = await fetch(`${TOAST_API_HOST}/partners/v1/restaurants`, {
         signal: AbortSignal.timeout(TOAST_FETCH_TIMEOUT_MS),
         headers: {
-            'Authorization': `Bearer ${token}`
+            'Authorization': `Bearer ${activeToken}`
         }
     })
 
+    if (res.status === 401) {
+        console.warn('⚠️ [getToastRestaurants] 401 Unauthorized — invalidando caché Toast y reintentando 1 vez...')
+        invalidateAuthToken(activeToken)
+        try {
+            const refreshed = await getAuthToken(true)
+            if (refreshed) {
+                activeToken = refreshed
+                res = await fetch(`${TOAST_API_HOST}/partners/v1/restaurants`, {
+                    signal: AbortSignal.timeout(TOAST_FETCH_TIMEOUT_MS),
+                    headers: {
+                        'Authorization': `Bearer ${activeToken}`
+                    }
+                })
+            }
+        } catch (refreshErr) {
+            console.error('❌ [getToastRestaurants] Error renovando token Toast tras 401:', refreshErr)
+        }
+    }
+
     if (!res.ok) {
         console.error(`❌ getRestaurants failed: ${res.status} ${res.statusText}`)
-        // If Unauthorized, clear cache so we retry login next time
+        // If Unauthorized/Forbidden, clear cache so we retry login next time
         if (res.status === 401 || res.status === 403) {
             console.warn('⚠️ Token invalid/expired. Clearing cache.')
-            cachedToken = null
-            tokenExpiry = 0
+            invalidateAuthToken(activeToken)
         }
         return []
     }

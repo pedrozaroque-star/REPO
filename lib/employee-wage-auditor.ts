@@ -36,9 +36,11 @@
  * @notes
  *   - Nombre oficial de marca aplicado estrictamente: **Tacos Gavilan** (moneda exclusiva: `USD`).
  *   - HTML 100% inline Gmail-safe (`<!DOCTYPE html>`) con peso garantizado `< 90 KB` para evitar recortes en Gmail.
+ *   - [2026-12-01] `getToastLaborAuthToken` usa `resolveToastTokenCacheUntilMs` para respetar la expiración real del JWT 24h de Toast.
  */
 
 import { supabaseAdmin } from './supabase'
+import { resolveToastTokenCacheUntilMs } from './toast-api'
 import { RONOS_STORES_MAP } from './ronos-api'
 import {
   extractAllSimplifyHrSalaries,
@@ -384,7 +386,7 @@ export async function getToastLaborAuthToken(forceRefresh = false): Promise<stri
   if (!TOAST_CLIENT_ID || !TOAST_CLIENT_SECRET) {
     throw new Error('Variables de entorno TOAST_CLIENT_ID o TOAST_CLIENT_SECRET no configuradas')
   }
-  if (!forceRefresh && cachedToastToken && Date.now() < cachedToastTokenExpiry - 300_000) {
+  if (!forceRefresh && cachedToastToken && Date.now() < cachedToastTokenExpiry) {
     return cachedToastToken
   }
 
@@ -415,7 +417,7 @@ export async function getToastLaborAuthToken(forceRefresh = false): Promise<stri
         throw new Error('Toast Auth no devolvió token.accessToken')
       }
       cachedToastToken = token
-      cachedToastTokenExpiry = Date.now() + 3600 * 1000
+      cachedToastTokenExpiry = resolveToastTokenCacheUntilMs(token, data?.token?.expiresIn)
       return token
     } catch (err: any) {
       lastErr = err

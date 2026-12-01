@@ -45,10 +45,11 @@
  * - FIX (2026-11-09, Paridad 1:1 de Secuencia FIFO con Toast KDS): `evaluateToastOrder` calcula `sentAt` usando la hora real de disparo a cocina (`min(sel.sentDate || sel.createdDate)` de los platillos de cocina, o `order.createdDate`), eliminando la sobrescritura con `order.openedDate` (que en kioskos y segundas cajas registradoras refleja la apertura de pantalla en blanco varios minutos antes de enviar al KDS e invertía el orden de las comandas). Además, `syncStoreFromToast` reconcilia `created_at` en registros existentes cuando difiere >1 s de `ev.sentAt` autoritativo, preservando también la posición original al hacer RECALL en KDS.
  * - FIX (2026-11-20, Reconciliación de Órdenes Huérfanas >25 min — La Puente #228): `ordersBulk` solo devuelve órdenes modificadas en los últimos 25 min (`WINDOW_MINUTES = 25`), mientras que `/inventory/preparador` muestra comandas `IN_PROGRESS` de hasta 90 min. Si la tableta estuvo inactiva >25 min o un webhook tardío revirtió una orden a `IN_PROGRESS`, quedaba fuera de `ordersBulk` hasta cumplir 90 min. Ahora `syncStoreFromToast` cruza las órdenes `IN_PROGRESS` activas en BD (ventana de 95 min del mismo `business_date`, excluyendo bebidas/postres con `isDrinkOrDessertOnlyOrder`) que no vinieron en `ordersBulk` y consulta su estado puntual en `GET /orders/v2/orders/{guid}` (con cooldown de 30 s por GUID y tope de 8 por ciclo), cerrándolas de inmediato cuando Toast ya las tiene `READY` o `COMPLETED`.
  * - FIX (2026-11-23, Buffer Clock-Skew +2m, Throttle 3.5s y Recuperación COMPLETED -> IN_PROGRESS — Huntington Park #74): amplía `endDate` de `ordersBulk` con `+2 min` para cubrir terminales Toast KDS con reloj adelantado respecto a UTC (~9s en HPARK), reduce `THROTTLE_MS` a `3,500ms` para agilizar aparición tras `Recall` en KDS y añade transición de rescate `COMPLETED -> IN_PROGRESS` cuando se disparan platillos a cocina sobre una cuenta previamente marcada `COMPLETED`.
+ * - FIX (2026-12-01, Recuperación Instantánea HTTP 401 en Rotación JWT 24h Toast — Slauson #55/#59/#60): `toastFetchWithAuthRetry` agrega `AbortSignal.timeout` y, ante `HTTP 401 Unauthorized` en `ordersBulk`, lookup de huérfanas o `getDiningMap`, invalida la caché del token (`invalidateAuthToken`), renueva con `getAuthToken(true)` y reintenta 1 vez al instante (eliminando los congelamientos silenciosos de 3–55 min en las 15 tiendas cuando rota el JWT diario de Toast).
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
-import { getAuthToken } from '@/lib/toast-api'
+import { getAuthToken, invalidateAuthToken } from '@/lib/toast-api'
 import { getCaliforniaBusinessDate, getBusinessDayStartMs } from '@/lib/business-date'
 
 function getToastApiHost(): string {
@@ -469,14 +470,49 @@ export function classifyDiningName(raw: string, orderObj?: any): 'TOGO' | 'FOR_H
 // ── Mapa GUID -> nombre de dining option por tienda (cache 30 min). NUNCA hardcodear GUIDs de dining options. ──
 const diningCache = new Map<string, { at: number; map: Record<string, string> }>()
 
+async function toastFetchWithAuthRetry(
+  url: string,
+  restaurantGuid: string,
+  currentToken: string,
+  timeoutMs = 15_000
+): Promise<{ res: Response; token: string }> {
+  let activeToken = currentToken
+  let res = await fetch(url, {
+    headers: { Authorization: `Bearer ${activeToken}`, 'Toast-Restaurant-External-ID': restaurantGuid },
+    signal: AbortSignal.timeout(timeoutMs)
+  })
+
+  if (res.status === 401) {
+    console.warn(`[order-ready-sync] Toast 401 Unauthorized (${restaurantGuid}) — renovando token y reintentando 1 vez...`)
+    invalidateAuthToken(activeToken)
+    try {
+      const freshToken = await getAuthToken(true)
+      if (freshToken) {
+        activeToken = freshToken
+        res = await fetch(url, {
+          headers: { Authorization: `Bearer ${activeToken}`, 'Toast-Restaurant-External-ID': restaurantGuid },
+          signal: AbortSignal.timeout(timeoutMs)
+        })
+      }
+    } catch (refreshErr) {
+      console.warn('[order-ready-sync] Error renovando token Toast tras 401:', refreshErr)
+    }
+  }
+
+  return { res, token: activeToken }
+}
+
 export async function getDiningMap(token: string, restaurantGuid: string): Promise<Record<string, string>> {
   const cached = diningCache.get(restaurantGuid)
   if (cached && Date.now() - cached.at < 30 * 60 * 1000) return cached.map
   const map: Record<string, string> = {}
   try {
-    const res = await fetch(`${getToastApiHost()}/config/v2/diningOptions?pageSize=100`, {
-      headers: { Authorization: `Bearer ${token}`, 'Toast-Restaurant-External-ID': restaurantGuid }
-    })
+    const { res } = await toastFetchWithAuthRetry(
+      `${getToastApiHost()}/config/v2/diningOptions?pageSize=100`,
+      restaurantGuid,
+      token,
+      15_000
+    )
     if (res.ok) {
       const list: any[] = await res.json()
       for (const d of list) if (d?.guid) map[d.guid] = d.name || ''
@@ -576,6 +612,7 @@ export async function syncStoreFromToast(storeCode: string, force = false): Prom
       const windowStartMs = Math.max(end.getTime() - WINDOW_MINUTES * 60 * 1000, bDayStartMs)
       const start = new Date(windowStartMs)
 
+      let activeToken = token
       const orders: any[] = []
       const apiHost = getToastApiHost()
       for (let page = 1; page <= 4; page++) {
@@ -584,10 +621,13 @@ export async function syncStoreFromToast(storeCode: string, force = false): Prom
         url.searchParams.set('endDate', toastDate(bulkEnd))
         url.searchParams.set('pageSize', '100')
         url.searchParams.set('page', String(page))
-        const res = await fetch(url.toString(), {
-          headers: { Authorization: `Bearer ${token}`, 'Toast-Restaurant-External-ID': restaurantGuid }
-        })
-        if (!res.ok) break
+        const attempt = await toastFetchWithAuthRetry(url.toString(), restaurantGuid, activeToken, 15_000)
+        activeToken = attempt.token
+        const res = attempt.res
+        if (!res.ok) {
+          console.warn(`[order-ready-sync] ordersBulk HTTP ${res.status} para ${storeCode} (página ${page})`)
+          break
+        }
         const batch = await res.json()
         if (!Array.isArray(batch)) break
         orders.push(...batch)
@@ -634,16 +674,14 @@ export async function syncStoreFromToast(storeCode: string, force = false): Prom
         for (const orphanRow of orphanCandidates.slice(0, MAX_ORPHAN_RECHECKS_PER_CYCLE)) {
           orphanRecheckAt.set(orphanRow.order_guid, Date.now())
           try {
-            const singleRes = await fetch(
+            const singleAttempt = await toastFetchWithAuthRetry(
               `${apiHost}/orders/v2/orders/${encodeURIComponent(orphanRow.order_guid)}`,
-              {
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                  'Toast-Restaurant-External-ID': restaurantGuid
-                },
-                signal: AbortSignal.timeout(5000)
-              }
+              restaurantGuid,
+              activeToken,
+              5000
             )
+            activeToken = singleAttempt.token
+            const singleRes = singleAttempt.res
             if (singleRes.status === 404) {
               await supabaseAdmin
                 .from('order_ready_announcements')
@@ -674,7 +712,7 @@ export async function syncStoreFromToast(storeCode: string, force = false): Prom
         .in('order_guid', guids)
 
       const byGuid = new Map<string, any>((existingRows || []).map((r: any) => [r.order_guid, r]))
-      const diningMap = await getDiningMap(token, restaurantGuid)
+      const diningMap = await getDiningMap(activeToken, restaurantGuid)
       const storeInfo = TOAST_STORE_MAP[restaurantGuid]
       const nowMs = Date.now()
 
