@@ -303,8 +303,29 @@ export async function validatePickupTimeAgainstStoreHours(
       specialRows.find((r: any) => r.store_id == null)
     if (chosen) {
       if (chosen.holiday_name) {
-        holidayNameEs = String(chosen.holiday_name)
-        holidayNameEn = String(chosen.holiday_name)
+        const rawHolidayName = String(chosen.holiday_name).trim()
+        holidayNameEs = rawHolidayName
+        // Preservar nombre oficial en inglés si ya existe en lib/holidays.ts o traducir overrides conocidos en español
+        if (!holidayNameEn) {
+          const foldedHol = foldAscii(rawHolidayName)
+          if (/viernes\s+despues\s+de\s+thanksgiving|black\s+friday/.test(foldedHol)) {
+            holidayNameEn = 'Black Friday'
+          } else if (/accion\s+de\s+gracias|thanksgiving/.test(foldedHol)) {
+            holidayNameEn = 'Thanksgiving Day'
+          } else if (/nochebuena|christmas\s+eve/.test(foldedHol)) {
+            holidayNameEn = 'Christmas Eve'
+          } else if (/navidad|christmas/.test(foldedHol)) {
+            holidayNameEn = 'Christmas Day'
+          } else if (/ano\s+nuevo|new\s+year/.test(foldedHol)) {
+            holidayNameEn = "New Year's Day"
+          } else if (/dia\s+de\s+las\s+madres|mother/.test(foldedHol)) {
+            holidayNameEn = "Mother's Day"
+          } else if (/independencia|4th\s+of\s+july|independence/.test(foldedHol)) {
+            holidayNameEn = 'Independence Day'
+          } else {
+            holidayNameEn = rawHolidayName
+          }
+        }
       }
       if (chosen.is_closed) {
         isClosedAllDay = true

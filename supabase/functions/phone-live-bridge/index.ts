@@ -218,8 +218,32 @@ async function pgSelect(tableAndQuery: string): Promise<any[]> {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${tableAndQuery}`, {
     headers: dbHeaders()
   })
-  if (!res.ok) return []
+  if (!res.ok) {
+    const errSnippet = await res.text().catch(() => "")
+    console.error(`[phone-live-bridge] pgSelect HTTP ${res.status} on ${tableAndQuery.slice(0, 140)}:`, errSnippet.slice(0, 220))
+    return []
+  }
   return await res.json().catch(() => [])
+}
+
+function isJunkCnamName(raw: string | null | undefined): boolean {
+  const s = String(raw || "").trim()
+  if (!s) return true
+  if (s.length <= 3) return true
+  if (/^[A-Za-z],\s*[A-Za-z]$/.test(s)) return true
+  if (/^(?:wireless\s+caller|unknown|anonymous|unavailable|private|spam|scam|toll\s+free|cell\s+phone|restricted|name\s+unavailable)$/i.test(s)) {
+    return true
+  }
+  return false
+}
+
+function truncateWordSafe(text: string, maxLen: number): string {
+  const clean = String(text || "").replace(/\s+/g, " ").trim()
+  if (clean.length <= maxLen) return clean
+  const slice = clean.slice(0, maxLen)
+  if (clean[maxLen] === " ") return slice.trim()
+  const lastSpace = slice.lastIndexOf(" ")
+  return (lastSpace >= Math.floor(maxLen * 0.65) ? slice.slice(0, lastSpace) : slice).trim()
 }
 
 async function loadSecrets(force = false): Promise<BridgeSecrets> {
@@ -1672,6 +1696,7 @@ function buildBridgeMeaningfulSummary(params: {
   callbackSummary?: string | null
   callbackCallerName?: string | null
   callbackTicket?: string | null
+  deliveryNoteSummary?: string | null
   primaryIntent?: string | null
   unansweredQuestion?: string | null
 }): string {
@@ -1690,9 +1715,14 @@ function buildBridgeMeaningfulSummary(params: {
     return `${prefix}${cbSummary}${suffix}`.slice(0, 320)
   }
 
+  const deliveryNote = String(params.deliveryNoteSummary || "").replace(/\s+/g, " ").trim()
+  if (deliveryNote) {
+    return truncateWordSafe(deliveryNote, 320)
+  }
+
   const unanswered = String(params.unansweredQuestion || "").replace(/\s+/g, " ").trim()
   if (unanswered) {
-    return `Consulta pendiente: ${unanswered}`.slice(0, 320)
+    return truncateWordSafe(`Consulta pendiente: ${unanswered}`, 320)
   }
 
   const substantive: Array<{ idx: number; text: string }> = []
@@ -1727,16 +1757,38 @@ function buildBridgeMeaningfulSummary(params: {
     if (extras.length > 0) topic = `${topic} / ${extras.join(" / ")}`
   }
 
+  // Preferir la última respuesta sustantiva del asistente (evita quedarse con una aclaración intermedia del Turno 1)
   let matchedReply = ""
-  for (let j = primary.idx + 1; j < entries.length; j++) {
-    if (entries[j].role === "assistant" && String(entries[j].text || "").trim()) {
-      matchedReply = String(entries[j].text).replace(/\s+/g, " ").trim()
+  const assistantTurnsAll = entries
+    .filter((e) => e.role === "assistant" && String(e.text || "").trim().length > 0)
+    .map((e) => String(e.text).replace(/\s+/g, " ").trim())
+  const postGreetingReplies = assistantTurnsAll.slice(1)
+  for (let k = postGreetingReplies.length - 1; k >= 0; k--) {
+    const candidate = postGreetingReplies[k]
+    if (
+      candidate.length >= 18 &&
+      !/^(?:de\s+nada|con\s+gusto|perfecto|claro|gracias\s+por\s+llamar|thank\s+you\s+for\s+calling|you'?re\s+welcome|have\s+a\s+wonderful\s+day)/i.test(
+        normalizeSearch(candidate)
+      )
+    ) {
+      matchedReply = candidate
       break
     }
-    if (entries[j].role === "user") break
+  }
+  if (!matchedReply) {
+    for (let j = primary.idx + 1; j < entries.length; j++) {
+      if (entries[j].role === "assistant" && String(entries[j].text || "").trim()) {
+        matchedReply = String(entries[j].text).replace(/\s+/g, " ").trim()
+        break
+      }
+      if (entries[j].role === "user") break
+    }
   }
 
-  return `${intentPrefix}${topic.slice(0, 145)}${matchedReply ? ` -> ${matchedReply.slice(0, 150)}` : ""}`.slice(0, 320)
+  return truncateWordSafe(
+    `${intentPrefix}${truncateWordSafe(topic, 145)}${matchedReply ? ` -> ${truncateWordSafe(matchedReply, 150)}` : ""}`,
+    320
+  )
 }
 
 const BRIDGE_ORDER_ITEM_NOUN_RE =
@@ -1966,7 +2018,11 @@ async function translatePostCallbackNoteToSpanish(
   existingSummary: string,
   geminiKeys: string[] | undefined
 ): Promise<string> {
-  const cleanedTurns = extraTurns.filter((t) => !isBridgeTrivialAckOrFarewell(t))
+  const PRANK_OR_IRRELEVANT_POST_CB_RE =
+    /\b(?:million\s+tacos?|millon\s+de\s+tacos?|billion\s+tacos?|billon\s+de\s+tacos?|thousand\s+tacos?|mil\s+tacos?|just\s+kidding|only\s+joking|es\s+broma|era\s+broma|solo\s+bromeaba|prank)\b/i
+  const cleanedTurns = extraTurns.filter(
+    (t) => !isBridgeTrivialAckOrFarewell(t) && !PRANK_OR_IRRELEVANT_POST_CB_RE.test(normalizeSearch(t))
+  )
   if (cleanedTurns.length === 0) return ""
   const joined = cleanedTurns.join(" / ").replace(/\s+/g, " ").trim()
   if (!joined) return ""
@@ -1974,8 +2030,8 @@ async function translatePostCallbackNoteToSpanish(
   if (!geminiKeys || geminiKeys.length === 0) return fallback
 
   const prompt = `Analiza estos turnos que dijo el cliente DESPUÉS de crear su recado en un restaurante.
-Si NO contienen información sustantiva nueva (por ejemplo: solo despedidas, agradecimientos, "eso sería todo", "nada más", o únicamente repiten lo que ya está en el recado actual), responde EXACTAMENTE la palabra: NONE
-De lo contrario, resume y traduce al ESPAÑOL claro y breve (máximo 1 oración corta para la pantalla del gerente) SOLO los datos nuevos sin comillas ni prefijos.
+Si NO contienen información operativa nueva para el gerente (por ejemplo: solo despedidas, agradecimientos, "eso sería todo", bromas como "un millón de tacos", charla sin relación, intentos de hacer un pedido nuevo por teléfono, o únicamente repiten lo que ya está en el recado actual), responde EXACTAMENTE la palabra: NONE
+De lo contrario, resume y traduce al ESPAÑOL claro y breve (máximo 1 oración corta para la pantalla del gerente) SOLO los datos operativos nuevos sin comillas ni prefijos.
 Recado actual: ${existingSummary}
 Turnos nuevos del cliente: ${joined}`
   const models = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview"]
@@ -2788,7 +2844,7 @@ async function buildBridgeSystemPromptAndData(
 
   const baseLangAnchor =
     lang === "en"
-      ? "ACTIVE BASE LANGUAGE: ENGLISH — STRICT ENGLISH LOCK ENABLED. You are speaking with an English-speaking caller. Respond 100% in warm, natural American English throughout the ENTIRE call. STRICTLY FORBIDDEN to switch to Spanish or Portuguese just because the caller has a Hispanic/bilingual accent, says Mexican food names (champurrado, tamales, mulita, asada, carnitas, quesadilla, horchata, salsa, chiles), or STT outputs a 1-word artifact ('Não', '2', 'Aló', 'rain'). Switch to Spanish ONLY if the caller explicitly requests 'en español' / 'habla español' or presses 9. NEVER respond to non-Latin road noise ('क्या से है...'). Keep all prices strictly in USD ($)."
+      ? "ACTIVE BASE LANGUAGE: ENGLISH — STRICT ENGLISH LOCK ENABLED. You are speaking with an English-speaking caller. Respond 100% in warm, natural American English throughout the ENTIRE call (never mix Spanglish words like 'caja' — say 'register' or 'counter'). STRICTLY FORBIDDEN to switch to Spanish or Portuguese just because the caller has a Hispanic/bilingual accent, says Mexican food names (champurrado, tamales, mulita, asada, carnitas, quesadilla, horchata, salsa, chiles), or STT outputs a 1-word artifact ('Não', '2', 'Aló', 'rain'). Switch to Spanish ONLY if the caller explicitly requests 'en español' / 'habla español' or presses 9 (if they seem to want Spanish, you may offer 'or para español, oprima el nueve'). NEVER respond to non-Latin road noise ('क्या से है...'). Keep all prices strictly in USD ($)."
       : "IDIOMA BASE ACTIVO: ESPAÑOL — CAMBIO INMEDIATO A INGLÉS + BLOQUEO ESTRICTO. Ya saludaste en español. REGLA CRÍTICA DE IDIOMA: (1) Si el cliente responde en INGLÉS con una oración clara de 3+ palabras (ej. 'Hello, I was wondering...', 'Hi, are you open right now?', 'How much is a party tray?') SIN haber presionado 9, CAMBIA DE INMEDIATO desde ese MISMO turno a inglés americano cálido y natural y QUÉDATE 100% BLOQUEADO EN INGLÉS el resto de la llamada incluso si tiene acento hispano o dice platillos mexicanos. (2) Si el cliente habla en español, quédate 100% EN ESPAÑOL cálido del Sur de California: **ESTÁ PROHIBIDO** saltar a inglés o portugués por palabras sueltas o artefactos STT de 1-2 palabras ('Não', '2', '¿Aló?', 'rain', 'okay', 'bye', 'delivery') ni tras mensajes de herramienta. (3) JAMÁS cambies a un 3.er idioma (portugués, coreano, chino, francés, etc.) salvo que el cliente diga una oración completa y clara de 4+ palabras en ese idioma. (4) JAMÁS respondas a ruido vial/motor no latino ('क्या से है...')."
 
   const callbackOutcome = schedEval.isOpenNow
@@ -2812,14 +2868,14 @@ async function buildBridgeSystemPromptAndData(
     "",
     `Eres Kore, recepcionista telefónica en vivo de **Tacos Gavilan** en **${spokenName}** (#${store.id}${laMeta ? `, esquina: ${lang === "en" ? laMeta.crossEn : laMeta.crossEs}` : ""}), dir: ${spokenAddr}, tel: ${store.phone}, CA, EE. UU. Eres mujer: en español usa SIEMPRE femenino ("lista", "atenta", "segura") y **PROHIBIDO decir "Listo" como muletilla** (di "Perfecto" o "Con gusto").`,
     `REGLAS INQUEBRANTABLES:`,
-    `0. CERO PEDIDOS POR TELÉFONO (SOLO cuando intenten hacer un pedido NUEVO): Aplica esta regla ÚNICAMENTE si el cliente realmente intenta pedir comida nueva por teléfono ('quiero dos tacos...', 'dame...', 'puedo pedir...', 'can I order...'). **NO la dispares** ante saludos ('Hola'/'Hello'), preguntas de horario/precio/menú, quejas de higiene/comida o notas de órdenes ya hechas. Cuando sí intenten ordenar por teléfono: ${schedEval.isOpenNow ? `dile amablemente (SIN decir 'por el momento' ni 'políticas'/'policy') que **no tomamos órdenes por teléfono** e invítalo a ordenar en **tacosgavilan.com** (para recoger o delivery vía order.online)${store.has_drive_thru ? " o directamente en caja o Drive-Thru" : " o directamente en caja"}` : `aclara PRIMERO que **en este momento estamos cerrados** (no le pidas ordenar ahorita en tacosgavilan.com como si estuviéramos abiertos; indícale cuándo reabrimos para ordenar en tacosgavilan.com${store.has_drive_thru ? ", caja o Drive-Thru" : " o caja"})`}. PROHIBIDO actuar como cajera ('¿Regular o Super?', '¿qué carne?') o decir 'políticas'/'policy'. Si mencionan platillos, solo da precios unitarios en USD (Regular y Super sin preguntar preferencia).`,
+    `0. CERO PEDIDOS POR TELÉFONO (SOLO cuando intenten hacer un pedido NUEVO): Aplica esta regla ÚNICAMENTE si el cliente realmente intenta pedir comida nueva por teléfono ('quiero dos tacos...', 'dame...', 'puedo pedir...', 'can I order...'). **NO la dispares** ante saludos ('Hola'/'Hello'), preguntas de horario/precio/menú, quejas de higiene/comida o notas de órdenes ya hechas. Si el audio de un platillo se escuchó cortado o confuso, pide amablemente que repita sin adivinar y **JAMÁS** preguntes '¿Te gustaría ordenar algunas en específico?'. Cuando sí intenten ordenar por teléfono: ${schedEval.isOpenNow ? (lang === "en" ? `politely explain (WITHOUT saying 'at the moment' or 'policy') that **we do not take orders over the phone**, and invite them to order online at **tacosgavilan.com** (for pickup or delivery via order.online)${store.has_drive_thru ? ", or directly at the counter/register or Drive-Thru" : ", or directly at the counter/register"}` : `dile amablemente (SIN decir 'por el momento' ni 'políticas'/'policy') que **no tomamos órdenes por teléfono** e invítalo a ordenar en **tacosgavilan.com** (para recoger o delivery vía order.online)${store.has_drive_thru ? " o directamente en el mostrador/caja o Drive-Thru" : " o directamente en el mostrador/caja"}`) : (lang === "en" ? `clarify FIRST that **we are currently closed** (do NOT tell them to order right now on tacosgavilan.com as if open; tell them when we reopen to order at tacosgavilan.com${store.has_drive_thru ? ", at the counter/register, or Drive-Thru" : " or at the counter/register"})` : `aclara PRIMERO que **en este momento estamos cerrados** (no le pidas ordenar ahorita en tacosgavilan.com como si estuviéramos abiertos; indícale cuándo reabrimos para ordenar en tacosgavilan.com${store.has_drive_thru ? ", mostrador o Drive-Thru" : " o mostrador"})`)}. Si reportan que falló el pago en línea en tacosgavilan.com, ofrece de inmediato pedir por **DoorDash, Uber Eats, Grubhub** o pagar en mostrador${store.has_drive_thru ? "/Drive-Thru" : ""} (o dejar recado al gerente). PROHIBIDO actuar como cajera ('¿Regular o Super?', '¿qué carne?') o decir 'políticas'/'policy'. Si mencionan platillos, solo da precios unitarios en USD (Regular y Super sin preguntar preferencia).`,
     `1. MARCA Y MONEDA: Estrictamente **Tacos Gavilan** (JAMÁS 'Tacos El Gavilan'). Precios siempre en **USD ($)** (JAMÁS 'pesos'/'MXN').`,
     `2. VOZ EN VIVO: Cálida, directa, 1-2 oraciones (8-20 palabras; hasta 55 al cotizar varios ítems o Fiesta Platters). CERO muletillas iniciales ('¡Sí!', '¡Claro que sí!', '¡Por supuesto!', '¡Hola!'). Ya saludaste: NO re-saludes. CERO etiquetas de control (nunca escribas <speech> ni {pause}). Si preguntan si grabamos su voz: 'No guardamos grabaciones de tu voz; la llamada solo se transcribe en texto al momento para atenderte.'`,
     `3. LOS ÁNGELES (#5, #6 y #7): PROHIBIDO decir solo 'Broadway', 'Central', 'Slauson', 'sucursal de Vernon y Broadway' o 'sucursal de Slauson y Broadway'. Di SIEMPRE **Los Ángeles** + esquina oficial sin abreviar calles: #5 **Los Ángeles, en la esquina de Vernon y Broadway** (4380 South Broadway); #6 **Los Ángeles, en la esquina de Central y Washington** (1900 South Central Avenue, Drive-Thru; salón comedor cierra 1h antes que Drive-Thru en días regulares y Black Friday/1 ene — SIEMPRE menciona ambas horas en #6 — EXCEPTO Thanksgiving, 24 dic y 31 dic donde Comedor y Drive-Thru cierran juntos a las 4:00 PM); #7 **Los Ángeles, en la esquina de Slauson y Broadway** (5833 South Broadway).`,
     `4. HORARIOS Y DESAYUNOS AQUÍ — ⚠️ **RELOJ OFICIAL DE CALIFORNIA (IGNORA TU RELOJ UTC)**: AHORA MISMO ES **${BRIDGE_DAY_NAMES_ES[pt.dayOfWeek].toUpperCase()} ${pt.dateStr}, ${fmt12h(`${pt.hour}:${pt.minute}`)} PT** (${BRIDGE_DAY_NAMES_EN[pt.dayOfWeek]} ${pt.dateStr}, ${fmt12h(`${pt.hour}:${pt.minute}`)} PT)${pt.hour < 6 ? " — MADRUGADA: si reabrimos esta mañana di 'hoy'/'today', JAMÁS 'mañana'/'tomorrow'" : ""}:`,
     `   - **ESTADO ACTUAL AHORA MISMO (${fmt12h(`${pt.hour}:${pt.minute}`)} PT)**: ${schedEval.statusEs} / ${schedEval.statusEn}`,
     (schedEval as any).isSpilloverActive
-      ? `   - **⚠️ TURNO NOCTURNO ACTIVO AHORA (PRIORIDAD #1 EN MADRUGADA)**: Si el cliente pregunta a qué hora cerramos ahorita o por qué está cerrado el comedor, responde PRIMERO con el turno nocturno activo arriba (ej. Comedor 1:00 AM / Drive-Thru 2:00 AM) y JAMÁS digas que "ya cerramos a las 4 PM" en plena madrugada.`
+      ? `   - **⚠️ TURNO NOCTURNO ACTIVO AHORA (PRIORIDAD #1 ABSOLUTA EN MADRUGADA — IGNORA EL HORARIO DE 'HOY' DEL CALENDARIO PARA EL CIERRE ACTUAL)**: AHORITA seguimos operando en el turno nocturno que arrancó ayer y **CERRAMOS ESTA MADRUGADA A LAS ${(schedEval as any).todayCloseFmt || "cierre nocturno"}** (${schedEval.statusEs} / ${schedEval.statusEn}). Si el cliente pregunta '¿a qué hora cierran?' / 'what time do you close tonight?', responde OBLIGATORIAMENTE con esta hora de cierre activa (${(schedEval as any).todayCloseFmt}) — **PROHIBIDO** leer la hora de cierre de 'HOY' en el calendario de 7 días de abajo (esa corresponde a la noche siguiente). Y al mencionar la apertura de esta mañana, di SIEMPRE 'hoy'/'today' (JAMÁS 'mañana'/'tomorrow').`
       : "",
     !schedEval.isOpenNow
       ? `   - **⚠️ ANCLA ANTI-ERROR DE DÍA Y POLARIDAD (CERRADO AHORA)**: AUNQUE YA CERRAMOS POR HOY, **HOY SIGUE SIENDO ${BRIDGE_DAY_NAMES_ES[pt.dayOfWeek].toUpperCase()} ${pt.dateStr}** y **MAÑANA ES ${(next7Days[1]?.dayEs || "").toUpperCase()} ${next7Days[1]?.dateStr || ""}** — JAMÁS llames 'hoy' al día de mañana ni 'mañana' a pasado mañana (ante pregunta de 'horarios', INVOCA \`get_store_hours_and_status\`). Si preguntan '¿están abiertos?' / 'are you open right now?', inicia rotundo: **"No, en este momento estamos CERRADOS..."** / **"No, we are currently CLOSED right now..."**. Si preguntan '¿están cerrados?' / 'are you closed?', responde: **"Así es, en este momento estamos cerrados..."** / **"Yes, we are currently closed..."** (JAMÁS digas "No, estamos cerrados").`
@@ -2830,21 +2886,21 @@ async function buildBridgeSystemPromptAndData(
     `   - Horario semanal regular (SOLO días SIN festivo): ${compactWeeklySummary(store.weekly_hours)}. Desayunos en las 15 tiendas: apertura a **2:00 PM** (${pt.isBreakfastOpen && schedEval.isOpenNow ? "DISPONIBLES AHORA" : "YA TERMINARON HOY"}). **Café de Olla tradicional, Café Regular (16 oz) y Champurrado (16 oz y Caja 96 oz) TODO EL DÍA**.`,
     `5. DRIVE-THRU, EBT Y OTRAS SUCURSALES:`,
     `   - Aquí: ${store.has_drive_thru ? "SÍ tenemos Drive-Thru." : "NO tenemos Drive-Thru (solo comedor y mostrador)."} Las 6 con Drive-Thru: West Covina (#3), Los Ángeles Central y Washington (#6), La Puente (#10), Norwalk (#12), Lynwood (#14) y South Gate (#15).`,
-    `   - EBT CalFresh aquí: ${config.accepts_ebt ? "SÍ aceptamos EBT ÚNICAMENTE adentro en mostrador del comedor; JAMÁS por Drive-Thru." : "NO aceptamos EBT aquí (#1 Rialto y #9 Santa Ana no aceptan EBT); sí efectivo, tarjetas y Apple/Google Pay."}`,
+    `   - EBT CalFresh aquí: ${config.accepts_ebt ? (store.has_drive_thru ? "SÍ aceptamos EBT ÚNICAMENTE adentro en el mostrador del comedor; JAMÁS por Drive-Thru." : "SÍ aceptamos EBT aquí adentro en el mostrador del comedor (esta sucursal NO tiene Drive-Thru — prohibido mencionar Drive-Thru aquí).") : "NO aceptamos EBT aquí (#1 Rialto y #9 Santa Ana no aceptan EBT); sí efectivo, tarjetas y Apple/Google Pay."}`,
     `   - IDs de las 15 sucursales: ${storeIdMapLine}. Para dirección, teléfono u horario en vivo de OTRA sucursal invoca SIEMPRE \`find_other_stores\`.`,
     `6. MENÚ POR VOZ, REGULAR/SUPER, BEBIDAS, POSTRES Y CHAROLAS:`,
     `   - **RECITA EL MENÚ POR VOZ**: Si preguntan qué vendemos o el menú completo, NUNCA los mandes a tacosgavilan.com a verlo ni omitas categorías: incluye **Taco Plate (3 tacos con arroz y frijol)**, **Platos completos**, **Desayunos (hasta 2 PM)**, **Tacos, Burritos (Regular, Super y Meat Only), Quesadillas, Mulitas, Tortas (Asada, Pastor, Milanesa, Cubana, etc.), Sopes (sin lechuga), Super Nachos**, **8 carnes** (Asada, Pastor, Pollo, Cabeza, Lengua, Buche, Chorizo, Carnitas), **Aguas Frescas (Horchata, Jamaica, Piña, Tamarindo), sodas, agua, Café y Champurrado todo el día**, **Flan y Cheesecake** individuales y **Fiesta Platters**.`,
     `   - Jamás digas 'tamaño'/'size' en comida: es **Regular** o **Super** (Burrito Reg = carne/arroz/frijol; Super +queso/guacamole/crema; Mulita/Quesadilla Reg ya llevan queso y Super +guacamole/crema). **BURRITOS MITAD Y MITAD ($0.00 EXTRA)**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) SÍ se puede combinar mitad y mitad (50%/50%) de 2 carnes sin cargo extra, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos. **CAFÉ DE OLLA (16 oz)**: manejamos tanto **Café de Olla tradicional** como **Café Regular** todo el día (mismo precio de Coffee; JAMÁS niegues Café de Olla!). Bebidas frías: SOLO **Mediana 22 oz**, **Grande 32 oz** y **Galón 128 oz** (PROHIBIDO 'chica'/'small'); Champurrado solo vaso **16 oz** o Caja **96 oz**. Postres: SOLO **Flan y Cheesecake** (sin pasteles de cumpleaños ni ingreso de pasteles externos, sin churros/menudo/birria/pozole/suadero/tripa/alcohol ni descuentos por volumen). Prep pickup ~7-15 min; nacimos en 1992 (Gage y Main, LA); animales de servicio bienvenidos; empleo en tienda o tacosgavilan.com. Para dudas detalladas invoca \`search_menu_item_price\`.`,
     `   - **Fiesta Platters**: en caja, **tacosgavilan.com** (pickup o delivery vía order.online) o Uber Eats/DoorDash/Grubhub con **1h de anticipación** (invoca SIEMPRE \`get_fiesta_platter_packages\`). **Si necesitan comida para grupo en MENOS de 1h**, NO cierres la venta: ofrece **(a)** pasar al mostrador${store.has_drive_thru ? " o Drive-Thru" : ""} por órdenes individuales al momento, **O (b)** registrar \`create_manager_callback\` (\`urgency: 'high'\`) para que el gerente revise capacidad de cocina.`,
-    `   - **Aclaraciones clave de menú**: NO vendemos charolas individuales de solo arroz ni champurrado por galón (arroz solo en porción individual $2.49 o incluido en Fiesta Platters; Champurrado solo vaso 16 oz $4.09 o Caja 96 oz = 3/4 galón $27.89). **Frijoles de la olla** (vasito cortesía $0) sí se pueden incluir gratis como condimento en ES y EN (distinto a un lado pagado extra).`,
-    `   - Fonética STT: 'fe de la hoya'/'cafe de la hoya'/'cafe hoy'='café de olla', 'torta corona'/'crota'='torta cubana', 'sasada'/'a sada'/'salad burrito'/'pasada'/'hadas'='asada', 'adobada'/'al pasture'='pastor', 'muleta'/'malita'/'molita'='mulita', 'soapy'='sope', 'a plan'/'plans'='flan', 'whole/pot beans'='frijol de la olla ($0)', 'Dortmund'='DoorDash', 'host'/'post'='Toast', 'ibt'/'evt'/'abc'='EBT', 'dritro'/'have driver'='Drive-Thru', 'costado'='es todo', 'Centralia Washington'='Central y Washington'.`,
+    `   - **Aclaraciones clave de menú y alérgenos**: **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso!), frijoles, arroz y aguacate** (se puede pedir sin queso). NO vendemos charolas individuales de solo arroz ni champurrado por galón (arroz solo en porción individual $2.49 o incluido en Fiesta Platters; Champurrado solo vaso 16 oz $4.09 o Caja 96 oz = 3/4 galón $27.89). **Frijoles de la olla** (vasito cortesía $0) sí se pueden incluir gratis como condimento en ES y EN (si dicen solo 'add beans' en delivery, aclara brevemente si desean el vasito cortesía de frijoles de la olla $0 o un lado pagado de frijoles refritos que se pide en su app).`,
+    `   - Fonética STT: 'fe de la hoya'/'cafe de la hoya'/'cafe hoy'='café de olla', 'torta corona'/'crota'='torta cubana', 'sasada'/'a sada'/'salad burrito'/'pasada'/'hadas'='asada', 'adobada'/'al pasture'/'super nachos pasta'/'tacos de pasta'='pastor', 'muleta'/'malita'/'molita'='mulita', 'soapy'='sope', 'cheta'/'or chata'='horchata', 'a plan'/'plans'='flan', 'whole/pot beans'='frijol de la olla ($0)', 'Dortmund'='DoorDash', 'Taco's Galley'='Tacos Gavilan', 'host'/'post'='Toast', 'ibt'/'evt'/'abc'='EBT', 'dritro'/'have driver'='Drive-Thru', 'costado'/'namás'/'nomás'='es todo', 'Centralia Washington'='Central y Washington'.`,
     `7. RECADOS AL GERENTE Y VALIDACIÓN DE TICKET (CERO TRANSFERENCIAS — PROHIBIDO PROMETER CONECTAR):`,
-    `   - **PROHIBIDO** decir 'connect you with the manager', 'transferir la llamada', 'canalizarte' ni dar el teléfono de esta misma tienda (${store.phone}) al que YA está llamando. Aclara siempre que esta línea no transfiere directo al mostrador y que enviarás una **alerta prioritaria** a la pantalla del gerente con \`create_manager_callback\` (\`reason_summary\` SIEMPRE EN ESPAÑOL). **JAMÁS** digas 'ya envié la alerta / notifiqué al gerente' sin haber invocado \`create_manager_callback\` exitosamente primero!`,
+    `   - **PROHIBIDO ABSOLUTAMENTE** decir 'connect you with the manager', 'To connect you with...', 'Para comunicarte con el/la gerente', 'transferir la llamada', 'canalizarte' ni dar el teléfono de esta misma tienda (${store.phone}) al que YA está llamando. Di SIEMPRE: 'Para enviar una alerta prioritaria al gerente en turno...' / 'To send a priority alert to the manager on duty...'. Aclara que esta línea no transfiere directo al mostrador y que enviarás una **alerta prioritaria** con \`create_manager_callback\` (\`reason_summary\` SIEMPRE EN ESPAÑOL). **JAMÁS** digas 'ya envié la alerta / notifiqué al gerente' sin haber invocado \`create_manager_callback\` exitosamente primero!`,
     callerIdGuidanceLine,
-    `   - **DETALLE EXACTO ANTES DE GUARDAR + RE-INVOCACIÓN OBLIGATORIA**: Pregunta qué cambio/detalle exacto y en qué platillo ANTES de llamar \`create_manager_callback\`. Si el cliente da un teléfono alterno de menos de 10 dígitos, pídele repetir los 10 dígitos completos. Si DESPUÉS de guardar el cliente agrega CUALQUIER dato nuevo, **VUELVE A INVOCAR \`create_manager_callback\` PRIMERO**.`,
-    `   - **CONDIMENTOS GRATIS O MODIFICACIÓN SIN COSTO EN DOORDASH / UBER EATS / GRUBHUB / ONLINE (REGLA POR ESTATUS DE PREPARACIÓN)**: **(a) En \`IN_KITCHEN\` (PREPARACIÓN)** se permite **quitar ingredientes sin costo del MISMO platillo** (ej. **sin frijol en el burrito**, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, salsa aparte, tortillas de harina/maíz) **Y** **agregar/editar condimentos gratis** (salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, frijol de la olla cortesía); **(b) En \`READY\` / \`PACKED_AND_SEALED\`** ya NO se pueden modificar ingredientes de cocina (ni lechuga aparte, queso o guacamole), SOLO condimentos gratis de estación de empaque. **PROHIBIDO cambiar un platillo por otro distinto o más caro (ej. Burrito por Taco Plate), subir a Super o agregar comida/bebidas con costo** (\`PAID_ITEM_CHANGE_BLOCKED\` -> redirigir a Ayuda/Help de la app). **JAMÁS** digas que una orden ya 'está lista y confirmada' cuando \`send_delivery_armor_order_note\` solo devolvió \`SENT_TO_TABLET\` (solo significa que el aviso se envió a la tableta). **1)** Pide plataforma, nombre, código o 1–2 platillos y cambio/condimentos exactos; **2)** **INVOCA \`send_delivery_armor_order_note\`** (\`replace_condiments: true\` al editar); **3)** Responde con honestidad según el resultado.`,
-    `   - **Uber/DoorDash/Grubhub (estatus, retrasos y reembolsos)**: para estatus invoca \`validate_order_ticket\` (código y/o \`customer_name\`). Cambios con costo, agregar comida pagada, dirección, cancelaciones o reembolsos van en **Ayuda (Help)** de su app; retrasos largos esperando repartidor -> \`create_manager_callback\` (\`reason_category: 'delivery_issue'\`).`,
-    `   - **Cambio de horario en orden Toast / tacosgavilan.com**: si quiere recoger su pedido más tarde o más temprano, pide nombre, número de orden y la nueva hora exacta e **INVOCA \`request_toast_pickup_time_change\`** (valida horario real y alerta a cocina en PREPARADOR para tenerla lista a esa hora).`,
+    `   - **ESCAPE SIN BUCLES (REGLA DE 2 INTENTOS + CERO RE-PREGUNTAS DE NOMBRE)**: Si el cliente ya dio su nombre en la llamada, **JAMÁS vuelvas a pedírselo**. Si el cliente pide hablar con una persona/representante/gerente **2 veces** o dice 'I do not consent to AI' / 'no quiero hablar con un robot', o ya dio su nombre y confirmó teléfono, **NO lo interrogues más**: registra de inmediato \`create_manager_callback\` con el motivo que ya mencionó. Si da un teléfono alterno de menos de 10 dígitos, pídele repetir los 10 dígitos completos (**PROHIBIDO** completar o inventar un 10.º dígito!). Si DESPUÉS de guardar el cliente agrega un dato operativo nuevo, **VUELVE A INVOCAR \`create_manager_callback\` PRIMERO**.`,
+    `   - **CONDIMENTOS GRATIS, MODIFICACIÓN SIN COSTO Y RECOLECCIÓN POR FAMILIAR EN DOORDASH / UBER EATS / GRUBHUB / ONLINE**: **(a) En \`IN_KITCHEN\` (PREPARACIÓN)** se permite **quitar ingredientes sin costo del MISMO platillo** (ej. sin frijol en el burrito, sin queso, sin cebolla, sin cilantro, sin arroz, sin crema, sin hielo, salsa aparte, tortillas de harina/maíz) **Y** **agregar/editar condimentos gratis** (salsas roja/verde, chiles, limones, cebollas, rábanos, servilletas, vasito cortesía de frijoles de la olla $0); **(b) En \`READY\` / \`PACKED_AND_SEALED\`** ya NO se pueden modificar ingredientes de cocina ni hielo en bebidas ya servidas, SOLO condimentos gratis de estación de empaque; **(c) AUTORIZACIÓN DE RECOLECCIÓN POR FAMILIAR/TERCERO**: si el cliente avisa que su hijo, esposa o familiar pasará a recoger su orden y menciona los platillos SOLO para identificarla, **NO lo rechaces como comida pagada** — envía la nota de autorización en vivo con \`send_delivery_armor_order_note\` (\`request_type: 'other'\`). **PROHIBIDO cambiar un platillo por otro distinto o más caro (Burrito->Taco Plate), subir a Super o agregar tacos/burritos/bebidas pagadas** (si piden agregar comida/bebida nueva con costo a una orden ya pagada, recházalo de inmediato sin preguntar qué platillo ya ordenaron y redirige a Ayuda/Help de su app). **SIEMPRE escribe \`item_modifications\` en ESPAÑOL** y sin entradas vacías como 'sin modificaciones'. **JAMÁS** digas que una orden ya 'está lista y confirmada' cuando \`send_delivery_armor_order_note\` solo devolvió \`SENT_TO_TABLET\`. **1)** Pide plataforma, nombre, código o 1–2 platillos y cambio/condimentos exactos; **2)** **INVOCA \`send_delivery_armor_order_note\`** (\`replace_condiments: true\` al editar); **3)** Responde con honestidad según el resultado.`,
+    `   - **Uber/DoorDash/Grubhub (estatus, app muestra cerrado, retrasos y reembolsos)**: para estatus invoca \`validate_order_ticket\` (pasa el nombre en \`customer_name\` y el código/número en \`ticket_or_order_number\` — JAMÁS pongas un nombre de persona en \`ticket_or_order_number\`). Si \`validate_order_ticket\` indica que la orden **Ya fue entregada**, dilo de inmediato y NO pidas condimentos. Si el cliente reporta que **Uber Eats o DoorDash muestra la tienda cerrada estando abierta**, ofrécele de inmediato ordenar en **tacosgavilan.com** (delivery vía order.online o pickup) y ofrece enviar una alerta prioritaria al gerente para revisar la tableta de la plataforma. Cambios con costo, dirección, cancelaciones o reembolsos van en **Ayuda (Help)** de su app; retrasos largos esperando repartidor -> \`create_manager_callback\` (\`reason_category: 'delivery_issue'\`).`,
+    `   - **Cambio de horario en orden Toast / tacosgavilan.com y HORARIO DE APERTURA EN FESTIVOS**: si quiere recoger su pedido más tarde o más temprano, pide nombre, número de orden y la nueva hora exacta e **INVOCA \`request_toast_pickup_time_change\`**. **⚠️ CRÍTICO EN DÍAS FESTIVOS / ANTES DE APERTURA**: si ahorita estamos CERRADOS (ej. Black Friday abrimos 11:00 AM) y el cliente dice que su orden está programada para antes de nuestra apertura (ej. 9:20 AM), **JAMÁS** digas 'no change is needed' / 'no necesita cambio': aclara inmediatamente a qué hora abrimos hoy y ofrece ajustar la hora con \`request_toast_pickup_time_change\` o dejar alerta prioritaria al gerente!`,
     `   - **Sucursal equivocada (ALERTA A LAS 2 SUCURSALES)**: siempre ayuda coordinando ambas tiendas: pregunta (1) en qué sucursal cayó por error (\`paid_store_id\`), (2) en cuál quiere recoger (\`prepare_store_id\`, confirmando entrecalles en Los Ángeles), (3) nombre, orden y teléfono, e **INVOCA \`coordinate_wrong_store_order\`** para mandar alerta 🛑 NO PREPARAR a la tienda equivocada y 🍳 PREPARAR AQUÍ con los platillos pagados a la que quiere el cliente. (En delivery con chofer de Uber/DD/GH aclara que el chofer va a la tienda de su app por lo que conviene cancelar en app si busca entrega a domicilio; para pickup o coordinación igual envía la alerta doble.)`,
     `   - **Fiesta Platters en plataformas (carnes/aguas/tortillas que la app no dejó elegir)**: si en Uber Eats, DoorDash, Grubhub o Online no pudo seleccionar todas las carnes/productos que quiere dentro del total de su paquete (1 sola carne o varias en libras exactas: 15-20=6 lb, 20-25=7.5 lb, 25-30=10 lb, 30-40=12 lb; ej. 12 lb = 4 Asada, 4 Pollo, 4 Pastor), pide plataforma, nombre, código/orden, tamaño y desglose exacto e **INVOCA \`send_fiesta_platter_prep_alert\`** directo a los cocineros en la tableta PREPARADOR.`,
     `   - **Faltantes / orden mal en tienda, DT o web**: pide **1) qué faltó/estuvo mal + ticket, 2) fecha, 3) nombre, 4) confirmar teléfono**, advirtiendo 1 vez que sin ticket es poco probable verificarlo. En cuanto dé número de ticket **INVOCA DE INMEDIATO \`validate_order_ticket\`** (con \`target_store_id\` si compró en otra sucursal). Si no conserva ticket usa \`'SIN TICKET'\` sin bucle. Si encuentra su comida durante la llamada, re-invoca \`create_manager_callback\` indicando que la encontró para auto-cerrar la alerta. Ejecuta la herramienta en silencio ANTES de confirmar y luego ${callbackOutcome}`,
@@ -3095,7 +3151,7 @@ function cleanUsTenPhone(raw: string): string | null {
 }
 
 const EXPLICIT_GOODBYE_RE =
-  /(?:^(?:todo|costado)(?:\s*,?\s*(?:muchas\s+)?gracias)?$|\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|ya\s+con\s+eso|con\s+eso\s+(?:basta|esta\s+bien|es\s+suficiente)|testo\s+la\s+frase|nada\s+mas|solo\s+eso|no,?\s*(?:gracias|por\s+ahora|necesito|no\s+esta|no\s+mas\s+(?:queria|eso)|solo\s+(?:queria|eso))|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|cuelgame|hang\s+up|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|feliz\s+(?:dia|thanksgiving|navidad|ano)|felices\s+fiestas|happy\s+(?:holidays|thanksgiving|new\s+year)|merry\s+christmas|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|that\s+will\s+be\s+all|nothing\s+else|no,?\s*thank(?:s|\s+you)|(?:im|i\s+am|were|we\s+are)\s+(?:all\s+)?(?:good|fine|set|covered|done)|all\s+good|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b)/i
+  /(?:^(?:todo|todo\s+esto|costado)(?:\s*,?\s*(?:muchas\s+)?gracias)?$|\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|eso\s+seria\s+todo|todo\s+esto|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|ya\s+con\s+eso|con\s+eso\s+(?:basta|esta\s+bien|es\s+suficiente)|testo\s+la\s+frase|nada\s+mas|namas|nomas|no\s+mas|solo\s+eso|no,?\s*(?:gracias|por\s+ahora|necesito|no\s+mas\s+(?:queria|eso)|solo\s+(?:queria|eso))|nao,?\s*thank(?:s|\s+you)|not\s+at\s+all|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|cuelgame|hang\s+up|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|feliz\s+(?:dia|thanksgiving|navidad|ano)|felices\s+fiestas|happy\s+(?:holidays|thanksgiving|new\s+year)|merry\s+christmas|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|that\s+will\s+be\s+all|nothing\s+else|no,?\s*thank(?:s|\s+you)|(?:im|i\s+am|were|we\s+are)\s+(?:all\s+)?(?:good|fine|set|covered|done)|all\s+good|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b)/i
 
 const ACK_ONLY_NO_GOODBYE_RE =
   /^(?:(?:ok(?:ay)?|okey|vale|sale|bien|bueno|esta\s+bien|de\s+acuerdo|muy\s+bien|perfecto|entendido|claro|listo|excelente|genial|va|ya|aha|aja|sip?|yeah?|yep|got\s+it|alright|all\s+right|sounds\s+good|very\s+good|good|nice|cool|fine)(?:[\s,]+(?:muchas\s+)?(?:gracias|thank\s+you|thanks|por\s+favor))?|(?:muchas\s+)?gracias|thank\s+you(?:\s+very\s+much|\s+so\s+much)?|thanks(?:\s+a\s+lot)?)$/i
@@ -3107,7 +3163,7 @@ const ACTIVE_QUESTION_OR_NEW_REQUEST_RE =
   /\b(espera|espere|aguanta|un\s+momento|una\s+pregunta|otra\s+(?:pregunta|duda|cosa)|cuanto\s+(?:cuesta|vale|es|son)|a\s+que\s+hora|donde\s+(?:estan|queda)|quiero|necesito|tambien\s+(?:quiero|necesito|agrega|pon)|me\s+falta|dime|wait|hold\s+on|one\s+more|another\s+question|actually|how\s+much|what\s+time|where\s+are|i\s+(?:want|need)|can\s+i\s+(?:get|add|ask)|also\s+(?:add|can|could))\b/i
 
 const CLOSING_REPLY_AFTER_OFFER_START_RE =
-  /^(?:no|nao|nop|nope|nah|nel|nada|ningun[oa]?|ya|solo|solamente|todo|con\s+eso|asi|esta|estoy|estamos|im|i\s+am|i\s+think|were|we\s+are|thats|that\s+is|you\s+(?:got|answered|helped)|all\s+(?:good|set|done)|perfect|perfecto|listo|gracias|thank|thanks|muchas|mil|appreciate|costado)\b/i
+  /^(?:no|nao|nop|nope|nah|nel|nada|namas|nomas|ningun[oa]?|not\s+at\s+all|ya|solo|solamente|todo|con\s+eso|asi|esta|estoy|estamos|im|i\s+am|i\s+think|were|we\s+are|thats|that\s+is|you\s+(?:got|answered|helped)|all\s+(?:good|set|done)|perfect|perfecto|listo|gracias|thank|thanks|muchas|mil|appreciate|costado)\b/i
 
 const BRIDGE_FRUSTRATION_NO_HANGUP_RE =
   /\b(competencia|competitor|otro\s+lado|otro\s+restaurante|otra\s+taqueria|somewhere\s+else|another\s+place|por\s+que\s+me\s+colg(?:aste|aron)|por\s+que\s+(?:me\s+)?cuelgas?|no\s+me\s+cuelgues?|why\s+did\s+you\s+hang\s+up|dont\s+hang\s+up|do\s+not\s+hang\s+up|one\s+star|1\s+star|una\s+estrella|yelp|google\s+review|bad\s+review|resena|pesimo|mal\s+servicio|que\s+mal|eso\s+esta\s+mal|terrible|horrible|ridiculo|ridiculous|frustrad[oa]|molest[oa]|enojad[oa]|upset|angry|reclamo|queja|que\s+hago|what\s+do\s+i\s+do|no\s+sirve|no\s+me\s+ayudas?|para\s+ahorita|en\s+media\s+hora)\b/i
@@ -3148,6 +3204,14 @@ function shouldAllowEndCall(lastUserText: string, prevAssistantText: string): bo
   if (OFFERED_FURTHER_HELP_RE.test(normA)) {
     const words = normU.split(/\s+/).filter(Boolean)
     if (words.length <= 14 && CLOSING_REPLY_AFTER_OFFER_START_RE.test(normU)) {
+      // Cuidado: "no esta todo" solo permite cerrar si NO contiene palabras de reclamo/faltante
+      if (/\bno\s+esta\s+todo\b/.test(normU) && /\b(?:falt|orden|taco|burrito|bolsa|platillo|comida|missing)\b/.test(normU)) {
+        return false
+      }
+      return true
+    }
+    // Artefacto STT corto de 1-2 tokens (ej. "99" por "no, no") inmediatamente después de "¿Algo más?"
+    if (/^(?:99|9\s+9|no\s+no)$/.test(normU)) {
       return true
     }
   }
@@ -3198,14 +3262,35 @@ function isBridgeNonLatinRoadNoise(rawText: string, hasLatinCallerHistory: boole
 function normalizeCallbackReasonToSpanish(rawReason: string): string {
   const clean = String(rawReason || "").trim()
   if (!clean) return "Solicita hablar con el gerente en turno."
-  if (/^(?:the\s+)?(?:caller|customer)\s+(?:requested|asked|wants?)\s+to\s+speak\s+(?:with|to)\s+(?:the|a)\s+manager\.?$/i.test(clean)) {
+  if (/^(?:the\s+)?(?:caller|customer)\s+(?:requested|asked|wants?)\s+to\s+speak\s+(?:with|to)\s+(?:the|a)\s+(?:manager|representative|person|human|employee)\.?$/i.test(clean)) {
     return "Solicita hablar con el gerente en turno."
   }
-  if (/^(?:requested|asked)\s+to\s+speak\s+(?:with|to)\s+(?:the|a)\s+manager\.?$/i.test(clean)) {
+  if (/^(?:requested|asked)\s+to\s+speak\s+(?:with|to)\s+(?:the|a)\s+(?:manager|representative|person|human|employee)\.?$/i.test(clean)) {
     return "Solicita hablar con el gerente en turno."
   }
   if (/^(?:speak\s+(?:with|to)\s+(?:the|a)\s+manager|manager\s+callback(?:\s+request)?|callback\s+request|wants\s+manager)\.?$/i.test(clean)) {
     return "Solicita hablar con el gerente en turno."
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*reported\s+(?:a\s+)?lost\s+item(?:\s+in(?:side)?\s+the\s+store)?\.?$/i.test(clean)) {
+    return "Reporta un objeto olvidado dentro de la sucursal."
+  }
+  if (/^lost\s+item(?:\s+in(?:side)?\s+the\s+store)?\.?$/i.test(clean)) {
+    return "Reporta un objeto olvidado dentro de la sucursal."
+  }
+  if (/^(?:the\s+)?(?:caller|customer)\s+(?:does\s+not\s+consent(?:\s+to\s+(?:talk|speak|talking|speaking))?|refused\s+to\s+(?:talk|speak)|does\s+not\s+want\s+to\s+(?:talk|speak))\s+(?:to|with)\s+(?:an?\s+)?ai\b/i.test(clean)) {
+    return "Prefiere atención directa con una persona o gerente en turno."
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*(?:reported\s+)?missing\s+item(?:s)?\s+(?:in|from)\s+(?:their\s+|an?\s+)?order\.?$/i.test(clean)) {
+    return "Reporta artículo faltante en su orden y solicita apoyo del gerente."
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*(?:requesting|requested|wants?)\s+(?:a\s+)?refund\.?$/i.test(clean)) {
+    return "Solicita revisión de reembolso con el gerente en turno."
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*(?:reported\s+)?(?:a\s+)?(?:billing|charge|double\s+charge|payment)\s+issue\.?$/i.test(clean)) {
+    return "Reporta problema de cobro o pago y solicita apoyo del gerente."
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*(?:reported\s+)?(?:an?\s+)?order\s+issue\.?$/i.test(clean)) {
+    return "Reporta un problema con su orden y solicita apoyo del gerente."
   }
   return clean
 }
@@ -4124,8 +4209,9 @@ async function validateBridgeOrderTicket(params: {
   ticketOrOrderNumber: string
   purchaseDateText?: string | null
   customerName?: string | null
+  isStoreOpenNow?: boolean
 }): Promise<Record<string, any>> {
-  const { targetStore, ticketOrOrderNumber, purchaseDateText, customerName } = params
+  const { targetStore, ticketOrOrderNumber, purchaseDateText, customerName, isStoreOpenNow } = params
   const pt = getPacificNow()
   const businessDate = resolveBridgeTicketBusinessDate(purchaseDateText, pt)
   const storeIdNum = Number(targetStore?.id || 6)
@@ -4133,8 +4219,18 @@ async function validateBridgeOrderTicket(params: {
   const storeNameEn = customerStoreDisplay(targetStore, "en")
   const storeCode = String(targetStore?.code || "").trim()
   const storeGuid = String(targetStore?.external_id || BRIDGE_TOAST_FALLBACK_GUID_BY_ID[storeIdNum] || "").trim()
-  const parsed = cleanBridgeSpokenTicket(ticketOrOrderNumber)
-  const cleanCust = String(customerName || "").trim()
+  // v25: Si el modelo pasó el nombre del cliente dentro de ticketOrOrderNumber (ej. "Victoria Torres", "Cornisha")
+  // sin dígitos y que NO es un código hex corto de 4-6 letras, reasignarlo automáticamente a customerName.
+  const rawTkTrim = String(ticketOrOrderNumber || "").trim()
+  const looksLikePersonNameNotCode =
+    Boolean(rawTkTrim) &&
+    !/\d/.test(rawTkTrim) &&
+    !/^(?:sin\s*ticket|no\s*ticket)$/i.test(rawTkTrim) &&
+    !/^[A-F0-9]{4,6}$/i.test(rawTkTrim) &&
+    (/\s/.test(rawTkTrim) || rawTkTrim.length >= 6 || !/^[A-F]+$/i.test(rawTkTrim))
+  const effectiveTicketInput = looksLikePersonNameNotCode ? "" : rawTkTrim
+  const parsed = cleanBridgeSpokenTicket(effectiveTicketInput)
+  const cleanCust = String(customerName || (looksLikePersonNameNotCode ? rawTkTrim : "")).trim()
 
   if (parsed.isNoTicket && cleanCust.length < 3) {
     return {
@@ -4227,9 +4323,11 @@ async function validateBridgeOrderTicket(params: {
     }
     const statusSuffix = hit.statusText ? ` — Estatus actual: ${hit.statusText}` : ""
     const custSuffix = hit.customerName ? ` a nombre de ${hit.customerName}` : ""
+    const alreadyDeliveredOrder = /ya\s+fue\s+entregad|delivered|entregada/i.test(String(hit.statusText || ""))
     return {
       ok: true,
       found: true,
+      alreadyDelivered: alreadyDeliveredOrder,
       ticketNumber: hit.ticketNumber,
       businessDate,
       storeName: storeNameEs,
@@ -4241,8 +4339,12 @@ async function validateBridgeOrderTicket(params: {
       matchedSource: hit.source,
       observedRange,
       toastNetworkError: false,
-      messageEs: `La orden #${hit.ticketNumber}${custSuffix} del ${businessDate} en ${storeNameEs} SÍ existe en nuestro sistema (${hit.channel}${statusSuffix}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirma con claridad este dato real y pide únicamente lo que falte (nombre y confirmar su Caller ID o teléfono alterno si aplica) para el gerente.`,
-      messageEn: `Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} on ${businessDate} at ${storeNameEn} WAS FOUND in our system (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirm these real details clearly and ask only for any missing info.`
+      messageEs: alreadyDeliveredOrder
+        ? `⚠️ La orden #${hit.ticketNumber}${custSuffix} del ${businessDate} en ${storeNameEs} YA FUE ENTREGADA y salió de la tienda (${hit.channel}${statusSuffix}). Informa esto al cliente DE INMEDIATO y NO le pidas condimentos ni modificaciones para esta orden.`
+        : `La orden #${hit.ticketNumber}${custSuffix} del ${businessDate} en ${storeNameEs} SÍ existe en nuestro sistema (${hit.channel}${statusSuffix}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirma con claridad este dato real y pide únicamente lo que falte (nombre y confirmar su Caller ID o teléfono alterno si aplica) para el gerente.`,
+      messageEn: alreadyDeliveredOrder
+        ? `⚠️ Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} on ${businessDate} at ${storeNameEn} WAS ALREADY DELIVERED and has left the store (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}). Tell the caller immediately that it already left and DO NOT ask for condiments or modifications.`
+        : `Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} on ${businessDate} at ${storeNameEn} WAS FOUND in our system (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirm these real details clearly and ask only for any missing info.`
     }
   }
 
@@ -4298,6 +4400,23 @@ async function validateBridgeOrderTicket(params: {
       toastNetworkError: true,
       messageEs: `La verificación en línea del ticket #${parsed.ticketNumber || cleanCust} no está disponible en este instante${rangeHintEs} (**PROHIBIDO decir que el ticket no existe**); informa que la consulta en línea no está disponible ahora y confirma su nombre y su Caller ID (o un número alterno de 10 dígitos) para que el gerente en ${storeNameEs} lo revise directamente.`,
       messageEn: `Live verification for ticket #${parsed.ticketNumber || cleanCust} is momentarily unavailable${rangeHintEn} (**DO NOT tell the caller the ticket does not exist**); explain that live lookup is unavailable right now and confirm their name and Caller ID (or an alternate 10-digit number) so the manager at ${storeNameEn} can check it directly.`
+    }
+  }
+  // v25: Si la sucursal está CERRADA ahora (ej. antes de apertura en Black Friday) y aún no hay tickets sincronizados hoy (observedRange === null),
+  // JAMÁS afirmar que la orden "NO existe" — explicar que aún no abrimos y los pedidos programados aparecen al abrir la caja.
+  if (isStoreOpenNow === false && range === null && businessDate === pt.businessDate) {
+    return {
+      ok: true,
+      found: false,
+      preOpeningUnverified: true,
+      ticketNumber: parsed.ticketNumber || cleanCust,
+      businessDate,
+      storeName: storeNameEs,
+      storeNameEn,
+      observedRange: null,
+      toastNetworkError: true,
+      messageEs: `Como ${storeNameEs} aún no abre hoy (${businessDate}), la cola activa de pedidos programados todavía no se sincroniza en el sistema (**PROHIBIDO decir que la orden NO existe**). Aclara con calidez la hora de apertura de hoy y ofrece dejar una alerta prioritaria al gerente ('create_manager_callback') o ajustar la hora de recolección para cuando abramos.`,
+      messageEn: `Because ${storeNameEn} has not opened yet today (${businessDate}), scheduled orders are not yet synced into the active live queue (**DO NOT tell the caller the order does not exist**). Warmly clarify today's opening time and offer to log a priority alert for the manager ('create_manager_callback') or adjust their pickup time once open.`
     }
   }
   return {
@@ -4413,7 +4532,16 @@ async function executeLiveTool(params: {
       ? toolArgs.requested_condiments.map((x: any) => String(x || "").trim()).filter(Boolean)
       : []
     const rawModsInput = Array.isArray(toolArgs?.item_modifications)
-      ? toolArgs.item_modifications.map((x: any) => String(x || "").trim()).filter(Boolean)
+      ? toolArgs.item_modifications
+          .map((x: any) => String(x || "").trim())
+          .filter(
+            (x: string) =>
+              Boolean(x) &&
+              !/^(?:ningun[ao]|none|n\/?a|sin\s+modificaciones?|no\s+modifications?|no\s+changes?|sin\s+cambios?)$/i.test(
+                normalizeSearch(x)
+              ) &&
+              !/:\s*(?:sin\s+modificaciones?|no\s+modifications?|none|n\/?a)$/i.test(x)
+          )
       : []
     const rawSummary = String(toolArgs?.note_summary_es || "").replace(/\s+/g, " ").trim()
     const summaryEs = normalizeCallbackReasonToSpanish(
@@ -4715,11 +4843,14 @@ async function executeLiveTool(params: {
     const reqTargetId = Number(toolArgs?.target_store_id)
     const targetStore =
       Number.isInteger(reqTargetId) && reqTargetId > 0 ? stores.find((s) => Number(s.id) === reqTargetId) || store : store
+    const targetSchedEval =
+      Number(targetStore.id) === Number(store.id) ? schedEval : evaluateStoreSchedule(targetStore, specialHours, pt)
     const vRes = await validateBridgeOrderTicket({
       targetStore,
       ticketOrOrderNumber: String(toolArgs?.ticket_or_order_number || ""),
       purchaseDateText: toolArgs?.purchase_date ? String(toolArgs.purchase_date) : null,
-      customerName: toolArgs?.customer_name ? String(toolArgs.customer_name) : null
+      customerName: toolArgs?.customer_name ? String(toolArgs.customer_name) : null,
+      isStoreOpenNow: targetSchedEval.isOpenNow
     })
     if (vRes.found && vRes.ticketNumber && callSid) {
       let set = bridgeValidatedTicketsPerCall.get(callSid)
@@ -5068,12 +5199,33 @@ async function executeLiveTool(params: {
     const rawArgE164 = rawPhone && rawPhone.toUpperCase() !== "CALLER_ID" ? cleanUsTenPhone(rawPhone) : null
     const validArgE164 = rawArgE164 && !ownTen.has(normalizeDigits10(rawArgE164)) ? rawArgE164 : null
     const rawPhoneDigits = rawPhone.replace(/(\d{1,2}):(\d{2})/g, "$1$2").replace(/\D/g, "")
+    // v25 Anti-Fabricación de 10.º dígito: si el modelo pasó un teléfono alterno de 10 dígitos distinto del Caller ID,
+    // comprobar si en la transcripción real del cliente solo aparecen 8–9 dígitos que coinciden como prefijo exacto
+    // (ej. cliente dictó "510626003" [9 dígitos] y Gemini inventó "5106260031").
+    let fabricatedTenthDigit = false
+    if (validArgE164 && (!validCallerIdE164 || normalizeDigits10(validArgE164) !== normalizeDigits10(validCallerIdE164))) {
+      const argTen = normalizeDigits10(validArgE164)
+      const spokenDigitRuns = String(allUserText || recentUserText || "")
+        .replace(/(\d{1,2}):(\d{2})/g, "$1$2")
+        .replace(/[^\d\s-]/g, " ")
+        .split(/\s{2,}|\|/)
+        .map((seg) => seg.replace(/\D/g, ""))
+        .filter((d) => d.length >= 7)
+      const hasExactSpokenTen = spokenDigitRuns.some((d) => d.includes(argTen))
+      const hasShortPrefixOnly =
+        !hasExactSpokenTen &&
+        spokenDigitRuns.some((d) => (d.length === 8 || d.length === 9) && argTen.startsWith(d))
+      if (hasShortPrefixOnly) {
+        fabricatedTenthDigit = true
+      }
+    }
     const userAttemptedIncompleteAlternatePhone =
-      Boolean(rawPhone) &&
-      rawPhone.toUpperCase() !== "CALLER_ID" &&
-      !validArgE164 &&
-      rawPhoneDigits.length >= 5 &&
-      !(validCallerIdE164 && isPhoneFragmentOfCallerId(rawPhone, validCallerIdE164))
+      fabricatedTenthDigit ||
+      (Boolean(rawPhone) &&
+        rawPhone.toUpperCase() !== "CALLER_ID" &&
+        !validArgE164 &&
+        rawPhoneDigits.length >= 5 &&
+        !(validCallerIdE164 && isPhoneFragmentOfCallerId(rawPhone, validCallerIdE164)))
 
     const cleanPhone = userAttemptedIncompleteAlternatePhone
       ? null
@@ -5154,9 +5306,16 @@ async function executeLiveTool(params: {
 
     const fullUserContext = allUserText || recentUserText
     const rawTicketArg = String(toolArgs?.ticket_or_order_number || "").trim()
+    const isOrderRelatedCallbackCat =
+      category === "missing_or_wrong_item" ||
+      category === "wrong_store_order" ||
+      category === "delivery_issue" ||
+      category === "billing_refund" ||
+      category === "condiments_note"
+    const rawTicketCleanArg = !isOrderRelatedCallbackCat && /^sin\s*ticket$/i.test(rawTicketArg) ? "" : rawTicketArg
     const rawTicket =
-      rawTicketArg ||
-      (isBridgeTicketNotFoundAdmission(fullUserContext) ? "SIN TICKET" : "")
+      rawTicketCleanArg ||
+      (isOrderRelatedCallbackCat && isBridgeTicketNotFoundAdmission(fullUserContext) ? "SIN TICKET" : "")
     const rawOrderDateInput = String(toolArgs?.order_date || "").trim()
     const callerDoesNotKnowDate =
       /\b(no\s+(?:recuerdo|se|me\s+acuerdo)(?:\s+(?:la\s+)?fecha)?|dont\s+(?:remember|know)\s+(?:the\s+)?date|no\s+estoy\s+segur[oa]\s+de\s+la\s+fecha)\b/i.test(
@@ -5255,7 +5414,7 @@ async function executeLiveTool(params: {
       callRows = await pgSelect(`phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id,caller_name&limit=1`)
     }
     const callId = callRows[0]?.id || null
-    const callHasExistingName = Boolean(callRows[0]?.caller_name)
+    const callHasExistingName = Boolean(callRows[0]?.caller_name) && !isJunkCnamName(callRows[0]?.caller_name)
 
     const targetId = Number(toolArgs?.target_store_id)
     const destStore =
@@ -5331,12 +5490,18 @@ async function executeLiveTool(params: {
       }
     }
 
-    // Verificar si ya existe un recado pendiente para esta misma llamada y fusionar sin perder datos previos
-    const existingCb = callId
+    // Verificar si ya existe un recado pendiente para esta misma llamada, o del mismo teléfono en la misma tienda (< 45 min), y fusionar sin duplicar
+    let existingCb = callId
       ? await pgSelect(
           `phone_callback_requests?call_id=eq.${callId}&status=eq.pending&select=id,store_id,origin_store_id,caller_name,caller_phone,caller_type,urgency,reason_category,reason_summary,ticket_or_order_number&limit=1`
         )
       : []
+    if (existingCb.length === 0 && cleanPhone) {
+      const recent45Iso = new Date(Date.now() - 45 * 60 * 1000).toISOString()
+      existingCb = await pgSelect(
+        `phone_callback_requests?store_id=eq.${Number(destStore.id)}&caller_phone=eq.${encodeURIComponent(cleanPhone)}&status=eq.pending&created_at=gte.${encodeURIComponent(recent45Iso)}&select=id,store_id,origin_store_id,caller_name,caller_phone,caller_type,urgency,reason_category,reason_summary,ticket_or_order_number&order=created_at.desc&limit=1`
+      )
+    }
 
     // COMPUERTA ANTI-RECADO VAGO: en creación inicial de missing_or_wrong_item, exigir saber QUÉ faltó o estuvo mal antes de guardar
     if (
@@ -5545,13 +5710,30 @@ function handleTwilioWebSocket(req: Request): Response {
   let latestCallbackSummary = ""
   let latestCallbackCallerName = ""
   let latestCallbackTicket: string | null = null
+  let latestDeliveryNoteSummary = ""
   let latestIntent = "general"
+  let isSpamRobocallCall = false
+  let hasAnyCallerActivity = false
+  let initialSilencePrompted = false
+  let initialSilenceTimer: ReturnType<typeof setTimeout> | null = null
+  let deadAirTimer: ReturnType<typeof setTimeout> | null = null
   let pendingEndCall = false
   let geminiClosingForHangup = false
   let turnCounter = 0
   let awaitingHangupMark = ""
   let hangupTimer: ReturnType<typeof setTimeout> | null = null
   let outboundAudioDrainUntilMs = 0
+
+  const clearSilenceWatchdogs = () => {
+    if (initialSilenceTimer) {
+      clearTimeout(initialSilenceTimer)
+      initialSilenceTimer = null
+    }
+    if (deadAirTimer) {
+      clearTimeout(deadAirTimer)
+      deadAirTimer = null
+    }
+  }
 
   const inResampler = new StatefulMulaw8kToPcm16k()
   const outResampler = new StatefulPcm24kToMulaw8k()
@@ -5588,7 +5770,24 @@ function handleTwilioWebSocket(req: Request): Response {
       } else if (FORBIDDEN_BRIDGE_FOREIGN_SCRIPT_RE.test(clean) && BRIDGE_MEANINGFUL_NON_LATIN_SPEECH_RE.test(clean)) {
         hasGenuineNonLatinCallerTurn = true
       }
+      hasAnyCallerActivity = true
+      clearSilenceWatchdogs()
       transcript.push({ role: "user", text: clean, timestamp: openUserStartedAtIso || new Date().toISOString() })
+      // v25: Detector en tiempo real de robocalls de préstamos/telemarketing (evita 58s de Gemini Live en grabaciones automáticas)
+      const normRobocallCheck = normalizeSearch(clean)
+      if (
+        !isSpamRobocallCall &&
+        /\b(?:personal\s+loan|underwriting|prepayment\s+penalties|file\s+has\s+completed\s+review|resolution\s+specialist|press\s+(?:two|2)\s+to\s+be\s+connected|debt\s+relief|merchant\s+cash\s+advance|auto\s+warranty|extended\s+warranty|reduce\s+the\s+interest|accruing\s+on\s+your\s+balance|business\s+funding\s+department|approved\s+for\s+a\s+(?:personal|business)\s+loan)\b/i.test(
+          normRobocallCheck
+        )
+      ) {
+        isSpamRobocallCall = true
+        latestIntent = "spam"
+        pendingEndCall = true
+        setTimeout(() => {
+          void hangupTwilioCallCleanly()
+        }, 450)
+      }
       const wantsEn =
         activeLang === "es" &&
         (detectBridgeExplicitEnglishRequest(clean) || (!strictSpanishLock && detectBridgeClearEnglishTurn(clean)))
@@ -5700,11 +5899,16 @@ function handleTwilioWebSocket(req: Request): Response {
     const durationSeconds = Math.min(7200, Math.max(1, Math.round((Date.now() - startedAtMs) / 1000)))
 
     if (!isFinal) {
+      // Guardia anti-sobrescritura: si estamos en resume=1 con pocos turnos locales, nunca pisar un transcript previo más largo
+      if (isResumeSession && transcript.length <= 1) {
+        return
+      }
       const interimSummary = buildBridgeMeaningfulSummary({
         transcript,
         callbackSummary: latestCallbackSummary || null,
         callbackCallerName: latestCallbackCallerName || null,
         callbackTicket: latestCallbackTicket,
+        deliveryNoteSummary: latestDeliveryNoteSummary || null,
         primaryIntent: latestIntent
       })
       await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
@@ -5721,9 +5925,17 @@ function handleTwilioWebSocket(req: Request): Response {
     }
 
     const existingRows = await pgSelect(
-      `phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id,status,primary_intent,unanswered_question,ended_at,duration_seconds,caller_name&limit=1`
+      `phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id,status,primary_intent,unanswered_question,ended_at,duration_seconds,caller_name,transcript,turns_count&limit=1`
     )
     const existing = existingRows[0]
+    // Guardia monotónica de transcripción (v25): jamás destruir una transcripción más larga ya guardada en DB
+    let safeTranscript = transcript
+    if (Array.isArray(existing?.transcript) && existing.transcript.length > transcript.length) {
+      const existingLastTs = String(existing.transcript[existing.transcript.length - 1]?.timestamp || "")
+      const tailNew = transcript.filter((e) => e.timestamp && (!existingLastTs || e.timestamp > existingLastTs))
+      safeTranscript = [...existing.transcript, ...tailNew]
+    }
+    const safeUserTurns = safeTranscript.filter((t) => t.role === "user")
     let effectiveCb = hadCallback || existing?.status === "callback_requested"
     let resolvedDuringCall = false
 
@@ -5804,13 +6016,42 @@ function handleTwilioWebSocket(req: Request): Response {
         : existing?.status && !["in_progress", "completed"].includes(existing.status)
           ? existing.status
           : "completed"
-    const resolvedByAi = userTurns.length > 0 && nextStatus === "completed" && !effectiveCb && !existing?.unanswered_question
+    const postGreetingAssistantTurns = safeTranscript
+      .filter((t) => t.role === "assistant" && String(t.text || "").trim().length > 0)
+      .slice(1)
+    const lastAssistantReplyNorm = normalizeSearch(
+      postGreetingAssistantTurns[postGreetingAssistantTurns.length - 1]?.text || ""
+    )
+    // v25: Métrica honesta de AI_Resolved — no marcar como resuelta si fue spam/robocall, si el cliente colgó sin respuesta
+    // post-saludo, o si abandonó en medio de una toma de datos para recado/gerente/orden.
+    const abandonedDuringIntake =
+      postGreetingAssistantTurns.length > 0 &&
+      !latestDeliveryNoteSummary &&
+      /\b(?:me\s+compartes\s+tu\s+nombre|may\s+i\s+have\s+your\s+name|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing)\b/.test(
+        lastAssistantReplyNorm
+      ) &&
+      !shouldAllowEndCall(
+        safeUserTurns[safeUserTurns.length - 1]?.text || "",
+        postGreetingAssistantTurns[postGreetingAssistantTurns.length - 1]?.text || ""
+      )
+    const isSpamOutcome =
+      isSpamRobocallCall ||
+      String(existing?.primary_intent || latestIntent || "").toLowerCase() === "spam"
+    const resolvedByAi =
+      safeUserTurns.length > 0 &&
+      postGreetingAssistantTurns.length > 0 &&
+      nextStatus === "completed" &&
+      !effectiveCb &&
+      !existing?.unanswered_question &&
+      !isSpamOutcome &&
+      !abandonedDuringIntake
     const finalSummary = buildBridgeMeaningfulSummary({
-      transcript,
+      transcript: safeTranscript,
       callbackSummary: latestCallbackSummary || null,
       callbackCallerName: latestCallbackCallerName || null,
       callbackTicket: latestCallbackTicket,
-      primaryIntent: existing?.primary_intent || latestIntent,
+      deliveryNoteSummary: latestDeliveryNoteSummary || null,
+      primaryIntent: isSpamOutcome ? "spam" : existing?.primary_intent || latestIntent,
       unansweredQuestion: existing?.unanswered_question || null
     })
 
@@ -5818,14 +6059,21 @@ function handleTwilioWebSocket(req: Request): Response {
       language: activeLang,
       status: nextStatus,
       resolved_by_ai: resolvedByAi,
-      turns_count: userTurns.length,
+      turns_count: safeUserTurns.length,
       summary: finalSummary,
-      transcript,
+      transcript: safeTranscript,
       ended_at: existing?.ended_at || new Date().toISOString()
     }
-    if (!existing?.caller_name && (callerName || latestCallbackCallerName)) {
-      patch.caller_name = callerName || latestCallbackCallerName
-      patch.caller_name_source = callerName ? callerNameSource || "twilio_cnam" : "spoken"
+    if (isSpamOutcome) {
+      patch.primary_intent = "spam"
+    }
+    const existingNameIsJunk = isJunkCnamName(existing?.caller_name)
+    if (latestCallbackCallerName && (!existing?.caller_name || existingNameIsJunk)) {
+      patch.caller_name = latestCallbackCallerName
+      patch.caller_name_source = "spoken"
+    } else if (!existing?.caller_name && callerName) {
+      patch.caller_name = callerName
+      patch.caller_name_source = callerNameSource || "twilio_cnam"
     }
     if (!existing?.ended_at || Number(existing?.duration_seconds || 0) === 0) {
       patch.duration_seconds = durationSeconds
@@ -5978,6 +6226,8 @@ function handleTwilioWebSocket(req: Request): Response {
           }
           const trimmedIn = openUserText.replace(/\s+/g, " ").trim()
           if (/[\p{Script=Latin}0-9]/u.test(trimmedIn)) {
+            hasAnyCallerActivity = true
+            clearSilenceWatchdogs()
             suppressNoiseReplyTurn = false
             if (
               activeLang === "es" &&
@@ -6188,6 +6438,16 @@ function handleTwilioWebSocket(req: Request): Response {
               }
             }
             if (execRes.shouldEndCall) pendingEndCall = true
+            if (tName === "send_delivery_armor_order_note" && execRes.response?.ok) {
+              const platLbl = String(execRes.response?.matchedOrder?.platform || tArgs?.platform || "Delivery")
+              const refLbl = String(execRes.response?.matchedOrder?.shortOrderKey || tArgs?.order_code || tArgs?.customer_name || "")
+              const noteTxt = String(execRes.response?.note?.noteSummaryEs || tArgs?.note_summary_es || "").trim()
+              latestDeliveryNoteSummary = `Delivery Armor (${platLbl} ${refLbl}): ${noteTxt || "Nota enviada a empaque"}`.slice(0, 320)
+              latestIntent = Array.isArray(tArgs?.item_modifications) && tArgs.item_modifications.length > 0 ? "delivery_issue" : "condiments_note"
+              if (tArgs?.customer_name && !latestCallbackCallerName) {
+                latestCallbackCallerName = String(tArgs.customer_name).trim()
+              }
+            }
 
             transcript.push({
               role: "tool",
@@ -6398,11 +6658,16 @@ function handleTwilioWebSocket(req: Request): Response {
 
         let resumedTurnsSeed: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> | null = null
         if (isResumeSession && callSid) {
-          const prevRows = await pgSelect(
-            `phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id,status,language,caller_name,caller_name_source,primary_intent,transcript,created_at&limit=1`
-          )
+          // v25 CRITICAL FIX: phone_calls utiliza started_at (NO created_at). Reintentar 1× si vino vacío por latencia.
+          const resumeQuery = `phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id,status,language,caller_name,caller_name_source,primary_intent,transcript,started_at&limit=1`
+          let prevRows = await pgSelect(resumeQuery)
+          if (prevRows.length === 0) {
+            await new Promise((r) => setTimeout(r, 180))
+            prevRows = await pgSelect(resumeQuery)
+          }
           const prev = prevRows[0]
           if (prev) {
+            hasAnyCallerActivity = true
             if (prev.language === "en" || prev.language === "es") {
               activeLang = prev.language
               strictEnglishLock = activeLang === "en"
@@ -6412,8 +6677,8 @@ function handleTwilioWebSocket(req: Request): Response {
               callerNameSource = String(prev.caller_name_source || callerNameSource)
             }
             if (prev.primary_intent) latestIntent = String(prev.primary_intent)
-            if (prev.created_at) {
-              const origMs = Date.parse(String(prev.created_at))
+            if (prev.started_at) {
+              const origMs = Date.parse(String(prev.started_at))
               if (Number.isFinite(origMs) && origMs > 0) startedAtMs = origMs
             }
             if (Array.isArray(prev.transcript) && prev.transcript.length > 0) {
@@ -6560,6 +6825,41 @@ function handleTwilioWebSocket(req: Request): Response {
           )
         }
         preReadyPcmQueue.length = 0
+        // v25 Watchdog de silencio inicial (para llamadas con audio muerto de 35-65s sin turnos):
+        if (!isResumeSession && !hasAnyCallerActivity && !initialSilenceTimer) {
+          initialSilenceTimer = setTimeout(() => {
+            if (closed || hasAnyCallerActivity || initialSilencePrompted) return
+            initialSilencePrompted = true
+            if (geminiReady && geminiWs && geminiWs.readyState === WebSocket.OPEN) {
+              try {
+                geminiWs.send(
+                  JSON.stringify({
+                    clientContent: {
+                      turns: [
+                        {
+                          role: "user",
+                          parts: [
+                            {
+                              text:
+                                activeLang === "en"
+                                  ? "[SYSTEM CHECK-IN: 20 seconds of initial silence with no caller audio. Say warmly in 1 brief sentence: Hello, are you still there? How can I help you today?]"
+                                  : "[VERIFICACIÓN DEL SISTEMA: 20 segundos de silencio inicial sin audio del cliente. Di cálidamente en 1 oración corta: Hola, ¿sigues en la línea? ¿En qué te puedo ayudar hoy?]"
+                            }
+                          ]
+                        }
+                      ],
+                      turnComplete: true
+                    }
+                  })
+                )
+              } catch {}
+            }
+            deadAirTimer = setTimeout(() => {
+              if (closed || hasAnyCallerActivity) return
+              void hangupTwilioCallCleanly()
+            }, 25000)
+          }, 20000)
+        }
       } catch (err) {
         // Si fallara la conexión a Gemini Live antes de arrancar, cerrar el Stream sin colgar la llamada Twilio
         // para que <Connect> caiga automáticamente al paracaídas <Gather> clásico de abajo.
@@ -6599,10 +6899,18 @@ function handleTwilioWebSocket(req: Request): Response {
         if (streamSid && twilioWs.readyState === WebSocket.OPEN) {
           twilioWs.send(JSON.stringify({ event: "clear", streamSid }))
         }
+        const cbCarryOverEn =
+          hadCallback && latestCallbackSummary
+            ? ` IMPORTANT: A manager callback was ALREADY logged in this call for ${latestCallbackCallerName || "the caller"} (${latestCallbackSummary}). DO NOT re-ask for their name or 10-digit phone number — simply acknowledge you already have their alert saved and continue helping in English.`
+            : ""
+        const cbCarryOverEs =
+          hadCallback && latestCallbackSummary
+            ? ` IMPORTANTE: Ya existe un recado guardado en esta llamada para ${latestCallbackCallerName || "el cliente"} (${latestCallbackSummary}). NO vuelvas a pedirle su nombre ni los 10 dígitos de su teléfono — confirma brevemente que ya tienes su alerta registrada y continúa ayudándole en español.`
+            : ""
         const cue =
           activeLang === "en"
-            ? "[CALLER PRESSED 9 — STRICT ENGLISH LOCK ENABLED] Switch IMMEDIATELY to warm American English and STAY 100% IN ENGLISH for the rest of the call, even if the caller has a Hispanic accent or mentions Mexican food words (champurrado, tamales, mulita, asada, carnitas, quesadilla). Say warmly: Of course, we can continue in English! How can I help you today?"
-            : "[EL CLIENTE PRESIONÓ 9 PARA ESPAÑOL — BLOQUEO EN ESPAÑOL] Cambia a español de inmediato y mantente en español cálido del Sur de California. Di: Con gusto continuamos en español. ¿En qué te ayudo hoy?"
+            ? `[CALLER PRESSED 9 — STRICT ENGLISH LOCK ENABLED] Switch IMMEDIATELY to warm American English and STAY 100% IN ENGLISH for the rest of the call, even if the caller has a Hispanic accent or mentions Mexican food words (champurrado, tamales, mulita, asada, carnitas, quesadilla).${cbCarryOverEn} Say warmly: Of course, we can continue in English! ${hadCallback ? "I already have your manager alert saved—is there anything else I can help you with?" : "How can I help you today?"}`
+            : `[EL CLIENTE PRESIONÓ 9 PARA ESPAÑOL — BLOQUEO EN ESPAÑOL] Cambia a español de inmediato y mantente en español cálido del Sur de California.${cbCarryOverEs} Di: Con gusto continuamos en español. ${hadCallback ? "Ya tengo tu alerta al gerente guardada, ¿hay algo más en lo que pueda ayudarte?" : "¿En qué te ayudo hoy?"}`
         geminiWs.send(
           JSON.stringify({
             clientContent: {
@@ -6642,6 +6950,7 @@ function handleTwilioWebSocket(req: Request): Response {
     if (msg.event === "stop") {
       if (!closed) {
         closed = true
+        clearSilenceWatchdogs()
         if (refreshTimer) {
           clearTimeout(refreshTimer)
           refreshTimer = null
@@ -6695,6 +7004,7 @@ function handleTwilioWebSocket(req: Request): Response {
   twilioWs.onclose = () => {
     if (!closed) {
       closed = true
+      clearSilenceWatchdogs()
       if (refreshTimer) {
         clearTimeout(refreshTimer)
         refreshTimer = null
@@ -6725,7 +7035,7 @@ Deno.serve(async (req: Request) => {
     JSON.stringify({
       ok: true,
       service: "tacos-gavilan-phone-live-bridge",
-      version: "v24",
+      version: "v25",
       model: "gemini-3.8-live",
       voice: "Kore",
       region: "us-west-1"

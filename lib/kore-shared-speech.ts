@@ -247,6 +247,10 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     // "al pasture" / "pasture tacos/burrito/..." -> "pastor"
     .replace(/\bal\s+pasture\b/gi, 'al pastor')
     .replace(/\bpasture\s+(tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|plates?|nachos?|meat)\b/gi, 'pastor $1')
+    // Auditoría v25: "super nachos pasta" / "tacos de pasta" -> pastor, "una cheta" -> horchata, "Taco's Galley" -> Tacos Gavilan
+    .replace(/\b(super\s+nachos|nachos|tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|platos?)(\s+de)?\s+pasta\b/gi, '$1$2 pastor')
+    .replace(/\b((?:una|un|falt[oó]\s+una|mi|la|con|agua\s+de)\s+)cheta(s?)\b/gi, '$1horchata$2')
+    .replace(/\btaco['’]?s\s+galley\b/gi, 'Tacos Gavilan')
     .replace(/\badobadas?\b/gi, 'pastor')
     .replace(/\badobados?\b/gi, 'pastor')
     .replace(/\blinguas?\b/gi, (m) => (/s$/i.test(m) ? 'lenguas' : 'lengua'))
@@ -1320,13 +1324,13 @@ export function isKoreBreakfastCategory(category: string | null | undefined): bo
 }
 
 const EXPLICIT_PHONE_GOODBYE_RE =
-  /\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|nada\s+mas|no,?\s*(?:gracias|por\s+ahora|necesito)|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|thats\s+all|that\s+is\s+all|thats\s+it|that\s+is\s+it|nothing\s+else|no,?\s*thank(?:s|\s+you)|(?:im|were)\s+(?:good|fine|all\s+set)|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b/i
+  /\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|eso\s+seria\s+todo|todo\s+esto|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|nada\s+mas|namas|nomas|no\s+mas|no,?\s*(?:gracias|por\s+ahora|necesito)|nao,?\s*thank(?:s|\s+you)|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|nothing\s+else|not\s+at\s+all|no,?\s*thank(?:s|\s+you)|(?:im|were)\s+(?:good|fine|all\s+set)|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b/i
 
 const PHONE_ACK_ONLY_NO_GOODBYE_RE =
   /^(?:(?:ok(?:ay)?|okey|vale|sale|bien|bueno|esta\s+bien|de\s+acuerdo|muy\s+bien|perfecto|entendido|claro|listo|excelente|genial|va|ya|aha|aja|sip?|yeah?|yep|got\s+it|alright|all\s+right|sounds\s+good|very\s+good|good|nice|cool|fine)(?:[\s,]+(?:muchas\s+)?(?:gracias|thank\s+you|thanks|por\s+favor))?|(?:muchas\s+)?gracias|thank\s+you(?:\s+very\s+much|\s+so\s+much)?|thanks(?:\s+a\s+lot)?)$/i
 
 const PHONE_OFFERED_FURTHER_HELP_RE =
-  /\b(algo\s+mas|ayud(?:o|arte)\s+con\s+algo|otra\s+(?:pregunta|duda)|anything\s+else|help\s+you\s+with\s+anything|other\s+question)\b/i
+  /\b(algo\s+mas|ayud(?:o|arte)\s+con\s+algo|necesitas?\s+algo\s+mas|otra\s+(?:pregunta|duda|consulta|cosa)|anything\s+else|help\s+you\s+with\s+anything|other\s+question)\b/i
 
 function foldSpeechCompare(raw: string): string {
   return String(raw || '')
@@ -1348,7 +1352,12 @@ export function shouldAllowPhoneEndCall(lastUserText: string, prevAssistantText 
   if (!normU) return false
   if (EXPLICIT_PHONE_GOODBYE_RE.test(normU)) return true
   const normA = foldSpeechCompare(prevAssistantText)
-  if (/^(?:no|nop|nope|todo\s+bien|ya\s+no|ninguna)$/i.test(normU) && PHONE_OFFERED_FURTHER_HELP_RE.test(normA)) {
+  if (
+    PHONE_OFFERED_FURTHER_HELP_RE.test(normA) &&
+    /^(?:no|nop|nope|nao|nah|todo\s+bien|ya\s+no|ningun[ao]?|namas|nomas|no\s+mas|no\s+estaba|no\s+esta\s+todo|esta\s+bien(?:\s+(?:muchas\s+)?gracias)?|muchas\s+gracias|gracias|thank\s+you|thanks)$/i.test(
+      normU
+    )
+  ) {
     return true
   }
   if (PHONE_ACK_ONLY_NO_GOODBYE_RE.test(normU) && !PHONE_OFFERED_FURTHER_HELP_RE.test(normA)) {
@@ -1587,14 +1596,35 @@ export function filterStillUnfulfilledCategories(
 export function normalizePhoneCallbackReasonToSpanish(rawReason: string): string {
   const clean = String(rawReason || '').trim()
   if (!clean) return 'Solicita hablar con el gerente en turno.'
-  if (/^(?:the\s+)?(?:caller|customer)\s+(?:requested|asked|wants?)\s+to\s+speak\s+(?:with|to)\s+(?:the|a)\s+manager\.?$/i.test(clean)) {
+  if (/^(?:the\s+)?(?:caller|customer)\s+(?:requested|asked|wants?)\s+to\s+speak\s+(?:with|to)\s+(?:the|a)\s+(?:manager|representative|person|human|employee)\.?$/i.test(clean)) {
     return 'Solicita hablar con el gerente en turno.'
   }
-  if (/^(?:requested|asked)\s+to\s+speak\s+(?:with|to)\s+(?:the|a)\s+manager\.?$/i.test(clean)) {
+  if (/^(?:requested|asked)\s+to\s+speak\s+(?:with|to)\s+(?:the|a)\s+(?:manager|representative|person|human|employee)\.?$/i.test(clean)) {
     return 'Solicita hablar con el gerente en turno.'
   }
   if (/^(?:speak\s+(?:with|to)\s+(?:the|a)\s+manager|manager\s+callback(?:\s+request)?|callback\s+request|wants\s+manager)\.?$/i.test(clean)) {
     return 'Solicita hablar con el gerente en turno.'
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*reported\s+(?:a\s+)?lost\s+item(?:\s+in(?:side)?\s+the\s+store)?\.?$/i.test(clean)) {
+    return 'Reporta un objeto olvidado dentro de la sucursal.'
+  }
+  if (/^lost\s+item(?:\s+in(?:side)?\s+the\s+store)?\.?$/i.test(clean)) {
+    return 'Reporta un objeto olvidado dentro de la sucursal.'
+  }
+  if (/^(?:the\s+)?(?:caller|customer)\s+(?:does\s+not\s+consent(?:\s+to\s+(?:talk|speak|talking|speaking))?|refused\s+to\s+(?:talk|speak)|does\s+not\s+want\s+to\s+(?:talk|speak))\s+(?:to|with)\s+(?:an?\s+)?ai\b/i.test(clean)) {
+    return 'Prefiere atención directa con una persona o gerente en turno.'
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*(?:reported\s+)?missing\s+item(?:s)?\s+(?:in|from)\s+(?:their\s+|an?\s+)?order\.?$/i.test(clean)) {
+    return 'Reporta artículo faltante en su orden y solicita apoyo del gerente.'
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*(?:requesting|requested|wants?)\s+(?:a\s+)?refund\.?$/i.test(clean)) {
+    return 'Solicita revisión de reembolso con el gerente en turno.'
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*(?:reported\s+)?(?:a\s+)?(?:billing|charge|double\s+charge|payment)\s+issue\.?$/i.test(clean)) {
+    return 'Reporta problema de cobro o pago y solicita apoyo del gerente.'
+  }
+  if (/^(?:the\s+)?(?:caller|customer)?\s*(?:reported\s+)?(?:an?\s+)?order\s+issue\.?$/i.test(clean)) {
+    return 'Reporta un problema con su orden y solicita apoyo del gerente.'
   }
   return clean
 }
@@ -1669,6 +1699,8 @@ export interface KoreCandidateQualityInput {
   proposed_rule_es?: string | null
   proposedRuleEn?: string | null
   proposed_rule_en?: string | null
+  evidenceCount?: number | null
+  evidence_count?: number | null
 }
 
 /**
@@ -1970,6 +2002,47 @@ export function shouldRejectCandidateLearningFinding(candidate: KoreCandidateQua
     return true
   }
 
+  // b.19 Blindaje Forense v25:
+  // - Bloquear propuestas que sugieran agregar comida/bebidas pagadas o cambiar tamaño (Regular->Super) vía Delivery Armor
+  // - Bloquear anti-patrón de forzar "¿Te puedo ayudar con algo más?" tras "es todo" / cierre
+  // - Bloquear quejas que pidan "intentar transferir la llamada"
+  // - Bloquear en stt_synonym: groserías, órdenes de cerrar/colgar llamada, y falsas equivalencias conocidas (cheta->mulita, pasta->quitar carne)
+  if (
+    /\b(?:agregar|anadir|add)\s+(?:articulos?|sopes?|tacos?|burritos?|horchata|bebidas?|platillos?|comida)\s+a\s+una\s+orden\s+de\s+delivery\b/.test(
+      normRule
+    ) &&
+    /\b(?:send_delivery_armor_order_note|herramienta\s+de\s+notas|en\s+lugar\s+de\s+(?:negar|rechazar))\b/.test(normRule)
+  ) {
+    return true
+  }
+  if (
+    /\b(?:modificar|cambiar)\s+el\s+tamano\s+de\s+un\s+platillo\b/.test(normRule) &&
+    /\b(?:herramienta\s+de\s+notas|send_delivery_armor_order_note|registrar\s+la\s+solicitud\s+en\s+lugar\s+de\s+rechazar)\b/.test(
+      normRule
+    )
+  ) {
+    return true
+  }
+  if (
+    /\b(?:siempre\s+debes\s+preguntar|es\s+obligatorio\s+preguntar\s+siempre)[^.!?]{0,45}algo\s+mas\b/.test(normRule) ||
+    /\ben\s+lugar\s+de\s+intentar\s+transferir(?:\s+la\s+llamada)?\b/.test(normAll)
+  ) {
+    return true
+  }
+  if (isSttSynonymItem) {
+    if (
+      /\b(?:shit|fuck|fucking|bitch|asshole|mierda|chinga|chingada|puta|verga|pendej[oa])\b/.test(normAll) ||
+      /\b(?:finalizar\s+(?:la\s+)?llamada|cerrar\s+(?:la\s+)?llamada|procede\s+a\s+cerrar|colgar\s+(?:la\s+)?llamada|end_call|hang\s+up)\b/.test(
+        normRule
+      ) ||
+      (/\bcheta\b/.test(normAll) && /\bmulita\b/.test(normRule)) ||
+      (/\bpasta\b/.test(normAll) && !/\bpastor\b/.test(normRule)) ||
+      (/\bno\s+esta\s+todo\b/.test(normAll) && /\bes\s+todo\b/.test(normRule))
+    ) {
+      return true
+    }
+  }
+
   return false
 }
 
@@ -1983,7 +2056,20 @@ const HIGH_RISK_OWNER_ONLY_POLICY_RE =
   /\b(?:nuevo\s+descuento|descuento\s+especial|cambiar\s+el\s+precio|nuevo\s+precio|modificar\s+precios?|nuevo\s+horario\s+oficial|abrir\s+(?:mas\s+temprano|mas\s+tarde)|cerrar\s+(?:mas\s+temprano|mas\s+tarde)|aceptar\s+ebt\s+en\s+(?:rialto|santa\s+ana|drive[\s-]*thru)|vender\s+nuevo\s+producto|reembolso\s+automatico|new\s+discount|change\s+prices?|accept\s+ebt\s+at\s+(?:rialto|santa\s+ana|drive[\s-]*thru))\b/
 
 const VALID_MENU_OR_OPS_INTENDED_TERM_RE =
-  /\b(?:taco|burrito|quesadilla|mulita|torta|sope|nacho|plato|plate|flan|cheesecake|horchata|jamaica|tamarindo|pina|pineapple|limonada|lemonade|champurrado|cafe|coffee|agua|soda|coca|coke|asada|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|frijol|beans|arroz|rice|salsa|cebolla|cilantro|guacamole|crema|queso|cotija|fresco|monterey|ebt|calfresh|drive[\s-]*thru|doordash|uber|grubhub|toast|fiesta|platter|catering|pickup|delivery|regular|super|mediana|grande|galon|desayuno|breakfast|huevo|egg|thanksgiving|navidad|christmas|es\s+todo|nada\s+mas|gerente|ticket|recibo|horario|central|washington|vernon|slauson|broadway)\b/
+  /\b(?:tacos?\s+gavilan|taco|burrito|quesadilla|mulita|torta|sope|nacho|plato|plate|flan|cheesecake|horchata|jamaica|tamarindo|pina|pineapple|limonada|lemonade|champurrado|cafe|coffee|agua|soda|coca|coke|asada|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|frijol|beans|arroz|rice|salsa|cebolla|cilantro|guacamole|crema|queso|cotija|fresco|monterey|ebt|calfresh|drive[\s-]*thru|doordash|uber|grubhub|toast|fiesta|platter|catering|pickup|delivery|regular|super|mediana|grande|galon|desayuno|breakfast|huevo|egg|thanksgiving|navidad|christmas|gerente|ticket|recibo|horario|central|washington|vernon|slauson|broadway)\b/
+
+function extractSttIntendedTarget(rawRuleEs: string, rawRuleEn: string): string {
+  const candidates = [rawRuleEs, rawRuleEn].filter(Boolean)
+  for (const text of candidates) {
+    const mEs = text.match(/(?:interpr[eé]talo|interpretar(?:lo)?|enti[eé]ndelo|trad[uú]celo)\s+como\s+['"“]?([^'"”.;,!?\n]{2,60})/i)
+    if (mEs?.[1]) return stripDiacriticsLower(mEs[1]).replace(/\s+/g, ' ').trim()
+    const mEn = text.match(/(?:interpret(?:\s+it)?|understand(?:\s+it)?|map(?:\s+it)?)\s+(?:as|to)\s+['"“]?([^'"”.;,!?\n]{2,60})/i)
+    if (mEn?.[1]) return stripDiacriticsLower(mEn[1]).replace(/\s+/g, ' ').trim()
+    const mArrow = text.match(/(?:->|=>|→)\s*['"“]?([^'"”.;,!?\n]{2,60})/)
+    if (mArrow?.[1]) return stripDiacriticsLower(mArrow[1]).replace(/\s+/g, ' ').trim()
+  }
+  return ''
+}
 
 /**
  * Autopiloto Blindado (*Guarded Autopilot*) compartido entre Teléfono y Drive-Thru (v23):
@@ -2018,10 +2104,17 @@ export function evaluateLearningAutopilotDecision(
   const normRule = stripDiacriticsLower(`${rawRuleEs} ${rawRuleEn}`).replace(/\s+/g, ' ').trim()
   const normAll = stripDiacriticsLower(`${rawTrigger} ${rawRuleEs} ${rawRuleEn}`).replace(/\s+/g, ' ').trim()
 
-  // Sinónimos fonéticos STT: auto-aplicar solo si apuntan a un término oficial del menú/operación de Tacos Gavilan
+  // Sinónimos fonéticos STT (v25):
+  // 1) Validar ÚNICAMENTE el término destino aislado (nunca el trigger donde podría haber palabras sueltas como "huevo").
+  // 2) Exigir evidenceCount >= 2 para auto-aplicar; una sola ocurrencia aislada pasa a revisión del dueño (needs_owner_input).
   if (itemKind === 'stt_synonym' || itemKind === 'synonym_fix') {
-    if (rawRuleEs.length < 18 || !VALID_MENU_OR_OPS_INTENDED_TERM_RE.test(normAll)) {
+    const targetTerm = extractSttIntendedTarget(rawRuleEs, rawRuleEn)
+    const evidenceCount = Math.max(1, Number(candidate.evidenceCount ?? candidate.evidence_count ?? 1))
+    if (rawRuleEs.length < 18 || !targetTerm || !VALID_MENU_OR_OPS_INTENDED_TERM_RE.test(targetTerm)) {
       return { decision: 'reject', promotedItemKind: itemKind, reason: 'non_domain_stt_noise' }
+    }
+    if (evidenceCount < 2) {
+      return { decision: 'needs_owner_input', promotedItemKind: itemKind, reason: 'single_occurrence_stt_requires_review' }
     }
     return { decision: 'auto_apply', promotedItemKind: itemKind, reason: 'safe_domain_stt_synonym' }
   }

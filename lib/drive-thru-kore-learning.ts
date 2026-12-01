@@ -2007,11 +2007,15 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
 
   let effectiveStatus: KoreLearningItemStatus = f.status
   let effectiveItemKind: KoreLearningItemKind = f.itemKind
+  const projectedEvidenceCount = existing?.id
+    ? Math.max(1, Number(existing.evidence_count || 1)) + 1
+    : 1
 
   if (f.sourceType !== 'manual_owner' && f.sourceType !== 'manual' && existing?.status !== 'approved') {
     const autopilot = evaluateLearningAutopilotDecision({
       ...f,
-      appliesToChannels
+      appliesToChannels,
+      evidenceCount: projectedEvidenceCount
     })
     if (autopilot.decision === 'reject') {
       return 'skipped'
@@ -2043,6 +2047,9 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
     const updateFields: Record<string, any> = {
       evidence_count: nextEvidence,
       avg_latency_ms: nextLat,
+      ...(existing.status === 'needs_owner_input' && effectiveStatus === 'auto_applied'
+        ? { status: 'auto_applied' }
+        : {}),
       updated_at: new Date().toISOString()
     }
     if (promoteGlobal) updateFields.store_id = null

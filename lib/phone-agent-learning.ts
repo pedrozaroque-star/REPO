@@ -311,16 +311,25 @@ export function inferAppliesToChannels(
   const isPhoneOnly =
     /\bno\s+(?:tomamos|levantamos|aceptamos|hacemos|recibimos)\s+(?:ordenes|pedidos)\s+por\s+telefono\b/.test(norm) ||
     /\bdo\s+not\s+take\s+(?:orders\s+over\s+the\s+phone|phone\s+orders)\b/.test(norm) ||
-    /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|devolver\s+la\s+llamada|regresar\s+la\s+llamada|callback\s+request)\b/.test(
+    /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|devolver\s+la\s+llamada|devolucion\s+de\s+llamada|regresar\s+la\s+llamada|callback\s+request|flujo\s+de\s+callback|pedir\s+un\s+callback|solicita\s+un\s+callback|sin\s+preguntar\s+el\s+motivo)\b/.test(
       norm
     ) ||
-    /\b(?:desvio\s+condicional|spectrum\s+landline|att\s+wireless|at\s+t\s+wireless|forwardedfrom|ring\s+timeout|numero\s+twilio)\b/.test(
+    /\b(?:desvio\s+condicional|spectrum\s+landline|att\s+wireless|at\s+t\s+wireless|forwardedfrom|ring\s+timeout|numero\s+twilio|taco\s*s?\s+galley)\b/.test(
       norm
     ) ||
     /\b(?:colgar\s+(?:la\s+)?llamada|terminar\s+(?:la\s+)?llamada|finalizar\s+(?:la\s+)?llamada|cerrar\s+(?:la\s+)?llamada|cierre\s+de\s+(?:la\s+)?llamada|despedir\s+(?:la\s+)?llamada|transferir\s+(?:la\s+)?llamada|llamada\s+de\s+vuelta|contactar\s+a\s+alguien\s+en\s+la\s+tienda|toma\s+de\s+pedido\s+por\s+voz|encargado\s+de\s+catering|caller\s+id|ultimos\s+4\s+digitos|hang\s+up\s+the\s+call|end\s+the\s+call|close\s+the\s+call|goodbye\s+intent)\b/.test(norm) ||
-    (/\bhablar\s+con\s+(?:el\s+|un\s+)?(?:manager|gerente|representante|persona)\b/.test(norm) &&
-      /\b(?:ticket|recado|10\s+digitos|motivo|avise\s+al\s+gerente|transferir|datos\s+personales)\b/.test(norm))
+    /\bhablar\s+con\s+(?:el\s+|un\s+|una\s+)?(?:manager|gerente|representante|persona|empleado)\b/.test(norm)
   if (isPhoneOnly) return 'phone_only'
+
+  // v25: los sinónimos STT extraídos de audio telefónico 8kHz solo aplican a Drive-Thru ('both')
+  // si pertenecen explícitamente a platillos/carnes/bebidas del menú; el resto queda 'phone_only'.
+  if (kind === 'stt_synonym') {
+    const isCoreMenuTerm =
+      /\b(?:taco|burrito|quesadilla|mulita|torta|sope|nacho|plato|flan|cheesecake|horchata|jamaica|tamarindo|champurrado|cafe\s+de\s+olla|asada|pastor|adobada|pollo|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|frijol|arroz|salsa|guacamole|queso|fiesta\s+platter|party\s+tray)\b/.test(
+        norm
+      )
+    return isCoreMenuTerm ? 'both' : 'phone_only'
+  }
 
   return 'both'
 }
@@ -1627,11 +1636,15 @@ async function upsertPhoneLearningFinding(
 
   let effectiveStatus: PhoneLearningItemStatus = f.status
   let effectiveItemKind: PhoneLearningItemKind = f.itemKind
+  const projectedEvidenceCount = existing?.id
+    ? Math.max(1, Number(existing.evidence_count || 1)) + delta
+    : delta
 
   if (f.sourceType !== 'manual_owner' && existing?.status !== 'approved') {
     const autopilot = evaluateLearningAutopilotDecision({
       ...f,
-      appliesToChannels: inferredChannels
+      appliesToChannels: inferredChannels,
+      evidenceCount: projectedEvidenceCount
     })
     if (autopilot.decision === 'reject') {
       return 'skipped'
@@ -1661,6 +1674,9 @@ async function upsertPhoneLearningFinding(
       evidence_count: nextCount,
       avg_latency_ms: nextLat,
       updated_at: new Date().toISOString()
+    }
+    if (existing.status === 'needs_owner_input' && effectiveStatus === 'auto_applied') {
+      patchPayload.status = 'auto_applied'
     }
     if (f.audioPrewarmed && !existing.audio_prewarmed) {
       patchPayload.audio_prewarmed = true

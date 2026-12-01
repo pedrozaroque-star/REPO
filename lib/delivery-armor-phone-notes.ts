@@ -745,7 +745,41 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
   const customerName = String(params.customerName || params.callerName || '').replace(/\s+/g, ' ').trim()
   const callerName = String(params.callerName || customerName).replace(/\s+/g, ' ').trim()
   const condiments = dedupeStringArray(params.requestedCondiments || [])
-  const rawModifications = dedupeStringArray(params.itemModifications || [])
+  const NO_OP_MODIFICATION_RE =
+    /^(?:ningun[ao]|none|n\/?a|sin\s+modificaciones?|no\s+modifications?|no\s+changes?|sin\s+cambios?|solo\s+condimentos?|condimentos?\s+solamente)$/i
+  const normalizeItemModToSpanish = (entry: string): string => {
+    const trimmed = String(entry || '')
+      .replace(/\s*:\s*(?:sin\s+modificaciones?|no\s+modifications?|no\s+changes?|sin\s+cambios?|none|n\/?a)\s*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!trimmed || NO_OP_MODIFICATION_RE.test(foldAscii(trimmed))) return ''
+    if (/:\s*(?:sin\s+modificaciones?|no\s+modifications?|none|n\/?a)$/i.test(String(entry || '').trim())) return ''
+    return trimmed
+      .replace(/\bno\s+beans\b/gi, 'sin frijoles')
+      .replace(/\bno\s+rice\b/gi, 'sin arroz')
+      .replace(/\bno\s+cheese\b/gi, 'sin queso')
+      .replace(/\bno\s+onions?\b/gi, 'sin cebolla')
+      .replace(/\bno\s+cilantro\b/gi, 'sin cilantro')
+      .replace(/\bno\s+sour\s*cream\b/gi, 'sin crema')
+      .replace(/\bno\s+lettuce\b/gi, 'sin lechuga')
+      .replace(/\bno\s+tomato(?:es)?\b/gi, 'sin tomate')
+      .replace(/\bno\s+ice\b/gi, 'sin hielo')
+      .replace(/\bno\s+mayo(?:nnaise)?\b/gi, 'sin mayonesa')
+      .replace(/\bno\s+salsa\b/gi, 'sin salsa')
+      .replace(/\bno\s+guacamole\b/gi, 'sin guacamole')
+      .replace(/\bno\s+avocado\b/gi, 'sin aguacate')
+      .replace(/\bon\s+the\s+side\b/gi, 'aparte')
+      .replace(/\bflour\s+tortillas?\b/gi, 'tortillas de harina')
+      .replace(/\bcorn\s+tortillas?\b/gi, 'tortillas de maíz')
+      .replace(/\bhalf\s+and\s+half\b/gi, 'mitad y mitad')
+      .replace(/\bcut\s+in\s+half\b/gi, 'partido en dos')
+      .replace(/\bextra\s+crispy\b/gi, 'bien dorado')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+  const rawModifications = dedupeStringArray(
+    (params.itemModifications || []).map(normalizeItemModToSpanish).filter(Boolean)
+  )
   const noteSummaryEs = String(params.noteSummaryEs || '').replace(/\s+/g, ' ').trim()
   const noteSummaryEn = params.noteSummaryEn ? String(params.noteSummaryEn).replace(/\s+/g, ' ').trim() : null
   const normalizedReqTypeHint = String(params.requestType || '').trim().toLowerCase()
@@ -834,12 +868,20 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
       isPaidDishSwap = true
     }
   }
+  // Autorización de recolección por familiar o tercero (ej. "mi hijo Edgar va a recoger la orden #4710"):
+  // Permitido siempre en Delivery Armor aunque el cliente mencione los platillos que pidió para identificar su orden.
+  const isThirdPartyPickupAuth =
+    /\b(?:va\s+a\s+recoger|pasara\s+a\s+recoger|viene\s+a\s+recoger|recogera|recoge\s+(?:la\s+orden|el\s+pedido|por\s+mi)|autoriz(?:a|o|ado|ada|ando|acion)|recoleccion\s+por\s+(?:tercero|familiar)|tercero\s+autorizado|will\s+pick\s*up|picking\s+up\s+(?:for|my)|authorized\s+to\s+pick\s*up|my\s+(?:son|daughter|husband|wife|brother|sister|friend|partner)\s+(?:is\s+|will\s+)?pick(?:ing)?\s*up|mi\s+(?:hijo|hija|esposo|esposa|hermano|hermana|mama|papa|primo|prima|amigo|amiga|pareja))\b/.test(
+      combinedModIntent
+    )
+  // Nota operativa (confirmada por Carlos 2026-11-30): Frijoles de la olla (vasito cortesía $0) SÍ están permitidos gratis.
   const isPaidUpgradeOrAdd =
+    !isThirdPartyPickupAuth &&
     /\b(?:hacerlo\s+super|cambiar(?:lo)?\s+a\s+super|upgrade\s+(?:to\s+)?super|make\s+(?:it|the\s+\w+)\s+super|extra\s+(?:carne|meat|asada|pastor|pollo|queso|cheese|guacamole|aguacate|avocado|crema|sour\s+cream|arroz|rice)|(?:agregar|anadir|add)\s+(?:un|una|unos|unas|dos|tres|\d+|a|an|one|two|extra)\s+(?:burrito|taco|torta|quesadilla|mulita|sope|plato|plate|nacho|bebida|drink|horchata|jamaica|champurrado|flan|cheesecake|arroz|rice|guacamole|queso))\b/.test(
       combinedModIntent
     )
 
-  if (isPaidDishSwap || isPaidUpgradeOrAdd) {
+  if ((!isThirdPartyPickupAuth && isPaidDishSwap) || isPaidUpgradeOrAdd) {
     return {
       ok: false,
       outcome: 'PAID_ITEM_CHANGE_BLOCKED',
@@ -869,14 +911,37 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
     }
   }
 
-  // 2. Emparejar contra órdenes vivas
-  const match = matchDeliveryArmorOrderFromList({
+  // 2. Emparejar contra órdenes vivas (con rescate multi-plataforma si STT confundió DoorDash/Grubhub/Uber)
+  let match = matchDeliveryArmorOrderFromList({
     orders: liveOrders,
     platform: params.platform,
     customerName,
     orderCode: params.orderCode,
     orderedItemsHint: params.orderedItemsHint
   })
+  if (
+    match.outcome === 'NOT_FOUND' &&
+    requestedPlatform &&
+    (normalizePlatformOrderCode(params.orderCode).length >= 3 || customerName.length >= 3)
+  ) {
+    const crossPlatformMatch = matchDeliveryArmorOrderFromList({
+      orders: liveOrders,
+      platform: null,
+      customerName,
+      orderCode: params.orderCode,
+      orderedItemsHint: params.orderedItemsHint
+    })
+    const topCand = crossPlatformMatch.candidates[0]
+    if (
+      (crossPlatformMatch.outcome === 'MATCHED_ACTIVE' ||
+        crossPlatformMatch.outcome === 'MATCHED_PACKED_NOT_HANDED' ||
+        crossPlatformMatch.outcome === 'ALREADY_DELIVERED') &&
+      topCand &&
+      topCand.score >= 85
+    ) {
+      match = crossPlatformMatch
+    }
+  }
 
   if (match.outcome === 'AMBIGUOUS') {
     return {
@@ -946,14 +1011,17 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
   // - Cuando la orden YA salió de cocina (`READY` = EMPACANDO o `PACKED_AND_SEALED` = LISTA):
   //   ya NO se pueden quitar ingredientes de un platillo ya cocinado, pero SÍ se pueden agregar/editar condimentos gratis.
   const isPastPreparationStage = Boolean(matched && (finalStage === 'READY' || finalStage === 'PACKED_AND_SEALED'))
+  // En READY / PACKED_AND_SEALED: comida y bebidas ya están preparadas/selladas (incluyendo hielo en bebidas ya servidas).
+  // NOTA: Frijoles de la olla ($0 vasito cortesía) SÍ quedan permitidos como condimento gratis (confirmado por Carlos 2026-11-30).
   const DISALLOWED_KITCHEN_PREP_AS_CONDIMENT_RE =
-    /\b(?:lechuga|lettuce|tomate|tomato(?:es)?|queso|cheese|guacamole|aguacate|avocado|crema|sour\s+cream|arroz|rice|carne|meat|asada|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|mayonesa|mayo|tortillas?\s+extra)\b/
+    /\b(?:lechuga|lettuce|tomate|tomato(?:es)?|queso|cheese|guacamole|aguacate|avocado|crema|sour\s+cream|arroz|rice|carne|meat|asada|pastor|pollo|chicken|carnitas|cabeza|lengua|buche|chorizo|mayonesa|mayo|tortillas?\s+extra|hielo|ice)\b/
   const effectiveCondiments = isPastPreparationStage
     ? condiments.filter((c) => !DISALLOWED_KITCHEN_PREP_AS_CONDIMENT_RE.test(foldAscii(c)))
     : condiments
   const droppedKitchenIngredientFromCondiments = isPastPreparationStage && effectiveCondiments.length < condiments.length
   const askedForItemModification =
-    modifications.length > 0 || requestType === 'item_modification' || droppedKitchenIngredientFromCondiments
+    !isThirdPartyPickupAuth &&
+    (modifications.length > 0 || requestType === 'item_modification' || droppedKitchenIngredientFromCondiments)
   let droppedItemModsDueToPrepared = false
   let effectiveModifications = modifications
   let effectiveRequestType = requestType
@@ -1046,16 +1114,18 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
   let updatedExisting = false
 
   if (existingRow) {
+    const existingCondimentsClean = (Array.isArray(existingRow.requested_condiments) ? existingRow.requested_condiments : []).filter(
+      (c: any) => !isPastPreparationStage || !DISALLOWED_KITCHEN_PREP_AS_CONDIMENT_RE.test(foldAscii(String(c || '')))
+    )
+    const existingModsClean = (Array.isArray(existingRow.item_modifications) ? existingRow.item_modifications : [])
+      .map((m: any) => normalizeItemModToSpanish(String(m || '')))
+      .filter(Boolean)
     const mergedCondiments = params.replaceCondiments
       ? dedupeStringArray(effectiveCondiments)
-      : dedupeStringArray([
-          ...(Array.isArray(existingRow.requested_condiments) ? existingRow.requested_condiments : []),
-          ...effectiveCondiments
-        ])
-    const mergedMods = dedupeStringArray([
-      ...(Array.isArray(existingRow.item_modifications) ? existingRow.item_modifications : []),
-      ...effectiveModifications
-    ])
+      : dedupeStringArray([...existingCondimentsClean, ...effectiveCondiments])
+    const mergedMods = droppedItemModsDueToPrepared
+      ? existingModsClean
+      : dedupeStringArray([...existingModsClean, ...effectiveModifications])
     const rebuiltSummaryEs = [
       mergedCondiments.length > 0 ? `Condimentos gratis: ${mergedCondiments.join(', ')}` : '',
       mergedMods.length > 0 ? `Modificación: ${mergedMods.join('; ')}` : ''
@@ -1068,10 +1138,12 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
     ]
       .filter(Boolean)
       .join(' | ')
-    const mergedSummaryEs = params.replaceCondiments
+    // Si se descartó un cambio de cocina/hielo en READY/PACKED_AND_SEALED, reconstruir el resumen limpio sin arrastrar el texto rechazado
+    const shouldRebuildSummaryCleanly = Boolean(params.replaceCondiments || droppedItemModsDueToPrepared)
+    const mergedSummaryEs = shouldRebuildSummaryCleanly
       ? rebuiltSummaryEs || effectiveSummaryEs
       : mergeNoteSummary(existingRow.note_summary_es, effectiveSummaryEs)
-    const mergedSummaryEn = params.replaceCondiments
+    const mergedSummaryEn = shouldRebuildSummaryCleanly
       ? rebuiltSummaryEn || effectiveSummaryEn || existingRow.note_summary_en
       : effectiveSummaryEn
         ? mergeNoteSummary(existingRow.note_summary_en, effectiveSummaryEn)
