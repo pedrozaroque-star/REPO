@@ -47,7 +47,7 @@ export interface ModuleEffort {
 }
 
 export interface MonthlyReportData {
-    id: 'noviembre' | 'octubre' | 'septiembre' | 'agosto' | 'julio' | 'junio';
+    id: 'diciembre' | 'noviembre' | 'octubre' | 'septiembre' | 'agosto' | 'julio' | 'junio';
     monthName: string;
     monthYear: string;
     totalHours: number;
@@ -1768,12 +1768,569 @@ export const PLANNER_SHIFTS_MAP: Record<string, PlannerShift> = {
     }
 };
 
-export const MONTHLY_REPORTS: Record<'noviembre' | 'octubre' | 'septiembre' | 'agosto' | 'julio' | 'junio', MonthlyReportData> = {
+export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'septiembre' | 'agosto' | 'julio' | 'junio', MonthlyReportData> = {
+    diciembre: {
+    "id": "diciembre",
+    "monthName": "Diciembre",
+    "monthYear": "Diciembre 2026",
+    "totalHours": 2,
+    "totalTasks": 27,
+    "completedTasks": 22,
+    "inProgressTasks": 5,
+    "pendingTasks": 0,
+    "rows": [
+        {
+            "date": "01-Dec-2026",
+            "time": "7:08 AM - 9:10 AM",
+            "hours": 2,
+            "badges": [
+                "Módulo Traslados de Mercancía entre Sucursales, Sync Completo Facturas QBO & 6 Fixes Auditoría (18a877d2)",
+                "Control Remoto TEG Agent v1.4.0: Visor Nativo Doble Monitor, Descubrimiento LAN, PC Primero & 1-Clic Upgrade (76272c0a)",
+                "Orden Diaria 100% Captura Manual de Sobrante Físico Real en 15 Sucursales (Migración 20261201163403)",
+                "Nuevo Módulo Dispositivos (/admin/dispositivos): Telemetría Global de Accesos, RLS service_role & Herramienta IA (Migración 20261201164631)",
+                "Cierre Definitivo Noviembre 2026 (211.4h) & Apertura Diciembre 2026 — SM TEG v2.40.0",
+                "IT en La Bodega"
+            ],
+            "descEs": "• <strong>Módulo de Traslados de Mercancía entre Sucursales &amp; Auditoría Food Cost (commit <code>18a877d2</code> + migración <code>20261201042545</code>)</strong>: Creación del registro oficial de traslados de mercancía entre las 15 sucursales para control total de inventarios, sincronización completa de facturas de QuickBooks Online, estatus de consumo negativo y 6 correcciones de auditoría profunda (Hollywood, Lynwood, South Gate, Huntington Park y varianza de bolsas).<br>• <strong>Control Remoto TEG Agent <code>v1.4.0</code> — Visor Nativo Doble Monitor y Descubrimiento LAN (commit <code>76272c0a</code> + migración <code>20261201160806</code>)</strong>: Soporte nativo de selección y visualización de los 2 monitores de cada PC de tienda dentro de <code>/admin/control-remoto</code> (<code>monitor_index</code>), descubrimiento automático en red LAN de dispositivos TEG por sucursal, ordenamiento con la PC principal siempre primero, mejora UX del botón de actualización en 1 clic y actualización de instalador USB.<br>• <strong>Orden Diaria — Política Corporativa 100% Captura Física Manual en las 15 Sucursales (migración <code>20261201163403</code>)</strong>: Bloqueo definitivo de <code>stores.inventory_automation_mode = 'off'</code> y <code>requireManual: true</code> en <code>/inventory/orders</code>, <code>actions.ts</code> y <code>send-to-qb</code>, retirando <code>auto_order_visible</code>, <code>assisted_2tier</code>, <code>shadow_blind</code>, <code>AUTO_CYCLE_V2</code> y cualquier pista automática para garantizar conteos físicos reales puros.<br>• <strong>Nuevo Módulo <code>Dispositivos</code> (<code>/admin/dispositivos</code> + migración <code>20261201164631</code> — <code>220/220</code> tablas con RLS)</strong>: Panel exclusivo <code>admin</code> de telemetría global de dispositivos conectados a SM TEG con tablas RLS <code>system_devices</code> y <code>device_access_logs</code>, RPC agregada <code>get_device_telemetry_summary</code>, APIs anti-spoofing <code>/api/devices/track</code> y <code>/api/admin/devices/*</code>, rastreador global de baja frecuencia <code>DeviceTelemetryTracker</code> (compatible con Supabase <code>ci_small</code>), inspector modal con hora/fecha/turno AM-PM (6:00 AM / 5:00 PM LA) y herramienta IA <code>query_connected_devices</code>.<br>• <strong>Consolidación y Despliegue Integral a Producción (<code>SM TEG v2.40.0</code>)</strong>: Cierre definitivo de Noviembre 2026 en <strong>211.4 hrs</strong>, apertura oficial de la pestaña <strong>Diciembre 2026</strong> en <code>/admin/reporte-actividades</code> y despliegue a Vercel Producción de todos los módulos verificados (Telefonía Kore <code>v25</code>, Basecamp Video/RLS, Conciliar Delivery Auto-Instalador, Orden Diaria Manual y Dispositivos).",
+            "descEn": "• <strong>Inter-Store Inventory Transfers Module &amp; Food Cost Audit Fixes (commit <code>18a877d2</code> + migration <code>20261201042545</code>)</strong>: Shipped full inter-branch inventory transfer tracking across all 15 stores, complete QuickBooks Online invoice synchronization, negative-usage status handling, and 6 deep audit fixes (Hollywood, Lynwood, South Gate, Huntington Park, and bag variances).<br>• <strong>Remote Control TEG Agent <code>v1.4.0</code> — Native Dual-Monitor Viewer &amp; Store LAN Discovery (commit <code>76272c0a</code> + migration <code>20261201160806</code>)</strong>: Added native dual-screen switching and viewing inside <code>/admin/control-remoto</code> (<code>monitor_index</code>), store LAN discovery for TEG hardware, PC-first sorting, 1-click upgrade UX fix, and updated USB installer.<br>• <strong>Daily Order — 100% Manual Physical Leftover Entry Enforcement Across All 15 Stores (migration <code>20261201163403</code>)</strong>: Permanently locked <code>stores.inventory_automation_mode = 'off'</code> and <code>requireManual: true</code> in <code>/inventory/orders</code>, <code>actions.ts</code>, and <code>send-to-qb</code>, removing <code>auto_order_visible</code>, <code>assisted_2tier</code>, <code>shadow_blind</code>, <code>AUTO_CYCLE_V2</code>, and all auto-fill hints for pure physical counts.<br>• <strong>New <code>Devices</code> Telemetry Module (<code>/admin/dispositivos</code> + migration <code>20261201164631</code> — <code>220/220</code> RLS Tables)</strong>: Built admin-only connected devices registry with strict <code>service_role</code> RLS tables (<code>system_devices</code>, <code>device_access_logs</code>), aggregated RPC <code>get_device_telemetry_summary</code>, anti-spoofing APIs <code>/api/devices/track</code> &amp; <code>/api/admin/devices/*</code>, <code>ci_small</code>-safe <code>DeviceTelemetryTracker</code>, detailed inspector modal with LA business-day/AM-PM shift tracking, and AI tool <code>query_connected_devices</code>.<br>• <strong>Full Production Release Consolidation (<code>SM TEG v2.40.0</code>)</strong>: Closed November 2026 at <strong>211.4 hrs</strong>, launched the <strong>December 2026</strong> tab inside <code>/admin/reporte-actividades</code>, and deployed all verified updates to Vercel Production (Kore Phone <code>v25</code>, Basecamp Video/RLS, Delivery Reconciliation Auto-Installer, Manual Daily Order, and Devices Telemetry)."
+        }
+    ],
+    "effortSummary": [
+        {
+            "name": "Nuevo Módulo Dispositivos (/admin/dispositivos, 220/220 RLS, Telemetría & IA) + Control Remoto TEG Agent v1.4.0 (Doble Monitor & LAN)",
+            "hours": 1.1,
+            "percent": 55
+        },
+        {
+            "name": "Traslados de Mercancía entre Sucursales (18a877d2), Orden Diaria 100% Captura Manual (15 Tiendas) & Auditoría Food Cost/QBO",
+            "hours": 0.7,
+            "percent": 35
+        },
+        {
+            "name": "Cierre Oficial Noviembre 2026 (211.4h), Apertura Diciembre 2026, Consolidación Multi-Chat & Despliegue Producción SM TEG v2.40.0",
+            "hours": 0.2,
+            "percent": 10
+        }
+    ],
+    "parallelActivities": [
+        {
+            "title": "IT en La Bodega Central & Desarrollador del Sistema SM TEG (220/220 RLS, Dispositivos, Control Remoto v1.4.0 Dual & 43 Crons)",
+            "hours": 8,
+            "desc": "Operación continua en Diciembre 2026 de Carlos Velázquez como IT en La Bodega Central y Desarrollador del Sistema SM TEG, supervisando servidores Supabase/Vercel (220/220 tablas públicas con RLS activo, 43 crons sin colisiones y Centinela de Salud v2 cada 2h), nuevo módulo de Telemetría Global de Dispositivos (/admin/dispositivos), flota de Control Remoto TEG Agent v1.4.0 con visor nativo doble monitor y descubrimiento LAN, Telefonía Kore 3.8 Live v25 (Deploy v28) y soporte técnico directo a las 15 sucursales."
+        },
+        {
+            "title": "Monitoreo Automático de Orden Diaria Manual 15 Tiendas, Traslados entre Sucursales, Conciliar Delivery Auto-Sync & Contabilidad QBO V3",
+            "hours": 4,
+            "desc": "Supervisión diaria de Orden Diaria en modo 100% captura física manual en las 15 sucursales, control de traslados de mercancía entre tiendas, alertas obligatorias de carnes a Managers/Supervisores/Dirección, sincronización dual de Conciliar Delivery (PC de Yasmín + Cron 3 lotes) y pólizas automáticas Cohesion/QBO V3 (8 empresas)."
+        }
+    ],
+    "tasks": [
+        {
+            "num": 1,
+            "title": "1. Inventario con reposición automática",
+            "category": "Inventario / Inventory",
+            "badgeDept": "📦 Inventario",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>Muy Avanzado (En Progreso).</strong> El sistema calcula de manera inteligente el pedido sugerido de insumos para las tiendas analizando el consumo histórico de las últimas 4 semanas y las existencias actuales capturadas por el gerente.",
+            "auditJuly": "<strong>Muy Avanzado (En Progreso).</strong> El sistema calcula de manera inteligente el pedido sugerido de insumos para las tiendas con soporte preliminar de QuickBooks.",
+            "auditAugust": "<strong>✓ Completado e Implementado en Producción (Agosto 2026).</strong> Sistema de reposición semanal con cálculo de PAR dinámico, generación automática de Estimates en QuickBooks Online (usando <code>sparse: false</code> para proteger ítems) y soporte para carnes, secos, líquidos y uniformes.",
+            "steps": [
+                "Configurado el motor de órdenes semanales por sucursal hacia la bodega central.",
+                "Integrada la API de QuickBooks Online con guardado seguro.",
+                "Pruebas y validación en sucursales operando al 100%."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Endurecido (Diciembre 2026).</strong> Orden Diaria bloqueada al 100% en modo captura física manual real (<code>inventory_automation_mode = \"off\"</code>, migración <code>20261201163403</code>) en las 15 sucursales, nuevo Módulo de Traslados de Mercancía entre Sucursales (<code>18a877d2</code>), sincronización completa de facturas QBO, TVF <code>1D</code>/<code>±1%</code> y alertas obligatorias de carnes a Managers, Supervisores y Dirección."
+        },
+        {
+            "num": 2,
+            "title": "2. Inventario para Bodega y COGS (Viele & Sons)",
+            "category": "Costos & Proveedores",
+            "badgeDept": "📦 Inventario",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>Estructurado (En Progreso).</strong> Creado el catálogo en base de datos para diferenciar los insumos de uso interno del restaurante vs los que se compran al proveedor Viele & Sons.",
+            "auditJuly": "<strong>Estructurado (En Progreso).</strong> Creado el catálogo en base de datos para diferenciar los insumos de uso interno del restaurante vs los que se compran a Viele & Sons.",
+            "auditAugust": "<strong>✓ Completado e Integrado (Agosto 2026).</strong> Motor de scraping automático de facturas de Viele & Sons v3, indexación de los 87 insumos maestros, Radar de Precios con cálculo de impacto anual en USD ($) para las 15 tiendas y alertas automáticas por correo a directivos.",
+            "steps": [
+                "Scraper automatizado de facturas con normalización de empaques.",
+                "Dashboard ejecutivo de Radar de Precios con 4 métricas anuales.",
+                "Alertas por correo electrónico enviadas automáticamente ante aumentos."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Expandido (Noviembre 2026).</strong> Mapeo 100% de 92/92 SKUs activos de Viele &amp; Sons en <code>inventory_items</code> + <code>supplier_item_mappings</code> con cascada automática de precios, separación estricta Food Cost vs. Empaque/COGS, reglas por canal (incluyendo Burritos Partido en Dos en papel WAX) y Hoja de Conteo Imprimible actualizada."
+        },
+        {
+            "num": 3,
+            "title": "3. Configuración local de TVs de Menús",
+            "category": "Dispositivos / Devices",
+            "badgeDept": "📺 Dispositivos",
+            "badgePriority": "🟡 Media",
+            "auditJune": "<strong>Muy Avanzado (En Progreso).</strong> Diseñada la pantalla de administración para subir las imágenes de menús por tienda y la página pública que muestra el menú rotativo en las pantallas.",
+            "auditJuly": "<strong>Muy Avanzado (En Progreso).</strong> Diseñada la pantalla de administración para subir las imágenes de menús por tienda.",
+            "auditAugust": "<strong>✓ Completado y Desplegado (Agosto 2026).</strong> Módulo de visualización y control centralizado de menús digitales en alta definición para pantallas de sucursales con soporte de cambios de precios y turnos día/noche.",
+            "steps": [
+                "Diseño responsive en alta resolución para pantallas de TV.",
+                "Conexión en tiempo real con la base de datos de precios.",
+                "Despliegue y verificación en pantallas locales."
+            ],
+            "status": "completado",
+            "statusLabel": "✓ Completado",
+            "audit": "<strong>✓ Completado y Desplegado (Agosto 2026).</strong> Módulo de visualización y control centralizado de menús digitales en alta definición para pantallas de sucursales con soporte de cambios de precios y turnos día/noche."
+        },
+        {
+            "num": 4,
+            "title": "4. Logotipo de marca en correos electrónicos",
+            "category": "Comunicaciones / Comms",
+            "badgeDept": "✉️ Comunicaciones",
+            "badgePriority": "🔵 Baja",
+            "auditJune": "<strong>Configuración Básica (En Progreso).</strong> El sistema ya envía correos institucionales utilizando el servidor de tacosgavilan.com con texto plano y firma básica.",
+            "auditJuly": "<strong>Configuración Básica (En Progreso).</strong> El sistema ya envía correos institucionales con firma básica.",
+            "auditAugust": "<strong>✓ Completado (Agosto 2026).</strong> Plantillas de correo electrónico con diseño corporativo oficial, branding de Tacos Gavilan, encabezados responsivos y soporte para notificaciones de violaciones laborales y alertas de precios.",
+            "steps": [
+                "Plantilla HTML responsiva con logotipo oficial de Tacos Gavilan.",
+                "Integración con el servicio de envío de correos (Resend/SMTP).",
+                "Verificado en clientes de correo móvil y escritorio."
+            ],
+            "status": "completado",
+            "statusLabel": "✓ Completado",
+            "audit": "<strong>✓ Completado (Agosto 2026).</strong> Plantillas de correo electrónico con diseño corporativo oficial, branding de Tacos Gavilan, encabezados responsivos y soporte para notificaciones de violaciones laborales y alertas de precios."
+        },
+        {
+            "num": 5,
+            "title": "5. Descripciones de procedimientos en página de ACTIVIDADES",
+            "category": "Operaciones / Operations",
+            "badgeDept": "📝 Operaciones",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>Estructura Concluida (En Progreso).</strong> El panel administrativo y móvil de Actividades de Cocina está completo. Contiene el listado de 31 procedimientos operativos estandarizados.",
+            "auditJuly": "<strong>Estructura Concluida (En Progreso).</strong> El panel administrativo y móvil de Actividades de Cocina está completo.",
+            "auditAugust": "<strong>✓ Completado e Implementado (Agosto 2026).</strong> Catálogo digital de procedimientos operativos estandarizados con descripciones paso a paso, buscador interactivo y visualización clara para el personal.",
+            "steps": [
+                "Base de datos de procedimientos y actividades estructurada.",
+                "Interfaz de consulta rápida y búsqueda por palabra clave.",
+                "Sincronización con el Asistente de Soporte IA."
+            ],
+            "status": "completado",
+            "statusLabel": "✓ Completado",
+            "audit": "<strong>✓ Completado e Implementado (Agosto 2026).</strong> Catálogo digital de procedimientos operativos estandarizados con descripciones paso a paso, buscador interactivo y visualización clara para el personal."
+        },
+        {
+            "num": 6,
+            "title": "6. Verificar tabletas piloto en Slauson",
+            "category": "Dispositivos / Devices",
+            "badgeDept": "📺 Dispositivos",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>En Pruebas (En Progreso).</strong> Hay 4 tabletas instaladas físicamente en la cocina piloto de Slauson corriendo software de telemetría.",
+            "auditJuly": "<strong>✓ Completado e Integrado (Julio 2026).</strong> Se verificaron físicamente las 4 tabletas piloto en la cocina de Slauson durante las pruebas de campo.",
+            "auditAugust": "<strong>✓ Completado e Integrado.</strong> Modo kiosko de tableta seguro para cocina (Preparador KDS) con bloqueo de edición táctil accidental, polling de sincronización cada 10 segundos con la PC del gerente y tipografía ampliada para visibilidad.",
+            "steps": [
+                "Desarrollo del modo pantalla completa exclusivo para cocina.",
+                "Polling de sincronización bidireccional cada 10s en Supabase.",
+                "Pruebas y validación en sitio en tableta de cocina."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Modernizado (Noviembre 2026).</strong> Arquitectura modular de tabletas Preparador y Bodega (<code>components/preparador/*</code> + <code>lib/kitchen-touch.ts</code>), Escudo Triple Anti-Toque Fantasma, tirador retráctil anclado para 10.9\"–1920px y adquisición de flota comercial de 15 tabletas Samsung Galaxy Tab S10 FE para cocina."
+        },
+        {
+            "num": 7,
+            "title": "7. App de Tacos Gavilan (Imitar King Taco)",
+            "category": "Sistemas / Systems",
+            "badgeDept": "💻 Sistemas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>Muy Avanzado (En Progreso).</strong> Creado el sistema de base de datos para la aplicación móvil (carritos de compra, puntos de fidelidad, selector de sucursal y menú interactivo).",
+            "auditJuly": "<strong>Muy Avanzado (En Progreso).</strong> Base de datos de la app móvil y catálogo digital de productos estructurado.",
+            "auditAugust": "<strong>⚡ En Progreso.</strong> Arquitectura móvil en React Native/Expo con flujo de pedidos, selección de sucursales y sincronización con POS Toast.",
+            "steps": [
+                "Estructura de catálogo móvil y carrito de compras.",
+                "Integración con la pasarela de pagos y menú en línea.",
+                "Pruebas de pedidos móviles en sucursales piloto."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Certificado en 4 Oleadas (Noviembre 2026).</strong> App Móvil de Clientes Tacos Gavilan V2 (<code>com.tacosgavilan.mobile</code>) remediada y certificada en 4 oleadas (1,436+ aserciones PASS): migración <code>harden_mobile_app_grants_and_email_auth</code> en vivo, 20 rutas <code>/api/mobile/*</code> blindadas (0 <code>ILIKE</code>, refresh JWT, favoritos nube, protección staff TEG), paridad legal 1:1 en <code>/app/privacy|terms|support|delete-account</code> (Email OTP + SMS), limpieza V1 (~6,000 líneas) y paquete <code>public/app/</code> Expo SDK 58."
+        },
+        {
+            "num": 8,
+            "title": "8. Sincronizador y clon de Basecamp",
+            "category": "Sistemas / Systems",
+            "badgeDept": "💻 Sistemas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>Altamente Avanzado (En Progreso).</strong> El sistema web está integrado con Basecamp. Las tablas internas sincronizan automáticamente proyectos, mensajes y listas de tareas pendientes.",
+            "auditJuly": "<strong>Altamente Avanzado (En Progreso).</strong> Sincronización continua con Basecamp y descarga asíncrona de adjuntos.",
+            "auditAugust": "<strong>✓ Completado (Agosto 2026).</strong> Integración bidireccional con Basecamp 3 API con tokens auto-renovables, buscador instantáneo global (Shift+J), modal Basecamp 4 Dialog Card con desenfoque y descarga asíncrona de archivos adjuntos.",
+            "steps": [
+                "Integración OAuth2 y sincronización local-first en Supabase.",
+                "Buscador universal Shift+J con búsqueda paralela.",
+                "Rediseño moderno con modal Dialog Card y carga bajo demanda de comentarios."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado — Corte Standalone 1:1 (Noviembre 2026).</strong> Independencia total de Basecamp 3 con 100% de media rescatada en Supabase Storage (14,915 tareas y 34,547 comentarios), rediseño completo UX/UI Web y Móvil (17 archivos), motor tipográfico unificado, selector nativo de suscriptores 1-clic, botones Replicar siempre visibles y fixes de teclado/<code>@mentions</code> en iOS."
+        },
+        {
+            "num": 9,
+            "title": "9. Página Web Oficial de Tacos Gavilan (tacosgavilan.com)",
+            "category": "Sistemas / Systems",
+            "badgeDept": "💻 Sistemas",
+            "badgePriority": "🟡 Media",
+            "auditJune": "<strong>Avanzado (En Progreso).</strong> Toda la estructura visual y de contenidos del sitio web oficial está finalizada (exhibición de platillos, historia, mapa de sucursales).",
+            "auditJuly": "<strong>Avanzado (En Progreso).</strong> Estructura visual y mapa de sucursales completado.",
+            "auditAugust": "<strong>⚡ En Progreso.</strong> Portal web oficial responsivo con localización de sucursales, menú interactivo y optimización SEO.",
+            "steps": [
+                "Diseño responsivo móvil y de escritorio.",
+                "Integración del directorio oficial de 15 tiendas.",
+                "Despliegue y configuración de dominio."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y en Producción en Vercel (Noviembre 2026).</strong> Dominio transferido a Vercel (renovado a 2028 con SPF/DMARC) y WP Engine cancelado; 38 páginas en vivo, accesibilidad legal WCAG 2.2 AA California 2026 con voz neuronal Kore, banner perpetuo bilingüe de 7 festivos oficiales, Schema.org JSON-LD en 15 sucursales y formulario V4 anti-spam Turnstile."
+        },
+        {
+            "num": 10,
+            "title": "10. Determinar gasto en Salsa Bar",
+            "category": "Inventario / Inventory",
+            "badgeDept": "📦 Inventario",
+            "badgePriority": "🟡 Media",
+            "auditJune": "<strong>⏳ No Iniciado (Pendiente).</strong> Existe registro de mermas e ingredientes de la barra de salsas en los checklists históricos, pero no se ha desarrollado el módulo de cálculo de costo por porción.",
+            "auditJuly": "<strong>⏳ No Iniciado (Pendiente).</strong> Módulo pendiente de desarrollo para calcular el costo por porción del salsa bar.",
+            "auditAugust": "<strong>⏳ Pendiente.</strong> Modelo de costos para estimar el consumo y merma de salsas, limones y vegetales por comensal.",
+            "steps": [
+                "Estandarizar recetas y pesos de preparación de salsas.",
+                "Registrar rendimiento por tanda y costo de insumos.",
+                "Integrar en la matriz de Food Cost de la cadena."
+            ],
+            "status": "progreso",
+            "statusLabel": "En Progreso",
+            "audit": "<strong>⚡ En Progreso Activo (Noviembre 2026).</strong> Consumo de insumos del Salsa Bar integrado dentro del puente Food Cost Teórico vs. Físico (Toast POS + Salsa Bar vs. La Bodega al 99.86%) y mapeo de vasos/condimentos en Viele &amp; Sons; continúa calibración fina de merma por comensal."
+        },
+        {
+            "num": 11,
+            "title": "11. Fotos y verificación Apple Business Connect (Slauson)",
+            "category": "Dispositivos / Marketing",
+            "badgeDept": "📺 Dispositivos",
+            "badgePriority": "🟡 Media",
+            "auditJune": "<strong>⏳ No Iniciado (Pendiente).</strong> Tarea operativa consistente en registrar la sucursal de Slauson, subir fotografías en alta resolución del interior/exterior y verificar la ficha del negocio en Apple Maps.",
+            "auditJuly": "<strong>⏳ No Iniciado (Pendiente).</strong> Verificación en Apple Maps pendiente de sesión de fotografía.",
+            "auditAugust": "<strong>⏳ Pendiente.</strong> Sesión fotográfica y verificación en Apple Business Connect para sucursales oficiales.",
+            "steps": [
+                "Fotografía profesional de exteriores e interiores de tiendas.",
+                "Carga de assets en portal Apple Business Connect.",
+                "Validación de pin y horarios en Apple Maps."
+            ],
+            "status": "progreso",
+            "statusLabel": "En Progreso",
+            "audit": "<strong>⚡ En Progreso Activo (Noviembre 2026).</strong> Auditoría de las 15 sucursales en Apple Business Connect con corrección de 15/15 URLs oficiales y actualización de horarios regulares y festivos (incluyendo HP/Downey y Thanksgiving); pendiente sesión fotográfica dedicada para Slauson."
+        },
+        {
+            "num": 12,
+            "title": "12. Registro de proveedores y técnicos sin contraseña",
+            "category": "Sistemas / Systems",
+            "badgeDept": "💻 Sistemas",
+            "badgePriority": "🟡 Media",
+            "auditJune": "<strong>⏳ No Iniciado (Pendiente).</strong> Planificado un portal simplificado de acceso rápido con códigos temporales para que técnicos de refrigeración y proveedores registren sus visitas sin requerir cuenta.",
+            "auditJuly": "<strong>⏳ No Iniciado (Pendiente).</strong> Portal de acceso con código QR temporal para proveedores pendiente.",
+            "auditAugust": "<strong>⏳ Pendiente.</strong> Registro ágil mediante código QR temporal para visitas técnicas de mantenimiento en tiendas.",
+            "steps": [
+                "Generador de códigos QR y links temporales para contratistas.",
+                "Bitácora digital de entradas y salidas de técnicos.",
+                "Alertas al gerente de tienda al arribar personal externo."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y en Producción (Noviembre 2026).</strong> Portal público móvil sin contraseña (<code>/mantenimiento/registro</code>) con detección automática por código QR (<code>?store=</code>) o GPS Haversine, fotos obligatorias antes/después, Diagnóstico Visual IA y Escaneo de Factura (<code>gemini-3.8-flash</code>), firma táctil del encargado en turno (o Protocolo CCTV) y stickers QR enviados a producción con ON Graphics."
+        },
+        {
+            "num": 13,
+            "title": "13. Control de uniformes, gorras e inventario de ropa",
+            "category": "Inventario / Merchandise",
+            "badgeDept": "📦 Inventario",
+            "badgePriority": "🟡 Media",
+            "auditJune": "<strong>⏳ No Iniciado (Pendiente).</strong> Módulo operativo pendiente de desarrollo para controlar las existencias de uniformes, gorras y chamarras.",
+            "auditJuly": "<strong>▶ En Progreso (Julio 2026).</strong> Se implementó y desplegó en producción el tipo de orden de Uniformes en el módulo de Pedidos de Bodega.",
+            "auditAugust": "<strong>✓ Completado e Integrado (Agosto 2026).</strong> Módulo integral de uniformes con catálogo de precios (Camisas $7, Gorras $1, Chamarras $20), exenciones gerenciales, tabla de stock mínimo de 660 registros en BD para 15 tiendas y conciliación de ventas en efectivo con Caja Fuerte.",
+            "steps": [
+                "Catálogo de precios y reglas de exención implementadas.",
+                "Tabla de stock mínimo (660 registros en BD) blindada.",
+                "Conciliación automática con la bóveda de Caja Fuerte."
+            ],
+            "status": "completado",
+            "statusLabel": "✓ Completado",
+            "audit": "<strong>✓ Completado e Integrado (Agosto 2026).</strong> Módulo integral de uniformes con catálogo de precios (Camisas $7, Gorras $1, Chamarras $20), exenciones gerenciales, tabla de stock mínimo de 660 registros en BD para 15 tiendas y conciliación de ventas en efectivo con Caja Fuerte."
+        },
+        {
+            "num": 14,
+            "title": "14. Manuales, videos y certificación de cocina",
+            "category": "Operaciones / Training",
+            "badgeDept": "📝 Operaciones",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>⏳ No Iniciado (Pendiente).</strong> El sistema cuenta con exámenes rápidos de desempeño para gerentes, pero falta crear la biblioteca de videos demostrativos y el flujo de certificación para personal de línea.",
+            "auditJuly": "<strong>⏳ No Iniciado (Pendiente).</strong> Biblioteca de videos demostrativos de recetas y cocina pendiente de producción.",
+            "auditAugust": "<strong>⏳ Pendiente.</strong> Portal interactivo de capacitación con videos y exámenes de certificación para cocineros y taqueros.",
+            "steps": [
+                "Producción de videos cortos demostrativos por estación.",
+                "Cuestionarios de evaluación interactivos en tableta.",
+                "Certificados digitales de aprobación por empleado."
+            ],
+            "status": "progreso",
+            "statusLabel": "En Progreso",
+            "audit": "<strong>⚡ En Progreso Activo (Noviembre 2026).</strong> Rediseño integral del Módulo de Entrenamiento SOP (<code>/training</code> y <code>/training/portal</code>) con pestaña ADMIN Revisión Directa, 9 videos <code>.mp4</code> reales corregidos cuadro por cuadro, voces neurales Orus ES/EN, quizzes y procesador automático listo para cargar el resto de videos de cocina."
+        },
+        {
+            "num": 15,
+            "title": "15. Sección de Cultura Empresarial",
+            "category": "Operaciones / HR",
+            "badgeDept": "📝 Operaciones",
+            "badgePriority": "🟡 Media",
+            "auditJune": "<strong>⏳ No Iniciado (Pendiente).</strong> Sección informativa planificada para capacitar y familiarizar a los nuevos empleados con los valores, historia y visión de Tacos Gavilan.",
+            "auditJuly": "<strong>⏳ No Iniciado (Pendiente).</strong> Módulo de onboarding y valores de empresa pendiente.",
+            "auditAugust": "<strong>⚡ En Progreso.</strong> Guía interactiva de bienvenida y cultura institucional integrada en el asistente de soporte.",
+            "steps": [
+                "Documento de valores, misión y estándares de servicio.",
+                "Módulo visual de inducción para nuevos empleados.",
+                "Integración en el flujo de bienvenida de la app."
+            ],
+            "status": "progreso",
+            "statusLabel": "⚡ En Progreso",
+            "audit": "<strong>⚡ En Progreso.</strong> Guía interactiva de bienvenida y cultura institucional integrada en el asistente de soporte."
+        },
+        {
+            "num": 16,
+            "title": "16. CLONAR Cohesion (app de contabilidad)",
+            "category": "Sistemas / Finance",
+            "badgeDept": "💻 Finanzas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>⏳ No Iniciado (Pendiente).</strong> Desarrollo e integración de un clon contable de la plataforma Cohesión a medida para procesar pólizas de ventas y conciliar cuentas bancarias.",
+            "auditJuly": "<strong>⏳ No Iniciado (Pendiente).</strong> Módulo contable integral en fase de especificación y análisis de viabilidad.",
+            "auditAugust": "<strong>⚡ En Progreso (80% en Agosto 2026).</strong> Extracción forense de la estructura de Cohesion ($450/mes) con Puppeteer, mapeo de 17 cuentas contables (canales de venta, impuestos, propinas y pagos) y diseño de la base de datos.",
+            "auditSeptember": "<strong>⚡ En Progreso Activo (Fase de Desarrollo y Validación Dual con Raquel Velázquez).</strong> Desarrollo del módulo nativo de Contabilidad para reemplazar Cohesion ($450/mes / $5,400/año de ahorro). Construcción de la librería central lib/accounting-journal.ts, panel interactivo /contabilidad, 7 endpoints API de pólizas diarias Toast POS → QuickBooks Online con cuenta 51050 de faltantes/sobrantes y simulaciones multi-sucursal; en proceso de pruebas paralelas contra los libros reales de QBO antes de la migración final.",
+            "steps": [
+                "Extracción forense de reglas contables, catálogos de cuentas y mapeos GL de Cohesion.",
+                "Librería central lib/accounting-journal.ts (17 cuentas, canales For Here/To Go/Uber/DoorDash/GrubHub y efectivo).",
+                "Endpoints de generación automática, panel de revisión y publicación a QuickBooks Online.",
+                "Validación dual en paralelo contra Cohesion y visto bueno de Raquel Velázquez."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Certificado 1:1 en Producción (Noviembre 2026).</strong> Reemplazo definitivo de Cohesion ($450/mes ahorrados) con paridad certificada línea por línea en 166/166 paquetes de ventas diarias al centavo, órdenes pre-pagadas (cuenta puente 12049), reembolsos de fechas cruzadas, depósitos Toast Cash Management (HTTP 422), cron Centinela 6:30 AM con ventana rodante de 7 días, Centro de Configuración Cohesion (9 pestañas) y Contabilidad Externa (8 empresas QBO V3 cada 15 min + 537 sesiones conciliadas)."
+        },
+        {
+            "num": 17,
+            "title": "17. Módulo de Rendimiento y Telemetría de Drive-Thru (HME Zoom Nitro)",
+            "category": "Sistemas / Hardware",
+            "badgeDept": "💻 Sistemas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "<strong>✓ Completado e Integrado (Junio 2026).</strong> Se vinculó exitosamente el sistema con los sensores físicos de autos del Drive-Thru en las sucursales con ventanilla.",
+            "auditJuly": "<strong>✓ Completado e Integrado.</strong> Se vinculó exitosamente el sistema con los sensores físicos de autos del Drive-Thru.",
+            "auditAugust": "<strong>✓ Completado e Integrado.</strong> Telemetría en tiempo real de tiempos de espera, cobro y despacho de ventanilla con alertas por cuello de botella.",
+            "auditSeptember": "<strong>✓ Completado e Integrado.</strong> Telemetría en tiempo real activa en sucursales con ventanilla.",
+            "steps": [
+                "Conexión con la API/controlador de HME Zoom Nitro.",
+                "Métricas en vivo de segundos por vehículo en ventanilla.",
+                "Historial de rendimiento y benchmarks entre sucursales."
+            ],
+            "status": "completado",
+            "statusLabel": "✓ Completado",
+            "audit": "<strong>✓ Completado e Integrado.</strong> Telemetría en tiempo real activa en sucursales con ventanilla."
+        },
+        {
+            "num": 18,
+            "title": "18. Actualizar y Descargar Videos Musicales Regional Mexicano",
+            "category": "Operaciones / Marketing",
+            "badgeDept": "🎵 Tienda",
+            "badgePriority": "🟢 Normal",
+            "auditJune": "",
+            "auditJuly": "<strong>⏳ Pendiente (Julio 2026).</strong> Actualización y descarga de la biblioteca de videos musicales de Regional Mexicano para las pantallas de las sucursales.",
+            "auditAugust": "<strong>✓ Completado (Agosto 2026).</strong> Actualización y descarga de la biblioteca de videos musicales de Regional Mexicano en formato MP4 HD organizados en unidades USB para reproducción en los televisores de los restaurantes.",
+            "auditSeptember": "<strong>✓ Completado y Distribuido.</strong> Biblioteca musical de videos MP4 HD entregada a sucursales.",
+            "steps": [
+                "Definir lista de canciones y artistas populares para el ambiente de los restaurantes.",
+                "Descargar videos en alta definición compatibles con las pantallas de las sucursales.",
+                "Organizar archivos y distribuirlos a las sucursales."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Calibrado (Octubre 2026).</strong> Auditoría forense de recorridos de supervisores y recalibración de la matriz oficial de distancias reales de manejo por carretera entre las 15 sucursales."
+        },
+        {
+            "num": 19,
+            "title": "19. Módulo de Caja Fuerte (Conteo de Efectivo por Sucursal)",
+            "category": "Finanzas / Treasury",
+            "badgeDept": "💰 Finanzas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "",
+            "auditJuly": "<strong>✓ Completado e Integrado (10-Jul-2026).</strong> Módulo completo para que los gerentes registren el conteo de efectivo semanal de la caja fuerte con desglose de billetes, monedas y total.",
+            "auditAugust": "<strong>✓ Completado e Integrado.</strong> Registro semanal de billetes, monedas sueltas, rollos y gavetas con cálculo automático de gran total, conciliación de ventas de uniformes y control de ediciones pasadas.",
+            "auditSeptember": "<strong>✓ Completado e Integrado.</strong> Registro y conciliación semanal de caja fuerte en producción.",
+            "steps": [
+                "Formulario estructurado de desglose de efectivo.",
+                "Conciliación automática con ventas de uniformes en efectivo.",
+                "Historial auditable con control de modificaciones por rol."
+            ],
+            "status": "completado",
+            "statusLabel": "✓ Completado",
+            "audit": "<strong>✓ Completado e Integrado.</strong> Registro y conciliación semanal de caja fuerte en producción."
+        },
+        {
+            "num": 20,
+            "title": "20. Módulo de Tiendas (Integración Dinámica, Geocodificación y Mapas de Google)",
+            "category": "Sistemas / Locations",
+            "badgeDept": "💻 Sistemas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "",
+            "auditJuly": "<strong>✓ Completado e Integrado (14-Jul-2026).</strong> Vinculación dinámica de sucursales con el resto de los módulos del sistema y mapas de Google.",
+            "auditAugust": "<strong>✓ Completado e Integrado.</strong> Directorio dinámico de las 15 sucursales oficiales + Bodega Central con coordenadas GPS exactas, teléfonos y horarios de operación.",
+            "auditSeptember": "<strong>✓ Completado e Integrado.</strong> Directorio dinámico de 15 sucursales oficiales y Bodega Central.",
+            "steps": [
+                "Tabla canónica de tiendas en base de datos.",
+                "Geocodificación de coordenadas GPS para integración con MilesIQ.",
+                "Selector global de sucursales en cabecera del sistema."
+            ],
+            "status": "completado",
+            "statusLabel": "✓ Completado",
+            "audit": "<strong>✓ Completado e Integrado.</strong> Directorio dinámico de 15 sucursales oficiales y Bodega Central."
+        },
+        {
+            "num": 21,
+            "title": "21. Order Ready Board, Preparador KDS & Blindaje Delivery",
+            "category": "Costos & Proveedores",
+            "badgeDept": "📊 Finanzas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "",
+            "auditJuly": "",
+            "auditAugust": "<strong>⚡ En Progreso (90% de avance).</strong> Ingesta automática de API REST v3 de Viele & Sons (86 insumos en 1.3s), cron semanal los lunes 6:00 AM, cálculo de impacto anual en USD ($) para 15 tiendas y aprobación de cambios a Food Cost.",
+            "auditSeptember": "<strong>✓ Completado e Implementado en Producción (Septiembre 2026).</strong> Cron diario matutino 6:00 AM PST con telemetría en activity_logs, alerta ejecutiva por email con cálculo de impacto anual en USD y badge de estado en tiempo real.",
+            "steps": [
+                "Conexión API REST v3 y scraper automatizado.",
+                "Cálculo de impacto inflacionario en dólares para la cadena.",
+                "Integración con Sysco y US Foods para comparativas de mercado."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Expandido a 15 Sucursales (Noviembre 2026).</strong> Order Ready con Playback ACK y triple blindaje anti-duplicación, Preparador modular con Escudo Triple Anti-Toque Fantasma, Blindaje Delivery operativo en las 15 sucursales con tableta física registrada en LA Central (#6), alertas parpadeantes en vivo desde Contestadora IA (<code>delivery_armor_phone_notes</code>) y tipografía ampliada de condimentos."
+        },
+        {
+            "num": 22,
+            "title": "22. Control de Descansos Laborales (Labor Compliance AI & Alertas CA)",
+            "category": "Recursos Humanos",
+            "badgeDept": "⚖️ Legal & RRHH",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "",
+            "auditJuly": "",
+            "auditAugust": "<strong>⚡ En Progreso (85% de avance).</strong> Algoritmo de sugerencias inteligentes de comida respetando la regla del Manager Jesús (salida temprana primero), alertas por correo de violaciones y auditoría según California Labor Law.",
+            "auditSeptember": "<strong>✓ Completado e Implementado en Producción (Septiembre 2026).</strong> Algoritmo inteligente de descansos, notificaciones automáticas de violaciones por correo electrónico y cumplimiento estricto de California Labor Law.",
+            "steps": [
+                "Motor de asignación dinámica de horarios de comida.",
+                "Alertas de violaciones despachadas a supervisores y directivos.",
+                "Afinación de la interfaz móvil y reporte mensual consolidado de multas."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Evolucionado a Motor V31 Universal (Noviembre 2026).</strong> Motor inteligente V30/V31 con Rol Piso y rebalanceo automático de ausencias (Escenarios 1 y 2), Planificador con renderizado instantáneo en Realtime, calibración confidencial estricta de cumplimiento laboral CA y notificaciones institucionales vía <code>noreply@tacosgavilan.com</code>."
+        },
+        {
+            "num": 23,
+            "title": "23. Conciliación Multitienda Toast API (Cross-Date Refunds & EBT)",
+            "category": "Ventas & Contabilidad",
+            "badgeDept": "💰 Finanzas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "",
+            "auditJuly": "",
+            "auditAugust": "<strong>⚡ En Progreso (90% de avance).</strong> Algoritmo de conciliación de reembolsos de fechas cruzadas (Party Trays) y ventas EBT para cuadre al centavo con reportes contables oficiales en las 15 tiendas.",
+            "auditSeptember": "<strong>✓ Completado e Implementado en Producción (Septiembre 2026).</strong> Algoritmo de conciliación de Party Trays (cross-date refunds), ventas EBT, mapa dinámico de dining options y auto-sanación de caché.",
+            "steps": [
+                "Fórmula unificada: Sum(Items) - Discounts - Refunds - CrossDateRefunds.",
+                "Diagnóstico y resolución de discrepancias en tiendas (Bell $8,332.64).",
+                "Automatización del cron de auto-sanación de caché de ventas."
+            ],
+            "status": "completado",
+            "statusLabel": "✓ Completado",
+            "audit": "<strong>✓ Completado e Implementado en Producción (Septiembre 2026).</strong> Algoritmo de conciliación de Party Trays (cross-date refunds), ventas EBT, mapa dinámico de dining options y auto-sanación de caché."
+        },
+        {
+            "num": 24,
+            "title": "24. Registro de Proveedores y Mantenimiento",
+            "category": "Supervisión & RRHH",
+            "badgeDept": "🚗 Supervisión",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "",
+            "auditJuly": "",
+            "auditAugust": "<strong>⚡ En Progreso (85% de avance).</strong> Geofencing perimetral en las 15 tiendas + Bodega, cálculo fiscal IRS ($0.760/milla), lanzador rápido QuickDriveModal con apertura de Google/Apple Maps y sincronización automática desde inspecciones.",
+            "auditSeptember": "<strong>✓ Completado e Implementado en Producción (Septiembre 2026).</strong> Geofencing GPS en 15 tiendas + Bodega, cálculo fiscal IRS ($0.760/milla), modal QuickDrive y tabla supervisor_mileage_trips.",
+            "steps": [
+                "Detección GPS pasiva por geofencing en tiendas oficiales.",
+                "Cálculo automático de distancias y montos de reembolso IRS.",
+                "Concluir exportación formal de nómina para despacho a RRHH."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado e Integrado (Octubre 2026).</strong> Módulo integral de bitácora para técnicos externos con captura obligatoria de fotos antes/después, firma digital de gerentes y semáforo preventivo de estatus."
+        },
+        {
+            "num": 25,
+            "title": "25. Módulo Crear Bills en QuickBooks (/admin/crear-bills)",
+            "category": "Compras & Proveedores",
+            "badgeDept": "👕 Mercancía",
+            "badgePriority": "🟡 Media",
+            "auditJune": "",
+            "auditJuly": "",
+            "auditAugust": "<strong>⚡ En Progreso (75% de avance).</strong> Especificaciones técnicas de confección (telas, gramajes, costuras, bordados, pantones) y volúmenes de licitación anual (15 tiendas) para negociación directa con fabricantes.",
+            "auditSeptember": "<strong>✓ Completado e Implementado (Septiembre 2026).</strong> Fichas técnicas completas de Playeras Rojas, Polos Gerenciales y Chamarras, especificaciones de telas, pantones y volúmenes de licitación anual.",
+            "steps": [
+                "Fichas técnicas de Playeras Rojas, Polos Gerenciales y Chamarras.",
+                "Volúmenes de compra anual calculados para licitación RFQ.",
+                "Generación de documentos ejecutivos de negociación con proveedores."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y Operativo (Octubre 2026).</strong> Herramienta financiera para transformar facturas de bodega central en Bills oficiales de QuickBooks Online con ordenamiento dinámico y validación de costos."
+        },
+        {
+            "num": 26,
+            "title": "26. Dispositivos (/admin/dispositivos), Control Remoto v1.4.0 Dual, Kore IA v25 & Seguridad 220 RLS",
+            "category": "Cocina & Temporadas",
+            "badgeDept": "☕ Operaciones",
+            "badgePriority": "🟡 Media",
+            "auditJune": "",
+            "auditJuly": "",
+            "auditAugust": "<strong>✓ Completado e Integrado (Agosto 2026).</strong> Modelo de proyección estacional en /api/inventory/champurrado-forecast con 5 años de historial de semanas ISO, conversión de 8 lbs/galón y sugerencia automática de galones diarios para la orden de bodega.",
+            "auditSeptember": "<strong>✓ Completado e Integrado.</strong> Motor predictivo estacional de champurrado activo en producción para la temporada invernal.",
+            "steps": [
+                "Extracción histórica de galones y vasos vendidos en Toast.",
+                "Fórmula de sugerencia con niveles de confianza (HIGH/MED/LOW) y 8 lbs/gal.",
+                "Integración visual informativa en la Orden Diaria de Bodega."
+            ],
+            "status": "completado",
+            "statusLabel": "Completado",
+            "audit": "<strong>✓ Completado y en Producción (Diciembre 2026).</strong> Nuevo Módulo Dispositivos (<code>/admin/dispositivos</code>, migración <code>20261201164631</code> — 220/220 tablas RLS) con telemetría global y herramienta IA <code>query_connected_devices</code>, Control Remoto TEG Agent <code>v1.4.0</code> con visor nativo doble monitor y descubrimiento LAN, Telefonía Kore Live <code>v25</code> (Deploy <code>v28</code>) + Drive-Thru Fase 29, Salud del Sistema Centinela v2 y 43 crons sin colisiones."
+        },
+        {
+            "num": 27,
+            "title": "27. Módulo RONOS HR, Auditoría de Nóminas Simplify & Paystubs",
+            "category": "Recursos Humanos / Payroll",
+            "badgeDept": "👥 RRHH & Nóminas",
+            "badgePriority": "🔴 Alta",
+            "auditJune": "",
+            "auditJuly": "",
+            "auditAugust": "<strong>✓ Completado e Implementado (Agosto 2026).</strong> Sistema de extracción, auditoría y cruce de nóminas Simplify vs RONOS, motor de cálculo de billing PEO para 15 empresas/sucursales, visor de paystubs y detección automática de discrepancias salariales y horas extra.",
+            "auditSeptember": "<strong>En progreso: correcciones locales verificadas al 19-Sep-2026; sin desplegar.</strong> Auditoría de 14 facturas, reparación de identidad nativa, PTO/salarios, importación documental, cálculo independiente y UI sin CSV. Pruebas de 12 tiendas y TypeScript aprobadas. Pendientes: 15 vínculos de asistencia, 2 identificadores PDF, documentos complementarios y vigencia contractual; no se afirma conciliación completa ni sobrecargos de la agencia.",
+            "steps": [
+                "Extracción forense de nóminas y timbrados de Simplify y RONOS.",
+                "Motor de conciliación PEO con cálculo de cargas sociales y fees.",
+                "Visor interactivo de paystubs y reporte de discrepancias para gerencia."
+            ],
+            "status": "progreso",
+            "statusLabel": "En Progreso",
+            "audit": "<strong>⚡ En Progreso Activo (Noviembre 2026).</strong> Identidad visual oficial Gmail-safe de RONOS desplegada en producción, nuevo cron semanal automático de auditoría Salarios Simplify HR vs. Toast POS (53/53 PASS), integración de PIN RONOS en Blindaje Delivery y Planificador Instant-Realtime; pendientes cierres documentales y conciliación final de agencia."
+        }
+    ]
+},
     noviembre: {
     "id": "noviembre",
     "monthName": "Noviembre",
     "monthYear": "Noviembre 2026",
-    "totalHours": 201.9,
+    "totalHours": 211.4,
     "totalTasks": 27,
     "completedTasks": 22,
     "inProgressTasks": 5,
@@ -2203,57 +2760,60 @@ export const MONTHLY_REPORTS: Record<'noviembre' | 'octubre' | 'septiembre' | 'a
         },
         {
             "date": "30-Nov-2026",
-            "time": "7:40 AM - 11:05 AM",
-            "hours": 3.4,
+            "time": "7:40 AM - 12:07 PM & 12:42 PM - 5:40 PM & 6:39 PM - 10:12 PM",
+            "hours": 12.9,
             "badges": [
-                "App Clientes Tacos Gavilan — Remediación Integral 4 Oleadas (1,436+ PASS, 20 APIs, Legal 1:1, Migración 20261130181026, gavilan-app V2 & public/app SDK 58)",
-                "Food Cost & COGS Wave 1 + Wave 2 (f67d0e9d): Motor 4 Canales, Viele 92/92, Burritos WAX & Bolsas Bebidas Delivery (Orden de Líquidos)",
-                "Basecamp iOS Fix @mentions (top + translateY -100%) & Recta Final Transición Basecamp 3 (52f447d7)",
-                "Optimización Automática Batería, Hotspot iPhone (\"Roberto Carlos\") & Ergonomía en Laptop HP ENVY 17",
-                "Control Remoto Fix Mutex Auto-Actualización + Cierre Noviembre 2026 (201.9h, 55 Migraciones, 22/27 Roadmap) & SM TEG v2.39.0",
+                "App Clientes Tacos Gavilan — Remediación Integral 4 Oleadas (bf3bce8e — 1,436+ PASS, 20 APIs, Legal 1:1, Migración 20261130181026, gavilan-app a3696f3 & SDK 58)",
+                "Food Cost & COGS Wave 1/2 (f67d0e9d), Recetas /inventory/menu RPC Atómica & 8 Carnes (d84b28b2) + TVF 1D/±1% & Alertas Obligatorias Managers/Dirección (2aa1dfa0)",
+                "Planificador Rediseño Modo Claro, Columna Hoy & Alertas Parpadeantes Correo/SimplifyHR (8bd248df — 20 Archivos)",
+                "Control Remoto Flota v1.2.0: Extracción Automática Hardware/SN/IP/MAC & Fotos Reales de Internet (a8bf2594/4f107fee/e66ef1f8) + TV Signage v2.0.0 IP/Tizen (506dcc20)",
+                "Telefonía Kore Live Deploy v24 (v27) & v25 (v28) + Auditoría Forense Transcripciones + Blindaje Delivery Órdenes FUTURE & Cajas Catering 231880 (8d57cab8/af067614)",
+                "Conciliar Delivery Auto-Instalador PC Yasmín (3 Pasos) + Optimización RLS/Índices (509ms→2.5ms, 11.9GB) & Basecamp Video Inline 720p (2.49MB)",
+                "Estatus 51 Módulos (af3ba572), Basecamp iOS @mentions (52f447d7), Internet LA Central FCC/Spectrum, Estudio Horarios In-N-Out & Laptop HP ENVY (Batería/Audio)",
+                "Cierre Oficial Completo Noviembre 2026 (211.4 hrs, 27 Días, 60 Migraciones, 22/27 Roadmap)",
                 "IT en La Bodega"
             ],
-            "descEs": "• <strong>App de Clientes Tacos Gavilan — Auditoría y Remediación Integral de 4 Oleadas en Enjambre (<code>1,436+</code> aserciones PASS · 0 errores TypeScript en <code>teg-modernizado</code> y <code>gavilan-app</code> · Migración Supabase <code>20261130181026</code>)</strong>: (1) <em>Oleada 1A Backend + DB</em>: aplicada en vivo la migración <code>harden_mobile_app_grants_and_email_auth</code> (<code>authenticated</code> estrictamente <code>SELECT</code> en las 8 tablas <code>app_*</code>, 0 <code>TRUNCATE</code>/escrituras directas, normalización <code>lower(email)</code> + índice único), eliminados todos los <code>.ilike()</code> y OTPs zombi, protección de cuentas internas de staff TEG vía <code>magiclink</code> + <code>preservedStaffAuth</code>, nuevos <code>POST /api/mobile/auth/refresh</code> y <code>PUT /api/mobile/favorites</code>, y endurecimiento de las 20 rutas <code>/api/mobile/*</code> (<code>force-dynamic</code>, <code>maxDuration</code>, 0 <code>SELECT *</code>, <code>AbortSignal.timeout</code>, fix <code>items_json</code>, <code>curbside/check-in</code> → <code>410</code>); (2) <em>Oleada 1B Legal Web + Web V2 + /ordenar</em>: selector <strong>Email (OTP) | Teléfono (SMS)</strong> en <code>/app/delete-account</code>, paridad legal 1:1 en <code>/app/privacy</code>, <code>/app/terms</code>, <code>/app/support</code> (incluyendo fix de import <code>sortStoresAlphabetically</code>) y <code>MobileLegalShell</code> (CCPA/CPRA, CalOPPA, COPPA, SB 478, FDA FASTER Act, ADA/Unruh WCAG 2.1 AA, <code>422 ES == 422 EN</code>) y corrección de los 8 <code>dishId</code> rotos (<code>22/22</code> fotos); (3) <em>Oleadas 2–4 Nativa V2 &amp; Export Web</em>: <code>AuthContext</code> (refresh automático JWT + fix <code>user.phone</code>), <code>lib/api.ts</code> (timeouts 15s + <code>Accept-Language</code>), <code>StoreContext</code> GPS sin <em>stale closures</em>, madrugadas festivas en <code>lib/constants.ts</code>, seguridad <code>webview-security.ts</code>, foco de platillo con espera Turnstile, <code>V2OrderTab</code> (botón Atrás iOS), fix <code>app/splash.tsx</code>, favoritos en la nube, limpieza de ~6,000 líneas muertas V1, deduplicación de assets (<code>-973 KB</code>) y re-exportación limpia de <code>public/app/</code> (Expo SDK 58).<br>• <strong>Food Cost &amp; COGS Wave 1 + Wave 2 (commit <code>f67d0e9d</code>) + Ajuste en Vivo de Bebidas Frías en Delivery</strong>: Despliegue en producción del motor COGS de 4 canales (<code>For Here</code>, <code>To Go</code>, <code>Drive-Thru</code>, <code>Delivery</code>), mapeo 100% de los <strong>92/92 SKUs activos</strong> de Viele &amp; Sons con cascada automática de precios e invalidación de 7 días en <code>food_cost_daily_cache</code>, nueva regla <strong>Burritos <code>Partido en Dos</code></strong> (<code>1</code> papel WAX en comedor / <code>2</code> papeles WAX para llevar sustituyendo aluminio <code>721PR</code>), auditoría de catálogo de compras (<code>$4.71M</code> / 60 días, <code>0</code> SKUs sin precio), prueba de consumo de 35 días contra sobrantes y ajuste en vivo en <code>public.recipes</code> eliminando <code>52</code> registros de vaso/tapa en <code>cogs_delivery</code> (<code>26</code> bebidas frías 22/32 oz) para cobrar exclusivamente las bolsas plásticas de Orden de Líquidos dentro de Seal2Go.<br>• <strong>Basecamp Móvil iOS Fix <code>@mentions</code> &amp; Transición Final Basecamp 3 (commit <code>52f447d7</code>) + Fix Mutex en Control Remoto</strong>: Anclaje <code>top + translateY(-100%)</code> arriba del editor móvil en <code>BasecampRichEditor.tsx</code> eliminando el salto del teclado en iOS Safari, auditoría de adopción tras aviso de Yasmin, baja definitiva (<code>Yesenia</code>) y comunicado sincronizado 1:1 para los 28 suscriptores en <em>All Locations</em> (<code>14</code> comentarios en ambas plataformas); más liberación/disposición segura de <code>$agentMutex</code> previa a <code>Start-Process</code> en <code>lib/remote-control-agent-script.ts</code> para evitar bloqueos al auto-actualizar agentes.<br>• <strong>Optimización Laptop HP ENVY 17 (7:40–9:42 AM) &amp; Cierre Ejecutivo Integral de Noviembre 2026 (SM TEG v2.39.0)</strong>: Políticas automáticas permanentes limitando 2 cuentas OneDrive, servicios nube y procesos Epson en batería o Hotspot iPhone (<code>\"Roberto Carlos\"</code>), teclado retroiluminado e hibernación al cerrar tapa (<code>LIDACTION=2</code>); más auditoría completa de los 30 días de Noviembre 2026 (<strong>55 migraciones</strong> Supabase, <strong>217/217 tablas RLS</strong>, <strong>43 crons</strong>), saneamiento de confidencialidad, actualización real de la Matriz de 27 Tareas del Roadmap Canónico (<strong>22/27 = 81% completadas</strong>) y consolidación final en <strong>201.9 hrs (27 días activos) — SM TEG v2.39.0</strong>.",
-            "descEn": "• <strong>Tacos Gavilan Customer App — 4-Wave Deep Swarm Audit &amp; Remediation (<code>1,436+</code> assertions PASS · 0 TypeScript errors across <code>teg-modernizado</code> &amp; <code>gavilan-app</code> · Live Supabase Migration <code>20261130181026</code>)</strong>: (1) <em>Wave 1A Backend + DB</em>: applied live <code>harden_mobile_app_grants_and_email_auth</code> migration (strictly <code>SELECT</code> for <code>authenticated</code> on all 8 <code>app_*</code> tables, 0 <code>TRUNCATE</code>/direct writes, <code>lower(email)</code> unique index), eliminated all <code>.ilike()</code> wildcards and zombie OTPs, protected internal TEG staff accounts via <code>magiclink</code> + <code>preservedStaffAuth</code>, added <code>POST /api/mobile/auth/refresh</code> and <code>PUT /api/mobile/favorites</code>, hardened all 20 <code>/api/mobile/*</code> routes (<code>force-dynamic</code>, <code>maxDuration</code>, 0 <code>SELECT *</code>, <code>AbortSignal.timeout</code>, safe <code>items_json</code>, <code>curbside/check-in</code> → <code>410</code>); (2) <em>Wave 1B Legal Web + Web V2 + /ordenar</em>: added <strong>Email (OTP) | Phone (SMS)</strong> toggle on <code>/app/delete-account</code>, achieved 1:1 legal parity on <code>/app/privacy</code>, <code>/app/terms</code>, <code>/app/support</code> (including <code>sortStoresAlphabetically</code> import fix), and <code>MobileLegalShell</code> (CCPA/CPRA, CalOPPA, COPPA, SB 478, FDA FASTER Act, ADA/Unruh WCAG 2.1 AA, <code>422 ES == 422 EN</code>), and repaired all 8 broken <code>dishId</code> entries (<code>22/22</code> photos); (3) <em>Waves 2–4 Native V2 &amp; Web Export</em>: fixed <code>AuthContext</code> (auto JWT refresh &amp; <code>user.phone</code>), <code>lib/api.ts</code> (15s timeouts + <code>Accept-Language</code>), <code>StoreContext</code> GPS race/stale closures, overnight holiday hours in <code>lib/constants.ts</code>, <code>webview-security.ts</code>, Turnstile-aware item focus, <code>V2OrderTab</code> iOS back navigation, <code>app/splash.tsx</code> animation stability, cloud favorites sync, removed ~6,000 dead V1 lines, deduplicated assets (<code>-973 KB</code>), and re-exported clean <code>public/app/</code> (Expo SDK 58).<br>• <strong>Food Cost &amp; COGS Wave 1 + Wave 2 (commit <code>f67d0e9d</code>) + Live Delivery Cold-Drink Plastic Bag Recipe Update</strong>: Shipped 4-channel COGS engine (<code>For Here</code>, <code>To Go</code>, <code>Drive-Thru</code>, <code>Delivery</code>), 100% <strong>92/92 active Viele &amp; Sons SKU</strong> mapping with automatic price cascade and 7-day <code>food_cost_daily_cache</code> invalidation, <strong>Burrito <code>Partido en Dos</code></strong> WAX paper rule (<code>1</code> Dine-In / <code>2</code> To-Go replacing <code>721PR</code> foil), 100% purchase catalog audit (<code>$4.71M</code> / 60 days, <code>0</code> zero-price SKUs), 35-day leftover consumption validation, and live <code>public.recipes</code> update removing <code>52</code> cup/lid lines on <code>cogs_delivery</code> across <code>26</code> cold drinks (22/32 oz) so delivery bills exclusively the Orden de Líquidos plastic drink bag inside Seal2Go.<br>• <strong>Basecamp Mobile iOS <code>@mentions</code> Fix &amp; Final Basecamp 3 Cutover (commit <code>52f447d7</code>) + Remote Control Self-Update Mutex Fix</strong>: Anchored <code>@mentions</code> popover with <code>top + translateY(-100%)</code> above the mobile editor in <code>BasecampRichEditor.tsx</code> eliminating iOS Safari keyboard jump, audited remaining Basecamp 3 usage after Yasmin's notice, removed former employee (<code>Yesenia</code>), and published a 1:1 synced update to all 28 <em>All Locations</em> subscribers (<code>14</code> synced comments); plus released/disposed <code>$agentMutex</code> prior to <code>Start-Process</code> in <code>lib/remote-control-agent-script.ts</code> for lock-free self-updates.<br>• <strong>HP ENVY 17 Laptop Automation (7:40–9:42 AM) &amp; Complete November 2026 Executive Closure (SM TEG v2.39.0)</strong>: Automated battery &amp; iPhone Hotspot (<code>\"Roberto Carlos\"</code>) throttling for dual OneDrive accounts, cloud sync, and Epson tasks, tuned backlit keyboard and lid-close hibernate (<code>LIDACTION=2</code>); plus full 30-day November 2026 audit (<strong>55 Supabase migrations</strong>, <strong>217/217 RLS tables</strong>, <strong>43 crons</strong>), confidentiality sanitization, Canonical 27-Task Roadmap refresh (<strong>22/27 = 81% completed</strong>), and final consolidation at <strong>201.9 hrs (27 active days) — SM TEG v2.39.0</strong>."
+            "descEs": "• <strong>App de Clientes Tacos Gavilan — Remediación Integral 4 Oleadas (commit <code>bf3bce8e</code> + <code>gavilan-app a3696f3</code> — <code>1,436+</code> PASS · Migración Supabase <code>20261130181026</code>)</strong>: Endurecimiento de las 20 rutas <code>/api/mobile/*</code> (<code>authenticated</code> estrictamente <code>SELECT</code> en las 8 tablas <code>app_*</code>, 0 <code>.ilike()</code>, protección de 67 cuentas de staff TEG con <code>magiclink</code> + <code>preservedStaffAuth</code>, nuevos <code>POST /api/mobile/auth/refresh</code> y <code>PUT /api/mobile/favorites</code>, <code>curbside/check-in</code> → <code>410</code>), paridad legal 1:1 en <code>/app/privacy|terms|support|delete-account</code> (Email OTP + SMS, <code>422 ES == 422 EN</code>), corrección de 8 <code>dishId</code> rotos, limpieza de ~6,000 líneas V1 y paquete web <code>public/app/</code> Expo SDK 58.<br>• <strong>Food Cost, COGS 4-Canales, Recetas <code>/inventory/menu</code> &amp; Alertas Obligatorias de Carnes (commits <code>f67d0e9d</code>, <code>d84b28b2</code> y <code>2aa1dfa0</code> + migración <code>20261130210525</code>)</strong>: Motor COGS de 4 canales con <strong>92/92 SKUs Viele &amp; Sons</strong>, regla <strong>Burritos <code>Partido en Dos</code></strong> en papel WAX y ajuste en vivo de bolsas de bebidas frías en Delivery (<code>public.recipes</code>); auditoría completa de <code>/inventory/menu</code> con RPC atómica <code>save_menu_item_recipe</code>, RBAC, modificadores dinámicos de 8 carnes y 100% i18n; más actualización de Teórico vs. Físico a <code>1D</code> por defecto, margen <code>±1%</code>, badges de <code>%</code> y alertas obligatorias diarias/semanales de exceso de carnes con copia a Managers, Supervisores, Roberto, Gonzalo y Raquel (incluyendo reporte ejecutivo de Santa Ana).<br>• <strong>Rediseño Integral Modo Claro del Planificador de Horarios (commit <code>8bd248df</code> — 20 archivos) &amp; Alineación de Estatus en 51 Módulos (<code>af3ba572</code>)</strong>: Nueva UX/UI clara de alta legibilidad en <code>/planificador</code> con presupuesto destacado, resaltado sutil de la columna del día actual (<em>Today</em>), depuración de puestos SimplifyHR y alertas parpadeantes permanentes cuando un colaborador no recibe sus correos; más actualización de insignias <code>NEW</code>/<code>BETA</code>/<code>Building</code> en los 51 módulos del sistema.<br>• <strong>Control Remoto Flota de Equipos <code>v1.2.0</code> (commits <code>34fe215f</code>, <code>a8bf2594</code>, <code>4f107fee</code>, <code>e66ef1f8</code> + migraciones <code>20261130212811</code> / <code>20261130233140</code>) &amp; TV Signage <code>v2.0.0</code> (<code>506dcc20</code>)</strong>: Extracción automática de marca, modelo, S/N, IP y MAC (detección <code>KT1028</code>), obtención automática de fotografías verificadas de internet sin carga manual, descubrimiento LAN por tienda y fix mutex al auto-actualizar; más auto-detección de sucursal por IP pública para TVs <code>store=ALL</code> y auto-actualización segura 5:00 AM en Tizen 4.0.<br>• <strong>Telefonía Kore Live <code>v24</code> (Deploy <code>v27</code>) &amp; <code>v25</code> (Deploy <code>v28</code>) + Blindaje Delivery Órdenes <code>FUTURE</code> &amp; Cajas Catering (<code>8d57cab8</code>, <code>af067614</code> + migración <code>20261130215513</code>)</strong>: Despliegue verificado byte-por-byte en Supabase de <code>phone-live-bridge v24</code> y evolución a <code>v25</code> tras auditoría forense de llamadas/transcripciones; aislamiento de órdenes programadas futuras (caso LA Central) y cajas de catering (<code>231880</code>) con deducción COGS.<br>• <strong>Optimización RLS/Índices Supabase (<code>20261130215009</code>), Basecamp Video Inline 720p &amp; Conciliar Delivery Auto-Instalador PC de Yasmín</strong>: Reescritura de <code>public.teg_staff_role()</code> a SQL puro <code>STABLE</code> + <code>InitPlan</code> (<code>toast_employees</code> <code>509 ms</code> → <code>2.5 ms</code>) y 3 índices parciales en <code>delivery_platform_orders</code> (<code>0.9 ms</code>, eliminando <code>11.9 GB</code> de archivos temporales); compresión 4K→720p de video Basecamp (<code>67.44 MB</code> → <code>2.49 MB</code>), escudo <code>&gt;50 MB</code> en <code>basecamp/sync</code> y reproductor inline <code>&lt;video controls&gt;</code>; fix <code>@mentions</code> iOS (<code>52f447d7</code>) + comunicado 28 suscriptores; e instalador automático de 3 pasos para sincronización dual (<code>ap@tacosgavilan.com</code> + localhost) en la PC de Yasmín.<br>• <strong>Ingeniería IT, Estudio Estratégico In-N-Out &amp; Cierre Oficial de Noviembre 2026</strong>: Auditoría FCC National Broadband Map + Spectrum Business para LA Central (<code>90011</code>, reemplazo de GeoLink 10 Mbps para 5 tabletas), estudio de viabilidad de horarios estilo In-N-Out sobre 28 días reales de las 15 sucursales, optimización automatizada de batería/Hotspot y audio (Equalizer APO <code>1.4.2</code>) en laptop HP ENVY 17 y cierre definitivo del mes en <strong>211.4 hrs (27 días activos, 60 migraciones Supabase y 22/27 = 81% Roadmap Canónico)</strong>.",
+            "descEn": "• <strong>Tacos Gavilan Customer App — 4-Wave Deep Remediation (commit <code>bf3bce8e</code> + <code>gavilan-app a3696f3</code> — <code>1,436+</code> PASS · Live Supabase Migration <code>20261130181026</code>)</strong>: Hardened all 20 <code>/api/mobile/*</code> routes (strict <code>SELECT</code> for <code>authenticated</code> on all 8 <code>app_*</code> tables, 0 <code>.ilike()</code>, protection of 67 shared TEG staff accounts via <code>magiclink</code> + <code>preservedStaffAuth</code>, new <code>POST /api/mobile/auth/refresh</code> &amp; <code>PUT /api/mobile/favorites</code>, <code>curbside/check-in</code> → <code>410</code>), 1:1 legal web parity across <code>/app/privacy|terms|support|delete-account</code> (Email OTP + SMS, <code>422 ES == 422 EN</code>), repaired 8 broken <code>dishId</code> photos, removed ~6,000 dead V1 lines, and exported clean Expo SDK 58 <code>public/app/</code>.<br>• <strong>4-Channel COGS Engine, <code>/inventory/menu</code> Atomic Recipes &amp; Mandatory Meat Alerts (commits <code>f67d0e9d</code>, <code>d84b28b2</code>, <code>2aa1dfa0</code> + migration <code>20261130210525</code>)</strong>: Shipped 4-channel COGS with <strong>92/92 Viele &amp; Sons SKUs</strong>, <strong>Burrito <code>Partido en Dos</code></strong> WAX rule, and live Delivery cold-drink bag adjustment; completed <code>/inventory/menu</code> audit with atomic <code>save_menu_item_recipe</code> RPC, RBAC, dynamic 8-meat modifiers, and 100% i18n; updated Theoretical vs. Physical to <code>1D</code> default, <code>±1%</code> margin, <code>%</code> badges, and mandatory daily/weekly meat-excess alerts copied to Managers, Supervisors, Roberto, Gonzalo, and Raquel.<br>• <strong>Schedule Planner Light-Mode UX Redesign (commit <code>8bd248df</code> — 20 files) &amp; 51-Module Status Alignment (<code>af3ba572</code>)</strong>: Delivered clean light-mode UI for <code>/planificador</code> with improved budget layout, subtle <em>Today</em> column highlight, SimplifyHR role cleanup, and blinking email/compliance alerts; aligned <code>NEW</code>/<code>BETA</code>/<code>Building</code> badges across all 51 system modules.<br>• <strong>Remote Control Fleet <code>v1.2.0</code> (commits <code>34fe215f</code>, <code>a8bf2594</code>, <code>4f107fee</code>, <code>e66ef1f8</code> + migrations <code>20261130212811</code> / <code>20261130233140</code>) &amp; TV Signage <code>v2.0.0</code> (<code>506dcc20</code>)</strong>: Automatic hardware brand/model/SN/IP/MAC extraction (<code>KT1028</code> detection), verified automatic internet device photos (read-only), LAN discovery, and mutex self-update fix; plus public-IP store auto-detection for <code>store=ALL</code> TVs and Tizen 4.0 safe 5:00 AM auto-update.<br>• <strong>Kore Live Telephony <code>v24</code> (Deploy <code>v27</code>) &amp; <code>v25</code> (Deploy <code>v28</code>) + Delivery Armor <code>FUTURE</code> Orders &amp; Catering Boxes (<code>8d57cab8</code>, <code>af067614</code> + migration <code>20261130215513</code>)</strong>: Byte-exact Supabase deployment of <code>phone-live-bridge v24</code> and upgrade to <code>v25</code> after forensic call/transcript audit; isolated future scheduled orders and added Catering Boxes (<code>231880</code>) with COGS deduction.<br>• <strong>Supabase RLS/Index Performance Tuning (<code>20261130215009</code>), Basecamp Inline 720p Video &amp; Delivery Reconciliation 3-Step Auto-Installer</strong>: Rewrote <code>public.teg_staff_role()</code> to pure SQL <code>STABLE</code> + <code>InitPlan</code> (<code>toast_employees</code> <code>509 ms</code> → <code>2.5 ms</code>) and added 3 partial indexes on <code>delivery_platform_orders</code> (<code>0.9 ms</code>, eliminating <code>11.9 GB</code> temp files); compressed 4K→720p Basecamp video (<code>67.44 MB</code> → <code>2.49 MB</code>), added <code>&gt;50 MB</code> sync guard and inline <code>&lt;video controls&gt;</code>; shipped iOS <code>@mentions</code> fix (<code>52f447d7</code>); and built 3-step automated sync installer for Yasmin's PC (<code>ap@tacosgavilan.com</code> + localhost).<br>• <strong>IT Infrastructure, In-N-Out Scheduling Feasibility Study &amp; Official November 2026 Closure</strong>: Audited LA Central (<code>90011</code>) broadband via FCC National Broadband Map &amp; Spectrum Business (replacing 10 Mbps GeoLink for 5 tablets), ran a 28-day 15-store In-N-Out-style scheduling feasibility study, automated HP ENVY 17 battery/Hotspot/Equalizer APO <code>1.4.2</code> audio setup, and officially closed November 2026 at <strong>211.4 hrs (27 active days, 60 Supabase migrations, 22/27 = 81% Canonical Roadmap)</strong>."
         }
     ],
     "effortSummary": [
         {
-            "name": "Seguridad Defense-in-Depth (217/217 RLS), App Clientes 4-Oleadas (1,436+ PASS), Control Remoto v1.1.0, Salud v2, Server Shield (43 Crons), Web, Ingeniería Plancha & Laptop IT",
-            "hours": 57.4,
-            "percent": 28.4
+            "name": "Seguridad Defense-in-Depth (219/219 RLS, 60 Migraciones), App Clientes 4-Oleadas, Control Remoto v1.2.0, TV Signage v2.0, Salud v2, Server Shield (43 Crons) & IT",
+            "hours": 59.8,
+            "percent": 28.3
         },
         {
-            "name": "Kore IA Omnicanal: Telefonía Live (v10–v24/Deploy v26, Auditoría Forense, Paid-Swap & Cierre Semántico) & Drive-Thru (Fases 22–29, Lectura Modificadores & -56% Costo)",
-            "hours": 56.5,
-            "percent": 28
+            "name": "Kore IA Omnicanal: Telefonía Live (v10–v25/Deploy v28, Auditoría Forense, Paid-Swap & Cierre Semántico) & Drive-Thru (Fases 22–29, Lectura Modificadores & -56% Costo)",
+            "hours": 57.7,
+            "percent": 27.3
         },
         {
-            "name": "Basecamp 1:1 Standalone (Web/Móvil UX/UI, iOS Teclado/@mentions, Replicar & Suscriptores), Planificador Instant-Realtime, Preparador Modular, Actividades 24/7 & RONOS",
-            "hours": 37.9,
-            "percent": 18.8
+            "name": "Basecamp 1:1 Standalone (Web/Móvil iOS & Video Inline 720p), Planificador Modo Claro (20 Archivos) & Estudio In-N-Out, Preparador Modular, Actividades 24/7 & RONOS",
+            "hours": 40,
+            "percent": 18.9
         },
         {
-            "name": "Conciliar Delivery Plataformas (45/45 Festivo, Blindaje 15 Tiendas + Tableta LA Central #6, Cron 3 Lotes, XLSX), Auditoría Ventas & Contabilidad",
-            "hours": 22.1,
-            "percent": 10.9
+            "name": "Conciliar Delivery Plataformas (Auto-Instalador PC Yasmín, 45/45 Festivo, Blindaje FUTURE/Catering & 15 Tiendas), Auditoría Ventas & Contabilidad",
+            "hours": 23.4,
+            "percent": 11.1
         },
         {
-            "name": "Food Cost Teórico vs Físico (UnitPrice 99.86%), Resumen Semanal Sobrantes ES/EN (Lunes 10 AM), COGS 4-Canales Wave 1/2 (f67d0e9d, Viele 92/92, Burritos WAX) & Orden de Líquidos",
-            "hours": 20.4,
-            "percent": 10.1
+            "name": "Food Cost Teórico vs Físico (1D/±1%, Alertas Obligatorias Carnes), Recetas /inventory/menu (RPC & 8 Carnes), COGS 4-Canales (Viele 92/92) & Sobrantes ES/EN",
+            "hours": 22.9,
+            "percent": 10.8
         },
         {
             "name": "Contabilidad Externa (Wave P0/P1 Zero-Trust, Paridad 1:1 QBO 8 Empresas, Reconcile 537 Sesiones & Cron 15m)",
             "hours": 7.6,
-            "percent": 3.8
+            "percent": 3.6
         }
     ],
     "parallelActivities": [
         {
             "title": "IT en La Bodega Central & Desarrollador del Sistema SM TEG (Infraestructura, Control Remoto v1.1.0, Salud v2, 217/217 RLS & Soporte 15 Sucursales)",
             "hours": 120,
-            "desc": "Operación continua durante todo Noviembre 2026 de Carlos Velázquez como IT en La Bodega Central y Desarrollador del Sistema SM TEG, supervisando servidores Supabase/Vercel (55 migraciones aplicadas, 217/217 tablas públicas con RLS activo, 43 crons escalonados sin colisiones y Centinela de Salud v2 cada 2h con detección OOM), despliegue del nuevo Centro de Control Remoto PCs v1.1.0 con visor nativo de pantalla en vivo y Realtime Broadcast, independencia total de Basecamp 3 (100% media en Supabase Storage y UX móvil iOS), accesibilidad legal WCAG 2.2 AA California 2026 en tacosgavilan.com, Telefonía Kore 3.8 Live (Deploy v26) y Drive-Thru Fase 29, flota comercial de 15 tabletas Samsung Galaxy Tab S10 FE y soporte técnico directo a las 15 sucursales."
+            "desc": "Operación continua durante todo Noviembre 2026 de Carlos Velázquez como IT en La Bodega Central y Desarrollador del Sistema SM TEG, supervisando servidores Supabase/Vercel (60 migraciones aplicadas, 219/219 tablas públicas con RLS activo, 43 crons escalonados sin colisiones y Centinela de Salud v2 cada 2h con detección OOM), despliegue del nuevo Centro de Control Remoto PCs v1.2.0 con visor nativo de pantalla en vivo y Realtime Broadcast, independencia total de Basecamp 3 (100% media en Supabase Storage y UX móvil iOS), accesibilidad legal WCAG 2.2 AA California 2026 en tacosgavilan.com, Telefonía Kore 3.8 Live (v25 / Deploy v28) y Drive-Thru Fase 29, flota comercial de 15 tabletas Samsung Galaxy Tab S10 FE y soporte técnico directo a las 15 sucursales."
         },
         {
             "title": "Monitoreo Automático de Conciliación Delivery (Cron 3 Lotes), Food Cost/Sobrantes shadow_blind (15 Tiendas), Pólizas Cohesion 166/166 & QBO V3 (8 Empresas)",

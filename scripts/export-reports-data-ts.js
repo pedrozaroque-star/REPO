@@ -26,9 +26,10 @@ vm.createContext(context);
 vm.runInContext(`
 ${buildScript}
 
-// October & November 2026 data ingestion
+// October, November & December 2026 data ingestion
 const octoberData = JSON.parse(fs.readFileSync('scripts/october_full_data.json', 'utf-8'));
 const novemberData = JSON.parse(fs.readFileSync('scripts/november_full_data.json', 'utf-8'));
+const decemberData = JSON.parse(fs.readFileSync('scripts/december_full_data.json', 'utf-8'));
 
 // Build October Tasks (Progression from September)
 const octoberTasks = septemberTasks.map(t => {
@@ -142,6 +143,17 @@ const novemberTasks = octoberTasks.map(t => {
     return task;
 });
 
+const decemberTasks = novemberTasks.map(t => {
+    const task = { ...t };
+    if (t.num === 1) {
+        task.audit = '<strong>✓ Completado y Endurecido (Diciembre 2026).</strong> Orden Diaria bloqueada al 100% en modo captura física manual real (<code>inventory_automation_mode = "off"</code>, migración <code>20261201163403</code>) en las 15 sucursales, nuevo Módulo de Traslados de Mercancía entre Sucursales (<code>18a877d2</code>), sincronización completa de facturas QBO, TVF <code>1D</code>/<code>±1%</code> y alertas obligatorias de carnes a Managers, Supervisores y Dirección.';
+    } else if (t.num === 26) {
+        task.title = '26. Dispositivos (/admin/dispositivos), Control Remoto v1.4.0 Dual, Kore IA v25 & Seguridad 220 RLS';
+        task.audit = '<strong>✓ Completado y en Producción (Diciembre 2026).</strong> Nuevo Módulo Dispositivos (<code>/admin/dispositivos</code>, migración <code>20261201164631</code> — 220/220 tablas RLS) con telemetría global y herramienta IA <code>query_connected_devices</code>, Control Remoto TEG Agent <code>v1.4.0</code> con visor nativo doble monitor y descubrimiento LAN, Telefonía Kore Live <code>v25</code> (Deploy <code>v28</code>) + Drive-Thru Fase 29, Salud del Sistema Centinela v2 y 43 crons sin colisiones.';
+    }
+    return task;
+});
+
 const octCompleted = octoberTasks.filter(t => t.status === 'completado').length;
 const octInProgress = octoberTasks.filter(t => t.status === 'progreso').length;
 const octPending = octoberTasks.filter(t => t.status === 'pendiente').length;
@@ -150,7 +162,29 @@ const novCompleted = novemberTasks.filter(t => t.status === 'completado').length
 const novInProgress = novemberTasks.filter(t => t.status === 'progreso').length;
 const novPending = novemberTasks.filter(t => t.status === 'pendiente').length;
 
+const decCompleted = decemberTasks.filter(t => t.status === 'completado').length;
+const decInProgress = decemberTasks.filter(t => t.status === 'progreso').length;
+const decPending = decemberTasks.filter(t => t.status === 'pendiente').length;
+
 extractedData = {
+    decemberConfig: {
+        id: 'diciembre',
+        monthName: 'Diciembre',
+        monthYear: 'Diciembre 2026',
+        totalHours: decemberData.totalHours,
+        totalTasks: decemberTasks.length,
+        completedTasks: decCompleted,
+        inProgressTasks: decInProgress,
+        pendingTasks: decPending,
+        rows: decemberData.rows,
+        effortSummary: decemberData.effort || [],
+        parallelActivities: (decemberData.parallelActivities || []).map(p => ({
+            title: p.title,
+            hours: p.hours,
+            desc: p.descEs || p.desc
+        })),
+        tasks: decemberTasks
+    },
     novemberConfig: {
         id: 'noviembre',
         monthName: 'Noviembre',
@@ -298,7 +332,7 @@ export interface ModuleEffort {
 }
 
 export interface MonthlyReportData {
-    id: 'noviembre' | 'octubre' | 'septiembre' | 'agosto' | 'julio' | 'junio';
+    id: 'diciembre' | 'noviembre' | 'octubre' | 'septiembre' | 'agosto' | 'julio' | 'junio';
     monthName: string;
     monthYear: string;
     totalHours: number;
@@ -324,7 +358,8 @@ export interface PlannerShift {
 
 export const PLANNER_SHIFTS_MAP: Record<string, PlannerShift> = ${JSON.stringify(shiftsMap, null, 4)};
 
-export const MONTHLY_REPORTS: Record<'noviembre' | 'octubre' | 'septiembre' | 'agosto' | 'julio' | 'junio', MonthlyReportData> = {
+export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'septiembre' | 'agosto' | 'julio' | 'junio', MonthlyReportData> = {
+    diciembre: ${JSON.stringify(data.decemberConfig, null, 4)},
     noviembre: ${JSON.stringify(data.novemberConfig, null, 4)},
     octubre: ${JSON.stringify(data.octoberConfig, null, 4)},
     septiembre: ${JSON.stringify(data.septemberConfig, null, 4)},
@@ -335,4 +370,4 @@ export const MONTHLY_REPORTS: Record<'noviembre' | 'octubre' | 'septiembre' | 'a
 `;
 
 fs.writeFileSync('lib/reports-data.ts', tsContent, 'utf-8');
-console.log('✅ lib/reports-data.ts generated successfully with November & October data and shifts!');
+console.log('✅ lib/reports-data.ts generated successfully with December, November & October data and shifts!');

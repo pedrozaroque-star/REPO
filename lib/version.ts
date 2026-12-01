@@ -20,20 +20,40 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.39.0',
-    versionNumber: '2.39.0',
-    releaseMonthEs: 'Noviembre 2026',
-    releaseMonthEn: 'November 2026',
+    version: 'v2.40.0',
+    versionNumber: '2.40.0',
+    releaseMonthEs: 'Diciembre 2026',
+    releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Noviembre 2026 • SM TEG v2.39.0',
-    labelEn: 'November 2026 • SM TEG v2.39.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.40.0',
+    labelEn: 'December 2026 • SM TEG v2.40.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-11-30'
+    lastUpdated: '2026-12-01'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.40.0',
+        date: '01-Dic-2026',
+        titleEs: 'Nuevo Módulo Dispositivos (/admin/dispositivos — 220/220 RLS), Control Remoto TEG Agent v1.4.0 (Doble Monitor & LAN), Traslados entre Sucursales + Orden Diaria 100% Manual, Planificador Modo Claro, Kore v25 (Deploy v28), Conciliar Delivery Auto-Instalador, TV Signage v2.0.0 & Cierre Noviembre (211.4h)',
+        titleEn: 'New Devices Telemetry Module (/admin/dispositivos — 220/220 RLS), Remote Control TEG Agent v1.4.0 (Dual-Monitor & LAN), Inter-Store Transfers + 100% Manual Daily Order, Light-Mode Planner, Kore v25 (Deploy v28), Delivery Reconciliation Auto-Installer, TV Signage v2.0.0 & November Closure (211.4h)',
+        highlightsEs: [
+            'Nuevo Módulo Dispositivos (/admin/dispositivos + migración 20261201164631 — 220/220 tablas públicas con RLS activo): telemetría global de dispositivos conectados a SM TEG con acceso exclusivo admin, tablas RLS system_devices y device_access_logs, RPC get_device_telemetry_summary, APIs anti-spoofing, rastreador ci_small-safe y herramienta IA query_connected_devices',
+            'Control Remoto TEG Agent v1.4.0 (commits a8bf2594, 4f107fee, e66ef1f8 y 76272c0a + migraciones): visor nativo doble monitor dentro de SM TEG, extracción automática de hardware (marca/modelo/SN/IP/MAC) y fotos verificadas de internet sin subida manual, descubrimiento LAN de equipos TEG y ordenamiento PC primero + TV Signage v2.0.0 (506dcc20)',
+            'Traslados entre Sucursales (18a877d2), Orden Diaria 100% Captura Física Manual (migración 20261201163403), Recetas /inventory/menu con RPC Atómica & 8 Carnes (d84b28b2) y TVF 1D/±1% con Alertas Obligatorias de Carnes a Managers/Supervisores/Dirección (2aa1dfa0)',
+            'Planificador Rediseño Modo Claro (8bd248df — 20 archivos con columna Hoy y alertas parpadeantes de correo/SimplifyHR), Telefonía Kore Live v25 / Deploy v28 + Blindaje Delivery Órdenes FUTURE y Cajas Catering 231880 (8d57cab8) + Conciliar Delivery Auto-Instalador 3 pasos para PC de Yasmín',
+            'Optimización Supabase RLS/Índices (20261130215009: toast_employees 509ms→2.5ms y eliminación de 11.9 GB temp), Basecamp Video Inline 720p (67.44 MB→2.49 MB), Cierre Oficial de Noviembre 2026 (211.4h en 27 días, 60 migraciones, 22/27 Roadmap) y Apertura Diciembre 2026'
+        ],
+        highlightsEn: [
+            'New Connected Devices Telemetry Module (/admin/dispositivos + migration 20261201164631 — 220/220 public RLS tables): admin-only global device access registry with strict service_role RLS (system_devices & device_access_logs), get_device_telemetry_summary RPC, anti-spoofing APIs, ci_small-safe tracker, and AI tool query_connected_devices',
+            'Remote Control TEG Agent v1.4.0 (commits a8bf2594, 4f107fee, e66ef1f8 & 76272c0a + migrations): native dual-monitor screen viewer inside SM TEG, automatic hardware extraction (brand/model/SN/IP/MAC) & verified internet device photos, store LAN discovery, PC-first sorting, plus TV Signage v2.0.0 (506dcc20)',
+            'Inter-Store Transfers (18a877d2), 100% Manual Daily Order Enforcement across all 15 stores (migration 20261201163403), /inventory/menu Atomic Recipe RPC & 8-Meat Modifiers (d84b28b2), and TVF 1D/±1% with Mandatory Daily/Weekly Manager & Leadership Meat Alerts (2aa1dfa0)',
+            'Light-Mode Schedule Planner Redesign (8bd248df — 20 files with subtle Today highlight & blinking email/SimplifyHR alerts), Kore Live Phone v25 / Deploy v28 + Delivery Armor FUTURE Scheduled Orders & Catering Boxes 231880 (8d57cab8) + Delivery Reconciliation 3-Step Auto-Installer',
+            'Supabase RLS/Index Optimization (20261130215009: toast_employees 509ms→2.5ms & 11.9 GB temp cleanup), Basecamp Inline 720p Video (67.44 MB→2.49 MB), Official November 2026 Closure (211.4h across 27 days, 60 migrations, 22/27 Roadmap) & December 2026 Opening'
+        ]
+    },
     {
         version: 'v2.39.0',
         date: '30-Nov-2026',
