@@ -85,12 +85,17 @@
  *   * Uber Eats `getNetSalesByOrder` + `workflowUUID::orderId` (`COMPLETED` + `REFUND` merge) como fuente primaria de órdenes liquidadas (evita `HTTP 429` `getHistoricOrders.rate_limited` y preserva cuadre exacto `$0.00` con payouts), más ventana 00:00–06:00 AM PT (`America/Los_Angeles`) vía `getHistoricOrders` para rollover operativo post-corte y backoff exponencial con jitter en `HTTP 429`.
  * - Fix 2026-11-13 (Vercel NFT Bundle Guard <4MB): omitido CHROME_DEVTOOLS_PORT_FILE dinámico y cortocircuito en process.env.VERCEL en lectores locales de DevToolsActivePort para evitar que Turbopack/@vercel/nft empaquete todo el repositorio (>250 MB) en funciones serverless.
  * - Audit Fix 2026-11-16 (Paridad de Cifrado Cloud/Local & Visibilidad Estricta de Errores S2S): `buildStorePlatformCoverageMatrix` marca `FAILED` siempre que exista `doordashSyncError` o `uberSyncError` (sin enmascarar fallas de descifrado o red detrás de órdenes previas en la ventana), conserva `store_name` y el último `last_sync_at` exitoso ante errores, y persiste `lastSyncErrors` en `integrations.delivery_sync_status`.
+ * - Upgrade 2026-11-30 (Session Hardening, Sliding `Set-Cookie`, Grubhub Refresh Lock & Alertas Proactivas):
+ *   * `filterAuthCookiesForPlatform`, `mergeSetCookieHeaders` y `computeRealSessionExpiryIso` limpian telemetría/bloat en Uber/DoorDash, fijan TTL reales (11d Uber `sid`, <=14d DoorDash, eliminando `2028` falso) y persisten cookies rotadas `Set-Cookie` con a lo sumo 1 escritura DB por corrida sin reiniciar el reloj `sessionCapturedAtByPlatform`.
+ *   * `getGrubhubMerchantToken` deduplica `/auth/refresh` concurrentes vía `grubhubRefreshInFlight` y registra HTTP no-2xx explícitamente; `postUberNodeApi` acota reintentos `429` a `maxAttempts = 4`.
+ *   * `sendDeliverySyncAlertEmail` envía alertas bilingües (ES/EN) vía `sendSystemEmail` (`noreply@tacosgavilan.com`) a `ap@tacosgavilan.com` y `carlos@tacosgavilan.com` con deduplicación 24h en `delivery_sync_status.lastAlertSentAtByPlatform`.
  */
 
 import crypto from 'crypto'
 import { supabaseAdmin } from './supabase'
 import { getAuthToken } from './toast-api'
 import { extractPlatformOrderIdentity } from './delivery-armor'
+import { sendSystemEmail } from './system-mailer'
 
 const TOAST_API_HOST = process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
 
@@ -214,6 +219,196 @@ export function decryptIntegrationSecret(storedValue: string | null | undefined)
     }
   }
   return ''
+}
+
+const UBER_AUTH_COOKIE_WHITELIST = new Set(['sid', 'jwt-session-uem', '_ua'])
+const DOORDASH_AUTH_COOKIE_WHITELIST = new Set([
+  'ddweb_mx_portal_token',
+  'portal-web.sid',
+  'dd_session_id',
+  'dd_device_id',
+  'csrf_token',
+  'cf_clearance',
+  '__cf_bm',
+  '_cfuvid',
+])
+
+function parseCookieHeaderToMap(
+  rawCookieHeader: string,
+  excludeNamesLower?: Set<string>
+): Map<string, string> {
+  const map = new Map<string, string>()
+  if (!rawCookieHeader || typeof rawCookieHeader !== 'string') return map
+  for (const part of rawCookieHeader.split(';')) {
+    const seg = part.trim()
+    if (!seg) continue
+    const eq = seg.indexOf('=')
+    if (eq <= 0) continue
+    const name = seg.slice(0, eq).trim()
+    const val = seg.slice(eq + 1).trim()
+    if (!name || !val) continue
+    if (excludeNamesLower?.has(name.toLowerCase())) continue
+    map.set(name, val)
+  }
+  return map
+}
+
+function serializeCookieMap(map: Map<string, string>): string {
+  return Array.from(map.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ')
+}
+
+/**
+ * Filtra únicamente las cookies de autenticación/WAF necesarias por plataforma,
+ * descartando telemetría/marketing (~70 cookies bloat en DoorDash) y excluyendo
+ * siempre `selectedRestaurant` en Uber Eats. Si la lista blanca queda vacía ante
+ * un formato inesperado, devuelve las cookies limpias no vacías (aún sin `selectedRestaurant`).
+ */
+export function filterAuthCookiesForPlatform(
+  platform: 'DOORDASH' | 'UBER_EATS',
+  rawCookieHeader: string
+): string {
+  const excludeLower = platform === 'UBER_EATS' ? new Set(['selectedrestaurant']) : undefined
+  const allClean = parseCookieHeaderToMap(rawCookieHeader, excludeLower)
+  if (allClean.size === 0) return ''
+
+  const whitelist =
+    platform === 'UBER_EATS' ? UBER_AUTH_COOKIE_WHITELIST : DOORDASH_AUTH_COOKIE_WHITELIST
+  const filtered = new Map<string, string>()
+  for (const [k, v] of allClean.entries()) {
+    if (whitelist.has(k)) {
+      filtered.set(k, v)
+    }
+  }
+  return filtered.size > 0 ? serializeCookieMap(filtered) : serializeCookieMap(allClean)
+}
+
+function extractSetCookieList(res: Response): string[] {
+  try {
+    const headersAny = res.headers as any
+    if (typeof headersAny?.getSetCookie === 'function') {
+      const list = headersAny.getSetCookie()
+      if (Array.isArray(list)) {
+        return list.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+      }
+    }
+    const single = res.headers.get('set-cookie')
+    if (!single) return []
+    return single
+      .split(/,(?=\s*[!#$%&'*+\-.^_`|~0-9A-Za-z]+=)/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Fusiona cabeceras `Set-Cookie` devueltas por Uber Eats o DoorDash sobre el header actual,
+ * ignorando valores vacíos/borrados (`Max-Age=0` / `Expires=1970`) y `selectedRestaurant`,
+ * y actualizando únicamente cookies whitelisted cuyo valor haya cambiado.
+ */
+export function mergeSetCookieHeaders(
+  platform: 'DOORDASH' | 'UBER_EATS',
+  existingCookieHeader: string,
+  setCookieHeaders: string[]
+): { mergedCookie: string; changed: boolean } {
+  const baseCleaned = filterAuthCookiesForPlatform(platform, existingCookieHeader)
+  const excludeLower = platform === 'UBER_EATS' ? new Set(['selectedrestaurant']) : undefined
+  const cookieMap = parseCookieHeaderToMap(baseCleaned, excludeLower)
+  const whitelist =
+    platform === 'UBER_EATS' ? UBER_AUTH_COOKIE_WHITELIST : DOORDASH_AUTH_COOKIE_WHITELIST
+
+  let changed = false
+  for (const rawHeader of setCookieHeaders || []) {
+    if (!rawHeader || typeof rawHeader !== 'string') continue
+    const segments = rawHeader
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (segments.length === 0) continue
+
+    const first = segments[0]
+    const eq = first.indexOf('=')
+    if (eq <= 0) continue
+    const name = first.slice(0, eq).trim()
+    const val = first.slice(eq + 1).trim()
+    if (!name || !val) continue
+    if (platform === 'UBER_EATS' && name.toLowerCase() === 'selectedrestaurant') continue
+    if (!whitelist.has(name)) continue
+
+    let isDeletion = false
+    for (const attr of segments.slice(1)) {
+      const lowerAttr = attr.toLowerCase()
+      if (lowerAttr.startsWith('max-age=')) {
+        const secs = Number(attr.slice(attr.indexOf('=') + 1).trim())
+        if (Number.isFinite(secs) && secs <= 0) {
+          isDeletion = true
+          break
+        }
+      } else if (lowerAttr.startsWith('expires=')) {
+        const expStr = attr.slice(attr.indexOf('=') + 1).trim()
+        const expMs = Date.parse(expStr)
+        if (Number.isFinite(expMs) && expMs <= Date.now()) {
+          isDeletion = true
+          break
+        }
+      }
+    }
+    if (isDeletion) continue
+
+    if (cookieMap.get(name) !== val) {
+      cookieMap.set(name, val)
+      changed = true
+    }
+  }
+
+  return {
+    mergedCookie: serializeCookieMap(cookieMap),
+    changed,
+  }
+}
+
+/**
+ * Calcula una fecha real y honesta de expiración de sesión (nunca `2028` heredado de cookies de telemetría):
+ * - `UBER_EATS`: 11 días reales desde `capturedAtMs` (TTL operativo observado del `sid`).
+ * - `DOORDASH`: revisa el `exp` del JWT `ddweb_mx_portal_token` si existe y lo acota como máximo a
+ *   `capturedAtMs + 14 días` (respetando la ventana de 14 días cuando coexiste `portal-web.sid`).
+ */
+export function computeRealSessionExpiryIso(
+  platform: 'DOORDASH' | 'UBER_EATS',
+  rawCookieHeader: string,
+  capturedAtMs = Date.now()
+): string {
+  const safeCapturedMs = Number.isFinite(capturedAtMs) && capturedAtMs > 0 ? capturedAtMs : Date.now()
+  if (platform === 'UBER_EATS') {
+    return new Date(safeCapturedMs + 11 * 86400000).toISOString()
+  }
+
+  const max14dMs = safeCapturedMs + 14 * 86400000
+  const cookies = parseCookieHeaderToMap(rawCookieHeader)
+  const hasPortalSid = Boolean(cookies.get('portal-web.sid'))
+  const portalJwt = cookies.get('ddweb_mx_portal_token') || ''
+
+  if (portalJwt && portalJwt.split('.').length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(portalJwt.split('.')[1], 'base64url').toString('utf8'))
+      if (typeof payload?.exp === 'number' && Number.isFinite(payload.exp)) {
+        const jwtExpMs = payload.exp * 1000
+        if (hasPortalSid) {
+          // Con `portal-web.sid` activo, DoorDash renueva `ddweb_mx_portal_token` silenciosamente;
+          // acotar honestamente a 14 días para evitar falsos bloqueos al día 3–4 y jamás emitir 2028.
+          return new Date(max14dMs).toISOString()
+        }
+        return new Date(Math.min(jwtExpMs, max14dMs)).toISOString()
+      }
+    } catch {
+      // Fallback al techo honesto de 14 días
+    }
+  }
+
+  return new Date(max14dMs).toISOString()
 }
 
 /**
@@ -1084,6 +1279,7 @@ export async function fetchToastDeliveryOrdersForStoreAndDates(
  */
 let cachedGrubhubToken: { token: string; expiresAt: number } | null = null
 let grubhubChromeSyncTs = 0
+let grubhubRefreshInFlight: Promise<string | null> | null = null
 
 export function invalidateGrubhubTokenCache(): void {
   cachedGrubhubToken = null
@@ -1306,30 +1502,41 @@ export async function getGrubhubMerchantToken(): Promise<string> {
     if (ghInt?.refresh_token && String(ghInt.refresh_token).startsWith('enc:v1:')) {
       const decryptedRefresh = decryptIntegrationSecret(ghInt.refresh_token)
       if (decryptedRefresh) {
-        try {
-          const clientId =
-            process.env.GRUBHUB_CLIENT_ID || 'QhYEEP59t2QhjFCMvYhsvdN655YPsNCWzggzM8VoA3FNUhSQbSrixtNhLfCK8RVf'
-          const refRes = await fetch(`${GRUBHUB_AUTH_URL}/refresh`, {
-            method: 'POST',
-            signal: AbortSignal.timeout(15000),
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-              Origin: 'https://restaurant.grubhub.com',
-              Referer: 'https://restaurant.grubhub.com/',
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-            },
-            body: JSON.stringify({
-              client_id: clientId,
-              refresh_token: decryptedRefresh,
-            }),
-          })
-          if (refRes.ok) {
-            const refJson: any = await refRes.json()
-            const newAccess = String(refJson?.session_handle?.access_token || '')
-            const newRefresh = String(refJson?.session_handle?.refresh_token || decryptedRefresh)
-            if (newAccess) {
+        if (!grubhubRefreshInFlight) {
+          grubhubRefreshInFlight = (async (): Promise<string | null> => {
+            try {
+              const clientId =
+                process.env.GRUBHUB_CLIENT_ID || 'QhYEEP59t2QhjFCMvYhsvdN655YPsNCWzggzM8VoA3FNUhSQbSrixtNhLfCK8RVf'
+              const refRes = await fetch(`${GRUBHUB_AUTH_URL}/refresh`, {
+                method: 'POST',
+                signal: AbortSignal.timeout(15000),
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                  Origin: 'https://restaurant.grubhub.com',
+                  Referer: 'https://restaurant.grubhub.com/',
+                  'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                },
+                body: JSON.stringify({
+                  client_id: clientId,
+                  refresh_token: decryptedRefresh,
+                }),
+              })
+              if (!refRes.ok) {
+                const errSnippet = (await refRes.text().catch(() => '')).slice(0, 200)
+                console.warn(
+                  `[Grubhub] S2S /auth/refresh failed with HTTP ${refRes.status}${errSnippet ? `: ${errSnippet}` : ''}`
+                )
+                return null
+              }
+              const refJson: any = await refRes.json()
+              const newAccess = String(refJson?.session_handle?.access_token || '')
+              const newRefresh = String(refJson?.session_handle?.refresh_token || decryptedRefresh)
+              if (!newAccess) {
+                console.warn('[Grubhub] S2S /auth/refresh returned 200 without session_handle.access_token')
+                return null
+              }
               const rawExp = refJson?.session_handle?.token_expire_time
               const newExpMs =
                 rawExp && !Number.isNaN(Number(rawExp))
@@ -1352,10 +1559,17 @@ export async function getGrubhubMerchantToken(): Promise<string> {
                 expiresAt: Math.min(Date.now() + 20 * 60 * 1000, Math.max(Date.now() + 60000, newExpMs - 30000)),
               }
               return newAccess
+            } catch (refErr: any) {
+              console.warn('[Grubhub] S2S /auth/refresh fallback warning:', refErr?.message || refErr)
+              return null
+            } finally {
+              grubhubRefreshInFlight = null
             }
-          }
-        } catch (refErr: any) {
-          console.warn('[Grubhub] S2S /auth/refresh fallback warning:', refErr?.message || refErr)
+          })()
+        }
+        const refreshedToken = await grubhubRefreshInFlight
+        if (refreshedToken) {
+          return refreshedToken
         }
       }
     }
@@ -3985,6 +4199,8 @@ async function fetchChromeLiveDoorDashAndUberForStores(
   doordashError?: string
   uberPartialReason?: string
   doordashPartialReason?: string
+  uberSessionCapturedAtIso?: string
+  doordashSessionCapturedAtIso?: string
 }> {
   const orders: PlatformOrderInput[] = []
   const payouts: Array<Record<string, any>> = []
@@ -4007,6 +4223,8 @@ async function fetchChromeLiveDoorDashAndUberForStores(
   let doordashError: string | undefined
   let uberPartialReason: string | undefined
   let doordashPartialReason: string | undefined
+  let uberSessionCapturedAtIso: string | undefined
+  let doordashSessionCapturedAtIso: string | undefined
   let uberAuthFailed = false
   let doordashAuthFailed = false
   const lookbackStartDate = startDate
@@ -4131,16 +4349,15 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                     ).catch(() => null)
                     if (Array.isArray(ckRes?.cookies) && ckRes.cookies.length > 0) {
                       cookieSavedMemCache.uberTs = Date.now()
-                      const cookieHeader = ckRes.cookies
+                      const rawCookieHeader = ckRes.cookies
                         .filter((c: any) => c.name !== 'selectedRestaurant')
                         .map((c: any) => `${c.name}=${c.value}`)
                         .join('; ')
+                      const cookieHeader = filterAuthCookiesForPlatform('UBER_EATS', rawCookieHeader)
                       const encryptedCookie = encryptIntegrationSecret(cookieHeader)
-                      const maxExp = Math.max(...ckRes.cookies.map((c: any) => c.expires || 0))
-                      const expiresAt =
-                        maxExp > 0
-                          ? new Date(maxExp * 1000).toISOString()
-                          : new Date(Date.now() + 7 * 86400000).toISOString()
+                      const capturedNowMs = Date.now()
+                      const capturedNowIso = new Date(capturedNowMs).toISOString()
+                      const expiresAt = computeRealSessionExpiryIso('UBER_EATS', cookieHeader, capturedNowMs)
                       const { data: existingInt } = await supabaseAdmin
                         .from('integrations')
                         .select('id')
@@ -4152,7 +4369,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                           .update({
                             access_token: encryptedCookie,
                             expires_at: expiresAt,
-                            updated_at: new Date().toISOString(),
+                            updated_at: capturedNowIso,
                           })
                           .eq('id', existingInt.id)
                       } else {
@@ -4163,9 +4380,10 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                           refresh_token: 'encrypted_cookie_session',
                           token_type: 'Cookie',
                           expires_at: expiresAt,
-                          updated_at: new Date().toISOString(),
+                          updated_at: capturedNowIso,
                         })
                       }
+                      uberSessionCapturedAtIso = capturedNowIso
                     }
                   }
 
@@ -4287,13 +4505,12 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                     ).catch(() => null)
                     if (Array.isArray(ddCkRes?.cookies) && ddCkRes.cookies.length > 0) {
                       cookieSavedMemCache.ddTs = Date.now()
-                      const ddCookieHeader = ddCkRes.cookies.map((c: any) => `${c.name}=${c.value}`).join('; ')
+                      const rawDdCookieHeader = ddCkRes.cookies.map((c: any) => `${c.name}=${c.value}`).join('; ')
+                      const ddCookieHeader = filterAuthCookiesForPlatform('DOORDASH', rawDdCookieHeader)
                       const encryptedDdCookie = encryptIntegrationSecret(ddCookieHeader)
-                      const maxDdExp = Math.max(...ddCkRes.cookies.map((c: any) => c.expires || 0))
-                      const ddExpiresAt =
-                        maxDdExp > 0
-                          ? new Date(maxDdExp * 1000).toISOString()
-                          : new Date(Date.now() + 7 * 86400000).toISOString()
+                      const capturedNowMs = Date.now()
+                      const capturedNowIso = new Date(capturedNowMs).toISOString()
+                      const ddExpiresAt = computeRealSessionExpiryIso('DOORDASH', ddCookieHeader, capturedNowMs)
                       const { data: existingDdInt } = await supabaseAdmin
                         .from('integrations')
                         .select('id')
@@ -4305,7 +4522,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                           .update({
                             access_token: encryptedDdCookie,
                             expires_at: ddExpiresAt,
-                            updated_at: new Date().toISOString(),
+                            updated_at: capturedNowIso,
                           })
                           .eq('id', existingDdInt.id)
                       } else {
@@ -4316,9 +4533,10 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                           refresh_token: 'encrypted_cookie_session',
                           token_type: 'Cookie',
                           expires_at: ddExpiresAt,
-                          updated_at: new Date().toISOString(),
+                          updated_at: capturedNowIso,
                         })
                       }
+                      doordashSessionCapturedAtIso = capturedNowIso
                     }
                   }
 
@@ -4542,11 +4760,17 @@ async function fetchChromeLiveDoorDashAndUberForStores(
             uberError =
               'No se pudo descifrar la sesión de Uber Eats con INTEGRATION_ENCRYPTION_KEY (formato inválido o clave incorrecta).'
           } else {
-            const cleanUberCookie = rawUberCookie
-              .split(';')
-              .map((s: string) => s.trim())
-              .filter((s: string) => s && !s.startsWith('selectedRestaurant='))
-              .join('; ')
+            let activeUberCookie = filterAuthCookiesForPlatform('UBER_EATS', rawUberCookie)
+            let uberCookieMutated = false
+            const collectUberSetCookies = (res: Response) => {
+              const setCookies = extractSetCookieList(res)
+              if (setCookies.length === 0) return
+              const merged = mergeSetCookieHeaders('UBER_EATS', activeUberCookie, setCookies)
+              if (merged.changed && merged.mergedCookie) {
+                activeUberCookie = merged.mergedCookie
+                uberCookieMutated = true
+              }
+            }
             const storesForOrders = new Set(targetMappings.map((m) => m.store_id))
             const toIsoDate = (str: any) => {
               if (!str) return null
@@ -4565,10 +4789,11 @@ async function fetchChromeLiveDoorDashAndUberForStores(
               ep: string,
               locUuid: string,
               body: Record<string, any>,
-              maxAttempts = 5
+              maxAttempts = 4
             ) => {
+              const cappedAttempts = Math.min(Math.max(1, maxAttempts), 4)
               let lastStatus = 500
-              for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              for (let attempt = 1; attempt <= cappedAttempts; attempt++) {
                 try {
                   const res = await fetch(`https://merchants.ubereats.com/manager/api/${ep}?localeCode=en`, {
                     method: 'POST',
@@ -4578,13 +4803,13 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                       'x-csrf-token': 'x',
                       'User-Agent':
                         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                      Cookie: `${cleanUberCookie}; selectedRestaurant=${locUuid}`,
+                      Cookie: `${activeUberCookie}; selectedRestaurant=${locUuid}`,
                     },
                     body: JSON.stringify(body),
                   })
                   lastStatus = res.status
                   if (res.status === 429 || res.status >= 500) {
-                    if (attempt < maxAttempts) {
+                    if (attempt < cappedAttempts) {
                       const retryAfterSec = Number(res.headers.get('retry-after') || 0)
                       const jitter = Math.floor(Math.random() * 450)
                       const waitMs =
@@ -4600,10 +4825,11 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                     }
                   }
                   if (!res.ok) return { __httpError: res.status }
+                  collectUberSetCookies(res)
                   return await res.json().catch(() => ({}))
                 } catch {
                   lastStatus = 504
-                  if (attempt < maxAttempts) {
+                  if (attempt < cappedAttempts) {
                     await new Promise((r) => setTimeout(r, 1500 * attempt))
                   }
                 }
@@ -4910,7 +5136,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                         limit: 50,
                       },
                     },
-                    5
+                    4
                   )
 
                   if (j?.__httpError) {
@@ -5003,6 +5229,21 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                 }
               }
             }
+
+            // Persistir cookies rotadas (ej. jwt-session-uem / _ua) a lo sumo 1 vez por corrida sin reiniciar expires_at ni sessionCapturedAtByPlatform
+            if (!uberAuthFailed && uberCookieMutated && activeUberCookie) {
+              try {
+                await supabaseAdmin
+                  .from('integrations')
+                  .update({
+                    access_token: encryptIntegrationSecret(activeUberCookie),
+                    updated_at: new Date().toISOString(),
+                  })
+                  .eq('service_name', 'ubereats_merchant')
+              } catch (persistUeErr: any) {
+                console.warn('[Uber Eats S2S] Warning persisting rotated Set-Cookie:', persistUeErr?.message || persistUeErr)
+              }
+            }
           }
         }
       }
@@ -5040,13 +5281,24 @@ async function fetchChromeLiveDoorDashAndUberForStores(
             doordashError =
               'No se pudo descifrar la sesión de DoorDash con INTEGRATION_ENCRYPTION_KEY (formato inválido o clave incorrecta).'
           } else {
-            const ddHeaders = {
+            let activeDdCookie = filterAuthCookiesForPlatform('DOORDASH', rawDdCookie)
+            let ddCookieMutated = false
+            const getDdHeaders = () => ({
               'Content-Type': 'application/json',
-              Cookie: rawDdCookie,
+              Cookie: activeDdCookie,
               'User-Agent':
                 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
               Origin: 'https://www.doordash.com',
               Referer: 'https://www.doordash.com/',
+            })
+            const collectDdSetCookies = (res: Response) => {
+              const setCookies = extractSetCookieList(res)
+              if (setCookies.length === 0) return
+              const merged = mergeSetCookieHeaders('DOORDASH', activeDdCookie, setCookies)
+              if (merged.changed && merged.mergedCookie) {
+                activeDdCookie = merged.mergedCookie
+                ddCookieMutated = true
+              }
             }
 
             const ddCacheKey = `${lookbackStartDate}_${payoutQueryEndDate}`
@@ -5065,7 +5317,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                   {
                     method: 'POST',
                     signal: AbortSignal.timeout(30000),
-                    headers: ddHeaders,
+                    headers: getDdHeaders(),
                     body: JSON.stringify({
                       storeIds: [],
                       businessIds: ddBusinessIdsPayload,
@@ -5095,6 +5347,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                   }
                   break
                 }
+                collectDdSetCookies(sumRes)
                 const sumJson: any = await sumRes.json().catch(() => ({}))
                 const batch: any[] = Array.isArray(sumJson?.summariesList) ? sumJson.summariesList : []
                 allDdSummaries.push(...batch)
@@ -5159,7 +5412,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                     `https://merchant-portal.doordash.com/merchant-analytics-service/api/v1/payout_transactions?businessId=${ddBizId}&entityType=business&limit=100&offset=${offset}&payoutId=${encodeURIComponent(
                       pId
                     )}&storeId=${encodeURIComponent(ddStoreId)}`,
-                    { headers: ddHeaders, signal: AbortSignal.timeout(30000) }
+                    { headers: getDdHeaders(), signal: AbortSignal.timeout(30000) }
                   ).catch(() => null)
                   if (!txRes || !txRes.ok) {
                     if (txRes && (txRes.status === 401 || txRes.status === 403)) {
@@ -5174,6 +5427,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                     }
                     break
                   }
+                  collectDdSetCookies(txRes)
                   const txJson: any = await txRes.json().catch(() => ({}))
                   const batch: any[] = Array.isArray(txJson?.transactions) ? txJson.transactions : []
                   storeCombinedTransactions.push(...batch)
@@ -5203,7 +5457,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                   )}&startTime=${encodeURIComponent(rangeStartIso)}&endTime=${encodeURIComponent(
                     rangeEndIso
                   )}&businessId=${ddBizId}&limit=100&offset=${offset}`,
-                  { headers: ddHeaders, signal: AbortSignal.timeout(30000) }
+                  { headers: getDdHeaders(), signal: AbortSignal.timeout(30000) }
                 ).catch(() => null)
                 if (!txRes || !txRes.ok) {
                   if (txRes && (txRes.status === 401 || txRes.status === 403)) {
@@ -5218,6 +5472,7 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                   }
                   break
                 }
+                collectDdSetCookies(txRes)
                 const txJson: any = await txRes.json().catch(() => ({}))
                 const batch: any[] = Array.isArray(txJson?.transactions) ? txJson.transactions : []
                 for (const r of batch) {
@@ -5253,6 +5508,21 @@ async function fetchChromeLiveDoorDashAndUberForStores(
                 payouts.push(...parsedStoreDd.payouts)
               }
             }
+
+            // Persistir cookies rotadas (ej. ddweb_mx_portal_token / __cf_bm) a lo sumo 1 vez por corrida sin reiniciar expires_at ni sessionCapturedAtByPlatform
+            if (!doordashAuthFailed && ddCookieMutated && activeDdCookie) {
+              try {
+                await supabaseAdmin
+                  .from('integrations')
+                  .update({
+                    access_token: encryptIntegrationSecret(activeDdCookie),
+                    updated_at: new Date().toISOString(),
+                  })
+                  .eq('service_name', 'doordash_merchant')
+              } catch (persistDdErr: any) {
+                console.warn('[DoorDash S2S] Warning persisting rotated Set-Cookie:', persistDdErr?.message || persistDdErr)
+              }
+            }
           }
         }
       }
@@ -5275,6 +5545,8 @@ async function fetchChromeLiveDoorDashAndUberForStores(
     doordashError,
     uberPartialReason,
     doordashPartialReason,
+    uberSessionCapturedAtIso,
+    doordashSessionCapturedAtIso,
   }
 }
 
@@ -6086,6 +6358,8 @@ export async function reconcileAndPersistDeliveryData(params: {
   let doordashSyncError: string | undefined
   let uberPartialReason: string | undefined
   let doordashPartialReason: string | undefined
+  let uberSessionCapturedAtIso: string | undefined
+  let doordashSessionCapturedAtIso: string | undefined
   const grubhubErrorsByStore = new Map<number, string>()
 
   if (shouldSyncChromePlatforms && importedPlatformOrders.length === 0) {
@@ -6103,6 +6377,8 @@ export async function reconcileAndPersistDeliveryData(params: {
     doordashSyncError = liveChrome.doordashError
     uberPartialReason = liveChrome.uberPartialReason
     doordashPartialReason = liveChrome.doordashPartialReason
+    uberSessionCapturedAtIso = liveChrome.uberSessionCapturedAtIso
+    doordashSessionCapturedAtIso = liveChrome.doordashSessionCapturedAtIso
     for (const extraD of liveChrome.extraBusinessDates) {
       businessDatesSet.add(extraD)
     }
@@ -7015,6 +7291,10 @@ export async function reconcileAndPersistDeliveryData(params: {
     updatedAt?: string
     platformLastSync?: Record<string, string | null>
     byStorePlatform?: Record<string, any>
+    sessionCapturedAtByPlatform?: Record<string, string>
+    lastAlertSentAtByPlatform?: Record<string, string>
+    accountEmail?: string
+    [key: string]: any
   } = {}
   try {
     const { data: syncStateRow } = await supabaseAdmin
@@ -7101,11 +7381,26 @@ export async function reconcileAndPersistDeliveryData(params: {
       )
       if (ghSucceededAny) nextPlatformLastSync.GRUBHUB = syncCompletedIso
     }
+    const nextSessionCapturedAtByPlatform: Record<string, string> = {
+      ...(existingState.sessionCapturedAtByPlatform || {}),
+    }
+    if (uberSessionCapturedAtIso) {
+      nextSessionCapturedAtByPlatform.UBER_EATS = uberSessionCapturedAtIso
+    }
+    if (doordashSessionCapturedAtIso) {
+      nextSessionCapturedAtByPlatform.DOORDASH = doordashSessionCapturedAtIso
+    }
+    const nextLastAlertSentAtByPlatform: Record<string, string> = {
+      ...(existingState.lastAlertSentAtByPlatform || {}),
+    }
     const serializedState = JSON.stringify({
+      ...existingState,
       updatedAt: syncCompletedIso,
       platformLastSync: nextPlatformLastSync,
       lastSyncErrors: Array.from(syncErrorsSet),
       byStorePlatform: nextByStorePlatform,
+      sessionCapturedAtByPlatform: nextSessionCapturedAtByPlatform,
+      lastAlertSentAtByPlatform: nextLastAlertSentAtByPlatform,
     })
     if (syncStateRowId) {
       const { error: stUpdErr } = await supabaseAdmin
@@ -7142,6 +7437,197 @@ export async function reconcileAndPersistDeliveryData(params: {
     platformCoverage,
     storeProgress,
   }
+}
+
+/**
+ * Envía alertas bilingües (ES/EN) desde `noreply@tacosgavilan.com` hacia Finanzas/Dirección
+ * (`ap@tacosgavilan.com`, `carlos@tacosgavilan.com`) ante expiración de sesión, aviso preventivo
+ * Día 10 de Uber Eats o detección de caída silenciosa (0 órdenes reales con órdenes Toast-only).
+ * Aplica deduplicación de 24 horas por plataforma en `integrations.delivery_sync_status.lastAlertSentAtByPlatform`,
+ * preservando intacto `sessionCapturedAtByPlatform` y el resto del estado operativo.
+ */
+export async function sendDeliverySyncAlertEmail(params: {
+  platform: DeliveryPlatformCode
+  alertType: 'AUTH_EXPIRED' | 'PROACTIVE_DAY10' | 'ZERO_ORDERS'
+  reasonEs: string
+  reasonEn: string
+  force?: boolean
+}): Promise<{ sent: boolean; skippedReason?: string }> {
+  const rawRecipients = process.env.DELIVERY_SYNC_ALERT_EMAILS || 'ap@tacosgavilan.com,carlos@tacosgavilan.com'
+  const recipients = rawRecipients
+    .split(/[,;]+/)
+    .map((e) => e.trim())
+    .filter(Boolean)
+
+  if (recipients.length === 0) {
+    return { sent: false, skippedReason: 'NO_RECIPIENTS' }
+  }
+
+  const nowMs = Date.now()
+  const nowIso = new Date(nowMs).toISOString()
+
+  let syncRowId: string | null = null
+  let syncState: Record<string, any> = {}
+  try {
+    const { data: row } = await supabaseAdmin
+      .from('integrations')
+      .select('id, access_token')
+      .eq('service_name', 'delivery_sync_status')
+      .maybeSingle()
+    syncRowId = row?.id ?? null
+    if (row?.access_token) {
+      syncState = JSON.parse(row.access_token) || {}
+    }
+  } catch (readErr: any) {
+    console.warn('[DeliverySyncAlert] Warning reading delivery_sync_status:', readErr?.message || readErr)
+  }
+
+  const lastAlertMap: Record<string, string> = { ...(syncState.lastAlertSentAtByPlatform || {}) }
+  const prevAlertIso = lastAlertMap[params.platform]
+  if (!params.force && prevAlertIso) {
+    const prevMs = Date.parse(prevAlertIso)
+    if (Number.isFinite(prevMs) && nowMs - prevMs < 24 * 60 * 60 * 1000) {
+      return { sent: false, skippedReason: 'DEDUP_24H' }
+    }
+  }
+
+  const platformLabel =
+    params.platform === 'DOORDASH'
+      ? 'DoorDash'
+      : params.platform === 'UBER_EATS'
+        ? 'Uber Eats'
+        : 'Grubhub'
+  const portalUrl =
+    params.platform === 'DOORDASH'
+      ? 'https://merchant-portal.doordash.com'
+      : params.platform === 'UBER_EATS'
+        ? 'https://merchants.ubereats.com'
+        : 'https://restaurant.grubhub.com'
+  const financeEmail = String(syncState.accountEmail || 'ap@tacosgavilan.com')
+
+  const badgeColor =
+    params.alertType === 'PROACTIVE_DAY10'
+      ? '#d97706'
+      : params.alertType === 'ZERO_ORDERS'
+        ? '#b91c1c'
+        : '#dc2626'
+  const titleEs =
+    params.alertType === 'PROACTIVE_DAY10'
+      ? `Aviso preventivo (Día 10): Renovar sesión de ${platformLabel}`
+      : params.alertType === 'ZERO_ORDERS'
+        ? `Alerta de cobertura: 0 órdenes sincronizadas de ${platformLabel}`
+        : `Sesión expirada en ${platformLabel} — Requiere reconexión`
+  const titleEn =
+    params.alertType === 'PROACTIVE_DAY10'
+      ? `Proactive Day-10 Reminder: Refresh ${platformLabel} Session`
+      : params.alertType === 'ZERO_ORDERS'
+        ? `Silent Outage Alert: 0 Synced ${platformLabel} Orders`
+        : `${platformLabel} Session Expired — Reconnection Required`
+
+  const subject = `[Tacos Gavilan Delivery] ${titleEs} / ${titleEn}`
+
+  const escapeHtmlVal = (s: string) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+
+  const html = `<!DOCTYPE html>
+<html lang="es">
+<body style="font-family:Arial,Helvetica,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#0f172a;">
+  <div style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+    <div style="background:${badgeColor};color:#ffffff;padding:18px 24px;">
+      <div style="font-size:12px;letter-spacing:0.6px;text-transform:uppercase;opacity:0.9;">Tacos Gavilan — Delivery Reconciliation Monitor</div>
+      <h2 style="margin:6px 0 0 0;font-size:19px;">${escapeHtmlVal(titleEs)}</h2>
+      <div style="font-size:13px;opacity:0.92;margin-top:4px;">${escapeHtmlVal(titleEn)}</div>
+    </div>
+    <div style="padding:22px 24px;font-size:14px;line-height:1.55;">
+      <p style="margin:0 0 12px 0;"><strong>Detalle (ES):</strong> ${escapeHtmlVal(params.reasonEs)}</p>
+      <p style="margin:0 0 16px 0;color:#475569;"><strong>Details (EN):</strong> ${escapeHtmlVal(params.reasonEn)}</p>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:14px 16px;margin:16px 0;">
+        <div style="font-weight:bold;margin-bottom:6px;">Acción rápida (30 segundos) / Quick Action (30s):</div>
+        <ol style="margin:0;padding-left:18px;color:#334155;">
+          <li>Abre el perfil corporativo de Chrome (<strong>${escapeHtmlVal(financeEmail)}</strong>) con la extensión <strong>Tacos Gavilan Delivery Sync</strong>.</li>
+          <li>Inicia sesión en <a href="${portalUrl}" style="color:#b91c1c;font-weight:bold;">${portalUrl}</a> — la extensión sincronizará automáticamente la sesión cifrada con <code>tacosgavilan.com</code>.</li>
+          <li>Verifica el estado verde en <a href="https://tacosgavilan.com/admin/conciliar-delivery" style="color:#b91c1c;font-weight:bold;">Tacos Gavilan · Conciliar Delivery</a>.</li>
+        </ol>
+      </div>
+      <p style="margin:14px 0 0 0;font-size:12px;color:#64748b;">
+        Plataforma: ${platformLabel} · Tipo: ${params.alertType} · Timestamp UTC: ${nowIso} · Deduplicación activa: 24h por plataforma.
+      </p>
+    </div>
+  </div>
+</body>
+</html>`
+
+  const text = [
+    `Tacos Gavilan — Delivery Reconciliation Monitor`,
+    `${titleEs} / ${titleEn}`,
+    ``,
+    `ES: ${params.reasonEs}`,
+    `EN: ${params.reasonEn}`,
+    ``,
+    `Acción / Action (30s):`,
+    `1. Abre el perfil de Chrome (${financeEmail}) con la extensión Tacos Gavilan Delivery Sync.`,
+    `2. Inicia sesión en ${portalUrl} para enviar la sesión cifrada automáticamente a tacosgavilan.com.`,
+    `3. Verifica en https://tacosgavilan.com/admin/conciliar-delivery`,
+  ].join('\n')
+
+  try {
+    await sendSystemEmail({
+      fromName: 'Tacos Gavilan — Delivery Sync Monitor',
+      to: recipients,
+      subject,
+      html,
+      text,
+    })
+  } catch (mailErr: any) {
+    console.warn('[DeliverySyncAlert] Failed to dispatch email:', mailErr?.message || mailErr)
+    return { sent: false, skippedReason: `EMAIL_ERROR: ${mailErr?.message || String(mailErr)}` }
+  }
+
+  try {
+    const { data: latestRow } = await supabaseAdmin
+      .from('integrations')
+      .select('id, access_token')
+      .eq('service_name', 'delivery_sync_status')
+      .maybeSingle()
+    const targetId = latestRow?.id ?? syncRowId
+    const latestState: Record<string, any> = latestRow?.access_token
+      ? JSON.parse(latestRow.access_token) || {}
+      : syncState
+    const updatedPayload = JSON.stringify({
+      ...latestState,
+      sessionCapturedAtByPlatform: {
+        ...(latestState.sessionCapturedAtByPlatform || {}),
+      },
+      lastAlertSentAtByPlatform: {
+        ...(latestState.lastAlertSentAtByPlatform || {}),
+        [params.platform]: nowIso,
+      },
+    })
+    if (targetId) {
+      await supabaseAdmin
+        .from('integrations')
+        .update({ access_token: updatedPayload, updated_at: nowIso })
+        .eq('id', targetId)
+    } else {
+      await supabaseAdmin.from('integrations').insert({
+        service_name: 'delivery_sync_status',
+        realm_id: 'all_15_stores',
+        access_token: updatedPayload,
+        refresh_token: 'sync_status',
+        token_type: 'JSON',
+        expires_at: new Date(nowMs + 3650 * 86400000).toISOString(),
+        updated_at: nowIso,
+      })
+    }
+  } catch (persistAlertErr: any) {
+    console.warn('[DeliverySyncAlert] Warning updating lastAlertSentAtByPlatform:', persistAlertErr?.message || persistAlertErr)
+  }
+
+  return { sent: true }
 }
 
 export function buildReconciledOrderRow(

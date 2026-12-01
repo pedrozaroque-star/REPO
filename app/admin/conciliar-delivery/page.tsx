@@ -38,6 +38,7 @@
  * - Selector unificado de periodo (`DeliveryPeriodFilter` estilo módulo de Ventas) con selección por Semana (`Lun → Dom`), por Día operativo (`6:00 AM – 5:59 AM PT`) o Rango, inicializando por defecto en `"Semana pasada"` (`last_week`).
  * - Respeta estrictamente el día laboral de Tacos Gavilan (`6:00 AM – 5:59 AM PT` en `America/Los_Angeles`), limpieza de estado/selecciones al cambiar filtros, banners de validación visibles dentro de modales (`z-50`), cierre con `Escape` y matriz real 15×3 `byStorePlatform` editable en modo soporte.
  * - Auditoría integral (nov 2026): `CONCILIATED_NEXT_PAYOUT` se clasifica como en tránsito (`BLOCKED_MISSING_INFO`, fuera de `4. Listos`), disputas `ACCEPTED_LOSS`/`REJECTED` se muestran como pérdidas cerradas sin confundirse con recuperaciones, exclusión de ajustes `$0.00`, paridad contable Tab 4a/4b vía `accounting_gross_receivable` + `line5` (`24001`), validación explícita de `action` en QuickBooks, exportación nativa multi-hoja `.xlsx` + `.csv` y ocultamiento automático de `UNASSIGNED_STORE` cuando no hay registros en cuarentena.
+ * - Extensión Chrome Finanzas (2026-11-30): Botón y modal dedicado en Tab 3 (`showExtensionModal`) para monitorear salud en vivo de sesiones (`GET /api/delivery-reconciliation/sync-session`, incluyendo contador Día X/11 en Uber Eats), emitir/rotar/revocar llave scoped `teg_dsync_...` (`ap@tacosgavilan.com`) y configurar sincronización simultánea en `tacosgavilan.com` y `localhost:3000`.
  */
 
 'use client'
@@ -70,7 +71,58 @@ import {
   Calendar,
   Lock,
   ArrowRight,
+  Plug,
+  KeyRound,
+  Copy,
+  Check,
+  Trash2,
+  Server,
 } from 'lucide-react'
+
+interface ExtensionPlatformHealth {
+  connected: boolean
+  status: 'OK' | 'WARNING_EXPIRING' | 'EXPIRED' | 'NOT_CONNECTED'
+  sessionCapturedAt: string | null
+  daysSinceCapture: number | null
+  expiresAt: string | null
+  lastSyncAt: string | null
+  lastError: string | null
+  needsRefresh: boolean
+}
+
+interface ExtensionHealthResponse {
+  ok: boolean
+  serverEnv: 'production' | 'localhost'
+  accountEmail: string
+  platforms: {
+    DOORDASH: ExtensionPlatformHealth
+    UBER_EATS: ExtensionPlatformHealth
+    GRUBHUB: ExtensionPlatformHealth
+    TOAST: { status: 'PERMANENT_OAUTH' }
+  }
+}
+
+interface ExtensionTokenMeta {
+  exists: boolean
+  prefix: string | null
+  accountEmail: string | null
+  label: string | null
+  createdAt: string | null
+  createdBy: string | null
+  lastUsedAt: string | null
+  revoked: boolean
+}
+
+interface ExtensionTokenListItem {
+  id: string
+  prefix: string | null
+  label: string | null
+  accountEmail: string | null
+  createdAt: string | null
+  createdBy: string | null
+  lastUsedAt: string | null
+  revoked: boolean
+}
 
 type DeliveryPlatform = 'DOORDASH' | 'UBER_EATS' | 'GRUBHUB'
 type ActionGroup = 'CONCILIATED_READY' | 'VARIANCE_INVESTIGATE' | 'DISPUTE_RECOVERY' | 'BLOCKED_MISSING_INFO'
@@ -489,6 +541,19 @@ export default function ConciliarDeliveryPage() {
   const [importing, setImporting] = useState<boolean>(false)
   const [confirmImportStoreAssignment, setConfirmImportStoreAssignment] = useState<boolean>(false)
 
+  // Modal de Extensión Chrome (ap@tacosgavilan.com) y salud de sesiones
+  const [showExtensionModal, setShowExtensionModal] = useState<boolean>(false)
+  const [extensionHealth, setExtensionHealth] = useState<ExtensionHealthResponse | null>(null)
+  const [extensionTokenMeta, setExtensionTokenMeta] = useState<ExtensionTokenMeta | null>(null)
+  const [extensionTokens, setExtensionTokens] = useState<ExtensionTokenListItem[]>([])
+  const [extensionLoading, setExtensionLoading] = useState<boolean>(false)
+  const [extensionMutatingAction, setExtensionMutatingAction] = useState<
+    'idle' | 'generating' | 'revoking' | 'downloading_yasmin' | 'downloading_carlos'
+  >('idle')
+  const extensionMutating = extensionMutatingAction !== 'idle'
+  const [generatedRawToken, setGeneratedRawToken] = useState<string | null>(null)
+  const [copiedExtensionToken, setCopiedExtensionToken] = useState<boolean>(false)
+
   useEffect(() => {
     try {
       const rawUser = typeof window !== 'undefined' ? localStorage.getItem('teg_user') : null
@@ -541,7 +606,7 @@ export default function ConciliarDeliveryPage() {
   useEffect(() => {
     const handleKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') return
-      if (publishingQb || resolvingQboCandidate || savingBatch || savingDispute || importing) return
+      if (publishingQb || resolvingQboCandidate || savingBatch || savingDispute || importing || extensionMutating) return
       if (showAssignStoreConfirmModal) {
         setShowAssignStoreConfirmModal(false)
       } else if (batchOrderConfirmModal) {
@@ -553,6 +618,11 @@ export default function ConciliarDeliveryPage() {
         setBannerMessage(null)
       } else if (selectedQbRecord) {
         setSelectedQbRecord(null)
+        setBannerMessage(null)
+      } else if (showExtensionModal) {
+        setShowExtensionModal(false)
+        setGeneratedRawToken(null)
+        setCopiedExtensionToken(false)
         setBannerMessage(null)
       } else if (showImportModal) {
         setShowImportModal(false)
@@ -573,11 +643,13 @@ export default function ConciliarDeliveryPage() {
     savingBatch,
     savingDispute,
     importing,
+    extensionMutating,
     showAssignStoreConfirmModal,
     batchOrderConfirmModal,
     showBatchConfirmModal,
     selectedOrder,
     selectedQbRecord,
+    showExtensionModal,
     showImportModal,
     showTaxRulesPopover,
   ])
@@ -1424,6 +1496,212 @@ export default function ConciliarDeliveryPage() {
       setBannerMessage({ type: 'error', text: err.message })
     } finally {
       setImporting(false)
+    }
+  }
+
+  const loadExtensionStatus = useCallback(async () => {
+    setExtensionLoading(true)
+    try {
+      const [healthRes, tokenRes] = await Promise.all([
+        authFetch('/api/delivery-reconciliation/sync-session', { cache: 'no-store' }),
+        authFetch('/api/delivery-reconciliation/sync-session/token', { cache: 'no-store' }),
+      ])
+      const [healthData, tokenData] = await Promise.all([
+        parseSafeJson(healthRes),
+        parseSafeJson(tokenRes),
+      ])
+      if (!healthRes.ok || !healthData?.ok) {
+        throw new Error(healthData?.error || `HTTP ${healthRes.status}`)
+      }
+      setExtensionHealth(healthData as ExtensionHealthResponse)
+      if (tokenRes.ok && tokenData?.ok && tokenData?.token) {
+        setExtensionTokenMeta(tokenData.token as ExtensionTokenMeta)
+        const list: ExtensionTokenListItem[] = Array.isArray(tokenData.tokens)
+          ? tokenData.tokens.filter((tk: any) => tk && !tk.revoked)
+          : []
+        setExtensionTokens(list)
+      } else {
+        setExtensionTokenMeta(null)
+        setExtensionTokens([])
+      }
+    } catch (err: any) {
+      setBannerMessage({
+        type: 'error',
+        text: tRef.current('deliveryReconciliation.ext_msg_load_error', {
+          error: err?.message || 'Error',
+        }),
+      })
+    } finally {
+      setExtensionLoading(false)
+    }
+  }, [authFetch])
+
+  const handleDownloadInstaller = async (mode: 'yasmin' | 'carlos') => {
+    setExtensionMutatingAction(mode === 'yasmin' ? 'downloading_yasmin' : 'downloading_carlos')
+    setBannerMessage(null)
+    try {
+      const res = await authFetch('/api/delivery-reconciliation/sync-session/installer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          accountEmail: 'ap@tacosgavilan.com',
+        }),
+      })
+      if (!res.ok) {
+        const errData = await parseSafeJson(res)
+        throw new Error(errData?.error || `HTTP ${res.status}`)
+      }
+      const blob = await res.blob()
+      const disp = res.headers.get('Content-Disposition') || ''
+      const fileMatch = disp.match(/filename="?([^";]+)"?/i)
+      const fallbackName =
+        mode === 'yasmin' ? 'TacosGavilan_Sync_PC_Yasmin.zip' : 'TacosGavilan_Sync_PC_Carlos.zip'
+      const fileName = fileMatch?.[1] || fallbackName
+      const dlUrl = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = dlUrl
+      a.download = fileName
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(dlUrl)
+      setBannerMessage({
+        type: 'success',
+        text: t('deliveryReconciliation.ext_installer_downloaded', { file: fileName }),
+      })
+      await loadExtensionStatus()
+    } catch (err: any) {
+      setBannerMessage({
+        type: 'error',
+        text: t('deliveryReconciliation.ext_installer_error', { error: err?.message || 'Error' }),
+      })
+    } finally {
+      setExtensionMutatingAction('idle')
+    }
+  }
+
+  const handleOpenExtensionModal = () => {
+    setBannerMessage(null)
+    setGeneratedRawToken(null)
+    setCopiedExtensionToken(false)
+    setShowExtensionModal(true)
+    void loadExtensionStatus()
+  }
+
+  const handleGenerateExtensionToken = async () => {
+    setExtensionMutatingAction('generating')
+    setBannerMessage(null)
+    setCopiedExtensionToken(false)
+    try {
+      const res = await authFetch('/api/delivery-reconciliation/sync-session/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accountEmail: 'ap@tacosgavilan.com',
+          label: 'Finanzas Chrome Extension',
+        }),
+      })
+      const data = await parseSafeJson(res)
+      if (!res.ok || !data?.ok || !data?.rawToken) {
+        throw new Error(data?.error || `HTTP ${res.status}`)
+      }
+      setGeneratedRawToken(String(data.rawToken))
+      setBannerMessage({
+        type: 'success',
+        text: t('deliveryReconciliation.ext_msg_token_generated'),
+      })
+      await loadExtensionStatus()
+    } catch (err: any) {
+      setBannerMessage({
+        type: 'error',
+        text: t('deliveryReconciliation.ext_msg_action_error', { error: err?.message || 'Error' }),
+      })
+    } finally {
+      setExtensionMutatingAction('idle')
+    }
+  }
+
+  const handleRevokeExtensionToken = async (tokenId?: string, tokenLabel?: string) => {
+    const confirmMsg = tokenId
+      ? t('deliveryReconciliation.ext_token_revoke_one_confirm', { label: tokenLabel || tokenId })
+      : t('deliveryReconciliation.ext_token_revoke_confirm')
+    if (typeof window !== 'undefined' && !window.confirm(confirmMsg)) {
+      return
+    }
+    setExtensionMutatingAction('revoking')
+    setBannerMessage(null)
+    try {
+      const url = tokenId
+        ? `/api/delivery-reconciliation/sync-session/token?id=${encodeURIComponent(tokenId)}`
+        : '/api/delivery-reconciliation/sync-session/token'
+      const res = await authFetch(url, {
+        method: 'DELETE',
+      })
+      const data = await parseSafeJson(res)
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `HTTP ${res.status}`)
+      }
+      if (!tokenId) {
+        setGeneratedRawToken(null)
+        setCopiedExtensionToken(false)
+      }
+      setBannerMessage({
+        type: 'success',
+        text: t('deliveryReconciliation.ext_msg_token_revoked'),
+      })
+      await loadExtensionStatus()
+    } catch (err: any) {
+      setBannerMessage({
+        type: 'error',
+        text: t('deliveryReconciliation.ext_msg_action_error', { error: err?.message || 'Error' }),
+      })
+    } finally {
+      setExtensionMutatingAction('idle')
+    }
+  }
+
+  const handleCopyExtensionToken = async () => {
+    if (!generatedRawToken) return
+    try {
+      await navigator.clipboard.writeText(generatedRawToken)
+      setCopiedExtensionToken(true)
+      setBannerMessage({
+        type: 'success',
+        text: t('deliveryReconciliation.ext_msg_token_copied'),
+      })
+      setTimeout(() => setCopiedExtensionToken(false), 3000)
+    } catch {}
+  }
+
+  const getExtensionStatusUi = (status: ExtensionPlatformHealth['status'] | 'PERMANENT_OAUTH') => {
+    if (status === 'PERMANENT_OAUTH') {
+      return {
+        label: t('deliveryReconciliation.ext_status_PERMANENT_OAUTH'),
+        cls: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+      }
+    }
+    if (status === 'OK') {
+      return {
+        label: t('deliveryReconciliation.ext_status_OK'),
+        cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      }
+    }
+    if (status === 'WARNING_EXPIRING') {
+      return {
+        label: t('deliveryReconciliation.ext_status_WARNING_EXPIRING'),
+        cls: 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/40',
+      }
+    }
+    if (status === 'EXPIRED') {
+      return {
+        label: t('deliveryReconciliation.ext_status_EXPIRED'),
+        cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40',
+      }
+    }
+    return {
+      label: t('deliveryReconciliation.ext_status_NOT_CONNECTED'),
+      cls: 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700',
     }
   }
 
@@ -2526,6 +2804,7 @@ export default function ConciliarDeliveryPage() {
     Boolean(selectedQbRecord) ||
     Boolean(batchOrderConfirmModal) ||
     Boolean(selectedOrder) ||
+    showExtensionModal ||
     showImportModal
 
   const renderBannerAlert = () => {
@@ -5139,13 +5418,23 @@ export default function ConciliarDeliveryPage() {
                 </button>
               )}
             </div>
-            <button
-              onClick={() => setShowAdvancedSupport((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300 transition"
-            >
-              🔧 {t('deliveryReconciliation.advanced_support_toggle')}{' '}
-              <span>{showAdvancedSupport ? '▲' : '▼'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOpenExtensionModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-xs font-bold text-indigo-700 dark:text-indigo-200 transition"
+              >
+                <Plug className="w-3.5 h-3.5" />
+                <span>{t('deliveryReconciliation.ext_open_btn')}</span>
+              </button>
+              <button
+                onClick={() => setShowAdvancedSupport((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300 transition"
+              >
+                🔧 {t('deliveryReconciliation.advanced_support_toggle')}{' '}
+                <span>{showAdvancedSupport ? '▲' : '▼'}</span>
+              </button>
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs md:text-sm">
@@ -7440,6 +7729,357 @@ export default function ConciliarDeliveryPage() {
                 {importing
                   ? t('deliveryReconciliation.import_processing')
                   : t('deliveryReconciliation.import_process_btn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL EXTENSIÓN CHROME (ap@tacosgavilan.com) & SALUD DE SESIONES */}
+      {showExtensionModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-3xl w-full p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-lg font-extrabold flex items-center gap-2">
+                  <Plug className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  <span>{t('deliveryReconciliation.ext_modal_title')}</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('deliveryReconciliation.ext_modal_subtitle')}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void loadExtensionStatus()}
+                  disabled={extensionLoading || extensionMutating}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${extensionLoading ? 'animate-spin' : ''}`} />
+                  <span>
+                    {extensionLoading
+                      ? t('deliveryReconciliation.ext_refreshing_health')
+                      : t('deliveryReconciliation.ext_refresh_health_btn')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (extensionMutating) return
+                    setShowExtensionModal(false)
+                    setGeneratedRawToken(null)
+                    setCopiedExtensionToken(false)
+                    setBannerMessage(null)
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                  aria-label={t('deliveryReconciliation.modal_close')}
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {renderBannerAlert()}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 text-indigo-500" />
+                  {t('deliveryReconciliation.ext_server_env_label')}
+                </span>
+                <span className="px-2 py-0.5 rounded-md font-extrabold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+                  {extensionHealth?.serverEnv === 'production'
+                    ? t('deliveryReconciliation.ext_server_env_production')
+                    : t('deliveryReconciliation.ext_server_env_localhost')}
+                </span>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-500 dark:text-slate-400">
+                  {t('deliveryReconciliation.ext_account_label')}
+                </span>
+                <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
+                  {extensionHealth?.accountEmail || extensionTokenMeta?.accountEmail || 'ap@tacosgavilan.com'}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {t('deliveryReconciliation.ext_health_section_title')}
+              </h4>
+              {extensionLoading && !extensionHealth ? (
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                  <span>{t('deliveryReconciliation.ext_loading_status')}</span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {(
+                    [
+                      { key: 'DOORDASH', title: t('deliveryReconciliation.ext_platform_doordash'), data: extensionHealth?.platforms?.DOORDASH },
+                      { key: 'UBER_EATS', title: t('deliveryReconciliation.ext_platform_ubereats'), data: extensionHealth?.platforms?.UBER_EATS },
+                      { key: 'GRUBHUB', title: t('deliveryReconciliation.ext_platform_grubhub'), data: extensionHealth?.platforms?.GRUBHUB },
+                    ] as Array<{ key: DeliveryPlatform; title: string; data?: ExtensionPlatformHealth }>
+                  ).map(({ key, title, data }) => {
+                    const ui = getExtensionStatusUi(data?.status || 'NOT_CONNECTED')
+                    const daysVal = data?.daysSinceCapture
+                    return (
+                      <div key={key} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-extrabold text-slate-800 dark:text-slate-100">{title}</span>
+                          <span className={`px-2 py-0.5 rounded-md font-bold text-[11px] border ${ui.cls}`}>{ui.label}</span>
+                        </div>
+                        {key === 'UBER_EATS' && daysVal !== null && daysVal !== undefined && (
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/30 font-bold text-[11px]">
+                            <span>{t('deliveryReconciliation.ext_uber_day_countdown', { day: daysVal })}</span>
+                          </div>
+                        )}
+                        {key !== 'UBER_EATS' && daysVal !== null && daysVal !== undefined && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
+                            {t('deliveryReconciliation.ext_days_since_capture', { days: daysVal })}
+                          </div>
+                        )}
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          <div><span className="text-slate-400">{t('deliveryReconciliation.ext_captured_at_label')}:</span> {data?.sessionCapturedAt ? fmtLaTimestamp(data.sessionCapturedAt) : t('deliveryReconciliation.ext_never_label')}</div>
+                          <div><span className="text-slate-400">{t('deliveryReconciliation.ext_expires_at_label')}:</span> {data?.expiresAt ? fmtLaTimestamp(data.expiresAt) : '—'}</div>
+                          <div className="col-span-2"><span className="text-slate-400">{t('deliveryReconciliation.ext_last_sync_label')}:</span> {data?.lastSyncAt ? fmtLaTimestamp(data.lastSyncAt) : t('deliveryReconciliation.ext_never_label')}</div>
+                        </div>
+                        {data?.lastError && (
+                          <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-300 font-medium break-words">
+                            <span className="font-bold">{t('deliveryReconciliation.ext_last_error_label')}:</span> {data.lastError}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {(() => {
+                    const toastUi = getExtensionStatusUi('PERMANENT_OAUTH')
+                    return (
+                      <div className="p-3.5 rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/30 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-extrabold text-slate-800 dark:text-slate-100">{t('deliveryReconciliation.ext_platform_toast')}</span>
+                          <span className={`px-2 py-0.5 rounded-md font-bold text-[11px] border ${toastUi.cls}`}>{toastUi.label}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">{t('deliveryReconciliation.ext_toast_permanent_note')}</p>
+                      </div>
+                    )
+                  })()}
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 rounded-xl border-2 border-emerald-500/35 bg-emerald-50/60 dark:bg-emerald-950/25 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-extrabold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                  <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>{t('deliveryReconciliation.ext_installer_section_title')}</span>
+                </h4>
+                <span className="px-2.5 py-0.5 rounded-full font-bold text-[11px] bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border border-emerald-500/30">
+                  {extensionTokens.length > 0
+                    ? t('deliveryReconciliation.ext_active_pcs_badge', { count: extensionTokens.length })
+                    : t('deliveryReconciliation.ext_active_pcs_empty')}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                {t('deliveryReconciliation.ext_installer_subtitle')}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadInstaller('yasmin')}
+                  disabled={extensionMutating}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold text-xs shadow-sm transition"
+                >
+                  <span>
+                    {extensionMutatingAction === 'downloading_yasmin'
+                      ? t('deliveryReconciliation.ext_installer_downloading')
+                      : t('deliveryReconciliation.ext_installer_btn_yasmin')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadInstaller('carlos')}
+                  disabled={extensionMutating}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 disabled:opacity-50 text-indigo-700 dark:text-indigo-200 font-bold text-xs transition"
+                >
+                  <span>
+                    {extensionMutatingAction === 'downloading_carlos'
+                      ? t('deliveryReconciliation.ext_installer_downloading')
+                      : t('deliveryReconciliation.ext_installer_btn_carlos')}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>{t('deliveryReconciliation.ext_token_section_title')}</span>
+                </h4>
+                <span
+                  className={`px-2 py-0.5 rounded-md font-bold text-[11px] border ${
+                    extensionTokens.length > 0 || (extensionTokenMeta?.exists && !extensionTokenMeta?.revoked)
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                      : extensionTokenMeta?.revoked
+                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                      : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                  }`}
+                >
+                  {extensionTokens.length > 0
+                    ? t('deliveryReconciliation.ext_active_pcs_badge', { count: extensionTokens.length })
+                    : extensionTokenMeta?.exists && !extensionTokenMeta?.revoked
+                    ? t('deliveryReconciliation.ext_token_status_active')
+                    : extensionTokenMeta?.revoked
+                    ? t('deliveryReconciliation.ext_token_status_revoked')
+                    : t('deliveryReconciliation.ext_token_status_none')}
+                </span>
+              </div>
+
+              <div className="text-[11px] font-mono text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 rounded-lg px-2.5 py-1.5">
+                {t('deliveryReconciliation.ext_token_scope_badge')}
+              </div>
+
+              {extensionTokens.length > 0 ? (
+                <div className="space-y-1.5">
+                  {extensionTokens.map((tk) => (
+                    <div
+                      key={tk.id}
+                      className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-extrabold text-slate-800 dark:text-slate-100">
+                          {tk.label || tk.prefix || tk.id}{' '}
+                          <span className="font-mono font-normal text-slate-400">({tk.prefix || '—'})</span>
+                        </div>
+                        <div className="text-slate-500 dark:text-slate-400">
+                          {t('deliveryReconciliation.ext_token_last_used_label')}:{' '}
+                          {tk.lastUsedAt ? fmtLaTimestamp(tk.lastUsedAt) : t('deliveryReconciliation.ext_never_label')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeExtensionToken(tk.id, tk.label || tk.prefix || tk.id)}
+                        disabled={extensionMutating}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-700 dark:text-rose-300 font-bold text-[11px] disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{t('deliveryReconciliation.ext_token_revoke_one_btn')}</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : extensionTokenMeta?.exists ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                  <div>
+                    <span className="text-slate-400">{t('deliveryReconciliation.ext_token_prefix_label')}:</span>{' '}
+                    <span className="font-mono font-bold">{extensionTokenMeta.prefix || '—'}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">{t('deliveryReconciliation.ext_token_created_label')}:</span>{' '}
+                    {extensionTokenMeta.createdAt ? fmtLaTimestamp(extensionTokenMeta.createdAt) : '—'}
+                  </div>
+                  <div>
+                    <span className="text-slate-400">{t('deliveryReconciliation.ext_token_last_used_label')}:</span>{' '}
+                    {extensionTokenMeta.lastUsedAt
+                      ? fmtLaTimestamp(extensionTokenMeta.lastUsedAt)
+                      : t('deliveryReconciliation.ext_never_label')}
+                  </div>
+                </div>
+              ) : null}
+
+              {generatedRawToken && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 space-y-2">
+                  <div className="font-extrabold text-amber-900 dark:text-amber-200">
+                    {t('deliveryReconciliation.ext_token_once_title')}
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <code className="flex-1 p-2 rounded-lg bg-white dark:bg-slate-950 border border-amber-300 dark:border-amber-700 font-mono text-[11px] break-all select-all text-slate-900 dark:text-slate-100">
+                      {generatedRawToken}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyExtensionToken()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shrink-0"
+                    >
+                      {copiedExtensionToken ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>
+                        {copiedExtensionToken
+                          ? t('deliveryReconciliation.ext_token_copied_btn')
+                          : t('deliveryReconciliation.ext_token_copy_btn')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                <span>{t('deliveryReconciliation.ext_token_security_note')}</span>
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateExtensionToken()}
+                  disabled={extensionMutating}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {extensionMutatingAction === 'generating'
+                      ? t('deliveryReconciliation.ext_token_generating')
+                      : extensionTokenMeta?.exists && !extensionTokenMeta?.revoked
+                      ? t('deliveryReconciliation.ext_token_rotate_btn')
+                      : t('deliveryReconciliation.ext_token_generate_btn')}
+                  </span>
+                </button>
+                {(extensionTokens.length > 0 || (extensionTokenMeta?.exists && !extensionTokenMeta?.revoked)) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRevokeExtensionToken()}
+                    disabled={extensionMutating}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-50 text-rose-700 dark:text-rose-300 font-bold text-xs"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {extensionMutatingAction === 'revoking'
+                        ? t('deliveryReconciliation.ext_token_revoking')
+                        : extensionTokens.length > 1
+                        ? t('deliveryReconciliation.ext_token_revoke_all_btn')
+                        : t('deliveryReconciliation.ext_token_revoke_btn')}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 space-y-2 text-xs">
+              <h4 className="font-extrabold text-slate-800 dark:text-slate-100">
+                {t('deliveryReconciliation.ext_steps_title')}
+              </h4>
+              <ol className="list-decimal list-inside space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li>{t('deliveryReconciliation.ext_step_1')}</li>
+                <li>{t('deliveryReconciliation.ext_step_2')}</li>
+                <li>{t('deliveryReconciliation.ext_step_3')}</li>
+                <li>{t('deliveryReconciliation.ext_step_4')}</li>
+              </ol>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  if (extensionMutating) return
+                  setShowExtensionModal(false)
+                  setGeneratedRawToken(null)
+                  setCopiedExtensionToken(false)
+                  setBannerMessage(null)
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {t('deliveryReconciliation.modal_close')}
               </button>
             </div>
           </div>
