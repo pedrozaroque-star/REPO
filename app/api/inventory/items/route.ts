@@ -2,28 +2,41 @@
  * @module app/api/inventory/items/route
  * @description API CRUD para el catálogo maestro de insumos de inventario (`inventory_items`) y sus categorías (`inventory_categories`).
  * @businessRules
- * - GET devuelve insumos ordenados alfabéticamente con su categoría asociada y el catálogo de categorías para selectores.
- * - POST/PUT persisten costos de compra (`purchase_unit_cost`), rendimiento (`yield_percent`), unidad base y bandera `is_bodega`.
+ * - GET devuelve todos los insumos ordenados alfabéticamente usando paginación determinista `.range()` (sin tope silencioso de 1,000 filas) junto con sus categorías.
+ * - POST crea insumos nuevos validando campos requeridos, costos >= 0, `quantity_per_unit > 0` y `yield_percent` (`1..100`).
+ * - PUT realiza actualización parcial segura (jamás resetea campos omitidos como `is_bodega`, `yield_percent`, `quantity_per_unit`, `unit_measure` o `sku`).
  * @dataFlow
  * - UI Inventario / Food Cost / RecipeModal -> GET/POST/PUT `/api/inventory/items` -> `inventory_items` + `inventory_categories` (Supabase).
  * @notes
- * - 2026-11-19 (Paquete 2A): Reemplazado `select('*')` por columnas verificadas contra todos los consumidores (`app/inventory/items/page.tsx`, `app/admin/food-cost/meats/page.tsx`, `app/inventory/menu/components/RecipeModal.tsx`).
- * - 2026-11-23: Cambiado `Cache-Control` en GET a `no-store` para reflejar ediciones inmediatamente en UI, migrado GET a `getSupabaseAdminClient()` tras `verifyStaffAuth` (compatible con RLS endurecido), eliminado bug de coerción falsy de `0` en `cost`/`alert_threshold` y agregada validación estricta de `quantity_per_unit > 0` y `yield_percent` (`1..100`).
+ * - [2026-11-19] Reemplazado `select('*')` por columnas escalares explícitas.
+ * - [2026-11-23] `Cache-Control: no-store`, `getSupabaseAdminClient()` tras `verifyStaffAuth`, validación estricta de `0` y `yield_percent`.
+ * - [2026-11-30] Agregado `force-dynamic` + `maxDuration = 60`, paginación determinista `.order('id').range()`,
+ *   `'gerente'` y `'regional_manager'` en `INVENTORY_WRITE_ROLES`, proyección explícita en POST/PUT,
+ *   `PUT` no destructivo y manejo de `400`/`404` en JSON/UUID.
  */
 import { NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
+
 const INVENTORY_WRITE_ROLES = [
     'admin',
     'supervisor',
+    'regional_manager',
     'manager',
+    'gerente',
+    'general_manager',
     'asistente',
     'assistant',
-    'general_manager',
     'accounting',
     'contador',
 ]
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const PAGE_SIZE = 1000
+const MAX_PAGES = 20
 
 const INVENTORY_ITEM_SELECT = `
     id,
@@ -40,7 +53,7 @@ const INVENTORY_ITEM_SELECT = `
     category:inventory_categories(name)
 `
 
-function parseAndValidateItemPayload(body: Record<string, any>) {
+function parseCreateItemPayload(body: Record<string, any>) {
     const name = typeof body.name === 'string' ? body.name.trim() : ''
     const unitType = typeof body.unit_type === 'string' ? body.unit_type.trim() : ''
     const categoryId = typeof body.category_id === 'string' ? body.category_id.trim() : ''
@@ -110,31 +123,126 @@ function parseAndValidateItemPayload(body: Record<string, any>) {
     }
 }
 
+function parseUpdateItemPayload(body: Record<string, any>) {
+    const patch: Record<string, any> = {}
+
+    if (body.name !== undefined) {
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        if (!name) return { error: 'Invalid name: cannot be empty' }
+        patch.name = name
+    }
+
+    if (body.unit_type !== undefined) {
+        const unitType = typeof body.unit_type === 'string' ? body.unit_type.trim() : ''
+        if (!unitType) return { error: 'Invalid unit_type: cannot be empty' }
+        patch.unit_type = unitType
+    }
+
+    if (body.category_id !== undefined) {
+        const categoryId = typeof body.category_id === 'string' ? body.category_id.trim() : ''
+        if (!categoryId) return { error: 'Invalid category_id: cannot be empty' }
+        patch.category_id = categoryId
+    }
+
+    if (body.cost !== undefined || body.purchase_unit_cost !== undefined) {
+        const rawCost = body.cost !== undefined ? body.cost : body.purchase_unit_cost
+        const parsedCost =
+            rawCost !== null && String(rawCost).trim() !== '' ? Number(rawCost) : null
+        if (parsedCost !== null && (!Number.isFinite(parsedCost) || parsedCost < 0)) {
+            return { error: 'Invalid cost: must be a non-negative number' }
+        }
+        patch.purchase_unit_cost = parsedCost
+    }
+
+    if (body.quantity_per_unit !== undefined) {
+        const parsedQpu =
+            body.quantity_per_unit !== null && String(body.quantity_per_unit).trim() !== ''
+                ? Number(body.quantity_per_unit)
+                : NaN
+        if (!Number.isFinite(parsedQpu) || parsedQpu <= 0) {
+            return { error: 'Invalid quantity_per_unit: must be greater than 0' }
+        }
+        patch.quantity_per_unit = parsedQpu
+    }
+
+    if (body.yield_percent !== undefined) {
+        const parsedYield =
+            body.yield_percent !== null && String(body.yield_percent).trim() !== ''
+                ? Number(body.yield_percent)
+                : NaN
+        if (!Number.isFinite(parsedYield) || parsedYield < 1 || parsedYield > 100) {
+            return { error: 'Invalid yield_percent: must be between 1 and 100' }
+        }
+        patch.yield_percent = parsedYield
+    }
+
+    if (body.alert_threshold !== undefined) {
+        const parsedThreshold =
+            body.alert_threshold !== null && String(body.alert_threshold).trim() !== ''
+                ? Number(body.alert_threshold)
+                : null
+        if (parsedThreshold !== null && (!Number.isFinite(parsedThreshold) || parsedThreshold < 0)) {
+            return { error: 'Invalid alert_threshold: must be a non-negative number' }
+        }
+        patch.alert_threshold = parsedThreshold
+    }
+
+    if (body.sku !== undefined) {
+        patch.sku = typeof body.sku === 'string' && body.sku.trim() !== '' ? body.sku.trim() : null
+    }
+
+    if (body.unit_measure !== undefined) {
+        const unitMeasure = typeof body.unit_measure === 'string' ? body.unit_measure.trim() : ''
+        if (!unitMeasure) return { error: 'Invalid unit_measure: cannot be empty' }
+        patch.unit_measure = unitMeasure
+    }
+
+    if (body.is_bodega !== undefined) {
+        patch.is_bodega = Boolean(body.is_bodega)
+    }
+
+    if (Object.keys(patch).length === 0) {
+        return { error: 'No valid fields provided for update' }
+    }
+
+    return { values: patch }
+}
+
 export async function GET(request: Request) {
     const auth = verifyStaffAuth(request, { allowCron: true })
     if (!auth.authorized) return auth.response!
 
     const supabase = await getSupabaseAdminClient()
 
-    // Fetch items with categories (explicit slim projection verified against all UI callers)
-    const { data: items, error } = await supabase
-        .from('inventory_items')
-        .select(INVENTORY_ITEM_SELECT)
-        .order('name', { ascending: true })
-        .limit(5000)
+    const items: any[] = []
+    for (let page = 0; page < MAX_PAGES; page++) {
+        const from = page * PAGE_SIZE
+        const { data, error } = await supabase
+            .from('inventory_items')
+            .select(INVENTORY_ITEM_SELECT)
+            .order('name', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1)
 
-    if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        if (error) {
+            return NextResponse.json({ error: error.message }, { status: 500 })
+        }
+        const chunk = data || []
+        items.push(...chunk)
+        if (chunk.length < PAGE_SIZE) break
     }
 
-    // Also fetch categories for the dropdown
-    const { data: categories } = await supabase
+    const { data: categories, error: categoriesError } = await supabase
         .from('inventory_categories')
         .select('id, name')
         .order('name', { ascending: true })
 
+    if (categoriesError) {
+        return NextResponse.json({ error: categoriesError.message }, { status: 500 })
+    }
+
     return NextResponse.json(
-        { items, categories },
+        { items, categories: categories || [] },
         {
             headers: {
                 'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -147,18 +255,23 @@ export async function POST(request: Request) {
     const auth = verifyStaffAuth(request, { allowedRoles: INVENTORY_WRITE_ROLES, allowCron: true })
     if (!auth.authorized) return auth.response!
 
-    const supabase = await getSupabaseAdminClient()
-    const body = await request.json()
+    let body: any
+    try {
+        body = await request.json()
+    } catch {
+        return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 })
+    }
 
-    const parsed = parseAndValidateItemPayload(body)
+    const parsed = parseCreateItemPayload(body || {})
     if (parsed.error || !parsed.values) {
         return NextResponse.json({ error: parsed.error || 'Invalid payload' }, { status: 400 })
     }
 
+    const supabase = await getSupabaseAdminClient()
     const { data, error } = await supabase
         .from('inventory_items')
         .insert(parsed.values)
-        .select()
+        .select(INVENTORY_ITEM_SELECT)
         .single()
 
     if (error) {
@@ -172,30 +285,39 @@ export async function PUT(request: Request) {
     const auth = verifyStaffAuth(request, { allowedRoles: INVENTORY_WRITE_ROLES, allowCron: true })
     if (!auth.authorized) return auth.response!
 
-    const supabase = await getSupabaseAdminClient()
-    const body = await request.json()
-
-    if (!body.id) {
-        return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    let body: any
+    try {
+        body = await request.json()
+    } catch {
+        return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 })
     }
 
-    const parsed = parseAndValidateItemPayload(body)
+    const id = typeof body?.id === 'string' ? body.id.trim() : ''
+    if (!id || !UUID_REGEX.test(id)) {
+        return NextResponse.json({ error: 'Invalid or missing item id' }, { status: 400 })
+    }
+
+    const parsed = parseUpdateItemPayload(body || {})
     if (parsed.error || !parsed.values) {
         return NextResponse.json({ error: parsed.error || 'Invalid payload' }, { status: 400 })
     }
 
+    const supabase = await getSupabaseAdminClient()
     const { data, error } = await supabase
         .from('inventory_items')
         .update({
             ...parsed.values,
             updated_at: new Date().toISOString(),
         })
-        .eq('id', body.id)
-        .select()
-        .single()
+        .eq('id', id)
+        .select(INVENTORY_ITEM_SELECT)
+        .maybeSingle()
 
     if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 })
+    }
+    if (!data) {
+        return NextResponse.json({ error: 'Inventory item not found' }, { status: 404 })
     }
 
     return NextResponse.json(data)

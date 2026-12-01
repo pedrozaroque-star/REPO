@@ -35,6 +35,103 @@ export const ACTIVE_PROTEIN_IDS = {
 
 export type ActiveProteinKey = keyof typeof ACTIVE_PROTEIN_IDS
 
+export const ACTIVE_PROTEIN_LIST: Array<{ key: ActiveProteinKey; id: string; label: string }> = [
+  { key: 'pollo', id: ACTIVE_PROTEIN_IDS.pollo, label: 'Pollo' },
+  { key: 'pastor', id: ACTIVE_PROTEIN_IDS.pastor, label: 'Pastor' },
+  { key: 'carnitas', id: ACTIVE_PROTEIN_IDS.carnitas, label: 'Carnitas' },
+  { key: 'buche', id: ACTIVE_PROTEIN_IDS.buche, label: 'Buche' },
+  { key: 'chorizo', id: ACTIVE_PROTEIN_IDS.chorizo, label: 'Chorizo' },
+  { key: 'lengua', id: ACTIVE_PROTEIN_IDS.lengua, label: 'Lengua' },
+  { key: 'asada', id: ACTIVE_PROTEIN_IDS.asada, label: 'Carne Asada' },
+  { key: 'cabeza', id: ACTIVE_PROTEIN_IDS.cabeza, label: 'Cabeza' },
+]
+
+/**
+ * GUIDs oficiales de modificadores genéricos de carne extra/doble cuya proteína
+ * depende 100% de la carne capturada por la cajera en el platillo padre.
+ */
+export const DOUBLE_MEAT_MOD_GUIDS = new Set<string>([
+  '3a2da1bd-2591-4913-988c-42c5f6f4ae21', // Double Meat ([Mod] Taco Plate Add Ons) -> +1.5 oz × 3 tacos = +4.5 oz
+  '367f25a8-17bf-4415-adf7-2120240513b1', // Double Meat ([Mod] Plato Add Ons) -> +6.0 oz
+  'c467971b-e4dd-48b8-852b-aa8440106735', // Extra Carne ([Mod] Plato Extras (In Store)) -> +6.0 oz
+  '24f6b2aa-eaa4-4257-8097-4665254c1f3f', // Double Meat ([Mod] S.Nachos Extras (In Store)) -> +6.0 oz
+  '1bffc1f3-86d4-4bf2-8121-ae628c2ac8cf', // Double Meat ([Mod] Super Nachos Add Ons) -> +6.0 oz
+  '413eecd5-aa63-40b0-b9d5-f5aa7d9288f7', // Double Meat ([Mod] Sope Add Ons) -> +1.5 oz
+  'f7200b40-6106-4310-8028-6b182973dd9c', // Double Carne 1.5 oz (In Store) ([Mod] Taco Extras (In Store)) -> +1.5 oz
+])
+
+export interface DynamicMeatModifierSpec {
+  portionOz: number
+  portionLabelEs: string
+  portionLabelEn: string
+  parentScopeEs: string
+  parentScopeEn: string
+}
+
+/**
+ * Identifica modificadores genéricos de carne extra/doble (sin carne fija en su nombre)
+ * cuya proteína y costo real dependen de la carne elegida por el cliente y capturada por la cajera.
+ */
+export function getDynamicMeatModifierSpec(
+  itemName?: string | null,
+  groupName?: string | null,
+  guid?: string | null,
+  isModifier?: boolean | null
+): DynamicMeatModifierSpec | null {
+  const cleanGuid = String(guid || '').trim().toLowerCase()
+  const normName = String(itemName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+  const normGroup = String(groupName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+
+  const isKnownGuid = Boolean(cleanGuid && DOUBLE_MEAT_MOD_GUIDS.has(cleanGuid))
+  const looksLikeGenericDoubleMod =
+    Boolean(isModifier || normGroup.startsWith('[mod]')) &&
+    /^(?:double|doble|extra)\s*(?:meat|carne)\b/.test(normName) &&
+    !/(asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche)/.test(normName)
+
+  if (!isKnownGuid && !looksLikeGenericDoubleMod) return null
+
+  if (cleanGuid === '3a2da1bd-2591-4913-988c-42c5f6f4ae21' || normGroup.includes('taco plate')) {
+    return {
+      portionOz: 4.5,
+      portionLabelEs: '+4.5 oz cocidas (+1.5 oz × 3 tacos)',
+      portionLabelEn: '+4.5 oz cooked (+1.5 oz × 3 tacos)',
+      parentScopeEs: 'Taco Plate (hereda la carne de los 3 tacos capturados)',
+      parentScopeEn: 'Taco Plate (inherits meat from the 3 rung-up tacos)',
+    }
+  }
+
+  if (
+    cleanGuid === 'f7200b40-6106-4310-8028-6b182973dd9c' ||
+    cleanGuid === '413eecd5-aa63-40b0-b9d5-f5aa7d9288f7' ||
+    normName.includes('1.5 oz') ||
+    /\b(taco|sope|mulita)\b/.test(normGroup)
+  ) {
+    return {
+      portionOz: 1.5,
+      portionLabelEs: '+1.5 oz cocidas',
+      portionLabelEn: '+1.5 oz cooked',
+      parentScopeEs: 'Taco / Sope / Mulita (hereda la carne capturada en el platillo)',
+      parentScopeEn: 'Taco / Sope / Mulita (inherits meat rung up on the dish)',
+    }
+  }
+
+  return {
+    portionOz: 6.0,
+    portionLabelEs: '+6.0 oz cocidas',
+    portionLabelEn: '+6.0 oz cooked',
+    parentScopeEs: 'Plato / Super Nachos / Burrito / Torta / Quesadilla (hereda la carne del platillo)',
+    parentScopeEn: 'Plato / Super Nachos / Burrito / Torta / Quesadilla (inherits dish meat)',
+  }
+}
+
 /**
  * Peso físico real en libras crudas por bolsa/paquete estándar entregado por La Bodega a sucursales.
  * Alineado 1:1 con `daily-order-consumption-engine.ts`.

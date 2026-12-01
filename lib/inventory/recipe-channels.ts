@@ -27,7 +27,7 @@ export function resolveCogsTypeForDiningOption(diningOption?: string | null): Co
   const raw = String(diningOption || '').trim().toLowerCase().replace(/[_-]+/g, ' ')
   if (!raw || raw === 'uncategorized') return 'cogs_takeout'
   if (
-    /\b(uber|door\s*dash|doordash|grub\s*hub|grubhub|postmates|caviar|delivery|3rd\s*party|third\s*party|toast\s*online|online\s*ordering|take\s*out|takeout)\b/.test(
+    /\b(uber|uber\s*eats|door\s*dash|doordash|grub\s*hub|grubhub|postmates|caviar|delivery|3rd\s*party|third\s*party|toast\s*online|toast\s*pickup\s*app|online\s*ordering|take\s*out|takeout)\b/.test(
       raw
     )
   ) {
@@ -46,26 +46,28 @@ export function resolvePackagingChannel(input: {
   diningOption?: string | null; behavior?: string | null; source?: string | null; deliveryService?: string | null
 }): RecipeChannel | 'unknown' {
   const salesChannel = resolveTicketChannel(input)
-  const name = (input.diningOption || '').toLowerCase().replace(/[_-]/g, ' ')
+  const name = (input.diningOption || '').toLowerCase().replace(/[_-]+/g, ' ')
   const context = `${name} ${input.source || ''} ${input.deliveryService || ''}`.toLowerCase()
-  if (/\btoast\s*online\b|\btake\s*out\b/.test(name)) return 'delivery'
-  if (salesChannel === 'to_go' && /\b(uber\s*eats|doordash|grubhub|postmates|toast\s*pickup\s*app)\b/.test(context)) return 'delivery'
+  if (/\b(toast\s*online|online\s*ordering|take\s*out|takeout|toast\s*pickup\s*app)\b/.test(name)) return 'delivery'
+  if (/\b(uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|3rd\s*party|third\s*party)\b/.test(context)) {
+    return 'delivery'
+  }
   return salesChannel
 }
 
 export function resolveTicketChannel(input: {
   diningOption?: string | null; behavior?: string | null; source?: string | null; deliveryService?: string | null
 }): RecipeChannel | 'unknown' {
-  const name = (input.diningOption || '').toLowerCase().replace(/[_-]/g, ' ')
-  if (/\bdrive\s*(thru|through)\b/.test(name)) return 'drive_thru'
-  if (/\b(to\s*go|take\s*out|pick\s*up|phone)\b/.test(name)) return 'to_go'
-  if (/\b(for\s*here|dine\s*in)\b/.test(name)) return 'for_here'
-  if (/\b(delivery|postmates)\b/.test(name)) return 'delivery'
+  const name = (input.diningOption || '').toLowerCase().replace(/[_-]+/g, ' ')
+  if (/\bdrive\s*(thru|through)\b|\bdt\b/.test(name)) return 'drive_thru'
+  if (/\b(uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|delivery)\b/.test(name)) return 'delivery'
+  if (/\b(to\s*go|take\s*out|takeout|pick\s*up|pickup|phone)\b/.test(name)) return 'to_go'
+  if (/\b(for\s*here|dine\s*in|comedor)\b/.test(name)) return 'for_here'
   if (input.behavior === 'TAKE_OUT') return 'to_go'
   if (input.behavior === 'DELIVERY') return 'delivery'
   if (input.behavior === 'DINE_IN') return 'for_here'
   if (/\bpickup\b/i.test(input.source || '')) return 'to_go'
-  if (/\b(uber\s*eats|doordash|grubhub|postmates)\b/i.test(input.deliveryService || '')) return 'delivery'
+  if (/\b(uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar)\b/i.test(input.deliveryService || '')) return 'delivery'
   return 'unknown'
 }
 
@@ -76,17 +78,14 @@ export const RECIPE_CHANNEL_LABELS: Record<RecipeChannel, string> = {
   delivery: 'Delivery',
 }
 
-/** Converts Toast metadata to the channel used by recipe rules. */
+/** Converts Toast metadata to the channel used by recipe rules (strict word boundaries, aligned with canonical resolvers). */
 export function resolveRecipeChannel(input: {
   diningOption?: string | null
   source?: string | null
   deliveryService?: string | null
 }): RecipeChannel {
-  const text = `${input.diningOption || ''} ${input.source || ''} ${input.deliveryService || ''}`.toLowerCase()
-  if (/uber|eats|postmates|doordash|dash|grubhub|delivery/.test(text)) return 'delivery'
-  if (/drive\s*-?\s*thru|drive through|drive-thru/.test(text)) return 'drive_thru'
-  if (/to go|takeout|take out|pickup|pick up/.test(text)) return 'to_go'
-  return 'for_here'
+  const resolved = resolvePackagingChannel(input)
+  return resolved === 'unknown' ? 'for_here' : resolved
 }
 
 /**

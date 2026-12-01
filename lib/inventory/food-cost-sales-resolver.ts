@@ -185,6 +185,9 @@ export function getMondayIso(dateStr: string): string {
  * en `America/Los_Angeles`, resolviendo automáticamente PST (`UTC-8`) y PDT (`UTC-7`).
  */
 export function buildLAInstant(dateStr: string, hour: number, minute: number = 0): Date {
+    if (!isValidIsoDate(dateStr)) {
+        throw new RangeError(`Invalid ISO date passed to buildLAInstant: "${dateStr}"`)
+    }
     const [y, m, d] = dateStr.split('-').map(Number)
     // Primera aproximación asumiendo PST (UTC-8), luego ajustamos con el offset real en LA
     const guessUtcMs = Date.UTC(y, m - 1, d, hour + 8, minute, 0, 0)

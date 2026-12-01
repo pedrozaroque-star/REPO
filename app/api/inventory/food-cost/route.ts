@@ -114,6 +114,7 @@ const GALLON_AGUA_GUIDS = new Set<string>([
 const DOUBLE_MEAT_MOD_GUIDS = new Set<string>([
     '3a2da1bd-2591-4913-988c-42c5f6f4ae21', // Double Meat ([Mod] Taco Plate Add Ons)
     '367f25a8-17bf-4415-adf7-2120240513b1', // Double Meat ([Mod] Plato Add Ons)
+    'c467971b-e4dd-48b8-852b-aa8440106735', // Extra Carne ([Mod] Plato Extras (In Store))
     '24f6b2aa-eaa4-4257-8097-4665254c1f3f', // Double Meat ([Mod] S.Nachos Extras)
     '1bffc1f3-86d4-4bf2-8121-ae628c2ac8cf', // Double Meat ([Mod] Super Nachos Add Ons)
     '413eecd5-aa63-40b0-b9d5-f5aa7d9288f7', // Double Meat ([Mod] Sope Add Ons)

@@ -225,10 +225,23 @@ export function getPartyTrayDozenCounts(guidelineOrSize: PartyTrayGuideline | Pa
   }
 }
 
+function hasNegatedKeyword(segment: string, keyword: string): boolean {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`\\b(?:no|sin|without|w\\/o|omit|exclude)\\s+(?:de\\s+|tortillas?\\s+(?:de\\s+)?)?${escaped}\\b`, 'i').test(segment)
+}
+
+function hasPositiveKeyword(segment: string, keyword: string): boolean {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (!new RegExp(`\\b${escaped}`, 'i').test(segment)) return false
+  return !hasNegatedKeyword(segment, keyword)
+}
+
 export function getPartyTrayTortillaAllocation(itemName: string, guideline: PartyTrayGuideline) {
   const name = normalized(itemName)
-  const hasCorn = name.includes('maiz') || name.includes('corn')
-  const hasFlour = name.includes('harina') || name.includes('flour')
+  const segments = name.split(/[,;()]+/).map((s) => s.trim()).filter(Boolean)
+  const targetSegments = segments.length > 0 ? segments : [name]
+  const hasCorn = targetSegments.some((seg) => hasPositiveKeyword(seg, 'maiz') || hasPositiveKeyword(seg, 'corn'))
+  const hasFlour = targetSegments.some((seg) => hasPositiveKeyword(seg, 'harina') || hasPositiveKeyword(seg, 'flour'))
   const splitBetweenBoth = hasCorn && hasFlour
   const cornPacks = hasCorn ? guideline.cornPacks * (splitBetweenBoth ? 0.5 : 1) : hasFlour ? 0 : guideline.cornPacks
   const flourPacks = hasFlour ? guideline.flourPacks * (splitBetweenBoth ? 0.5 : 1) : 0
@@ -313,17 +326,18 @@ export function buildPartyTrayVirtualIngredients(params: {
 
   const parentLower = normalized(params.itemName || '')
   const parenGroups = Array.from(parentLower.matchAll(/\(([^)]+)\)/g), (m) => m[1])
+  // Dividir solo por coma/punto y coma (NO por `/`) para que etiquetas bilingües como "Pollo / Chicken" no cuenten doble
   const modsFromName = parenGroups
-    .flatMap((grp) => grp.split(/[,;/]/))
+    .flatMap((grp) => grp.split(/[,;]+/))
     .map((s) => s.trim())
     .filter(Boolean)
   const extraMods = (params.modifierTexts || [])
-    .flatMap((m) => normalized(String(m || '')).split(/[,;/]/))
+    .flatMap((m) => normalized(String(m || '')).split(/[,;]+/))
     .map((s) => s.trim())
     .filter(Boolean)
   const fallbackSegments =
     modsFromName.length === 0 && extraMods.length === 0
-      ? parentLower.split(/[,;/]/).map((s) => s.trim()).filter(Boolean)
+      ? parentLower.split(/[,;]+/).map((s) => s.trim()).filter(Boolean)
       : []
   const modsArr = [...modsFromName, ...extraMods, ...fallbackSegments]
 
@@ -336,25 +350,40 @@ export function buildPartyTrayVirtualIngredients(params: {
   for (const mod of modsArr) {
     for (const prefix of exclusivePrefixes) {
       for (const [meatKey, meatId] of Object.entries(PARTY_TRAY_MEAT_MAP)) {
-        if (mod.includes(`${prefix} ${meatKey}`) || mod.includes(`${prefix}${meatKey}`) || mod.includes(`${prefix} de ${meatKey}`)) {
+        if (
+          !hasNegatedKeyword(mod, meatKey) &&
+          (mod.includes(`${prefix} ${meatKey}`) || mod.includes(`${prefix}${meatKey}`) || mod.includes(`${prefix} de ${meatKey}`))
+        ) {
           exclusiveMeatId = meatId
         }
       }
       for (const [aguaKey, aguaId] of Object.entries(PARTY_TRAY_AGUA_MAP)) {
-        if (mod.includes(`${prefix} ${aguaKey}`) || mod.includes(`${prefix}${aguaKey}`) || mod.includes(`${prefix} de ${aguaKey}`)) {
+        if (
+          !hasNegatedKeyword(mod, aguaKey) &&
+          (mod.includes(`${prefix} ${aguaKey}`) || mod.includes(`${prefix}${aguaKey}`) || mod.includes(`${prefix} de ${aguaKey}`))
+        ) {
           exclusiveAguaId = aguaId
         }
       }
     }
+    const matchedMeatIdsInMod = new Set<string>()
     for (const [meatKey, meatId] of Object.entries(PARTY_TRAY_MEAT_MAP)) {
-      if (mod.includes(meatKey)) {
-        meatsCounts.set(meatId, (meatsCounts.get(meatId) || 0) + 1)
+      if (hasPositiveKeyword(mod, meatKey)) {
+        matchedMeatIdsInMod.add(meatId)
       }
     }
+    for (const meatId of matchedMeatIdsInMod) {
+      meatsCounts.set(meatId, (meatsCounts.get(meatId) || 0) + 1)
+    }
+
+    const matchedAguaIdsInMod = new Set<string>()
     for (const [aguaKey, aguaId] of Object.entries(PARTY_TRAY_AGUA_MAP)) {
-      if (mod.includes(aguaKey)) {
-        aguasCounts.set(aguaId, (aguasCounts.get(aguaId) || 0) + 1)
+      if (hasPositiveKeyword(mod, aguaKey)) {
+        matchedAguaIdsInMod.add(aguaId)
       }
+    }
+    for (const aguaId of matchedAguaIdsInMod) {
+      aguasCounts.set(aguaId, (aguasCounts.get(aguaId) || 0) + 1)
     }
   }
 
@@ -418,7 +447,7 @@ export function buildPartyTrayVirtualIngredients(params: {
 
   const gallonEmptyItem =
     (params.inventoryItems || []).find((inv) => inv?.id === PARTY_TRAY_EMPTY_GALLON_ITEM_ID) ||
-    (params.inventoryItems || []).find((inv) => String(inv?.name || '').toLowerCase().includes('galones vacios'))
+    (params.inventoryItems || []).find((inv) => normalized(String(inv?.name || '')).includes('galones vacios'))
   ingredients.push({
     inventory_item_id: gallonEmptyItem?.id || PARTY_TRAY_EMPTY_GALLON_ITEM_ID,
     quantity: guideline.aguaGallons,

@@ -1,191 +1,160 @@
 /**
  * @module lib/inventory/conversions
- * @description Convierte cantidades de recetas a unidades de compra para estimar consumo de inventario.
- * @businessRules El rendimiento convierte porciones cocidas a crudas; quantity_per_unit prevalece sobre el tamaño escrito en unit_type. Para artículos de docenas, quantity_per_unit puede representar piezas físicas por paquete.
- * @dataFlow Receta (cantidad y unidad) + catálogo (unit_type, quantity_per_unit, yield) -> unidades de inventario consumidas.
- * @notes [2026-09-27] Evita dividir dos veces por 12 cuando unit_type es X dz y quantity_per_unit ya equivale a X*12 piezas.
+ * @description Convierte cantidades de recetas a unidades de compra para estimar consumo físico de inventario.
+ * @businessRules
+ * - El rendimiento (`yield_percent`) convierte porciones cocidas a crudas; `raw` y empaques `cogs_*` son exentos de merma.
+ * - `unit_measure` del insumo prevalece sobre `unit_type` (etiqueta de empaque de compra como `'Unit'`, `'PAIL'`, `'4CS'`),
+ *   evitando errores de 16× a 128× cuando `unit_type` es contenedor genérico.
+ * - Comparte exactamente la misma tabla canónica de normalización y conversión que `lib/inventory/recipe-calculations.ts`.
+ * - Para artículos en docenas (`unit_type = '5 dz'`), cuando `quantity_per_unit` ya expresa piezas físicas (`60`), no se divide dos veces por 12.
+ * @dataFlow Receta (cantidad y unidad) + catálogo (`unit_measure`, `unit_type`, `quantity_per_unit`, `yield_percent`) -> unidades de inventario consumidas.
+ * @notes
+ * - [2026-09-27] Evita dividir dos veces por 12 cuando `unit_type` es `X dz` y `quantity_per_unit` ya equivale a `X * 12` piezas.
+ * - [2026-11-30] Unificado con `recipe-calculations.ts` (`normalizeMeasureUnit`, `detectMeasureFromUnitType`, `getConversionFactor`),
+ *   agregado 5º parámetro opcional `inventoryUnitMeasure`, corregido `normalizeToLbs` (case-insensitive + factores exactos)
+ *   y `calculateRawUsage` (guardia `NaN` + exención `cogs_*`).
  */
 import { UnitType } from '@/types/inventory'
+import {
+    detectMeasureFromUnitType,
+    getConversionFactor,
+    normalizeMeasureUnit,
+} from './recipe-calculations'
 
-const WEIGHT_CONVERSION: Record<string, number> = {
-    'oz': 1,
-    'lb': 16,
-    'kg': 35.274,
-    'g': 0.035274,
-}
+const GRAMS_PER_LB = 453.59237
+const WEIGHT_OR_VOLUME_UNITS = new Set(['lb', 'oz', 'fl oz', 'kg', 'g', 'gal', 'qt', 'l', 'ml'])
 
 export function calculateRawUsage(
     quantity: number,
     unit: UnitType,
     itemYieldPercent: number = 100,
     recipeType: string = 'raw'
-): { quantity: number, unit: UnitType } {
-
-    // 1. Si la receta ya es en crudo, el uso es directo.
-    if (recipeType === 'raw') {
-        return { quantity, unit }
+): { quantity: number; unit: UnitType } {
+    const safeQty = Number(quantity)
+    if (!Number.isFinite(safeQty) || safeQty === 0) {
+        return { quantity: 0, unit }
     }
 
-    // 2. Si es cocinado, inflamos el número según el rendimiento.
-    // Ej: 1.5 oz cooked / 0.6083 yield = 2.46 oz raw
-    const yieldFactor = itemYieldPercent / 100
-    if (yieldFactor <= 0) return { quantity, unit } // Avoid division by zero safety
+    const normType = String(recipeType || 'raw').trim().toLowerCase()
+    // 1. Si la receta ya es en crudo o es empaque (`cogs_*`), no aplica merma de cocción.
+    if (normType === 'raw' || normType.startsWith('cogs_')) {
+        return { quantity: safeQty, unit }
+    }
 
-    const rawQuantity = quantity / yieldFactor
+    // 2. Si es cocinado/comida, inflamos el número según el rendimiento.
+    const parsedYield = Number(itemYieldPercent)
+    const yieldFactor = Number.isFinite(parsedYield) && parsedYield > 0 ? parsedYield / 100 : 1
+    if (yieldFactor <= 0) return { quantity: safeQty, unit }
+
+    const rawQuantity = safeQty / yieldFactor
 
     return {
         quantity: Number(rawQuantity.toFixed(4)),
-        unit: unit
+        unit,
     }
 }
 
-export function normalizeToLbs(quantity: number, unit: UnitType): number {
-    const factor = WEIGHT_CONVERSION[unit]
-    if (!factor) {
-        return quantity
-    }
-
-    const oz = quantity * factor
-    return oz / 16 // Return in lbs
-}
-
-// Helper to normalize unit strings (e.g. "gallons" -> "gal")
-function normalizeUnit(u: string): string {
-    const s = u.toLowerCase().trim().replace(/s$/, '') // simple plural removal first
-
-    const ALIASES: Record<string, string> = {
-        'gallon': 'gal',
-        'gal': 'gal',
-        'liter': 'l',
-        'litre': 'l',
-        'l': 'l',
-        'milliliter': 'ml',
-        'ml': 'ml',
-        'pound': 'lb',
-        'lb': 'lb',
-        'ounce': 'oz',
-        'oz': 'oz',
-        'fl oz': 'fl oz',
-        'gram': 'g',
-        'g': 'g',
-        'kilogram': 'kg',
-        'kg': 'kg',
-        'piece': 'pza',
-        'pieza': 'pza',
-        'pza': 'pza',
-        'each': 'pza',
-        'count': 'ct', // treats as pza usually
-        'ct': 'ct',
-        'unit': 'pza',
-        'dozen': 'dz',
-        'doz': 'dz',
-        'dz': 'dz'
-    }
-    return ALIASES[s] || s
+export function normalizeToLbs(quantity: number, unit: UnitType | string): number {
+    const safeQty = Number(quantity)
+    if (!Number.isFinite(safeQty) || safeQty === 0) return 0
+    const norm = normalizeMeasureUnit(String(unit || ''))
+    if (norm === 'lb') return safeQty
+    if (norm === 'oz' || norm === 'fl oz') return safeQty / 16
+    if (norm === 'kg') return (safeQty * 1000) / GRAMS_PER_LB
+    if (norm === 'g') return safeQty / GRAMS_PER_LB
+    return safeQty
 }
 
 // Helper to parse "10 lb", "25 pza", "1 gal", "4.5 oz" strings
-function parseUnitString(unitString: string): { factor: number, baseUnit: string } {
+function parseUnitString(unitString: string): { factor: number; baseUnit: string } {
     if (!unitString) return { factor: 1, baseUnit: 'pza' }
 
-    // Normalize
-    const u = unitString.toLowerCase().trim()
+    const u = String(unitString)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
 
-    // Match "Number Unit" pattern (e.g. "10 lb", "2.5 oz", "25 pza")
-    const match = u.match(/^([\d.]+)\s*([a-z\s]+)$/)
-
+    const match = u.match(/^([\d.]+)\s*([a-z.\s]+)$/)
     if (match) {
+        const factor = parseFloat(match[1])
+        const normalizedBase = normalizeMeasureUnit(match[2]) || 'pza'
         return {
-            factor: parseFloat(match[1]),
-            baseUnit: normalizeUnit(match[2])
+            factor: Number.isFinite(factor) && factor > 0 ? factor : 1,
+            baseUnit: normalizedBase,
         }
     }
 
-    // Special handling for known patterns
-    const normalized = normalizeUnit(u)
+    const normalized = normalizeMeasureUnit(u) || 'pza'
     return { factor: 1, baseUnit: normalized }
 }
 
 /**
- * Calculates HOW MUCH of an Inventory Item is used based on Recipe amount.
+ * Calculates HOW MUCH of an Inventory Item (in purchase units) is used based on Recipe amount.
+ * Prioritizes `inventoryUnitMeasure` (`inventory_items.unit_measure`) when provided so generic
+ * container labels in `unit_type` (`'Unit'`, `'PAIL'`, `'4CS'`) never bypass weight/volume conversions.
  */
 export function calculateInventoryUsage(
     recipeQuantity: number,
     recipeUnit: string,
     inventoryItemUnit: string,
-    manualInvFactor?: number
+    manualInvFactor?: number,
+    inventoryUnitMeasure?: string | null
 ): number {
+    const safeRecipeQty = Number(recipeQuantity)
+    if (!Number.isFinite(safeRecipeQty) || safeRecipeQty === 0) return 0
+
     const fromUnitRaw = recipeUnit || 'pza'
-    // Normalize Inputs
     const { baseUnit: safeFrom, factor: recipeFactor } = parseUnitString(fromUnitRaw)
-    const normFrom = normalizeUnit(fromUnitRaw)
 
     const invUnitString = inventoryItemUnit || 'pza'
-    const { factor: parsedInvFactor, baseUnit: invBase } = parseUnitString(invUnitString)
+    const { factor: parsedInvFactor, baseUnit: parsedInvBase } = parseUnitString(invUnitString)
 
-    // Si tenemos un factor manual (de la columna quantity_per_unit), lo preferimos
-    const invFactor = (manualInvFactor && manualInvFactor > 0) ? manualInvFactor : parsedInvFactor
-    const manualDozenFactorIsPieces = invBase === 'dz' &&
-        manualInvFactor !== undefined &&
-        Math.abs(manualInvFactor - parsedInvFactor * 12) < 1e-9
-
-    let quantityInBase = recipeQuantity * recipeFactor // Adjust if recipe unit input was complex like "2 oz"
-
-    // 1. Weight Conversions (Base: lb/oz/kg)
-    if (['lb', 'oz', 'kg', 'g'].includes(invBase)) {
-        // Convert TO LBS as standard middle ground
-        let lbs = 0
-        if (safeFrom === 'lb') lbs = quantityInBase
-        else if (safeFrom === 'oz') lbs = quantityInBase / 16
-        else if (safeFrom === 'kg') lbs = quantityInBase * 2.20462
-        else if (safeFrom === 'g') lbs = quantityInBase * 0.00220462
-        else return quantityInBase / invFactor // Mismatch fallback
-
-        // Convert LBS to INV BASE
-        if (invBase === 'lb') quantityInBase = lbs
-        else if (invBase === 'oz') quantityInBase = lbs * 16
-        else if (invBase === 'kg') quantityInBase = lbs / 2.20462
-        else if (invBase === 'g') quantityInBase = lbs / 0.00220462
-    }
-    // 2. Volume Conversions (Base: gal/l/oz/ml)
-    else if (['gal', 'l', 'ml', 'fl oz'].includes(invBase)) {
-        // Convert TO GAL as standard
-        let gals = 0
-        if (safeFrom === 'gal') gals = quantityInBase
-        else if (safeFrom === 'l') gals = quantityInBase * 0.264172
-        else if (safeFrom === 'ml') gals = quantityInBase * 0.000264172
-        else if (safeFrom === 'oz' || safeFrom === 'fl oz') gals = quantityInBase / 128
-        else return quantityInBase / invFactor // Mismatch fallback
-
-        if (invBase === 'gal') quantityInBase = gals
-        else if (invBase === 'l') quantityInBase = gals / 0.264172
-        else if (invBase === 'ml') quantityInBase = gals / 0.000264172
-        else if (invBase === 'oz' || invBase === 'fl oz') quantityInBase = gals * 128
-    }
-    // 3. Dozen / Piece Conversions
-    else if (['dz', 'pza', 'ct'].includes(invBase) || ['dz', 'pza', 'ct'].includes(safeFrom)) {
-        let pieces = quantityInBase
-
-        // Convert FROM to PIECES
-        if (safeFrom === 'dz') pieces = quantityInBase * 12
-        else if (safeFrom === 'pza' || safeFrom === 'ct') pieces = quantityInBase
-        // If unknown unit but we are targetting pieces/dz, assume direct PZA mapping? 
-        // Or error. For now, assume pieces.
-
-
-        // Convert PIECES to INV BASE
-        if (invBase === 'dz') quantityInBase = manualDozenFactorIsPieces ? pieces : pieces / 12
-        else quantityInBase = pieces
-    }
-    else {
-        // Direct match
-        if (safeFrom === invBase) {
-            quantityInBase = recipeQuantity
-        }
+    // Priorizar `unit_measure` sobre `unit_type` (alineado con recipe-calculations.ts)
+    let invBase = normalizeMeasureUnit(inventoryUnitMeasure)
+    if (!invBase) {
+        invBase = parsedInvBase
+    } else if (invBase === 'pza' || invBase === 'unit') {
+        const detected = detectMeasureFromUnitType(invUnitString)
+        if (detected) invBase = detected
     }
 
-    // 4. Apply the Inventory Factor (Pack Size)
-    const usage = quantityInBase / invFactor
+    const parsedManual = Number(manualInvFactor)
+    let invFactor =
+        Number.isFinite(parsedManual) && parsedManual > 0
+            ? parsedManual
+            : parsedInvFactor > 0
+                ? parsedInvFactor
+                : 1
 
-    return usage
+    // Guard para bolsas pre-porcionadas con unit_measure='pza', qpu=1 y unit_type='4.5 oz'
+    if (
+        invFactor === 1 &&
+        WEIGHT_OR_VOLUME_UNITS.has(invBase) &&
+        parsedInvFactor > 0 &&
+        parsedInvFactor !== 1 &&
+        normalizeMeasureUnit(inventoryUnitMeasure) === 'pza'
+    ) {
+        invFactor = parsedInvFactor
+    }
+
+    // Caso docenas: si unit_type es "5 dz" y quantity_per_unit es 60 (piezas físicas), no dividir dos veces por 12
+    const manualDozenFactorIsPieces =
+        parsedInvBase === 'dz' &&
+        Number.isFinite(parsedManual) &&
+        Math.abs(parsedManual - parsedInvFactor * 12) < 1e-9
+
+    if (manualDozenFactorIsPieces && invBase === 'dz') {
+        invBase = 'pza'
+    }
+
+    const effectiveRecipeQty = safeRecipeQty * recipeFactor
+
+    let conversion = getConversionFactor(safeFrom, invBase)
+    if ((safeFrom === 'pza' || safeFrom === 'unit') && WEIGHT_OR_VOLUME_UNITS.has(invBase)) {
+        conversion = invFactor
+    }
+
+    const usage = (effectiveRecipeQty * conversion) / invFactor
+    return Number.isFinite(usage) ? usage : 0
 }

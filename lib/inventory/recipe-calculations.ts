@@ -85,11 +85,11 @@ export function detectMeasureFromUnitType(unitTypeRaw?: string | null): string |
     const purchaseUnit = stripMeasureDiacritics(unitTypeRaw)
     if (!purchaseUnit) return null
 
-    // Contenedores/unidades de conteo puros jamás deben reclasificarse como volumen o peso
+    // Contenedores/unidades de conteo jamás deben reclasificarse como volumen o peso (incl. "12 oz CS", "12 oz Case")
     if (/^(?:bolsas?|bags?|cajas?|cases?|cs|\d+cs|box(?:es)?|packs?|pkgs?|paquetes?|rolls?|rollos?|pails?|units?|per\s+unit|ea|each|pzas?|piezas?|\d+\s*(?:ct|count|pzas?|piezas?|pcs|pieces|rolls?|rollos?|bags?|bolsas?|sheets|dz))$/i.test(purchaseUnit)) {
         return null
     }
-    if (/\b(?:bolsas?|ct|count|pzas?|piezas?|pcs|pieces)\b/i.test(purchaseUnit)) {
+    if (/\b(?:bolsas?|bags?|ct|count|pzas?|piezas?|pcs|pieces|cs|\d+cs|cases?|cajas?|box(?:es)?|packs?|pkgs?|paquetes?|rolls?|rollos?|pails?|sheets|trays?)\b/i.test(purchaseUnit)) {
         return null
     }
 
@@ -136,10 +136,10 @@ export function getConversionFactor(rUnit: string, iUnit: string): number {
     if (r === 'lb' && i === 'g') return GRAMS_PER_LB
     if (r === 'kg' && i === 'lb') return LBS_PER_KG
     if (r === 'lb' && i === 'kg') return 1 / LBS_PER_KG
-    if (r === 'g' && i === 'oz') return 1 / GRAMS_PER_OZ
-    if (r === 'oz' && i === 'g') return GRAMS_PER_OZ
-    if (r === 'kg' && i === 'oz') return OZ_PER_KG
-    if (r === 'oz' && i === 'kg') return 1 / OZ_PER_KG
+    if (r === 'g' && (i === 'oz' || i === 'fl oz')) return 1 / GRAMS_PER_OZ
+    if ((r === 'oz' || r === 'fl oz') && i === 'g') return GRAMS_PER_OZ
+    if (r === 'kg' && (i === 'oz' || i === 'fl oz')) return OZ_PER_KG
+    if ((r === 'oz' || r === 'fl oz') && i === 'kg') return 1 / OZ_PER_KG
 
     // Volume (gal, qt, l, ml, fl oz — 100% transitive & reciprocal)
     if (r === 'ml' && i === 'l') return 1 / 1000
@@ -171,36 +171,53 @@ export function getConversionFactor(rUnit: string, iUnit: string): number {
 }
 
 export function calculateIngredientCost(recipeQuantity: number, recipeUnit: string, inv: InventoryCostData, recipeType: string = 'cooked'): number {
-    const rawCount = Number(recipeQuantity) || 0
-    if (rawCount === 0) return 0
+    const rawCount = Number(recipeQuantity)
+    if (!Number.isFinite(rawCount) || rawCount === 0) return 0
+
+    const parsedCost = Number(inv.purchase_unit_cost)
+    const safeUnitCost = Number.isFinite(parsedCost) && parsedCost > 0 ? parsedCost : 0
+    const parsedQpu = Number(inv.quantity_per_unit)
+    let effectiveQpu = Number.isFinite(parsedQpu) && parsedQpu > 0 ? parsedQpu : 1
 
     let iUnit = normalizeMeasureUnit(inv.unit_measure)
     const rUnit = normalizeMeasureUnit(recipeUnit)
 
-    // Smart Fallback: If inventory unit is 'pza' or 'unit', try to detect real weight/volume unit from unit_type
+    // Smart Fallback: If inventory unit is 'pza' or 'unit', try to detect real weight/volume unit from unit_type.
+    // Guard: if `quantity_per_unit === 1` and `unit_type` encodes a multi-unit pack size like "4.5 oz" (e.g. Tortilla Nachos),
+    // scale `effectiveQpu` to 4.5 so both `1 pza` (= full 4.5 oz bag = $1.26) and `1 oz` (= $1.26 / 4.5 = $0.28) calculate accurately.
     if (iUnit === 'pza' || iUnit === 'unit' || !iUnit) {
         const detected = detectMeasureFromUnitType(inv.unit_type)
         if (detected) {
             iUnit = detected
+            if (effectiveQpu === 1 && inv.unit_type) {
+                const packMatch = stripMeasureDiacritics(inv.unit_type).match(/^(\d+(?:\.\d+)?)\s*(?:fl\.?\s*oz|oz|lb|lbs|kg|g|gr|gal|qt|ml|l|lt)\b/)
+                const parsedPackSize = packMatch ? Number(packMatch[1]) : NaN
+                if (Number.isFinite(parsedPackSize) && parsedPackSize > 0 && parsedPackSize !== 1) {
+                    effectiveQpu = parsedPackSize
+                }
+            }
         } else if (!iUnit) {
             iUnit = 'pza'
         }
     }
 
-    const costPerUnit = (inv.purchase_unit_cost || 0) / (inv.quantity_per_unit || 1)
-    
-    // Support recipeType matching the original logic: if raw, yield is assumed already factored or 100%
-    const yieldPct = (recipeType === 'raw') ? 100 : (inv.yield_percent || 100)
+    const costPerUnit = safeUnitCost / effectiveQpu
+
+    // Normalize recipeType: 'raw' and packaging ('cogs_*') are exempt from cooking yield loss
+    const normType = String(recipeType || 'cooked').trim().toLowerCase()
+    const parsedYield = Number(inv.yield_percent)
+    const safeYield = Number.isFinite(parsedYield) && parsedYield > 0 ? parsedYield : 100
+    const yieldPct = (normType === 'raw' || normType.startsWith('cogs_')) ? 100 : safeYield
     const yieldFactor = yieldPct / 100
 
     let conversion = getConversionFactor(rUnit, iUnit)
 
-    // SPECIAL CASE: If calling for 'pza'/'unit' on a genuine Weight/Volume item, 
-    // assume '1 pza' = '1 Whole Purchase Unit' (e.g. 1 bag of 3.9oz)
+    // SPECIAL CASE: If calling for 'pza'/'unit' on a genuine Weight/Volume item,
+    // assume '1 pza' = '1 Whole Purchase Unit' (e.g. 1 bag of 4.5 oz or 1 bag of 10 lb)
     if ((rUnit === 'pza' || rUnit === 'unit') && WEIGHT_OR_VOLUME_UNITS.has(iUnit)) {
-        conversion = inv.quantity_per_unit || 1
+        conversion = effectiveQpu
     }
 
     const cost = (costPerUnit * rawCount * conversion) / yieldFactor
-    return cost
+    return Number.isFinite(cost) ? cost : 0
 }

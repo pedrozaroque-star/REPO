@@ -1,49 +1,33 @@
 /**
  * @module lib/inventory/costs
+ * @description Motor de cálculo de costo teórico (theoretical food cost) para recetas.
+ *   Toma una receta, la lista de items de inventario con sus precios actuales, y opcionalmente
+ *   el dining option (canal de venta) para producir un desglose completo: `foodCost + packagingCost = totalCost`.
  *
- * MODULE:
- * Motor de cálculo de costo teórico (theoretical food cost) para recetas.
- * Toma una receta, la lista de items de inventario con sus precios actuales,
- * y opcionalmente el dining option (canal de venta) para producir un desglose
- * completo de costo: foodCost + packagingCost = totalCost.
- *
- * BUSINESS RULES:
+ * @businessRules
  * - Cada ingrediente se busca en inventario por `inventory_item_id`.
- * - El costo unitario se calcula con `calculateIngredientCost()` (lógica central
- *   de conversión de unidades + yield).
+ * - El costo unitario se calcula con `calculateIngredientCost()` (conversión de unidades + yield).
  * - Clasificación de costos por `ingredient.type`:
- *     • 'food' | 'raw' | 'cooked' → foodCost (costo de materia prima / alimento)
+ *     • 'food' | 'raw' | 'cooked' → foodCost (permite cantidades negativas en modificadores/deltas como `Poco Arroz`, `Poco Frijol`, `1 Tortilla` y sustitución *Half Meat*).
  *     • 'cogs_dine_in'            → packagingCost SOLO para pedidos "For Here" / "Dine In"
- *     • 'cogs_delivery'           → packagingCost SOLO para Uber Eats, DoorDash, etc.
+ *     • 'cogs_delivery'           → packagingCost SOLO para Uber Eats, DoorDash, Toast Online, TakeOut, etc.
  *     • 'cogs_drive_thru'         → packagingCost SOLO para Drive-Thru (fallback a `cogs_takeout` si no hay fila válida)
- *     • 'cogs_takeout'            → packagingCost SOLO para To Go (ni dine-in, drive-thru ni delivery)
+ *     • 'cogs_takeout'            → packagingCost SOLO para To Go
+ * - Excepción Party Trays (`virtual-party-tray`): incluye siempre su kit completo de charolas, tapas, galones, cajas y utensilios en todos los canales.
  * - Si `diningOption` no se pasa, se incluyen TODOS los tipos de packaging.
  * - Items sin precio (`purchase_unit_cost <= 0`) se marcan como `isMissingPrice`.
  *
- * CRITICAL BUG FIX (2026-06-01):
- * Los tipos 'raw' y 'cooked' estaban siendo clasificados erróneamente como
- * packaging en vez de food. Esto causaba que productos como Party Trays
- * reportaran $0.00 de foodCost (toda la carne iba a packagingCost).
- * Fix: `isFood = (type === 'food' || type === 'raw' || type === 'cooked')`.
+ * @dataFlow
+ *   `Recipe.ingredients[]` → `inventoryItems` Map lookup → `calculateRawUsage()` (UI)
+ *                          → `calculateIngredientCost()` (costo real) → `RecipeCostResult`
  *
- * DATA FLOW:
- * Recipe.ingredients[] → inventoryItems Map lookup → calculateRawUsage() (para UI)
- *                      → calculateIngredientCost() (para costo real)
- *                      → classify food vs packaging → aggregate → RecipeCostResult
- *
- * Dependencias:
- * - `./conversions` → `calculateRawUsage` (yield adjustment)
- * - `./recipe-calculations` → `calculateIngredientCost` (unit conversion + pricing)
- * - `@/types/inventory` → `InventoryItem`, `Recipe`
- *
- * NOTES:
- * - `calculateRawUsage()` se llama SOLO para mostrar la cantidad cruda en el
- *   breakdown de la UI. El costo real lo calcula `calculateIngredientCost()`.
- * - Los valores de retorno se redondean a 4 decimales para evitar errores
- *   de punto flotante en acumulaciones grandes.
- * - [2026-11-30] `recipeHasExplicitDriveThru` valida `itemMap.has(i.inventory_item_id)` para evitar
- *   que filas huérfanas rompan el fallback Drive-Thru → Takeout; normalización `.trim().toLowerCase()`
- *   en `ing.type` y guardias `Number.isFinite` contra contaminación por `NaN`.
+ * @notes
+ * - [2026-06-01] Fix crítico: 'raw' y 'cooked' se clasifican como foodCost (no packagingCost).
+ * - [2026-11-30] `recipeHasExplicitDriveThru` valida `itemMap.has(i.inventory_item_id)` para proteger
+ *   fallback Drive-Thru → Takeout; normalización `.trim().toLowerCase()` en `ing.type`.
+ * - [2026-11-30] Restaurado soporte de cantidades negativas válidas (`Number.isFinite`) en `food`/`raw`/`cooked`
+ *   para modificadores de deducción (`Poco Arroz`, `Poco Frijol`, `1 Tortilla`) y deltas *Half Meat*,
+ *   manteniendo guardias contra `NaN`/`Infinity` y cantidades negativas en empaques `cogs_*`.
  */
 import { InventoryItem, Recipe } from '@/types/inventory'
 import { calculateRawUsage } from './conversions'
@@ -119,7 +103,12 @@ export function calculateRecipeCost(
         const yieldPct = Number.isFinite(parsedYield) && parsedYield > 0 ? parsedYield : 100
 
         const parsedQty = Number(ing.quantity)
-        const safeQty = Number.isFinite(parsedQty) && parsedQty >= 0 ? parsedQty : 0
+        const isPackagingLine = type.startsWith('cogs_')
+        // Comida (`food`/`raw`/`cooked`) permite cantidades negativas en modificadores de deducción y deltas Half Meat;
+        // empaques (`cogs_*`) siempre deben ser >= 0.
+        const safeQty = Number.isFinite(parsedQty)
+            ? (isPackagingLine && parsedQty < 0 ? 0 : parsedQty)
+            : 0
 
         // This returns the amount of RAW product needed in the RECIPE'S unit
         // e.g. Recipe needs 1.5 oz Cooked -> Returns 2.46 oz Raw
@@ -138,9 +127,11 @@ export function calculateRecipeCost(
 
         // Calculate Cost Using Central Logic
         const rawCost = calculateIngredientCost(safeQty, ing.unit, item, type)
-        const cost = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0
+        const cost = Number.isFinite(rawCost)
+            ? (isPackagingLine && rawCost < 0 ? 0 : rawCost)
+            : 0
 
-        if (unitCost <= 0 || (cost === 0 && safeQty > 0)) {
+        if (unitCost <= 0 || (cost === 0 && safeQty !== 0)) {
              // If calculation fails entirely due to missing data or unit cost is missing
              if (unitCost <= 0) { // Only increment missing price if the unit cost is genuinely 0
                 isMissingPrice = true

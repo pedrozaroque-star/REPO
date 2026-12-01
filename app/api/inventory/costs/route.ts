@@ -114,12 +114,13 @@ export async function GET(request: Request) {
                 const invItemMap = new Map<string, InventoryItem>(invList.map((i) => [i.id, i]))
 
                 const report = menuItems.map((menuItem: any) => {
-                    const isPartyTray = !menuItem.is_modifier && isPartyTrayMenuItem(menuItem.name, menuItem.guid)
-                    let ingredients = recipeMap.get(menuItem.guid) || []
+                    const isNa = Boolean(menuItem.recipe_na)
+                    const isPartyTray = !isNa && !menuItem.is_modifier && isPartyTrayMenuItem(menuItem.name, menuItem.guid)
+                    let ingredients = isNa ? [] : (recipeMap.get(menuItem.guid) || [])
 
                     if (isPartyTray) {
                         const groupLower = String(menuItem.group_name || '').toLowerCase()
-                        const isDelivery = groupLower.includes('3rd party') || groupLower.includes('delivery')
+                        const isDelivery = /3rd\s*party|delivery|uber|door|grub/.test(groupLower)
                         const virtualParty = buildPartyTrayVirtualIngredients({
                             itemName: String(menuItem.name || ''),
                             unitPrice: Number(menuItem.price) || 0,
@@ -138,7 +139,7 @@ export async function GET(request: Request) {
                     const cogsDriveThruIngs = ingredients.filter((i: any) => i.type === 'cogs_drive_thru')
                     const cogsDeliveryIngs = ingredients.filter((i: any) => i.type === 'cogs_delivery')
 
-                    const hasRecipe = foodIngredients.length > 0 || ingredients.length > 0
+                    const hasRecipe = !isNa && (foodIngredients.length > 0 || ingredients.length > 0)
 
                     let foodCost = 0
                     let cogsDineIn = 0
@@ -193,6 +194,9 @@ export async function GET(request: Request) {
                             )
                             cogsDriveThru = res.packagingCost
                             missingPrices += res.missingPrices
+                        } else if (cogsTakeoutIngs.length > 0) {
+                            // Paridad con `costs.ts`: fallback Drive-Thru -> Takeout si no hay fila explícita
+                            cogsDriveThru = cogsTakeout
                         }
                         if (cogsDeliveryIngs.length > 0) {
                             const res = calculateRecipeCost(
@@ -204,17 +208,24 @@ export async function GET(request: Request) {
                             cogsDelivery = res.packagingCost
                             missingPrices += res.missingPrices
                         }
+                        // Party Trays incluyen siempre su kit completo de charolas/tapas/cajas/utensilios en los 4 canales
+                        if (isPartyTray) {
+                            cogsDineIn = cogsTakeout
+                            cogsDriveThru = cogsTakeout
+                            cogsDelivery = cogsTakeout
+                        }
                         packagingCost = Number(Math.max(cogsDineIn, cogsTakeout, cogsDriveThru, cogsDelivery).toFixed(4))
                     }
 
                     const price = Number(menuItem.price) || 0
-                    if (price > 0 && foodCost > 0) {
+                    if (!isNa && price > 0 && foodCost > 0) {
                         foodCostPercent = Number(((foodCost / price) * 100).toFixed(2))
                     }
-                    if (price > 0 && packagingCost > 0) {
+                    if (!isNa && price > 0 && packagingCost > 0) {
                         packagingPercent = Number(((packagingCost / price) * 100).toFixed(2))
                     }
-                    if (price > 0 && (foodCost > 0 || packagingCost > 0)) {
+                    // No reportar utilidad falsa cuando falta la receta de comida (ej. Gallon Agua solo con galón vacío)
+                    if (!isNa && price > 0 && foodCost > 0) {
                         margin = Number((price - foodCost - packagingCost).toFixed(4))
                     }
 

@@ -37,8 +37,19 @@ export const maxDuration = 60
 
 const PAGE_SIZE = 1000
 const MAX_PAGES = 20
-const IN_CHUNK_SIZE = 150
 const MAX_MODIFIER_GUIDS = 500
+const CATALOG_CACHE_TTL_MS = 3 * 60 * 1000
+
+interface RecipeDetailCatalogSnapshot {
+    recipesData: any[]
+    inventoryData: InventoryItem[]
+    menuItemsByGuid: Map<string, { guid: string; name: string; group_name: string | null; is_modifier: boolean; recipe_na: boolean }>
+    menuItemNameByGuid: Map<string, string>
+    menuGuidByLowerName: Map<string, string[]>
+}
+
+let catalogCache: { expiresAt: number; snapshot: RecipeDetailCatalogSnapshot } | null = null
+let catalogInFlight: Promise<RecipeDetailCatalogSnapshot> | null = null
 
 async function fetchAllRows<T = any>(
     buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
@@ -53,6 +64,77 @@ async function fetchAllRows<T = any>(
         if (data.length < PAGE_SIZE) break
     }
     return rows
+}
+
+async function getCachedCatalogSnapshot(supabase: any): Promise<RecipeDetailCatalogSnapshot> {
+    if (catalogCache && catalogCache.expiresAt > Date.now()) {
+        return catalogCache.snapshot
+    }
+    if (!catalogInFlight) {
+        catalogInFlight = (async () => {
+            const [recipesData, inventoryData, menuData] = await Promise.all([
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('recipes')
+                        .select('id, toast_menu_item_guid, inventory_item_id, quantity, unit, type')
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('inventory_items')
+                        .select('id, sku, name, unit_type, unit_measure, quantity_per_unit, purchase_unit_cost, yield_percent')
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('toast_menu_items')
+                        .select('guid, name, group_name, is_modifier, recipe_na')
+                        .order('guid', { ascending: true })
+                        .range(from, to)
+                ),
+            ])
+
+            const menuItemsByGuid = new Map<string, { guid: string; name: string; group_name: string | null; is_modifier: boolean; recipe_na: boolean }>()
+            const menuItemNameByGuid = new Map<string, string>()
+            const menuGuidByLowerName = new Map<string, string[]>()
+
+            for (const m of menuData) {
+                if (!m?.guid) continue
+                const entry = {
+                    guid: String(m.guid),
+                    name: String(m.name || ''),
+                    group_name: m.group_name ? String(m.group_name) : null,
+                    is_modifier: Boolean(m.is_modifier),
+                    recipe_na: Boolean(m.recipe_na),
+                }
+                menuItemsByGuid.set(entry.guid, entry)
+                if (entry.name) {
+                    menuItemNameByGuid.set(entry.guid, entry.name)
+                    const key = entry.name.trim().toLowerCase()
+                    if (!menuGuidByLowerName.has(key)) menuGuidByLowerName.set(key, [])
+                    menuGuidByLowerName.get(key)!.push(entry.guid)
+                }
+            }
+
+            const snapshot: RecipeDetailCatalogSnapshot = {
+                recipesData,
+                inventoryData: inventoryData as InventoryItem[],
+                menuItemsByGuid,
+                menuItemNameByGuid,
+                menuGuidByLowerName,
+            }
+            catalogCache = { expiresAt: Date.now() + CATALOG_CACHE_TTL_MS, snapshot }
+            return snapshot
+        })()
+    }
+    const loader = catalogInFlight
+    try {
+        return await loader
+    } finally {
+        if (catalogInFlight === loader) catalogInFlight = null
+    }
 }
 
 export async function GET(request: NextRequest) {
@@ -79,25 +161,29 @@ export async function GET(request: NextRequest) {
 
         const supabase = await getSupabaseAdminClient()
 
-        // 1. Fetch all recipes and inventory items with deterministic pagination and explicit scalar columns (Law #1 & #4)
-        const [recipesData, inventoryData] = await Promise.all([
-            fetchAllRows<any>((from, to) =>
-                supabase
-                    .from('recipes')
-                    .select('id, toast_menu_item_guid, inventory_item_id, quantity, unit, type')
-                    .order('id', { ascending: true })
-                    .range(from, to)
-            ),
-            fetchAllRows<any>((from, to) =>
-                supabase
-                    .from('inventory_items')
-                    .select('id, sku, name, unit_type, unit_measure, quantity_per_unit, purchase_unit_cost, yield_percent')
-                    .order('id', { ascending: true })
-                    .range(from, to)
-            )
-        ])
+        // 1. Reuse 3-min TTL cached catalog snapshot (eliminates 3,121-row scan on every UI click)
+        const {
+            recipesData,
+            inventoryData: invList,
+            menuItemsByGuid,
+            menuItemNameByGuid,
+            menuGuidByLowerName,
+        } = await getCachedCatalogSnapshot(supabase)
 
-        const invList = inventoryData as InventoryItem[]
+        const requestedMeta = menuItemsByGuid.get(guid)
+        if (requestedMeta?.recipe_na) {
+            return NextResponse.json({
+                has_recipe: false,
+                recipe_na: true,
+                breakdown: [],
+                total_cost: 0,
+                food_cost: 0,
+                packaging_cost: 0,
+                match_method: 'recipe_na',
+                missing_prices: 0,
+            })
+        }
+
         const itemMap = new Map<string, InventoryItem>(invList.map(i => [i.id, i]))
 
         // 2. Determine allowed COGS type based on dining option (4-channel canonical resolver + fallback DT->takeout)
@@ -146,45 +232,17 @@ export async function GET(request: NextRequest) {
         let recipe = recipeMap.get(guid)
         let matchMethod = 'guid'
 
-        // 4. Fallback: name-based match & Party Tray detection
-        let effectiveItemName = itemName
-        if (!effectiveItemName) {
-            const { data: requestedMeta, error: requestedMetaErr } = await supabase
-                .from('toast_menu_items')
-                .select('name')
-                .eq('guid', guid)
-                .maybeSingle()
-            if (requestedMetaErr) throw requestedMetaErr
-            if (requestedMeta?.name) {
-                effectiveItemName = requestedMeta.name
-            }
-        }
-
+        // 4. Fallback: name-based match & Party Tray detection (from cached catalog)
+        const effectiveItemName = itemName || requestedMeta?.name || ''
         const requestedNameLower = effectiveItemName.toLowerCase()
-        const isPotentialPartyTray = isPartyTrayMenuItem(effectiveItemName, guid)
+        const isPotentialPartyTray = !requestedMeta?.is_modifier && isPartyTrayMenuItem(effectiveItemName, guid)
 
-        if (!recipe && !isPotentialPartyTray) {
-            const productName = effectiveItemName
-            if (productName) {
-                const baseName = productName.trim().toLowerCase()
-                const recipeGuids = Array.from(recipeMap.keys())
-                for (let i = 0; i < recipeGuids.length; i += IN_CHUNK_SIZE) {
-                    const chunk = recipeGuids.slice(i, i + IN_CHUNK_SIZE)
-                    const { data: menuItemsWithRecipes, error: menuMatchErr } = await supabase
-                        .from('toast_menu_items')
-                        .select('guid, name')
-                        .in('guid', chunk)
-                    if (menuMatchErr) throw menuMatchErr
-
-                    const match = (menuItemsWithRecipes || []).find(
-                        (mi: any) => String(mi.name || '').trim().toLowerCase() === baseName
-                    )
-                    if (match) {
-                        recipe = recipeMap.get(match.guid)
-                        matchMethod = 'name_fallback'
-                        break
-                    }
-                }
+        if (!recipe && !isPotentialPartyTray && effectiveItemName) {
+            const candidateGuids = menuGuidByLowerName.get(effectiveItemName.trim().toLowerCase()) || []
+            const matchedGuid = candidateGuids.find((cand) => recipeMap.has(cand))
+            if (matchedGuid) {
+                recipe = recipeMap.get(matchedGuid)
+                matchMethod = 'name_fallback'
             }
         }
 
@@ -205,29 +263,16 @@ export async function GET(request: NextRequest) {
         const isPartyTray20 = parentNameLower.includes('20') && parentNameLower.includes('25') && parentNameLower.includes('people')
         const isPartyTray25 = parentNameLower.includes('25') && parentNameLower.includes('30') && parentNameLower.includes('people')
         const isPartyTray30 = parentNameLower.includes('30') && parentNameLower.includes('40') && parentNameLower.includes('people')
-        const isPartyTray = isPotentialPartyTray || isPartyTray15 || isPartyTray20 || isPartyTray25 || isPartyTray30
+        const isPartyTray = isPotentialPartyTray || (!requestedMeta?.is_modifier && (isPartyTray15 || isPartyTray20 || isPartyTray25 || isPartyTray30))
 
         let skipModCostCalculation = false
 
         if (isPartyTray) {
             const priceParam = Number(request.nextUrl.searchParams.get('price') || 0)
-            const modNames: string[] = []
-            if (modifiers.length > 0) {
-                const uniqueModGuids = Array.from(new Set(modifiers))
-                for (let i = 0; i < uniqueModGuids.length; i += IN_CHUNK_SIZE) {
-                    const chunk = uniqueModGuids.slice(i, i + IN_CHUNK_SIZE)
-                    const { data: modRows, error: modErr } = await supabase
-                        .from('toast_menu_items')
-                        .select('name')
-                        .in('guid', chunk)
-                    if (modErr) throw modErr
-                    if (modRows) {
-                        modRows.forEach((m: any) => {
-                            if (m?.name) modNames.push(String(m.name))
-                        })
-                    }
-                }
-            }
+            const modNames = Array.from(new Set(modifiers))
+                .map((g) => menuItemNameByGuid.get(g))
+                .filter((n): n is string => Boolean(n))
+
             const virtualParty = buildPartyTrayVirtualIngredients({
                 itemName: effectiveItemName,
                 unitPrice: Number.isFinite(priceParam) && priceParam > 0 ? priceParam : 0,
@@ -236,8 +281,6 @@ export async function GET(request: NextRequest) {
                 modifierTexts: modNames,
                 inventoryItems: invList,
             })
-            // Paridad exacta con `costs.ts` (excepción `virtual-party-tray`): conservar SIEMPRE el kit completo
-            // de charolas, tapas, galones, cajas catering y utensilios en todos los canales (incl. Delivery y Dine-In).
             recipe = { id: 'virtual-party-tray', toast_menu_item_guid: guid, ingredients: virtualParty.ingredients }
             matchMethod = 'party_tray_heuristic'
             skipModCostCalculation = true
@@ -267,13 +310,14 @@ export async function GET(request: NextRequest) {
         }
 
         // 5b. Regla "Burrito Partido en Dos / Cut in Half": sustituye 721PR aluminio por WAX EL1254
-        //     (1× EL1254 For Here, 2× EL1254 To Go / Drive Thru / Delivery) sin doble cobro.
+        //     pasando `menuItemNameByGuid` igual que `food-cost/route.ts` para cubrir cualquier GUID alterno.
         const burritoCutCtx =
             !isPartyTray && !skipModCostCalculation
                 ? computeBurritoCutInHalfContext({
                       itemName: effectiveItemName,
                       quantity,
                       modifierGuids: modifiers,
+                      menuItemNameByGuid,
                       hasModifierWaxCogs: (g) => {
                           const mr = recipeMap.get(g)
                           return Boolean(
@@ -308,7 +352,7 @@ export async function GET(request: NextRequest) {
             type: validBaseIngredients[idx]?.type || 'food'
         }))
 
-        // 6. Integrate Modifiers (excluding Half/Double meat modifiers already accounted for by parseProteinAllocation)
+        // 6. Integrate Modifiers (paridad con food-cost/route.ts: tope por qty, escalado 3x en Taco Plate y sin doble empaque en sub-tacos)
         if (!skipModCostCalculation && modifiers.length > 0) {
             const halfGuids = new Set([
                 'ed889228-98e7-4c49-bc46-8e0718ec1fcf', 'b52ffce5-cc66-4930-bb96-70891c41643e',
@@ -316,6 +360,35 @@ export async function GET(request: NextRequest) {
                 '6d1bfd79-8c97-4c81-8e03-729fa08ecc75', 'fbe42d67-a0f8-481f-bb28-e1717075c290',
                 '8717b04b-62c0-4276-96e9-d86430b32b64', '37c0cb59-fa76-4b81-b327-cd96784d9f78'
             ])
+
+            const isTacoPlate = /\btaco\s*plate\b/i.test(effectiveItemName)
+            const isSubTacoModifier = (modGuid: string): boolean => {
+                if (!isTacoPlate) return false
+                const meta = menuItemsByGuid.get(modGuid)
+                if (!meta) return false
+                const gLower = String(meta.group_name || '').toLowerCase()
+                const nLower = String(meta.name || '').toLowerCase()
+                return gLower.includes('taco plate choice') || /^taco\b/.test(nLower)
+            }
+
+            const modCounts = new Map<string, number>()
+            for (const g of modifiers) {
+                if (halfGuids.has(g)) continue
+                modCounts.set(g, (modCounts.get(g) || 0) + 1)
+            }
+
+            // Normalizar total de sub-tacos de Taco Plate a exactamente 3 * quantity
+            let subTacoScale = 1
+            if (isTacoPlate) {
+                let rawSubTacoSum = 0
+                for (const [g, c] of modCounts.entries()) {
+                    if (isSubTacoModifier(g)) rawSubTacoSum += c
+                }
+                const targetSubTacos = quantity * 3
+                if (rawSubTacoSum > 0 && rawSubTacoSum > targetSubTacos) {
+                    subTacoScale = targetSubTacos / rawSubTacoSum
+                }
+            }
 
             const extraMap = new Map<string, {
                 inventoryItemId: string
@@ -328,28 +401,35 @@ export async function GET(request: NextRequest) {
                 totalCost: number
             }>()
 
-            modifiers.forEach(modGuid => {
-                if (halfGuids.has(modGuid)) return
+            for (const [modGuid, rawCount] of modCounts.entries()) {
                 const modRecipe = recipeMap.get(modGuid)
-                if (!modRecipe) return
+                if (!modRecipe) continue
 
-                // If parseProteinAllocation already handled Double/Extra meat in itemName, skip meat-only modifiers to prevent double-counting
-                if (proteinAllocation && modRecipe.ingredients.length > 0 && modRecipe.ingredients.every(i => activeProteinIds.has(i.inventory_item_id))) {
+                const isSubTaco = isSubTacoModifier(modGuid)
+                const effectiveCount = isSubTaco ? rawCount * subTacoScale : Math.min(rawCount, quantity)
+
+                // Si parseProteinAllocation ya manejó Double/Extra meat en itemName, omitir modificadores de carne
+                if (proteinAllocation && modRecipe.ingredients.length > 0 && modRecipe.ingredients.some(i => activeProteinIds.has(i.inventory_item_id))) {
                     const lowerName = effectiveItemName.toLowerCase()
-                    if (/\b(?:extra|doble|double)\b/.test(lowerName) && !lowerName.includes('taco plate')) {
-                        return
+                    if (!isTacoPlate && (/\b(?:extra|doble|double)\b/.test(lowerName) || proteinAllocation.portionsOz.size > 0)) {
+                        continue
                     }
                 }
 
-                const validModIngs = modRecipe.ingredients.filter(ing => itemMap.has(ing.inventory_item_id))
-                const modRes = calculateRecipeCost(modRecipe, invList, undefined, itemMap)
+                // En Taco Plate, los sub-tacos NO suman empaque individual (el plato principal ya lleva el empaque completo)
+                const filteredModIngs = isSubTaco
+                    ? modRecipe.ingredients.filter((ing) => !String(ing.type || '').trim().toLowerCase().startsWith('cogs_'))
+                    : modRecipe.ingredients
+                const effectiveModRecipe: Recipe = { ...modRecipe, ingredients: filteredModIngs }
+                const validModIngs = filteredModIngs.filter(ing => itemMap.has(ing.inventory_item_id))
+                const modRes = calculateRecipeCost(effectiveModRecipe, invList, undefined, itemMap)
 
-                const perUnitModCost = quantity > 0 ? (modRes.totalCost / quantity) : 0
-                const perUnitModFood = quantity > 0 ? (modRes.foodCost / quantity) : 0
-                const perUnitModPkg = quantity > 0 ? (modRes.packagingCost / quantity) : 0
-                totalCost += perUnitModCost
-                totalFoodCost += perUnitModFood
-                totalPackagingCost += perUnitModPkg
+                const perUnitShare = quantity > 0 ? (effectiveCount / quantity) : 0
+                totalCost += modRes.totalCost * perUnitShare
+                totalFoodCost += modRes.foodCost * perUnitShare
+                if (!isSubTaco) {
+                    totalPackagingCost += modRes.packagingCost * perUnitShare
+                }
                 missingPrices += modRes.missingPrices
 
                 modRes.breakdown.forEach((modIng, mIdx) => {
@@ -366,11 +446,11 @@ export async function GET(request: NextRequest) {
                         totalCost: 0
                     }
 
-                    existing.totalQty += modIng.quantity
-                    existing.totalCost += modIng.cost
+                    existing.totalQty += modIng.quantity * effectiveCount
+                    existing.totalCost += modIng.cost * effectiveCount
                     extraMap.set(mapKey, existing)
                 })
-            })
+            }
 
             Array.from(extraMap.values()).forEach(groupedExtra => {
                 const fractionalQty = quantity > 0 ? (groupedExtra.totalQty / quantity) : 0
