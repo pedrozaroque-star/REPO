@@ -5,8 +5,15 @@
  *   y `laHour === 10`) que audita la semana completa inmediata anterior (**Lunes a Domingo**) en las
  *   15 sucursales de Tacos Gavilan y despacha desde `noreply@tacosgavilan.com`:
  *   1) **1 correo semanal por Supervisor Regional** (únicamente sus 3–4 tiendas; Estefani Duran en **EN**,
- *      Javier / Ricardo / Willian en **ES**) con `CC: gonzalo@tacosgavilan.com` y `BCC: carlos@tacosgavilan.com`.
- *   2) **1 Resumen Ejecutivo Consolidado de las 15 sucursales (`ES`)** `To: carlos@tacosgavilan.com`, `CC: gonzalo@tacosgavilan.com`.
+ *      Javier / Ricardo / Willian en **ES**). Si hay exceso en su zona, copia (`CC`) a los Managers involucrados +
+ *      `roberto@tacosgavilan.com` + `gonzalo@tacosgavilan.com` + `raquel@tacosgavilan.com` (`BCC: carlos@`).
+ *   2) **1 Resumen Ejecutivo Consolidado de las 15 sucursales (`ES`)** `To: carlos@tacosgavilan.com`. Si hay
+ *      exceso en la cadena, copia (`CC`) a todos los Managers y Supervisores involucrados + `roberto@` +
+ *      `gonzalo@` + `raquel@`.
+ *   3) **1 cierre semanal individual por cada General Manager (`mgr:<storeId>`, `ES`)** con únicamente su propia
+ *      sucursal (`To`: Manager + Asistentes entregables vía `email-recipient-guard`, `CC`: Supervisor Regional;
+ *      si su tienda tiene exceso, suma `CC: roberto@, gonzalo@, raquel@` y `BCC: carlos@`).
+ *   - Todos los correos semanales destacan en banner rojo superior el **Monitoreo Diario Activo** (`±1.0%`, 24h SLA).
  *
  * @businessRules
  *   - **Ventana semanal fija (Lunes a Domingo)**: calcula automáticamente la semana cerrada inmediata
@@ -169,6 +176,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
     const rawTestTo = url.searchParams.get('test_to')?.trim() || null
     const rawLang = url.searchParams.get('lang')?.trim().toLowerCase() || null
     const rawSupervisorFilter = url.searchParams.get('supervisor')?.trim().toLowerCase() || null
+    const rawStoreFilter = url.searchParams.get('store_id')?.trim() || null
 
     if (rawLang && rawLang !== 'es' && rawLang !== 'en') {
       return NextResponse.json(
@@ -204,7 +212,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
     }
 
     const isManualOverride = Boolean(
-      dryRun || forceResend || rawStart || rawEnd || rawTestTo || rawLang || rawSupervisorFilter
+      dryRun || forceResend || rawStart || rawEnd || rawTestTo || rawLang || rawSupervisorFilter || rawStoreFilter
     )
     const nowLA = getLANowParts(new Date())
     const laDow = new Date(`${nowLA.calendarDate}T12:00:00Z`).getUTCDay() // 1 = Lunes
@@ -280,11 +288,22 @@ async function handleWeeklySobrantesDigest(req: Request) {
           })
         : []
 
-    // MODO PRUEBA AISLADA (`?test_to=...`): envía 1 solo correo a ese buzón sin tocar supervisores ni Gonzalo
+    // MODO PRUEBA AISLADA (`?test_to=...`): envía 1 solo correo a ese buzón sin tocar supervisores, managers ni Gonzalo
     if (testCheck.email) {
       let scopedSupName: string | null = null
+      let scopedStoreName: string | null = null
       let scopedStores = meter.storesSummaries
-      if (rawSupervisorFilter) {
+      if (rawStoreFilter) {
+        const matchedStore = meter.storesSummaries.find(
+          (s) =>
+            String(s.storeId) === rawStoreFilter ||
+            String(s.storeName || '').toLowerCase().includes(rawStoreFilter.toLowerCase())
+        )
+        if (matchedStore) {
+          scopedStores = [matchedStore]
+          scopedStoreName = matchedStore.storeName
+        }
+      } else if (rawSupervisorFilter) {
         const matched = meter.storesSummaries.filter((s) =>
           String(s.supervisorName || '').toLowerCase().includes(rawSupervisorFilter)
         )
@@ -293,10 +312,12 @@ async function handleWeeklySobrantesDigest(req: Request) {
           scopedSupName = matched[0].supervisorName || null
         }
       }
-      const resolvedLang = resolveSobrantesEmailLang(
-        rawSupervisorFilter?.includes('estefani') ? 'estefani@tacosgavilan.com' : testCheck.email,
-        rawLang
-      )
+      const resolvedLang = scopedStoreName
+        ? 'es'
+        : resolveSobrantesEmailLang(
+            rawSupervisorFilter?.includes('estefani') ? 'estefani@tacosgavilan.com' : testCheck.email,
+            rawLang
+          )
       if (dryRun) {
         const preview = buildSobrantesExecutiveEmailHtml({
           ingredientName,
@@ -306,6 +327,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
           recipientEmail: testCheck.email,
           lang: resolvedLang,
           scopedSupervisorName: scopedSupName,
+          scopedStoreName,
           scopedStoreSummaries: scopedStores,
           otherMajorShortages,
         })
@@ -319,6 +341,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
             endDate,
             meatKey: rawMeat,
             scopedSupervisorName: scopedSupName,
+            scopedStoreName,
             storesEvaluated: preview.storesCount,
             otherMajorShortagesCount: otherMajorShortages.length,
             subject: preview.subject,
@@ -340,6 +363,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
         rawTestTo: testCheck.email,
         lang: resolvedLang,
         scopedSupervisorName: scopedSupName,
+        scopedStoreName,
         scopedStoreSummaries: scopedStores,
         otherMajorShortages,
       })

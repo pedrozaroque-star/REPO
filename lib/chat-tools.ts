@@ -546,7 +546,7 @@ export const TOOL_DECLARATIONS = [
       type: 'OBJECT',
       properties: {
         store_id: { type: 'STRING', description: 'Store ID (1..16), store name (e.g. "Lynwood", "Santa Ana"), or "all" for all 15 stores (default "all").' },
-        start_date: { type: 'STRING', description: 'Start business date YYYY-MM-DD (capped at <= 35 days for "all" stores or <= 65 days for a single store; defaults to 7 closed days).' },
+        start_date: { type: 'STRING', description: 'Start business date YYYY-MM-DD (capped at <= 35 days for "all" stores or <= 65 days for a single store; defaults to 1 closed business day — same as end_date).' },
         end_date: { type: 'STRING', description: 'End business date YYYY-MM-DD (defaults to yesterday LA closed business date).' }
       }
     }
@@ -3838,7 +3838,7 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
       new Date(`${rawClosedYesterday}T12:00:00Z`).getUTCDay() === 6
         ? addDaysIso(rawClosedYesterday, -1)
         : rawClosedYesterday
-    const defaultStart = addDaysIso(defaultEnd, -6)
+    const defaultStart = defaultEnd
 
     let rawStoreId = String(args?.store_id || args?.store_name || 'all').trim() || 'all'
     let isGlobalViewer = true
@@ -3856,7 +3856,7 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
     }
 
     let endDate = String(args?.end_date || defaultEnd).trim()
-    let startDate = String(args?.start_date || addDaysIso(endDate, -6)).trim()
+    let startDate = String(args?.start_date || endDate).trim()
     if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) endDate = defaultEnd
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) startDate = defaultStart
     if (startDate > endDate) startDate = endDate
@@ -3879,7 +3879,11 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
     const k = rep.kpis
     const m = rep.meta
     const measuredProducts = rep.productRows.filter((p) => p.hasMeasuredSpan)
+    const th = m.statusThresholds
     let out = `### 📊 Reporte Ejecutivo: Platillos Vendidos y Teórico vs. Físico Real — ${m.storeName} (${m.startDate} → ${m.endDate}, ${m.windowDays}d)\n`
+    if (th) {
+      out += `- **Márgenes de estatus activos**: En Regla ±${th.okTolerancePct.toFixed(1)}% · Ahorro a Favor < -${th.okTolerancePct.toFixed(1)}% · Atención > +${th.okTolerancePct.toFixed(1)}% a +${th.criticalExcessPct.toFixed(1)}% · Exceso Crítico > +${th.criticalExcessPct.toFixed(1)}%\n`
+    }
     out += `- **Venta Neta POS**: **${fmt$(m.netSalesUsd)}** (${m.orderCount.toLocaleString('en-US')} órdenes · **${k.totalFoodUnitsSold.toLocaleString('en-US')}** uds comida servidas)\n`
     out += `- **Cobertura Física Auditada**: **${m.measuredStoresCount}/${m.totalActiveStoresCount}** sucursales con conteos válidos · **${measuredProducts.length}/${rep.productRows.length}** insumos medidos\n`
     out += `- **Gasto Teórico Recetas (Insumos Medidos)**: **${fmt$(k.theoCostStoreUsd)}** Store (${k.theoPctOfSales.toFixed(1)}% s/venta tramo medido) | **${fmt$(k.theoCostBodegaUsd)}** Bodega\n`

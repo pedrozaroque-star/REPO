@@ -34,8 +34,13 @@ import type {
   ExecutiveDishFamilyKey,
   ExecutiveDishFamilySummary,
   ExecutiveStoreComparisonRow,
-  VarianceHealthStatus,
 } from '@/lib/inventory/executive-theoretical-vs-physical'
+import {
+  evaluateTvfStatusByPct,
+  TVF_STATUS_THRESHOLDS,
+  type TvfStatusThresholds,
+  type VarianceHealthStatus,
+} from '@/lib/inventory/tvf-status-thresholds'
 
 function fmtUsd(val: number, decimals = 0): string {
   const abs = Math.abs(val)
@@ -240,11 +245,13 @@ export function ExecutiveStoresRankingPanel({
   costMode,
   selectedStoreId,
   onSelectStore,
+  statusThresholds = TVF_STATUS_THRESHOLDS,
 }: {
   storeRows: ExecutiveStoreComparisonRow[]
   costMode: 'store' | 'bodega'
   selectedStoreId: string
   onSelectStore: (storeId: string) => void
+  statusThresholds?: TvfStatusThresholds
 }) {
   const { t } = useLanguage()
 
@@ -299,8 +306,19 @@ export function ExecutiveStoresRankingPanel({
 
   const chainMeatsDiffBags = chainTotals.meatsPhysBags - chainTotals.meatsTheoBags
   const chainMeatsDiffLbs = chainTotals.meatsPhysLbs - chainTotals.meatsTheoLbs
-  const chainMeatsDiffPct =
-    chainTotals.meatsTheoLbs > 0 ? ((chainMeatsDiffLbs / chainTotals.meatsTheoLbs) * 100).toFixed(1) : '0.0'
+  const chainMeatsDiffPctNum =
+    chainTotals.meatsTheoLbs > 0.5 ? ((chainMeatsDiffLbs / chainTotals.meatsTheoLbs) * 100) : null
+  const chainMeatsDiffPct = chainMeatsDiffPctNum !== null ? chainMeatsDiffPctNum.toFixed(1) : '0.0'
+  const chainAllDiffPctNum =
+    chainTotals.allTheoStore > 1 ? ((chainTotals.allPhysStore - chainTotals.allTheoStore) / chainTotals.allTheoStore) * 100 : null
+  const chainMeatsStatus = evaluateTvfStatusByPct(
+    { hasMeasuredSpan: chainMeatsDiffPctNum !== null, diffPct: chainMeatsDiffPctNum },
+    statusThresholds
+  )
+  const chainAllStatus = evaluateTvfStatusByPct(
+    { hasMeasuredSpan: chainAllDiffPctNum !== null, diffPct: chainAllDiffPctNum },
+    statusThresholds
+  )
   const chainEff =
     chainTotals.allPhysStore > 0 ? ((chainTotals.allTheoStore / chainTotals.allPhysStore) * 100).toFixed(1) : null
   const isSingleStoreView = storeRows.length === 1
@@ -341,8 +359,10 @@ export function ExecutiveStoresRankingPanel({
               const isActive = String(st.storeId) === selectedStoreId
               const meatCostDiff = costMode === 'store' ? st.meatsDiffCostStoreUsd : st.meatsDiffCostBodegaUsd
               const allCostDiff = costMode === 'store' ? st.allDiffCostStoreUsd : st.allDiffCostBodegaUsd
-              const isExcessMeat = meatCostDiff > 25
-              const isExcessAll = allCostDiff > 25
+              const meatStatus = evaluateTvfStatusByPct(
+                { hasMeasuredSpan: st.meatsMeasuredCount > 0, diffPct: st.meatsDiffPct },
+                statusThresholds
+              )
               return (
                 <tr
                   key={st.storeId}
@@ -399,11 +419,13 @@ export function ExecutiveStoresRankingPanel({
                       <>
                         <div
                           className={`font-extrabold ${
-                            st.meatsDiffRawLbs > 10
+                            meatStatus === 'critical'
                               ? 'text-rose-600 dark:text-rose-400'
-                              : st.meatsDiffRawLbs < -10
-                                ? 'text-sky-600 dark:text-sky-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
+                              : meatStatus === 'warning'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : meatStatus === 'saving'
+                                  ? 'text-sky-600 dark:text-sky-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
                           }`}
                         >
                           {fmtSignedNum(st.meatsDiffBags, 1)} {t('tvf.bags_short')}
@@ -421,11 +443,13 @@ export function ExecutiveStoresRankingPanel({
                     {st.meatsMeasuredCount > 0 ? (
                       <div
                         className={`font-black ${
-                          isExcessMeat
+                          meatStatus === 'critical'
                             ? 'text-rose-600 dark:text-rose-400'
-                            : meatCostDiff < -25
-                              ? 'text-sky-600 dark:text-sky-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
+                            : meatStatus === 'warning'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : meatStatus === 'saving'
+                                ? 'text-sky-600 dark:text-sky-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
                         }`}
                       >
                         {fmtSignedUsd(meatCostDiff, 0)}
@@ -452,17 +476,27 @@ export function ExecutiveStoresRankingPanel({
                   </td>
                   <td className="py-3 px-3 text-right whitespace-nowrap">
                     {st.allMeasuredItemsCount > 0 ? (
-                      <div
-                        className={`font-black ${
-                          isExcessAll
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : allCostDiff < -25
-                              ? 'text-sky-600 dark:text-sky-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
-                        }`}
-                      >
-                        {fmtSignedUsd(allCostDiff, 0)}
-                      </div>
+                      <>
+                        <div
+                          className={`font-black ${
+                            st.status === 'critical'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : st.status === 'warning'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : st.status === 'saving'
+                                  ? 'text-sky-600 dark:text-sky-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {fmtSignedUsd(allCostDiff, 0)}
+                        </div>
+                        {st.allDiffPct !== null && Number.isFinite(st.allDiffPct) && (
+                          <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                            ({st.allDiffPct > 0 ? '+' : ''}
+                            {st.allDiffPct.toFixed(1)}%)
+                          </div>
+                        )}
+                      </>
                     ) : (
                       <span className="text-slate-400">—</span>
                     )}
@@ -500,21 +534,29 @@ export function ExecutiveStoresRankingPanel({
               </td>
               <td
                 className={`py-3.5 px-3 text-right ${
-                  chainMeatsDiffBags > 0.5
-                    ? 'text-amber-300'
-                    : chainMeatsDiffBags < -0.5
-                      ? 'text-sky-300'
-                      : 'text-emerald-300'
+                  chainMeatsStatus === 'critical'
+                    ? 'text-rose-300'
+                    : chainMeatsStatus === 'warning'
+                      ? 'text-amber-300'
+                      : chainMeatsStatus === 'saving'
+                        ? 'text-sky-300'
+                        : 'text-emerald-300'
                 }`}
               >
                 {fmtSignedNum(chainMeatsDiffBags, 1)} {t('tvf.bags_short')}
                 <div className="text-[10px] font-semibold">
-                  {fmtSignedNum(chainMeatsDiffLbs, 0)} {t('tvf.lbs_short')} ({Number(chainMeatsDiffPct) >= 0 ? '+' : ''}{chainMeatsDiffPct}%)
+                  {fmtSignedNum(chainMeatsDiffLbs, 0)} {t('tvf.lbs_short')} ({Number(chainMeatsDiffPct) > 0 ? '+' : ''}{chainMeatsDiffPct}%)
                 </div>
               </td>
               <td
                 className={`py-3.5 px-3 text-right ${
-                  chainMeatsCostDiff > 25 ? 'text-rose-300' : 'text-emerald-300'
+                  chainMeatsStatus === 'critical'
+                    ? 'text-rose-300'
+                    : chainMeatsStatus === 'warning'
+                      ? 'text-amber-300'
+                      : chainMeatsStatus === 'saving'
+                        ? 'text-sky-300'
+                        : 'text-emerald-300'
                 }`}
               >
                 {fmtSignedUsd(chainMeatsCostDiff, 0)}
@@ -524,10 +566,22 @@ export function ExecutiveStoresRankingPanel({
               </td>
               <td
                 className={`py-3.5 px-3 text-right ${
-                  chainAllCostDiff > 25 ? 'text-rose-300' : 'text-emerald-300'
+                  chainAllStatus === 'critical'
+                    ? 'text-rose-300'
+                    : chainAllStatus === 'warning'
+                      ? 'text-amber-300'
+                      : chainAllStatus === 'saving'
+                        ? 'text-sky-300'
+                        : 'text-emerald-300'
                 }`}
               >
-                {fmtSignedUsd(chainAllCostDiff, 0)}
+                <div>{fmtSignedUsd(chainAllCostDiff, 0)}</div>
+                {chainAllDiffPctNum !== null && Number.isFinite(chainAllDiffPctNum) && (
+                  <div className="text-[10px] font-semibold opacity-90">
+                    ({chainAllDiffPctNum > 0 ? '+' : ''}
+                    {chainAllDiffPctNum.toFixed(1)}%)
+                  </div>
+                )}
               </td>
               <td className="py-3.5 px-3 text-center text-emerald-300">
                 {chainEff ? `${chainEff}%` : '—'}

@@ -15,6 +15,14 @@
  *
  * @dataFlow
  *   `GET /api/food-cost/teorico-vs-fisico?storeId=...&startDate=...&endDate=...` -> estado React -> Tablero + CSV + Print.
+ *
+ * @notes
+ *   - [2026-12-01] Elevación de porcentajes de variación (`%`) para escaneo ejecutivo rápido:
+ *     * Tarjetas de las 15 sucursales dentro de Sección 2 ahora muestran el `%` firmado en píldora destacada con código de color junto a `Dif`.
+ *     * Tabla maestra de Sección 2 incluye columna dedicada `Var. %` (con total consolidado en `tfoot`) y los KPIs ejecutivos (Diferencia $, Balance 8 Carnes, Cobertura) muestran su `%` correspondiente.
+ *     * Guardas matemáticas estrictas contra `theoretical <= 0.05`, `NaN`, `Infinity`, `+$0`/`-$0` y formato estricto `+$X` / `-$X` USD.
+ *   - [2026-11-30] Apertura por defecto en **1 día cerrado (`Ayer 1D`)** para rapidez ejecutiva y margen visible
+ *     `±1.0%` para `En Regla` (`TVF_STATUS_THRESHOLDS`) reflejado en leyenda superior, filtros y colores de tarjetas.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -23,7 +31,6 @@ import {
   Building2,
   ChevronDown,
   ChevronUp,
-  Download,
   FileSpreadsheet,
   Info,
   Printer,
@@ -45,6 +52,12 @@ import type {
   ExecutiveProductComparisonRow,
   ExecutiveTheoreticalVsPhysicalReport,
 } from '@/lib/inventory/executive-theoretical-vs-physical'
+import {
+  evaluateTvfStatusByPct,
+  TVF_STATUS_THRESHOLDS,
+  type TvfStatusThresholds,
+  type VarianceHealthStatus,
+} from '@/lib/inventory/tvf-status-thresholds'
 
 function computeClosedBusinessDateLA(daysBackFromToday = 1): string {
   const now = new Date()
@@ -74,6 +87,11 @@ function shiftIsoDate(iso: string, deltaDays: number): string {
 }
 
 function fmtUsd(val: number, decimals = 0): string {
+  if (!Number.isFinite(val)) return decimals === 0 ? '$0' : `$${(0).toFixed(decimals)}`
+  const threshold = decimals === 0 ? 0.5 : Math.pow(10, -decimals) / 2
+  if (Math.abs(val) < threshold) {
+    return decimals === 0 ? '$0' : `$${(0).toFixed(decimals)}`
+  }
   const abs = Math.abs(val).toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
@@ -82,7 +100,11 @@ function fmtUsd(val: number, decimals = 0): string {
 }
 
 function fmtSignedUsd(val: number, decimals = 0): string {
-  if (Math.abs(val) < 0.005) return '$0'
+  if (!Number.isFinite(val)) return decimals === 0 ? '$0' : `$${(0).toFixed(decimals)}`
+  const threshold = decimals === 0 ? 0.5 : Math.pow(10, -decimals) / 2
+  if (Math.abs(val) < threshold) {
+    return decimals === 0 ? '$0' : `$${(0).toFixed(decimals)}`
+  }
   const abs = Math.abs(val).toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
@@ -91,12 +113,122 @@ function fmtSignedUsd(val: number, decimals = 0): string {
 }
 
 function fmtSignedNum(val: number, decimals = 1): string {
-  if (Math.abs(val) < 0.05) return '0'
+  if (!Number.isFinite(val)) return '0'
+  const threshold = decimals === 0 ? 0.5 : Math.pow(10, -decimals) / 2
+  if (Math.abs(val) < threshold) return '0'
   const abs = Math.abs(val).toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   })
   return `${val > 0 ? '+' : '-'}${abs}`
+}
+
+function computeSafeDiffPct(
+  theoretical: number | null | undefined,
+  actual: number | null | undefined,
+  backendDiffPct?: number | null
+): number | null {
+  if (typeof backendDiffPct === 'number' && Number.isFinite(backendDiffPct)) {
+    return backendDiffPct
+  }
+  if (
+    typeof theoretical !== 'number' ||
+    typeof actual !== 'number' ||
+    !Number.isFinite(theoretical) ||
+    !Number.isFinite(actual) ||
+    theoretical <= 0.05
+  ) {
+    return null
+  }
+  const pct = ((actual - theoretical) / theoretical) * 100
+  if (!Number.isFinite(pct)) return null
+  return Math.round(pct * 10) / 10
+}
+
+function fmtSignedPct(val: number | null | undefined, decimals = 1): string {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return '—'
+  const threshold = decimals === 0 ? 0.5 : Math.pow(10, -decimals) / 2
+  if (Math.abs(val) < threshold) {
+    return `${(0).toFixed(decimals)}%`
+  }
+  const abs = Math.abs(val).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })
+  return `${val > 0 ? '+' : '-'}${abs}%`
+}
+
+function getVariancePctBadgeStyle(
+  pct: number | null,
+  status?: VarianceHealthStatus,
+  darkSurface = false,
+  thresholds: TvfStatusThresholds = TVF_STATUS_THRESHOLDS
+): string {
+  if (pct === null || !Number.isFinite(pct)) {
+    return darkSurface
+      ? 'bg-slate-800 text-slate-400 border-slate-700'
+      : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+  }
+  const effectiveStatus: VarianceHealthStatus =
+    status ?? evaluateTvfStatusByPct({ hasMeasuredSpan: true, diffPct: pct }, thresholds)
+  if (effectiveStatus === 'critical') {
+    return darkSurface
+      ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+      : 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/75 dark:text-rose-300 dark:border-rose-800'
+  }
+  if (effectiveStatus === 'warning') {
+    return darkSurface
+      ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
+      : 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/75 dark:text-amber-300 dark:border-amber-800'
+  }
+  if (effectiveStatus === 'saving') {
+    return darkSurface
+      ? 'bg-sky-500/25 text-sky-200 border-sky-400/50'
+      : 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/75 dark:text-sky-300 dark:border-sky-800'
+  }
+  if (effectiveStatus === 'unmeasured') {
+    return darkSurface
+      ? 'bg-slate-800 text-slate-400 border-slate-700'
+      : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+  }
+  return darkSurface
+    ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
+    : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/75 dark:text-emerald-300 dark:border-emerald-800'
+}
+
+function VariancePctBadge({
+  pct,
+  status,
+  thresholds = TVF_STATUS_THRESHOLDS,
+  titleNoBaseline,
+  size = 'md',
+  darkSurface = false,
+}: {
+  pct: number | null
+  status?: VarianceHealthStatus
+  thresholds?: TvfStatusThresholds
+  titleNoBaseline?: string
+  size?: 'sm' | 'md'
+  darkSurface?: boolean
+}) {
+  const isMissing = pct === null || !Number.isFinite(pct)
+  const sizeClasses =
+    size === 'sm'
+      ? 'px-2 py-0.5 text-[11px] rounded-md'
+      : 'px-2.5 py-0.5 text-xs rounded-full'
+  return (
+    <span
+      title={isMissing ? titleNoBaseline : undefined}
+      className={`inline-flex items-center justify-center font-black border tabular-nums whitespace-nowrap leading-tight ${sizeClasses} ${getVariancePctBadgeStyle(
+        pct,
+        status,
+        darkSurface,
+        thresholds
+      )}`}
+    >
+      {fmtSignedPct(pct, 1)}
+    </span>
+  )
 }
 
 function escapeCsvCell(raw: unknown): string {
@@ -121,14 +253,14 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
     () => (isYesterdaySaturday ? shiftIsoDate(rawClosedYesterday, -1) : rawClosedYesterday),
     [rawClosedYesterday, isYesterdaySaturday]
   )
-  const defaultStart = useMemo(() => shiftIsoDate(defaultEnd, -6), [defaultEnd])
+  const defaultStart = defaultEnd
 
   const [storeId, setStoreId] = useState<string>('all')
   const [startDate, setStartDate] = useState<string>(defaultStart)
   const [endDate, setEndDate] = useState<string>(defaultEnd)
   const [draftStartDate, setDraftStartDate] = useState<string>(defaultStart)
   const [draftEndDate, setDraftEndDate] = useState<string>(defaultEnd)
-  const [activePreset, setActivePreset] = useState<'1d' | '7d' | '14d' | '30d' | 'custom'>('7d')
+  const [activePreset, setActivePreset] = useState<'1d' | '7d' | '14d' | '30d' | 'custom'>('1d')
   const [costMode, setCostMode] = useState<'store' | 'bodega'>('store')
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExecutiveProductCategory>('all')
@@ -160,9 +292,13 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
       setEndDate(urlEnd)
       setDraftStartDate(safeStart)
       setDraftEndDate(urlEnd)
-      setActivePreset('custom')
+      if (urlEnd === defaultEnd && safeStart === defaultEnd) setActivePreset('1d')
+      else if (urlEnd === defaultEnd && safeStart === shiftIsoDate(defaultEnd, -6)) setActivePreset('7d')
+      else if (urlEnd === defaultEnd && safeStart === shiftIsoDate(defaultEnd, -13)) setActivePreset('14d')
+      else if (urlEnd === defaultEnd && safeStart === shiftIsoDate(defaultEnd, -29)) setActivePreset('30d')
+      else setActivePreset('custom')
     }
-  }, [])
+  }, [defaultEnd])
 
   const loadReport = useCallback(async (targetStore: string, sDate: string, eDate: string) => {
     if (abortRef.current) abortRef.current.abort()
@@ -261,10 +397,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
     return report.productRows.filter((row) => {
       if (categoryFilter !== 'all' && row.category !== categoryFilter) return false
       if (onlySignificantVariances) {
-        if (!row.hasMeasuredSpan) return false
-        if (Math.abs(row.diffCostStoreUsd) < 30 && (row.diffPct === null || Math.abs(row.diffPct) < 8)) {
-          return false
-        }
+        if (!row.hasMeasuredSpan || row.status === 'ok') return false
       }
       if (q) {
         const hay = `${row.name} ${row.sku} ${row.relatedDishesEs} ${row.relatedDishesEn}`.toLowerCase()
@@ -387,7 +520,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
         r.baseMeasure,
         r.theoBaseQty,
         r.hasMeasuredSpan ? r.physicalBaseQty : '',
-        r.diffPct !== null ? `${r.diffPct}%` : '',
+        r.diffPct !== null && Number.isFinite(r.diffPct) ? `${r.diffPct}%` : '',
         r.theoCostStoreUsd,
         r.hasMeasuredSpan ? r.physicalCostStoreUsd : '',
         r.hasMeasuredSpan ? r.diffCostStoreUsd : '',
@@ -415,6 +548,33 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
   const primaryPhysCost = kpis ? (costMode === 'store' ? kpis.physicalCostStoreUsd : kpis.physicalCostBodegaUsd) : 0
   const primaryDiffCost = kpis ? (costMode === 'store' ? kpis.varianceCostStoreUsd : kpis.varianceCostBodegaUsd) : 0
   const secondaryDiffCost = kpis ? (costMode === 'store' ? kpis.varianceCostBodegaUsd : kpis.varianceCostStoreUsd) : 0
+  const primaryDiffPct = kpis ? computeSafeDiffPct(primaryTheoCost, primaryPhysCost) : null
+  const meatsDiffPct = kpis
+    ? computeSafeDiffPct(kpis.meatsSummary.theoRawLbs, kpis.meatsSummary.physicalRawLbs)
+    : null
+  const coveragePct =
+    report && report.meta.totalActiveStoresCount > 0
+      ? Math.round((report.meta.measuredStoresCount / report.meta.totalActiveStoresCount) * 100)
+      : null
+  const filteredTotalTheo = costMode === 'store' ? filteredTotals.theoStore : filteredTotals.theoBodega
+  const filteredTotalPhys = costMode === 'store' ? filteredTotals.physStore : filteredTotals.physBodega
+  const filteredTotalDiff = costMode === 'store' ? filteredTotals.diffStore : filteredTotals.diffBodega
+  const filteredTotalDiffPct = computeSafeDiffPct(filteredTotalTheo, filteredTotalPhys)
+  const activeThresholds = report?.meta?.statusThresholds ?? TVF_STATUS_THRESHOLDS
+  const primaryDiffStatus = evaluateTvfStatusByPct(
+    { hasMeasuredSpan: primaryDiffPct !== null, diffPct: primaryDiffPct },
+    activeThresholds
+  )
+  const meatsDiffStatus = evaluateTvfStatusByPct(
+    { hasMeasuredSpan: meatsDiffPct !== null, diffPct: meatsDiffPct },
+    activeThresholds
+  )
+  const filteredTotalStatus = evaluateTvfStatusByPct(
+    { hasMeasuredSpan: filteredTotalDiffPct !== null, diffPct: filteredTotalDiffPct },
+    activeThresholds
+  )
+  const isEndSundaySingleDay =
+    startDate === endDate && new Date(`${endDate}T12:00:00Z`).getUTCDay() === 0
 
   const categoryTabs: Array<{ id: 'all' | ExecutiveProductCategory; labelKey: string }> = [
     { id: 'all', labelKey: 'tvf.cat_all' },
@@ -603,6 +763,12 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
             <span>{t('tvf.saturday_consolidation_note')}</span>
           </div>
         )}
+        {isEndSundaySingleDay && (
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 px-4 py-2 text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+            <Info className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{t('tvf.sunday_consolidation_note')}</span>
+          </div>
+        )}
       </div>
 
       {/* ESTADO DE CARGA O ERROR */}
@@ -647,7 +813,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                 {report.meta.orderCount.toLocaleString('en-US')} {t('tvf.orders_count_fmt')} ·{' '}
                 <strong>{kpis.totalFoodUnitsSold.toLocaleString('en-US')}</strong> {t('tvf.units_served_word')}
               </div>
-              <div className="text-[10px] text-slate-500 mt-1">
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
                 🌮 {kpis.tacosTotalSold.toLocaleString('en-US')} · 🌯 {kpis.burritosTotalSold.toLocaleString('en-US')} · 🥖 {kpis.tortasTotalSold.toLocaleString('en-US')}
               </div>
             </div>
@@ -657,13 +823,13 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
                 {t('tvf.kpi_theo_title')}
               </div>
-              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
                 {fmtUsd(primaryTheoCost, 0)}
               </div>
               <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mt-1">
-                {kpis.theoPctOfSales.toFixed(1)}% {t('tvf.of_net_sales')}
+                {Number.isFinite(kpis.theoPctOfSales) ? kpis.theoPctOfSales.toFixed(1) : '0.0'}% {t('tvf.of_net_sales')}
               </div>
-              <div className="text-[10px] text-slate-500 mt-1">{t('tvf.kpi_theo_sub')}</div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{t('tvf.kpi_theo_sub')}</div>
             </div>
 
             {/* KPI 3: Gasto Físico Real */}
@@ -671,42 +837,61 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
                 {t('tvf.kpi_phys_title')}
               </div>
-              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
                 {fmtUsd(primaryPhysCost, 0)}
               </div>
               <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mt-1">
-                {kpis.physicalPctOfSales.toFixed(1)}% {t('tvf.of_net_sales')}
+                {Number.isFinite(kpis.physicalPctOfSales) ? kpis.physicalPctOfSales.toFixed(1) : '0.0'}% {t('tvf.of_net_sales')}
               </div>
-              <div className="text-[10px] text-slate-500 mt-1">{t('tvf.kpi_phys_sub')}</div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{t('tvf.kpi_phys_sub')}</div>
             </div>
 
             {/* KPI 4: Diferencia en Dinero */}
             <div
               className={`rounded-2xl border p-4 shadow-sm ${
-                primaryDiffCost > 50
+                primaryDiffStatus === 'critical'
                   ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-300 dark:border-rose-800'
-                  : 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800'
+                  : primaryDiffStatus === 'warning'
+                    ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800'
+                    : primaryDiffStatus === 'saving'
+                      ? 'bg-sky-50/70 dark:bg-sky-950/25 border-sky-300 dark:border-sky-800'
+                      : 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800'
               }`}
             >
               <div className="text-[11px] font-extrabold uppercase text-slate-700 dark:text-slate-200">
                 {t('tvf.kpi_diff_cost_title')}
               </div>
-              <div
-                className={`text-2xl font-black mt-1 ${
-                  primaryDiffCost > 50
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                {fmtSignedUsd(primaryDiffCost, 0)}
+              <div className="flex items-center justify-between gap-2 flex-wrap mt-1">
+                <div
+                  className={`text-2xl font-black tabular-nums ${
+                    primaryDiffStatus === 'critical'
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : primaryDiffStatus === 'warning'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : primaryDiffStatus === 'saving'
+                          ? 'text-sky-700 dark:text-sky-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {fmtSignedUsd(primaryDiffCost, 0)}
+                </div>
+                <VariancePctBadge
+                  pct={primaryDiffPct}
+                  status={primaryDiffStatus}
+                  thresholds={activeThresholds}
+                  titleNoBaseline={t('tvf.pct_no_baseline_tooltip')}
+                  size="md"
+                />
               </div>
-              <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mt-1">
+              <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mt-1 tabular-nums">
                 {costMode === 'store' ? t('tvf.bodega_cost_prefix') : t('tvf.store_cost_prefix')}{' '}
                 {fmtSignedUsd(secondaryDiffCost, 0)}
               </div>
               <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 mt-1">
                 {t('tvf.kpi_efficiency_label')}:{' '}
-                {kpis.overallEfficiencyPct !== null ? `${kpis.overallEfficiencyPct.toFixed(1)}%` : '—'}
+                {kpis.overallEfficiencyPct !== null && Number.isFinite(kpis.overallEfficiencyPct)
+                  ? `${kpis.overallEfficiencyPct.toFixed(1)}%`
+                  : '—'}
               </div>
             </div>
 
@@ -715,15 +900,40 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
                 {t('tvf.kpi_meats_title')}
               </div>
-              <div className="text-lg font-black text-slate-900 dark:text-white mt-1">
-                {fmtSignedNum(kpis.meatsSummary.diffRawLbs, 0)} {t('tvf.lbs_short')} (
-                {fmtSignedNum(kpis.meatsSummary.diffBags, 1)} {t('tvf.bags_short')})
+              <div className="flex items-center justify-between gap-2 flex-wrap mt-1">
+                <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums">
+                  {fmtSignedNum(kpis.meatsSummary.diffRawLbs, 0)} {t('tvf.lbs_short')} (
+                  {fmtSignedNum(kpis.meatsSummary.diffBags, 1)} {t('tvf.bags_short')})
+                </div>
+                <VariancePctBadge
+                  pct={meatsDiffPct}
+                  status={meatsDiffStatus}
+                  thresholds={activeThresholds}
+                  titleNoBaseline={t('tvf.pct_no_baseline_tooltip')}
+                  size="sm"
+                />
               </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
-                POS: <strong>{Math.round(kpis.meatsSummary.theoRawLbs).toLocaleString('en-US')} lb</strong> vs Real:{' '}
-                <strong>{Math.round(kpis.meatsSummary.physicalRawLbs).toLocaleString('en-US')} lb</strong>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 tabular-nums">
+                {t('tvf.card_pos_short')}{' '}
+                <strong>
+                  {Math.round(kpis.meatsSummary.theoRawLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
+                </strong>{' '}
+                {t('tvf.card_actual_short')}{' '}
+                <strong>
+                  {Math.round(kpis.meatsSummary.physicalRawLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
+                </strong>
               </div>
-              <div className="text-[10px] font-bold text-rose-700 dark:text-rose-300 mt-1">
+              <div
+                className={`text-[10px] font-bold mt-1 tabular-nums ${
+                  meatsDiffStatus === 'critical'
+                    ? 'text-rose-700 dark:text-rose-300'
+                    : meatsDiffStatus === 'warning'
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : meatsDiffStatus === 'saving'
+                        ? 'text-sky-700 dark:text-sky-300'
+                        : 'text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
                 {t('tvf.kpi_meats_equiv')}: {fmtSignedNum(kpis.meatsSummary.equivTacos15Oz, 0)} tacos /{' '}
                 {fmtSignedNum(kpis.meatsSummary.equivBurritos6Oz, 0)} burritos
               </div>
@@ -734,13 +944,28 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
                 {t('tvf.kpi_coverage_title')}
               </div>
-              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
-                {report.meta.measuredStoresCount} / {report.meta.totalActiveStoresCount}
+              <div className="flex items-center justify-between gap-2 mt-1">
+                <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+                  {report.meta.measuredStoresCount} / {report.meta.totalActiveStoresCount}
+                </div>
+                {coveragePct !== null && (
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-black border tabular-nums ${
+                      coveragePct >= 90
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/75 dark:text-emerald-300 dark:border-emerald-800'
+                        : coveragePct >= 60
+                          ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/75 dark:text-amber-300 dark:border-amber-800'
+                          : 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/75 dark:text-rose-300 dark:border-rose-800'
+                    }`}
+                  >
+                    {coveragePct}%
+                  </span>
+                )}
               </div>
               <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-1">
                 {t('tvf.kpi_coverage_stores')}
               </div>
-              <div className="text-[10px] text-slate-500 mt-1">
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
                 {report.productRows.filter((p) => p.hasMeasuredSpan).length} {t('tvf.kpi_coverage_items')}
               </div>
             </div>
@@ -787,8 +1012,31 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                 </div>
               </div>
 
+              {/* Leyenda transparente del margen de estatus activo */}
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                <span className="text-slate-500 dark:text-slate-400">{t('tvf.thresholds_label')}</span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800 tabular-nums">
+                  {t('tvf.status_ok')}:{' '}
+                  {t('tvf.threshold_ok_range').replaceAll('{ok}', activeThresholds.okTolerancePct.toFixed(1))}
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800 tabular-nums">
+                  {t('tvf.status_saving')}:{' '}
+                  {t('tvf.threshold_saving_range').replaceAll('{ok}', activeThresholds.okTolerancePct.toFixed(1))}
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800 tabular-nums">
+                  {t('tvf.status_warning')}:{' '}
+                  {t('tvf.threshold_warning_range')
+                    .replaceAll('{ok}', activeThresholds.okTolerancePct.toFixed(1))
+                    .replaceAll('{crit}', activeThresholds.criticalExcessPct.toFixed(1))}
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800 tabular-nums">
+                  {t('tvf.status_critical')}:{' '}
+                  {t('tvf.threshold_critical_range').replaceAll('{crit}', activeThresholds.criticalExcessPct.toFixed(1))}
+                </span>
+              </div>
+
               {/* Pestañas de Categoría */}
-              <div className="flex flex-wrap items-center gap-1.5 mt-4 print:hidden">
+              <div className="flex flex-wrap items-center gap-1.5 mt-3 print:hidden">
                 {categoryTabs.map((ct) => (
                   <button
                     key={ct.id}
@@ -817,12 +1065,23 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                     <th className="py-3 px-3 text-right">{t('tvf.col_phys_usage')}</th>
                     <th className="py-3 px-3 text-right">{t('tvf.col_phys_cost')}</th>
                     <th className="py-3 px-3 text-right">{t('tvf.col_diff_qty')}</th>
+                    <th className="py-3 px-3 text-center">{t('tvf.col_diff_pct')}</th>
                     <th className="py-3 px-3 text-right">{t('tvf.col_diff_cost')}</th>
                     <th className="py-3 px-3 text-left">{t('tvf.col_comparisons')}</th>
                     <th className="py-3 px-3 text-center">{t('tvf.col_status')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredProducts.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={11}
+                        className="py-8 px-4 text-center text-xs font-semibold text-slate-500 dark:text-slate-400"
+                      >
+                        {t('tvf.no_matching_products')}
+                      </td>
+                    </tr>
+                  )}
                   {filteredProducts.map((r: ExecutiveProductComparisonRow) => {
                     const isExpanded = expandedProductIds.has(r.itemId)
                     const unitLabel = isEn ? r.unitLabelEn : r.unitLabelEs
@@ -832,6 +1091,9 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                     const physCostVal = costMode === 'store' ? r.physicalCostStoreUsd : r.physicalCostBodegaUsd
                     const diffCostPrimary = costMode === 'store' ? r.diffCostStoreUsd : r.diffCostBodegaUsd
                     const diffCostSecondary = costMode === 'store' ? r.diffCostBodegaUsd : r.diffCostStoreUsd
+                    const rowDiffPct = r.hasMeasuredSpan
+                      ? computeSafeDiffPct(r.theoUnits, r.physicalUnits, r.diffPct)
+                      : null
 
                     return (
                       <React.Fragment key={r.itemId}>
@@ -848,7 +1110,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400">
                               {unitLabel} · {fmtUsd(costMode === 'store' ? r.unitCostStoreUsd : r.unitCostBodegaUsd, 2)}
-                              {r.isMeat ? ` · Yield ${r.yieldPct}%` : ''}
+                              {r.isMeat ? ` · ${t('tvf.yield_short')} ${r.yieldPct}%` : ''}
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 print:hidden">
                               <span
@@ -899,26 +1161,26 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                             </div>
                           </td>
 
-                          <td className="py-3 px-3 text-right align-top whitespace-nowrap">
+                          <td className="py-3 px-3 text-right align-top whitespace-nowrap tabular-nums">
                             <div className="font-extrabold text-slate-900 dark:text-white">
                               {r.theoUnits.toFixed(1)}
                             </div>
-                            <div className="text-[10px] text-slate-500">
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {Math.round(r.theoBaseQty).toLocaleString('en-US')} {r.baseMeasure}
                             </div>
                           </td>
 
-                          <td className="py-3 px-3 text-right align-top whitespace-nowrap font-bold text-slate-800 dark:text-slate-200">
+                          <td className="py-3 px-3 text-right align-top whitespace-nowrap font-bold text-slate-800 dark:text-slate-200 tabular-nums">
                             {fmtUsd(theoCostVal, 0)}
                           </td>
 
-                          <td className="py-3 px-3 text-right align-top whitespace-nowrap">
+                          <td className="py-3 px-3 text-right align-top whitespace-nowrap tabular-nums">
                             {r.hasMeasuredSpan ? (
                               <>
                                 <div className="font-black text-slate-900 dark:text-white">
                                   {r.physicalUnits.toFixed(1)}
                                 </div>
-                                <div className="text-[10px] text-slate-500">
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
                                   {Math.round(r.openingUnits)} + {Math.round(r.arrivedUnits)}
                                   {Math.abs(r.transferNetUnits) > 0.01
                                     ? ` ${r.transferNetUnits > 0 ? '+' : ''}${Math.round(r.transferNetUnits)}`
@@ -927,15 +1189,15 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                                 </div>
                               </>
                             ) : (
-                              <span className="text-slate-400">—</span>
+                              <span className="text-slate-400 dark:text-slate-500">—</span>
                             )}
                           </td>
 
-                          <td className="py-3 px-3 text-right align-top whitespace-nowrap font-extrabold text-slate-900 dark:text-white">
+                          <td className="py-3 px-3 text-right align-top whitespace-nowrap font-extrabold text-slate-900 dark:text-white tabular-nums">
                             {r.hasMeasuredSpan ? fmtUsd(physCostVal, 0) : '—'}
                           </td>
 
-                          <td className="py-3 px-3 text-right align-top whitespace-nowrap">
+                          <td className="py-3 px-3 text-right align-top whitespace-nowrap tabular-nums">
                             {r.hasMeasuredSpan ? (
                               <>
                                 <div
@@ -949,38 +1211,53 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                                 >
                                   {fmtSignedNum(r.diffUnits, 1)}
                                 </div>
-                                <div className="text-[10px] text-slate-500">
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
                                   {fmtSignedNum(r.diffUnitsPerDay, 1)}
-                                  {t('tvf.per_day_suffix')}{' '}
-                                  {r.diffPct !== null ? `(${fmtSignedNum(r.diffPct, 1)}%)` : ''}
+                                  {t('tvf.per_day_suffix')}
                                 </div>
                               </>
                             ) : (
-                              <span className="text-slate-400">—</span>
+                              <span className="text-slate-400 dark:text-slate-500">—</span>
                             )}
                           </td>
 
-                          <td className="py-3 px-3 text-right align-top whitespace-nowrap">
+                          <td className="py-3 px-3 text-center align-top whitespace-nowrap">
+                            {r.hasMeasuredSpan ? (
+                              <VariancePctBadge
+                                pct={rowDiffPct}
+                                status={r.status}
+                                thresholds={activeThresholds}
+                                titleNoBaseline={t('tvf.pct_no_baseline_tooltip')}
+                                size="md"
+                              />
+                            ) : (
+                              <span className="text-slate-400 dark:text-slate-500">—</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 text-right align-top whitespace-nowrap tabular-nums">
                             {r.hasMeasuredSpan ? (
                               <>
                                 <div
                                   className={`font-black ${
-                                    diffCostPrimary > 25
+                                    r.status === 'critical'
                                       ? 'text-rose-600 dark:text-rose-400'
-                                      : diffCostPrimary < -25
-                                        ? 'text-sky-600 dark:text-sky-400'
-                                        : 'text-emerald-600 dark:text-emerald-400'
+                                      : r.status === 'warning'
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : r.status === 'saving'
+                                          ? 'text-sky-600 dark:text-sky-400'
+                                          : 'text-emerald-600 dark:text-emerald-400'
                                   }`}
                                 >
                                   {fmtSignedUsd(diffCostPrimary, 0)}
                                 </div>
-                                <div className="text-[10px] text-slate-500">
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
                                   {costMode === 'store' ? t('tvf.bodega_cost_prefix') : t('tvf.store_cost_prefix')}{' '}
                                   {fmtSignedUsd(diffCostSecondary, 0)}
                                 </div>
                               </>
                             ) : (
-                              <span className="text-slate-400">—</span>
+                              <span className="text-slate-400 dark:text-slate-500">—</span>
                             )}
                           </td>
 
@@ -998,18 +1275,29 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                         {/* DESGLOSE EXPANDIBLE DE LAS 15 TIENDAS PARA ESTE PRODUCTO */}
                         {isExpanded && (
                           <tr className="bg-slate-50/90 dark:bg-slate-950/70 print:hidden">
-                            <td colSpan={10} className="p-4">
+                            <td colSpan={11} className="p-4">
                               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                                 {r.perStoreBreakdown.map((cell) => {
-                                  const cellDiffUnits = cell.diffUnits || 0
+                                  const cellDiffUnits = cell.diffUnits ?? 0
                                   const cellDiffUsd =
-                                    (costMode === 'store' ? cell.diffCostStoreUsd : cell.diffCostBodegaUsd) || 0
+                                    (costMode === 'store' ? cell.diffCostStoreUsd : cell.diffCostBodegaUsd) ?? 0
+                                  const cellDiffPct = cell.hasMeasuredSpan
+                                    ? computeSafeDiffPct(cell.theoUnits, cell.physicalUnits, cell.diffPct)
+                                    : null
                                   const cellDiffColor =
-                                    cellDiffUnits > 0.5 || cellDiffUsd > 25
+                                    cell.status === 'critical'
                                       ? 'text-rose-600 dark:text-rose-400'
-                                      : cellDiffUnits < -0.5 || cellDiffUsd < -25
-                                        ? 'text-emerald-600 dark:text-emerald-400'
-                                        : 'text-slate-700 dark:text-slate-300'
+                                      : cell.status === 'warning'
+                                        ? 'text-amber-700 dark:text-amber-400'
+                                        : cell.status === 'saving'
+                                          ? 'text-sky-600 dark:text-sky-400'
+                                          : 'text-emerald-600 dark:text-emerald-400'
+                                  const cardBorderAccent =
+                                    cell.status === 'critical'
+                                      ? 'border-rose-200 dark:border-rose-900/70 hover:border-rose-400'
+                                      : cell.status === 'warning'
+                                        ? 'border-amber-200 dark:border-amber-900/70 hover:border-amber-400'
+                                        : 'border-slate-200 dark:border-slate-800 hover:border-red-400'
                                   return (
                                     <div
                                       key={cell.storeId}
@@ -1019,37 +1307,69 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                                           window.scrollTo({ top: 0, behavior: 'smooth' })
                                         }
                                       }}
-                                      className="cursor-pointer rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 hover:border-red-400 transition-colors"
+                                      className={`cursor-pointer rounded-xl bg-white dark:bg-slate-900 border ${cardBorderAccent} p-3 transition-colors`}
                                     >
                                       <div className="flex items-center justify-between gap-2">
-                                        <span className="font-black text-xs text-slate-900 dark:text-white">
+                                        <span
+                                          className="font-black text-xs text-slate-900 dark:text-white truncate"
+                                          title={cell.storeName}
+                                        >
                                           {cell.storeName}
                                         </span>
-                                        <StatusPill status={cell.status} />
+                                        <div className="shrink-0">
+                                          <StatusPill status={cell.status} />
+                                        </div>
                                       </div>
                                       {cell.hasMeasuredSpan ? (
-                                        <div className="mt-2 text-[11px] space-y-0.5 text-slate-600 dark:text-slate-300">
-                                          <div>
-                                            {t('tvf.card_pos_short')} <strong>{cell.theoUnits.toFixed(1)}</strong>{' '}
+                                        <div className="mt-2 text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
+                                          <div className="tabular-nums">
+                                            {t('tvf.card_pos_short')}{' '}
+                                            <strong>{cell.theoUnits.toFixed(1)}</strong>{' '}
                                             {t('tvf.card_actual_short')}{' '}
-                                            <strong>{cell.physicalUnits?.toFixed(1)}</strong>
+                                            <strong>
+                                              {cell.physicalUnits !== null && Number.isFinite(cell.physicalUnits)
+                                                ? cell.physicalUnits.toFixed(1)
+                                                : '—'}
+                                            </strong>
                                           </div>
-                                          <div className="text-[10px] text-slate-500">
-                                            ({cell.openingUnits} + {cell.arrivedUnits}
+                                          <div
+                                            className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums"
+                                            title={
+                                              cell.t0 && cell.t1
+                                                ? `${cell.t0} → ${cell.t1} (${cell.spanDays}${t('tvf.days_span_short')})`
+                                                : undefined
+                                            }
+                                          >
+                                            ({cell.openingUnits ?? 0} + {cell.arrivedUnits}
                                             {Math.abs(cell.transferNetUnits || 0) > 0.01
                                               ? ` ${(cell.transferNetUnits || 0) > 0 ? '+' : ''}${Math.round(
                                                   cell.transferNetUnits || 0
                                                 )}`
                                               : ''}{' '}
-                                            − {cell.closingUnits})
+                                            − {cell.closingUnits ?? 0})
+                                            {cell.spanDays !== report.meta.windowDays && (
+                                              <span className="ml-1 font-bold text-amber-600 dark:text-amber-400">
+                                                · {cell.spanDays}
+                                                {t('tvf.days_span_short')}
+                                              </span>
+                                            )}
                                           </div>
-                                          <div className={`font-extrabold ${cellDiffColor}`}>
-                                            {t('tvf.card_diff_short')} {fmtSignedNum(cellDiffUnits, 1)} (
-                                            {fmtSignedUsd(cellDiffUsd, 0)})
+                                          <div className="pt-1.5 mt-1 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5 flex-wrap">
+                                            <div className={`font-extrabold tabular-nums ${cellDiffColor}`}>
+                                              {t('tvf.card_diff_short')} {fmtSignedNum(cellDiffUnits, 1)} (
+                                              {fmtSignedUsd(cellDiffUsd, 0)})
+                                            </div>
+                                            <VariancePctBadge
+                                              pct={cellDiffPct}
+                                              status={cell.status}
+                                              thresholds={activeThresholds}
+                                              titleNoBaseline={t('tvf.pct_no_baseline_tooltip')}
+                                              size="sm"
+                                            />
                                           </div>
                                         </div>
                                       ) : (
-                                        <div className="mt-2 text-[11px] text-slate-400">
+                                        <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                                           {t('tvf.card_pos_short')} {cell.theoUnits.toFixed(1)} ·{' '}
                                           {t('tvf.status_unmeasured')}
                                         </div>
@@ -1071,18 +1391,38 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                     <td colSpan={3} className="py-3.5 px-3">
                       {t('tvf.total_measured_row')} ({filteredTotals.measuredCount})
                     </td>
-                    <td className="py-3.5 px-3 text-right">
-                      {fmtUsd(costMode === 'store' ? filteredTotals.theoStore : filteredTotals.theoBodega, 0)}
+                    <td className="py-3.5 px-3 text-right tabular-nums">
+                      {fmtUsd(filteredTotalTheo, 0)}
                     </td>
                     <td className="py-3.5 px-3"></td>
-                    <td className="py-3.5 px-3 text-right">
-                      {fmtUsd(costMode === 'store' ? filteredTotals.physStore : filteredTotals.physBodega, 0)}
+                    <td className="py-3.5 px-3 text-right tabular-nums">
+                      {fmtUsd(filteredTotalPhys, 0)}
                     </td>
                     <td className="py-3.5 px-3"></td>
-                    <td className="py-3.5 px-3 text-right text-rose-300">
-                      {fmtSignedUsd(costMode === 'store' ? filteredTotals.diffStore : filteredTotals.diffBodega, 0)}
+                    <td className="py-3.5 px-3 text-center">
+                      <VariancePctBadge
+                        pct={filteredTotalDiffPct}
+                        status={filteredTotalStatus}
+                        thresholds={activeThresholds}
+                        darkSurface
+                        titleNoBaseline={t('tvf.pct_no_baseline_tooltip')}
+                        size="md"
+                      />
                     </td>
-                    <td colSpan={2} className="py-3.5 px-3 text-right text-slate-300 text-[11px]">
+                    <td
+                      className={`py-3.5 px-3 text-right tabular-nums ${
+                        filteredTotalStatus === 'critical'
+                          ? 'text-rose-300'
+                          : filteredTotalStatus === 'warning'
+                            ? 'text-amber-300'
+                            : filteredTotalStatus === 'saving'
+                              ? 'text-sky-300'
+                              : 'text-emerald-300'
+                      }`}
+                    >
+                      {fmtSignedUsd(filteredTotalDiff, 0)}
+                    </td>
+                    <td colSpan={2} className="py-3.5 px-3 text-right text-slate-300 text-[11px] tabular-nums">
                       {costMode === 'store' ? t('tvf.bodega_cost_prefix') : t('tvf.store_cost_prefix')}{' '}
                       {fmtSignedUsd(costMode === 'store' ? filteredTotals.diffBodega : filteredTotals.diffStore, 0)}
                     </td>
@@ -1097,6 +1437,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
             storeRows={report.storeRows}
             costMode={costMode}
             selectedStoreId={storeId}
+            statusThresholds={activeThresholds}
             onSelectStore={(id) => {
               handleStoreChange(id)
               if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' })

@@ -63,6 +63,7 @@ import {
   type computeToastVsFridgeForIngredient,
 } from '@/lib/inventory/toast-meat-sold-resolver'
 import { sendSystemEmail } from '@/lib/system-mailer'
+import { resolveStoreManagerRecipientsMap } from '@/lib/inventory/manager-portion-alerts-email'
 import {
   compareStoreNamesAlphabetically,
   formatStoreDisplayName,
@@ -78,6 +79,9 @@ export type SobrantesEmailLang = 'es' | 'en'
 
 export const CARLOS_EXEC_EMAIL = 'carlos@tacosgavilan.com'
 export const GONZALO_CC_EMAIL = 'gonzalo@tacosgavilan.com'
+export const ROBERTO_EXEC_EMAIL = 'roberto@tacosgavilan.com'
+export const RAQUEL_EXEC_EMAIL = 'raquel@tacosgavilan.com'
+export const EXCESS_LEADERSHIP_CC = [ROBERTO_EXEC_EMAIL, GONZALO_CC_EMAIL, RAQUEL_EXEC_EMAIL] as const
 
 /** Destinatarios corporativos cuya preferencia oficial de correo es Inglés (`en`). */
 export const ENGLISH_PREFERRED_RECIPIENT_EMAILS = new Set<string>([
@@ -243,7 +247,9 @@ export function buildSobrantesExecutiveEmailHtml(params: {
   lang?: SobrantesEmailLang
   /** Si se define, renderiza el correo enfocado exclusivamente a la zona de ese supervisor (sin barras duplicadas). */
   scopedSupervisorName?: string | null
-  /** Lista opcional de `storesSummaries` ya filtradas para un supervisor específico. */
+  /** Si se define, renderiza el correo enfocado exclusivamente a 1 sola sucursal para su General Manager. */
+  scopedStoreName?: string | null
+  /** Lista opcional de `storesSummaries` ya filtradas para un supervisor o una sola sucursal. */
   scopedStoreSummaries?: StoreFridgeVsToastSummary[]
   /** Otras fugas fuertes (>= $150 USD) en las otras 7 carnes y alimentos de Orden Diaria/Líquidos. */
   otherMajorShortages?: SecondaryWeeklyShortageItem[]
@@ -252,6 +258,8 @@ export function buildSobrantesExecutiveEmailHtml(params: {
   html: string
   lang: SobrantesEmailLang
   shortageCount: number
+  otherShortagesCount: number
+  involvedExcessStoreIds: number[]
   totalShortageUsd: number
   totalMissingBags: number
   storesCount: number
@@ -262,8 +270,10 @@ export function buildSobrantesExecutiveEmailHtml(params: {
   const lang = resolveSobrantesEmailLang(recipientEmail, params.lang)
   const isEn = lang === 'en'
   const displayIngredient = formatIngredientNameForLang(ingredientName, lang)
-  const scopedSupName = params.scopedSupervisorName?.trim() || null
-  const isSingleSupervisorView = Boolean(scopedSupName)
+  const scopedStoreName = params.scopedStoreName?.trim() || null
+  const isSingleStoreManagerView = Boolean(scopedStoreName)
+  const scopedSupName = isSingleStoreManagerView ? null : params.scopedSupervisorName?.trim() || null
+  const isSingleSupervisorView = Boolean(scopedSupName) || isSingleStoreManagerView
   const activeSummaries = params.scopedStoreSummaries ?? meter.storesSummaries
 
   const baseUrl = resolveAppBaseUrl()
@@ -284,9 +294,13 @@ export function buildSobrantesExecutiveEmailHtml(params: {
                 ? 'buche'
                 : 'asada'
 
+  const singleStoreNumericId =
+    isSingleStoreManagerView && activeSummaries.length === 1 ? String(activeSummaries[0].storeId) : null
   const linkUrl =
     params.dashboardUrl ||
-    `${baseUrl}/admin/food-cost/meats?storeId=all&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&meat=${meatSlug}`
+    (singleStoreNumericId
+      ? `${baseUrl}/admin/food-cost/teorico-vs-fisico?storeId=${encodeURIComponent(singleStoreNumericId)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`
+      : `${baseUrl}/admin/food-cost/meats?storeId=all&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&meat=${meatSlug}`)
 
   const startLabel = formatShortDateForLang(startDate, lang)
   const endLabel = formatShortDateForLang(endDate, lang)
@@ -573,19 +587,26 @@ export function buildSobrantesExecutiveEmailHtml(params: {
         : `${displayIngredient} en regla · ⚠️ ${filteredOtherShortages.length} ${filteredOtherShortages.length === 1 ? 'otra fuga' : 'otras fugas'} (-$${totalOtherShortageUsd.toLocaleString('en-US')})`
       : null
 
-  const subject = isSingleSupervisorView
+  const scopeDisplayName = isSingleStoreManagerView ? `Sucursal ${scopedStoreName}` : scopedSupName
+  const subject = isSingleStoreManagerView
     ? shortageStores.length > 0
-      ? isEn
-        ? `📦 Weekly Leftovers — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} short (-$${totalShortageUsd.toLocaleString('en-US')})`
-        : `📦 Sobrantes Semanales — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} con faltante (-$${totalShortageUsd.toLocaleString('en-US')})`
+      ? `📦 Cierre Semanal de Carnes — ${scopedStoreName} (${displayIngredient} · ${rangeLabel}): -${formatBags1(totalMissingBags)} ${bagsWord} (-$${totalShortageUsd.toLocaleString('en-US')})`
       : otherSubjectTag
+        ? `📦 Cierre Semanal de Carnes — ${scopedStoreName} (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
+        : `📦 Cierre Semanal de Carnes — ${scopedStoreName} (${displayIngredient} · ${rangeLabel}): En regla`
+    : isSingleSupervisorView
+      ? shortageStores.length > 0
         ? isEn
-          ? `📦 Weekly Leftovers — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
-          : `📦 Sobrantes Semanales — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
-        : isEn
-          ? `📦 Weekly Leftovers — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${storeWordFor(okStores.length)} on track`
-          : `📦 Sobrantes Semanales — ${scopedSupName} (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${sucursalWordFor(okStores.length)} en regla`
-    : shortageStores.length > 0
+          ? `📦 Weekly Leftovers — ${scopeDisplayName} (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} short (-$${totalShortageUsd.toLocaleString('en-US')})`
+          : `📦 Sobrantes Semanales — ${scopeDisplayName} (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} con faltante (-$${totalShortageUsd.toLocaleString('en-US')})`
+        : otherSubjectTag
+          ? isEn
+            ? `📦 Weekly Leftovers — ${scopeDisplayName} (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
+            : `📦 Sobrantes Semanales — ${scopeDisplayName} (${displayIngredient} · ${rangeLabel}): ${otherSubjectTag}`
+          : isEn
+            ? `📦 Weekly Leftovers — ${scopeDisplayName} (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${storeWordFor(okStores.length)} on track`
+            : `📦 Sobrantes Semanales — ${scopeDisplayName} (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${sucursalWordFor(okStores.length)} en regla`
+      : shortageStores.length > 0
       ? isEn
         ? `📦 Weekly Leftovers Summary (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} short (-$${totalShortageUsd.toLocaleString('en-US')})`
         : `📦 Resumen Semanal de Sobrantes (${displayIngredient} · ${rangeLabel}): ${shortageStores.length} ${storeWordFor(shortageStores.length)} con faltante (-$${totalShortageUsd.toLocaleString('en-US')})`
@@ -597,21 +618,25 @@ export function buildSobrantesExecutiveEmailHtml(params: {
           ? `📦 Weekly Leftovers Summary (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${storeWordFor(okStores.length)} on track`
           : `📦 Resumen Semanal de Sobrantes (${displayIngredient} · ${rangeLabel}): ${okStores.length} ${sucursalWordFor(okStores.length)} en regla`
 
-  const headerKicker = isSingleSupervisorView
-    ? isEn
-      ? `WEEKLY REPORT (MON–SUN) · ${scopedSupName!.toUpperCase()}`
-      : `REPORTE SEMANAL (LUN–DOM) · ${scopedSupName!.toUpperCase()}`
-    : isEn
-      ? 'WEEKLY REPORT (MON–SUN)'
-      : 'REPORTE SEMANAL (LUN–DOM)'
+  const headerKicker = isSingleStoreManagerView
+    ? `REPORTE SEMANAL DE SUCURSAL (LUN–DOM) · ${scopedStoreName!.toUpperCase()}`
+    : isSingleSupervisorView
+      ? isEn
+        ? `WEEKLY REPORT (MON–SUN) · ${scopedSupName!.toUpperCase()}`
+        : `REPORTE SEMANAL (LUN–DOM) · ${scopedSupName!.toUpperCase()}`
+      : isEn
+        ? 'WEEKLY REPORT (MON–SUN)'
+        : 'REPORTE SEMANAL (LUN–DOM)'
 
-  const headerSubtitle = isSingleSupervisorView
-    ? isEn
-      ? `Week of ${rangeLabel} · Your ${activeSummaries.length} ${storeWordFor(activeSummaries.length)} (Toast Sales vs. Logged Leftovers)`
-      : `Semana del ${rangeLabel} · Tus ${activeSummaries.length} ${activeSummaries.length === 1 ? 'Sucursal' : 'Sucursales'} (Ventas Toast vs. Sobrante Capturado)`
-    : isEn
-      ? `Week of ${rangeLabel} · Toast Sales vs. Logged Leftovers`
-      : `Semana del ${rangeLabel} · Ventas Toast vs. Sobrante Capturado`
+  const headerSubtitle = isSingleStoreManagerView
+    ? `Semana del ${rangeLabel} · Sucursal ${scopedStoreName} · Monitoreo Diario Activo (Toast POS vs. Sobrante Físico)`
+    : isSingleSupervisorView
+      ? isEn
+        ? `Week of ${rangeLabel} · Your ${activeSummaries.length} ${storeWordFor(activeSummaries.length)} · Active Daily Monitoring (Toast POS vs. Physical Leftovers)`
+        : `Semana del ${rangeLabel} · Tus ${activeSummaries.length} ${activeSummaries.length === 1 ? 'Sucursal' : 'Sucursales'} · Monitoreo Diario Activo (Toast POS vs. Sobrante Físico)`
+      : isEn
+        ? `Week of ${rangeLabel} · Active Daily Monitoring · Toast POS Sales vs. Logged Leftovers`
+        : `Semana del ${rangeLabel} · Monitoreo Diario Activo · Ventas Toast POS vs. Sobrante Capturado`
 
   // 2.5 Bloque compacto de Otras Fugas Fuertes (>= $150 USD en otras 7 carnes y alimentos Orden Diaria/Líquidos)
   const otherCap = isSingleSupervisorView ? 8 : 12
@@ -708,6 +733,14 @@ export function buildSobrantesExecutiveEmailHtml(params: {
             </tr>
           </table>
 
+          <div style="background:#FEF2F2;border:2px solid #F87171;border-radius:10px;padding:11px 14px;margin-bottom:12px;font-size:12px;color:#7F1D1D;line-height:1.45;">
+            ${
+              isEn
+                ? '📡 <strong>ACTIVE DAILY MONITORING IN PROGRESS:</strong> Every store is now being audited <strong>day by day</strong> (Toast POS recipes vs. real post-closing physical leftovers) under a strict <strong>±1.0%</strong> control margin. Stores with excess meat consumption receive mandatory daily alerts requiring scale calibration within <strong>24 hours</strong>, with full visibility to Store Managers, Regional Supervisors, and Executive Leadership.'
+                : '📡 <strong>MONITOREO DIARIO ACTIVO EN TODAS LAS SUCURSALES:</strong> Se está realizando auditoría <strong>día a día</strong> de consumo teórico POS vs. sobrante físico real en las 15 sucursales (margen de control activo <strong>±1.0%</strong>). Toda sucursal con exceso de carne recibe alerta diaria obligatoria con plazo de <strong>24 horas</strong> para calibración física en báscula, con seguimiento directo de Gerencia de Sucursal, Supervisión Regional y Dirección.'
+            }
+          </div>
+
           <div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:10px;padding:9px 12px;margin-bottom:16px;font-size:12px;color:#1E3A8A;line-height:1.4;">
             ${
               isEn
@@ -756,11 +789,20 @@ export function buildSobrantesExecutiveEmailHtml(params: {
     </table>
   </body></html>`
 
+  const involvedExcessStoreIds = Array.from(
+    new Set([
+      ...shortageStores.map((s) => Number(s.storeId)),
+      ...filteredOtherShortages.map((o) => Number(o.storeId)),
+    ].filter((id) => Number.isFinite(id) && id > 0))
+  )
+
   return {
     subject,
     html,
     lang,
     shortageCount: shortageStores.length,
+    otherShortagesCount: filteredOtherShortages.length,
+    involvedExcessStoreIds,
     totalShortageUsd,
     totalMissingBags,
     storesCount: activeSummaries.length,
@@ -777,6 +819,7 @@ export async function sendSobrantesExecutiveDigest(params: {
   supervisorNameByStoreId?: Map<number, string>
   lang?: SobrantesEmailLang
   scopedSupervisorName?: string | null
+  scopedStoreName?: string | null
   scopedStoreSummaries?: StoreFridgeVsToastSummary[]
   otherMajorShortages?: SecondaryWeeklyShortageItem[]
   cc?: string[]
@@ -813,8 +856,9 @@ export async function sendSobrantesExecutiveDigest(params: {
 
 export interface SupervisorWeeklyDispatchItem {
   scopeKey: string
-  kind: 'supervisor' | 'executive_consolidated'
+  kind: 'supervisor' | 'executive_consolidated' | 'store_manager'
   supervisorName: string | null
+  storeName?: string | null
   lang: SobrantesEmailLang
   to: string
   cc: string[]
@@ -911,18 +955,31 @@ export async function sendWeeklySobrantesFullDistribution(params: {
     a.supervisorName.localeCompare(b.supervisorName, 'es', { sensitivity: 'base' })
   )
 
+  const allStoreNumericIds = meter.storesSummaries
+    .map((s) => Number(s.storeId))
+    .filter((id) => Number.isFinite(id) && id > 0)
+  const storeMgrRecipientsMap = await resolveStoreManagerRecipientsMap(allStoreNumericIds)
+
+  const dedupeCc = (emails: Array<string | null | undefined>, excludeEmails: string[]): string[] => {
+    const excluded = new Set(excludeEmails.map((e) => e.toLowerCase()))
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const raw of emails) {
+      const clean = String(raw || '').trim().toLowerCase()
+      if (!clean || excluded.has(clean) || seen.has(clean)) continue
+      seen.add(clean)
+      out.push(clean)
+    }
+    return out
+  }
+
   const dispatches: SupervisorWeeklyDispatchItem[] = []
   const newlySentScopes: string[] = []
 
-  // 1. Correos individuales por Supervisor (CC Gonzalo, BCC Carlos)
+  // 1. Correos individuales por Supervisor (si hay exceso en su zona: CC Managers involucrados + Roberto + Gonzalo + Raquel; BCC Carlos)
   for (const [supId, grp] of orderedSupervisors) {
     const scopeKey = `sup:${supId}`
     const lang = resolveSobrantesEmailLang(grp.email)
-    const cc = grp.email !== GONZALO_CC_EMAIL ? [GONZALO_CC_EMAIL] : []
-    const bcc =
-      grp.email !== CARLOS_EXEC_EMAIL && !cc.includes(CARLOS_EXEC_EMAIL)
-        ? [CARLOS_EXEC_EMAIL]
-        : []
 
     const built = buildSobrantesExecutiveEmailHtml({
       ingredientName,
@@ -935,6 +992,19 @@ export async function sendWeeklySobrantesFullDistribution(params: {
       scopedStoreSummaries: grp.stores,
       otherMajorShortages: params.otherMajorShortages,
     })
+
+    const hasZoneExcess = built.involvedExcessStoreIds.length > 0
+    const zoneInvolvedManagerEmails: string[] = []
+    if (hasZoneExcess) {
+      for (const sid of built.involvedExcessStoreIds) {
+        const rec = storeMgrRecipientsMap.get(sid)
+        if (rec?.toEmails?.length) zoneInvolvedManagerEmails.push(...rec.toEmails)
+      }
+    }
+    const cc = hasZoneExcess
+      ? dedupeCc([...zoneInvolvedManagerEmails, ...EXCESS_LEADERSHIP_CC], [grp.email])
+      : dedupeCc([GONZALO_CC_EMAIL], [grp.email])
+    const bcc = dedupeCc([CARLOS_EXEC_EMAIL], [grp.email, ...cc])
 
     if (!forceResend && alreadySent.has(scopeKey)) {
       dispatches.push({
@@ -1028,11 +1098,10 @@ export async function sendWeeklySobrantesFullDistribution(params: {
     }
   }
 
-  // 2. Resumen Ejecutivo Consolidado de las 15 sucursales (To: Carlos, CC: Gonzalo)
+  // 2. Resumen Ejecutivo Consolidado de las 15 sucursales (To: Carlos; si hay exceso: CC Managers y Supervisores involucrados + Roberto + Gonzalo + Raquel)
   {
     const scopeKey = 'exec:all'
     const execTo = CARLOS_EXEC_EMAIL
-    const execCc = [GONZALO_CC_EMAIL]
     const built = buildSobrantesExecutiveEmailHtml({
       ingredientName,
       startDate,
@@ -1042,6 +1111,18 @@ export async function sendWeeklySobrantesFullDistribution(params: {
       lang: 'es',
       otherMajorShortages: params.otherMajorShortages,
     })
+    const hasChainExcess = built.involvedExcessStoreIds.length > 0
+    const chainInvolvedEmails: string[] = []
+    if (hasChainExcess) {
+      for (const sid of built.involvedExcessStoreIds) {
+        const rec = storeMgrRecipientsMap.get(sid)
+        if (rec?.toEmails?.length) chainInvolvedEmails.push(...rec.toEmails)
+        if (rec?.supervisorEmail) chainInvolvedEmails.push(rec.supervisorEmail)
+      }
+    }
+    const execCc = hasChainExcess
+      ? dedupeCc([...chainInvolvedEmails, ...EXCESS_LEADERSHIP_CC], [execTo])
+      : dedupeCc([GONZALO_CC_EMAIL], [execTo])
 
     if (!forceResend && alreadySent.has(scopeKey)) {
       dispatches.push({
@@ -1126,6 +1207,162 @@ export async function sendWeeklySobrantesFullDistribution(params: {
           error: err?.message || String(err),
         })
       }
+    }
+  }
+
+  // 3. Cierre semanal individual por sucursal hacia cada General Manager (+ Asistentes; si hay exceso: CC Supervisor + Roberto + Gonzalo + Raquel, BCC Carlos)
+  const orderedStores = [...meter.storesSummaries].sort((a, b) =>
+    compareStoreNamesAlphabetically(
+      formatStoreDisplayName({ id: a.storeId, name: a.storeName }) || a.storeName,
+      formatStoreDisplayName({ id: b.storeId, name: b.storeName }) || b.storeName
+    )
+  )
+
+  for (const storeSummary of orderedStores) {
+    const sid = Number(storeSummary.storeId)
+    if (!Number.isFinite(sid) || sid <= 0) continue
+    const scopeKey = `mgr:${sid}`
+    const rec = storeMgrRecipientsMap.get(sid)
+    const cleanStoreName =
+      rec?.storeName ||
+      formatStoreDisplayName({ id: sid, name: storeSummary.storeName }) ||
+      storeSummary.storeName
+    const toList = rec?.toEmails || []
+    const primaryTo = toList[0] || ''
+
+    const built = buildSobrantesExecutiveEmailHtml({
+      ingredientName,
+      startDate,
+      endDate,
+      meter,
+      recipientEmail: primaryTo || CARLOS_EXEC_EMAIL,
+      lang: 'es',
+      scopedStoreName: cleanStoreName,
+      scopedStoreSummaries: [storeSummary],
+      otherMajorShortages: params.otherMajorShortages,
+    })
+
+    const hasStoreExcess = built.involvedExcessStoreIds.length > 0
+    const ccList = hasStoreExcess
+      ? dedupeCc([rec?.supervisorEmail, ...EXCESS_LEADERSHIP_CC], toList)
+      : dedupeCc([rec?.supervisorEmail], toList)
+    const bccList = hasStoreExcess ? dedupeCc([CARLOS_EXEC_EMAIL], [...toList, ...ccList]) : []
+
+    if (!forceResend && alreadySent.has(scopeKey)) {
+      dispatches.push({
+        scopeKey,
+        kind: 'store_manager',
+        supervisorName: rec?.supervisorName || storeSummary.supervisorName || null,
+        storeName: cleanStoreName,
+        lang: 'es',
+        to: toList.join(', '),
+        cc: ccList,
+        bcc: bccList,
+        storesCount: 1,
+        shortageCount: built.shortageCount,
+        totalMissingBags: built.totalMissingBags,
+        totalShortageUsd: built.totalShortageUsd,
+        subject: built.subject,
+        htmlBytes: built.htmlBytes,
+        sent: false,
+        skippedDuplicate: true,
+      })
+      continue
+    }
+
+    if (dryRun) {
+      dispatches.push({
+        scopeKey,
+        kind: 'store_manager',
+        supervisorName: rec?.supervisorName || storeSummary.supervisorName || null,
+        storeName: cleanStoreName,
+        lang: 'es',
+        to: toList.join(', '),
+        cc: ccList,
+        bcc: bccList,
+        storesCount: 1,
+        shortageCount: built.shortageCount,
+        totalMissingBags: built.totalMissingBags,
+        totalShortageUsd: built.totalShortageUsd,
+        subject: built.subject,
+        htmlBytes: built.htmlBytes,
+        sent: false,
+        dryRun: true,
+      })
+      continue
+    }
+
+    if (toList.length === 0) {
+      dispatches.push({
+        scopeKey,
+        kind: 'store_manager',
+        supervisorName: rec?.supervisorName || storeSummary.supervisorName || null,
+        storeName: cleanStoreName,
+        lang: 'es',
+        to: '',
+        cc: ccList,
+        bcc: [],
+        storesCount: 1,
+        shortageCount: built.shortageCount,
+        totalMissingBags: built.totalMissingBags,
+        totalShortageUsd: built.totalShortageUsd,
+        subject: built.subject,
+        htmlBytes: built.htmlBytes,
+        sent: false,
+        error: 'Sin correo de Manager ni Asistentes activos para esta sucursal',
+      })
+      continue
+    }
+
+    try {
+      const mailRes = await sendSystemEmail({
+        fromName: 'Sistema de Monitoreo',
+        to: toList,
+        cc: ccList.length > 0 ? ccList : undefined,
+        bcc: bccList.length > 0 ? bccList : undefined,
+        subject: built.subject,
+        html: built.html,
+      })
+      newlySentScopes.push(scopeKey)
+      dispatches.push({
+        scopeKey,
+        kind: 'store_manager',
+        supervisorName: rec?.supervisorName || storeSummary.supervisorName || null,
+        storeName: cleanStoreName,
+        lang: 'es',
+        to: toList.join(', '),
+        cc: ccList,
+        bcc: bccList,
+        storesCount: 1,
+        shortageCount: built.shortageCount,
+        totalMissingBags: built.totalMissingBags,
+        totalShortageUsd: built.totalShortageUsd,
+        subject: built.subject,
+        htmlBytes: built.htmlBytes,
+        sent: true,
+        messageId: mailRes.messageId,
+        providerUsed: mailRes.providerUsed,
+      })
+      await new Promise((r) => setTimeout(r, 350))
+    } catch (err: any) {
+      dispatches.push({
+        scopeKey,
+        kind: 'store_manager',
+        supervisorName: rec?.supervisorName || storeSummary.supervisorName || null,
+        storeName: cleanStoreName,
+        lang: 'es',
+        to: toList.join(', '),
+        cc: ccList,
+        bcc: bccList,
+        storesCount: 1,
+        shortageCount: built.shortageCount,
+        totalMissingBags: built.totalMissingBags,
+        totalShortageUsd: built.totalShortageUsd,
+        subject: built.subject,
+        htmlBytes: built.htmlBytes,
+        sent: false,
+        error: err?.message || String(err),
+      })
     }
   }
 

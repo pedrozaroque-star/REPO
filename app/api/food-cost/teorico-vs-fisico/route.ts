@@ -20,6 +20,8 @@
  * @notes
  *   - [2026-11-25] Reforzado control RBAC de alcance por tienda (`allowedRoles` explícito y validación contra
  *     `public.users.store_id` / `store_scope` para impedir lectura cruzada `?storeId=X` entre gerentes locales).
+ *   - [2026-11-30] Ventana por defecto ajustada a 1 día laboral cerrado (omitiendo sábado aislado cuando hoy es domingo)
+ *     para agilidad operativa y menor carga de consulta por petición.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -160,8 +162,10 @@ export async function GET(request: NextRequest) {
 
     const sp = request.nextUrl.searchParams
     const todayLA = getBusinessDateLA()
-    const defaultEnd = addDaysIso(todayLA, -1)
-    const defaultStart = addDaysIso(defaultEnd, -6)
+    const rawYesterday = addDaysIso(todayLA, -1)
+    const isYesterdaySaturday = new Date(`${rawYesterday}T12:00:00Z`).getUTCDay() === 6
+    const defaultEnd = isYesterdaySaturday ? addDaysIso(rawYesterday, -1) : rawYesterday
+    const defaultStart = defaultEnd
 
     let rawStoreId = (sp.get('storeId') || sp.get('store') || 'all').trim()
     const role = auth.user ? String(auth.user.role || '').toLowerCase().trim() : 'cron'

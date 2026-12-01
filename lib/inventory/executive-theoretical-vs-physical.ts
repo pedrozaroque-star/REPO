@@ -54,6 +54,10 @@
  *   - [2026-11-25] Calibraciones confirmadas por Carlos: `251W Cheesecake` y `253W Whole Cheese Cake` marcados como
  *     proveedor externo directo (`bodegaRatio = 1.0`, sin descuento `0.90x` de Bodega); `029W Queso Fresco` promovido
  *     de `mass_balance` a `pos_recipe` tras calibrar `1 pza` en todas las Tortas.
+ *   - [2026-11-30] Calibración de márgenes de estatus (`TVF_STATUS_THRESHOLDS` en `lib/inventory/tvf-status-thresholds.ts`):
+ *     margen simétrico puro `±1.0%` para `En Regla` (`-1.0% a +1.0%`), `< -1.0%` `Ahorro a Favor`,
+ *     `+1.1% a +5.0%` `Atención` y `> +5.0%` `Exceso Crítico` aplicado de forma uniforme a productos,
+ *     tarjetas de sucursales y ranking de 15 tiendas (sin pisos ocultos en USD).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -101,6 +105,14 @@ import {
 } from '@/lib/inventory/food-cost-sales-resolver'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { EXTERNAL_TRACK_ONLY_ITEM_IDS } from '@/app/inventory/orders/utils'
+import {
+  evaluateTvfStatusByPct,
+  TVF_STATUS_THRESHOLDS,
+  type TvfStatusThresholds,
+  type VarianceHealthStatus,
+} from '@/lib/inventory/tvf-status-thresholds'
+
+export { TVF_STATUS_THRESHOLDS, type TvfStatusThresholds, type VarianceHealthStatus }
 
 const PAPELITO_ITEM_ID = 'fb83420e-8c32-4e85-a29d-e74de2055807'
 // Confirmado por Carlos: Cheesecake (251W) y Whole Cheese Cake (253W) son proveedor externo directo (0% markup Bodega -> bodegaRatio = 1.0)
@@ -139,7 +151,6 @@ export type ExecutiveProductCategory =
   | 'aguas_champurrado'
   | 'salsas_produce_packaging'
 
-export type VarianceHealthStatus = 'ok' | 'warning' | 'critical' | 'saving' | 'unmeasured'
 
 export interface ExecutiveDishTopItem {
   itemName: string
@@ -269,6 +280,7 @@ export interface ExecutiveStoreComparisonRow {
   allPhysicalCostStoreUsd: number
   allDiffCostStoreUsd: number
   allDiffCostBodegaUsd: number
+  allDiffPct: number | null
   allEfficiencyPct: number | null
   status: VarianceHealthStatus
 }
@@ -287,6 +299,7 @@ export interface ExecutiveTheoreticalVsPhysicalReport {
     orderCount: number
     measuredStoresCount: number
     totalActiveStoresCount: number
+    statusThresholds: TvfStatusThresholds
   }
   storesCatalog: Array<{ id: number; name: string; code: string }>
   kpis: {
@@ -551,27 +564,16 @@ function buildUnitLabels(inv: any, isPapelito: boolean, proteinKey: ActiveProtei
 function evaluateHealthStatus(params: {
   hasMeasuredSpan: boolean
   diffPct: number | null
-  diffCostStoreUsd: number
-  isMeat: boolean
-  proteinKey: ActiveProteinKey | null
-  spanDays: number
+  isZeroExactMatch?: boolean
 }): VarianceHealthStatus {
-  if (!params.hasMeasuredSpan || params.diffPct === null) return 'unmeasured'
-  const scale = Math.max(1 / 7, Math.min(1, params.spanDays / 7))
-  if (params.diffCostStoreUsd <= -25 * scale && params.diffPct <= -3) return 'saving'
-  if (params.proteinKey === 'asada') {
-    if (params.diffPct > 5 && params.diffCostStoreUsd >= 180 * scale) return 'critical'
-    if (params.diffPct > 3 && params.diffCostStoreUsd >= 90 * scale) return 'warning'
-    return 'ok'
-  }
-  if (params.isMeat) {
-    if (params.diffPct > 14 && params.diffCostStoreUsd >= 120 * scale) return 'critical'
-    if (params.diffPct > 8 && params.diffCostStoreUsd >= 60 * scale) return 'warning'
-    return 'ok'
-  }
-  if (params.diffPct > 18 && params.diffCostStoreUsd >= 75 * scale) return 'critical'
-  if (params.diffPct > 10 && params.diffCostStoreUsd >= 40 * scale) return 'warning'
-  return 'ok'
+  return evaluateTvfStatusByPct(
+    {
+      hasMeasuredSpan: params.hasMeasuredSpan,
+      diffPct: params.diffPct,
+      isZeroExactMatch: params.isZeroExactMatch,
+    },
+    TVF_STATUS_THRESHOLDS
+  )
 }
 
 async function getStaticCatalog() {
@@ -1829,10 +1831,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       const stStatus = evaluateHealthStatus({
         hasMeasuredSpan: true,
         diffPct: stDiffPct,
-        diffCostStoreUsd: stDiffCostStore,
-        isMeat,
-        proteinKey,
-        spanDays,
+        isZeroExactMatch: stSpanTheoUnits <= 0.05 && physUsed <= 0.05,
       })
 
       perStoreBreakdown.push({
@@ -1953,10 +1952,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     const rowStatus = evaluateHealthStatus({
       hasMeasuredSpan: hasMeasured,
       diffPct,
-      diffCostStoreUsd: diffCostStore,
-      isMeat,
-      proteinKey,
-      spanDays: avgSpanDays,
+      isZeroExactMatch: selTheoSpanUnits <= 0.05 && selPhysSpanUnits <= 0.05,
     })
 
     let comparisonNoteEs = 'Sin segundo conteo físico en el periodo'
@@ -2095,15 +2091,18 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     const meatsDiffBags = m.meatsPhysicalBags - m.meatsTheoBags
     const meatsDiffLbs = m.meatsPhysicalRawLbs - m.meatsTheoRawLbs
     const meatsDiffPct = m.meatsTheoRawLbs > 0.5 ? (meatsDiffLbs / m.meatsTheoRawLbs) * 100 : null
+    const allDiffPctRaw =
+      m.allTheoCostStoreUsd > 1
+        ? ((m.allPhysicalCostStoreUsd - m.allTheoCostStoreUsd) / m.allTheoCostStoreUsd) * 100
+        : null
+    const allDiffPct = allDiffPctRaw !== null ? round1(allDiffPctRaw) : null
     const allEff = m.allPhysicalCostStoreUsd > 1 ? (m.allTheoCostStoreUsd / m.allPhysicalCostStoreUsd) * 100 : null
 
-    let stStatus: VarianceHealthStatus = 'unmeasured'
-    if (hasMeas) {
-      if (m.allDiffCostStoreUsd >= 900 || (meatsDiffPct !== null && meatsDiffPct > 12)) stStatus = 'critical'
-      else if (m.allDiffCostStoreUsd >= 350 || (meatsDiffPct !== null && meatsDiffPct > 5)) stStatus = 'warning'
-      else if (m.allDiffCostStoreUsd <= -200) stStatus = 'saving'
-      else stStatus = 'ok'
-    }
+    const stStatus = evaluateHealthStatus({
+      hasMeasuredSpan: hasMeas,
+      diffPct: allDiffPctRaw ?? meatsDiffPct,
+      isZeroExactMatch: hasMeas && m.allTheoCostStoreUsd <= 1 && m.allPhysicalCostStoreUsd <= 1,
+    })
 
     return {
       storeId: st.id,
@@ -2134,6 +2133,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       allPhysicalCostStoreUsd: round2(m.allPhysicalCostStoreUsd),
       allDiffCostStoreUsd: round2(m.allDiffCostStoreUsd),
       allDiffCostBodegaUsd: round2(m.allDiffCostBodegaUsd),
+      allDiffPct,
       allEfficiencyPct: allEff !== null ? round1(allEff) : null,
       status: stStatus,
     }
@@ -2201,6 +2201,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       orderCount: selOrderCount,
       measuredStoresCount,
       totalActiveStoresCount: selectedStores.length,
+      statusThresholds: TVF_STATUS_THRESHOLDS,
     },
     storesCatalog: allStoresSorted.map((s) => ({ id: s.id, name: s.name, code: s.code })),
     kpis: {
