@@ -25,7 +25,17 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholde
 function readValidBrowserJwt(): string | null {
   if (typeof window === 'undefined') return null
   try {
-    const raw = window.localStorage.getItem('teg_token')
+    let raw = window.localStorage.getItem('teg_token')
+    if (!raw && typeof document !== 'undefined' && document.cookie) {
+      const m = document.cookie.match(/(?:^|;\s*)teg_token=([^;]+)/)
+      if (m?.[1]) {
+        try {
+          raw = decodeURIComponent(m[1].trim())
+        } catch {
+          raw = m[1].trim()
+        }
+      }
+    }
     if (!raw) return null
     const token = raw.trim()
     const parts = token.split('.')

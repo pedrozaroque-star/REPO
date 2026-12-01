@@ -163,6 +163,29 @@ function getSyncClient() {
 // HELPER FUNCTIONS FOR FILE SYNCING & HTML PROCESSING
 // ============================================================================
 
+const MAX_SUPABASE_STORAGE_UPLOAD_BYTES = 50 * 1024 * 1024 // Límite oficial del bucket checklist-photos (50 MB)
+const OVERSIZED_ATTACHMENT_SENTINEL = '__SKIP_OVERSIZED_50MB__'
+
+async function markAttachmentOversizedInCache(
+  supabase: any,
+  basecampUrl: string,
+  secondaryBasecampUrl?: string
+) {
+  try {
+    const entries = [{ basecamp_url: basecampUrl, supabase_url: OVERSIZED_ATTACHMENT_SENTINEL }]
+    if (
+      secondaryBasecampUrl &&
+      isExternalBasecampUrl(secondaryBasecampUrl) &&
+      secondaryBasecampUrl !== basecampUrl
+    ) {
+      entries.push({ basecamp_url: secondaryBasecampUrl, supabase_url: OVERSIZED_ATTACHMENT_SENTINEL })
+    }
+    await supabase.from('bc_attachment_cache').upsert(entries, { onConflict: 'basecamp_url' })
+  } catch {
+    // No bloquear sync si falla el guardado del marcador
+  }
+}
+
 async function downloadAndUploadAttachment(
   token: string,
   basecampUrl: string,
@@ -193,6 +216,14 @@ async function downloadAndUploadAttachment(
       .from('bc_attachment_cache')
       .select('basecamp_url, supabase_url')
       .in('basecamp_url', urlsToLookup)
+
+    // Guard anti-bucle infinito: si el adjunto ya fue marcado >50 MB, no re-descargar ni rebotar 400 cada 30 min
+    const isMarkedOversized = (cachedRows || []).some(
+      (r: any) => r?.supabase_url === OVERSIZED_ATTACHMENT_SENTINEL
+    )
+    if (isMarkedOversized) {
+      return null
+    }
 
     const validCached = (cachedRows || []).find(
       (r: any) => r?.supabase_url && isSupabaseStorageUrl(r.supabase_url)
@@ -239,6 +270,7 @@ async function downloadAndUploadAttachment(
         'User-Agent': process.env.BASECAMP_USER_AGENT || 'SM-TEG-Sync (noreply@tacosgavilan.com)',
       },
       redirect: 'manual',
+      signal: AbortSignal.timeout(25_000),
     })
 
     const downloadUrl = res.headers.get('location')
@@ -246,15 +278,35 @@ async function downloadAndUploadAttachment(
     let finalContentType = contentType || 'application/octet-stream'
 
     if (downloadUrl) {
-      const s3Res = await fetch(downloadUrl)
+      const s3Res = await fetch(downloadUrl, { signal: AbortSignal.timeout(25_000) })
       if (!s3Res.ok) throw new Error(`Failed to download from S3: ${s3Res.status}`)
+      const declaredLen = Number(s3Res.headers.get('content-length') || 0)
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_SUPABASE_STORAGE_UPLOAD_BYTES) {
+        try { await s3Res.body?.cancel() } catch {}
+        console.warn(`  ⚠️ Skipping oversized attachment (>50 MB): ${filename} (${(declaredLen / (1024 * 1024)).toFixed(1)} MB)`)
+        await markAttachmentOversizedInCache(supabase, basecampUrl, secondaryBasecampUrl)
+        return null
+      }
       fileBuffer = Buffer.from(await s3Res.arrayBuffer())
       finalContentType = s3Res.headers.get('Content-Type') || finalContentType
     } else if (res.ok) {
+      const declaredLen = Number(res.headers.get('content-length') || 0)
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_SUPABASE_STORAGE_UPLOAD_BYTES) {
+        try { await res.body?.cancel() } catch {}
+        console.warn(`  ⚠️ Skipping oversized attachment (>50 MB): ${filename} (${(declaredLen / (1024 * 1024)).toFixed(1)} MB)`)
+        await markAttachmentOversizedInCache(supabase, basecampUrl, secondaryBasecampUrl)
+        return null
+      }
       fileBuffer = Buffer.from(await res.arrayBuffer())
       finalContentType = res.headers.get('Content-Type') || finalContentType
     } else {
       throw new Error(`Failed to fetch from Basecamp API: ${res.status}`)
+    }
+
+    if (fileBuffer.length > MAX_SUPABASE_STORAGE_UPLOAD_BYTES) {
+      console.warn(`  ⚠️ Skipping oversized attachment (>50 MB): ${filename} (${(fileBuffer.length / (1024 * 1024)).toFixed(1)} MB)`)
+      await markAttachmentOversizedInCache(supabase, basecampUrl, secondaryBasecampUrl)
+      return null
     }
 
     const safeFilename = filename.replace(/[^a-zA-Z0-9.-]/g, '_')
@@ -269,7 +321,12 @@ async function downloadAndUploadAttachment(
         upsert: true,
       })
 
-    if (uploadErr) throw uploadErr
+    if (uploadErr) {
+      if (/exceeded the maximum allowed size|payload too large|413/i.test(String(uploadErr.message || ''))) {
+        await markAttachmentOversizedInCache(supabase, basecampUrl, secondaryBasecampUrl)
+      }
+      throw uploadErr
+    }
 
     const { data: publicUrlData } = supabase.storage.from('checklist-photos').getPublicUrl(filePath)
     const publicUrl = publicUrlData?.publicUrl || null

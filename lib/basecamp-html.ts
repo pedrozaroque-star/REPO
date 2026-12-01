@@ -1116,6 +1116,94 @@ export function sanitizeBasecampHtml(html?: string | null): string {
  * (across `preview.app.basecamp.com`, `storage.app.basecamp.com`, `preview.3.basecamp.com`,
  * `storage.3.basecamp.com`, and `3.basecampapi.com`), and sanitizes dangerous HTML tags/attributes.
  */
+/**
+ * Converts Basecamp `<bc-attachment content-type="video/...">` (which Basecamp wraps around a
+ * `<figure><img src="..."></figure>` thumbnail) and any loose `<img src="...(.mp4|.mov|.webm|.m4v)">`
+ * into an inline playable HTML5 `<video controls preload="metadata" playsinline>` element so videos
+ * play directly inside To-Dos, Messages, Comments, Campfire, Docs, and Check-ins without broken img icons.
+ */
+export function transformVideoBcAttachmentsForDisplay(html: string): string {
+  if (!html) return ''
+
+  const buildDisplayVideoAttachment = (attrs: string, inner: string): string | null => {
+    if (isBasecampMentionAttachment(attrs)) return null
+
+    const rawCt = unescapeHtmlEntities(extractAttrFromTag(attrs, 'content-type')).trim()
+    const rawFn = safeDecodeFilename(unescapeHtmlEntities(extractAttrFromTag(attrs, 'filename')).trim())
+    const rawUrl = extractAttrFromTag(attrs, 'url').replace(/&amp;/gi, '&').trim()
+    const rawHref = extractAttrFromTag(attrs, 'href').replace(/&amp;/gi, '&').trim()
+    const innerImgMatch = inner.match(/<img\b([^>]*)>/i)
+    const innerImgSrc = innerImgMatch?.[1]
+      ? extractAttrFromTag(innerImgMatch[1], 'src').replace(/&amp;/gi, '&').trim()
+      : ''
+    const innerVidMatch = inner.match(/<video\b([^>]*)>/i)
+    const innerVidSrc = innerVidMatch?.[1]
+      ? extractAttrFromTag(innerVidMatch[1], 'src').replace(/&amp;/gi, '&').trim()
+      : ''
+    const innerSourceMatch = inner.match(/<source\b([^>]*)>/i)
+    const innerSourceSrc = innerSourceMatch?.[1]
+      ? extractAttrFromTag(innerSourceMatch[1], 'src').replace(/&amp;/gi, '&').trim()
+      : ''
+
+    // Prefer href/download/video src over Basecamp /previews/full thumbnail URLs
+    const candidateUrl =
+      (rawHref && !/\/previews\//i.test(rawHref) ? rawHref : '') ||
+      innerVidSrc ||
+      innerSourceSrc ||
+      (rawUrl && !/\/previews\//i.test(rawUrl) ? rawUrl : '') ||
+      rawHref ||
+      rawUrl ||
+      innerImgSrc
+
+    if (!isVideoMimeOrFilename(rawCt, rawFn, candidateUrl)) return null
+
+    const proxiedSrc = candidateUrl ? proxyBasecampUrl(candidateUrl) : ''
+    if (!proxiedSrc) return null
+
+    const sgid = unescapeHtmlEntities(extractAttrFromTag(attrs, 'sgid')).trim()
+    const origSgid = unescapeHtmlEntities(extractAttrFromTag(attrs, 'data-orig-bc-sgid')).trim()
+    const sgidAttr = sgid ? ` sgid="${escapeHtmlAttr(sgid)}"` : ''
+    const origSgidAttr = origSgid ? ` data-orig-bc-sgid="${escapeHtmlAttr(origSgid)}"` : ''
+    const urlBase = candidateUrl ? safeDecodeFilename(candidateUrl.split('?')[0].split('/').pop() || '') : ''
+    const figMatch = inner.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i)
+    const figText = figMatch?.[1] ? stripTagsToPlainText(figMatch[1]) : ''
+    const displayFn =
+      (rawFn && isVideoMimeOrFilename(null, rawFn, null) ? rawFn : '') ||
+      (urlBase && isVideoMimeOrFilename(null, urlBase, null) ? urlBase : '') ||
+      rawFn ||
+      figText ||
+      'video.mp4'
+    const videoMime = inferVideoMimeType(rawCt, displayFn, candidateUrl)
+
+    // Keep clean <figure><video controls ...><source ...></video><figcaption>...</figcaption></figure>
+    return `<bc-attachment${sgidAttr}${origSgidAttr} content-type="${escapeHtmlAttr(videoMime)}" filename="${escapeHtmlAttr(displayFn)}" url="${escapeHtmlAttr(proxiedSrc)}" href="${escapeHtmlAttr(proxiedSrc)}" data-teg-attachment="true"><figure><video controls preload="metadata" playsinline src="${escapeHtmlAttr(proxiedSrc)}"><source src="${escapeHtmlAttr(proxiedSrc)}" type="${escapeHtmlAttr(videoMime)}" /></video><figcaption>${escapeHtmlText(displayFn)}</figcaption></figure></bc-attachment>`
+  }
+
+  // 1. Paired <bc-attachment ...>...</bc-attachment>
+  let out = html.replace(/<bc-attachment\b([^>]*)>([\s\S]*?)<\/bc-attachment>/gi, (full, attrs, inner) => {
+    const converted = buildDisplayVideoAttachment(attrs, inner)
+    return converted ?? full
+  })
+
+  // 2. Self-closing <bc-attachment ... />
+  out = out.replace(/<bc-attachment\b([^>]*?)\/>/gi, (full, attrs) => {
+    const converted = buildDisplayVideoAttachment(attrs, '')
+    return converted ?? full
+  })
+
+  // 3. Any loose broken <img src="...(.mp4|.mov|.webm|.m4v)"> outside <bc-attachment>
+  out = out.replace(/<img\b([^>]*)>/gi, (full, imgAttrs) => {
+    const rawSrc = extractAttrFromTag(imgAttrs, 'src').replace(/&amp;/gi, '&').trim()
+    if (!rawSrc || !isVideoMimeOrFilename(null, null, rawSrc)) return full
+    const proxiedSrc = proxyBasecampUrl(rawSrc)
+    if (!proxiedSrc) return full
+    const videoMime = inferVideoMimeType(null, null, rawSrc)
+    return `<video controls preload="metadata" playsinline src="${escapeHtmlAttr(proxiedSrc)}"><source src="${escapeHtmlAttr(proxiedSrc)}" type="${escapeHtmlAttr(videoMime)}" /></video>`
+  })
+
+  return out
+}
+
 export function rewriteBasecampHtmlUrls(html?: string | null): string {
   if (!html || typeof html !== 'string') return ''
 
@@ -1126,8 +1214,11 @@ export function rewriteBasecampHtmlUrls(html?: string | null): string {
   // 2. Transform Basecamp 3/4 and TEG @mentions into clean pills before stripping/rewriting tags
   const withPills = transformBasecampMentionsToPills(cleanHtml)
 
+  // 2.5 Convert video <bc-attachment> (and broken video <img>) into inline playable <video controls>
+  const withVideoPlayers = transformVideoBcAttachmentsForDisplay(withPills)
+
   // 3. Remove srcset and rewrite Basecamp image/video/link URLs matching up to closing quote
-  const rewritten = rewriteBasecampMediaAndLinks(withPills)
+  const rewritten = rewriteBasecampMediaAndLinks(withVideoPlayers)
 
   // 4. Sanitize dangerous tags, event handlers, and URI schemes
   return sanitizeBasecampHtml(rewritten)
@@ -1687,6 +1778,17 @@ export const BASECAMP_RICH_CONTENT_CSS = `
     display: block;
     border: 1px solid rgba(148, 163, 184, 0.22);
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  }
+  .bc-rich-text video {
+    max-width: 100%;
+    max-height: 460px;
+    width: auto;
+    border-radius: 10px;
+    margin: 0.75rem auto;
+    display: block;
+    background: #0f172a;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
   }
   .bc-rich-text figure {
     margin: 0.75rem 0;
