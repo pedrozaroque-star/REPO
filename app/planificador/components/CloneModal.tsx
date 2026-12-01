@@ -1,10 +1,10 @@
 'use client'
 
 import React, { useState, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { Copy, X, Calendar, AlertTriangle, Check, Loader2 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
-import { formatDateISO, formatDateNice, getMonday, addDays } from '../lib/utils'
+import { addCalendarDaysISO, formatDateISO, formatDateNice, getMonday, laWallClockToDate } from '../lib/utils'
 
 export function CloneModal({
     isOpen,
@@ -19,7 +19,7 @@ export function CloneModal({
     weekStart: Date
     isProcessing: boolean
 }) {
-    const { t } = useLanguage()
+    const { t, language } = useLanguage()
     const [selectedOption, setSelectedOption] = useState<string>('7') // '7', '14', '21', '28', 'custom'
     const [customDate, setCustomDate] = useState<string>('')
     const [overwriteMode, setOverwriteMode] = useState<boolean>(true) // default to overwrite
@@ -34,106 +34,102 @@ export function CloneModal({
 
     if (!isOpen) return null
 
-    // Helper to calculate target source date
+    const weekStartISO = formatDateISO(weekStart)
     const getSourceWeekStart = (): Date => {
         if (selectedOption === 'custom') {
-            if (!customDate) return addDays(weekStart, -7)
-            const dateObj = new Date(customDate + 'T12:00:00')
-            return getMonday(dateObj)
+            if (!customDate) return laWallClockToDate(addCalendarDaysISO(weekStartISO, -7), 12, 0)
+            return getMonday(laWallClockToDate(customDate, 12, 0))
         }
         const offsetDays = parseInt(selectedOption, 10)
-        return addDays(weekStart, -offsetDays)
+        return laWallClockToDate(addCalendarDaysISO(weekStartISO, -offsetDays), 12, 0)
     }
 
     const sourceWeekStart = getSourceWeekStart()
+    const sourceWeekStartISO = formatDateISO(sourceWeekStart)
+    const sourceWeekEndISO = addCalendarDaysISO(sourceWeekStartISO, 6)
+    const locale = language === 'en' ? 'en-US' : 'es-ES'
 
     const handleConfirm = async () => {
         await onConfirm(sourceWeekStart, overwriteMode)
     }
 
     return (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
             <motion.div
-                initial={{ opacity: 0, scale: 0.95, y: 20 }}
+                initial={{ opacity: 0, scale: 0.97, y: 10 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 20 }}
-                className="bg-white dark:bg-slate-900 rounded-[2.5rem] shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 dark:border-slate-800"
+                exit={{ opacity: 0, scale: 0.97, y: 10 }}
+                transition={{ duration: 0.15 }}
+                className="bg-white dark:bg-[#0F172A] rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-200 dark:border-slate-800"
             >
                 {/* Header */}
-                <div className="p-6 pb-2 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                        <div className="w-10 h-10 rounded-2xl bg-indigo-100 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-                            <Copy size={20} />
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                            <Copy size={17} />
                         </div>
-                        <div>
-                            <h3 className="text-lg font-black text-gray-900 dark:text-white uppercase tracking-tight">
+                        <div className="min-w-0">
+                            <h3 className="text-base font-semibold text-slate-900 dark:text-white leading-tight truncate">
                                 {t('planner.modals.clone.title')}
                             </h3>
-                            <p className="text-xs text-gray-400 font-bold">
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                                 {t('planner.modals.clone.subtitle')}
                             </p>
                         </div>
                     </div>
                     <button
+                        type="button"
                         onClick={onClose}
                         disabled={isProcessing}
-                        className="p-2 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-full text-gray-400 hover:text-gray-600 transition-colors"
+                        className="w-8 h-8 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer shrink-0"
                     >
-                        <X size={20} />
+                        <X size={18} />
                     </button>
                 </div>
 
                 {/* Body */}
-                <div className="p-6 space-y-6">
+                <div className="p-5 space-y-5">
                     {/* Source Week Select */}
                     <div className="space-y-2">
-                        <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block">
+                        <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
                             {t('planner.modals.clone.source_label')}
                         </label>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div className="relative">
-                                <select
-                                    value={selectedOption}
-                                    onChange={(e) => setSelectedOption(e.target.value)}
-                                    disabled={isProcessing}
-                                    className="w-full bg-gray-50 dark:bg-slate-800/50 border border-gray-200 dark:border-slate-700 rounded-2xl px-4 py-3 text-sm font-bold text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-                                >
-                                    <option value="7">{t('planner.modals.clone.weeks_1')}</option>
-                                    <option value="14">{t('planner.modals.clone.weeks_2')}</option>
-                                    <option value="21">{t('planner.modals.clone.weeks_3')}</option>
-                                    <option value="28">{t('planner.modals.clone.weeks_4')}</option>
-                                    <option value="custom">{t('planner.modals.clone.weeks_custom')}</option>
-                                </select>
-                            </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <select
+                                value={selectedOption}
+                                onChange={(e) => setSelectedOption(e.target.value)}
+                                disabled={isProcessing}
+                                className="w-full h-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
+                            >
+                                <option value="7">{t('planner.modals.clone.weeks_1')}</option>
+                                <option value="14">{t('planner.modals.clone.weeks_2')}</option>
+                                <option value="21">{t('planner.modals.clone.weeks_3')}</option>
+                                <option value="28">{t('planner.modals.clone.weeks_4')}</option>
+                                <option value="custom">{t('planner.modals.clone.weeks_custom')}</option>
+                            </select>
 
                             {selectedOption === 'custom' && (
-                                <motion.div
-                                    initial={{ opacity: 0, x: -10 }}
-                                    animate={{ opacity: 1, x: 0 }}
-                                    className="relative flex items-center"
-                                >
-                                    <input
-                                        type="date"
-                                        value={customDate}
-                                        onChange={(e) => setCustomDate(e.target.value)}
-                                        disabled={isProcessing}
-                                        className="w-full bg-gray-50 dark:bg-slate-800/50 border border-gray-200 dark:border-slate-700 rounded-2xl px-4 py-2.5 text-sm font-bold text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                                    />
-                                </motion.div>
+                                <input
+                                    type="date"
+                                    value={customDate}
+                                    onChange={(e) => setCustomDate(e.target.value)}
+                                    disabled={isProcessing}
+                                    className="w-full h-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                                />
                             )}
                         </div>
 
                         {/* Calculated Source Range Info */}
-                        <div className="p-4 bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-100/50 dark:border-indigo-900/30 rounded-2xl flex items-start gap-3">
-                            <Calendar className="text-indigo-500 mt-0.5 shrink-0" size={16} />
+                        <div className="p-3 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl flex items-start gap-2.5">
+                            <Calendar className="text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" size={15} />
                             <div className="text-xs">
-                                <p className="font-bold text-indigo-700 dark:text-indigo-300">
-                                    {formatDateNice(sourceWeekStart)} - {formatDateNice(addDays(sourceWeekStart, 6))}
+                                <p className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                                    {formatDateNice(sourceWeekStartISO, locale)} – {formatDateNice(sourceWeekEndISO, locale)}
                                 </p>
-                                <p className="text-gray-400 mt-0.5">
-                                    {selectedOption === 'custom' && !customDate 
-                                        ? 'Selecciona una fecha para ubicar la semana.' 
-                                        : 'Se copiarán los turnos asignados de este periodo.'
+                                <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {selectedOption === 'custom' && !customDate
+                                        ? (language === 'en' ? 'Select a date to pick the source week.' : 'Selecciona una fecha para ubicar la semana.')
+                                        : (language === 'en' ? 'Assigned shifts from this week will be copied as drafts.' : 'Se copiarán los turnos asignados de este periodo como borrador.')
                                     }
                                 </p>
                             </div>
@@ -142,71 +138,69 @@ export function CloneModal({
 
                     {/* Conflict Mode */}
                     <div className="space-y-2">
-                        <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block">
+                        <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
                             {t('planner.modals.clone.conflict_label')}
                         </label>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <button
                                 type="button"
                                 onClick={() => setOverwriteMode(true)}
                                 disabled={isProcessing}
-                                className={`px-4 py-4 rounded-2xl border text-left flex flex-col justify-between h-24 transition-all ${
+                                className={`p-3.5 rounded-xl border text-left flex flex-col gap-2 transition-colors cursor-pointer ${
                                     overwriteMode
-                                        ? 'bg-red-50/50 dark:bg-red-950/10 border-red-500 text-red-700 dark:text-red-400 shadow-md shadow-red-100/10 dark:shadow-none'
-                                        : 'bg-gray-50 dark:bg-slate-800/30 border-gray-200 dark:border-slate-800 text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-850'
+                                        ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-400 dark:border-rose-700 text-rose-800 dark:text-rose-300'
+                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                                 }`}
                             >
-                                <AlertTriangle className={overwriteMode ? 'text-red-500' : 'text-gray-400'} size={20} />
-                                <div>
-                                    <p className="text-xs font-black uppercase tracking-tight">
-                                        {t('planner.modals.clone.conflict_overwrite')}
-                                    </p>
-                                </div>
+                                <AlertTriangle className={overwriteMode ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'} size={17} />
+                                <p className="text-xs font-semibold leading-snug">
+                                    {t('planner.modals.clone.conflict_overwrite')}
+                                </p>
                             </button>
 
                             <button
                                 type="button"
                                 onClick={() => setOverwriteMode(false)}
                                 disabled={isProcessing}
-                                className={`px-4 py-4 rounded-2xl border text-left flex flex-col justify-between h-24 transition-all ${
+                                className={`p-3.5 rounded-xl border text-left flex flex-col gap-2 transition-colors cursor-pointer ${
                                     !overwriteMode
-                                        ? 'bg-indigo-50/50 dark:bg-indigo-950/10 border-indigo-500 text-indigo-700 dark:text-indigo-400 shadow-md shadow-indigo-100/10 dark:shadow-none'
-                                        : 'bg-gray-50 dark:bg-slate-800/30 border-gray-200 dark:border-slate-800 text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-850'
+                                        ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-500 dark:border-blue-600 text-blue-800 dark:text-blue-300'
+                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                                 }`}
                             >
-                                <Copy className={!overwriteMode ? 'text-indigo-500' : 'text-gray-400'} size={20} />
-                                <div>
-                                    <p className="text-xs font-black uppercase tracking-tight">
-                                        {t('planner.modals.clone.conflict_merge')}
-                                    </p>
-                                </div>
+                                <Copy className={!overwriteMode ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'} size={17} />
+                                <p className="text-xs font-semibold leading-snug">
+                                    {t('planner.modals.clone.conflict_merge')}
+                                </p>
                             </button>
                         </div>
                     </div>
                 </div>
 
                 {/* Footer Actions */}
-                <div className="p-6 bg-gray-50 dark:bg-slate-800/30 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between">
+                <div className="px-5 py-3.5 bg-slate-50 dark:bg-[#111827] border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
                     <button
+                        type="button"
                         onClick={onClose}
                         disabled={isProcessing}
-                        className="px-6 py-3.5 bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-slate-400 rounded-2xl font-black uppercase text-xs hover:bg-gray-200 dark:hover:bg-slate-700 transition-all tracking-wider disabled:opacity-50"
+                        className="h-9 px-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg font-medium text-xs hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
                     >
                         {t('planner.modals.clone.cancel')}
                     </button>
                     <button
+                        type="button"
                         onClick={handleConfirm}
                         disabled={isProcessing || (selectedOption === 'custom' && !customDate)}
-                        className={`px-8 py-3.5 text-white rounded-2xl font-black uppercase text-xs transition-all shadow-lg tracking-wider flex items-center gap-2 ${
-                            overwriteMode 
-                                ? 'bg-red-600 hover:bg-red-700 shadow-red-200 dark:shadow-none' 
-                                : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200 dark:shadow-none'
+                        className={`h-9 px-4 text-white rounded-lg font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer ${
+                            overwriteMode
+                                ? 'bg-rose-600 hover:bg-rose-700'
+                                : 'bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500'
                         } disabled:opacity-50 disabled:cursor-not-allowed`}
                     >
                         {isProcessing ? (
                             <>
                                 <Loader2 size={14} className="animate-spin" />
-                                <span>Procesando...</span>
+                                <span>{language === 'en' ? 'Processing...' : 'Procesando...'}</span>
                             </>
                         ) : (
                             <>

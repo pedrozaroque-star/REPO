@@ -15,6 +15,7 @@ import { X, RefreshCw, TrendingUp, Lock } from 'lucide-react'
 import SalesCharts from '@/components/sales/SalesCharts'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import { addCalendarDaysISO, getBusinessTodayISO } from '../lib/utils'
 
 interface SalesDetailModalProps {
     isOpen: boolean
@@ -29,7 +30,7 @@ interface SalesDetailModalProps {
 export function SalesDetailModal({ isOpen, onClose, storeGuid, date, storeName, projectedValue, overrideMeta }: SalesDetailModalProps) {
     const [loading, setLoading] = useState(false)
     const [data, setData] = useState<any>(null)
-    const { t } = useLanguage()
+    const { t, language } = useLanguage()
 
     const fetchData = async () => {
         if (!isOpen || !storeGuid || !date) return
@@ -81,9 +82,7 @@ export function SalesDetailModal({ isOpen, onClose, storeGuid, date, storeName, 
 
         const effectiveRows = rows.length > 0 ? rows : rawRows
 
-        const nextDate = new Date(referenceDate + 'T00:00:00')
-        nextDate.setDate(nextDate.getDate() + 1)
-        const nextDateStr = nextDate.toISOString().split('T')[0]
+        const nextDateStr = addCalendarDaysISO(referenceDate, 1)
 
         const trendMap = new Map<string, { amount: number, labor: number }>()
         const projMap = new Map<string, number>()
@@ -166,29 +165,29 @@ export function SalesDetailModal({ isOpen, onClose, storeGuid, date, storeName, 
 
     if (!isOpen) return null
 
-    // Determine if date inspected is today in California timezone
-    const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })
+    // Determine if date inspected is today in California business day (6:00 AM cutoff)
+    const todayStr = getBusinessTodayISO()
     const isToday = date === todayStr
     const chartPeriod = isToday ? 'today' : 'custom'
 
     return (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300">
-            <div className="bg-white dark:bg-slate-900 w-full max-w-5xl rounded-3xl shadow-2xl border border-white/20 overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
+            <div className="bg-white dark:bg-[#0F172A] w-full max-w-5xl rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[90vh]">
                 {/* Header */}
-                <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50/50 dark:bg-slate-800/50">
-                    <div className="flex items-center gap-3">
-                        <div className="bg-emerald-500 p-2 rounded-xl text-white">
-                            <TrendingUp size={20} />
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-white dark:bg-[#0F172A]">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 rounded-lg text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                            <TrendingUp size={18} />
                         </div>
-                        <div>
-                            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                        <div className="min-w-0">
+                            <h2 className="text-base font-semibold text-slate-900 dark:text-white leading-tight truncate">
                                 {t('sales.charts.sales_trend')}
                             </h2>
-                            <p className="text-sm text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+                            <p className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2 mt-0.5 tabular-nums">
                                 <span>{storeName || 'Tacos Gavilan'} • {date}</span>
                                 {overrideMeta?.manual && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300/70 dark:border-amber-700/70">
-                                        <Lock size={11} />
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70">
+                                        <Lock size={10} />
                                         <span>
                                             {t('planner.mobile.projection_manual_badge')}: ${Math.round(Number(projectedValue || 0)).toLocaleString('en-US')} (IA: ${Math.round(Number(overrideMeta.aiBaseSales || 0)).toLocaleString('en-US')})
                                         </span>
@@ -197,45 +196,47 @@ export function SalesDetailModal({ isOpen, onClose, storeGuid, date, storeName, 
                             </p>
                         </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 shrink-0">
                         <button
+                            type="button"
                             onClick={fetchData}
                             disabled={loading}
-                            className="p-2 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full transition-colors text-slate-500"
+                            className="w-8 h-8 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors text-slate-500 cursor-pointer"
                             title={t('common.refresh') || 'Refresh'}
                         >
-                            <RefreshCw size={20} className={loading ? 'animate-spin' : ''} />
+                            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
                         </button>
                         <button
+                            type="button"
                             onClick={onClose}
-                            className="p-2 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full transition-colors text-slate-500"
+                            className="w-8 h-8 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                         >
-                            <X size={24} />
+                            <X size={18} />
                         </button>
                     </div>
                 </div>
 
                 {/* Content */}
-                <div className="p-6 overflow-y-auto flex-1">
+                <div className="p-5 overflow-y-auto flex-1">
                     {loading ? (
-                        <div className="h-64 flex flex-col items-center justify-center gap-4 text-slate-500">
+                        <div className="h-64 flex flex-col items-center justify-center gap-3 text-slate-500 text-xs">
                             <SurpriseLoader />
-                            <p className="animate-pulse">{t('sales.loading_fetching')}</p>
+                            <p>{t('sales.loading_fetching')}</p>
                         </div>
                     ) : data && data.length > 0 ? (
-                        <div className="animate-in slide-in-from-bottom-4 duration-500">
+                        <div>
                             <SalesCharts trendData={data} period={chartPeriod} />
                         </div>
                     ) : (
-                        <div className="h-64 flex flex-col items-center justify-center text-slate-500 italic">
-                            No data available for this date.
+                        <div className="h-64 flex flex-col items-center justify-center text-slate-400 text-sm">
+                            {language === 'en' ? 'No data available for this date.' : 'No hay datos disponibles para esta fecha.'}
                         </div>
                     )}
                 </div>
 
                 {/* Footer */}
-                <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 text-center text-[10px] text-slate-400 uppercase tracking-widest font-semibold">
-                    Análisis de Ventas vs Proyecciones • Tacos Gavilan
+                <div className="px-5 py-3 bg-slate-50 dark:bg-[#111827] border-t border-slate-200 dark:border-slate-800 text-center text-[11px] text-slate-400 font-medium">
+                    {language === 'en' ? 'Sales vs. Projections Analysis • Tacos Gavilan' : 'Análisis de Ventas vs Proyecciones • Tacos Gavilan'}
                 </div>
             </div>
         </div>

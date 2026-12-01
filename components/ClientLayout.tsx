@@ -49,7 +49,11 @@ function ProtectedMainContent({
     const { homeViewMode } = useMobileDockPreferences(user, t)
     const isMobileOSHome = pathname === '/inicio' && homeViewMode === 'os'
     const isKitchenFullBleed = Boolean(
-        pathname && (pathname === '/inventory/preparador' || pathname === '/inventory/preparador/bodega')
+        pathname && (
+            pathname === '/inventory/preparador' ||
+            pathname === '/inventory/preparador/bodega' ||
+            pathname === '/planificador'
+        )
     )
 
     return (

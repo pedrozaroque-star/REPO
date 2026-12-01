@@ -109,6 +109,8 @@ export interface EmployeeWageAuditOptions {
   force?: boolean
   storeId?: string | number | null
   testTo?: string | null
+  /** Si es true, guarda únicamente el snapshot por tienda en `integrations` sin enviar correos ni alterar `lastDispatchedDateLA`. */
+  seedStateOnly?: boolean
 }
 
 export interface LiveToastJobRecord {
@@ -228,7 +230,26 @@ export interface EmployeeWageAuditReport {
   stores: StoreWageAuditSummary[]
 }
 
-interface StoredWageAuditState {
+export interface StoredWageDiscrepancySnapshot {
+  storeId: number
+  storeExternalId: string
+  toastEmployeeGuid: string
+  toastFullName: string
+  toastEmail: string
+  toastJobGuid: string
+  toastJobTitle: string
+  simplifyEmployeeId: string
+  simplifyFullName: string
+  simplifyJobTitle: string
+  simplifyHourlyRate: number
+  effectiveToastWage: number | null
+  wageSource: 'override' | 'job_default' | 'missing'
+  deltaUsd: number | null
+  discrepancyType: WageDiscrepancyType
+  actionRequired: string
+}
+
+export interface StoredWageAuditState {
   lastDispatchedDateLA?: string
   lastRunAt?: string
   lastSummary?: {
@@ -237,6 +258,9 @@ interface StoredWageAuditState {
     totalDiscrepancies: number
     affectedStoresCount: number
   }
+  /** Instantánea compacta por `storeExternalId` para alertas en vivo en `/planificador`. */
+  discrepanciesByStore?: Record<string, StoredWageDiscrepancySnapshot[]>
+  storeSyncedAt?: Record<string, string>
 }
 
 let cachedToastToken: string | null = null
@@ -1150,14 +1174,19 @@ async function loadWageAuditState(): Promise<{
   rowId: string | null
   state: StoredWageAuditState
 }> {
-  try {
-    const { data } = await supabaseAdmin
-      .from('integrations')
-      .select('id, access_token')
-      .eq('service_name', INTEGRATION_STATE_KEY)
-      .maybeSingle()
+  const { data, error } = await supabaseAdmin
+    .from('integrations')
+    .select('id, access_token')
+    .eq('service_name', INTEGRATION_STATE_KEY)
+    .maybeSingle()
 
-    if (!data) return { rowId: null, state: {} }
+  if (error) {
+    throw new Error(`Failed loading ${INTEGRATION_STATE_KEY}: ${error.message}`)
+  }
+
+  if (!data) return { rowId: null, state: {} }
+
+  try {
     const parsed = JSON.parse(data.access_token || '{}')
     return {
       rowId: data.id,
@@ -1165,10 +1194,13 @@ async function loadWageAuditState(): Promise<{
         lastDispatchedDateLA: parsed.lastDispatchedDateLA,
         lastRunAt: parsed.lastRunAt,
         lastSummary: parsed.lastSummary,
+        discrepanciesByStore: parsed.discrepanciesByStore || {},
+        storeSyncedAt: parsed.storeSyncedAt || {},
       },
     }
-  } catch {
-    return { rowId: null, state: {} }
+  } catch (parseErr: any) {
+    console.warn(`[WageAudit] Malformed JSON in ${INTEGRATION_STATE_KEY} (rowId=${data.id}):`, parseErr?.message)
+    return { rowId: data.id, state: {} }
   }
 }
 
@@ -1539,6 +1571,7 @@ export async function runEmployeeWageAudit(
 
   const dryRun = Boolean(options.dryRun)
   const force = Boolean(options.force)
+  const seedStateOnly = Boolean(options.seedStateOnly)
   const rawStoreFilter =
     options.storeId !== undefined && options.storeId !== null && String(options.storeId).trim() !== ''
       ? String(options.storeId).trim()
@@ -1549,6 +1582,7 @@ export async function runEmployeeWageAudit(
   const { rowId: existingStateId, state: storedState } = await loadWageAuditState()
   if (
     !dryRun &&
+    !seedStateOnly &&
     !force &&
     !testTo &&
     !rawStoreFilter &&
@@ -1688,7 +1722,7 @@ export async function runEmployeeWageAudit(
         .order('toast_id', { ascending: true })
         .range(from, to)
     ),
-    mapConcurrent(targetStores, 5, async (store: any) => {
+    mapConcurrent(targetStores, 3, async (store: any) => {
       const ronosMeta = RONOS_STORES_MAP.find((r) => r.tegStoreId === store.id)
       const ronosCompanyId = ronosMeta?.ronosCompanyId || 0
       const simplifySiteId = ronosCompanyId ? RONOS_TO_SIMPLIFY_SITE_MAP[ronosCompanyId] : ''
@@ -1996,7 +2030,63 @@ export async function runEmployeeWageAudit(
   report.executiveEmailHtmlBytes = Buffer.byteLength(execHtml, 'utf8')
   report.durationMs = Date.now() - startedAtMs
 
+  const buildMergedDiscrepanciesByStore = (baseState: StoredWageAuditState) => {
+    const merged: Record<string, StoredWageDiscrepancySnapshot[]> = rawStoreFilter
+      ? { ...(baseState.discrepanciesByStore || {}) }
+      : {}
+    const mergedSyncedAt: Record<string, string> = rawStoreFilter
+      ? { ...(baseState.storeSyncedAt || {}) }
+      : {}
+    const syncedIso = new Date().toISOString()
+
+    for (const s of storeSummaries) {
+      if (!s.storeExternalId) continue
+      mergedSyncedAt[s.storeExternalId] = syncedIso
+      merged[s.storeExternalId] = s.discrepancies.map((d) => ({
+        storeId: d.storeId,
+        storeExternalId: s.storeExternalId,
+        toastEmployeeGuid: d.toastEmployeeGuid,
+        toastFullName: d.toastFullName,
+        toastEmail: d.toastEmail,
+        toastJobGuid: d.toastJobGuid,
+        toastJobTitle: d.toastJobTitle,
+        simplifyEmployeeId: d.simplifyEmployeeId,
+        simplifyFullName: d.simplifyFullName,
+        simplifyJobTitle: d.simplifyJobTitle,
+        simplifyHourlyRate: d.simplifyHourlyRate,
+        effectiveToastWage: d.effectiveToastWage,
+        wageSource: d.wageSource,
+        deltaUsd: d.deltaUsd,
+        discrepancyType: d.discrepancyType,
+        actionRequired: d.actionRequired,
+      }))
+    }
+    return { discrepanciesByStore: merged, storeSyncedAt: mergedSyncedAt, syncedIso }
+  }
+
   if (dryRun) {
+    return report
+  }
+
+  if (seedStateOnly) {
+    // Re-leer el estado más reciente justo antes de fusionar para no pisar otros stores ni `lastDispatchedDateLA`
+    const { rowId: latestStateId, state: latestState } = await loadWageAuditState()
+    const { discrepanciesByStore, storeSyncedAt, syncedIso } = buildMergedDiscrepanciesByStore(latestState)
+    await saveWageAuditState(latestStateId ?? existingStateId, {
+      lastDispatchedDateLA: latestState.lastDispatchedDateLA,
+      lastRunAt: rawStoreFilter ? (latestState.lastRunAt || syncedIso) : syncedIso,
+      lastSummary: rawStoreFilter
+        ? latestState.lastSummary
+        : {
+            totalStoresAudited: report.totalStoresAudited,
+            totalMatchedHourlyEmployees: report.totalMatchedHourlyEmployees,
+            totalDiscrepancies: report.totalDiscrepancies,
+            affectedStoresCount: report.affectedStoresCount,
+          },
+      discrepanciesByStore,
+      storeSyncedAt,
+    })
+    report.durationMs = Date.now() - startedAtMs
     return report
   }
 
@@ -2060,15 +2150,19 @@ export async function runEmployeeWageAudit(
 
   // 9. Guardar estado de idempotencia en `integrations` (salvo cuando es prueba a `testTo` o tienda individual)
   if (!testTo && !rawStoreFilter) {
-    await saveWageAuditState(existingStateId, {
+    const { rowId: latestStateId, state: latestState } = await loadWageAuditState()
+    const { discrepanciesByStore, storeSyncedAt, syncedIso } = buildMergedDiscrepanciesByStore(latestState)
+    await saveWageAuditState(latestStateId ?? existingStateId, {
       lastDispatchedDateLA: dateLA,
-      lastRunAt: new Date().toISOString(),
+      lastRunAt: syncedIso,
       lastSummary: {
         totalStoresAudited: report.totalStoresAudited,
         totalMatchedHourlyEmployees: report.totalMatchedHourlyEmployees,
         totalDiscrepancies: report.totalDiscrepancies,
         affectedStoresCount: report.affectedStoresCount,
       },
+      discrepanciesByStore,
+      storeSyncedAt,
     })
   }
 

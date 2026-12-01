@@ -1,43 +1,42 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { addDays, formatDateNice } from '../lib/utils'
+import { addCalendarDaysISO, formatDateISO, formatDateNice, getBusinessTodayISO, laWallClockToDate } from '../lib/utils'
 import { useLanguage } from '@/lib/i18n'
 
 export function WeekSelector({ currentDate, onDateChange, weekStart }: { currentDate: Date, onDateChange: (d: Date) => void, weekStart: Date }) {
-    const { t, language } = useLanguage();
-    const locale = language === 'en' ? 'en-US' : 'es-ES';
-    const weekEnd = addDays(weekStart, 6);
-    const dateRangeText = `${formatDateNice(weekStart, locale)} - ${formatDateNice(weekEnd, locale)}, ${weekStart.getFullYear()}`;
+    const { t, language } = useLanguage()
+    const locale = language === 'en' ? 'en-US' : 'es-ES'
+    const weekStartISO = formatDateISO(weekStart)
+    const weekEndISO = addCalendarDaysISO(weekStartISO, 6)
+    const dateRangeText = `${formatDateNice(weekStartISO, locale)} – ${formatDateNice(weekEndISO, locale)}, ${weekStartISO.slice(0, 4)}`
 
     return (
-        <div className="flex items-center bg-white dark:bg-slate-800 rounded-lg shadow-sm border border-gray-200 dark:border-slate-700 p-1">
+        <div className="inline-flex items-center h-9 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700/80 divide-x divide-slate-200 dark:divide-slate-700/80">
             <button
                 type="button"
-                onClick={() => onDateChange(addDays(currentDate, -7))}
-                className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-md text-gray-500 min-w-[36px] min-h-[36px] flex items-center justify-center"
+                onClick={() => onDateChange(laWallClockToDate(addCalendarDaysISO(weekStartISO, -7), 12, 0))}
+                className="w-8 h-full flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white rounded-l-lg transition-colors cursor-pointer"
                 aria-label={t('planner.mobile.previous_week')}
             >
-                <ChevronLeft size={18} />
+                <ChevronLeft size={16} />
             </button>
-            <div className="px-2 sm:px-3 text-xs sm:text-sm font-bold text-gray-700 dark:text-gray-200 min-w-[130px] sm:min-w-[140px] text-center select-none">
+            <div className="px-3 text-[13px] font-medium text-slate-800 dark:text-slate-100 tabular-nums whitespace-nowrap select-none">
                 {dateRangeText}
             </div>
             <button
                 type="button"
-                onClick={() => onDateChange(addDays(currentDate, 7))}
-                className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-md text-gray-500 min-w-[36px] min-h-[36px] flex items-center justify-center"
+                onClick={() => onDateChange(laWallClockToDate(addCalendarDaysISO(weekStartISO, 7), 12, 0))}
+                className="w-8 h-full flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
                 aria-label={t('planner.mobile.next_week')}
             >
-                <ChevronRight size={18} />
+                <ChevronRight size={16} />
             </button>
-            <div className="border-l border-gray-200 dark:border-slate-700 ml-1 pl-1">
-                <button
-                    type="button"
-                    onClick={() => onDateChange(new Date())}
-                    className="px-2.5 py-1.5 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded"
-                >
-                    {t('planner.mobile.today')}
-                </button>
-            </div>
+            <button
+                type="button"
+                onClick={() => onDateChange(laWallClockToDate(getBusinessTodayISO(), 12, 0))}
+                className="px-3 h-full text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white rounded-r-lg transition-colors cursor-pointer"
+            >
+                {t('planner.mobile.today')}
+            </button>
         </div>
-    );
+    )
 }

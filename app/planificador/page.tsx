@@ -28,11 +28,12 @@
  * - Shifts are not marked published until Gmail notification dispatch succeeds, preventing lockout.
  * - Resets `breaks_schedule: []` when cloning weeks, dragging/dropping shifts, or editing shift times/employee/role so Motor V30 Universal recalculates fresh breaks using latest `break_manual_overrides`.
  * - [2026-11-27] Fixed critical Realtime stale-closure bug (`useEffect([storeGuid])` calling stale `loadStoreData()` closed over initial `weekStart`, which wiped edits on other weeks once `public.shifts` joined `supabase_realtime` with `REPLICA IDENTITY FULL`). Added `loadSeqRef` monotonic load guard, fresh `activeContextRef`, buffered Realtime payload reconciliation via `applyRealtimeShiftPayload`, `reconcileShiftsUpsert` (fixing single-shift `.map()` drop bug + DB error rollback), `getBusinessDateISOFromTimestamp` (fixing V8 `hour12: false` returning `"24"` at `00:00` midnight), DST-safe LA cloning/templates/drag-drop, and synced `Reorder.Group values={visibleEmployees}`.
+ * - [2026-11-30] Removed intrusive floating "Turno guardado" / "X turnos guardados" success toast in `handleSaveShift` (both single and batch flows) so managers aren't interrupted on every shift entry; error toasts remain active if a DB save fails.
  */
 
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { motion, AnimatePresence, Reorder } from 'framer-motion'
-import { Calendar, Users, Briefcase, Clock, Plus, Zap, Bot, LayoutTemplate, Trash2, ArrowDownAZ, RefreshCcw, LogOut, ChevronLeft, ChevronRight, Loader2, Save, X, AlertCircle, AlertTriangle, Copy, Sparkles, Mail } from 'lucide-react'
+import { Calendar, Users, Briefcase, Clock, Plus, Zap, Bot, LayoutTemplate, Trash2, ArrowDownAZ, RefreshCcw, LogOut, ChevronLeft, ChevronRight, Loader2, Save, X, AlertCircle, AlertTriangle, Copy, Sparkles, Mail, MailWarning, Filter } from 'lucide-react'
 import { getSupabaseClient } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -85,6 +86,7 @@ import { useActualStats } from './hooks/useActualStats' // NEW
 import { WeatherIcon } from './components/WeatherIcon'
 import { User as UserIcon } from 'lucide-react'
 import { sortStoresAlphabetically } from '@/lib/store-display'
+import type { EmployeeHealthAlert, StoreEmployeeHealthReport } from '@/lib/planner-employee-health'
 
 function getPlannerAuthHeaders(): Record<string, string> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -100,32 +102,14 @@ function getPlannerAuthHeaders(): Record<string, string> {
 // --- LOADER COMPONENT ---
 function SurpriseLoader({ loadingText, syncingText }: { loadingText: string, syncingText: string }) {
     return (
-        <div className="fixed inset-0 z-[250] flex flex-col items-center justify-center bg-white dark:bg-slate-900">
-            <motion.div
-                initial={{ opacity: 0, scale: 0.5 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.5 }}
-                className="relative"
-            >
-                <div className="absolute inset-0 bg-indigo-500 blur-3xl opacity-20 animate-pulse rounded-full"></div>
-                <Loader2 size={64} className="text-indigo-600 dark:text-indigo-400 animate-spin relative z-10" />
-            </motion.div>
-            <motion.h2
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.2 }}
-                className="mt-8 text-xl font-black text-gray-800 dark:text-white uppercase tracking-[0.2em]"
-            >
+        <div className="fixed inset-0 z-[250] flex flex-col items-center justify-center bg-white dark:bg-[#0B0F17]">
+            <Loader2 size={28} className="text-slate-700 dark:text-slate-300 animate-spin" />
+            <h2 className="mt-4 text-sm font-semibold text-slate-900 dark:text-white tracking-tight">
                 {loadingText}
-            </motion.h2>
-            <motion.p
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 0.4 }}
-                className="mt-2 text-sm text-gray-500 dark:text-slate-400 font-medium"
-            >
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 {syncingText}
-            </motion.p>
+            </p>
         </div>
     )
 }
@@ -216,6 +200,148 @@ export default function SchedulePlanner() {
     const { weather } = useWeather(storeGuid)
     const { actuals, loading: loadingActuals, refetch: refetchActuals, punches } = useActualStats(storeGuid, weekStart) // NEW
 
+    // --- EMPLOYEE HEALTH & DELIVERABILITY ALERTS (Email / Job / Wage vs SimplifyHR) ---
+    const [healthReport, setHealthReport] = useState<StoreEmployeeHealthReport | null>(null)
+    const [isRecheckingHealth, setIsRecheckingHealth] = useState(false)
+    const [onlyFlaggedEmployees, setOnlyFlaggedEmployees] = useState(false)
+    const [employeesLoadedForStore, setEmployeesLoadedForStore] = useState<string>('')
+    const healthReqSeqRef = useRef(0)
+    const recheckSeqRef = useRef(0)
+
+    const visibleEmpIdsKey = useMemo(
+        () => visibleEmployees.map(e => String(e.id)).sort().join(','),
+        [visibleEmployees]
+    )
+    const visibleEmpIdsKeyRef = useRef(visibleEmpIdsKey)
+    visibleEmpIdsKeyRef.current = visibleEmpIdsKey
+
+    const fetchEmployeeHealth = async (targetStoreGuid: string, empIdsCsv?: string) => {
+        if (!targetStoreGuid) {
+            setHealthReport(null)
+            return
+        }
+        const reqSeq = ++healthReqSeqRef.current
+        try {
+            const qs = new URLSearchParams({ storeId: targetStoreGuid })
+            if (empIdsCsv) qs.set('employeeIds', empIdsCsv)
+            const res = await fetch(`/api/planner/employee-health?${qs.toString()}`, {
+                method: 'GET',
+                credentials: 'include',
+                headers: getPlannerAuthHeaders(),
+            })
+            if (!res.ok) return
+            const data = (await res.json()) as StoreEmployeeHealthReport
+            if (reqSeq !== healthReqSeqRef.current || activeContextRef.current.storeGuid !== targetStoreGuid) return
+            setHealthReport(data)
+        } catch (err) {
+            console.warn('[Planificador] Employee health check skipped:', err)
+        }
+    }
+
+    useEffect(() => {
+        healthReqSeqRef.current += 1
+        recheckSeqRef.current += 1
+        setIsRecheckingHealth(false)
+        setOnlyFlaggedEmployees(false)
+        setHealthReport(null)
+    }, [storeGuid])
+
+    useEffect(() => {
+        if (!storeGuid || !visibleEmpIdsKey || employeesLoadedForStore !== storeGuid) return
+        fetchEmployeeHealth(storeGuid, visibleEmpIdsKey)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [storeGuid, visibleEmpIdsKey, employeesLoadedForStore])
+
+    const getEmployeeHealthAlert = (emp: Employee | null | undefined): EmployeeHealthAlert | null => {
+        if (!emp || !healthReport) return null
+        return (
+            healthReport.alertsByEmployeeId?.[String(emp.id)] ||
+            (emp.toast_guid ? healthReport.alertsByToastGuid?.[String(emp.toast_guid)] : null) ||
+            null
+        )
+    }
+
+    const visibleHealthSummary = useMemo(() => {
+        let flaggedCount = 0
+        let emailCount = 0
+        let jobCount = 0
+        let wageCount = 0
+        for (const emp of visibleEmployees) {
+            const alert = getEmployeeHealthAlert(emp)
+            if (!alert || !alert.issues.length) continue
+            flaggedCount++
+            if (alert.emailBlocked) emailCount++
+            if (alert.hasJobIssue) jobCount++
+            if (alert.hasWageIssue) wageCount++
+        }
+        return { flaggedCount, emailCount, jobCount, wageCount }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visibleEmployees, healthReport])
+
+    const isFilteredToFlagged = onlyFlaggedEmployees && visibleHealthSummary.flaggedCount > 0
+
+    // Auto-clear filter toggle when all alerts have been resolved so drag-reorder is never left disabled
+    useEffect(() => {
+        if (onlyFlaggedEmployees && healthReport && visibleHealthSummary.flaggedCount === 0) {
+            setOnlyFlaggedEmployees(false)
+        }
+    }, [onlyFlaggedEmployees, healthReport, visibleHealthSummary.flaggedCount])
+
+    const displayedEmployees = useMemo(() => {
+        if (!isFilteredToFlagged) {
+            return visibleEmployees
+        }
+        return visibleEmployees.filter(emp => Boolean(getEmployeeHealthAlert(emp)))
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visibleEmployees, isFilteredToFlagged, healthReport])
+
+    const handleRecheckEmployeeHealth = async () => {
+        const targetStoreGuid = activeContextRef.current.storeGuid || storeGuid
+        if (!targetStoreGuid || isRecheckingHealth) return
+        const reqSeq = ++healthReqSeqRef.current
+        const recheckSeq = ++recheckSeqRef.current
+        const targetEmployees = [...visibleEmployees]
+        setIsRecheckingHealth(true)
+        try {
+            const res = await fetch('/api/planner/employee-health', {
+                method: 'POST',
+                credentials: 'include',
+                headers: getPlannerAuthHeaders(),
+                body: JSON.stringify({
+                    storeId: targetStoreGuid,
+                    employeeIds: targetEmployees.map(e => String(e.id)),
+                    syncToast: true,
+                    refreshLiveWages: true,
+                }),
+            })
+            const data = await res.json()
+            if (!res.ok) {
+                throw new Error(data?.error || 'Error verifying employee health')
+            }
+            if (reqSeq !== healthReqSeqRef.current || activeContextRef.current.storeGuid !== targetStoreGuid) return
+            setHealthReport(data as StoreEmployeeHealthReport)
+            await loadStoreDataRef.current()
+            if (activeContextRef.current.storeGuid !== targetStoreGuid) return
+            const visibleFlaggedAfter = targetEmployees.filter(
+                e => Boolean(data?.alertsByEmployeeId?.[String(e.id)] || (e.toast_guid && data?.alertsByToastGuid?.[String(e.toast_guid)]))
+            ).length
+            if (visibleFlaggedAfter === 0) {
+                setOnlyFlaggedEmployees(false)
+                toast.success(t('planner.health.recheck_done_clean'))
+            } else {
+                toast.info(t('planner.health.recheck_done_flagged').replace('{n}', String(visibleFlaggedAfter)))
+            }
+        } catch (err: any) {
+            if (activeContextRef.current.storeGuid === targetStoreGuid) {
+                toast.error(err?.message || t('planner.toasts.conn_error'))
+            }
+        } finally {
+            if (recheckSeq === recheckSeqRef.current) {
+                setIsRecheckingHealth(false)
+            }
+        }
+    }
+
     // 🧠 AUTO-TRIGGER AI PROJECTIONS (Cerebrito)
     useEffect(() => {
         if (storeGuid && weekStart) {
@@ -274,6 +400,29 @@ export default function SchedulePlanner() {
     const [lastAnalyzedPunches, setLastAnalyzedPunches] = useState<string>('')
     const lastAlertedStore = useRef<string | null>(null)
     const isAutoGeneratingRef = useRef(false)
+    const tableScrollRef = useRef<HTMLDivElement | null>(null)
+    const budgetScrollRef = useRef<HTMLDivElement | null>(null)
+    const [scrollbarWidth, setScrollbarWidth] = useState(0)
+
+    useEffect(() => {
+        if (isMobile) return
+        const el = tableScrollRef.current
+        if (!el) return
+        const tableEl = el.querySelector('table')
+        const update = () => {
+            const w = Math.max(0, el.offsetWidth - el.clientWidth)
+            setScrollbarWidth(prev => (prev === w ? prev : w))
+        }
+        update()
+        const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null
+        ro?.observe(el)
+        if (tableEl) ro?.observe(tableEl)
+        window.addEventListener('resize', update)
+        return () => {
+            ro?.disconnect()
+            window.removeEventListener('resize', update)
+        }
+    }, [isMobile, displayedEmployees.length, visibleEmployees.length, shifts.length])
 
     // Fresh refs preventing stale closures in Realtime listeners and async mutations
     const activeContextRef = useRef({ storeGuid: '', startStr: '', endStr: '' })
@@ -904,6 +1053,7 @@ export default function SchedulePlanner() {
             filteredEmployees.sort((a: any, b: any) => (a.sort_order || 0) - (b.sort_order || 0))
             if (isStale()) return
             setEmployees(filteredEmployees)
+            setEmployeesLoadedForStore(reqStoreGuid)
 
             // 6. Auto-detect missing planned shifts from actual Toast punches
             if (shiftData) {
@@ -1075,6 +1225,9 @@ export default function SchedulePlanner() {
                     if (data.success) {
                         const count = data.employees?.count ?? 0
                         await loadStoreDataRef.current()
+                        if (activeContextRef.current.storeGuid) {
+                            fetchEmployeeHealth(activeContextRef.current.storeGuid, visibleEmpIdsKeyRef.current)
+                        }
 
                         // Success Modal
                         setConfirmModal({
@@ -1286,11 +1439,6 @@ export default function SchedulePlanner() {
                     )
                     const uniqueEmpIds = [...new Set(savedRows.map(r => r.employee_id).filter(Boolean))] as string[]
                     uniqueEmpIds.forEach(empId => { ensureEmployeeLoaded(empId) })
-
-                    const countMsg = savedRows.length === 1
-                        ? t('planner.toasts.shift_saved')
-                        : (language === 'en' ? `${savedRows.length} shifts saved` : `${savedRows.length} turnos guardados`)
-                    toast.success(countMsg)
                 } else {
                     if (activeContextRef.current.storeGuid === reqStoreGuid && activeContextRef.current.startStr === reqStartStr) {
                         setShifts(previousShiftsBackup)
@@ -1375,7 +1523,6 @@ export default function SchedulePlanner() {
             if (savedRow.employee_id) {
                 ensureEmployeeLoaded(savedRow.employee_id)
             }
-            toast.success(t('planner.toasts.shift_saved'))
         } catch (err: any) {
             console.error('Unexpected error saving shift:', err)
             setShifts(prev => {
@@ -1698,6 +1845,7 @@ export default function SchedulePlanner() {
 
     // --- OTHER ACTIONS ---
     const handleReorder = async (newOrder: any[]) => {
+        if (isFilteredToFlagged) return
         // Simplified Logic: Update state then DB (no complex merge needed if UI is correct)
         // Actually, we need to respect the original array to keep deleted/hidden employees stable
         const others = employees.filter(emp => !newOrder.find(v => v.id === emp.id))
@@ -2237,7 +2385,7 @@ export default function SchedulePlanner() {
     if (loading) return <SurpriseLoader loadingText={t('planner.loading')} syncingText={t('planner.syncing_toast')} />
 
     return (
-        <div className={isMobile ? 'flex flex-col min-h-[calc(100dvh-130px)] bg-gray-50 dark:bg-slate-950' : 'grid grid-rows-[auto_auto_1fr] h-[calc(100vh-140px)] sm:h-[calc(100vh-95px)] bg-gray-50 dark:bg-slate-950 overflow-hidden'}>
+        <div className={isMobile ? 'flex flex-col min-h-[calc(100dvh-130px)] bg-slate-50 dark:bg-[#0B0F17]' : 'mt-[18px] flex flex-col h-[calc(100vh-74px)] border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F17] overflow-hidden'}>
             <ShiftModal
                 isOpen={modalConfig.isOpen}
                 onClose={() => setModalConfig({ ...modalConfig, isOpen: false })}
@@ -2315,13 +2463,36 @@ export default function SchedulePlanner() {
                             ? (t('planner.modals.publish.deletions_title') || 'Publicar Cambios de Horario')
                             : (t('planner.modals.publish.republish_title') || 'Re-publicar Horario')
                     }
-                    message={
-                        shiftsToPublish.length > 0 && shifts.some(s => s.status === 'draft')
-                            ? t('planner.modals.publish.message').replace('{n}', String(shiftsToPublish.length))
-                            : shiftsToPublish.length === 0 && deletedPublishedEmpIds.length > 0
-                            ? (t('planner.modals.publish.deletions_message') || 'Se han eliminado turnos previamente publicados. ¿Deseas notificar los cambios a los empleados afectados?')
-                            : (t('planner.modals.publish.republish_message') || 'Estás a punto de re-publicar el horario semanal ({n} turnos) y re-notificar a todo el equipo.').replace('{n}', String(shifts.length))
-                    }
+                    message={(() => {
+                        const baseMsg =
+                            shiftsToPublish.length > 0 && shifts.some(s => s.status === 'draft')
+                                ? t('planner.modals.publish.message').replace('{n}', String(shiftsToPublish.length))
+                                : shiftsToPublish.length === 0 && deletedPublishedEmpIds.length > 0
+                                ? (t('planner.modals.publish.deletions_message') || 'Se han eliminado turnos previamente publicados. ¿Deseas notificar los cambios a los empleados afectados?')
+                                : (t('planner.modals.publish.republish_message') || 'Estás a punto de re-publicar el horario semanal ({n} turnos) y re-notificar a todo el equipo.').replace('{n}', String(shifts.length))
+
+                        const affectedEmpIds = new Set(
+                            [...shiftsToPublish.map(s => s.employee_id), ...deletedPublishedEmpIds]
+                                .filter(Boolean)
+                                .map(id => String(id))
+                        )
+                        const seenBlockedIds = new Set<string>()
+                        const blockedNames: string[] = []
+                        for (const emp of employees) {
+                            const empKey = String(emp.id)
+                            if (seenBlockedIds.has(empKey) || !affectedEmpIds.has(empKey)) continue
+                            if (getEmployeeHealthAlert(emp)?.emailBlocked) {
+                                seenBlockedIds.add(empKey)
+                                blockedNames.push(`${emp.chosen_name || emp.first_name} ${emp.last_name}`.trim())
+                            }
+                        }
+
+                        if (blockedNames.length === 0) return baseMsg
+                        const warn = t('planner.health.publish_blocked_warning')
+                            .replace('{n}', String(blockedNames.length))
+                            .replace('{names}', blockedNames.join(', '))
+                        return `${baseMsg}\n\n⚠️ ${warn}`
+                    })()}
                     type="primary"
                     generating={isGeneratingAPI} // Reusing loading state for visuals
                 />
@@ -2455,24 +2626,107 @@ export default function SchedulePlanner() {
                         onShowSalesDetail={(date: string) => setSalesDetailModal({ isOpen: true, date })}
                         onEditShift={(shift, date, empId) => setModalConfig({ isOpen: true, data: shift, targetDate: date, targetEmpId: empId })}
                         onAddShift={(date, empId) => setModalConfig({ isOpen: true, data: null, targetDate: date, targetEmpId: empId })}
+                        employeeHealthById={healthReport?.alertsByEmployeeId || {}}
+                        employeeHealthByGuid={healthReport?.alertsByToastGuid || {}}
+                        onRecheckHealth={handleRecheckEmployeeHealth}
+                        isRecheckingHealth={isRecheckingHealth}
                     />
                 ) : (
-                    <div className="overflow-auto bg-white dark:bg-slate-950 relative h-full custom-scrollbar flex-1">
-                        <div className="w-full sm:w-[99%] mx-auto sm:border-x border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-                            <table className="w-full border-separate border-spacing-0 table-fixed min-w-[1200px]">
+                    <div className="flex flex-col h-full min-h-0 bg-white dark:bg-[#0B0F17]">
+                        {/* Persistent Compliance & Email Deliverability Strip when 1+ team members require correction */}
+                        {visibleHealthSummary.flaggedCount > 0 && (
+                            <div className="shrink-0 bg-rose-50/95 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900/70 px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                    <span className="relative flex h-2.5 w-2.5 shrink-0">
+                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-600" />
+                                    </span>
+                                    <span className="font-bold text-rose-900 dark:text-rose-200">
+                                        {visibleHealthSummary.flaggedCount === 1
+                                            ? t('planner.health.banner_single')
+                                            : t('planner.health.banner_plural').replace('{n}', String(visibleHealthSummary.flaggedCount))}
+                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        {visibleHealthSummary.emailCount > 0 && (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white font-semibold text-[11px] leading-none shadow-2xs">
+                                                <MailWarning size={11} />
+                                                {t('planner.health.count_email').replace('{n}', String(visibleHealthSummary.emailCount))}
+                                            </span>
+                                        )}
+                                        {visibleHealthSummary.wageCount > 0 && (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 border border-rose-300/80 dark:border-rose-700 font-semibold text-[11px] leading-none">
+                                                {t('planner.health.count_wage').replace('{n}', String(visibleHealthSummary.wageCount))}
+                                            </span>
+                                        )}
+                                        {visibleHealthSummary.jobCount > 0 && (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-700 font-semibold text-[11px] leading-none">
+                                                {t('planner.health.count_job').replace('{n}', String(visibleHealthSummary.jobCount))}
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => setOnlyFlaggedEmployees(prev => !prev)}
+                                        className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                                            onlyFlaggedEmployees
+                                                ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
+                                                : 'bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800 hover:bg-rose-100/70 dark:hover:bg-rose-950/60'
+                                        }`}
+                                    >
+                                        <Filter size={11} />
+                                        {onlyFlaggedEmployees
+                                            ? t('planner.health.filter_show_all')
+                                            : t('planner.health.filter_only_alerts').replace('{n}', String(visibleHealthSummary.flaggedCount))}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleRecheckEmployeeHealth}
+                                        disabled={isRecheckingHealth}
+                                        className="h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1.5 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-55 transition-colors cursor-pointer"
+                                    >
+                                        <RefreshCcw size={11} className={isRecheckingHealth ? 'animate-spin' : ''} />
+                                        {isRecheckingHealth ? t('planner.health.rechecking') : t('planner.health.recheck')}
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                        <div
+                            ref={tableScrollRef}
+                            onScroll={(e) => {
+                                if (budgetScrollRef.current) {
+                                    budgetScrollRef.current.scrollLeft = e.currentTarget.scrollLeft
+                                }
+                            }}
+                            className="overflow-auto relative flex-1 min-h-0 custom-scrollbar bg-white dark:bg-[#0B0F17]"
+                        >
+                            <table className="w-full border-separate border-spacing-0 table-fixed min-w-[1160px]">
                                 <colgroup>
-                                    <col className="w-[300px]" />
-                                    <col className="w-[12.8%]" />
-                                    <col className="w-[12.8%]" />
-                                    <col className="w-[12.8%]" />
-                                    <col className="w-[12.8%]" />
-                                    <col className="w-[12.8%]" />
-                                    <col className="w-[12.8%]" />
-                                    <col className="w-[12.8%]" />
+                                    <col className="w-[252px]" />
+                                    <col />
+                                    <col />
+                                    <col />
+                                    <col />
+                                    <col />
+                                    <col />
+                                    <col />
                                 </colgroup>
                                 <thead>
-                                    <tr className="bg-gray-50 dark:bg-slate-900 sticky top-0 z-[25] shadow-sm border-b border-gray-200 dark:border-slate-800">
-                                        <th className="p-4 text-left font-black text-lg uppercase tracking-widest text-gray-800 dark:text-indigo-400 bg-gray-50 dark:bg-slate-900 sticky left-0 z-30 shadow-[4px_0_10px_-4px_rgba(0,0,0,0.1)] dark:shadow-[4px_0_10px_-4px_rgba(0,0,0,0.5)]">{t('planner.table_header')}</th>
+                                    <tr className="bg-slate-50 dark:bg-[#0F172A] sticky top-0 z-[25]">
+                                        <th className="px-3 py-2.5 text-left bg-slate-50 dark:bg-[#0F172A] border-r border-b border-slate-200 dark:border-slate-800 sticky left-0 z-30 shadow-[2px_0_8px_-4px_rgba(15,23,42,0.08)] align-middle">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    {t('planner.table_header')}
+                                                </span>
+                                                <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                                                    {onlyFlaggedEmployees && visibleHealthSummary.flaggedCount > 0
+                                                        ? `${displayedEmployees.length}/${visibleEmployees.length}`
+                                                        : visibleEmployees.length}
+                                                </span>
+                                            </div>
+                                        </th>
                                         {weekDays.map((date, i) => {
                                             const dateStr = formatDateISO(date)
                                             const w = weather[dateStr]
@@ -2482,6 +2736,7 @@ export default function SchedulePlanner() {
                                                     .map(s => String(s.employee_id))
                                             ).size
                                             const isToday = dateStr === getBusinessTodayISO()
+                                            const isWeekend = i >= 5
                                             const dayLabelsMonToSun = [
                                                 t('planner.days.mon'),
                                                 t('planner.days.tue'),
@@ -2491,30 +2746,65 @@ export default function SchedulePlanner() {
                                                 t('planner.days.sat'),
                                                 t('planner.days.sun')
                                             ]
+                                            const monthShort = date
+                                                .toLocaleString(language === 'en' ? 'en-US' : 'es-US', { timeZone: 'America/Los_Angeles', month: 'short' })
+                                                .replace('.', '')
 
                                             return (
-                                                <th key={dateStr} className={`p-3 border-l border-gray-200 dark:border-slate-800 align-top transition-colors bg-gray-50 dark:bg-slate-900 ${isToday ? 'bg-blue-50/50 dark:bg-slate-800 relative overflow-hidden' : ''}`}>
-                                                    {isToday && <div className="absolute top-0 left-0 w-full h-0.5 bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.5)]" />}
-                                                    <div className="flex flex-col h-full min-h-[60px]">
-                                                        <div className="flex justify-between items-start mb-2 gap-2">
-                                                            <div className="text-left">
-                                                                <div className={`text-base font-black leading-tight tracking-tight ${isToday ? 'text-blue-600 dark:text-blue-400' : 'text-gray-900 dark:text-slate-200'}`}>
-                                                                    {dayLabelsMonToSun[i]}
-                                                                </div>
-                                                                <div className={`text-xs font-bold capitalize mt-0.5 ${isToday ? 'text-blue-600/80 dark:text-blue-400/80' : 'text-gray-400 dark:text-slate-500'}`}>
-                                                                    {date.toLocaleString(language === 'en' ? 'en-US' : 'es-US', { timeZone: 'America/Los_Angeles', month: 'short' }).replace('.', '')} {Number(dateStr.slice(8, 10))}
-                                                                </div>
-                                                            </div>
-                                                            {w && (
-                                                                <div className="flex flex-col items-end flex-shrink-0" title={w.weather?.[0]?.description}>
-                                                                    <WeatherIcon condition={w.weather?.[0]?.main} className="w-5 h-5 mb-0.5 text-gray-400 dark:text-slate-500" />
-                                                                    <span className="text-[10px] font-bold text-gray-600 dark:text-slate-400">{Math.round(w.temp?.max || 0)}°</span>
-                                                                </div>
+                                                <th
+                                                    key={dateStr}
+                                                    className={`px-2.5 py-2 border-r border-b align-middle transition-colors ${
+                                                        isToday
+                                                            ? 'bg-blue-50/90 dark:bg-blue-950/40 border-r-blue-200/90 dark:border-r-blue-800/70 border-b-blue-200/90 dark:border-b-blue-800/70 shadow-[inset_0_2px_0_#2563eb,inset_1px_0_0_rgba(37,99,235,0.18),inset_-1px_0_0_rgba(37,99,235,0.18)]'
+                                                            : isWeekend
+                                                                ? 'bg-slate-100/60 dark:bg-slate-900/80 border-slate-200 dark:border-slate-800'
+                                                                : 'bg-slate-50 dark:bg-[#0F172A] border-slate-200 dark:border-slate-800'
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-1.5">
+                                                        <div className="flex items-center gap-1.5 min-w-0">
+                                                            <span className={`text-[11px] font-semibold uppercase tracking-wide ${
+                                                                isToday ? 'text-blue-700 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+                                                            }`}>
+                                                                {dayLabelsMonToSun[i]}
+                                                            </span>
+                                                            <span
+                                                                className={`inline-flex items-center justify-center text-xs font-bold tabular-nums leading-none ${
+                                                                    isToday
+                                                                        ? 'w-6 h-6 rounded-full bg-blue-600 text-white shadow-2xs'
+                                                                        : 'text-slate-900 dark:text-slate-100'
+                                                                }`}
+                                                            >
+                                                                {Number(dateStr.slice(8, 10))}
+                                                            </span>
+                                                            {isToday ? (
+                                                                <span className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded bg-blue-100/90 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-[9px] font-bold uppercase tracking-wider leading-none">
+                                                                    {t('planner.today_badge')}
+                                                                </span>
+                                                            ) : (
+                                                                <span className="text-[11px] font-normal capitalize text-slate-400 dark:text-slate-500 hidden 2xl:inline">
+                                                                    {monthShort}
+                                                                </span>
                                                             )}
                                                         </div>
-                                                        <div className="flex justify-end items-center gap-1.5 mt-auto pt-2 opacity-60 hover:opacity-100 transition-opacity" title={t('planner.employees_scheduled')}>
-                                                            <UserIcon className="w-3.5 h-3.5 text-gray-400 dark:text-slate-600" />
-                                                            <span className="text-[10px] font-bold text-gray-500 dark:text-slate-500">{staffCount}</span>
+
+                                                        <div className="flex items-center gap-2 shrink-0">
+                                                            {w && (
+                                                                <span
+                                                                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums"
+                                                                    title={w.weather?.[0]?.description}
+                                                                >
+                                                                    <WeatherIcon condition={w.weather?.[0]?.main} className="w-3.5 h-3.5 text-slate-400" />
+                                                                    <span>{Math.round(w.temp?.max || 0)}°</span>
+                                                                </span>
+                                                            )}
+                                                            <span
+                                                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 tabular-nums"
+                                                                title={t('planner.employees_scheduled')}
+                                                            >
+                                                                <UserIcon className="w-3 h-3" />
+                                                                <span>{staffCount}</span>
+                                                            </span>
                                                         </div>
                                                     </div>
                                                 </th>
@@ -2522,8 +2812,8 @@ export default function SchedulePlanner() {
                                         })}
                                     </tr>
                                 </thead>
-                                <Reorder.Group as="tbody" axis="y" values={visibleEmployees} onReorder={handleReorder}>
-                                    {visibleEmployees.map(emp => (
+                                <Reorder.Group as="tbody" axis="y" values={displayedEmployees} onReorder={handleReorder}>
+                                    {displayedEmployees.map(emp => (
                                         <EmployeeRow
                                             key={emp.id}
                                             emp={emp}
@@ -2543,34 +2833,36 @@ export default function SchedulePlanner() {
                                             handleDragStart={handleDragStart}
                                             handleDrop={handleDrop}
                                             setModalConfig={setModalConfig}
+                                            healthAlert={getEmployeeHealthAlert(emp)}
+                                            reorderDisabled={isFilteredToFlagged}
                                         />
                                     ))}
                                 </Reorder.Group>
                             </table>
-
-                            {/* PADDING FOR BUDGET TOOL: Prevents the sticky BudgetTool from hiding the last row */}
-                            <div className="h-56 w-full bg-transparent" />
-
-                            <BudgetTool
-                                weekStart={weekStart}
-                                shifts={shifts}
-                                weeklyStats={shiftStats}
-                                laborStats={dailyLaborStats}
-                                projections={projections}
-                                setProjections={setProjections}
-                                projectionOverrides={projectionOverrides}
-                                savingProjectionDate={savingProjectionDate}
-                                onSaveManualProjection={saveManualProjection}
-                                onUnlockManualProjection={unlockManualProjection}
-                                actuals={actuals}
-                                storeId={storeGuid}
-                                onRefresh={refetchActuals}
-                                onCalculateProjections={() => calculateProjections(true)}
-                                isExternalLoading={loadingActuals || isCalcProjections}
-                                onShowSalesDetail={(date: string) => setSalesDetailModal({ isOpen: true, date })}
-                                canEdit={canEdit}
-                            />
                         </div>
+
+                        <BudgetTool
+                            weekStart={weekStart}
+                            shifts={shifts}
+                            weeklyStats={shiftStats}
+                            laborStats={dailyLaborStats}
+                            projections={projections}
+                            setProjections={setProjections}
+                            projectionOverrides={projectionOverrides}
+                            savingProjectionDate={savingProjectionDate}
+                            onSaveManualProjection={saveManualProjection}
+                            onUnlockManualProjection={unlockManualProjection}
+                            actuals={actuals}
+                            storeId={storeGuid}
+                            onRefresh={refetchActuals}
+                            onCalculateProjections={() => calculateProjections(true)}
+                            isExternalLoading={loadingActuals || isCalcProjections}
+                            onShowSalesDetail={(date: string) => setSalesDetailModal({ isOpen: true, date })}
+                            canEdit={canEdit}
+                            scrollContainerRef={budgetScrollRef}
+                            syncScrollFromRef={tableScrollRef}
+                            scrollbarGutterPx={scrollbarWidth}
+                        />
                     </div>
                 )}
             </div>
@@ -2588,45 +2880,50 @@ export default function SchedulePlanner() {
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
-                        className="fixed inset-0 z-[150] flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-4"
+                        className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-3 sm:p-4"
                     >
                         <motion.div
-                            initial={{ scale: 0.9, y: 50, opacity: 0 }}
+                            initial={{ scale: 0.97, y: 12, opacity: 0 }}
                             animate={{ scale: 1, y: 0, opacity: 1 }}
-                            exit={{ scale: 0.9, y: 50, opacity: 0 }}
-                            className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-xl max-h-[90dvh] flex flex-col shadow-2xl border-2 border-amber-500/80 overflow-hidden"
+                            exit={{ scale: 0.97, y: 12, opacity: 0 }}
+                            transition={{ duration: 0.16 }}
+                            className="bg-white dark:bg-[#0F172A] rounded-2xl w-full max-w-xl max-h-[90dvh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden"
                         >
                             {/* Modal Header */}
-                            <div className="bg-gradient-to-r from-amber-600 via-orange-600 to-red-600 p-5 sm:p-6 text-center text-white relative shrink-0">
+                            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                                <div className="flex items-center gap-3 min-w-0">
+                                    <div className="w-9 h-9 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                                        <Clock size={18} />
+                                    </div>
+                                    <div className="min-w-0">
+                                        <h2 className="text-base font-semibold text-slate-900 dark:text-white leading-tight truncate">
+                                            {language === 'en' ? 'Punch Anomalies & Violations Detector' : 'Detector de Anomalías en Ponchadas'}
+                                        </h2>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                            {language === 'en'
+                                                ? 'Review of Yesterday\'s Break & Meal Punches'
+                                                : 'Revisión de Ponchadas y Tiempos de Descanso del Día Anterior'}
+                                        </p>
+                                    </div>
+                                </div>
                                 <button
                                     type="button"
                                     onClick={handleCloseViolationModal}
                                     aria-label={t('planner.modal_shift.close_modal')}
-                                    className="w-10 h-10 flex items-center justify-center rounded-full bg-white/15 hover:bg-white/25 text-white absolute top-3 right-3 transition-colors"
+                                    className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
                                 >
-                                    <X size={20} />
+                                    <X size={18} />
                                 </button>
-                                <div className="w-14 h-14 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-inner">
-                                    <Clock size={32} className="text-white animate-pulse" />
-                                </div>
-                                <h2 className="text-xl font-black uppercase tracking-wider">
-                                    {language === 'en' ? 'Punch Anomalies & Violations Detector' : 'Detector de Anomalías en Ponchadas'}
-                                </h2>
-                                <p className="text-amber-100 text-xs font-medium mt-1">
-                                    {language === 'en'
-                                        ? 'Review of Yesterday\'s Break & Meal Punches'
-                                        : 'Revisión de Ponchadas y Tiempos de Descanso del Día Anterior'}
-                                </p>
                             </div>
 
-                            <div className="p-4 sm:p-6 flex-1 overflow-y-auto custom-scrollbar">
+                            <div className="p-5 flex-1 overflow-y-auto custom-scrollbar">
                                 {/* ⏰ AVISO CLAVE PARA EL MANAGER: CORRECCIÓN EN TOAST ANTES DE LAS 11:59 AM */}
-                                <div className="bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-300 dark:border-amber-700/60 rounded-2xl p-4 mb-5 shadow-sm">
-                                    <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200 font-extrabold text-xs uppercase tracking-wide">
-                                        <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400" />
+                                <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl p-3.5 mb-4">
+                                    <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200 font-semibold text-xs">
+                                        <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
                                         {language === 'en' ? 'Manager Notice: Toast Correction Window' : 'Aviso a Gerencia: Ventana de Corrección en TOAST'}
                                     </div>
-                                    <p className="text-xs text-amber-800 dark:text-amber-300 mt-1.5 leading-relaxed font-medium">
+                                    <p className="text-xs text-amber-800/90 dark:text-amber-300/90 mt-1.5 leading-relaxed">
                                         {language === 'en'
                                             ? 'The system detected the following punch anomalies and exceeded break/lunch times (10m Break / 30m Lunch). As Store Manager, you must audit any clock mistakes in TOAST POS before 11:59 AM and take direct action with each employee. At 11:59 AM, official notices are automatically sent to employees and Management.'
                                             : 'El sistema detectó los siguientes excesos sobre los tiempos autorizados (10 min Break / 30 min Lunch). Como Gerente de Tienda, es tu responsabilidad auditar antes de las 11:59 AM cualquier error de reloj en TOAST POS y dar seguimiento inmediato con cada empleado. A las 11:59 AM se envían los avisos oficiales al empleado y a Gerencia.'}
@@ -2747,8 +3044,9 @@ export default function SchedulePlanner() {
 
                                     {/* Primary Button for Manager */}
                                     <button
+                                        type="button"
                                         onClick={handleCloseViolationModal}
-                                        className="bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-bold py-2.5 px-6 rounded-xl uppercase tracking-wider text-xs transition-all shadow-md flex items-center gap-1.5"
+                                        className="h-9 px-4 bg-slate-900 hover:bg-slate-800 dark:bg-amber-600 dark:hover:bg-amber-500 text-white font-semibold rounded-lg text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
                                     >
                                         ✓ {language === 'en' ? 'Understood / Review in Toast' : 'Entendido / Revisar en Toast'}
                                     </button>

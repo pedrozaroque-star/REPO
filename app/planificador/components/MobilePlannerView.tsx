@@ -24,6 +24,7 @@
  * - Bottom sheets derive live shift/employee records from props (promoting temp-* optimistic IDs to DB UUIDs and auto-closing on store/week change).
  * - All calendar labels, week jumps, and duplicate-to-next-day operations use America/Los_Angeles (6:00 AM -> 5:59 AM business day) with zero browser-TZ or DST drift.
  * - Split shifts (multiple shifts same day) are individually editable from Daily, Team Week, and Employee Weekly views.
+ * - [2026-11-30] Added persistent compliance strip, blinking employee health alerts (email/job/wage vs SimplifyHR) with full breakdown in Employee Contact Bottom Sheet, and subtle America/Los_Angeles Today highlight.
  */
 
 'use client'
@@ -62,8 +63,12 @@ import {
     Share2,
     Printer,
     LayoutTemplate,
-    Loader2
+    Loader2,
+    MailWarning,
+    AlertTriangle,
+    ArrowRight
 } from 'lucide-react'
+import type { EmployeeHealthAlert } from '@/lib/planner-employee-health'
 import {
     formatDateISO,
     formatTime12h,
@@ -134,6 +139,10 @@ interface MobilePlannerViewProps {
     onClearWeek?: () => void
     weather?: Record<string, any>
     canEdit?: boolean
+    employeeHealthById?: Record<string, EmployeeHealthAlert>
+    employeeHealthByGuid?: Record<string, EmployeeHealthAlert>
+    onRecheckHealth?: () => void
+    isRecheckingHealth?: boolean
 }
 
 const normalizeSearch = (str: string) =>
@@ -233,10 +242,30 @@ export function MobilePlannerView({
     onPrint,
     onClearWeek,
     weather = {},
-    canEdit = true
+    canEdit = true,
+    employeeHealthById = {},
+    employeeHealthByGuid = {},
+    onRecheckHealth,
+    isRecheckingHealth = false
 }: MobilePlannerViewProps) {
     const { t, language } = useLanguage()
-    const locale = language === 'en' ? 'en-US' : 'es-ES'
+    const isEn = language === 'en'
+    const locale = isEn ? 'en-US' : 'es-ES'
+
+    const getEmpHealth = (emp: any): EmployeeHealthAlert | null => {
+        if (!emp) return null
+        return (
+            employeeHealthById?.[String(emp.id)] ||
+            (emp.toast_guid ? employeeHealthByGuid?.[String(emp.toast_guid)] : null) ||
+            null
+        )
+    }
+
+    const mobileFlaggedCount = useMemo(
+        () => employees.filter(e => Boolean(getEmpHealth(e)?.issues?.length)).length,
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [employees, employeeHealthById, employeeHealthByGuid]
+    )
 
     // Active View Mode
     const [activeTab, setActiveTab] = useState<'daily' | 'team_week' | 'weekly'>('daily')
@@ -403,7 +432,7 @@ export function MobilePlannerView({
     }
 
     const getEmployeeJobTitle = (emp: any): string => {
-        return getEmployeePrimaryJob(emp)?.title || 'Team Member'
+        return getEmployeePrimaryJob(emp)?.title || (isEn ? 'Team Member' : 'Miembro')
     }
 
     // Week date range text (LA-timezone safe)
@@ -892,10 +921,10 @@ export function MobilePlannerView({
                     <button
                         type="button"
                         onClick={() => setIsSendHubOpen(true)}
-                        className={`mb-1.5 px-3.5 py-2 rounded-xl text-white font-black text-xs uppercase tracking-wide shadow-sm flex items-center gap-1.5 active:scale-95 transition-all shrink-0 ${
+                        className={`mb-1.5 px-3.5 py-2 rounded-lg text-white font-semibold text-xs flex items-center gap-1.5 transition-colors shrink-0 ${
                             draftCount > 0
-                                ? 'bg-gradient-to-r from-indigo-600 to-purple-600'
-                                : 'bg-gradient-to-r from-emerald-600 to-teal-600'
+                                ? 'bg-blue-600 hover:bg-blue-700'
+                                : 'bg-emerald-600 hover:bg-emerald-700'
                         }`}
                     >
                         <Send size={13} />
@@ -907,6 +936,34 @@ export function MobilePlannerView({
                         )}
                     </button>
                 </div>
+
+                {/* Mobile Persistent Compliance Strip when 1+ team members require correction */}
+                {mobileFlaggedCount > 0 && (
+                    <div className="px-3 py-1.5 bg-rose-50 dark:bg-rose-950/40 border-t border-rose-200 dark:border-rose-900/70 flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="relative flex h-2 w-2 shrink-0">
+                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
+                                <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-600" />
+                            </span>
+                            <span className="font-bold text-rose-800 dark:text-rose-200 truncate">
+                                {mobileFlaggedCount === 1
+                                    ? t('planner.health.banner_single')
+                                    : t('planner.health.banner_plural').replace('{n}', String(mobileFlaggedCount))}
+                            </span>
+                        </div>
+                        {onRecheckHealth && (
+                            <button
+                                type="button"
+                                onClick={onRecheckHealth}
+                                disabled={isRecheckingHealth}
+                                className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-semibold text-[10px] inline-flex items-center gap-1 shrink-0 disabled:opacity-55"
+                            >
+                                <RefreshCcw size={10} className={isRecheckingHealth ? 'animate-spin' : ''} />
+                                {isRecheckingHealth ? t('planner.health.rechecking') : t('planner.health.recheck')}
+                            </button>
+                        )}
+                    </div>
+                )}
             </div>
 
             {/* MAIN CONTENT AREA */}
@@ -931,10 +988,12 @@ export function MobilePlannerView({
                                             key={dStr}
                                             type="button"
                                             onClick={() => setSelectedDateIndex(i)}
-                                            className={`flex flex-col items-center py-2 px-0.5 rounded-xl transition-all relative ${
+                                            className={`flex flex-col items-center py-2 px-0.5 rounded-lg transition-colors relative ${
                                                 isSelected
-                                                    ? 'bg-gradient-to-b from-indigo-600 to-indigo-700 text-white shadow-sm font-bold'
-                                                    : 'text-gray-500 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                                    ? 'bg-slate-900 dark:bg-blue-600 text-white font-semibold'
+                                                    : isToday
+                                                        ? 'bg-blue-50/90 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 ring-1 ring-inset ring-blue-300/80 dark:ring-blue-800'
+                                                        : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                                             }`}
                                         >
                                             {isToday && !isSelected && (
@@ -971,12 +1030,12 @@ export function MobilePlannerView({
                             onClick={() => onShowSalesDetail(dateStr)}
                             className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-200 dark:border-slate-800 overflow-hidden cursor-pointer"
                         >
-                            <div className="bg-gradient-to-r from-indigo-600 to-indigo-700 px-4 py-2.5 text-white flex justify-between items-center">
+                            <div className="bg-slate-50 dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800 px-4 py-2.5 text-slate-700 dark:text-slate-200 flex justify-between items-center">
                                 <div className="flex items-center gap-1.5">
-                                    <BarChart3 size={14} className="text-indigo-200" />
-                                    <h3 className="text-[10px] font-black uppercase tracking-wider">{t('planner.mobile.day_metrics')}</h3>
+                                    <BarChart3 size={14} className="text-slate-500 dark:text-slate-400" />
+                                    <h3 className="text-[11px] font-semibold uppercase tracking-wider">{t('planner.mobile.day_metrics')}</h3>
                                 </div>
-                                <div className="flex gap-8 text-[9px] font-black uppercase tracking-widest text-indigo-100">
+                                <div className="flex gap-8 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                                     <span className="w-16 text-right">{t('planner.mobile.kpi_plan')}</span>
                                     <span className="w-16 text-right">{t('planner.mobile.kpi_actual')}</span>
                                 </div>
@@ -1228,6 +1287,9 @@ export function MobilePlannerView({
                                     const jobColor = stringToColor(jobTitle)
                                     const badgeProps = getReadableBadgeProps(jobColor)
                                     const empWeeklyHrs = getEmpWeeklyHours(emp.id)
+                                    const empHealth = getEmpHealth(emp)
+                                    const hasHealthAlert = Boolean(empHealth && empHealth.issues.length > 0)
+                                    const isCriticalHealth = hasHealthAlert && empHealth!.severity === 'critical'
 
                                     // Toast Punch Overlay
                                     const formatRealTime = (isoString?: string) => {
@@ -1244,9 +1306,13 @@ export function MobilePlannerView({
                                         <div
                                             key={emp.id}
                                             className={`rounded-2xl border transition-all p-3.5 shadow-2xs space-y-2.5 ${
-                                                hasShift
-                                                    ? 'bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-800'
-                                                    : 'bg-white/70 dark:bg-slate-900/40 border-dashed border-gray-200 dark:border-slate-800'
+                                                hasHealthAlert
+                                                    ? isCriticalHealth
+                                                        ? 'bg-rose-50/75 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 ring-1 ring-rose-200/80 dark:ring-rose-900/50'
+                                                        : 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800'
+                                                    : hasShift
+                                                        ? 'bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-800'
+                                                        : 'bg-white/70 dark:bg-slate-900/40 border-dashed border-gray-200 dark:border-slate-800'
                                             }`}
                                         >
                                             {/* Zone 1: Full-width Header (Zero Name Truncation Squeeze) */}
@@ -1258,14 +1324,25 @@ export function MobilePlannerView({
                                                 >
                                                     <div className="relative shrink-0">
                                                         <div
-                                                            className="w-11 h-11 rounded-full flex items-center justify-center text-white font-black text-sm shadow-xs"
-                                                            style={{ background: `linear-gradient(135deg, ${jobColor}, ${jobColor}dd)` }}
+                                                            className={`w-11 h-11 rounded-full flex items-center justify-center text-white font-black text-sm shadow-xs ${
+                                                                hasHealthAlert
+                                                                    ? isCriticalHealth
+                                                                        ? 'animate-pulse ring-2 ring-rose-500 ring-offset-1 ring-offset-rose-50 dark:ring-offset-rose-950'
+                                                                        : 'animate-pulse ring-2 ring-amber-500 ring-offset-1 ring-offset-amber-50 dark:ring-offset-amber-950'
+                                                                    : ''
+                                                            }`}
+                                                            style={{ background: hasHealthAlert ? (isCriticalHealth ? '#e11d48' : '#d97706') : `linear-gradient(135deg, ${jobColor}, ${jobColor}dd)` }}
                                                         >
                                                             {emp.first_name?.[0]}{emp.last_name?.[0]}
                                                         </div>
-                                                        {hasShift && (
+                                                        {hasHealthAlert ? (
+                                                            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 w-3.5">
+                                                                <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-80 ${isCriticalHealth ? 'bg-rose-500' : 'bg-amber-500'}`} />
+                                                                <span className={`relative inline-flex rounded-full h-3.5 w-3.5 border-2 border-white dark:border-slate-900 ${isCriticalHealth ? 'bg-rose-600' : 'bg-amber-500'}`} />
+                                                            </span>
+                                                        ) : hasShift ? (
                                                             <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 bg-emerald-500 border-2 border-white dark:border-slate-900 rounded-full" />
-                                                        )}
+                                                        ) : null}
                                                     </div>
 
                                                     <div className="flex-1 min-w-0">
@@ -1273,6 +1350,19 @@ export function MobilePlannerView({
                                                             {emp.chosen_name || emp.first_name} {emp.last_name}
                                                         </h4>
                                                         <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                                            {hasHealthAlert && empHealth && (
+                                                                <span
+                                                                    className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded animate-pulse text-white max-w-full ${
+                                                                        isCriticalHealth ? 'bg-rose-600' : 'bg-amber-500'
+                                                                    }`}
+                                                                >
+                                                                    {empHealth.emailBlocked ? <MailWarning size={10} className="shrink-0" /> : <AlertTriangle size={10} className="shrink-0" />}
+                                                                    <span className="truncate">
+                                                                        {isEn ? empHealth.primaryTagEn : empHealth.primaryTagEs}
+                                                                        {empHealth.issues.length > 1 ? ` +${empHealth.issues.length - 1}` : ''}
+                                                                    </span>
+                                                                </span>
+                                                            )}
                                                             <span
                                                                 className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md border ${badgeProps.className || ''}`}
                                                                 style={badgeProps.style}
@@ -1492,19 +1582,53 @@ export function MobilePlannerView({
                                     const jobColor = stringToColor(jobTitle)
                                     const badgeProps = getReadableBadgeProps(jobColor)
                                     const isSendingThis = sendingEmpId === String(emp.id)
+                                    const empHealth = getEmpHealth(emp)
+                                    const hasHealthAlert = Boolean(empHealth && empHealth.issues.length > 0)
+                                    const isCriticalHealth = hasHealthAlert && empHealth!.severity === 'critical'
 
                                     return (
                                         <div
                                             key={emp.id}
-                                            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 shadow-2xs space-y-3"
+                                            className={`rounded-2xl border p-3.5 shadow-2xs space-y-3 ${
+                                                hasHealthAlert
+                                                    ? isCriticalHealth
+                                                        ? 'bg-rose-50/75 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 ring-1 ring-rose-200/80 dark:ring-rose-900/50'
+                                                        : 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800'
+                                                    : 'bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-800'
+                                            }`}
                                         >
                                             {/* Header */}
                                             <div className="flex items-start justify-between gap-2">
-                                                <div className="min-w-0 flex-1">
-                                                    <h4 className="font-black text-gray-900 dark:text-white text-[15px] leading-snug truncate">
-                                                        {emp.chosen_name || emp.first_name} {emp.last_name}
-                                                    </h4>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedEmployeeForContact(emp)}
+                                                    className="min-w-0 flex-1 text-left"
+                                                >
+                                                    <div className="flex items-center gap-1.5 min-w-0">
+                                                        {hasHealthAlert && (
+                                                            <span className="relative flex h-2.5 w-2.5 shrink-0">
+                                                                <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-80 ${isCriticalHealth ? 'bg-rose-500' : 'bg-amber-500'}`} />
+                                                                <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${isCriticalHealth ? 'bg-rose-600' : 'bg-amber-500'}`} />
+                                                            </span>
+                                                        )}
+                                                        <h4 className="font-black text-gray-900 dark:text-white text-[15px] leading-snug truncate">
+                                                            {emp.chosen_name || emp.first_name} {emp.last_name}
+                                                        </h4>
+                                                    </div>
                                                     <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                                        {hasHealthAlert && empHealth && (
+                                                            <span
+                                                                className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded animate-pulse text-white max-w-full ${
+                                                                    isCriticalHealth ? 'bg-rose-600' : 'bg-amber-500'
+                                                                }`}
+                                                            >
+                                                                {empHealth.emailBlocked ? <MailWarning size={10} className="shrink-0" /> : <AlertTriangle size={10} className="shrink-0" />}
+                                                                <span className="truncate">
+                                                                    {isEn ? empHealth.primaryTagEn : empHealth.primaryTagEs}
+                                                                    {empHealth.issues.length > 1 ? ` +${empHealth.issues.length - 1}` : ''}
+                                                                </span>
+                                                            </span>
+                                                        )}
                                                         <span
                                                             className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border ${badgeProps.className || ''}`}
                                                             style={badgeProps.style}
@@ -1517,7 +1641,7 @@ export function MobilePlannerView({
                                                             </span>
                                                         )}
                                                     </div>
-                                                </div>
+                                                </button>
 
                                                 <div className="text-right shrink-0">
                                                     <span className="text-sm font-black text-indigo-600 dark:text-indigo-400">
@@ -1542,18 +1666,25 @@ export function MobilePlannerView({
                                                         .sort((a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime())
                                                     const firstShift = dayMatches[0]
                                                     const dayHasDraft = dayMatches.some(s => s.status === 'draft')
+                                                    const isTodayCell = dIso === businessTodayISO
                                                     const cellClasses = `flex flex-col items-center justify-center p-1 rounded-xl border min-h-[52px] transition-all ${
                                                         firstShift
                                                             ? dayHasDraft
-                                                                ? 'bg-amber-50 dark:bg-amber-950/30 border-dashed border-amber-300 dark:border-amber-700'
-                                                                : 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800'
-                                                            : 'bg-gray-50 dark:bg-slate-800/50 border-gray-100 dark:border-slate-800 text-gray-400'
+                                                                ? isTodayCell
+                                                                    ? 'bg-amber-50 dark:bg-amber-950/30 border-dashed border-amber-400 dark:border-amber-600 ring-1 ring-inset ring-blue-400/70 dark:ring-blue-600/80'
+                                                                    : 'bg-amber-50 dark:bg-amber-950/30 border-dashed border-amber-300 dark:border-amber-700'
+                                                                : isTodayCell
+                                                                    ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-400/80 dark:border-blue-600'
+                                                                    : 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800'
+                                                            : isTodayCell
+                                                                ? 'bg-blue-50/65 dark:bg-blue-950/25 border-blue-300/80 dark:border-blue-800 text-blue-500'
+                                                                : 'bg-gray-50 dark:bg-slate-800/50 border-gray-100 dark:border-slate-800 text-gray-400'
                                                     }`
 
                                                     if (dayMatches.length > 1) {
                                                         return (
                                                             <div key={dIso} className={cellClasses}>
-                                                                <span className="text-[9px] font-black uppercase text-gray-500 dark:text-slate-400">
+                                                                <span className={`text-[9px] font-black uppercase ${isTodayCell ? 'text-blue-700 dark:text-blue-300' : 'text-gray-500 dark:text-slate-400'}`}>
                                                                     {dayLetter} {dayNum}
                                                                 </span>
                                                                 <div className="mt-0.5 w-full text-[9px] font-black text-indigo-900 dark:text-indigo-200 leading-tight text-center space-y-0.5">
@@ -1589,7 +1720,7 @@ export function MobilePlannerView({
                                                             }}
                                                             className={cellClasses}
                                                         >
-                                                            <span className="text-[9px] font-black uppercase text-gray-500 dark:text-slate-400">
+                                                            <span className={`text-[9px] font-black uppercase ${isTodayCell ? 'text-blue-700 dark:text-blue-300' : 'text-gray-500 dark:text-slate-400'}`}>
                                                                 {dayLetter} {dayNum}
                                                             </span>
                                                             {firstShift ? (
@@ -1646,11 +1777,11 @@ export function MobilePlannerView({
                     /* WEEKLY BUDGET TAB */
                     <div className="p-3 space-y-3 pb-40">
                         <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-200 dark:border-slate-800 overflow-hidden">
-                            <div className="bg-gradient-to-r from-indigo-600 to-indigo-700 px-4 py-3 text-white flex justify-between items-center gap-2">
-                                <h3 className="text-[11px] font-black uppercase tracking-wider truncate">
+                            <div className="bg-slate-50 dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800 px-4 py-2.5 text-slate-800 dark:text-slate-100 flex justify-between items-center gap-2">
+                                <h3 className="text-[11px] font-semibold uppercase tracking-wider truncate">
                                     {t('planner.mobile.weekly_budget')} ({weekRangeLabel})
                                 </h3>
-                                <div className="flex gap-8 text-[9px] font-black uppercase tracking-widest text-indigo-100 shrink-0">
+                                <div className="flex gap-8 text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">
                                     <span className="w-16 text-right">{t('planner.mobile.kpi_plan')}</span>
                                     <span className="w-16 text-right">{t('planner.mobile.kpi_actual')}</span>
                                 </div>
@@ -2033,6 +2164,72 @@ export function MobilePlannerView({
                                     </div>
                                 </div>
 
+                                {/* COMPLIANCE / DELIVERABILITY ALERT CALLOUT (if employee has issues) */}
+                                {(() => {
+                                    const empHealth = getEmpHealth(emp)
+                                    if (!empHealth || !empHealth.issues.length) return null
+                                    const isCrit = empHealth.severity === 'critical'
+                                    return (
+                                        <div
+                                            className={`rounded-2xl border p-3.5 space-y-2 ${
+                                                isCrit
+                                                    ? 'bg-rose-50/85 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800'
+                                                    : 'bg-amber-50/85 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
+                                            }`}
+                                        >
+                                            <div className="flex items-start gap-2">
+                                                <span className={`p-1 rounded-md text-white shrink-0 mt-0.5 ${isCrit ? 'bg-rose-600' : 'bg-amber-500'}`}>
+                                                    {empHealth.emailBlocked ? <MailWarning size={13} /> : <AlertTriangle size={13} />}
+                                                </span>
+                                                <div className="min-w-0">
+                                                    <p className={`text-xs font-bold ${isCrit ? 'text-rose-900 dark:text-rose-200' : 'text-amber-900 dark:text-amber-200'}`}>
+                                                        {empHealth.emailBlocked
+                                                            ? t('planner.health.popover_header_email')
+                                                            : t('planner.health.popover_header_hr')}
+                                                    </p>
+                                                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                                                        {t('planner.health.popover_subtitle')}
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                {empHealth.issues.map((issue, idx) => (
+                                                    <div key={`${issue.code}-${idx}`} className="bg-white/90 dark:bg-slate-900/90 rounded-xl p-2.5 border border-slate-200/80 dark:border-slate-800 text-xs min-w-0">
+                                                        <p className="font-bold text-slate-900 dark:text-white leading-snug break-words">
+                                                            {isEn ? issue.titleEn : issue.titleEs}
+                                                        </p>
+                                                        <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 break-words">
+                                                            {isEn ? issue.detailEn : issue.detailEs}
+                                                        </p>
+                                                        {(issue.currentValue || issue.expectedValue) && issue.category !== 'email' && (
+                                                            <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10.5px] tabular-nums">
+                                                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold break-words">
+                                                                    {t('planner.health.toast_label')}: {issue.currentValue || '—'}
+                                                                </span>
+                                                                <ArrowRight size={10} className="text-slate-400 shrink-0" />
+                                                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 font-bold break-words">
+                                                                    {t('planner.health.simplify_label')}: {issue.expectedValue || '—'}
+                                                                </span>
+                                                            </div>
+                                                        )}
+                                                        {issue.suggestedEmail && (
+                                                            <p className="mt-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 select-all break-all">
+                                                                {t('planner.health.suggested_label')}: {issue.suggestedEmail}
+                                                            </p>
+                                                        )}
+                                                        <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 mt-1 break-words">
+                                                            <span className="text-slate-500 dark:text-slate-400 font-medium">
+                                                                {t('planner.health.action_label')}:{' '}
+                                                            </span>
+                                                            {isEn ? issue.actionEn : issue.actionEs}
+                                                        </p>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )
+                                })()}
+
                                 {/* ONE-TAP SEND & SHARE ACTIONS */}
                                 <div className="space-y-2">
                                     {onSendEmployeeSchedule && (
@@ -2040,7 +2237,7 @@ export function MobilePlannerView({
                                             type="button"
                                             disabled={isSendingThis || empWeekShifts.length === 0}
                                             onClick={() => onSendEmployeeSchedule(emp.id)}
-                                            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:opacity-95 disabled:opacity-50 text-white font-black text-xs uppercase tracking-wide shadow-sm active:scale-98 transition-all"
+                                            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-xs transition-colors"
                                         >
                                             {isSendingThis ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />}
                                             <span>{isSendingThis ? t('planner.mobile.sending_email') : t('planner.mobile.send_email_one')}</span>
@@ -2273,10 +2470,10 @@ export function MobilePlannerView({
                                         type="button"
                                         disabled={draftCount === 0 && totalShiftsCount === 0 && shifts.length === 0}
                                         onClick={() => { setIsSendHubOpen(false); onPublish(); }}
-                                        className={`w-full py-3.5 px-4 rounded-2xl text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-45 ${
+                                        className={`w-full py-3.5 px-4 rounded-xl text-white font-semibold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-45 ${
                                             draftCount > 0
-                                                ? 'bg-gradient-to-r from-indigo-600 to-purple-600'
-                                                : 'bg-gradient-to-r from-emerald-600 to-teal-600'
+                                                ? 'bg-blue-600 hover:bg-blue-700'
+                                                : 'bg-emerald-600 hover:bg-emerald-700'
                                         }`}
                                     >
                                         <Zap size={16} fill="currentColor" />
@@ -2290,7 +2487,7 @@ export function MobilePlannerView({
 
                                 <button
                                     type="button"
-                                    disabled={shifts.length === 0}
+                                    disabled={weekShifts.length === 0}
                                     onClick={() => { setIsSendHubOpen(false); handleShareTeamWhatsApp(); }}
                                     className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-black text-xs flex items-center justify-center gap-2 active:scale-98 transition-all"
                                 >
@@ -2300,7 +2497,7 @@ export function MobilePlannerView({
 
                                 <button
                                     type="button"
-                                    disabled={shifts.length === 0}
+                                    disabled={weekShifts.length === 0}
                                     onClick={() => {
                                         const txt = buildTeamScheduleText({
                                             storeName: formatStoreName(storeName || 'Tacos Gavilan'),

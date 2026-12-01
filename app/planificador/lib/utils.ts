@@ -475,19 +475,19 @@ export const formatTime12h = (isoString: string) => {
 export const stringToColor = (title: string) => {
     const t = (title || '').toLowerCase();
     // Check for Asst/Asistente FIRST before Manager to avoid "Asst Manager" being blue
-    if (t.includes('asst') || t.includes('assist') || t.includes('asistente')) return '#22c55e'; // Verde
-    if (t.includes('manager')) return '#3b82f6'; // Azul
-    if (t.includes('shift') || t.includes('leader') || t.includes('encargado')) return '#000000'; // Negro
-    if (t.includes('cashier') || t.includes('cajera')) return '#d946ef'; // Fuchsia-500 (Rosa muy claro/morado)
-    if (t.includes('cook') || t.includes('cocinero') || t.includes('prep') || t.includes('preparador') || t.includes('taquero') || t.includes('tortill')) return '#ef4444'; // Red-500 (Más claro que rojo oscuro para notar contraste)
+    if (t.includes('asst') || t.includes('assist') || t.includes('asistente')) return '#0d9488'; // Refined Teal
+    if (t.includes('manager')) return '#2563eb'; // Classic Cobalt
+    if (t.includes('shift') || t.includes('leader') || t.includes('encargado')) return '#334155'; // Architectural Slate
+    if (t.includes('cashier') || t.includes('cajera')) return '#7c3aed'; // Editorial Violet
+    if (t.includes('cook') || t.includes('cocinero') || t.includes('prep') || t.includes('preparador') || t.includes('taquero') || t.includes('tortill')) return '#c2410c'; // Warm Terracotta (distinct from red OT alerts)
 
-    // Fallback deterministic color
+    // Curated deterministic fallback palette (avoids harsh neon/low-contrast random hex)
+    const palette = ['#0284c7', '#059669', '#b45309', '#6d28d9', '#be185d', '#475569'];
     let hash = 0;
     for (let i = 0; i < t.length; i++) {
         hash = t.charCodeAt(i) + ((hash << 5) - hash);
     }
-    const c = (hash & 0x00FFFFFF).toString(16).toUpperCase();
-    return '#' + '00000'.substring(0, 6 - c.length) + c;
+    return palette[Math.abs(hash) % palette.length];
 }
 
 export const getRoleWeight = (title: string, shifts: any[] = []) => {

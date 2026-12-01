@@ -320,26 +320,29 @@ export function ShiftModal({
     if (!isOpen) return null
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-3 sm:p-4">
             <motion.div
-                initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                initial={{ opacity: 0, scale: 0.97, y: 8 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                transition={{ duration: 0.15 }}
-                className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-200 dark:border-slate-800 flex flex-col max-h-[92vh]"
+                exit={{ opacity: 0, scale: 0.97, y: 8 }}
+                transition={{ duration: 0.14 }}
+                className="bg-white dark:bg-[#0F172A] rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-200 dark:border-slate-800 flex flex-col max-h-[92vh]"
             >
                 {/* MODAL HEADER */}
-                <div className="px-5 py-3.5 border-b border-gray-100 dark:border-slate-800 flex justify-between items-center bg-gray-50/70 dark:bg-slate-800/40 shrink-0">
-                    <div className="flex items-center gap-2">
-                        <Calendar size={18} className="text-indigo-600 dark:text-indigo-400" />
-                        <h3 className="font-black text-base text-gray-900 dark:text-white">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-white dark:bg-[#0F172A] shrink-0">
+                    <div className="flex items-center gap-2.5">
+                        <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0">
+                            <Calendar size={16} />
+                        </div>
+                        <h3 className="font-semibold text-base text-slate-900 dark:text-white tracking-tight">
                             {initialData ? t('planner.modal_shift.edit_title') : t('planner.modal_shift.new_title')}
                         </h3>
                     </div>
                     <button
+                        type="button"
                         onClick={onClose}
-                        className="p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 transition-colors"
-                        aria-label="Cerrar modal"
+                        className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                        aria-label={t('planner.modal_shift.close_modal')}
                     >
                         <X size={18} />
                     </button>
@@ -348,15 +351,15 @@ export function ShiftModal({
                 {/* MODAL BODY (SCROLLABLE) */}
                 <div className="p-5 space-y-4 overflow-y-auto custom-scrollbar flex-1">
                     {/* Open Shift Checkbox */}
-                    <div className="flex items-center gap-2.5 bg-gray-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-gray-100 dark:border-slate-800">
+                    <div className="flex items-center gap-2.5 bg-slate-50 dark:bg-slate-900/70 px-3 py-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800">
                         <input
                             type="checkbox"
                             id="isOpenShift"
                             checked={isOpenShift}
                             onChange={(e) => setIsOpenShift(e.target.checked)}
-                            className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                            className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                         />
-                        <label htmlFor="isOpenShift" className="text-xs font-bold text-gray-700 dark:text-gray-300 select-none cursor-pointer">
+                        <label htmlFor="isOpenShift" className="text-xs font-medium text-slate-700 dark:text-slate-300 select-none cursor-pointer">
                             {t('planner.modal_shift.open_shift')}
                         </label>
                     </div>
@@ -364,13 +367,13 @@ export function ShiftModal({
                     {/* Employee Selector */}
                     {!isOpenShift && (
                         <div>
-                            <label className="block text-xs font-black text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                                 {t('planner.modal_shift.employee')}
                             </label>
                             <select
                                 value={empId}
                                 onChange={(e) => setEmpId(e.target.value)}
-                                className="w-full p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer shadow-2xs"
+                                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
                             >
                                 <option value="">{t('planner.modal_shift.select_employee')}</option>
                                 {employees.map((e: any) => (
@@ -384,13 +387,13 @@ export function ShiftModal({
 
                     {/* Job Role Selector */}
                     <div>
-                        <label className="block text-xs font-black text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                             {t('planner.modal_shift.role')}
                         </label>
                         <select
                             value={jobId}
                             onChange={(e) => setJobId(e.target.value)}
-                            className="w-full p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer shadow-2xs"
+                            className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
                         >
                             {availableJobs.map((j: any) => (
                                 <option key={j.id} value={j.id}>{j.title}</option>
@@ -400,9 +403,9 @@ export function ShiftModal({
 
                     {/* Existing Split-Shift Context Banner */}
                     {currentDayExistingShifts.length > 0 && (
-                        <div className="px-3 py-2 rounded-xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 flex items-center gap-2">
-                            <Clock size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                            <span>
+                        <div className="px-3 py-2 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/60 text-xs font-medium text-blue-800 dark:text-blue-200 flex items-center gap-2">
+                            <Clock size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                            <span className="tabular-nums">
                                 {t('planner.modal_shift.existing_day_shifts_banner').replace(
                                     '{shifts}',
                                     currentDayExistingShifts.map((s: any) => `${formatTime12h(s.start_time)} - ${formatTime12h(s.end_time)}`).join(', ')
@@ -414,27 +417,25 @@ export function ShiftModal({
                     {/* Time Pickers (Start / End) */}
                     <div className="grid grid-cols-2 gap-3">
                         <div>
-                            <label className="block text-xs font-black text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                                <Clock size={12} className="text-indigo-500" />
-                                <span>{t('planner.modal_shift.start')}</span>
+                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                                {t('planner.modal_shift.start')}
                             </label>
                             <input
                                 type="time"
                                 value={startTime}
                                 onChange={(e) => setStartTime(e.target.value)}
-                                className="w-full p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-bold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-2xs"
+                                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                             />
                         </div>
                         <div>
-                            <label className="block text-xs font-black text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                                <Clock size={12} className="text-indigo-500" />
-                                <span>{t('planner.modal_shift.end')}</span>
+                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                                {t('planner.modal_shift.end')}
                             </label>
                             <input
                                 type="time"
                                 value={endTime}
                                 onChange={(e) => setEndTime(e.target.value)}
-                                className="w-full p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-bold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-2xs"
+                                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                             />
                         </div>
                     </div>
@@ -442,10 +443,10 @@ export function ShiftModal({
                     {/* MULTI-DAY BATCH ASSIGNMENT SECTION */}
                     <div className="pt-1">
                         <div className="flex items-center justify-between mb-2">
-                            <label className="block text-xs font-black text-gray-700 dark:text-slate-300 uppercase tracking-wider">
+                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
                                 {t('planner.modal_shift.assign_days')}
                             </label>
-                            <span className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-800">
+                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 tabular-nums">
                                 {selectedDayDates.length} {language === 'en'
                                     ? (selectedDayDates.length === 1 ? 'day' : 'days')
                                     : (selectedDayDates.length === 1 ? 'día' : 'días')}
@@ -453,7 +454,7 @@ export function ShiftModal({
                         </div>
 
                         {/* 7-DAY PILL TOGGLES */}
-                        <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+                        <div className="grid grid-cols-7 gap-1.5">
                             {computedWeekDays.map((dayDate) => {
                                 const dStr = formatDateISO(dayDate)
                                 const isSelected = selectedDayDates.includes(dStr)
@@ -468,10 +469,10 @@ export function ShiftModal({
                                         key={dStr}
                                         type="button"
                                         onClick={() => toggleDay(dStr)}
-                                        className={`flex flex-col items-center py-2 px-1 rounded-xl transition-all border text-center relative select-none active:scale-95 cursor-pointer ${
+                                        className={`flex flex-col items-center py-2 px-1 rounded-lg transition-colors border text-center relative select-none cursor-pointer ${
                                             isSelected
-                                                ? 'bg-gradient-to-b from-indigo-600 to-indigo-700 text-white border-indigo-600 shadow-md shadow-indigo-300 dark:shadow-none font-black scale-[1.02]'
-                                                : 'bg-gray-50 dark:bg-slate-800/80 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-700'
+                                                ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600 font-semibold'
+                                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-slate-300'
                                         }`}
                                     >
                                         {hasExistingShift && (
@@ -480,69 +481,70 @@ export function ShiftModal({
                                                 title={t('planner.modal_shift.already_has_shift_tip')}
                                             />
                                         )}
-                                        <span className="text-[9px] uppercase font-bold tracking-tight opacity-90">{dayName}</span>
-                                        <span className="text-sm font-black leading-none mt-0.5">{dayNum}</span>
+                                        <span className="text-[10px] uppercase font-medium tracking-tight opacity-80">{dayName}</span>
+                                        <span className="text-sm font-semibold tabular-nums leading-none mt-1">{dayNum}</span>
                                     </button>
                                 )
                             })}
                         </div>
 
                         {/* SHORTCUT PILLS */}
-                        <div className="flex items-center gap-1.5 mt-2 overflow-x-auto no-scrollbar pt-0.5">
+                        <div className="flex items-center gap-1.5 mt-2.5 overflow-x-auto no-scrollbar">
                             <button
                                 type="button"
                                 onClick={selectWeekdays}
-                                className="px-2 py-1 bg-gray-100 dark:bg-slate-800 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-700 text-gray-600 dark:text-slate-300 rounded-lg text-[10px] font-bold border border-gray-200 dark:border-slate-700 transition-colors"
+                                className="px-2.5 py-1 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
                             >
                                 {t('planner.modal_shift.weekdays')}
                             </button>
                             <button
                                 type="button"
                                 onClick={selectWeekend}
-                                className="px-2 py-1 bg-gray-100 dark:bg-slate-800 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-700 text-gray-600 dark:text-slate-300 rounded-lg text-[10px] font-bold border border-gray-200 dark:border-slate-700 transition-colors"
+                                className="px-2.5 py-1 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
                             >
                                 {t('planner.modal_shift.weekend')}
                             </button>
                             <button
                                 type="button"
                                 onClick={selectAllWeek}
-                                className="px-2 py-1 bg-gray-100 dark:bg-slate-800 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-700 text-gray-600 dark:text-slate-300 rounded-lg text-[10px] font-bold border border-gray-200 dark:border-slate-700 transition-colors"
+                                className="px-2.5 py-1 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
                             >
                                 {t('planner.modal_shift.all_week')}
                             </button>
                             <button
                                 type="button"
                                 onClick={resetToDefaultDay}
-                                className="px-2 py-1 text-gray-400 dark:text-slate-500 hover:text-gray-700 dark:hover:text-slate-300 rounded-lg text-[10px] font-bold transition-colors ml-auto"
+                                className="px-2 py-1 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 rounded-md text-[11px] font-medium transition-colors ml-auto cursor-pointer"
                             >
-                                Reset
+                                {language === 'en' ? 'Reset' : 'Restablecer'}
                             </button>
                         </div>
                     </div>
 
                     {/* Notes Textarea */}
                     <div>
-                        <label className="block text-xs font-black text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                             {t('planner.modal_shift.notes')}
                         </label>
                         <textarea
                             rows={2}
                             value={notes}
                             onChange={(e) => setNotes(e.target.value)}
-                            className="w-full p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-2xs resize-none"
+                            className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 resize-none"
                             placeholder={t('planner.modal_shift.notes_placeholder')}
                         />
                     </div>
                 </div>
 
                 {/* MODAL FOOTER */}
-                <div className="p-4 bg-gray-50/70 dark:bg-slate-800/40 border-t border-gray-100 dark:border-slate-800 flex justify-between items-center shrink-0">
+                <div className="px-5 py-3.5 bg-slate-50 dark:bg-[#111827] border-t border-slate-200 dark:border-slate-800 flex justify-between items-center shrink-0">
                     {initialData ? (
                         <button
-                            onClick={() => { onDelete(initialData.id); onClose(); }}
-                            className="text-red-500 hover:text-red-600 p-2 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 active:scale-95 transition-all"
+                            type="button"
+                            onClick={() => { onDelete(initialData.id); onClose() }}
+                            className="h-9 px-3 text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                         >
-                            <Trash2 size={16} />
+                            <Trash2 size={15} />
                             <span>{t('planner.modal_shift.delete')}</span>
                         </button>
                     ) : (
@@ -551,14 +553,16 @@ export function ShiftModal({
 
                     <div className="flex items-center gap-2">
                         <button
+                            type="button"
                             onClick={onClose}
-                            className="px-4 py-2 text-xs sm:text-sm font-bold text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-xl active:scale-95 transition-all"
+                            className="h-9 px-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
                         >
                             {t('planner.modal_shift.cancel')}
                         </button>
                         <button
+                            type="button"
                             onClick={handleSubmit}
-                            className="px-4 py-2 text-xs sm:text-sm font-black text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-lg shadow-indigo-200 dark:shadow-none active:scale-95 transition-all flex items-center gap-1.5"
+                            className="h-9 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
                         >
                             <span>
                                 {selectedDayDates.length > 1

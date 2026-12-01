@@ -1,6 +1,6 @@
 /**
  * @module app/planificador/components/BudgetTool
- * @description Sticky weekly and daily budget bar for the schedule planner in Tacos Gavilan.
+ * @description Elevated light-mode docked weekly and daily budget ledger for the schedule planner in Tacos Gavilan.
  * Displays hours, scheduled labor cost, actual Toast labor cost, sales projections (with static manual lock 🔒),
  * and labor cost percentage vs corporate targets.
  *
@@ -13,13 +13,17 @@
  *
  * @dataFlow
  * Toast net sales + Intelligence v3.1 projections + `/api/projections/override` -> BudgetTool -> UI indicators & warnings
+ *
+ * @notes
+ * - [2026-11-30] Refined to a bright, elevated cool-slate financial dock (`#F1F5F9` / `#F8FAFC` with crisp 2px cobalt top hairline
+ *   and soft upward elevation shadow) so it stands out unmistakably from the pure-white schedule table while staying 100% light & airy.
  */
 
 'use client'
 
 import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { ChevronDown, RefreshCw, Brain, Lock, Loader2 } from 'lucide-react'
-import { addDays, formatDateISO, toast } from '../lib/utils'
+import { addCalendarDaysISO, formatDateISO, getBusinessTodayISO, laWallClockToDate, toast } from '../lib/utils'
 import { useLanguage } from '@/lib/i18n'
 
 export function BudgetTool({
@@ -40,25 +44,23 @@ export function BudgetTool({
     isExternalLoading,
     onShowSalesDetail,
     canEdit = true,
+    scrollContainerRef,
+    syncScrollFromRef,
+    scrollbarGutterPx = 0,
 }: any) {
-    const { t } = useLanguage()
+    const { t, language } = useLanguage()
     const [isOpen, setIsOpen] = useState(true)
     const [isSyncing, setIsSyncing] = useState(false)
     const [editingDrafts, setEditingDrafts] = useState<Record<string, string>>({})
     const hasAutoSynced = useRef(false)
 
-    // --- BUSINESS DATE AWARENESS ---
-    const getBusinessDate = () => {
-        const now = new Date()
-        const laTime = new Date(now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }))
-        if (laTime.getHours() < 6) {
-            laTime.setDate(laTime.getDate() - 1)
+    // Keep BudgetTool scrollLeft aligned when re-expanding while the schedule table is scrolled horizontally
+    useEffect(() => {
+        if (!isOpen) return
+        if (scrollContainerRef?.current && syncScrollFromRef?.current) {
+            scrollContainerRef.current.scrollLeft = syncScrollFromRef.current.scrollLeft
         }
-        const y = laTime.getFullYear()
-        const m = String(laTime.getMonth() + 1).padStart(2, 0 as any)
-        const d = String(laTime.getDate()).padStart(2, 0 as any)
-        return `${y}-${m}-${d}`
-    }
+    }, [isOpen, scrollContainerRef, syncScrollFromRef])
 
     const handleSync = async () => {
         if (!onRefresh || isSyncing) return
@@ -74,7 +76,7 @@ export function BudgetTool({
 
     useEffect(() => {
         if (!storeId) return
-        const businessToday = getBusinessDate()
+        const businessToday = getBusinessTodayISO()
         const currentSales = actuals?.[businessToday]?.sales || 0
         if (!hasAutoSynced.current && currentSales === 0) {
             hasAutoSynced.current = true
@@ -134,9 +136,10 @@ export function BudgetTool({
     }
 
     const dailyData = useMemo(() => {
-        const days = Array.from({ length: 7 }, (_, i) => {
-            const date = addDays(weekStart, i)
-            const dateStr = formatDateISO(date)
+        const startISO = formatDateISO(weekStart)
+        return Array.from({ length: 7 }, (_, i) => {
+            const dateStr = addCalendarDaysISO(startISO, i)
+            const date = laWallClockToDate(dateStr, 12, 0)
             const effectiveRaw = dateStr in editingDrafts ? editingDrafts[dateStr] : (projections[dateStr] || '0')
             const salesProj = parseFloat(effectiveRaw || '0') || 0
             const salesAct = actuals?.[dateStr]?.sales || 0
@@ -159,7 +162,6 @@ export function BudgetTool({
                 isBurnRate
             }
         })
-        return days
     }, [weekStart, projections, editingDrafts, laborStats, actuals])
 
     const hoursSched = dailyData.reduce((a, d) => a + d.hoursSched, 0)
@@ -172,190 +174,334 @@ export function BudgetTool({
     const laborPctAct = salesAct > 0 ? (costAct / salesAct) * 100 : (salesProj > 0 ? (costAct / salesProj) * 100 : 0)
     const totals = { hoursSched, hoursAct, costSched, costAct, salesProj, salesAct, laborPctProj, laborPctAct }
 
-    const fmtHrs = (n: number) => n > 0 ? `${n.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}h` : '-'
-    const fmtMoney = (n: number) => n > 0 ? `$${Math.round(n).toLocaleString('en-US')}` : '-'
-    const fmtPct = (n: number) => n > 0 ? `${n.toFixed(1)}%` : '-'
-    const getPctColor = (val: number, isBurn = false) => {
-        if (isBurn) return 'bg-amber-100 text-amber-700 border-amber-300'
-        if (val > 21.5) return 'bg-red-100 text-red-700 border-red-300'
-        return 'bg-emerald-100 text-emerald-700 border-emerald-300'
+    const fmtHrs = (n: number) => (n > 0 ? `${n.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}h` : '–')
+    const fmtMoney = (n: number) => (n > 0 ? `$${Math.round(n).toLocaleString('en-US')}` : '–')
+    const fmtPct = (n: number) => (n > 0 ? `${n.toFixed(1)}%` : '–')
+    const getPctBadge = (val: number, isBurn = false) => {
+        if (isBurn) return 'bg-amber-100/80 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300/80 dark:border-amber-800/70'
+        if (val > 21.5) return 'bg-rose-100/80 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-300/80 dark:border-rose-800/70'
+        return 'bg-emerald-100/80 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300/80 dark:border-emerald-800/70'
     }
 
+    const isEn = language === 'en'
+    const todayISO = getBusinessTodayISO()
+
     return (
-        <div className="sticky bottom-4 z-40 mx-4 rounded-xl rounded-t-lg bg-gray-50/98 dark:bg-slate-900/98 backdrop-blur-md border-x border-b border-t-4 border-gray-200 border-t-indigo-500 dark:border-slate-600 dark:border-t-indigo-500 shadow-[0_0_70px_20px_rgba(0,0,0,0.65)] dark:shadow-[0_0_80px_20px_rgba(0,0,0,0.95)] font-sans text-xs ring-1 ring-black/5 dark:ring-white/10 transition-all duration-500">
-            <div
-                onClick={() => setIsOpen(!isOpen)}
-                className="absolute -top-8 left-1/2 -translate-x-1/2 w-32 h-8 bg-indigo-500 dark:bg-indigo-600 rounded-t-lg cursor-pointer flex items-center justify-center gap-1.5 shadow-lg hover:bg-indigo-600 dark:hover:bg-indigo-500 transition-all z-50 ring-1 ring-black/5"
-            >
-                <div className="absolute inset-0 -top-4" />
-                <span className="text-[10px] sm:text-xs font-bold text-white uppercase tracking-wider text-shadow-sm">Budget Tool</span>
-                <ChevronDown size={14} className={`text-indigo-100 transition-transform duration-300 ${isOpen ? 'rotate-180' : ''}`} />
-            </div>
+        <section className="shrink-0 bg-[#F1F5F9] dark:bg-[#0F172A] text-slate-800 dark:text-slate-100 border-t-2 border-t-blue-600/85 dark:border-t-blue-500 z-30 shadow-[0_-10px_28px_-8px_rgba(15,23,42,0.16)] dark:shadow-[0_-10px_28px_-8px_rgba(0,0,0,0.55)]">
+            {/* Compact Always-Visible Light Slate Dock Header (38px) */}
+            <div className="h-[38px] px-3 bg-[#E2E8F0]/75 dark:bg-[#162033] border-b border-slate-300/80 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 shrink-0">
+                    <button
+                        type="button"
+                        onClick={() => setIsOpen(!isOpen)}
+                        className="h-6 px-2.5 inline-flex items-center gap-1.5 rounded-md bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300/90 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+                    >
+                        <ChevronDown
+                            size={13}
+                            className={`text-slate-500 dark:text-slate-300 transition-transform duration-200 ${isOpen ? '' : 'rotate-180'}`}
+                        />
+                        <span className="uppercase tracking-wider text-[11px] font-semibold">
+                            {isEn ? 'Weekly Budget' : 'Presupuesto Semanal'}
+                        </span>
+                    </button>
 
-            <div className={`transition-all duration-300 overflow-hidden ${isOpen ? 'max-h-[500px] opacity-100' : 'max-h-0 opacity-0'}`}>
-                <div className="grid grid-cols-[300px_repeat(7,1fr)] min-w-[1200px]">
-                    <div className="bg-gray-100 dark:bg-slate-900/80 flex flex-col border-r border-gray-300 dark:border-slate-700 sticky left-0 z-20 shadow-[4px_0_10px_-4px_rgba(0,0,0,0.1)] dark:shadow-[4px_0_10px_-4px_rgba(0,0,0,0.5)]">
-                        <div className="h-11 flex items-center justify-between px-4 border-b border-gray-200 dark:border-slate-800">
-                            <span className="font-bold text-gray-700 dark:text-slate-200 uppercase tracking-wide text-sm">Hours</span>
-                            <div className="flex gap-2 text-sm">
-                                <span className="text-blue-600 font-bold">{fmtHrs(totals.hoursSched)}</span>
-                                <span className={`font-bold ${totals.hoursAct > totals.hoursSched ? 'text-red-500' : 'text-emerald-600'}`}>{fmtHrs(totals.hoursAct)}</span>
-                            </div>
-                        </div>
-                        <div className="h-11 flex items-center justify-between px-4 border-b border-gray-200 dark:border-slate-800">
-                            <span className="font-bold text-gray-700 dark:text-slate-200 uppercase tracking-wide text-sm">Labor $</span>
-                            <div className="flex gap-2 text-sm">
-                                <span className="text-blue-600 font-bold">{fmtMoney(totals.costSched)}</span>
-                                <span className={`font-bold ${totals.costAct > totals.costSched ? 'text-red-500' : 'text-emerald-600'}`}>{fmtMoney(totals.costAct)}</span>
-                            </div>
-                        </div>
-                        <div className="h-11 flex items-center justify-between px-4 border-b border-gray-200 dark:border-slate-800">
-                            <div className="flex items-center gap-2">
-                                <span className="font-bold text-gray-700 dark:text-slate-200 uppercase tracking-wide text-sm">Sales</span>
-                                <div className="flex gap-1">
-                                    <button
-                                        type="button"
-                                        onClick={(e) => { e.stopPropagation(); handleSync(); }}
-                                        disabled={isSyncing || isExternalLoading}
-                                        title="Actualizar Ventas Reales (Toast)"
-                                        className={`p-1 rounded hover:bg-gray-200 dark:hover:bg-slate-800 ${(isSyncing || isExternalLoading) ? 'text-indigo-500' : 'text-gray-400'}`}
-                                    >
-                                        <RefreshCw size={14} className={isSyncing ? 'animate-spin' : ''} />
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={(e) => { e.stopPropagation(); onCalculateProjections && onCalculateProjections(); }}
-                                        disabled={isExternalLoading}
-                                        title="Recalcular Proyecciones Automáticas (respeta días con candado 🔒)"
-                                        className={`p-1 rounded hover:bg-gray-200 dark:hover:bg-slate-800 ${isExternalLoading ? 'text-purple-500' : 'text-gray-400'}`}
-                                    >
-                                        <Brain size={14} className={isExternalLoading ? 'animate-pulse' : ''} />
-                                    </button>
-                                </div>
-                            </div>
-                            <div className="flex gap-2 text-sm">
-                                <span className="text-blue-600 font-bold">{fmtMoney(totals.salesProj)}</span>
-                                <span className={`font-bold ${totals.salesAct < totals.salesProj ? 'text-red-500' : 'text-emerald-600'}`}>{fmtMoney(totals.salesAct)}</span>
-                            </div>
-                        </div>
-                        <div className="h-11 flex items-center justify-between px-4">
-                            <span className="font-bold text-gray-700 dark:text-slate-200 uppercase tracking-wide text-sm">Labor %</span>
-                            <div className="flex gap-2 text-sm items-center">
-                                <span className="text-blue-600 font-bold">{fmtPct(totals.laborPctProj)}</span>
-                                <span className={`px-2 py-0.5 rounded border font-bold ${getPctColor(totals.laborPctAct)}`}>{fmtPct(totals.laborPctAct)}</span>
-                            </div>
-                        </div>
-                    </div>
+                    <div className="h-3.5 w-px bg-slate-300 dark:bg-slate-700" />
 
-                    {dailyData.map(day => {
-                        const overrideMeta = projectionOverrides?.[day.dateStr]
-                        const isManualLocked = Boolean(overrideMeta?.manual)
-                        const isSavingThisDay = savingProjectionDate === day.dateStr
-                        const isEditingThisDay = day.dateStr in editingDrafts
-                        const displayValue = isEditingThisDay
-                            ? editingDrafts[day.dateStr]
-                            : (projections[day.dateStr] !== undefined && projections[day.dateStr] !== ''
-                                ? Math.round(Number(projections[day.dateStr])).toLocaleString('en-US')
-                                : '')
+                    <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); handleSync() }}
+                        disabled={isSyncing || isExternalLoading}
+                        title={isEn ? 'Refresh Actual Toast Sales' : 'Actualizar Ventas Reales (Toast)'}
+                        className={`p-1 rounded bg-white/80 dark:bg-slate-800/80 border border-slate-300/70 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer ${
+                            isSyncing || isExternalLoading ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
+                        }`}
+                    >
+                        <RefreshCw size={12} className={isSyncing ? 'animate-spin' : ''} />
+                    </button>
 
-                        const lockTip = isManualLocked
-                            ? t('planner.mobile.projection_locked_tip').replace('${base}', `$${Math.round(Number(overrideMeta?.aiBaseSales || 0)).toLocaleString('en-US')}`)
-                            : t('planner.mobile.projection_edit_prompt')
+                    <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); onCalculateProjections && onCalculateProjections() }}
+                        disabled={isExternalLoading}
+                        title={isEn ? 'Recalculate automatic projections (respects 🔒 locked days)' : 'Recalcular proyecciones automáticas (respeta días con candado 🔒)'}
+                        className={`p-1 rounded bg-white/80 dark:bg-slate-800/80 border border-slate-300/70 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer ${
+                            isExternalLoading ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
+                        }`}
+                    >
+                        <Brain size={12} className={isExternalLoading ? 'animate-pulse' : ''} />
+                    </button>
+                </div>
 
-                        return (
-                            <div
-                                key={day.dateStr}
-                                title="Ver Detalle de Ventas"
-                                onClick={() => onShowSalesDetail && onShowSalesDetail(day.dateStr)}
-                                className="flex flex-col text-center border-r border-gray-200 dark:border-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 transition-all cursor-pointer group"
-                            >
-                                <div className="h-11 border-b border-gray-100 dark:border-slate-800 grid grid-cols-2 items-center px-1">
-                                    <span className="text-blue-600 font-bold text-right pr-1 text-sm">{day.hoursSched > 0 ? day.hoursSched.toFixed(1) : '-'}</span>
-                                    <span className={`font-bold text-left pl-1 text-sm ${day.hoursAct > day.hoursSched ? 'text-red-500' : 'text-emerald-600'}`}>{day.hoursAct > 0 ? day.hoursAct.toFixed(1) : '-'}</span>
-                                </div>
-                                <div className="h-11 border-b border-gray-100 dark:border-slate-800 grid grid-cols-2 items-center px-1 bg-indigo-50/10 dark:bg-indigo-900/5 group-hover:bg-indigo-100/30">
-                                    <span className="text-blue-600 font-bold text-right pr-1 text-sm">{fmtMoney(day.costSched)}</span>
-                                    <span className={`font-bold text-left pl-1 text-sm ${day.costAct > day.costSched ? 'text-red-500' : 'text-emerald-600'}`}>{fmtMoney(day.costAct)}</span>
-                                </div>
-                                <div className="h-11 border-b border-gray-100 dark:border-slate-800 grid grid-cols-2 items-center px-1">
-                                    <div
-                                        onClick={(e) => e.stopPropagation()}
-                                        className={`flex items-center justify-end gap-0.5 h-7 rounded px-1 transition-colors ${
-                                            isManualLocked
-                                                ? 'bg-amber-50/90 dark:bg-amber-950/35 ring-1 ring-amber-300/70 dark:ring-amber-700/60'
-                                                : 'hover:bg-white/70 dark:hover:bg-slate-700/50'
-                                        }`}
-                                        title={lockTip}
-                                    >
-                                        {isSavingThisDay ? (
-                                            <Loader2 size={11} className="animate-spin text-indigo-500 shrink-0" />
-                                        ) : isManualLocked && canEdit ? (
-                                            <button
-                                                type="button"
-                                                onClick={(e) => handleUnlockDay(e, day.dateStr)}
-                                                title={lockTip}
-                                                className="p-0.5 rounded text-amber-600 hover:text-amber-800 hover:bg-amber-200/60 dark:text-amber-400 dark:hover:bg-amber-900/50 transition-colors shrink-0 cursor-pointer"
-                                            >
-                                                <Lock size={11} />
-                                            </button>
-                                        ) : isManualLocked ? (
-                                            <Lock size={11} className="text-amber-600 dark:text-amber-400 shrink-0" />
-                                        ) : null}
+                {/* Collapsed KPI Summary + Clear Legend */}
+                <div className="flex items-center gap-4 text-xs tabular-nums overflow-x-auto no-scrollbar">
+                    {!isOpen && (
+                        <>
+                            <div className="hidden md:flex items-center gap-1.5 shrink-0">
+                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{isEn ? 'Hours' : 'Horas'}:</span>
+                                <span className="font-semibold text-blue-700 dark:text-blue-400">{fmtHrs(totals.hoursSched)}</span>
+                                <span className="text-slate-400">/</span>
+                                <span className={`font-semibold ${totals.hoursAct > totals.hoursSched ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                                    {fmtHrs(totals.hoursAct)}
+                                </span>
+                            </div>
 
-                                        <input
-                                            disabled={!canEdit || isSavingThisDay}
-                                            className={`h-full bg-transparent text-right outline-none w-full min-w-0 text-sm font-bold ${
-                                                isManualLocked
-                                                    ? 'text-amber-700 dark:text-amber-300 focus:text-amber-900'
-                                                    : 'text-blue-600 dark:text-blue-400 focus:text-blue-800'
-                                            }`}
-                                            placeholder="-"
-                                            value={displayValue}
-                                            onFocus={() => {
-                                                const raw = projections[day.dateStr] ? String(Math.round(Number(projections[day.dateStr]))) : ''
-                                                setEditingDrafts(prev => ({ ...prev, [day.dateStr]: raw }))
-                                            }}
-                                            onChange={e => {
-                                                const val = e.target.value.replace(/[^0-9]/g, '')
-                                                setEditingDrafts(prev => ({ ...prev, [day.dateStr]: val }))
-                                            }}
-                                            onBlur={() => commitManualEdit(day.dateStr)}
-                                            onKeyDown={e => {
-                                                if (e.key === 'Enter') {
-                                                    e.preventDefault()
-                                                    ;(e.currentTarget as HTMLInputElement).blur()
-                                                } else if (e.key === 'Escape') {
-                                                    setEditingDrafts(prev => {
-                                                        const copy = { ...prev }
-                                                        delete copy[day.dateStr]
-                                                        return copy
-                                                    })
-                                                    ;(e.currentTarget as HTMLInputElement).blur()
-                                                }
-                                            }}
-                                        />
-                                    </div>
-                                    <span
-                                        className={`font-bold text-left pl-1 cursor-pointer text-xs ${day.salesAct < day.salesProj ? 'text-red-500' : 'text-emerald-600'}`}
-                                    >
-                                        {day.salesAct > 0 ? fmtMoney(day.salesAct) : '-'}
+                            <div className="hidden lg:flex items-center gap-1.5 shrink-0">
+                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Labor:</span>
+                                <span className="font-semibold text-blue-700 dark:text-blue-400">{fmtMoney(totals.costSched)}</span>
+                                <span className="text-slate-400">/</span>
+                                <span className={`font-semibold ${totals.costAct > totals.costSched ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                                    {fmtMoney(totals.costAct)}
+                                </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{isEn ? 'Sales' : 'Ventas'}:</span>
+                                <span className="font-semibold text-blue-700 dark:text-blue-400">{fmtMoney(totals.salesProj)}</span>
+                                <span className="text-slate-400">/</span>
+                                <span className={`font-semibold ${totals.salesAct < totals.salesProj ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                                    {fmtMoney(totals.salesAct)}
+                                </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Labor %:</span>
+                                <span className={`font-semibold ${totals.laborPctProj > 21.5 ? 'text-rose-600 dark:text-rose-400' : 'text-blue-700 dark:text-blue-400'}`}>
+                                    {fmtPct(totals.laborPctProj)}
+                                </span>
+                                {totals.laborPctAct > 0 && (
+                                    <span className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold leading-none ${getPctBadge(totals.laborPctAct)}`}>
+                                        {totals.laborPctAct.toFixed(1)}%
                                     </span>
-                                </div>
-                                <div className="h-11 grid grid-cols-2 items-center px-1">
-                                    <span className={`text-right pr-1 text-sm font-bold ${day.laborPctProj > 21.5 ? 'text-red-500' : 'text-blue-600'}`}>{fmtPct(day.laborPctProj)}</span>
-                                    <div className="text-left pl-1">
-                                        {day.laborPctAct > 0 && (
-                                            <span className={`px-1.5 py-0.5 rounded border text-xs font-bold ${getPctColor(day.laborPctAct, day.isBurnRate)}`}>
-                                                {day.laborPctAct.toFixed(1)}%
-                                            </span>
-                                        )}
-                                    </div>
-                                </div>
+                                )}
                             </div>
-                        )
-                    })}
+                        </>
+                    )}
+
+                    {/* Legend */}
+                    <div className={`flex items-center gap-3.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 shrink-0 select-none ${!isOpen ? 'pl-3 ml-1 border-l border-slate-300 dark:border-slate-700' : ''}`}>
+                        <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-blue-600 dark:bg-blue-400" />
+                            {isEn ? 'Scheduled / Projected' : 'Programado / Proyectado'}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                            {isEn ? 'Actual (Toast)' : 'Real (Toast)'}
+                        </span>
+                    </div>
                 </div>
             </div>
-        </div>
+
+            {/* Expandable Pixel-Aligned Cool-Slate Financial Ledger (matches table 252px + 7 equal cols + scrollbar gutter) */}
+            {isOpen && (
+                <div style={scrollbarGutterPx > 0 ? { paddingRight: scrollbarGutterPx } : undefined}>
+                    <div ref={scrollContainerRef} className="overflow-x-hidden">
+                        <div className="grid grid-cols-[252px_repeat(7,minmax(0,1fr))] min-w-[1160px] text-xs tabular-nums">
+                        {/* Left Labels & Weekly Totals Column (Distinct soft-slate tint) */}
+                        <div className="bg-[#E8EEF5] dark:bg-[#111A2E] flex flex-col border-r-2 border-slate-300/90 dark:border-slate-700 sticky left-0 z-20 shadow-[2px_0_8px_-4px_rgba(15,23,42,0.1)]">
+                            <div className="h-[34px] flex items-center justify-between px-3 border-b border-slate-300/60 dark:border-slate-800">
+                                <span className="font-semibold text-slate-600 dark:text-slate-300 text-[11px] uppercase tracking-wider">
+                                    {isEn ? 'Hours' : 'Horas'}
+                                </span>
+                                <div className="flex items-center gap-2 text-xs">
+                                    <span className="text-blue-700 dark:text-blue-400 font-semibold">{fmtHrs(totals.hoursSched)}</span>
+                                    <span className={`font-semibold ${totals.hoursAct > totals.hoursSched ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                                        {fmtHrs(totals.hoursAct)}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className="h-[34px] flex items-center justify-between px-3 border-b border-slate-300/60 dark:border-slate-800 bg-[#F1F5F9]/80 dark:bg-slate-900/50">
+                                <span className="font-semibold text-slate-600 dark:text-slate-300 text-[11px] uppercase tracking-wider">
+                                    Labor $
+                                </span>
+                                <div className="flex items-center gap-2 text-xs">
+                                    <span className="text-blue-700 dark:text-blue-400 font-semibold">{fmtMoney(totals.costSched)}</span>
+                                    <span className={`font-semibold ${totals.costAct > totals.costSched ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                                        {fmtMoney(totals.costAct)}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className="h-[34px] flex items-center justify-between px-3 border-b border-slate-300/60 dark:border-slate-800">
+                                <span className="font-semibold text-slate-600 dark:text-slate-300 text-[11px] uppercase tracking-wider">
+                                    {isEn ? 'Sales' : 'Ventas'}
+                                </span>
+                                <div className="flex items-center gap-2 text-xs">
+                                    <span className="text-blue-700 dark:text-blue-400 font-semibold">{fmtMoney(totals.salesProj)}</span>
+                                    <span className={`font-semibold ${totals.salesAct < totals.salesProj ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                                        {fmtMoney(totals.salesAct)}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className="h-[34px] flex items-center justify-between px-3 bg-[#E2E8F0]/70 dark:bg-slate-900/80">
+                                <span className="font-bold text-slate-700 dark:text-slate-200 text-[11px] uppercase tracking-wider">
+                                    Labor %
+                                </span>
+                                <div className="flex items-center gap-1.5 text-xs">
+                                    <span className={`font-bold ${totals.laborPctProj > 21.5 ? 'text-rose-600 dark:text-rose-400' : 'text-blue-700 dark:text-blue-400'}`}>
+                                        {fmtPct(totals.laborPctProj)}
+                                    </span>
+                                    <span className={`px-1.5 py-px rounded border text-[11px] font-bold leading-tight ${getPctBadge(totals.laborPctAct)}`}>
+                                        {fmtPct(totals.laborPctAct)}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* 7 Daily Columns */}
+                        {dailyData.map((day, idx) => {
+                            const isToday = day.dateStr === todayISO
+                            const overrideMeta = projectionOverrides?.[day.dateStr]
+                            const isManualLocked = Boolean(overrideMeta?.manual)
+                            const isSavingThisDay = savingProjectionDate === day.dateStr
+                            const isEditingThisDay = day.dateStr in editingDrafts
+                            const displayValue = isEditingThisDay
+                                ? editingDrafts[day.dateStr]
+                                : (projections[day.dateStr] !== undefined && projections[day.dateStr] !== ''
+                                    ? Math.round(Number(projections[day.dateStr])).toLocaleString('en-US')
+                                    : '')
+
+                            const lockTip = isManualLocked
+                                ? t('planner.mobile.projection_locked_tip').replace('${base}', `$${Math.round(Number(overrideMeta?.aiBaseSales || 0)).toLocaleString('en-US')}`)
+                                : t('planner.mobile.projection_edit_prompt')
+
+                            return (
+                                <div
+                                    key={day.dateStr}
+                                    title={isEn ? 'View Hourly Sales Detail' : 'Ver Detalle de Ventas por Hora'}
+                                    onClick={() => onShowSalesDetail && onShowSalesDetail(day.dateStr)}
+                                    className={`flex flex-col border-r hover:bg-blue-50/90 dark:hover:bg-blue-950/40 transition-colors cursor-pointer group ${
+                                        isToday
+                                            ? 'bg-blue-50/85 dark:bg-blue-950/35 border-r-blue-200/90 dark:border-r-blue-800/70 shadow-[inset_1px_0_0_rgba(37,99,235,0.22),inset_-1px_0_0_rgba(37,99,235,0.22)]'
+                                            : idx >= 5
+                                                ? 'bg-[#E9EFF6]/60 dark:bg-slate-900/60 border-slate-300/70 dark:border-slate-800'
+                                                : 'bg-[#F4F7FA] dark:bg-[#0F172A] border-slate-300/70 dark:border-slate-800'
+                                    }`}
+                                >
+                                    {/* Hours */}
+                                    <div className={`h-[34px] border-b grid grid-cols-2 items-center px-2 gap-2 ${
+                                        isToday
+                                            ? 'border-blue-200/70 dark:border-blue-900/60'
+                                            : 'border-slate-200/90 dark:border-slate-800/80'
+                                    }`}>
+                                        <span className="text-blue-700 dark:text-blue-400 font-semibold text-right">
+                                            {day.hoursSched > 0 ? day.hoursSched.toFixed(1) : '–'}
+                                        </span>
+                                        <span className={`font-semibold text-left ${day.hoursAct > 0 ? (day.hoursAct > day.hoursSched ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400') : 'text-slate-400 dark:text-slate-600'}`}>
+                                            {day.hoursAct > 0 ? day.hoursAct.toFixed(1) : '–'}
+                                        </span>
+                                    </div>
+
+                                    {/* Labor $ */}
+                                    <div className={`h-[34px] border-b grid grid-cols-2 items-center px-2 gap-2 ${
+                                        isToday
+                                            ? 'bg-blue-100/35 dark:bg-blue-950/45 border-blue-200/70 dark:border-blue-900/60'
+                                            : 'bg-white/65 dark:bg-slate-900/40 border-slate-200/90 dark:border-slate-800/80'
+                                    }`}>
+                                        <span className="text-blue-700 dark:text-blue-400 font-semibold text-right">
+                                            {fmtMoney(day.costSched)}
+                                        </span>
+                                        <span className={`font-semibold text-left ${day.costAct > 0 ? (day.costAct > day.costSched ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400') : 'text-slate-400 dark:text-slate-600'}`}>
+                                            {fmtMoney(day.costAct)}
+                                        </span>
+                                    </div>
+
+                                    {/* Sales (Crisp white editable projection input 🔒 + Actual) */}
+                                    <div className={`h-[34px] border-b grid grid-cols-2 items-center px-1.5 gap-1.5 ${
+                                        isToday
+                                            ? 'border-blue-200/70 dark:border-blue-900/60'
+                                            : 'border-slate-200/90 dark:border-slate-800/80'
+                                    }`}>
+                                        <div
+                                            onClick={(e) => e.stopPropagation()}
+                                            className={`flex items-center justify-end gap-0.5 h-6 rounded px-1.5 transition-colors border shadow-2xs ${
+                                                isManualLocked
+                                                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700/70'
+                                                    : 'bg-white dark:bg-slate-800/80 border-slate-300/80 dark:border-slate-700 hover:border-blue-400 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15'
+                                            }`}
+                                            title={lockTip}
+                                        >
+                                            {isSavingThisDay ? (
+                                                <Loader2 size={10} className="animate-spin text-blue-500 shrink-0" />
+                                            ) : isManualLocked && canEdit ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => handleUnlockDay(e, day.dateStr)}
+                                                    title={lockTip}
+                                                    className="p-0.5 rounded text-amber-600 hover:text-amber-800 hover:bg-amber-200/60 dark:text-amber-400 dark:hover:bg-amber-900/50 transition-colors shrink-0 cursor-pointer"
+                                                >
+                                                    <Lock size={10} />
+                                                </button>
+                                            ) : isManualLocked ? (
+                                                <Lock size={10} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                                            ) : null}
+
+                                            <input
+                                                disabled={!canEdit || isSavingThisDay}
+                                                className={`h-full bg-transparent text-right outline-none w-full min-w-0 text-xs font-semibold tabular-nums ${
+                                                    isManualLocked
+                                                        ? 'text-amber-800 dark:text-amber-300 focus:text-amber-950'
+                                                        : 'text-blue-700 dark:text-blue-300 focus:text-slate-900 dark:focus:text-white'
+                                                }`}
+                                                placeholder="–"
+                                                value={displayValue}
+                                                onFocus={() => {
+                                                    const raw = projections[day.dateStr] ? String(Math.round(Number(projections[day.dateStr]))) : ''
+                                                    setEditingDrafts(prev => ({ ...prev, [day.dateStr]: raw }))
+                                                }}
+                                                onChange={e => {
+                                                    const val = e.target.value.replace(/[^0-9]/g, '')
+                                                    setEditingDrafts(prev => ({ ...prev, [day.dateStr]: val }))
+                                                }}
+                                                onBlur={() => commitManualEdit(day.dateStr)}
+                                                onKeyDown={e => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault()
+                                                        ;(e.currentTarget as HTMLInputElement).blur()
+                                                    } else if (e.key === 'Escape') {
+                                                        setEditingDrafts(prev => {
+                                                            const copy = { ...prev }
+                                                            delete copy[day.dateStr]
+                                                            return copy
+                                                        })
+                                                        ;(e.currentTarget as HTMLInputElement).blur()
+                                                    }
+                                                }}
+                                            />
+                                        </div>
+
+                                        <span className={`font-semibold text-left truncate ${day.salesAct > 0 ? (day.salesAct < day.salesProj ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400') : 'text-slate-400 dark:text-slate-600'}`}>
+                                            {day.salesAct > 0 ? fmtMoney(day.salesAct) : '–'}
+                                        </span>
+                                    </div>
+
+                                    {/* Labor % (Emphasized bottom-line row) */}
+                                    <div className={`h-[34px] grid grid-cols-2 items-center px-2 gap-2 ${
+                                        isToday
+                                            ? 'bg-blue-100/55 dark:bg-blue-950/60'
+                                            : 'bg-[#E8EEF5]/75 dark:bg-slate-900/75'
+                                    }`}>
+                                        <span className={`text-right font-bold ${day.laborPctProj > 21.5 ? 'text-rose-600 dark:text-rose-400' : 'text-blue-700 dark:text-blue-400'}`}>
+                                            {fmtPct(day.laborPctProj)}
+                                        </span>
+                                        <div className="text-left">
+                                            {day.laborPctAct > 0 ? (
+                                                <span className={`inline-block px-1.5 py-px rounded border text-[11px] font-bold leading-tight ${getPctBadge(day.laborPctAct, day.isBurnRate)}`}>
+                                                    {day.laborPctAct.toFixed(1)}%
+                                                </span>
+                                            ) : (
+                                                <span className="text-slate-400 dark:text-slate-600">–</span>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                            )
+                        })}
+                        </div>
+                    </div>
+                </div>
+            )}
+        </section>
     )
 }
