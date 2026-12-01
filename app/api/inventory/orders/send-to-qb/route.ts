@@ -120,44 +120,17 @@ export async function POST(request: NextRequest) {
         }
 
         if (order.order_type === 'daily') {
-            const { data: storeInfo, error: storeInfoError } = await supabase
-                .from('stores')
-                .select('name, external_id, inventory_automation_mode')
-                .eq('id', order.store_id)
-                .single()
-            if (storeInfoError || !storeInfo) {
-                return NextResponse.json({ error: 'No se pudo verificar la sucursal y el control del piloto. No se envió el pedido.' }, { status: 503 })
-            }
-            const storeMode = String((storeInfo as any).inventory_automation_mode || 'shadow_blind')
-            const requireManual = storeMode === 'shadow_blind' || storeMode === 'off'
-
             try {
-                const missing = await getMissingDailyCounts(supabase, order.store_id, order.order_date, { requireManual })
+                // Política estricta: 100% conteos físicos manuales reales (jamás aceptar AUTO_CYCLE_V2)
+                const missing = await getMissingDailyCounts(supabase, order.store_id, order.order_date, { requireManual: true })
                 if (missing.length) {
                     return NextResponse.json({
-                        error: `Captura todos los sobrantes antes de enviar a QuickBooks. Faltan ${missing.length}: ${missing.map(i => i.name).join(', ')}`,
+                        error: `Captura manualmente todos los sobrantes reales antes de enviar a QuickBooks. Faltan ${missing.length}: ${missing.map(i => i.name).join(', ')}`,
                         missingItems: missing
                     }, { status: 409 })
                 }
             } catch (error) {
                 return NextResponse.json({ error: `No se pudo verificar la captura completa: ${error instanceof Error ? error.message : 'error desconocido'}` }, { status: 503 })
-            }
-
-            if (storeMode === 'shadow_blind' && (Boolean((storeInfo as any).external_id) || isInventoryAutomationPilotStore(storeInfo.name))) {
-                const { data: pilotSession, error: pilotSessionError } = await supabase
-                    .from('inventory_automation_pilot_sessions')
-                    .select('status')
-                    .eq('store_id', order.store_id)
-                    .eq('business_date', order.order_date)
-                    .eq('order_type', order.order_type || 'daily')
-                    .maybeSingle()
-
-                if (pilotSessionError || !pilotSession || pilotSession.status !== 'revealed') {
-                    return NextResponse.json({
-                        error: 'El conteo ciego está activo para esta sucursal. Debes cerrar y comparar el conteo antes de enviar la orden a QuickBooks.',
-                        pilotBlocked: true
-                    }, { status: 403 })
-                }
             }
         }
 

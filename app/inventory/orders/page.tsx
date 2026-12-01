@@ -69,6 +69,11 @@
  *   * Sincroniza la exclusión de `isTrackOnlyOrderItem` (`Flan`, `Cheesecake`) en los chips inline de anomalías (`isHighLeftover`, `isHighAdjust`, `isHighFinal`).
  *   * Corrige el sufijo de `Costo (QB)` a `/ empaque` (evitando mostrar `/ pza` o `/ lb` de receta) y muestra recordatorio visual `📦 Contar PAQUETES` en empaques multipieza (ej. `Queso Tortas/platos/Desayuno`).
  *   * Renombra la columna `🤖 Sugerido` a `🤖 Sobrante Teórico` (`Theoretical Leftover`) en encabezados, botones de columnas y guía `(i)` para distinguirla claramente de la cantidad a pedir.
+ * - [2026-12-01] Modo Único de Captura Física Manual Normal (Política Corporativa):
+ *   * Eliminados de la UI el selector de modos automáticos, pre-llenado `AUTO_CYCLE_V2`, botón `✓` de copiado,
+ *     columna `🤖 Sobrante Teórico`, banner de fórmula teórica y banner de porciones esperadas dentro de Orden Diaria.
+ *   * Todos los gerentes capturan manualmente el 100% del sobrante físico real (sin pistas del sistema) para detectar
+ *     anomalías reales en Teórico vs. Físico y alertas de porciones, conservando intactos los 3 escudos de anomalías y Traslados.
  * - [2026-12-01] Blindaje Integral Post-Auditoría (4 arreglos):
  *   * Modal de Edición ahora persiste sobrantes editados directamente en `inventory_counts` (`manualLeftoverUpdates`) como conteo manual antes de guardar/enviar a QB y jamás los pisa con `AUTO_CYCLE_V2`.
  *   * Eliminada race condition en `commitLeftoverSave` / `flushPendingLeftoverSaves`: promesas en vuelo rastreadas y secuenciadas por `itemId` (`inFlightLeftoverSaves`, `leftoverSaveVersionRef`) + flush al desmontar.
@@ -342,13 +347,8 @@ export default function InventoryOrdersPage() {
         return true
     })
 
-    const [showSuggestedCol, setShowSuggestedCol] = useState<boolean>(() => {
-        if (typeof window !== 'undefined') {
-            const saved = localStorage.getItem('teg_show_suggested_col')
-            return saved !== null ? JSON.parse(saved) : true
-        }
-        return true
-    })
+    // Política corporativa: jamás mostrar sobrante teórico ni sugerencias en Orden Diaria (100% captura física manual real)
+    const showSuggestedCol = false
 
     const toggleParIdealCol = () => {
         setShowParIdealCol(prev => {
@@ -360,15 +360,7 @@ export default function InventoryOrdersPage() {
         })
     }
 
-    const toggleSuggestedCol = () => {
-        setShowSuggestedCol(prev => {
-            const next = !prev
-            if (typeof window !== 'undefined') {
-                localStorage.setItem('teg_show_suggested_col', JSON.stringify(next))
-            }
-            return next
-        })
-    }
+    // Columna de sobrante teórico desactivada permanentemente para garantizar conteos físicos reales
 
     // History tab state
     const [historyMonday, setHistoryMonday] = useState<string>(getBusinessMonday(new Date()))
@@ -501,30 +493,8 @@ export default function InventoryOrdersPage() {
                 weekData.parIdeal, overrideDayFieldRef.current, parBoostPercentRef.current,
                 orderType, (weekData as any).nextWeekBases, (weekData as any).countSources
             )
-            // Si hay una sesión de piloto revelada para esta fecha, combinar sus líneas guardadas
-            // para que el usuario siempre vea los valores teóricos y varianzas fijadas al cerrar el conteo
-            if (currentPilotSession?.status === 'revealed' && currentPilotSession.lines?.length && currentPilotSession.automationMode !== 'auto_order_visible') {
-                const pilotMap = new Map(currentPilotSession.lines.map((pl: any) => [pl.inventory_item_id, pl]))
-                lines.forEach(line => {
-                    const pl = pilotMap.get(line.inventory_item_id)
-                    if (pl) {
-                        if (pl.automatic_leftover !== null && pl.automatic_leftover !== undefined) {
-                            line.suggested_leftover = pl.automatic_leftover
-                        }
-                        if (pl.variance !== null && pl.variance !== undefined) {
-                            line.variance = pl.variance
-                        }
-                        if (pl.automatic_order_qty !== null && pl.automatic_order_qty !== undefined) {
-                            line.suggested_order_qty = pl.automatic_order_qty
-                        }
-                        (line as any).tolerance_value = pl.tolerance_value
-                        (line as any).within_tolerance = pl.within_tolerance
-                    }
-                })
-                setShowSuggestedCol(true)
-            } else if (currentPilotSession?.automationMode === 'auto_order_visible') {
-                setShowSuggestedCol(true)
-            }
+            // Modo captura física manual exclusivo: no inyectar sobrantes teóricos ni activar columna sugerida
+            void currentPilotSession
 
             if (isNewContext) {
                 setOrderLines([...lines, ...extraordinarySavedLines])
@@ -770,10 +740,7 @@ export default function InventoryOrdersPage() {
         const numVal = value === '' ? null : (parseFloat(value) || 0)
         setModalLines(prev => prev.map(line => {
             if (line.inventory_item_id !== itemId) return line
-            const fallbackAuto = numVal === null && line.suggested_leftover !== null && line.suggested_leftover !== undefined
-                ? Number(line.suggested_leftover)
-                : null
-            const effectiveVal = numVal !== null ? numVal : fallbackAuto
+            const effectiveVal = numVal
             const orderBase = effectiveVal === null ? 0 : Math.max(0, line.par_value - effectiveVal)
             const roundingRule = line.order_rounding_rule || items.find(item => item.id === itemId)?.order_rounding_rule
             const calculatedQty = effectiveVal === null
@@ -1444,7 +1411,7 @@ export default function InventoryOrdersPage() {
     function handleInlineLeftoverChange(itemId: string, value: string) {
         if (value !== '' && Number(value) < 0) return
         const numVal = value === '' ? null : Math.max(0, parseFloat(value) || 0)
-        const autoVisibleActive = orderType === 'daily' && pilotSession.automationMode === 'auto_order_visible'
+        const autoVisibleActive = false
 
         // 1. Actualizar estado de conteos y origen manual inmediatamente en memoria
         setCounts(prev => {
@@ -1711,17 +1678,14 @@ export default function InventoryOrdersPage() {
 
     function validateCompleteCounts(lines: CalculatedOrderLine[]): boolean {
         if (orderType !== 'daily') return true
-        const allowSystemEffective = pilotSession.automationMode === 'auto_order_visible'
-        const requireHumanManual = pilotSession.automationMode === 'shadow_blind' || pilotSession.automationMode === 'off'
         const missing = lines.filter(l => {
             if (l.is_extraordinary) return false
             const source = countSources[l.inventory_item_id]?.[selectedOrderDate] ?? l.count_source ?? null
             const hasManual =
                 l.leftover_value !== null &&
                 l.leftover_value !== undefined &&
-                (!requireHumanManual || source !== 'auto_cycle_v2')
-            const hasAutoEffective = allowSystemEffective && l.effective_leftover !== null && l.effective_leftover !== undefined
-            return !hasManual && !hasAutoEffective
+                source !== 'auto_cycle_v2'
+            return !hasManual
         }).map(l => l.item_name)
 
         if (missing.length > 0) {
@@ -1732,9 +1696,10 @@ export default function InventoryOrdersPage() {
         return true
     }
 
-    /** Construye el respaldo de sobrantes calculados por el sistema (incluyendo Flan/Cheesecake) para los ítems sin captura manual */
+    /** Desactivado permanentemente: Orden Diaria exige 100% captura física manual sin respaldo automático */
     function buildAutoCountsFallback(lines: CalculatedOrderLine[]): Array<{ inventory_item_id: string; quantity_on_hand: number }> | undefined {
-        if (orderType !== 'daily' || pilotSession.automationMode !== 'auto_order_visible') return undefined
+        void lines
+        return undefined
         const list: Array<{ inventory_item_id: string; quantity_on_hand: number }> = []
         for (const l of lines) {
             if (l.is_extraordinary) continue
@@ -1887,7 +1852,6 @@ export default function InventoryOrdersPage() {
                     }
                 }))
             }
-            setShowSuggestedCol(true)
             setShowPilotComparisonModal(true)
         } catch (error: any) {
             alert(`No se pudo cerrar el conteo: ${error.message}`)
@@ -3062,160 +3026,26 @@ export default function InventoryOrdersPage() {
                                             </span>
                                         </div>
                                     ) : (
-                                        <div className="mx-5 mb-3 p-3 bg-cyan-50/80 border border-cyan-200 rounded-xl flex items-center justify-between gap-3 text-xs text-cyan-900 shadow-2xs">
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-base">🤖</span>
-                                                <div>
-                                                    <span className="font-bold text-cyan-950">{t('bodegaOrders.theoreticalLeftoverFormulaLabel')}</span>
-                                                    <span className="font-mono font-semibold bg-white px-2 py-0.5 rounded border border-cyan-200 text-cyan-900">
-                                                        {language === 'es'
-                                                            ? `Sobrante Ayer + Llegó Hoy AM − Ventas Toast (${selectedOrderDate})`
-                                                            : `Yesterday Leftover + Today AM Arrival − Toast Sales (${selectedOrderDate})`}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                            {selectedOrderDate === todayStr && (
-                                                <span className="text-[11px] font-semibold text-cyan-800 bg-cyan-100 px-2 py-1 rounded-lg border border-cyan-300">
-                                                    💡 Consejo: Cambia a una fecha pasada (ej. <b>◀ Ayer</b>) para auditar ventas cerradas.
-                                                </span>
-                                            )}
-                                        </div>
-                                    )}
-
-                                    {pilotSession.enabled && (
-                                        <div className={`mx-5 mb-4 p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 shadow-sm ${
-                                            isAutoOrderVisible
-                                                ? 'bg-sky-50/90 border-sky-200 text-sky-950'
-                                                : isAssisted2Tier
-                                                ? 'bg-amber-50/90 border-amber-300 text-amber-950'
-                                                : isPilotBlind
-                                                ? 'bg-violet-50 border-violet-200 text-violet-900'
-                                                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                                        }`}>
-                                            <div className="space-y-1.5">
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    <span className="font-black text-sm">
-                                                        {isAutoOrderVisible
-                                                            ? t('bodegaOrders.autoVisibleBannerTitle', { store: pilotSession.storeName || '' })
-                                                            : pilotSession.automationMode === 'assisted_2tier' && pilotSession.isSundayAnchor
-                                                            ? t('bodegaOrders.sundayAnchorTitle')
-                                                            : isAssisted2Tier
-                                                            ? t('bodegaOrders.assisted2TierTitle', { store: pilotSession.storeName || '' })
-                                                            : isPilotBlind
-                                                            ? `🔒 Piloto ${pilotSession.storeName || 'de inventario'} · Conteo ciego`
-                                                            : `✅ Piloto ${pilotSession.storeName || 'de inventario'} · Comparación revelada`}
-                                                    </span>
-                                                    {isAutoOrderVisible && (
-                                                        <span className="text-[11px] font-bold bg-white/90 text-sky-900 border border-sky-300 px-2.5 py-0.5 rounded-full shadow-2xs">
-                                                            {t('bodegaOrders.autoVisibleProgressBadge', {
-                                                                manual: manualCapturedToday,
-                                                                auto: autoBackedToday
-                                                            })}
-                                                        </span>
-                                                    )}
-                                                    {isAssisted2Tier && criticalRemainingToday > 0 && (
-                                                        <span className="text-[11px] font-bold bg-red-100 text-red-800 border border-red-200 px-2 py-0.5 rounded-full">
-                                                            {t('bodegaOrders.criticalRemainingBadge', { count: criticalRemainingToday })}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <p className="text-xs max-w-3xl leading-relaxed">
-                                                    {isAutoOrderVisible
-                                                        ? t('bodegaOrders.autoVisibleBannerDesc')
-                                                        : pilotSession.automationMode === 'assisted_2tier' && pilotSession.isSundayAnchor
-                                                        ? t('bodegaOrders.sundayAnchorDesc')
-                                                        : isAssisted2Tier
-                                                        ? t('bodegaOrders.assisted2TierDesc')
-                                                        : isPilotBlind
-                                                        ? 'Captura primero todos los sobrantes físicos. El cálculo automático y el pedido permanecen ocultos para no influir en el conteo.'
-                                                        : `El conteo físico sigue siendo el oficial. La estimación automática se muestra solo para validar su precisión${pilotSession.completedBy ? ` · Cerrado por ${pilotSession.completedBy}` : ''}.`}
-                                                </p>
-                                                {pilotSession.canManageMode && (
-                                                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                                                        <span className="text-[11px] font-bold uppercase tracking-wider opacity-80">
-                                                            {t('bodegaOrders.automationModeLabel')}
-                                                        </span>
-                                                        <select
-                                                            value={pilotSession.automationMode || 'auto_order_visible'}
-                                                            disabled={switchingAutomationMode}
-                                                            onChange={(e) => handleSwitchAutomationMode(e.target.value as InventoryAutomationMode)}
-                                                            className="bg-white border border-slate-300 text-slate-800 rounded-lg px-2.5 py-1 text-xs font-bold shadow-2xs outline-none cursor-pointer"
-                                                        >
-                                                            <option value="auto_order_visible">{t('bodegaOrders.automationModeAutoVisible')}</option>
-                                                            <option value="assisted_2tier">{t('bodegaOrders.automationModeAssisted2Tier')}</option>
-                                                            <option value="shadow_blind">{t('bodegaOrders.automationModeShadowBlind')}</option>
-                                                            <option value="off">{t('bodegaOrders.automationModeOff')}</option>
-                                                        </select>
-                                                    </div>
-                                                )}
-                                                {!pilotSession.schemaReady && (
-                                                    <p className="text-xs font-bold text-red-700 mt-2">
-                                                        Falta aplicar en Supabase la migración 202609250001_inventory_automation_pilot.sql.
-                                                    </p>
-                                                )}
-                                            </div>
+                                        <div className="mx-5 mb-3 p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-slate-800 shadow-2xs">
                                             <div className="flex flex-wrap items-center gap-2">
+                                                <span className="text-base">📋</span>
+                                                <span className="font-bold text-slate-900">{t('bodegaOrders.manualOnlyBannerTitle')}</span>
+                                                <span className="font-medium bg-white px-2.5 py-0.5 rounded-lg border border-slate-200 text-slate-700">
+                                                    {t('bodegaOrders.manualOnlyBannerDesc')}
+                                                </span>
+                                            </div>
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                                                    ✓ {t('bodegaOrders.manualOnlyBadge')}
+                                                </span>
                                                 <button
                                                     type="button"
                                                     onClick={() => setShowTransferModal(true)}
-                                                    className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 text-xs font-black shadow-2xs flex items-center gap-1.5 cursor-pointer transition-all"
+                                                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 text-xs font-bold shadow-2xs flex items-center gap-1.5 cursor-pointer transition-all"
                                                 >
                                                     <ArrowRightLeft size={13} />
                                                     <span>{t('food_cost.store_transfers.open_btn')}</span>
                                                 </button>
-                                                {orderType === 'daily' && (
-                                                    <>
-                                                        <button
-                                                            type="button"
-                                                            onClick={handleRefreshToastSales}
-                                                            disabled={refreshingToast || loading}
-                                                            className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-sky-100/70 text-sky-900 border border-sky-300 text-xs font-black shadow-2xs flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-all"
-                                                        >
-                                                            <RefreshCcw size={13} className={refreshingToast ? 'animate-spin' : ''} />
-                                                            <span>{refreshingToast ? t('bodegaOrders.refreshingToast') : t('bodegaOrders.refreshToastBtn')}</span>
-                                                        </button>
-                                                    </>
-                                                )}
-                                                {isAssisted2Tier && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={handlePrefillCycleCounts}
-                                                        disabled={prefillingCycle || prefillableCycleCount === 0}
-                                                        className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black shadow-sm disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-all"
-                                                    >
-                                                        {prefillingCycle
-                                                            ? t('bodegaOrders.prefillingStable')
-                                                            : t('bodegaOrders.prefillStableBtn', { count: prefillableCycleCount })}
-                                                    </button>
-                                                )}
-                                                {pilotSession.status === 'revealed' && pilotSession.lines && pilotSession.lines.length > 0 ? (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setShowPilotComparisonModal(true)}
-                                                        className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-sm flex items-center gap-2 cursor-pointer transition-all hover:shadow"
-                                                    >
-                                                        <span>📊</span>
-                                                        <span>{t('bodegaOrders.viewPilotComparison')} ({pilotSession.lines.length})</span>
-                                                    </button>
-                                                ) : !isAutoOrderVisible ? (
-                                                    <button
-                                                        type="button"
-                                                        onClick={handleClosePilotCount}
-                                                        disabled={!pilotCanClose || closingPilotCount}
-                                                        className="px-4 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-black disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                                                    >
-                                                        {closingPilotCount ? 'Cerrando...' : `Cerrar conteo y comparar (${capturedToday}/${items.length})`}
-                                                    </button>
-                                                ) : pilotCanClose ? (
-                                                    <button
-                                                        type="button"
-                                                        onClick={handleClosePilotCount}
-                                                        disabled={closingPilotCount}
-                                                        className="px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-sm cursor-pointer transition-all"
-                                                    >
-                                                        {closingPilotCount ? 'Cerrando...' : `📊 Guardar comparativa (${capturedToday}/${items.length})`}
-                                                    </button>
-                                                ) : null}
                                             </div>
                                         </div>
                                     )}
@@ -3285,101 +3115,6 @@ export default function InventoryOrdersPage() {
                                             )}
                                         </div>
                                     </div>
-
-                                    {/* ---- Banner de Balance de Control de Porciones (Carne Asada #1 + Proteínas Críticas) ---- */}
-                                    {orderType === 'daily' && !isPilotBlind && meatPortionBalances.length > 0 && (() => {
-                                        const asadaRow = meatPortionBalances.find((m) => m.meatKey === 'asada') || meatPortionBalances[0]
-                                        const otherMeats = meatPortionBalances.filter((m) => m.itemId !== asadaRow.itemId)
-                                        const hasAsadaAlert = (asadaRow.excessConsumedBags ?? 0) >= 1.5
-                                        return (
-                                            <div className={`mx-5 mb-4 rounded-xl border p-3.5 shadow-2xs ${
-                                                hasAsadaAlert
-                                                    ? 'bg-rose-50/90 border-rose-300 text-rose-950'
-                                                    : 'bg-slate-50/90 border-slate-200 text-slate-800'
-                                            }`}>
-                                                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                                                    <div className="flex items-center gap-2">
-                                                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${
-                                                            hasAsadaAlert ? 'bg-rose-600 text-white' : 'bg-red-700 text-white'
-                                                        }`}>
-                                                            🥩 {language === 'en' ? 'Portion Control Balance' : 'Balance de Control de Porciones'}
-                                                        </span>
-                                                        <span className="text-xs font-extrabold">
-                                                            {asadaRow.itemName} ({asadaRow.bagLbs} lb · ${asadaRow.bagCost.toFixed(2)})
-                                                        </span>
-                                                    </div>
-                                                    {asadaRow.excessConsumedBags !== null ? (
-                                                        <span className={`text-xs font-black px-2.5 py-0.5 rounded-full border ${
-                                                            asadaRow.excessConsumedBags >= 1.5
-                                                                ? 'bg-rose-100 text-rose-800 border-rose-300'
-                                                                : asadaRow.excessConsumedBags > 0.5
-                                                                ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                                                : 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                                        }`}>
-                                                            {asadaRow.excessConsumedBags > 0
-                                                                ? `${language === 'en' ? 'Excess Used' : 'Exceso Usado'}: +${asadaRow.excessConsumedBags} ${language === 'en' ? 'bags' : 'bolsas'} (+${asadaRow.excessConsumedLbs} lb · +$${Math.abs(asadaRow.dollarImpact || 0).toFixed(2)})`
-                                                                : `${language === 'en' ? 'On Target' : 'En Meta'}: ${asadaRow.excessConsumedBags} ${language === 'en' ? 'bags' : 'bolsas'} (${asadaRow.excessConsumedLbs} lb)`}
-                                                        </span>
-                                                    ) : (
-                                                        <span className="text-[11px] font-semibold text-slate-500">
-                                                            {language === 'en'
-                                                                ? 'Enter physical leftover to verify portion variance before submitting'
-                                                                : 'Captura el sobrante físico para verificar varianza de porciones antes de enviar'}
-                                                        </span>
-                                                    )}
-                                                </div>
-
-                                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono bg-white/85 border border-slate-200/80 rounded-lg px-3 py-2">
-                                                    <span>
-                                                        <strong>{language === 'en' ? 'Opening' : 'Inicial'}:</strong>{' '}
-                                                        {asadaRow.openingBags !== null ? `${asadaRow.openingBags}` : '—'}
-                                                    </span>
-                                                    <span className="text-slate-400">+</span>
-                                                    <span>
-                                                        <strong>{language === 'en' ? 'Arrivals' : 'Llegadas'}:</strong> {asadaRow.arrivedBags}
-                                                    </span>
-                                                    <span className="text-slate-400">−</span>
-                                                    <span>
-                                                        <strong>{language === 'en' ? 'POS Usage' : 'Consumo POS'}:</strong>{' '}
-                                                        {asadaRow.posUsageBags !== null ? `${asadaRow.posUsageBags}` : '—'}
-                                                    </span>
-                                                    <span className="text-slate-400">=</span>
-                                                    <span className="text-cyan-800 font-bold">
-                                                        {language === 'en' ? 'Expected Leftover' : 'Sobrante Esperado'}:{' '}
-                                                        {asadaRow.expectedLeftoverBags !== null ? `${asadaRow.expectedLeftoverBags}` : '—'}
-                                                    </span>
-                                                    <span className="text-slate-400">vs</span>
-                                                    <span className="text-orange-800 font-bold">
-                                                        {language === 'en' ? 'Physical Leftover' : 'Sobrante Físico'}:{' '}
-                                                        {asadaRow.physicalLeftoverBags !== null ? `${asadaRow.physicalLeftoverBags}` : '—'}
-                                                    </span>
-                                                </div>
-
-                                                {otherMeats.some((m) => m.expectedLeftoverBags !== null || m.physicalLeftoverBags !== null) && (
-                                                    <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                                                        {otherMeats.map((m) => {
-                                                            const over = (m.excessConsumedBags ?? 0) >= 1
-                                                            return (
-                                                                <span
-                                                                    key={m.itemId}
-                                                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
-                                                                        m.excessConsumedBags === null
-                                                                            ? 'bg-white text-slate-600 border-slate-200'
-                                                                            : over
-                                                                            ? 'bg-rose-100 text-rose-800 border-rose-200 font-bold'
-                                                                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                                                    }`}
-                                                                >
-                                                                    {m.itemName}: {language === 'en' ? 'Exp' : 'Esp'} {m.expectedLeftoverBags ?? '—'} vs {language === 'en' ? 'Phys' : 'Fís'} {m.physicalLeftoverBags ?? '—'}
-                                                                    {m.excessConsumedBags !== null && m.excessConsumedBags > 0 ? ` (+${m.excessConsumedBags}b / +$${Math.abs(m.dollarImpact || 0).toFixed(0)})` : ''}
-                                                                </span>
-                                                            )
-                                                        })}
-                                                    </div>
-                                                )}
-                                            </div>
-                                        )
-                                    })()}
 
                                     {/* ---- Progress bar ---- */}
                                     <div className="px-5 pb-3">
@@ -3453,18 +3188,6 @@ export default function InventoryOrdersPage() {
                                             >
                                                 {showParIdealCol ? <Eye size={12} /> : <EyeOff size={12} />} {t('bodegaOrders.toggleParIdeal')}
                                             </button>
-                                            <button
-                                                type="button"
-                                                onClick={toggleSuggestedCol}
-                                                className={`px-2.5 py-1 rounded-lg transition-all text-xs font-bold flex items-center gap-1 cursor-pointer ${
-                                                    showSuggestedCol
-                                                        ? 'bg-cyan-100 text-cyan-800 border border-cyan-300 shadow-2xs'
-                                                        : 'bg-slate-100 text-slate-400 border border-slate-200 hover:bg-slate-200 line-through opacity-70'
-                                                }`}
-                                                title={t('bodegaOrders.toggleSuggestedTooltip')}
-                                            >
-                                                {showSuggestedCol ? <Eye size={12} /> : <EyeOff size={12} />} {t('bodegaOrders.toggleSuggested')}
-                                            </button>
                                         </div>
 
                                         {/* Live Sync Indicator */}
@@ -3479,15 +3202,14 @@ export default function InventoryOrdersPage() {
                                             </span>
                                         </div>
 
-                                        {orderType === 'daily' && !pilotSession.enabled && (
+                                        {orderType === 'uniforms' && (
                                             <button
                                                 type="button"
-                                                onClick={handleRefreshToastSales}
-                                                disabled={refreshingToast || loading}
-                                                className="flex items-center gap-1.5 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-sm transition-colors disabled:opacity-50"
+                                                onClick={() => setShowTransferModal(true)}
+                                                className="flex items-center gap-1.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-2xs transition-colors cursor-pointer"
                                             >
-                                                <RefreshCcw size={14} className={refreshingToast ? 'animate-spin' : ''} />
-                                                {refreshingToast ? t('bodegaOrders.refreshingToast') : t('bodegaOrders.refreshToastBtn')}
+                                                <ArrowRightLeft size={14} />
+                                                {t('food_cost.store_transfers.open_btn')}
                                             </button>
                                         )}
                                         <button
@@ -3616,7 +3338,7 @@ export default function InventoryOrdersPage() {
                                                         !isPapelitoPieceOrderLine(line) &&
                                                         line.unit_measure === 'pza' &&
                                                         /pack|paq|bag|bolsa|case|caja/i.test(line.unit_description || '')
-                                                    const meatBalance = !isPilotBlind ? meatPortionByItemId.get(line.inventory_item_id) : undefined
+                                                    const meatBalance = undefined as ReturnType<typeof meatPortionByItemId.get>
 
                                                     return (
                                                         <tr key={line.inventory_item_id}
@@ -5299,10 +5021,6 @@ export default function InventoryOrdersPage() {
                                                 <span className="font-bold text-emerald-600 block text-xs uppercase">PAR Mañana</span>
                                                 La cantidad óptima del producto que debe tener el restaurante al inicio del día siguiente.
                                             </div>
-                                            <div className="border border-cyan-100 p-3 rounded-lg bg-cyan-50/20">
-                                                <span className="font-bold text-cyan-800 block text-xs uppercase">🤖 Sobrante Teórico (Cian)</span>
-                                                Lo que debería sobrarte hoy según el sistema (<code className="bg-white px-1 py-0.5 rounded text-[10px]">Sobrante Ayer + Llegó Hoy − Ventas Toast</code>). Tu conteo físico siempre manda para el pedido.
-                                            </div>
                                             <div className="border border-slate-100 p-3 rounded-lg bg-orange-50/10">
                                                 <span className="font-bold text-orange-600 block text-xs uppercase">Sobrante (Naranja)</span>
                                                 El inventario físico actual (lo que te queda en el restaurante hoy).
@@ -5448,10 +5166,6 @@ export default function InventoryOrdersPage() {
                                             <div className="border border-slate-100 p-3 rounded-lg">
                                                 <span className="font-bold text-emerald-600 block text-xs uppercase">Tomorrow's PAR</span>
                                                 The optimal product quantity the restaurant should have at the start of the next day.
-                                            </div>
-                                            <div className="border border-cyan-100 p-3 rounded-lg bg-cyan-50/20">
-                                                <span className="font-bold text-cyan-800 block text-xs uppercase">🤖 Theoretical Leftover (Cyan)</span>
-                                                What should remain today per the system (<code className="bg-white px-1 py-0.5 rounded text-[10px]">Yesterday Leftover + Today Arrival − Toast Sales</code>). Your physical count always rules for the order.
                                             </div>
                                             <div className="border border-slate-100 p-3 rounded-lg bg-orange-50/10">
                                                 <span className="font-bold text-orange-600 block text-xs uppercase">Leftover (Orange)</span>

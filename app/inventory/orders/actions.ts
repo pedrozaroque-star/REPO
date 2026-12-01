@@ -47,6 +47,11 @@
  *   * Upgrade 2: Conciliación automática `QBO Invoice -> inventory_order_lines` (`reconcileStoreOrdersWithQbInvoices`) para reflejar recortes/ajustes reales de La Bodega Central.
  *   * Upgrade 3: Descongelamiento automático (>7 días) y modernización de `recalculateParIdeal` integrando pronóstico inteligente de ventas y clima (`generateSmartForecast` de `lib/intelligence.ts`) sin sobreescribir `PAR Actual`.
  *   * Upgrade 4 (Paso 3): Modo Operativo de 2 Niveles (`assisted_2tier` vs `shadow_blind`) con pre-llenado `AUTO_CYCLE_V2` de los 34 SKU estables (Lun–Sáb), auditoría física rápida de los 17 SKU críticos diarios y Ancla Física Dominical obligatoria.
+ * - [2026-12-01] Política permanente de Captura Física Manual Exclusiva (todas las 15 sucursales en `'off'`):
+ *   * Desactivados permanentemente `auto_order_visible`, `assisted_2tier`, `shadow_blind`, `AUTO_CYCLE_V2`,
+ *     pre-llenado automático y sugerencias teóricas en Orden Diaria para que todos capturen su sobrante real manualmente
+ *     y se detecten anomalías reales en Teórico vs. Físico y alertas de porciones.
+ *   * `saveOrderDraft` y `/api/inventory/orders/send-to-qb` exigen siempre 100% conteos manuales humanos (`requireManual: true`).
  * - [2026-12-01] Persistencia atómica de sobrantes editados desde Modal de Edición (`manualLeftoverUpdates` en `saveOrderDraft`):
  *   * Antes de leer `sacredManualMap` o materializar `AUTO_CYCLE_V2`, cualquier sobrante editado manualmente en el modal
  *     se guarda en `inventory_counts` con `counted_by = manager` y `notes = null`, eliminando desincronización entre
@@ -944,304 +949,15 @@ export async function calculateDailyOrder(
     const targetField = overrideDayField && overrideDayField !== 'auto' ? overrideDayField : nextDayBaseField
     const actualTargetField = (orderType === 'liquids' || orderType === 'uniforms') ? 'mon_par' : targetField
 
-    const MAX_TELESCOPIC_LOOKBACK_DAYS = 16
-    const lookbackStartStr = addDays(dateStr, -MAX_TELESCOPIC_LOOKBACK_DAYS)
-
-    let storeMode: InventoryAutomationMode = 'off'
-    let useDualEngine = false
-
-    if (orderType === 'daily') {
-        const { data: store, error: storeError } = await supabase
-            .from('stores')
-            .select('id, name, external_id, inventory_automation_mode')
-            .eq('id', storeId)
-            .maybeSingle()
-        if (storeError) throw new Error(`No se pudo identificar la sucursal: ${storeError.message}`)
-
-        const rawMode = String((store as any)?.inventory_automation_mode || '')
-        if (rawMode === 'auto_order_visible' || rawMode === 'assisted_2tier' || rawMode === 'shadow_blind' || rawMode === 'off') {
-            storeMode = rawMode
-        } else {
-            storeMode = store?.external_id ? 'shadow_blind' : 'off'
-        }
-        useDualEngine = Boolean(store?.external_id) && storeMode !== 'off'
-
-        const ageDays = Math.max(0, Math.ceil((Date.now() - Date.parse(`${dateStr}T12:00:00Z`)) / 86_400_000))
-        const dynamicLookback = Math.min(60, Math.max(7, ageDays + 7))
-        try {
-            await reconcileStoreOrdersWithQbInvoices({
-                storeId: Number(storeId),
-                lookbackDays: dynamicLookback,
-                forceResync: Boolean(options?.forceRefresh),
-            })
-        } catch (qbRecErr: any) {
-            console.warn(`[calculateDailyOrder] QBO Invoice check omitido (${dateStr}):`, qbRecErr?.message || qbRecErr)
-        }
-    }
-
-    // 1. Resolver el ancla previa más reciente (A en [dateStr - 7, dateStr - 1]) por cada ítem
-    //    Garantiza cierre exacto en domingos (ancla viernes -> resta consumo Sáb+Dom) y excluye pre-llenados AUTO_CYCLE_V2.
-    const mergedPriorCounts: Record<string, Record<string, number>> = {}
-    for (const item of items) {
-        const src = counts[item.id]
-        const srcTypes = countSources?.[item.id]
-        if (src) {
-            const cleanSrc: Record<string, number> = {}
-            for (const [dKey, val] of Object.entries(src)) {
-                if (dKey !== dateStr && srcTypes?.[dKey] === 'auto_cycle_v2') continue
-                cleanSrc[dKey] = val
-            }
-            mergedPriorCounts[item.id] = cleanSrc
-        }
-    }
-
-    if (orderType === 'daily') {
-        const anyMissingAnchor = items.some(item => {
-            const cMap = mergedPriorCounts[item.id]
-            if (!cMap) return true
-            const ib = bases[item.id]
-            const maxPar = ib
-                ? Math.max(
-                    Number(ib.mon_par || 0),
-                    Number(ib.tue_par || 0),
-                    Number(ib.wed_par || 0),
-                    Number(ib.thu_par || 0),
-                    Number(ib.fri_par || 0),
-                    Number(ib.sat_par || 0)
-                )
-                : 0
-            for (let k = 1; k <= MAX_TELESCOPIC_LOOKBACK_DAYS; k++) {
-                const d = addDays(dateStr, -k)
-                if (new Date(`${d}T12:00:00Z`).getUTCDay() === 6) continue
-                const v = cMap[d]
-                if (v !== null && v !== undefined && Number.isFinite(Number(v))) {
-                    const nv = Number(v)
-                    const spiked =
-                        !isTrackOnlyOrderItem(item) &&
-                        maxPar > 0 &&
-                        ((maxPar <= 3 && nv >= 8) || (maxPar > 3 && nv >= maxPar * 4 && nv - maxPar >= 12))
-                    if (!spiked) return false
-                }
-            }
-            return true
-        })
-
-        if (anyMissingAnchor || !countSources) {
-            const { data: fallbackPriorRows } = await supabase
-                .from('inventory_counts')
-                .select('inventory_item_id, count_date, quantity_on_hand, counted_by, notes')
-                .eq('store_id', String(storeId))
-                .gte('count_date', lookbackStartStr)
-                .lt('count_date', dateStr)
-                .limit(5000)
-
-            fallbackPriorRows?.forEach((r: any) => {
-                if (r.quantity_on_hand === null || r.quantity_on_hand === undefined) return
-                if (isAutoCycleCountRecord({ countedBy: r.counted_by, notes: r.notes })) {
-                    if (mergedPriorCounts[r.inventory_item_id]) {
-                        delete mergedPriorCounts[r.inventory_item_id][r.count_date]
-                    }
-                    return
-                }
-                const num = Number(r.quantity_on_hand)
-                if (!Number.isFinite(num)) return
-                if (!mergedPriorCounts[r.inventory_item_id]) mergedPriorCounts[r.inventory_item_id] = {}
-                mergedPriorCounts[r.inventory_item_id][r.count_date] = num
-            })
-        }
-    }
-
-    const anchorByItemId = new Map<string, { anchorDate: string; anchorQty: number; spanDays: number }>()
-    const neededUsageDatesSet = new Set<string>([dateStr])
-
-    if (orderType === 'daily') {
-        for (const item of items) {
-            const cMap = mergedPriorCounts[item.id]
-            if (!cMap) continue
-            const ib = bases[item.id]
-            const maxItemPar = ib
-                ? Math.max(
-                    Number(ib.mon_par || 0),
-                    Number(ib.tue_par || 0),
-                    Number(ib.wed_par || 0),
-                    Number(ib.thu_par || 0),
-                    Number(ib.fri_par || 0),
-                    Number(ib.sat_par || 0)
-                )
-                : 0
-
-            for (let k = 1; k <= MAX_TELESCOPIC_LOOKBACK_DAYS; k++) {
-                const candidateDate = addDays(dateStr, -k)
-                // Sábado no tiene cierre diario; ignorar capturas sabatinas accidentales para no restar doble el consumo de sábado en el domingo
-                if (new Date(`${candidateDate}T12:00:00Z`).getUTCDay() === 6) continue
-                const rawVal = cMap[candidateDate]
-                if (rawVal !== null && rawVal !== undefined && Number.isFinite(Number(rawVal))) {
-                    const numVal = Number(rawVal)
-                    // Ignorar picos de error de unidad (ej. capturar 8 o 15 rebanadas sueltas en un ítem de PAR 1-3 paquetes) si existe un ancla previa limpia
-                    const isUnitSpikeAnchor =
-                        !isTrackOnlyOrderItem(item) &&
-                        maxItemPar > 0 &&
-                        ((maxItemPar <= 3 && numVal >= 8) || (maxItemPar > 3 && numVal >= maxItemPar * 4 && numVal - maxItemPar >= 12))
-                    if (isUnitSpikeAnchor) {
-                        const hasEarlierCleanAnchor = Array.from({ length: MAX_TELESCOPIC_LOOKBACK_DAYS - k }, (_, idx) => addDays(dateStr, -(k + 1 + idx)))
-                            .some(d => {
-                                if (new Date(`${d}T12:00:00Z`).getUTCDay() === 6) return false
-                                const v = cMap[d]
-                                if (v === null || v === undefined || !Number.isFinite(Number(v))) return false
-                                const nv = Number(v)
-                                return !((maxItemPar <= 3 && nv >= 8) || (maxItemPar > 3 && nv >= maxItemPar * 4 && nv - maxItemPar >= 12))
-                            })
-                        if (hasEarlierCleanAnchor) continue
-                    }
-
-                    anchorByItemId.set(item.id, {
-                        anchorDate: candidateDate,
-                        anchorQty: numVal,
-                        spanDays: k,
-                    })
-                    for (let step = k - 1; step >= 0; step--) {
-                        const candUsage = addDays(dateStr, -step)
-                        const candDow = new Date(`${candUsage}T12:00:00Z`).getUTCDay()
-                        // Sábado se concilia de forma unificada dentro del domingo (Sáb+Dom) en ambos motores
-                        if (candDow === 6 && addDays(candUsage, 1) <= dateStr) continue
-                        neededUsageDatesSet.add(candUsage)
-                    }
-                    break
-                }
-            }
-        }
-    }
-
-    // 2. Calcular consumo dual por cada fecha necesaria en (anchorDate, dateStr]
-    type DailyDualUsageBundle = {
-        pilotUsage: PilotTicketUsage
-        massBalanceUsage: HistoricalMassBalanceResult
-        combinedMap: Map<string, number>
-    }
-    const dualUsageByDate = new Map<string, DailyDualUsageBundle>()
-    const legacyUsageMap = new Map<string, number>()
-    let theoreticalSource = 'legacy_pmix_unverified'
-
-    if (useDualEngine) {
-        const sortedUsageDates = Array.from(neededUsageDatesSet).sort()
-        const bundles = await Promise.all(
-            sortedUsageDates.map(async uDate => {
-                const pUsage = await getPilotTicketUsage(Number(storeId), uDate, {
-                    forceRefresh: Boolean(options?.forceRefresh && uDate === dateStr),
-                })
-                const mUsage = await getHistoricalMassBalanceUsage(
-                    Number(storeId),
-                    uDate,
-                    items.map(it => ({ id: it.id, name: it.excel_reference || it.name })),
-                    pUsage.sourceStatus !== 'unavailable' ? pUsage.tickets : undefined,
-                    { forceRefresh: Boolean(options?.forceRefresh && uDate === dateStr) }
-                )
-                const combinedMap = new Map<string, number>()
-                if (pUsage.sourceStatus !== 'unavailable') {
-                    for (const [itemId, qty] of pUsage.usageByItemId) combinedMap.set(itemId, qty)
-                }
-                if (mUsage.status === 'ok') {
-                    for (const [itemId, qty] of mUsage.usageByItemId) combinedMap.set(itemId, qty)
-                }
-                return { uDate, pilotUsage: pUsage, massBalanceUsage: mUsage, combinedMap }
-            })
-        )
-        for (const b of bundles) {
-            dualUsageByDate.set(b.uDate, {
-                pilotUsage: b.pilotUsage,
-                massBalanceUsage: b.massBalanceUsage,
-                combinedMap: b.combinedMap,
-            })
-        }
-        const todayBundle = dualUsageByDate.get(dateStr)
-        if (todayBundle) {
-            theoreticalSource = todayBundle.pilotUsage.sourceStatus !== 'unavailable'
-                ? `${todayBundle.pilotUsage.sourceReason} | ${todayBundle.massBalanceUsage.reason}`
-                : todayBundle.massBalanceUsage.status === 'ok'
-                ? `${todayBundle.pilotUsage.sourceReason} | ${todayBundle.massBalanceUsage.reason}`
-                : todayBundle.pilotUsage.sourceReason
-        }
-    } else if (orderType === 'daily') {
-        const { data: usageLogData, error: usageError } = await supabase
-            .from('inventory_usage_log')
-            .select('inventory_item_id, theoretical_usage')
-            .eq('store_id', storeId.toString())
-            .eq('business_date', dateStr)
-        if (usageError) throw new Error(`No se pudo leer consumo teórico: ${usageError.message}`)
-        usageLogData?.forEach((u: any) => legacyUsageMap.set(u.inventory_item_id, Number(u.theoretical_usage) || 0))
-    }
-
-    // 3. Leer órdenes entregadas en [dateStr - 7, dateStr] para llegadas telescópicas y estado de envío de hoy
-    let recentOrderError: { message: string } | null = null
-    const arrivedByOrderDate = new Map<string, Map<string, number>>()
-    const unreliableArrivalByOrderDate = new Map<string, Set<string>>()
-    let storeTransferNetMap = new Map<string, NetStoreTransferBucket>()
-    let hasSentOrderToday = false
-
-    const trackOnlyIdsInCatalog = new Set(
-        items.filter(it => orderType === 'daily' && isTrackOnlyOrderItem(it)).map(it => it.id)
-    )
-
-    if (orderType === 'daily') {
-        const [{ data: recentOrderLines, error: orderErr }, confirmedTransfers] = await Promise.all([
-            supabase
-                .from('inventory_order_lines')
-                .select('inventory_item_id, final_qty, adjusted_qty, calculated_qty, par_value, order_id, inventory_orders!inner(order_date, store_id, order_type, status)')
-                .eq('inventory_orders.store_id', storeId)
-                .gte('inventory_orders.order_date', lookbackStartStr)
-                .lte('inventory_orders.order_date', dateStr)
-                .eq('inventory_orders.order_type', 'daily')
-                .in('inventory_orders.status', ['sent', 'received']),
-            fetchConfirmedStoreTransfers({
-                supabase,
-                storeIds: [Number(storeId)],
-                minDate: lookbackStartStr,
-                maxDate: dateStr,
-            }).catch(() => []),
-        ])
-        storeTransferNetMap = buildStoreItemDateNetTransferMap(confirmedTransfers, new Set([Number(storeId)]))
-
-        if (orderErr) {
-            recentOrderError = { message: orderErr.message }
-        } else {
-            recentOrderLines?.forEach((l: any) => {
-                const ordObj = Array.isArray(l.inventory_orders) ? l.inventory_orders[0] : l.inventory_orders
-                const ordDate = String(ordObj?.order_date || '')
-                if (!ordDate) return
-                if (ordDate === dateStr) {
-                    hasSentOrderToday = true
-                    return
-                }
-                const lineItemId = String(l.inventory_item_id || '')
-                if (
-                    EXTERNAL_TRACK_ONLY_ITEM_IDS.has(lineItemId) ||
-                    trackOnlyIdsInCatalog.has(lineItemId) ||
-                    isExternalTrackOnlyDessert({ inventory_item_id: lineItemId })
-                ) {
-                    return
-                }
-                const qty = Number(l.final_qty ?? l.adjusted_qty ?? l.calculated_qty ?? 0)
-                if (isImplausibleArrivalQuantity(qty, Number(l.par_value), Number(l.calculated_qty))) {
-                    if (!unreliableArrivalByOrderDate.has(ordDate)) unreliableArrivalByOrderDate.set(ordDate, new Set())
-                    unreliableArrivalByOrderDate.get(ordDate)!.add(lineItemId)
-                    return
-                }
-                if (!arrivedByOrderDate.has(ordDate)) arrivedByOrderDate.set(ordDate, new Map())
-                const dayArrivals = arrivedByOrderDate.get(ordDate)!
-                dayArrivals.set(lineItemId, (dayArrivals.get(lineItemId) || 0) + qty)
-            })
-        }
-    }
-
-    const todayDualBundle = dualUsageByDate.get(dateStr) || null
+    // Política corporativa permanente (2026-12-01): Orden Diaria opera EXCLUSIVAMENTE en modo captura física manual real.
+    // Cero sobrantes teóricos sugeridos, cero AUTO_CYCLE_V2 y cero auto-llenado para no influir en el conteo
+    // y poder detectar anomalías reales en Teórico vs. Físico y Alertas de Porciones.
     const lines: CalculatedOrderLine[] = []
 
     for (const item of items) {
         const isTrackOnly = orderType === 'daily' && isTrackOnlyOrderItem(item)
         const isCritical = isCriticalDailyPhysicalSku(item)
 
-        // Si el día seleccionado es Domingo (dayKey === 'sun') y estamos buscando 'mon_par' (Lunes),
-        // el Lunes pertenece a la PRÓXIMA SEMANA. Usamos nextWeekBases si está disponible.
         let base = bases[item.id]
         if (dayKey === 'sun' && actualTargetField === 'mon_par' && nextWeekBases && nextWeekBases[item.id]) {
             base = nextWeekBases[item.id]
@@ -1251,156 +967,27 @@ export async function calculateDailyOrder(
             mon_par: 0, tue_par: 0, wed_par: 0, thu_par: 0, fri_par: 0, sat_par: 0, sun_par: 0
         }
 
-        // PAR original del día seleccionado (para líquidos/uniformes siempre es mon_par)
         let parValue = (effectiveBase as any)[actualTargetField] || 0
-
-        // Aplicar incremento de emergencia si está definido y el PAR > 0
         if (parBoostPercent > 0 && parValue > 0) {
             const boosted = parValue * (1 + parBoostPercent / 100)
-            // Asegurar que el PAR incrementado también respete las reglas de múltiplos del item
             parValue = applyRounding(boosted, item.order_rounding_rule)
         }
 
-        // PAR Ideal de referencia para ese mismo día
         const itemParIdeal = parIdeal && parIdeal[item.id] ? (parIdeal[item.id] as any)[actualTargetField] || 0 : 0
 
-        // Sobrante de hoy en DB
         const itemCounts = counts[item.id] || {}
-        const leftoverValue = itemCounts[dateStr] ?? null
-        const countSource = countSources?.[item.id]?.[dateStr] ?? (leftoverValue !== null ? 'manual' : null)
+        const rawLeftover = itemCounts[dateStr] ?? null
+        const countSource = countSources?.[item.id]?.[dateStr] ?? (rawLeftover !== null ? 'manual' : null)
+        // En Orden Diaria jamás aceptar un registro sintético AUTO_CYCLE_V2 como sobrante válido
+        const isLegacyAutoCycle = orderType === 'daily' && countSource === 'auto_cycle_v2'
+        const leftoverValue = isLegacyAutoCycle ? null : rawLeftover
+        const effectiveLeftover = leftoverValue
+        const effectiveSource: 'manual' | null = effectiveLeftover !== null ? 'manual' : null
 
-        const usesMassBalance = Boolean(useDualEngine && isHistoricalMassBalanceItem(item))
-        const anchor = anchorByItemId.get(item.id) || null
-
-        let arrivedSinceAnchor = 0
-        let spanTheoreticalUsage: number | null = null
-        let itemTheoreticalBlocked = false
-        let hasUnreliableArrivalInSpan = false
-
-        if (orderType === 'daily') {
-            if (useDualEngine && anchor) {
-                let totalUsage = 0
-                for (let offset = 0; offset < anchor.spanDays; offset++) {
-                    const orderD = addDays(anchor.anchorDate, offset) // [anchorDate .. dateStr - 1]
-                    if (!isTrackOnly) {
-                        if (unreliableArrivalByOrderDate.get(orderD)?.has(item.id)) {
-                            hasUnreliableArrivalInSpan = true
-                        }
-                        arrivedSinceAnchor += arrivedByOrderDate.get(orderD)?.get(item.id) || 0
-                    }
-
-                    const usageD = addDays(anchor.anchorDate, offset + 1) // [anchorDate + 1 .. dateStr]
-                    if (!isTrackOnly) {
-                        arrivedSinceAnchor += storeTransferNetMap.get(`${Number(storeId)}::${item.id}::${usageD}`)?.netQty || 0
-                    }
-                    const usageDow = new Date(`${usageD}T12:00:00Z`).getUTCDay()
-                    // El cierre dominical en getPilotTicketUsage y getHistoricalMassBalanceUsage ya integra Sáb+Dom
-                    if (usageDow === 6 && addDays(usageD, 1) <= dateStr) {
-                        continue
-                    }
-                    const bundle = dualUsageByDate.get(usageD)
-                    const posVerifiedForItem = Boolean(
-                        bundle &&
-                        !usesMassBalance &&
-                        bundle.pilotUsage.sourceStatus !== 'unavailable' &&
-                        !bundle.pilotUsage.allItemsBlocked &&
-                        !bundle.pilotUsage.blockedItemIds.has(item.id)
-                    )
-                    const rawDayUsage = bundle?.combinedMap.get(item.id)
-                    const dayItemUsage = rawDayUsage !== undefined
-                        ? rawDayUsage
-                        : (posVerifiedForItem ? 0 : null)
-                    const dayBlocked = !bundle || (
-                        usesMassBalance
-                            ? (bundle.massBalanceUsage.status === 'unavailable' && bundle.pilotUsage.sourceStatus === 'unavailable') || dayItemUsage === null
-                            : !posVerifiedForItem || dayItemUsage === null
-                    )
-                    if (dayBlocked || dayItemUsage === null) {
-                        itemTheoreticalBlocked = true
-                    } else {
-                        totalUsage += dayItemUsage
-                    }
-                }
-                spanTheoreticalUsage = itemTheoreticalBlocked ? null : Number(totalUsage.toFixed(4))
-            } else if (useDualEngine && !anchor) {
-                const todayUsageVal = todayDualBundle?.combinedMap.get(item.id) ?? null
-                spanTheoreticalUsage = todayUsageVal !== null ? Number(todayUsageVal.toFixed(4)) : null
-                const prevDay = addDays(dateStr, -1)
-                arrivedSinceAnchor = isTrackOnly ? 0 : (arrivedByOrderDate.get(prevDay)?.get(item.id) || 0)
-            } else {
-                const prevDay = addDays(dateStr, dayKey === 'sun' ? -2 : -1)
-                arrivedSinceAnchor = isTrackOnly ? 0 : (arrivedByOrderDate.get(prevDay)?.get(item.id) || 0)
-                hasUnreliableArrivalInSpan = !isTrackOnly && Boolean(unreliableArrivalByOrderDate.get(prevDay)?.has(item.id))
-                spanTheoreticalUsage = legacyUsageMap.get(item.id) ?? null
-            }
-        }
-
-        let rawSuggestedLeftover: number | null = null
-        let suggestedLeftover: number | null = null
-
-        if (
-            orderType === 'daily' &&
-            !recentOrderError &&
-            !itemTheoreticalBlocked &&
-            !hasUnreliableArrivalInSpan &&
-            anchor !== null &&
-            spanTheoreticalUsage !== null
-        ) {
-            // Ley Telescópica de Conservación de Masa:
-            // Sobrante(T) = Sobrante(A) + Sum_{d=A..T-1} Llegadas(d) - Sum_{d=A+1..T} Consumo(d)
-            const rawCalc = anchor.anchorQty + arrivedSinceAnchor - spanTheoreticalUsage
-            rawSuggestedLeftover = Number(rawCalc.toFixed(2))
-            // Piso físico 0 para cálculo de orden: evita pedir más que el PAR completo cuando hubo sobre-porcionado
-            suggestedLeftover = Number(Math.max(0, rawCalc).toFixed(1))
-        }
-
-        // Regla A3 ("Físico Manda"):
-        // 1) Si el asistente o manager capturó conteo físico ('manual'), su número manda al 100%.
-        // 2) Si fue materializado automáticamente ('auto_cycle_v2'), refresca en vivo mientras no se haya enviado a QB.
-        // 3) Si aún no hay captura en DB y el modo es 'auto_order_visible', la orden ya viene lista con suggestedLeftover.
-        let effectiveLeftover: number | null = null
-        let effectiveSource: 'manual' | 'auto_cycle_v2' | 'system_auto' | null = null
-
-        if (leftoverValue !== null && countSource === 'manual') {
-            effectiveLeftover = leftoverValue
-            effectiveSource = 'manual'
-        } else if (leftoverValue !== null && countSource === 'auto_cycle_v2') {
-            effectiveLeftover = (storeMode === 'auto_order_visible' && !hasSentOrderToday && suggestedLeftover !== null)
-                ? suggestedLeftover
-                : leftoverValue
-            effectiveSource = 'auto_cycle_v2'
-        } else if (orderType === 'daily' && storeMode === 'auto_order_visible' && suggestedLeftover !== null) {
-            effectiveLeftover = suggestedLeftover
-            effectiveSource = 'system_auto'
-        }
-
-        // Calcular varianza y tolerancia en vivo cuando existe conteo en DB
-        let variance: number | null = null
-        let toleranceValue: number | null = null
-        let withinTolerance: boolean | null = null
-        if (suggestedLeftover !== null && leftoverValue !== null) {
-            const comp = buildPilotComparisonLine({
-                inventory_item_id: item.id,
-                item_name: item.excel_reference || item.name,
-                physical_leftover: leftoverValue,
-                automatic_leftover: suggestedLeftover,
-                par_value: parValue,
-                rounding_rule: item.order_rounding_rule,
-            })
-            variance = Number((leftoverValue - suggestedLeftover).toFixed(2))
-            toleranceValue = comp.tolerance_value
-            withinTolerance = comp.within_tolerance
-        }
-
-        // Los postres externos TRACK_ONLY jamás generan pedido a La Bodega (siempre 0).
         const effectiveOrderBase = effectiveLeftover === null ? null : Math.max(0, parValue - effectiveLeftover)
         const calculatedQty = isTrackOnly
             ? 0
             : (effectiveOrderBase === null ? 0 : applyRounding(effectiveOrderBase, item.order_rounding_rule))
-        const suggestedBase = suggestedLeftover === null ? null : Math.max(0, parValue - suggestedLeftover)
-        const suggestedOrderQty = isTrackOnly
-            ? 0
-            : (suggestedBase === null ? undefined : applyRounding(suggestedBase, item.order_rounding_rule))
 
         lines.push({
             inventory_item_id: item.id,
@@ -1409,30 +996,26 @@ export async function calculateDailyOrder(
             par_value: parValue,
             par_ideal_value: itemParIdeal,
             leftover_value: leftoverValue,
-            suggested_leftover: suggestedLeftover,
-            raw_suggested_leftover: rawSuggestedLeftover,
+            suggested_leftover: null,
+            raw_suggested_leftover: null,
             effective_leftover: effectiveLeftover,
             effective_source: effectiveSource,
-            is_burn_rate: Boolean(usesMassBalance && todayDualBundle?.massBalanceUsage.usageByItemId.has(item.id)),
-            variance: variance,
-            tolerance_value: toleranceValue,
-            within_tolerance: withinTolerance,
+            is_burn_rate: false,
+            variance: null,
+            tolerance_value: null,
+            within_tolerance: null,
             calculated_qty: calculatedQty,
-            suggested_order_qty: suggestedOrderQty,
+            suggested_order_qty: undefined,
             rounding_rule: item.order_rounding_rule,
             qb_item_id: isTrackOnly ? 'TRACK_ONLY' : item.qb_item_id,
             purchase_unit_cost: item.purchase_unit_cost,
             unit_measure: item.unit_measure,
-            theoretical_consumption: spanTheoreticalUsage,
-            yesterday_order_qty: arrivedSinceAnchor,
-            theoretical_source_status: itemTheoreticalBlocked || recentOrderError
-                ? 'not_certified'
-                : useDualEngine
-                ? 'verified_dual_engine_v2'
-                : 'legacy_pmix_unverified',
-            theoretical_source_reason: recentOrderError?.message || theoreticalSource,
+            theoretical_consumption: null,
+            yesterday_order_qty: null,
+            theoretical_source_status: 'not_certified',
+            theoretical_source_reason: 'Captura física manual obligatoria',
             sku_tier: isCritical ? 'critical_daily' : 'cycle_stable',
-            count_source: countSource,
+            count_source: isLegacyAutoCycle ? null : countSource,
         })
     }
 
@@ -1467,89 +1050,16 @@ export async function fetchInventoryPilotSession(
     }
 
     const displayStoreName = getInventoryAutomationPilotStoreName(store?.name) || store?.name || null
-    const rawMode = String((store as any)?.inventory_automation_mode || '')
-    const automationMode: InventoryAutomationMode =
-        rawMode === 'auto_order_visible' || rawMode === 'assisted_2tier' || rawMode === 'shadow_blind' || rawMode === 'off'
-            ? rawMode
-            : 'shadow_blind'
-    const isSundayAnchor = isFullPhysicalAnchorDate(businessDate)
-
-    let canManageMode = false
-    try {
-        const user = await getServerUser()
-        if (user) {
-            const { data: userProfile } = await supabase
-                .from('users')
-                .select('*')
-                .ilike('email', user.email)
-                .maybeSingle()
-            canManageMode = canManageInventoryAutomationMode({
-                userName: (userProfile as any)?.full_name || (userProfile as any)?.name || user.name,
-                userEmail: user.email,
-                userRole: (userProfile as any)?.role || user.role,
-            })
-        }
-    } catch {
-        canManageMode = false
-    }
-
-    if (automationMode === 'off') {
-        return {
-            enabled: canManageMode,
-            schemaReady: true,
-            status: 'revealed',
-            storeName: displayStoreName,
-            automationMode: 'off',
-            isSundayAnchor,
-            canManageMode,
-            lines: [],
-        }
-    }
-
-    const { data: session, error } = await supabase
-        .from('inventory_automation_pilot_sessions')
-        .select('id, status, completed_at, completed_by_name, inventory_automation_pilot_lines(*)')
-        .eq('store_id', storeId)
-        .eq('business_date', businessDate)
-        .eq('order_type', 'daily')
-        .maybeSingle()
-
-    if (error) {
-        const missingSchema = error.code === '42P01' || /does not exist|schema cache/i.test(error.message)
-        if (missingSchema) {
-            return {
-                enabled: true,
-                schemaReady: false,
-                status: automationMode === 'auto_order_visible' ? 'revealed' : 'counting',
-                storeName: displayStoreName,
-                automationMode,
-                isSundayAnchor,
-                canManageMode,
-                lines: [],
-            }
-        }
-        throw new Error(error.message)
-    }
-
-    const resolvedStatus: 'counting' | 'revealed' =
-        automationMode === 'auto_order_visible'
-            ? 'revealed'
-            : session?.status === 'revealed'
-            ? 'revealed'
-            : 'counting'
-
+    // Modo único corporativo: captura física manual normal sin piloto ni auto-llenado
     return {
-        enabled: true,
+        enabled: false,
         schemaReady: true,
-        status: resolvedStatus,
+        status: 'revealed',
         storeName: displayStoreName,
-        sessionId: session?.id,
-        completedAt: session?.completed_at,
-        completedBy: session?.completed_by_name,
-        automationMode,
-        isSundayAnchor,
-        canManageMode,
-        lines: (session?.inventory_automation_pilot_lines as any[]) || [],
+        automationMode: 'off',
+        isSundayAnchor: false,
+        canManageMode: false,
+        lines: [],
     }
 }
 
@@ -1785,8 +1295,11 @@ export async function setStoreInventoryAutomationMode(
 ): Promise<{ success: boolean; mode?: InventoryAutomationMode; error?: string }> {
     try {
         const user = await assertUserStoreAccess(storeId)
-        if (!['off', 'shadow_blind', 'assisted_2tier', 'auto_order_visible'].includes(mode)) {
-            return { success: false, error: 'Modo de automatización inválido.' }
+        if (mode !== 'off') {
+            return {
+                success: false,
+                error: 'Los modos automáticos están desactivados permanentemente. Orden Diaria opera exclusivamente con captura física manual obligatoria.',
+            }
         }
 
         const { data: userProfile } = await supabase
@@ -1842,129 +1355,11 @@ export async function applyAssistedCycleCountPrefill(
     criticalRemainingCount?: number
     error?: string
 }> {
-    try {
-        await assertUserStoreAccess(storeId)
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
-            return { success: false, error: 'Fecha operativa inválida.' }
-        }
-
-        const { data: store, error: storeErr } = await supabase
-            .from('stores')
-            .select('id, name, external_id, inventory_automation_mode')
-            .eq('id', storeId)
-            .maybeSingle()
-
-        if (storeErr || !store) {
-            return { success: false, error: storeErr?.message || 'Sucursal no encontrada.' }
-        }
-        if (!store.external_id && !isInventoryAutomationPilotStore(store.name)) {
-            return { success: false, error: 'Esta sucursal no tiene integración Toast activa.' }
-        }
-
-        const mode = String((store as any).inventory_automation_mode || 'auto_order_visible')
-        if (mode !== 'assisted_2tier' && mode !== 'auto_order_visible') {
-            return { success: false, error: 'Activa el Modo Orden Automática Visible o Asistido 2 Niveles para usar esta función.' }
-        }
-        if (mode === 'assisted_2tier' && isFullPhysicalAnchorDate(businessDate)) {
-            return {
-                success: false,
-                error: 'Hoy es Domingo de Ancla Física: los 51 productos requieren conteo físico completo para reiniciar el ciclo.',
-            }
-        }
-        const utcDow = new Date(`${businessDate}T12:00:00Z`).getUTCDay()
-        if (mode === 'assisted_2tier' && utcDow === 6) {
-            return {
-                success: false,
-                error: 'El sábado no lleva Orden Diaria a Bodega (PAR de domingo = 0).',
-            }
-        }
-
-        const mondayStr = getMonday(businessDate)
-        const [orderableItems, weekData] = await Promise.all([
-            fetchOrderableItems(storeId, 'daily'),
-            fetchWeeklyData(storeId, mondayStr, 'daily'),
-        ])
-
-        const serverLines = await calculateDailyOrder(
-            storeId,
-            businessDate,
-            orderableItems,
-            weekData.bases,
-            weekData.counts,
-            mondayStr,
-            weekData.parIdeal,
-            'auto',
-            0,
-            'daily',
-            weekData.nextWeekBases,
-            weekData.countSources
-        )
-
-        const upsertRows: Array<{
-            store_id: string
-            inventory_item_id: string
-            count_date: string
-            quantity_on_hand: number
-            counted_by: string
-            notes: string
-        }> = []
-        let skippedAnomalyCount = 0
-        let criticalRemainingCount = 0
-
-        for (const line of serverLines) {
-            if (mode === 'assisted_2tier') {
-                if (line.sku_tier === 'critical_daily') {
-                    if (line.leftover_value === null) criticalRemainingCount++
-                    continue
-                }
-                if (isTrackOnlyOrderItem(line)) continue
-            }
-            // REGLA DE ORO: Respetar SIEMPRE cualquier conteo físico manual ya capturado
-            if (line.leftover_value !== null && line.count_source === 'manual') continue
-
-            const suggestedVal = line.suggested_leftover
-            if (
-                suggestedVal === null ||
-                suggestedVal === undefined ||
-                !Number.isFinite(suggestedVal)
-            ) {
-                skippedAnomalyCount++
-                continue
-            }
-
-            const prefillQty = Math.max(0, Number(suggestedVal.toFixed(1)))
-            upsertRows.push({
-                store_id: String(storeId),
-                inventory_item_id: line.inventory_item_id,
-                count_date: businessDate,
-                quantity_on_hand: prefillQty,
-                counted_by: AUTO_CYCLE_COUNT_MARKER,
-                notes: 'auto_cycle_v2',
-            })
-        }
-
-        if (upsertRows.length > 0) {
-            const { error: upsertErr } = await supabase
-                .from('inventory_counts')
-                .upsert(upsertRows, { onConflict: 'store_id, inventory_item_id, count_date' })
-
-            if (upsertErr) {
-                return { success: false, error: `No se pudo guardar el pre-llenado: ${upsertErr.message}` }
-            }
-        }
-
-        revalidatePath('/inventory/orders')
-        return {
-            success: true,
-            prefilledCount: upsertRows.length,
-            skippedAnomalyCount,
-            criticalRemainingCount,
-        }
-    } catch (err: any) {
-        return {
-            success: false,
-            error: err instanceof Error ? err.message : 'Error al ejecutar pre-llenado asistido',
-        }
+    void storeId
+    void businessDate
+    return {
+        success: false,
+        error: 'El pre-llenado automático (AUTO_CYCLE_V2) está desactivado permanentemente. Todos los sobrantes deben capturarse físicamente de forma manual.',
     }
 }
 
@@ -2272,127 +1667,17 @@ export async function saveOrderDraft(
         }
     }
 
-    let storeMode: InventoryAutomationMode = 'off'
+    void autoCountsFallback
     const sacredManualMap = new Map<string, number>()
 
     if (orderType === 'daily') {
         try {
-            const { data: storeRow } = await supabase
-                .from('stores')
-                .select('id, name, external_id, inventory_automation_mode')
-                .eq('id', storeId)
-                .maybeSingle()
-
-            const rawMode = String((storeRow as any)?.inventory_automation_mode || '')
-            if (rawMode === 'auto_order_visible' || rawMode === 'assisted_2tier' || rawMode === 'shadow_blind' || rawMode === 'off') {
-                storeMode = rawMode
-            } else {
-                storeMode = storeRow?.external_id ? 'shadow_blind' : 'off'
-            }
-
-            if (storeMode === 'auto_order_visible' && !existingOrder?.qb_estimate_id) {
-                // 1. Identificar conteos físicos manuales sagrados ya guardados en DB (JAMÁS se sobrescriben)
-                const { data: existingCounts } = await supabase
-                    .from('inventory_counts')
-                    .select('inventory_item_id, quantity_on_hand, counted_by, notes')
-                    .eq('store_id', String(storeId))
-                    .eq('count_date', orderDate)
-
-                for (const c of existingCounts || []) {
-                    if (
-                        c.quantity_on_hand !== null &&
-                        c.quantity_on_hand !== undefined &&
-                        Number.isFinite(Number(c.quantity_on_hand)) &&
-                        !isAutoCycleCountRecord({ countedBy: c.counted_by, notes: c.notes })
-                    ) {
-                        sacredManualMap.set(c.inventory_item_id, Number(c.quantity_on_hand))
-                    }
-                }
-
-                // 2. Armar mapa de sobrantes automáticos candidatos para ítems NO contados manualmente
-                const candidateAutoMap = new Map<string, number>()
-                for (const fb of autoCountsFallback || []) {
-                    const id = String(fb.inventory_item_id || '')
-                    const qty = Number(fb.quantity_on_hand)
-                    if (id && !sacredManualMap.has(id) && Number.isFinite(qty) && qty >= 0) {
-                        candidateAutoMap.set(id, Number(qty.toFixed(1)))
-                    }
-                }
-                for (const l of lines) {
-                    const id = String(l.inventory_item_id || '')
-                    if (id && l.is_auto_leftover && !sacredManualMap.has(id) && !candidateAutoMap.has(id) && Number.isFinite(Number(l.leftover_value)) && Number(l.leftover_value) >= 0) {
-                        candidateAutoMap.set(id, Number(Number(l.leftover_value).toFixed(1)))
-                    }
-                }
-
-                // 3. Verificar si aún falta algún SKU requerido (ej. Flan/Cheesecake o edición desde modal)
-                const preliminaryMissing = await getMissingDailyCounts(supabase, storeId, orderDate)
-                const unresolvedMissing = preliminaryMissing.filter(
-                    m => !sacredManualMap.has(m.id) && !candidateAutoMap.has(m.id)
-                )
-
-                if (unresolvedMissing.length > 0) {
-                    const mondayForCalc = getMonday(orderDate)
-                    const [orderableItems, weekData] = await Promise.all([
-                        fetchOrderableItems(storeId, 'daily'),
-                        fetchWeeklyData(storeId, mondayForCalc, 'daily'),
-                    ])
-                    const calcLines = await calculateDailyOrder(
-                        storeId,
-                        orderDate,
-                        orderableItems,
-                        weekData.bases,
-                        weekData.counts,
-                        mondayForCalc,
-                        weekData.parIdeal,
-                        'auto',
-                        0,
-                        'daily',
-                        weekData.nextWeekBases,
-                        weekData.countSources
-                    )
-                    for (const cl of calcLines) {
-                        if (
-                            !sacredManualMap.has(cl.inventory_item_id) &&
-                            !candidateAutoMap.has(cl.inventory_item_id) &&
-                            cl.suggested_leftover !== null &&
-                            cl.suggested_leftover !== undefined &&
-                            Number.isFinite(cl.suggested_leftover)
-                        ) {
-                            candidateAutoMap.set(cl.inventory_item_id, Math.max(0, Number(cl.suggested_leftover.toFixed(1))))
-                        }
-                    }
-                }
-
-                // 4. Materializar en inventory_counts ÚNICAMENTE los ítems sin conteo físico humano (con AUTO_CYCLE_V2)
-                if (candidateAutoMap.size > 0) {
-                    const autoUpsertPayload = Array.from(candidateAutoMap.entries())
-                        .filter(([itemId]) => !sacredManualMap.has(itemId))
-                        .map(([itemId, qty]) => ({
-                            store_id: String(storeId),
-                            inventory_item_id: itemId,
-                            count_date: orderDate,
-                            quantity_on_hand: qty,
-                            counted_by: AUTO_CYCLE_COUNT_MARKER,
-                            notes: 'auto_cycle_v2',
-                        }))
-
-                    if (autoUpsertPayload.length > 0) {
-                        const { error: autoUpsertErr } = await supabase
-                            .from('inventory_counts')
-                            .upsert(autoUpsertPayload, { onConflict: 'store_id, inventory_item_id, count_date' })
-                        if (autoUpsertErr) {
-                            return { error: `No se pudieron registrar los sobrantes del sistema: ${autoUpsertErr.message}` }
-                        }
-                    }
-                }
-            }
-
+            // Política estricta: 100% captura física manual humana obligatoria (jamás materializar AUTO_CYCLE_V2)
             const missing = await getMissingDailyCounts(supabase, storeId, orderDate, {
-                requireManual: storeMode === 'shadow_blind' || storeMode === 'off',
+                requireManual: true,
             })
             if (missing.length) {
-                return { error: `Captura todos los sobrantes antes de generar la orden. Faltan ${missing.length}: ${missing.map(i => i.name).join(', ')}` }
+                return { error: `Captura manualmente todos los sobrantes reales antes de generar la orden. Faltan ${missing.length}: ${missing.map(i => i.name).join(', ')}` }
             }
         } catch (error) {
             return { error: `No se pudo verificar la captura completa: ${error instanceof Error ? error.message : 'error desconocido'}` }
