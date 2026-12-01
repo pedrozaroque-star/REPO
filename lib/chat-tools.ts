@@ -50,6 +50,7 @@
  * - Auditoría Semanal Automática de Correos de Empleados Activos (/api/cron/audit-employee-emails, lib/employee-email-auditor.ts, scripts/run-weekly-email-audit.ts): ejecutada todos los sábados por la tarde hora LA California (0 22 * * 6 UTC = 2:00 PM PST / 3:00 PM PDT, con pre-escaneo local puerto 25 a la 1:30 PM), sincroniza las 15 sucursales desde Toast POS (syncToastEmployees), audita todos los correos activos (placeholders @example.com, typos de dominio, reglas de proveedor, Microsoft GetCredentialType, SMTP RCPT TO puerto 25 y caché persistente en integrations employee_email_audit_state) y notifica automáticamente desde el Sistema de Monitoreo (noreply@tacosgavilan.com) a cada Store Manager involucrado (CC Supervisor) más resumen ejecutivo interno.
  * - Temporizador Digital Cooper TFS4 de Cocción de Frijoles (/inventory/preparador/bodega, components/BeanCookingTimerTFS4.tsx, lib/bean-timer.ts, /api/preparador/bean-timer): reemplaza el temporizador físico Cooper-Atkins TFS4 en la Tableta 2 de Cocina Trasera con 4 canales por color (T1 Azul, T2 Verde, T3 Amarillo, T4 Rojo), botón rojo superior de paro de alarma y únicamente 2 botones preconfigurados y bloqueados (Frijoles de la Olla = 11:00 min / 660s y Frijoles Enteros = 12:00 min / 720s en bean_timer_presets, editables solo por admin), registrando cada tanda, turno AM/PM (corte 5:00 PM) y segundos de sobrecocción (overtime_seconds) en bean_cooking_logs bajo la regla 6:00 AM America/Los_Angeles.
  * - Simulador Kore Drive-Thru (/drive-thru pestaña "Kore IA", lib/drive-thru-kore-order.ts, lib/drive-thru-kore.ts, lib/drive-thru-kore-fast-match.ts, lib/drive-thru-kore-fast-clips.ts, lib/drive-thru-kore-learning.ts, /api/drive-thru/kore/{session,sessions,fast-clips,driver-lookup,learning}): simulador de toma de orden por voz con Gemini Live API (gemini-3.8-live, voz Kore, tokens efímeros con bidiGenerateContentSetup bloqueado, banco pregrabado 4x de 288/288 clips Kore 3.8 por sucursal paginado bajo 4.5 MB de Vercel, menú real de app_menu_cache, Cebolla Asada/"cebollitas" y Frijol de la Olla gratis $0.00 con registro obligatorio en ticket, aceptación directa de "con todo" a $0.00, cruce en tiempo real de repartidores con fetchOffPremiseOrders de Blindaje Delivery hacia Ventana 2, auto-detección de línea Headset A1 de cajera con transcripción pasiva continua, centavos enteros USD, cero envío a Toast por falta de orders:write y doble motor de Aprendizaje Continuo Bidireccional vía after() post-sesión inmediato + cron diario 5:25 AM PT 25 13 * * *) persistido en dt_kore_sim_sessions y consultable en solo lectura mediante get_kore_drivethru_simulations.
+ * - Registro Global de Dispositivos Conectados (/admin/dispositivos, public.system_devices, public.device_access_logs, RPC get_device_telemetry_summary): inventario de hardware/SO/navegador/IP/ubicación/confianza y bitácora cronológica de sesiones e inicios de sesión bajo corte 6:00 AM America/Los_Angeles (AM/PM 5:00 PM) para Tacos Gavilan; consultable en solo lectura exclusivamente por administradores activos mediante query_connected_devices (sin SELECT *, límite <= 25 filas y rango acotado 1..90 días).
  * @dataFlow
  * - Gemini Tool Calls -> executeTool() -> Database Select/Upsert / Local Forecasting Engine / AI Breaks Engine -> Formatted Markdown String Response.
  * @notes Combines multi-year lookups and weather APIs dynamically to generate instant predictive insights inside the support chat. La recuperación histórica de tickets Toast 2026 se archiva localmente y comprimida por defecto, sin PII; los snapshots no representan por sí solos consumo real ni autorizan pedidos automáticos.
@@ -76,6 +77,15 @@ import { getCaliforniaBusinessDate } from '@/lib/business-date'
 import { getCaliforniaDate } from '@/lib/business-date'
 import { getUpcomingOfficialStoreHolidays } from '@/lib/holidays'
 import { resolveCustomerStoreMeta } from '@/lib/customer-store-names'
+import { normalizeRemoteStoreCode } from '@/lib/remote-control'
+import { formatStoreDisplayName } from '@/lib/store-display'
+import {
+  DEVICE_ONLINE_WINDOW_MS,
+  computeSessionDurationSeconds,
+  formatDeviceDisplayTitle,
+  formatSessionDuration,
+  isTrackedDeviceOnline,
+} from '@/lib/device-telemetry'
 import {
   getBusinessDateLA,
   addDaysIso,
@@ -721,6 +731,20 @@ export const TOOL_DECLARATIONS = [
         limit: { type: 'NUMBER', description: 'Máximo de simulaciones recientes a devolver (por defecto 20, máx 50).' }
       }
     }
+  },
+  {
+    name: 'query_connected_devices',
+    description: 'EXCLUSIVO ADMIN. Consultar en solo lectura el Registro Global de Dispositivos Conectados (/admin/dispositivos) de Tacos Gavilan: resumen agregado (total, en línea en últimos 10 min, activos hoy, sesiones, logins, usuarios únicos, confianza y desgloses por categoría/SO/superficie vía get_device_telemetry_summary), listado acotado de dispositivos físicos registrados y bitácora reciente de ingresos/sesiones en horario California (corte 6:00 AM, turno AM/PM 5:00 PM).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        only_online: { type: 'BOOLEAN', description: 'Si es true, devuelve solo dispositivos actualmente en línea (activos en los últimos 10 minutos).' },
+        store_code: { type: 'STRING', description: 'Código o nombre opcional de sucursal (ej. "LYNWOOD", "AZUSA", "HPARK", "BODEGA", "Lynwood", "Huntington Park", o "UNASSIGNED").' },
+        user_search: { type: 'STRING', description: 'Búsqueda opcional por nombre o correo de usuario o etiqueta personalizada del dispositivo.' },
+        days: { type: 'NUMBER', description: 'Ventana de días para métricas y bitácora de accesos recientes (1 a 90, por defecto 30).' },
+        limit: { type: 'NUMBER', description: 'Máximo de dispositivos a listar (1 a 25, por defecto 15).' }
+      }
+    }
   }
 ]
 
@@ -804,6 +828,7 @@ export async function executeTool(name: string, rawArgs: any, viewerUser?: any):
       case 'query_phone_agent_status': return await queryPhoneAgentStatusTool(args, viewerUser)
       case 'query_bean_cooking_logs': return await queryBeanCookingLogsTool(args)
       case 'get_kore_drivethru_simulations': return await getKoreDrivethruSimulationsTool(args, viewerUser)
+      case 'query_connected_devices': return await queryConnectedDevicesTool(args, viewerUser)
       default: return `Tool "${name}" not found.`
     }
   } catch (e: any) {
@@ -2526,6 +2551,13 @@ async function executeCustomSql(args: any, viewerUser?: any): Promise<string> {
     BLOCKED_SQL_SENSITIVE_COLS_RE.test(normalizedForAudit)
   ) {
     return 'Security Policy Block (INTERNAL ONLY): Direct SQL access to restricted accounting, credential, integration, OTP, or users tables is prohibited. Use dedicated authorized tools (e.g. query_employees, query_stores) when appropriate.'
+  }
+
+  if (
+    viewerRole !== 'admin' &&
+    /\b(system_devices|device_access_logs|get_device_telemetry_summary)\b/i.test(normalizedForAudit)
+  ) {
+    return 'Acceso denegado: El registro de Dispositivos Conectados y la bitácora de accesos son exclusivos para administradores de Tacos Gavilan.'
   }
 
   // Blindaje RAM Supabase ci_small: bloquear escaneos masivos JSONB directos sobre pmix_daily_cache (411 MB TOAST)
@@ -5208,6 +5240,176 @@ async function queryStoreTransfersTool(args: any): Promise<string> {
     return out
   } catch (e: any) {
     return `Error consultando traslados de mercancía: ${e.message}`
+  }
+}
+
+async function queryConnectedDevicesTool(args: any, viewerUser?: any): Promise<string> {
+  if (viewerUser?.role !== 'admin') {
+    return 'Acceso denegado: Solo los administradores autorizados de Tacos Gavilan tienen permiso para consultar el Registro de Dispositivos Conectados y la bitácora de accesos.'
+  }
+
+  try {
+    const rawDays = Number(args?.days)
+    const days = Number.isFinite(rawDays) ? Math.max(1, Math.min(90, Math.round(rawDays))) : 30
+    const rawLimit = Number(args?.limit)
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(25, Math.round(rawLimit))) : 15
+    const onlyOnline = Boolean(args?.only_online)
+
+    const rawStore = typeof args?.store_code === 'string' ? args.store_code.trim() : ''
+    const storeCode = rawStore
+      ? rawStore.toUpperCase() === 'UNASSIGNED'
+        ? 'UNASSIGNED'
+        : normalizeRemoteStoreCode(rawStore) ||
+          rawStore.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32)
+      : null
+
+    const rawSearch = typeof args?.user_search === 'string' ? args.user_search : ''
+    const userSearch = rawSearch
+      .replace(/[,()*%\\'"]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80)
+
+    const nowMs = Date.now()
+    const todayBDate = getBusinessDateLA()
+    const cutoffBDate = addDaysIso(todayBDate, -(days - 1))
+    const onlineCutoffIso = new Date(nowMs - DEVICE_ONLINE_WINDOW_MS).toISOString()
+
+    const fmtPT = (iso: string | null | undefined): string => {
+      if (!iso) return 'N/A'
+      const ms = Date.parse(iso)
+      if (!Number.isFinite(ms)) return 'N/A'
+      return new Intl.DateTimeFormat('es-US', {
+        timeZone: 'America/Los_Angeles',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }).format(new Date(ms))
+    }
+
+    const cleanStore = (name: string | null | undefined, code: string | null | undefined): string => {
+      const candidate = (name || code || '').trim()
+      if (!candidate || candidate.toUpperCase() === 'UNASSIGNED') return 'Sin Sucursal'
+      return formatStoreDisplayName(candidate) || candidate
+    }
+
+    // 1. Aggregated summary via SQL RPC (no bulk streaming into Node RAM)
+    const { data: summaryRaw, error: rpcErr } = await supabaseAdmin.rpc('get_device_telemetry_summary', {
+      p_days: days,
+      p_online_minutes: 10,
+    })
+    if (rpcErr) return `Error consultando resumen de dispositivos: ${rpcErr.message}`
+    const summary = (summaryRaw || {}) as Record<string, any>
+
+    // 2. Bounded explicit-column query on system_devices (LIMIT <= 25, ZERO SELECT *)
+    let devQuery = supabaseAdmin
+      .from('system_devices')
+      .select(
+        'id, device_uid, custom_label, trust_status, device_category, surface_type, app_mode, device_brand, device_model, os_name, os_version, browser_name, browser_version, screen_resolution, last_ip, geo_city, geo_region, last_user_email, last_user_name, last_user_role, last_store_code, last_store_name, last_path, last_seen_at, last_login_at, total_sessions, total_logins'
+      )
+      .order('last_seen_at', { ascending: false })
+      .limit(limit)
+
+    if (onlyOnline) devQuery = devQuery.gte('last_seen_at', onlineCutoffIso)
+    if (storeCode === 'UNASSIGNED') devQuery = devQuery.is('last_store_code', null)
+    else if (storeCode) devQuery = devQuery.eq('last_store_code', storeCode)
+    if (userSearch) {
+      devQuery = devQuery.or(
+        `last_user_name.ilike.%${userSearch}%,last_user_email.ilike.%${userSearch}%,custom_label.ilike.%${userSearch}%`
+      )
+    }
+
+    const { data: devicesRows, error: devErr } = await devQuery
+    if (devErr) return `Error consultando listado de dispositivos: ${devErr.message}`
+    const devices = devicesRows || []
+
+    // 3. Bounded explicit-column query on recent device_access_logs (LIMIT <= 15, ZERO SELECT *)
+    let logQuery = supabaseAdmin
+      .from('device_access_logs')
+      .select(
+        'id, event_type, connected_at, last_active_at, business_date, shift_period, user_email, user_name, user_role, store_code, store_name, surface_type, entry_path, last_path, pages_visited, ip_address, geo_city, geo_region, device_brand, device_model, os_name, browser_name'
+      )
+      .gte('business_date', cutoffBDate)
+      .order('connected_at', { ascending: false })
+      .limit(Math.min(limit, 15))
+
+    if (onlyOnline) logQuery = logQuery.gte('last_active_at', onlineCutoffIso)
+    if (storeCode === 'UNASSIGNED') logQuery = logQuery.is('store_code', null)
+    else if (storeCode) logQuery = logQuery.eq('store_code', storeCode)
+    if (userSearch) {
+      logQuery = logQuery.or(`user_name.ilike.%${userSearch}%,user_email.ilike.%${userSearch}%`)
+    }
+
+    const { data: logsRows, error: logErr } = await logQuery
+    if (logErr) return `Error consultando bitácora de accesos: ${logErr.message}`
+    const logs = logsRows || []
+
+    let out = `💻 **Registro Global de Dispositivos Conectados — Tacos Gavilan (Últimos ${days} días, Día Laboral PT: ${summary.business_date || todayBDate})**\n`
+    out += `• **En Línea Ahora (≤10 min)**: ${summary.online_now ?? 0} | **Activos Hoy**: ${summary.active_today ?? 0} | **Total Registrados**: ${summary.total_devices ?? 0}\n`
+    out += `• **Sesiones (${days}d)**: ${summary.sessions_period ?? 0} (Hoy: ${summary.sessions_today ?? 0}) | **Inicios de Sesión (${days}d)**: ${summary.logins_period ?? 0} (Hoy: ${summary.logins_today ?? 0}) | **Usuarios Únicos**: ${summary.unique_users_period ?? 0} (Hoy: ${summary.unique_users_today ?? 0})\n`
+    out += `• **Confianza**: Confiables ${summary.trusted_devices ?? 0} · Sin verificar ${summary.unverified_devices ?? 0} · Marcados ${summary.flagged_devices ?? 0}\n`
+
+    const activeFilters = [
+      onlyOnline ? 'solo en línea' : null,
+      storeCode ? `sucursal=${storeCode}` : null,
+      userSearch ? `usuario="${userSearch}"` : null,
+    ].filter(Boolean)
+    if (activeFilters.length > 0) {
+      out += `• **Filtros aplicados**: ${activeFilters.join(' | ')}\n`
+    }
+
+    if (Array.isArray(summary.by_category) && summary.by_category.length > 0) {
+      const catText = summary.by_category.map((x: any) => `${x.key}: ${x.count}`).join(', ')
+      out += `• **Por Categoría**: ${catText}\n`
+    }
+    if (Array.isArray(summary.by_surface) && summary.by_surface.length > 0) {
+      const surfText = summary.by_surface.map((x: any) => `${x.key}: ${x.count}`).join(', ')
+      out += `• **Por Superficie**: ${surfText}\n`
+    }
+
+    out += `\n### 🖥️ Dispositivos Detectados (${devices.length})\n`
+    if (devices.length === 0) {
+      out += `No se encontraron dispositivos con los filtros solicitados.\n`
+    } else {
+      out += `| Dispositivo | Estado | Confianza | Usuario | Sucursal / Ruta | Sistema | IP / Ubicación | Última Actividad (PT) | Sesiones / Logins |\n`
+      out += `|---|---|---|---|---|---|---|---|---|\n`
+      for (const d of devices) {
+        const title = formatDeviceDisplayTitle(d)
+        const online = isTrackedDeviceOnline(d.last_seen_at, nowMs) ? '🟢 En línea' : '⚪ Desconectado'
+        const userTxt = d.last_user_name || d.last_user_email || 'Sin usuario'
+        const roleTxt = d.last_user_role ? ` (${d.last_user_role})` : ''
+        const storeTxt = cleanStore(d.last_store_name, d.last_store_code)
+        const sysTxt = [d.os_name, d.os_version].filter(Boolean).join(' ') + (d.browser_name ? ` · ${d.browser_name}` : '')
+        const geoTxt = [d.last_ip || 'N/A', [d.geo_city, d.geo_region].filter(Boolean).join(', ')].filter(Boolean).join(' · ')
+        out += `| ${title} (${d.device_category}) | ${online} | ${d.trust_status} | ${userTxt}${roleTxt} | ${storeTxt} (${d.last_path || '/'}) | ${sysTxt || 'N/A'} | ${geoTxt} | ${fmtPT(d.last_seen_at)} | ${d.total_sessions ?? 0} / ${d.total_logins ?? 0} |\n`
+      }
+    }
+
+    out += `\n### 📋 Bitácora Reciente de Accesos (${logs.length})\n`
+    if (logs.length === 0) {
+      out += `Sin registros de acceso en los últimos ${days} días con los filtros aplicados.\n`
+    } else {
+      out += `| Fecha y Hora (PT) | Día / Turno | Evento | Duración | Usuario | Dispositivo | Sucursal / Rutas | IP / Ciudad |\n`
+      out += `|---|---|---|---|---|---|---|---|\n`
+      for (const l of logs) {
+        const dur = formatSessionDuration(computeSessionDurationSeconds(l.connected_at, l.last_active_at))
+        const devLabel = formatDeviceDisplayTitle(l)
+        const userTxt = l.user_name || l.user_email || 'Invitado'
+        const storeTxt = cleanStore(l.store_name, l.store_code)
+        const pathTxt = l.entry_path && l.last_path && l.entry_path !== l.last_path
+          ? `${l.entry_path} → ${l.last_path} (${l.pages_visited ?? 1}p)`
+          : `${l.last_path || l.entry_path || '/'} (${l.pages_visited ?? 1}p)`
+        const locTxt = [l.ip_address || 'N/A', [l.geo_city, l.geo_region].filter(Boolean).join(', ')].filter(Boolean).join(' · ')
+        out += `| ${fmtPT(l.connected_at)} | ${l.business_date} ${l.shift_period} | ${l.event_type} | ${dur} | ${userTxt} | ${devLabel} | ${storeTxt} · ${pathTxt} | ${locTxt} |\n`
+      }
+    }
+
+    return out
+  } catch (e: any) {
+    return `Error consultando dispositivos conectados: ${e.message}`
   }
 }
 

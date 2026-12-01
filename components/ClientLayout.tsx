@@ -27,6 +27,7 @@ import BottomTabBar from './BottomTabBar'
 import SupportChatWidget from './SupportChatWidget'
 import SupervisorAutoTracker from './miles/SupervisorAutoTracker'
 import RemoteDeviceBridge from './RemoteDeviceBridge'
+import DeviceTelemetryTracker from './DeviceTelemetryTracker'
 import SurpriseLoader from './SurpriseLoader'
 import ProtectedRoute, { useAuth } from './ProtectedRoute'
 import { useState, useEffect, useRef } from 'react'
@@ -277,13 +278,14 @@ export default function ClientLayout({
     const isDedicatedWorkspace = dedicatedWorkspaceRoutes.some(r => pathname === r || pathname.startsWith(r + '/'))
 
     // Full-width routes (large tables, schedules, etc.)
-    const fullWidthRoutes = ['/horarios', '/admin/plantillas', '/order-ready-board', '/admin/blindaje-delivery/empaque', '/app', '/training', '/admin/contabilidad-externa', '/admin/conciliar-delivery', '/admin/control-remoto']
+    const fullWidthRoutes = ['/horarios', '/admin/plantillas', '/order-ready-board', '/admin/blindaje-delivery/empaque', '/app', '/training', '/admin/contabilidad-externa', '/admin/conciliar-delivery', '/admin/control-remoto', '/admin/dispositivos']
 
     const isFullWidth = fullWidthRoutes.some(route => pathname.startsWith(route))
 
     return (
         <LanguageProvider>
             <RemoteDeviceBridge />
+            <DeviceTelemetryTracker />
             {pathname === '/order-ready-board' && !clientReady ? (
                 <SurpriseLoader />
             ) : isPublicPage ? (

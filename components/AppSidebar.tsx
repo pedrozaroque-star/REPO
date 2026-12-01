@@ -35,7 +35,7 @@ import {
     Briefcase, CheckSquare, Clock, LayoutDashboard, Store, Users, FileEdit,
     DollarSign, TrendingUp, Calendar, MessageSquare, CalendarCheck, UserCog,
     Monitor, ChefHat, Zap, X, PanelLeftClose, PanelLeft, RefreshCw,
-    Settings, Keyboard, HelpCircle, ExternalLink, Moon, Sun, Globe, Shield,
+    Settings, Keyboard, HelpCircle, ExternalLink, Moon, Sun, Globe, Shield, Laptop,
     CalendarDays, Sparkles, Info, UserCircle, Menu, Folder, Truck, Timer, Shirt, Car, Calculator, Package, BarChart3, UserCheck, Bell, Receipt, Wrench, Smartphone, ShieldCheck, HardHat, Construction, Layers, PhoneCall,
     Search, LayoutGrid, ChevronsUpDown, ChevronsDownUp, ArrowRightLeft
 } from 'lucide-react'
@@ -836,6 +836,15 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     tooltip: language === 'en'
                         ? 'Remote control of Windows PCs, Android tablets, and Menu TVs across all 15 stores (Action1 + TEG Watchdog)'
                         : 'Control remoto de PCs Windows, tabletas Android y TVs de las 15 sucursales (Action1 + TEG Watchdog)'
+                },
+                {
+                    name: t('items.devices_registry'),
+                    plainName: 'Dispositivos',
+                    path: '/admin/dispositivos',
+                    icon: <Laptop size={20} />,
+                    roles: ['admin'],
+                    badgeText: 'new',
+                    tooltip: t('home_hub.desc.devices_registry')
                 },
             ]
         }

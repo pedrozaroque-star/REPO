@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { useLanguage } from '@/lib/i18n'
+import { collectQuickLoginDeviceContext } from '@/components/DeviceTelemetryTracker'
 
 interface LoggedUserInfo {
   id?: number | string
@@ -116,6 +117,13 @@ export default function LoginPage() {
     setLoading(true)
 
     try {
+      let deviceContext: Awaited<ReturnType<typeof collectQuickLoginDeviceContext>> | undefined
+      try {
+        deviceContext = await collectQuickLoginDeviceContext()
+      } catch {
+        // Non-blocking: never delay or interrupt login if client telemetry collection fails
+      }
+
       const response = await fetch('/api/login', {
         method: 'POST',
         headers: {
@@ -123,7 +131,8 @@ export default function LoginPage() {
         },
         body: JSON.stringify({
           email: email.trim(),
-          password: password
+          password: password,
+          ...(deviceContext ? { deviceContext } : {})
         })
       })
 

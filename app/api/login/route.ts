@@ -28,6 +28,7 @@ import {
   resetRateLimit,
   safeTimingEqual,
 } from '@/lib/auth-server'
+import { recordServerLoginEvent } from '@/lib/device-telemetry-server'
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
@@ -247,6 +248,27 @@ export async function POST(request: Request) {
 
       invalidateActiveUserStatusCache(user.id, user.email)
 
+      await recordServerLoginEvent(request, {
+        eventType: 'login_password',
+        path: '/login',
+        deviceContext:
+          body?.deviceContext && typeof body.deviceContext === 'object' && !Array.isArray(body.deviceContext)
+            ? body.deviceContext
+            : undefined,
+        actor: {
+          userId: user.id,
+          userEmail: user.email,
+          userName: user.full_name,
+          userRole: user.role,
+          userType: 'staff',
+          storeId:
+            user.store_id ??
+            (Array.isArray(user.store_scope) && user.store_scope.length === 1
+              ? user.store_scope[0]
+              : null),
+        },
+      })
+
       const token = jwt.sign(
         {
           sub: String(user.id),
@@ -451,6 +473,26 @@ export async function POST(request: Request) {
           expiresIn: '15m',
         }
       )
+
+      await recordServerLoginEvent(request, {
+        eventType: 'login_employee',
+        path: '/login',
+        deviceContext:
+          body?.deviceContext && typeof body.deviceContext === 'object' && !Array.isArray(body.deviceContext)
+            ? body.deviceContext
+            : undefined,
+        actor: {
+          userId: employee.id,
+          userEmail: employee.email,
+          userName: `${employee.first_name || ''} ${employee.last_name || ''}`.trim(),
+          userRole: 'employee',
+          userType: 'employee',
+          storeId:
+            Array.isArray(employee.store_ids) && employee.store_ids.length > 0
+              ? employee.store_ids[0]
+              : null,
+        },
+      })
 
       const response = NextResponse.json({
         success: true,

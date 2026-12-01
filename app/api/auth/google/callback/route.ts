@@ -27,6 +27,7 @@ import {
     safeTimingEqual,
 } from '@/lib/auth-server'
 import { OFFICIAL_NOREPLY_EMAIL, saveSystemGmailOAuthToken } from '@/lib/system-mailer'
+import { recordServerLoginEvent } from '@/lib/device-telemetry-server'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
@@ -368,6 +369,19 @@ export async function GET(req: Request) {
                     expiresIn: '30d',
                 }
             )
+
+            await recordServerLoginEvent(req, {
+                eventType: 'login_google_sso',
+                path: '/auth/sso',
+                actor: {
+                    userId: user.id,
+                    userEmail: user.email,
+                    userName: user.full_name || user.email,
+                    userRole: user.role,
+                    userType: 'staff',
+                    storeId: user.store_id ?? null,
+                },
+            })
 
             const userPayload = {
                 id: user.id,

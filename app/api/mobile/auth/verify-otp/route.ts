@@ -37,6 +37,7 @@ import {
   normalizeMobileEmail,
   verifyEmailOtpAndSignIn,
 } from '@/lib/mobile-auth-email'
+import { recordServerLoginEvent } from '@/lib/device-telemetry-server'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
@@ -757,6 +758,21 @@ export async function POST(request: Request): Promise<NextResponse> {
         )
       rewards = defaultRewards
     }
+
+    await recordServerLoginEvent(request, {
+      eventType: 'login_mobile_otp',
+      path: '/api/mobile/auth/verify-otp',
+      actor: {
+        userId: authUserId,
+        userEmail: sanitizedUserProfile.email || sanitizedUserProfile.phone,
+        userName:
+          `${sanitizedUserProfile.first_name || ''} ${sanitizedUserProfile.last_name || ''}`.trim() ||
+          sanitizedUserProfile.email ||
+          sanitizedUserProfile.phone,
+        userRole: 'customer',
+        userType: 'customer',
+      },
+    })
 
     return NextResponse.json<VerifySuccessResponse>(
       {

@@ -38,7 +38,7 @@ import { openDockEditor, useMobileDockPreferences } from '@/lib/mobile-os-catalo
 import {
     QrCode, ClipboardList, Briefcase, CheckSquare, Clock, LayoutDashboard,
     Store, Users, FileEdit, DollarSign, TrendingUp, Calendar, MessageSquare,
-    CalendarCheck, UserCog, Monitor, ChefHat, Zap, ExternalLink, Globe, Shield,
+    CalendarCheck, UserCog, Monitor, Laptop, ChefHat, Zap, ExternalLink, Globe, Shield,
     Sparkles, Truck, Timer, Shirt, Car, Calculator, Package, BarChart3,
     UserCheck, Bell, Receipt, Wrench, Smartphone, ShieldCheck, Search,
     ArrowRight, ArrowRightLeft, ChevronRight, Star, LayoutGrid, PhoneCall, SlidersHorizontal
@@ -786,6 +786,17 @@ function InicioHubContent() {
                     path: '/admin/control-remoto',
                     icon: <Monitor size={20} />,
                     iconColorClass: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
+                    roles: ['admin'],
+                    badgeType: 'new',
+                    badgeLabel: 'NEW',
+                },
+                {
+                    id: 'devices_registry',
+                    title: t('items.devices_registry'),
+                    description: t('home_hub.desc.devices_registry'),
+                    path: '/admin/dispositivos',
+                    icon: <Laptop size={20} />,
+                    iconColorClass: 'bg-sky-500/10 text-sky-600 dark:bg-sky-500/20 dark:text-sky-400 border-sky-500/20',
                     roles: ['admin'],
                     badgeType: 'new',
                     badgeLabel: 'NEW',

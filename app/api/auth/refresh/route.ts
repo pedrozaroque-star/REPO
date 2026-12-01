@@ -19,6 +19,7 @@ import { cookies } from 'next/headers'
 import jwt from 'jsonwebtoken'
 import { supabaseAdmin } from '@/lib/supabase'
 import { getJwtSecret } from '@/lib/auth-server'
+import { recordServerLoginEvent } from '@/lib/device-telemetry-server'
 
 export const dynamic = 'force-dynamic'
 
@@ -114,6 +115,19 @@ export async function POST(request: Request) {
         expiresIn: '30d'
       }
     )
+
+    await recordServerLoginEvent(request, {
+      eventType: 'token_refresh',
+      path: '/api/auth/refresh',
+      actor: {
+        userId: user.id,
+        userEmail: user.email,
+        userName: user.full_name || user.email,
+        userRole: user.role,
+        userType: 'staff',
+        storeId: user.store_id ?? null,
+      },
+    })
 
     const response = NextResponse.json({
       success: true,
