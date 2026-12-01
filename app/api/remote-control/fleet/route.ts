@@ -8,7 +8,8 @@
  * - Acceso exclusivo para administradores activos (`requireActiveAdmin`).
  * - Expira automáticamente comandos vencidos antes de construir el resumen.
  * - Nunca expone `agent_token_hash` hacia el cliente.
- * - Ordena dispositivos por sucursal A–Z y tipo de equipo.
+ * - Ordena dispositivos poniendo SIEMPRE las PCs Windows primero (equipo principal),
+ *   seguidas de Tabletas Android y TVs de Menú, por sucursal A–Z y nombre.
  *
  * @dataFlow
  * - UI `/admin/control-remoto` -> GET `/api/remote-control/fleet` -> Supabase (`remote_fleet_devices`, `remote_fleet_commands`, `remote_fleet_settings`, `order_ready_device_status`).
@@ -18,6 +19,8 @@ import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
 import {
+  compareRemoteFleetDevices,
+  compareRemoteLanDevices,
   DEFAULT_PC_WATCHDOG_CONFIG,
   getRemoteStoreDisplayName,
   isDeviceOnline,
@@ -41,7 +44,7 @@ export async function GET(request: Request) {
   try {
     await expireStaleCommands()
 
-    const [devicesRes, settingsRes, commandsRes, orderReadyRes] = await Promise.all([
+    const [devicesRes, settingsRes, commandsRes, orderReadyRes, lanDevicesRes] = await Promise.all([
       supabaseAdmin
         .from('remote_fleet_devices')
         .select('*')
@@ -61,6 +64,14 @@ export async function GET(request: Request) {
       supabaseAdmin
         .from('order_ready_device_status')
         .select('store_code, device_role, last_heartbeat_at, is_muted, audio_unlocked, voice_id, voice_volume, is_fullscreen, last_played_at, last_played_order_number'),
+      supabaseAdmin
+        .from('remote_store_lan_devices')
+        .select('id, store_code, scanner_device_id, ip_address, mac_address, hostname, vendor, device_category, is_teg_device, brand, model, serial_number, open_ports, photo_url, extra_meta, is_online, first_seen_at, last_seen_at, updated_at')
+        .order('store_code', { ascending: true })
+        .order('is_teg_device', { ascending: false })
+        .order('device_category', { ascending: true })
+        .order('ip_address', { ascending: true })
+        .limit(400),
     ])
 
     if (devicesRes.error) throw devicesRes.error
@@ -118,7 +129,7 @@ export async function GET(request: Request) {
         online,
         linkedOrderReady,
       }
-    })
+    }).sort(compareRemoteFleetDevices)
 
     const todayBusinessDate = getCaliforniaBusinessDate()
     const commands = (commandsRes.data || []).map((c: any) => ({
@@ -163,6 +174,15 @@ export async function GET(request: Request) {
       updated_at: new Date().toISOString(),
     }
 
+    const lanDevices = (lanDevicesRes.data || [])
+      .map((row: any) => ({
+        ...row,
+        storeName: getRemoteStoreDisplayName(row.store_code),
+      }))
+      .sort(compareRemoteLanDevices)
+    const lanTegDevices = lanDevices.filter((d: any) => d.is_teg_device).length
+    const lanOnlineDevices = lanDevices.filter((d: any) => d.is_online).length
+
     return NextResponse.json({
       success: true,
       generatedAt: new Date().toISOString(),
@@ -174,9 +194,13 @@ export async function GET(request: Request) {
         pendingEnrollment,
         commandsLast24h,
         byType,
+        lanDiscoveredTotal: lanDevices.length,
+        lanTegDevices,
+        lanOnlineDevices,
       },
       settings,
       devices,
+      lanDevices,
       recentCommands: commands,
     })
   } catch (err: any) {

@@ -9,6 +9,8 @@
  * - Valida cada `commandType` contra la lista blanca de su `device_type` (`COMMANDS_BY_DEVICE_TYPE`).
  * - Sanitiza estrictamente payloads (volumen 0–100, rutas internas `/...`, URLs `https://`, texto plano anti-XSS).
  * - Los comandos de `reboot_pc` vencen en 5 minutos; el resto en 15 minutos por defecto (máximo 60 min).
+ * - Si el comando es `update_agent` para PCs Windows, cierra automáticamente cualquier sesión de pantalla en vivo
+ *   activa en `remote_fleet_screen_sessions` para liberar al agente de inmediato y aplicar la actualización.
  * - Para comandos de TV persistentes (`set_blackout`, `show_overlay`, `clear_overlay`), sincroniza
  *   también `desired_config` en `remote_fleet_devices` para sobrevivir reinicios de la TV.
  *
@@ -275,6 +277,19 @@ export async function POST(request: Request) {
       .select('*')
 
     if (insErr) throw insErr
+
+    // Si es `update_agent`, cerrar cualquier sesión de pantalla en vivo activa en esas PCs
+    // para que el agente Windows salga de inmediato de Start-LiveScreenSession y aplique el update.
+    if (commandType === 'update_agent') {
+      const pcIds = validTargets.filter((d) => d.device_type === 'windows_pc').map((d) => d.id)
+      if (pcIds.length > 0) {
+        await supabaseAdmin
+          .from('remote_fleet_screen_sessions')
+          .update({ status: 'ended', ended_at: new Date().toISOString(), input_queue: [] })
+          .in('device_id', pcIds)
+          .in('status', ['starting', 'active'])
+      }
+    }
 
     // Persistir estado de TV si el comando controla blackout u overlay
     if (commandType === 'set_blackout' || commandType === 'show_overlay' || commandType === 'clear_overlay') {

@@ -189,9 +189,18 @@ namespace TegScreen {
         public int SentWidth;
         public int SentHeight;
         public int ByteSize;
+        public int MonitorCount;
+        public int ActiveMonitorIndex;
+        public string MonitorsJson;
     }
 
     public static class ScreenCapturer {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("shcore.dll")]
+        private static extern int SetProcessDpiAwareness(int awareness);
+
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
@@ -199,9 +208,74 @@ namespace TegScreen {
 
         public static void EnsureDpiAware() {
             if (!_dpiInit) {
-                try { SetProcessDPIAware(); } catch {}
+                bool ok = false;
+                try { ok = SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+                if (!ok) {
+                    try { SetProcessDpiAwareness(2); ok = true; } catch {}
+                }
+                if (!ok) {
+                    try { SetProcessDPIAware(); } catch {}
+                }
                 _dpiInit = true;
             }
+        }
+
+        public static Screen[] GetOrderedScreens() {
+            EnsureDpiAware();
+            Screen[] all = Screen.AllScreens;
+            if (all == null || all.Length == 0) {
+                return new Screen[] { Screen.PrimaryScreen };
+            }
+            System.Collections.Generic.List<Screen> list = new System.Collections.Generic.List<Screen>(all);
+            list.Sort(delegate(Screen a, Screen b) {
+                if (a.Primary != b.Primary) return a.Primary ? -1 : 1;
+                if (a.Bounds.Left != b.Bounds.Left) return a.Bounds.Left.CompareTo(b.Bounds.Left);
+                return a.Bounds.Top.CompareTo(b.Bounds.Top);
+            });
+            return list.ToArray();
+        }
+
+        public static Rectangle GetTargetBounds(int monitorIndex, out int resolvedIndex) {
+            Screen[] screens = GetOrderedScreens();
+            if (screens.Length <= 1) {
+                resolvedIndex = 0;
+                return screens[0].Bounds;
+            }
+            if (monitorIndex < 0) {
+                resolvedIndex = -1;
+                int minX = int.MaxValue;
+                int minY = int.MaxValue;
+                int maxX = int.MinValue;
+                int maxY = int.MinValue;
+                for (int i = 0; i < screens.Length; i++) {
+                    Rectangle sb = screens[i].Bounds;
+                    if (sb.Left < minX) minX = sb.Left;
+                    if (sb.Top < minY) minY = sb.Top;
+                    if (sb.Right > maxX) maxX = sb.Right;
+                    if (sb.Bottom > maxY) maxY = sb.Bottom;
+                }
+                return new Rectangle(minX, minY, Math.Max(1, maxX - minX), Math.Max(1, maxY - minY));
+            }
+            if (monitorIndex >= screens.Length) monitorIndex = screens.Length - 1;
+            resolvedIndex = monitorIndex;
+            return screens[monitorIndex].Bounds;
+        }
+
+        private static string BuildMonitorsJson(Screen[] screens) {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            char q = (char)34;
+            sb.Append("[");
+            for (int i = 0; i < screens.Length; i++) {
+                if (i > 0) sb.Append(",");
+                Rectangle b = screens[i].Bounds;
+                sb.Append("{").Append(q).Append("index").Append(q).Append(":").Append(i)
+                  .Append(",").Append(q).Append("width").Append(q).Append(":").Append(b.Width)
+                  .Append(",").Append(q).Append("height").Append(q).Append(":").Append(b.Height)
+                  .Append(",").Append(q).Append("primary").Append(q).Append(":").Append(screens[i].Primary ? "true" : "false")
+                  .Append("}");
+            }
+            sb.Append("]");
+            return sb.ToString();
         }
 
         private static ImageCodecInfo GetJpegCodec() {
@@ -212,14 +286,16 @@ namespace TegScreen {
             return null;
         }
 
-        public static CaptureResult CaptureJpegBase64(int maxWidth, long quality) {
+        public static CaptureResult CaptureJpegBase64(int maxWidth, long quality, int monitorIndex) {
             EnsureDpiAware();
             if (maxWidth < 640) maxWidth = 640;
             if (maxWidth > 1920) maxWidth = 1920;
             if (quality < 25) quality = 25;
             if (quality > 85) quality = 85;
 
-            Rectangle bounds = Screen.PrimaryScreen.Bounds;
+            Screen[] screens = GetOrderedScreens();
+            int resolvedIdx = 0;
+            Rectangle bounds = GetTargetBounds(monitorIndex, out resolvedIdx);
             int origW = bounds.Width;
             int origH = bounds.Height;
             int targetW = origW;
@@ -233,10 +309,19 @@ namespace TegScreen {
 
             using (Bitmap rawBmp = new Bitmap(origW, origH, PixelFormat.Format24bppRgb)) {
                 using (Graphics g = Graphics.FromImage(rawBmp)) {
+                    g.Clear(Color.FromArgb(15, 23, 42));
                     bool capturedDesktop = false;
                     try {
-                        g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, new Size(origW, origH), CopyPixelOperation.SourceCopy);
-                        capturedDesktop = true;
+                        if (resolvedIdx < 0 && screens.Length > 1) {
+                            for (int i = 0; i < screens.Length; i++) {
+                                Rectangle sb = screens[i].Bounds;
+                                g.CopyFromScreen(sb.Left, sb.Top, sb.Left - bounds.Left, sb.Top - bounds.Top, sb.Size, CopyPixelOperation.SourceCopy);
+                            }
+                            capturedDesktop = true;
+                        } else {
+                            g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, new Size(origW, origH), CopyPixelOperation.SourceCopy);
+                            capturedDesktop = true;
+                        }
                     } catch {
                         g.Clear(Color.FromArgb(15, 23, 42));
                         using (Font f1 = new Font("Segoe UI", 26f, FontStyle.Bold))
@@ -295,6 +380,9 @@ namespace TegScreen {
                         res.SentWidth = targetW;
                         res.SentHeight = targetH;
                         res.ByteSize = bytes.Length;
+                        res.MonitorCount = screens.Length;
+                        res.ActiveMonitorIndex = resolvedIdx;
+                        res.MonitorsJson = BuildMonitorsJson(screens);
                         return res;
                     }
                 } finally {
@@ -323,9 +411,9 @@ namespace TegScreen {
         private const byte VK_LWIN               = 0x5B;
         private const byte VK_D                  = 0x44;
 
-        private static Point ToScreenPoint(double xPct, double yPct) {
-            ScreenCapturer.EnsureDpiAware();
-            Rectangle b = Screen.PrimaryScreen.Bounds;
+        private static Point ToScreenPoint(double xPct, double yPct, int monitorIndex) {
+            int resolvedIdx = 0;
+            Rectangle b = ScreenCapturer.GetTargetBounds(monitorIndex, out resolvedIdx);
             if (xPct < 0.0) xPct = 0.0;
             if (xPct > 1.0) xPct = 1.0;
             if (yPct < 0.0) yPct = 0.0;
@@ -335,8 +423,8 @@ namespace TegScreen {
             return new Point(px, py);
         }
 
-        public static void Click(double xPct, double yPct, string button, bool doubleClick) {
-            Point p = ToScreenPoint(xPct, yPct);
+        public static void Click(double xPct, double yPct, string button, bool doubleClick, int monitorIndex) {
+            Point p = ToScreenPoint(xPct, yPct, monitorIndex);
             SetCursorPos(p.X, p.Y);
             Thread.Sleep(25);
             if (button == "right") {
@@ -356,8 +444,8 @@ namespace TegScreen {
             }
         }
 
-        public static void Scroll(double xPct, double yPct, int delta) {
-            Point p = ToScreenPoint(xPct, yPct);
+        public static void Scroll(double xPct, double yPct, int delta, int monitorIndex) {
+            Point p = ToScreenPoint(xPct, yPct, monitorIndex);
             SetCursorPos(p.X, p.Y);
             Thread.Sleep(15);
             mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, UIntPtr.Zero);
@@ -907,9 +995,14 @@ function Invoke-RemoteCommand {
                 $sid = [string]$payload.sessionId
                 if ([string]::IsNullOrWhiteSpace($sid)) { throw 'Falta sessionId para visor de pantalla.' }
                 $q = if ($payload.quality) { [int]$payload.quality } else { 55 }
-                $mw = if ($payload.maxWidth) { [int]$payload.maxWidth } else { 1280 }
+                $mw = if ($payload.maxWidth) { [int]$payload.maxWidth } else { 1440 }
+                $mi = if ($null -ne $payload.monitorIndex) { [int]$payload.monitorIndex } else { -1 }
                 Send-CommandAck -CommandId $cmdId -Status 'succeeded' -ExitCode 0 -Output "Sesion de pantalla en vivo iniciada ($sid)."
-                Start-LiveScreenSession -SessionId $sid -InitialQuality $q -InitialMaxWidth $mw
+                Start-LiveScreenSession -SessionId $sid -InitialQuality $q -InitialMaxWidth $mw -InitialMonitorIndex $mi
+            }
+            'scan_store_network' {
+                $scanSummary = Invoke-StoreNetworkDiscovery
+                Send-CommandAck -CommandId $cmdId -Status 'succeeded' -ExitCode 0 -Output $scanSummary
             }
             default {
                 Send-CommandAck -CommandId $cmdId -Status 'failed' -ExitCode 1 -ErrorMessage "Tipo de comando no soportado por el agente Windows: $cmdType"
@@ -923,18 +1016,19 @@ function Invoke-RemoteCommand {
 }
 
 function Invoke-ScreenInputEvents {
-    param($Events)
+    param($Events, [int]$MonitorIndex = -1)
     if (-not $screenReady -or -not $Events) { return }
     foreach ($ev in $Events) {
         try {
             $t = [string]$ev.type
+            $targetMon = if ($null -ne $ev.monitorIndex) { [int]$ev.monitorIndex } else { $MonitorIndex }
             if ($t -eq 'click') {
                 $btn = if ($ev.button -eq 'right') { 'right' } else { 'left' }
-                [TegScreen.InputController]::Click([double]$ev.xPct, [double]$ev.yPct, $btn, $false)
+                [TegScreen.InputController]::Click([double]$ev.xPct, [double]$ev.yPct, $btn, $false, $targetMon)
             } elseif ($t -eq 'dblclick') {
-                [TegScreen.InputController]::Click([double]$ev.xPct, [double]$ev.yPct, 'left', $true)
+                [TegScreen.InputController]::Click([double]$ev.xPct, [double]$ev.yPct, 'left', $true, $targetMon)
             } elseif ($t -eq 'scroll') {
-                [TegScreen.InputController]::Scroll([double]$ev.xPct, [double]$ev.yPct, [int]$ev.delta)
+                [TegScreen.InputController]::Scroll([double]$ev.xPct, [double]$ev.yPct, [int]$ev.delta, $targetMon)
             } elseif ($t -eq 'type') {
                 [TegScreen.InputController]::SendPlainText([string]$ev.text)
             } elseif ($t -eq 'hotkey') {
@@ -951,31 +1045,49 @@ function Start-LiveScreenSession {
     param(
         [string]$SessionId,
         [int]$InitialQuality = 55,
-        [int]$InitialMaxWidth = 1280
+        [int]$InitialMaxWidth = 1440,
+        [int]$InitialMonitorIndex = -1
     )
-    Write-TegLog "Iniciando transmision de pantalla en vivo ($SessionId)..." 'INFO'
+    Write-TegLog "Iniciando transmision de pantalla en vivo ($SessionId, monitor=$InitialMonitorIndex)..." 'INFO'
     $quality = $InitialQuality
     $maxWidth = $InitialMaxWidth
+    $monitorIndex = $InitialMonitorIndex
     $consecutiveErrs = 0
     $startedAt = Get-Date
     $frameUrl = "$($Config.baseUrl.TrimEnd('/'))/api/remote-control/agent/screen-frame"
 
     while (((Get-Date) - $startedAt).TotalMinutes -lt 12) {
         try {
-            $cap = [TegScreen.ScreenCapturer]::CaptureJpegBase64($maxWidth, $quality)
+            $effectiveMaxW = if ($monitorIndex -lt 0 -and $maxWidth -ge 1280) { [math]::Max($maxWidth, 1600) } else { $maxWidth }
+            $cap = [TegScreen.ScreenCapturer]::CaptureJpegBase64($effectiveMaxW, $quality, $monitorIndex)
             if ($cap.ImageBase64.Length -gt 210000) {
-                $cap = [TegScreen.ScreenCapturer]::CaptureJpegBase64([math]::Min($maxWidth, 1024), 38)
+                $fallbackW = if ($monitorIndex -lt 0) { 1440 } else { [math]::Min($maxWidth, 1024) }
+                $cap = [TegScreen.ScreenCapturer]::CaptureJpegBase64($fallbackW, 38, $monitorIndex)
             }
+            if ($cap.ImageBase64.Length -gt 215000) {
+                $cap = [TegScreen.ScreenCapturer]::CaptureJpegBase64(1120, 32, $monitorIndex)
+            }
+            $monitorsArr = @()
+            try {
+                if ($cap.MonitorsJson) {
+                    $parsedMon = $cap.MonitorsJson | ConvertFrom-Json
+                    if ($parsedMon) { $monitorsArr = @($parsedMon) }
+                }
+            } catch {}
+
             $bodyObj = @{
-                sessionId   = $SessionId
-                imageBase64 = $cap.ImageBase64
-                origWidth   = $cap.OrigWidth
-                origHeight  = $cap.OrigHeight
-                sentWidth   = $cap.SentWidth
-                sentHeight  = $cap.SentHeight
-                byteSize    = $cap.ByteSize
-                capturedAt  = (Get-Date).ToUniversalTime().ToString('o')
-            } | ConvertTo-Json -Depth 4 -Compress
+                sessionId          = $SessionId
+                imageBase64        = $cap.ImageBase64
+                origWidth          = $cap.OrigWidth
+                origHeight         = $cap.OrigHeight
+                sentWidth          = $cap.SentWidth
+                sentHeight         = $cap.SentHeight
+                byteSize           = $cap.ByteSize
+                monitorCount       = $cap.MonitorCount
+                activeMonitorIndex = $cap.ActiveMonitorIndex
+                monitors           = $monitorsArr
+                capturedAt         = (Get-Date).ToUniversalTime().ToString('o')
+            } | ConvertTo-Json -Depth 5 -Compress
 
             $resp = Invoke-RestMethod -Uri $frameUrl -Method Post -Headers $Headers -Body ([System.Text.Encoding]::UTF8.GetBytes($bodyObj)) -TimeoutSec 15
             $consecutiveErrs = 0
@@ -987,11 +1099,12 @@ function Start-LiveScreenSession {
 
             if ($resp.quality) { $quality = [int]$resp.quality }
             if ($resp.maxWidth) { $maxWidth = [int]$resp.maxWidth }
+            if ($null -ne $resp.monitorIndex) { $monitorIndex = [int]$resp.monitorIndex }
 
             $hadInputs = $false
             if ($resp.inputEvents -and $resp.inputEvents.Count -gt 0) {
                 $hadInputs = $true
-                Invoke-ScreenInputEvents -Events $resp.inputEvents
+                Invoke-ScreenInputEvents -Events $resp.inputEvents -MonitorIndex $cap.ActiveMonitorIndex
             }
 
             if ($hadInputs) {
@@ -1012,6 +1125,217 @@ function Start-LiveScreenSession {
     Write-TegLog "Transmision de pantalla finalizada ($SessionId)." 'INFO'
 }
 
+function Invoke-StoreNetworkDiscovery {
+    Write-TegLog 'Iniciando escaneo automatico de dispositivos TEG en la red local (LAN)...' 'INFO'
+    $myIp = $null
+    try {
+        $ipObj = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+            $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown'
+        } | Select-Object -First 1
+        if ($ipObj) { $myIp = [string]$ipObj.IPAddress }
+    } catch {}
+
+    $subnet = $null
+    $discovered = New-Object System.Collections.Generic.List[object]
+
+    if ($myIp -and ($myIp -match '^(\\d+\\.\\d+\\.\\d+)\\.\\d+$')) {
+        $prefix = $Matches[1]
+        $subnet = "$prefix.0/24"
+
+        # 1. Barrido rapido ICMP asincrono sobre .1..254 (~2s) para refrescar tabla ARP
+        $pingTasks = New-Object System.Collections.Generic.List[object]
+        for ($i = 1; $i -le 254; $i++) {
+            $tIp = "$prefix.$i"
+            try {
+                $pObj = New-Object System.Net.NetworkInformation.Ping
+                $pingTasks.Add([PSCustomObject]@{ Ping = $pObj; Task = $pObj.SendPingAsync($tIp, 350) })
+            } catch {}
+        }
+        try {
+            $allTasks = @($pingTasks | ForEach-Object { $_.Task })
+            if ($allTasks.Count -gt 0) {
+                [System.Threading.Tasks.Task]::WaitAll($allTasks, 2500) | Out-Null
+            }
+        } catch {}
+        foreach ($pt in $pingTasks) { try { $pt.Ping.Dispose() } catch {} }
+
+        # 2. Descubrimiento UDP SSDP/UPnP (Smart TVs Samsung/LG, impresoras, dispositivos red)
+        $ssdpLocations = @{}
+        try {
+            $udp = New-Object System.Net.Sockets.UdpClient
+            $udp.Client.ReceiveTimeout = 400
+            $ep = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse('239.255.255.250'), 1900)
+            $crlf = [string][char]13 + [string][char]10
+            $dq = [string][char]34
+            $msearch = 'M-SEARCH * HTTP/1.1' + $crlf + 'HOST: 239.255.255.250:1900' + $crlf + 'MAN: ' + $dq + 'ssdp:discover' + $dq + $crlf + 'MX: 1' + $crlf + 'ST: ssdp:all' + $crlf + $crlf
+            $mbytes = [System.Text.Encoding]::ASCII.GetBytes($msearch)
+            $udp.Send($mbytes, $mbytes.Length, $ep) | Out-Null
+            $deadline = (Get-Date).AddMilliseconds(1600)
+            while ((Get-Date) -lt $deadline) {
+                try {
+                    $remEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+                    $respBytes = $udp.Receive([ref]$remEp)
+                    $respText = [System.Text.Encoding]::ASCII.GetString($respBytes)
+                    $srcIp = $remEp.Address.ToString()
+                    if (($srcIp -like "$prefix.*") -and (-not $ssdpLocations.ContainsKey($srcIp))) {
+                        if ($respText -match '(?im)^LOCATION:\\s*(https?://[^\\r\\n]+)') {
+                            $ssdpLocations[$srcIp] = $Matches[1].Trim()
+                        }
+                    }
+                } catch { break }
+            }
+            $udp.Close()
+        } catch {}
+
+        # 3. Leer tabla ARP de vecinos activos (Get-NetNeighbor con respaldo arp -a)
+        $arpEntries = New-Object System.Collections.Generic.List[object]
+        try {
+            $neighs = Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop | Where-Object {
+                $_.IPAddress -like "$prefix.*" -and $_.LinkLayerAddress -and
+                $_.LinkLayerAddress -ne '00-00-00-00-00-00' -and $_.LinkLayerAddress -ne 'FF-FF-FF-FF-FF-FF' -and
+                $_.State -ne 'Unreachable'
+            } | Select-Object -First 60
+            foreach ($n in $neighs) {
+                $arpEntries.Add([PSCustomObject]@{
+                    ip  = [string]$n.IPAddress
+                    mac = ([string]$n.LinkLayerAddress -replace '-', ':').ToUpper()
+                })
+            }
+        } catch {
+            try {
+                $arpRaw = & arp.exe -a 2>$null
+                foreach ($line in $arpRaw) {
+                    if ($line -match '^\\s*(\\d+\\.\\d+\\.\\d+\\.\\d+)\\s+([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\\s+') {
+                        $aIp = $Matches[1]
+                        $aMac = ($Matches[2] -replace '-', ':').ToUpper()
+                        if (($aIp -like "$prefix.*") -and ($aMac -ne 'FF:FF:FF:FF:FF:FF') -and ($arpEntries.Count -lt 60)) {
+                            $arpEntries.Add([PSCustomObject]@{ ip = $aIp; mac = $aMac })
+                        }
+                    }
+                }
+            } catch {}
+        }
+
+        # 4. Identificar cada vecino (DNS, puertos clave, Samsung TV :8001, HTTP title, UPnP XML)
+        foreach ($entry in $arpEntries) {
+            $ip = $entry.ip
+            $mac = $entry.mac
+            $hName = $null
+            try {
+                $dt = [System.Net.Dns]::GetHostEntryAsync($ip)
+                if ($dt.Wait(220)) { $hName = [string]$dt.Result.HostName }
+            } catch {}
+
+            $openPorts = New-Object System.Collections.Generic.List[string]
+            foreach ($port in @(8001, 9100, 3389, 5555, 80)) {
+                try {
+                    $tcp = New-Object System.Net.Sockets.TcpClient
+                    $ar = $tcp.BeginConnect($ip, $port, $null, $null)
+                    if ($ar.AsyncWaitHandle.WaitOne(200, $false) -and $tcp.Connected) {
+                        $openPorts.Add([string]$port)
+                        $tcp.EndConnect($ar)
+                    }
+                    $tcp.Close()
+                } catch {}
+            }
+
+            $samsungTv = $null
+            if ($openPorts.Contains('8001')) {
+                try {
+                    $tvRes = Invoke-RestMethod -Uri "http://$($ip):8001/api/v2/" -TimeoutSec 2 -ErrorAction Stop
+                    if ($tvRes -and $tvRes.device) {
+                        $samsungTv = @{
+                            name       = [string]$tvRes.device.name
+                            modelName  = [string]$tvRes.device.modelName
+                            os         = [string]$tvRes.device.OS
+                            resolution = [string]$tvRes.device.resolution
+                            powerState = [string]$tvRes.device.PowerState
+                            id         = [string]$tvRes.device.id
+                        }
+                    }
+                } catch {}
+            }
+
+            $httpTitle = $null
+            if ($openPorts.Contains('80') -and (-not $samsungTv)) {
+                try {
+                    $webRes = Invoke-WebRequest -Uri "http://$($ip)/" -UseBasicParsing -TimeoutSec 2 -MaximumRedirection 2 -ErrorAction Stop
+                    if ($webRes -and $webRes.Content -and ($webRes.Content -match '(?is)<title[^>]*>([^<]{2,120})</title>')) {
+                        $httpTitle = ([System.Net.WebUtility]::HtmlDecode($Matches[1]) -replace '\\s+', ' ').Trim()
+                    }
+                } catch {}
+            }
+
+            $upnpInfo = $null
+            if ($ssdpLocations.ContainsKey($ip)) {
+                try {
+                    $xmlRes = Invoke-WebRequest -Uri $ssdpLocations[$ip] -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+                    if ($xmlRes -and $xmlRes.Content) {
+                        [xml]$xDoc = $xmlRes.Content
+                        $devNode = $xDoc.root.device
+                        if ($devNode) {
+                            $upnpInfo = @{
+                                friendlyName = [string]$devNode.friendlyName
+                                manufacturer = [string]$devNode.manufacturer
+                                modelName    = [string]$devNode.modelName
+                                serialNumber = [string]$devNode.serialNumber
+                                deviceType   = [string]$devNode.deviceType
+                            }
+                        }
+                    }
+                } catch {}
+            }
+
+            $discovered.Add(@{
+                ip        = $ip
+                mac       = $mac
+                hostname  = $hName
+                ports     = @($openPorts)
+                httpTitle = $httpTitle
+                samsungTv = $samsungTv
+                upnp      = $upnpInfo
+            })
+        }
+    }
+
+    # 5. Perifericos locales conectados directamente a esta PC (impresoras fisicas + bocinas/audio)
+    $usbPrinters = New-Object System.Collections.Generic.List[string]
+    try {
+        $prns = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue
+        foreach ($prn in $prns) {
+            $pn = ([string]$prn.Name).Trim()
+            if ($pn -and ($pn -notmatch '(?i)(Microsoft Print to PDF|OneNote|Microsoft XPS|Fax|Send To)')) {
+                $usbPrinters.Add($pn)
+            }
+        }
+    } catch {}
+
+    $audioDevs = New-Object System.Collections.Generic.List[string]
+    try {
+        $snds = Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' }
+        foreach ($sd in $snds) {
+            $sn = ([string]$sd.Name).Trim()
+            if ($sn) { $audioDevs.Add($sn) }
+        }
+    } catch {}
+
+    $scanBody = @{
+        subnet           = $subnet
+        scannerIp        = $myIp
+        devices          = @($discovered)
+        localPeripherals = @{
+            printers     = @($usbPrinters)
+            audioDevices = @($audioDevs)
+        }
+    } | ConvertTo-Json -Depth 6 -Compress
+
+    $scanUrl = "$($Config.baseUrl.TrimEnd('/'))/api/remote-control/agent/lan-scan"
+    $apiRes = Invoke-RestMethod -Uri $scanUrl -Method Post -Headers $Headers -Body ([System.Text.Encoding]::UTF8.GetBytes($scanBody)) -TimeoutSec 25
+    $summary = "Escaneo LAN ($subnet): $($apiRes.scannedTotal) hosts detectados, $($apiRes.tegDevicesCount) equipos TEG, $($apiRes.tvsAutoSynced) TVs sincronizadas, $($apiRes.usbPrintersCount) impresoras PC."
+    Write-TegLog $summary 'INFO'
+    return $summary
+}
+
 Write-TegLog "TEG Store Remote Agent v$AgentVersion iniciado para $($Config.storeCode) ($($Config.deviceKey))" 'INFO'
 
 # Aplicar hardening base al arrancar si preventSleep esta activo
@@ -1022,6 +1346,7 @@ if ($Config.watchdog -and $Config.watchdog.preventSleep) {
 $lastHeartbeat = [DateTime]::MinValue
 $lastWatchdog  = [DateTime]::MinValue
 $lastPoll      = [DateTime]::MinValue
+$lastLanScan   = [DateTime]::MinValue
 
 while ($true) {
     try {
@@ -1061,6 +1386,16 @@ while ($true) {
                 }
             }
             $lastPoll = $now
+        }
+
+        # 4. Escaneo automatico de dispositivos TEG en la red LAN (1 vez al instalar/arrancar y cada 6h fuera de madrugada)
+        if (($lastHeartbeat -ne [DateTime]::MinValue) -and (-not $isDeadHours) -and (($now - $lastLanScan).TotalSeconds -ge 21600)) {
+            try {
+                Invoke-StoreNetworkDiscovery | Out-Null
+            } catch {
+                Write-TegLog "Aviso en escaneo LAN automatico: $($_.Exception.Message)" 'WARN'
+            }
+            $lastLanScan = $now
         }
     } catch {
         Write-TegLog "Error en ciclo principal: $($_.Exception.Message)" 'WARN'
@@ -1203,19 +1538,22 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggerLogon -Principal $principal -Settings $settings -Force | Out-Null
 
-# 5. Arrancar el agente inmediatamente y verificar conexion con SM TEG
-Write-Host '[5/5] Iniciando agente y verificando conexion con SM TEG...' -ForegroundColor Yellow
+# 5. Arrancar el agente inmediatamente y ejecutar deteccion automatica de dispositivos TEG en la sucursal
+Write-Host '[5/5] Iniciando TEG Store Agent v${REMOTE_AGENT_LATEST_VERSION} y detectando dispositivos TEG en la red local...' -ForegroundColor Yellow
 try {
     Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 } catch {}
 Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $agentPath) -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 3
+Write-Host '      Escaneando PC, bocina, impresoras, Smart TVs, tabletas y Gateway Toast (~12 seg)...' -ForegroundColor Cyan
+Start-Sleep -Seconds 10
 
 Write-Host ''
 Write-Host '================================================================' -ForegroundColor Green
-Write-Host '  LISTO! PC CONECTADA AL CENTRO DE CONTROL REMOTO DE SM TEG     ' -ForegroundColor Green
+Write-Host '  LISTO! PC Y DISPOSITIVOS DE LA SUCURSAL ENVIADOS A SM TEG     ' -ForegroundColor Green
 Write-Host "  Sucursal: ${escapePsSingleQuoted(params.storeName)}" -ForegroundColor White
-Write-Host '  Abre /admin/control-remoto en SM TEG para verla EN LINEA.     ' -ForegroundColor White
+Write-Host '  - Inventario PC (Marca, Modelo, S/N, CPU, MAC, IP) automatico ' -ForegroundColor White
+Write-Host '  - Escaneo LAN automatico (TVs, Impresoras, Tabletas, Toast)   ' -ForegroundColor White
+Write-Host '  Abre /admin/control-remoto en SM TEG para ver toda la tienda. ' -ForegroundColor White
 Write-Host '================================================================' -ForegroundColor Green
 Write-Host ''
 Read-Host 'Presiona ENTER para cerrar esta ventana'

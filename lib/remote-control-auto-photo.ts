@@ -19,7 +19,7 @@
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
-import type { RemoteDeviceType } from '@/lib/remote-control'
+import type { RemoteDeviceType, RemoteLanDeviceCategory } from '@/lib/remote-control'
 
 const BUCKET_NAME = 'remote-device-photos'
 const MODELS_PREFIX = 'models'
@@ -57,13 +57,40 @@ function slugifyModel(raw: string): string {
  * para cualquier modelo físico nuevo reportado por WMI o Client Hints.
  */
 export function resolveCanonicalModelKey(input: {
-  deviceType: RemoteDeviceType
+  deviceType: RemoteDeviceType | RemoteLanDeviceCategory
   brand?: string | null
   model?: string | null
 }): { slug: string; searchQuery: string; fallbackFile: string; isGenericFallback: boolean } {
   const brand = String(input.brand || '').trim()
   const model = String(input.model || '').trim()
   const hay = `${brand} ${model}`.toLowerCase()
+
+  if (input.deviceType === 'printer') {
+    const cleanModel = model.replace(/network printer/i, '').trim()
+    const combined =
+      brand && !cleanModel.toLowerCase().includes(brand.toLowerCase())
+        ? `${brand} ${cleanModel}`.trim()
+        : cleanModel || brand || 'Epson thermal receipt printer'
+    const slug = slugifyModel(`printer-${combined}`) || 'printer-epson'
+    return {
+      slug,
+      searchQuery: `${combined} printer product photo white background`,
+      fallbackFile: 'windows-pc.webp',
+      isGenericFallback: false,
+    }
+  }
+
+  if (input.deviceType === 'toast_pos') {
+    const isMeraki = /meraki/i.test(hay)
+    return {
+      slug: isMeraki ? 'cisco-meraki-gateway' : 'toast-pos-terminal',
+      searchQuery: isMeraki
+        ? 'Cisco Meraki MX security appliance router product photo white background'
+        : 'Toast POS restaurant touchscreen terminal product photo white background',
+      fallbackFile: 'windows-pc.webp',
+      isGenericFallback: false,
+    }
+  }
 
   // Modelos conocidos de la flota Tacos Gavilan (ya pre-verificados y cacheados en Storage)
   if (/lenovo.*a100|a100.*f0j6|\bf0j6/i.test(hay)) {
@@ -313,7 +340,7 @@ async function lookupOrFetchAndCache(input: {
  * descargándola y guardándola automáticamente en Supabase Storage si es la primera vez que se ve.
  */
 export async function resolveAutoInternetDevicePhoto(input: {
-  deviceType: RemoteDeviceType
+  deviceType: RemoteDeviceType | RemoteLanDeviceCategory
   brand?: string | null
   model?: string | null
 }): Promise<string> {

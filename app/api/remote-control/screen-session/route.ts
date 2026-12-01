@@ -64,7 +64,8 @@ export async function POST(request: Request) {
     }
 
     const quality = clampInt(body?.quality, 25, 85, 55)
-    const maxWidth = clampInt(body?.maxWidth, 640, 1920, 1280)
+    const maxWidth = clampInt(body?.maxWidth, 640, 1920, 1440)
+    const monitorIndex = clampInt(body?.monitorIndex, -1, 7, -1)
     const nowIso = new Date().toISOString()
 
     // Cerrar sesiones activas previas de esta PC
@@ -85,11 +86,12 @@ export async function POST(request: Request) {
         status: 'starting',
         quality,
         max_width: maxWidth,
+        monitor_index: monitorIndex,
         input_queue: [],
         last_viewer_ping_at: nowIso,
         expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
       })
-      .select('id, device_id, store_code, status, quality, max_width, created_at, expires_at')
+      .select('id, device_id, store_code, status, quality, max_width, monitor_index, created_at, expires_at')
       .single()
 
     if (insErr) throw insErr
@@ -111,6 +113,7 @@ export async function POST(request: Request) {
         sessionId: session.id,
         quality,
         maxWidth,
+        monitorIndex,
       },
       status: 'pending',
       requested_by_user_id: auth.userId || null,
@@ -149,7 +152,7 @@ export async function PATCH(request: Request) {
 
     const { data: session, error: findErr } = await supabaseAdmin
       .from('remote_fleet_screen_sessions')
-      .select('id, status, quality, max_width, input_queue')
+      .select('id, status, quality, max_width, monitor_index, input_queue')
       .eq('id', sessionId)
       .maybeSingle()
 
@@ -169,6 +172,9 @@ export async function PATCH(request: Request) {
     }
     if (body?.maxWidth !== undefined) {
       updates.max_width = clampInt(body.maxWidth, 640, 1920, session.max_width)
+    }
+    if (body?.monitorIndex !== undefined) {
+      updates.monitor_index = clampInt(body.monitorIndex, -1, 7, session.monitor_index ?? -1)
     }
 
     const rawEvents: unknown[] = Array.isArray(body?.events)

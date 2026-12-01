@@ -27,6 +27,98 @@ import { STORE_GUID_BY_CODE, TOAST_STORE_MAP, TOAST_STORES_SORTED } from '@/lib/
 
 export type RemoteDeviceType = 'windows_pc' | 'android_tablet' | 'tv_display'
 export type RemoteEnrollmentStatus = 'pending' | 'enrolled' | 'revoked'
+
+export const REMOTE_DEVICE_TYPE_PRIORITY: Record<RemoteDeviceType, number> = {
+  windows_pc: 0,
+  android_tablet: 1,
+  tv_display: 2,
+}
+
+export const REMOTE_LAN_CATEGORY_PRIORITY: Record<RemoteLanDeviceCategory, number> = {
+  windows_pc: 0,
+  tv_display: 1,
+  toast_pos: 2,
+  printer: 3,
+  android_tablet: 4,
+  network_infra: 5,
+  other: 6,
+}
+
+/**
+ * Orden canónico de dispositivos de flota: SIEMPRE pone la PC Windows primero (equipo principal),
+ * seguida de Tabletas Android y TVs de Menú, ordenados alfabéticamente por sucursal y nombre.
+ */
+export function compareRemoteFleetDevices(
+  a: {
+    device_type: RemoteDeviceType
+    device_role?: string | null
+    store_code: string
+    storeName?: string | null
+    display_name: string
+  },
+  b: {
+    device_type: RemoteDeviceType
+    device_role?: string | null
+    store_code: string
+    storeName?: string | null
+    display_name: string
+  }
+): number {
+  const pa = REMOTE_DEVICE_TYPE_PRIORITY[a.device_type] ?? 99
+  const pb = REMOTE_DEVICE_TYPE_PRIORITY[b.device_type] ?? 99
+  if (pa !== pb) return pa - pb
+
+  const storeA = String(a.storeName || a.store_code || '')
+  const storeB = String(b.storeName || b.store_code || '')
+  const storeCmp = storeA.localeCompare(storeB, 'es', { sensitivity: 'base' })
+  if (storeCmp !== 0) return storeCmp
+
+  if (a.device_type === 'windows_pc' && b.device_type === 'windows_pc') {
+    const aMain = a.device_role === 'office_speaker_pc' ? 0 : 1
+    const bMain = b.device_role === 'office_speaker_pc' ? 0 : 1
+    if (aMain !== bMain) return aMain - bMain
+  }
+
+  return String(a.display_name || '').localeCompare(String(b.display_name || ''), 'es', {
+    sensitivity: 'base',
+    numeric: true,
+  })
+}
+
+/**
+ * Orden canónico de equipos detectados en red LAN: equipos TEG primero y PC Windows siempre primero.
+ */
+export function compareRemoteLanDevices(
+  a: {
+    is_teg_device: boolean
+    device_category: RemoteLanDeviceCategory
+    store_code: string
+    storeName?: string | null
+    ip_address: string
+  },
+  b: {
+    is_teg_device: boolean
+    device_category: RemoteLanDeviceCategory
+    store_code: string
+    storeName?: string | null
+    ip_address: string
+  }
+): number {
+  if (a.is_teg_device !== b.is_teg_device) return a.is_teg_device ? -1 : 1
+
+  const pa = REMOTE_LAN_CATEGORY_PRIORITY[a.device_category] ?? 99
+  const pb = REMOTE_LAN_CATEGORY_PRIORITY[b.device_category] ?? 99
+  if (pa !== pb) return pa - pb
+
+  const storeA = String(a.storeName || a.store_code || '')
+  const storeB = String(b.storeName || b.store_code || '')
+  const storeCmp = storeA.localeCompare(storeB, 'es', { sensitivity: 'base' })
+  if (storeCmp !== 0) return storeCmp
+
+  return String(a.ip_address || '').localeCompare(String(b.ip_address || ''), 'en', {
+    numeric: true,
+  })
+}
 export type RemoteToolProvider = 'action1' | 'rustdesk' | 'fully_kiosk' | 'chrome_rdp' | 'meshcentral' | 'none'
 export type RemoteCommandStatus =
   | 'pending'
@@ -37,8 +129,40 @@ export type RemoteCommandStatus =
   | 'expired'
   | 'cancelled'
 
-export const REMOTE_AGENT_LATEST_VERSION = '1.2.0'
+export const REMOTE_AGENT_LATEST_VERSION = '1.4.0'
 export const TV_VIEWER_VERSION = '2.0.0'
+
+export type RemoteLanDeviceCategory =
+  | 'tv_display'
+  | 'printer'
+  | 'toast_pos'
+  | 'windows_pc'
+  | 'android_tablet'
+  | 'network_infra'
+  | 'other'
+
+export interface RemoteStoreLanDevice {
+  id: string
+  store_code: string
+  scanner_device_id: string | null
+  ip_address: string
+  mac_address: string
+  hostname: string | null
+  vendor: string | null
+  device_category: RemoteLanDeviceCategory
+  is_teg_device: boolean
+  brand: string | null
+  model: string | null
+  serial_number: string | null
+  open_ports: string[]
+  photo_url: string | null
+  extra_meta: Record<string, any>
+  is_online: boolean
+  first_seen_at: string
+  last_seen_at: string
+  updated_at: string
+  storeName?: string
+}
 
 /**
  * Valida si una dirección IP es pública y enrutable (descarta localhost, privadas RFC1918,
@@ -145,9 +269,9 @@ export const ALLOWED_SCREEN_HOTKEYS = [
 export type RemoteScreenHotkey = (typeof ALLOWED_SCREEN_HOTKEYS)[number]
 
 export type RemoteScreenInputEvent =
-  | { type: 'click'; button: 'left' | 'right'; xPct: number; yPct: number }
-  | { type: 'dblclick'; xPct: number; yPct: number }
-  | { type: 'scroll'; xPct: number; yPct: number; delta: number }
+  | { type: 'click'; button: 'left' | 'right'; xPct: number; yPct: number; monitorIndex?: number }
+  | { type: 'dblclick'; xPct: number; yPct: number; monitorIndex?: number }
+  | { type: 'scroll'; xPct: number; yPct: number; delta: number; monitorIndex?: number }
   | { type: 'type'; text: string }
   | { type: 'hotkey'; key: RemoteScreenHotkey }
 
@@ -164,18 +288,31 @@ export function sanitizeScreenInputEvent(raw: unknown): RemoteScreenInputEvent |
     return Math.max(0, Math.min(1, Math.round(n * 10000) / 10000))
   }
 
+  const clampMonitor = (v: unknown): number | undefined => {
+    if (v === undefined || v === null) return undefined
+    const n = Number(v)
+    if (!Number.isFinite(n)) return undefined
+    return Math.max(-1, Math.min(7, Math.round(n)))
+  }
+
   if (t === 'click') {
     const xPct = clampPct(src.xPct)
     const yPct = clampPct(src.yPct)
     if (xPct === null || yPct === null) return null
     const button = src.button === 'right' ? 'right' : 'left'
-    return { type: 'click', button, xPct, yPct }
+    const monitorIndex = clampMonitor(src.monitorIndex)
+    return monitorIndex !== undefined
+      ? { type: 'click', button, xPct, yPct, monitorIndex }
+      : { type: 'click', button, xPct, yPct }
   }
   if (t === 'dblclick') {
     const xPct = clampPct(src.xPct)
     const yPct = clampPct(src.yPct)
     if (xPct === null || yPct === null) return null
-    return { type: 'dblclick', xPct, yPct }
+    const monitorIndex = clampMonitor(src.monitorIndex)
+    return monitorIndex !== undefined
+      ? { type: 'dblclick', xPct, yPct, monitorIndex }
+      : { type: 'dblclick', xPct, yPct }
   }
   if (t === 'scroll') {
     const xPct = clampPct(src.xPct)
@@ -183,7 +320,10 @@ export function sanitizeScreenInputEvent(raw: unknown): RemoteScreenInputEvent |
     const deltaNum = Number(src.delta)
     if (xPct === null || yPct === null || !Number.isFinite(deltaNum)) return null
     const delta = Math.max(-1200, Math.min(1200, Math.round(deltaNum)))
-    return { type: 'scroll', xPct, yPct, delta }
+    const monitorIndex = clampMonitor(src.monitorIndex)
+    return monitorIndex !== undefined
+      ? { type: 'scroll', xPct, yPct, delta, monitorIndex }
+      : { type: 'scroll', xPct, yPct, delta }
   }
   if (t === 'type') {
     if (typeof src.text !== 'string') return null
@@ -214,6 +354,7 @@ export const WINDOWS_COMMANDS = [
   'run_powershell',
   'update_agent',
   'start_screen_session',
+  'scan_store_network',
 ] as const
 
 export const TABLET_COMMANDS = [
@@ -302,6 +443,11 @@ export interface RemoteDeviceTelemetry {
   hardeningApplied?: boolean | null
   lastAutoHealAt?: string | null
   lastAutoHealAction?: string | null
+  usbPrinters?: string[] | null
+  audioDevices?: string[] | null
+  lastLanScanAt?: string | null
+  lastLanScanCount?: number | null
+  lastLanTegCount?: number | null
   // Android Tablet & Web fields
   route?: string | null
   batteryPct?: number | null

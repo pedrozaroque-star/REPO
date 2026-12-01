@@ -289,6 +289,9 @@ export async function broadcastRemoteScreenFrame(params: {
   sentHeight: number
   byteSize: number
   capturedAt: string
+  monitorCount?: number
+  activeMonitorIndex?: number
+  monitors?: Array<{ index: number; width: number; height: number; primary: boolean }>
 }): Promise<boolean> {
   const baseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '')
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
@@ -319,6 +322,9 @@ export async function broadcastRemoteScreenFrame(params: {
               sentHeight: params.sentHeight,
               byteSize: params.byteSize,
               capturedAt: params.capturedAt,
+              monitorCount: params.monitorCount ?? 1,
+              activeMonitorIndex: params.activeMonitorIndex ?? 0,
+              monitors: params.monitors ?? [],
             },
           },
         ],

@@ -42,7 +42,7 @@ export async function POST(request: Request) {
 
     const { data: session, error: findErr } = await supabaseAdmin
       .from('remote_fleet_screen_sessions')
-      .select('id, device_id, status, quality, max_width, input_queue, frames_sent, last_viewer_ping_at, expires_at')
+      .select('id, device_id, status, quality, max_width, monitor_index, input_queue, frames_sent, last_viewer_ping_at, expires_at')
       .eq('id', sessionId)
       .eq('device_id', auth.device.id)
       .maybeSingle()
@@ -70,12 +70,14 @@ export async function POST(request: Request) {
     }
 
     const imageBase64 = typeof body?.imageBase64 === 'string' ? body.imageBase64.trim() : ''
+    const desiredMonitorIndex = Number.isFinite(Number(session.monitor_index)) ? Number(session.monitor_index) : -1
     if (!imageBase64 || imageBase64.length > MAX_BASE64_CHARS) {
       return NextResponse.json(
         {
           active: true,
           quality: Math.min(session.quality, 42),
           maxWidth: Math.min(session.max_width, 1024),
+          monitorIndex: desiredMonitorIndex,
           inputEvents: [],
         },
         { status: 200 }
@@ -89,6 +91,20 @@ export async function POST(request: Request) {
     const sentHeight = Math.max(1, Math.round(Number(body?.sentHeight) || 720))
     const byteSize = Math.max(0, Math.round(Number(body?.byteSize) || Math.floor((imageBase64.length * 3) / 4)))
     const capturedAt = typeof body?.capturedAt === 'string' ? body.capturedAt : nowIso
+    const monitorCount = Math.max(1, Math.min(8, Math.round(Number(body?.monitorCount) || 1)))
+    const activeMonitorIndex = Number.isFinite(Number(body?.activeMonitorIndex))
+      ? Math.max(-1, Math.min(7, Math.round(Number(body.activeMonitorIndex))))
+      : desiredMonitorIndex
+    const monitors = Array.isArray(body?.monitors)
+      ? body.monitors
+          .slice(0, 8)
+          .map((m: any, idx: number) => ({
+            index: Number.isFinite(Number(m?.index)) ? Math.round(Number(m.index)) : idx,
+            width: Math.max(1, Math.round(Number(m?.width) || 1920)),
+            height: Math.max(1, Math.round(Number(m?.height) || 1080)),
+            primary: Boolean(m?.primary),
+          }))
+      : []
 
     const pendingInputs = Array.isArray(session.input_queue) ? session.input_queue : []
 
@@ -105,6 +121,9 @@ export async function POST(request: Request) {
         sentHeight,
         byteSize,
         capturedAt,
+        monitorCount,
+        activeMonitorIndex,
+        monitors,
       }),
       supabaseAdmin
         .from('remote_fleet_screen_sessions')
@@ -121,6 +140,7 @@ export async function POST(request: Request) {
       active: true,
       quality: session.quality,
       maxWidth: session.max_width,
+      monitorIndex: desiredMonitorIndex,
       inputEvents: pendingInputs,
     })
   } catch (err: any) {

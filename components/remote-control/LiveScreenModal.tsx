@@ -1,14 +1,17 @@
 /**
  * @module components/remote-control/LiveScreenModal
- * @description Visor e Interfaz de Control Remoto de Pantalla 100% nativo dentro de SM TEG (`/admin/control-remoto`).
+ * @description Visor e Interfaz de Control Remoto de Pantalla 100% nativo dentro de SM TEG (`/admin/control-remoto`)
+ *              con soporte multi-monitor (Ambas pantallas lado a lado, Pantalla 1, Pantalla 2, etc.).
  *              Recibe cuadros JPEG efímeros en RAM vía Supabase Realtime Broadcast (cero blobs en Postgres/Storage)
  *              y permite hacer clic izquierdo, doble clic, clic derecho, scroll, escribir texto y enviar atajos
  *              de teclado (`F5`, `F11`, `Ctrl+R`, `Alt+Tab`, `Win+D`) en cualquier PC Windows de las 15 sucursales.
  *
  * @businessRules
  * - Solo transmite mientras el modal está abierto (keepalive cada 18s; al cerrar dispara `DELETE /api/remote-control/screen-session`).
- * - Detecta si el agente en la tienda corre una versión anterior a `REMOTE_AGENT_LATEST_VERSION` (`1.1.0`) y ofrece
- *   botón directo de 1 clic para actualizar el agente remotamente sin ir físicamente a la tienda.
+ * - Soporta multi-monitor nativo desde `TEG Store Agent v1.4.0`: abre por defecto en `Ambas (-1)` si la PC tiene
+ *   2 o más pantallas y permite alternar en vivo entre `Ambas`, `Pantalla 1`, `Pantalla 2`, etc. vía `PATCH` sin reconectar.
+ * - Cada evento de clic/scroll incluye el `monitorIndex` del cuadro visible para mapeo exacto sin desfase entre pantallas.
+ * - Detecta si el agente corre `< v1.1.0` (sin visor) o `< v1.4.0` (solo 1 pantalla) y ofrece actualización 1 clic.
  * - Incluye enlace secundario a Action1 (60 FPS) para casos de pantalla bloqueada de Windows o transferencias pesadas.
  * - 100% bilingüe (ES/EN) mediante `useLanguage()` (`remoteControl.live_screen_*`).
  *
@@ -47,6 +50,13 @@ import type { FleetDeviceUI } from '@/components/remote-control/RemoteControlMod
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
 
+interface MonitorInfo {
+  index: number
+  width: number
+  height: number
+  primary: boolean
+}
+
 interface FrameState {
   dataUrl: string
   frameSeq: number
@@ -55,6 +65,9 @@ interface FrameState {
   sentWidth: number
   sentHeight: number
   byteSize: number
+  monitorCount: number
+  activeMonitorIndex: number
+  monitors: MonitorInfo[]
   capturedAt: string
 }
 
@@ -69,8 +82,8 @@ type QualityPreset = 'fast' | 'std' | 'hd'
 
 const QUALITY_PRESETS: Record<QualityPreset, { maxWidth: number; quality: number }> = {
   fast: { maxWidth: 960, quality: 45 },
-  std: { maxWidth: 1280, quality: 55 },
-  hd: { maxWidth: 1600, quality: 68 },
+  std: { maxWidth: 1440, quality: 55 },
+  hd: { maxWidth: 1920, quality: 65 },
 }
 
 function getAuthHeaders(): Record<string, string> {
@@ -84,12 +97,12 @@ function getAuthHeaders(): Record<string, string> {
   return headers
 }
 
-function isAgentBelowLiveScreen(ver: string | null | undefined): boolean {
+function isAgentBelowVersion(ver: string | null | undefined, minMajor: number, minMinor: number): boolean {
   if (!ver) return false
   const parts = ver.split('.').map((n) => parseInt(n, 10) || 0)
   const major = parts[0] || 0
   const minor = parts[1] || 0
-  return major < 1 || (major === 1 && minor < 1)
+  return major < minMajor || (major === minMajor && minor < minMinor)
 }
 
 export default function LiveScreenModal({
@@ -110,13 +123,19 @@ export default function LiveScreenModal({
   const [frame, setFrame] = useState<FrameState | null>(null)
   const [controlEnabled, setControlEnabled] = useState(true)
   const [preset, setPreset] = useState<QualityPreset>('std')
+  const [monitorIndex, setMonitorIndex] = useState<number>(-1)
+  const [switchingMonitor, setSwitchingMonitor] = useState(false)
   const [textInput, setTextInput] = useState('')
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [ripples, setRipples] = useState<ClickRipple[]>([])
   const [upgrading, setUpgrading] = useState(false)
+  const [upgradeCountdown, setUpgradeCountdown] = useState<number | null>(null)
   const [reconnectCounter, setReconnectCounter] = useState(0)
 
   const sessionIdRef = useRef<string | null>(null)
+  const monitorIndexRef = useRef<number>(-1)
+  const lastDeviceIdRef = useRef<string | null>(null)
+  const upgradeTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -159,10 +178,17 @@ export default function LiveScreenModal({
     let rtChannel: any = null
     let keepaliveTimer: ReturnType<typeof setInterval> | null = null
 
+    if (lastDeviceIdRef.current !== device.id) {
+      lastDeviceIdRef.current = device.id
+      setMonitorIndex(-1)
+      monitorIndexRef.current = -1
+    }
+
     setStatus('connecting')
     setErrorMsg(null)
     setFrame(null)
     setSessionId(null)
+    setSwitchingMonitor(false)
     sessionIdRef.current = null
 
     const startSession = async () => {
@@ -176,6 +202,7 @@ export default function LiveScreenModal({
             deviceId: device.id,
             quality: cfg.quality,
             maxWidth: cfg.maxWidth,
+            monitorIndex: monitorIndexRef.current,
           }),
         })
         const data = await res.json().catch(() => null)
@@ -202,16 +229,35 @@ export default function LiveScreenModal({
               if (disposed) return
               const p = msg?.payload
               if (!p || p.sessionId !== sid || typeof p.imageBase64 !== 'string') return
+              const monCount = Number(p.monitorCount) || 1
+              const activeMon =
+                typeof p.activeMonitorIndex === 'number' && Number.isFinite(p.activeMonitorIndex)
+                  ? p.activeMonitorIndex
+                  : 0
+              const monitorsList: MonitorInfo[] = Array.isArray(p.monitors)
+                ? p.monitors.map((m: any, idx: number) => ({
+                    index: typeof m?.index === 'number' ? m.index : idx,
+                    width: Number(m?.width) || 1920,
+                    height: Number(m?.height) || 1080,
+                    primary: Boolean(m?.primary),
+                  }))
+                : []
               setFrame({
                 dataUrl: `data:image/jpeg;base64,${p.imageBase64}`,
                 frameSeq: Number(p.frameSeq) || 1,
                 origWidth: Number(p.origWidth) || 1920,
                 origHeight: Number(p.origHeight) || 1080,
-                sentWidth: Number(p.sentWidth) || 1280,
-                sentHeight: Number(p.sentHeight) || 720,
+                sentWidth: Number(p.sentWidth) || 1440,
+                sentHeight: Number(p.sentHeight) || 810,
                 byteSize: Number(p.byteSize) || 0,
+                monitorCount: monCount,
+                activeMonitorIndex: activeMon,
+                monitors: monitorsList,
                 capturedAt: String(p.capturedAt || new Date().toISOString()),
               })
+              if (activeMon === monitorIndexRef.current || monCount <= 1) {
+                setSwitchingMonitor(false)
+              }
               setStatus('live')
             })
             .subscribe()
@@ -245,6 +291,10 @@ export default function LiveScreenModal({
       window.removeEventListener('beforeunload', onBeforeUnload)
       if (keepaliveTimer) clearInterval(keepaliveTimer)
       if (clickTimerRef.current) clearTimeout(clickTimerRef.current)
+      if (upgradeTimerRef.current) {
+        clearInterval(upgradeTimerRef.current)
+        upgradeTimerRef.current = null
+      }
       const activeSid = sessionIdRef.current
       sessionIdRef.current = null
       closeRemoteSession(activeSid)
@@ -276,6 +326,30 @@ export default function LiveScreenModal({
     } catch {}
   }
 
+  const handleMonitorChange = async (nextMonitor: number) => {
+    setMonitorIndex(nextMonitor)
+    monitorIndexRef.current = nextMonitor
+    setSwitchingMonitor(true)
+    const sid = sessionIdRef.current
+    if (!sid) {
+      setSwitchingMonitor(false)
+      return
+    }
+    try {
+      await fetch('/api/remote-control/screen-session', {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({
+          sessionId: sid,
+          monitorIndex: nextMonitor,
+        }),
+      })
+    } catch {
+      setSwitchingMonitor(false)
+    }
+  }
+
   const pushRipple = (xPct: number, yPct: number, button: 'left' | 'right' | 'dbl') => {
     const id = ++rippleIdRef.current
     setRipples((prev) => [...prev.slice(-5), { id, xPct, yPct, button }])
@@ -292,14 +366,17 @@ export default function LiveScreenModal({
     return { xPct, yPct }
   }
 
+  const activeInputMonitor = frame?.activeMonitorIndex ?? monitorIndexRef.current
+
   const handleImageClick = (e: React.MouseEvent<HTMLImageElement>) => {
     if (!controlEnabled) return
     const coords = computeCoords(e)
     if (!coords) return
+    const targetMon = activeInputMonitor
     if (clickTimerRef.current) clearTimeout(clickTimerRef.current)
     clickTimerRef.current = setTimeout(() => {
       pushRipple(coords.xPct, coords.yPct, 'left')
-      void sendInputEvent({ type: 'click', button: 'left', xPct: coords.xPct, yPct: coords.yPct })
+      void sendInputEvent({ type: 'click', button: 'left', xPct: coords.xPct, yPct: coords.yPct, monitorIndex: targetMon })
     }, 170)
   }
 
@@ -309,7 +386,7 @@ export default function LiveScreenModal({
     const coords = computeCoords(e)
     if (!coords) return
     pushRipple(coords.xPct, coords.yPct, 'dbl')
-    void sendInputEvent({ type: 'dblclick', xPct: coords.xPct, yPct: coords.yPct })
+    void sendInputEvent({ type: 'dblclick', xPct: coords.xPct, yPct: coords.yPct, monitorIndex: activeInputMonitor })
   }
 
   const handleImageContextMenu = (e: React.MouseEvent<HTMLImageElement>) => {
@@ -318,7 +395,7 @@ export default function LiveScreenModal({
     const coords = computeCoords(e)
     if (!coords) return
     pushRipple(coords.xPct, coords.yPct, 'right')
-    void sendInputEvent({ type: 'click', button: 'right', xPct: coords.xPct, yPct: coords.yPct })
+    void sendInputEvent({ type: 'click', button: 'right', xPct: coords.xPct, yPct: coords.yPct, monitorIndex: activeInputMonitor })
   }
 
   const handleImageWheel = (e: React.WheelEvent<HTMLImageElement>) => {
@@ -328,7 +405,7 @@ export default function LiveScreenModal({
     const xPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
     const yPct = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
     const delta = e.deltaY > 0 ? -240 : 240
-    void sendInputEvent({ type: 'scroll', xPct, yPct, delta })
+    void sendInputEvent({ type: 'scroll', xPct, yPct, delta, monitorIndex: activeInputMonitor })
   }
 
   const handleSendText = async (withEnter: boolean) => {
@@ -360,11 +437,35 @@ export default function LiveScreenModal({
   }
 
   const handleUpgradeAgent = async () => {
-    if (!device) return
+    if (!device || upgrading || upgradeCountdown !== null) return
     setUpgrading(true)
     try {
+      // Cerrar sesión de captura actual para liberar al agente Windows y que ejecute update_agent de inmediato
+      const activeSid = sessionIdRef.current
+      if (activeSid) {
+        sessionIdRef.current = null
+        closeRemoteSession(activeSid)
+      }
       await onSendQuickCommand(device, 'update_agent')
       notify(t('remoteControl.live_screen_upgrade_sent'), 'success')
+      setFrame(null)
+      setStatus('connecting')
+      let secs = 25
+      setUpgradeCountdown(secs)
+      if (upgradeTimerRef.current) clearInterval(upgradeTimerRef.current)
+      upgradeTimerRef.current = setInterval(() => {
+        secs -= 1
+        if (secs <= 0) {
+          if (upgradeTimerRef.current) {
+            clearInterval(upgradeTimerRef.current)
+            upgradeTimerRef.current = null
+          }
+          setUpgradeCountdown(null)
+          setReconnectCounter((c) => c + 1)
+        } else {
+          setUpgradeCountdown(secs)
+        }
+      }, 1000)
     } finally {
       setUpgrading(false)
     }
@@ -372,13 +473,17 @@ export default function LiveScreenModal({
 
   if (!device) return null
 
-  const outdated = isAgentBelowLiveScreen(device.agent_version)
+  const outdated = isAgentBelowVersion(device.agent_version, 1, 1)
+  const needsDualUpgrade = !outdated && isAgentBelowVersion(device.agent_version, 1, 4)
+  const detectedMonitors = frame?.monitors || []
+  const monitorCount = frame?.monitorCount || detectedMonitors.length || 1
+  const hasMultiMonitor = monitorCount > 1
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm p-2 sm:p-4">
       <div
         ref={containerRef}
-        className="w-full max-w-[1440px] h-[94vh] rounded-2xl bg-slate-950 border border-slate-800 shadow-2xl flex flex-col overflow-hidden text-white"
+        className="w-full max-w-[1680px] h-[94vh] rounded-2xl bg-slate-950 border border-slate-800 shadow-2xl flex flex-col overflow-hidden text-white"
       >
         {/* Top Control Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-900 border-b border-slate-800 shrink-0">
@@ -404,7 +509,7 @@ export default function LiveScreenModal({
               <p className="text-[11px] text-slate-400 truncate">
                 {t('remoteControl.live_screen_title')}
                 {frame
-                  ? ` • ${frame.origWidth}×${frame.origHeight} • ${Math.round(frame.byteSize / 1024)} KB • ${frame.frameSeq} ${t('remoteControl.live_screen_frames')}`
+                  ? `${hasMultiMonitor ? ` • ${t('remoteControl.live_screen_monitors_count').replace('{n}', String(monitorCount))}` : ''} • ${frame.origWidth}×${frame.origHeight} • ${Math.round(frame.byteSize / 1024)} KB • ${frame.frameSeq} ${t('remoteControl.live_screen_frames')}`
                   : sessionId
                     ? ` • ${device.telemetry?.hostname || device.store_code}`
                     : ''}
@@ -413,6 +518,49 @@ export default function LiveScreenModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Selector Multi-Monitor en Vivo (Ambas / Pantalla 1 / Pantalla 2...) */}
+            {hasMultiMonitor && (
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-700 gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => void handleMonitorChange(-1)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                    monitorIndex === -1
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>
+                    {t('remoteControl.live_screen_monitors_all').replace('{n}', String(monitorCount))}
+                  </span>
+                </button>
+                {(detectedMonitors.length > 0
+                  ? detectedMonitors
+                  : Array.from({ length: monitorCount }, (_, idx) => ({
+                      index: idx,
+                      width: 0,
+                      height: 0,
+                      primary: idx === 0,
+                    }))
+                ).map((m) => (
+                  <button
+                    key={m.index}
+                    type="button"
+                    onClick={() => void handleMonitorChange(m.index)}
+                    title={m.width > 0 ? `${m.width}×${m.height}` : undefined}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                      monitorIndex === m.index
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {t('remoteControl.live_screen_monitor_n').replace('{n}', String(m.index + 1))}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Control vs View Only toggle */}
             <button
               type="button"
@@ -487,22 +635,38 @@ export default function LiveScreenModal({
           </div>
         </div>
 
-        {/* Banner si el agente en la tienda aún está en v1.0.0 */}
-        {outdated && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-amber-500/15 border-b border-amber-500/40 text-amber-200 text-xs">
+        {/* Banner si el agente en la tienda aún está en v1.0.0 o < v1.3.0 (sin multi-monitor) */}
+        {(outdated || needsDualUpgrade) && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b text-xs ${
+              outdated
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-200'
+            }`}
+          >
             <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <AlertTriangle
+                className={`w-4 h-4 shrink-0 ${outdated ? 'text-amber-400' : 'text-indigo-400'}`}
+              />
               <span>
-                {t('remoteControl.live_screen_outdated_banner')
+                {t(
+                  outdated
+                    ? 'remoteControl.live_screen_outdated_banner'
+                    : 'remoteControl.live_screen_dual_upgrade_banner'
+                )
                   .replace('{cur}', device.agent_version || '1.0.0')
                   .replace('{latest}', REMOTE_AGENT_LATEST_VERSION)}
               </span>
             </div>
             <button
               type="button"
-              disabled={upgrading}
+              disabled={upgrading || upgradeCountdown !== null}
               onClick={() => void handleUpgradeAgent()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shrink-0 cursor-pointer disabled:opacity-60"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-black text-xs shrink-0 cursor-pointer disabled:opacity-60 ${
+                outdated
+                  ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                  : 'bg-indigo-500 hover:bg-indigo-600 text-white'
+              }`}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${upgrading ? 'animate-spin' : ''}`} />
               <span>{t('remoteControl.live_screen_outdated_btn')}</span>
@@ -512,6 +676,12 @@ export default function LiveScreenModal({
 
         {/* Viewport de Pantalla */}
         <div className="flex-1 min-h-0 bg-black flex items-center justify-center relative overflow-hidden p-2 select-none">
+          {switchingMonitor && frame && (
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 border border-indigo-500/50 text-xs font-bold text-indigo-200 shadow-lg">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+              <span>{t('remoteControl.live_screen_switching_monitor')}</span>
+            </div>
+          )}
           {errorMsg ? (
             <div className="text-center max-w-md space-y-3 p-6">
               <AlertTriangle className="w-10 h-10 text-red-400 mx-auto" />
@@ -523,6 +693,18 @@ export default function LiveScreenModal({
               >
                 {t('remoteControl.live_screen_reconnect')}
               </button>
+            </div>
+          ) : upgradeCountdown !== null ? (
+            <div className="text-center max-w-md space-y-3 p-6">
+              <RefreshCw className="w-10 h-10 text-indigo-400 animate-spin mx-auto" />
+              <p className="text-base font-black text-white">
+                {t('remoteControl.live_screen_upgrading_title')}
+              </p>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {t('remoteControl.live_screen_upgrading_countdown')
+                  .replace('{latest}', REMOTE_AGENT_LATEST_VERSION)
+                  .replace('{sec}', String(upgradeCountdown))}
+              </p>
             </div>
           ) : !frame ? (
             <div className="text-center max-w-md space-y-3 p-6">

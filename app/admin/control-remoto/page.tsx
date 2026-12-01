@@ -11,6 +11,7 @@
  * - Acceso exclusivo para administradores (`<ProtectedRoute allowedRoles={['admin']}>`).
  * - Soporta acciones individuales y acciones masivas ("Aplicar a las 15 sucursales") con bitácora auditada.
  * - Cruza en tiempo real el estado de las PCs con `order_ready_device_status` para detectar bocinas silenciadas o cerradas.
+ * - Ordena siempre las PCs Windows primero (equipo principal), seguidas de Tabletas Android y TVs de Menú.
  * - 100% bilingüe (Español / Inglés) vía `useLanguage()` (`remoteControl.*`).
  * - Auto-refresco cada 30 segundos únicamente cuando la pestaña está visible (`document.visibilityState === 'visible'`).
  *
@@ -40,7 +41,10 @@ import {
   Monitor,
   Plus,
   Power,
+  Printer,
+  Radar,
   RefreshCw,
+  Router,
   RotateCcw,
   Save,
   Search,
@@ -60,6 +64,8 @@ import {
   XCircle,
 } from 'lucide-react'
 import {
+  compareRemoteFleetDevices,
+  compareRemoteLanDevices,
   DEFAULT_PC_WATCHDOG_CONFIG,
   REMOTE_AGENT_LATEST_VERSION,
   REMOTE_STORE_OPTIONS,
@@ -69,6 +75,8 @@ import {
   type RemoteDeviceType,
   type RemoteFleetCommand,
   type RemoteFleetSettings,
+  type RemoteLanDeviceCategory,
+  type RemoteStoreLanDevice,
 } from '@/lib/remote-control'
 import {
   AddDeviceModal,
@@ -91,6 +99,9 @@ interface FleetSummary {
   pendingEnrollment: number
   commandsLast24h: number
   byType: Record<RemoteDeviceType, { total: number; online: number; pending: number }>
+  lanDiscoveredTotal?: number
+  lanTegDevices?: number
+  lanOnlineDevices?: number
 }
 
 function getAuthHeaders(): Record<string, string> {
@@ -137,6 +148,8 @@ function RemoteControlContent() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [devices, setDevices] = useState<FleetDeviceUI[]>([])
+  const [lanDevices, setLanDevices] = useState<RemoteStoreLanDevice[]>([])
+  const [showNonTegLan, setShowNonTegLan] = useState(false)
   const [commands, setCommands] = useState<FleetCommandUI[]>([])
   const [summary, setSummary] = useState<FleetSummary | null>(null)
   const [settings, setSettings] = useState<RemoteFleetSettings | null>(null)
@@ -198,6 +211,7 @@ function RemoteControlContent() {
         throw new Error(data?.error || `HTTP ${res.status}`)
       }
       setDevices(data.devices || [])
+      setLanDevices(data.lanDevices || [])
       setCommands(data.recentCommands || [])
       setSummary(data.summary || null)
       if (data.settings) {
@@ -377,8 +391,68 @@ function RemoteControlContent() {
         if (!hay.includes(q)) return false
       }
       return true
-    })
+    }).sort(compareRemoteFleetDevices)
   }, [devices, typeFilter, storeFilter, statusFilter, searchTerm])
+
+  const filteredLanDevices = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase()
+    return lanDevices.filter((d) => {
+      if (!showNonTegLan && !d.is_teg_device) return false
+      if (storeFilter !== 'ALL' && d.store_code !== storeFilter) return false
+      if (q) {
+        const hay = [
+          d.storeName || '',
+          d.store_code,
+          d.brand || '',
+          d.model || '',
+          d.vendor || '',
+          d.hostname || '',
+          d.ip_address,
+          d.mac_address,
+          d.serial_number || '',
+          d.device_category,
+        ]
+          .join(' ')
+          .toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    }).sort(compareRemoteLanDevices)
+  }, [lanDevices, showNonTegLan, storeFilter, searchTerm])
+
+  const getLanCategoryMeta = (cat: RemoteLanDeviceCategory) => {
+    const map: Record<RemoteLanDeviceCategory, { label: string; cls: string }> = {
+      tv_display: {
+        label: t('remoteControl.lan_cat_tv'),
+        cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+      },
+      printer: {
+        label: t('remoteControl.lan_cat_printer'),
+        cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
+      },
+      toast_pos: {
+        label: t('remoteControl.lan_cat_toast'),
+        cls: 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300',
+      },
+      windows_pc: {
+        label: t('remoteControl.lan_cat_pc'),
+        cls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300',
+      },
+      android_tablet: {
+        label: t('remoteControl.lan_cat_tablet'),
+        cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+      },
+      network_infra: {
+        label: t('remoteControl.lan_cat_network'),
+        cls: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+      },
+      other: {
+        label: t('remoteControl.lan_cat_other'),
+        cls: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
+      },
+    }
+    return map[cat] || map.other
+  }
 
   const renderCommandStatusBadge = (status: RemoteCommandStatus) => {
     const map: Record<RemoteCommandStatus, { cls: string; label: string }> = {
@@ -403,7 +477,7 @@ function RemoteControlContent() {
       {/* Toast flotante */}
       {toast && (
         <div
-          className={`fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl border text-xs font-bold text-white animate-in fade-in slide-in-from-bottom-4 ${
+          className={`fixed bottom-6 right-6 z-[90] flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl border text-xs font-bold text-white animate-in fade-in slide-in-from-bottom-4 ${
             toast.type === 'success'
               ? 'bg-emerald-600 border-emerald-400/40'
               : 'bg-red-600 border-red-400/40'
@@ -1037,6 +1111,15 @@ function RemoteControlContent() {
                               <button
                                 type="button"
                                 disabled={isBusy}
+                                onClick={() => void sendSingleCommand(d, 'scan_store_network')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                <Radar className="w-3.5 h-3.5" />
+                                <span>{t('remoteControl.btn_scan_lan')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
                                 onClick={() => void sendSingleCommand(d, 'apply_hardening')}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold cursor-pointer"
                               >
@@ -1237,6 +1320,117 @@ function RemoteControlContent() {
               })}
             </div>
           )}
+
+          {/* Dispositivos Detectados en la Red Local (LAN) de cada Sucursal */}
+          {lanDevices.length > 0 && (
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-cyan-100 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300 flex items-center justify-center shrink-0">
+                    <Radar className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <span>{t('remoteControl.lan_section_title')}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 text-[11px] font-bold">
+                        {filteredLanDevices.length}
+                      </span>
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {t('remoteControl.lan_section_subtitle')}
+                    </p>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showNonTegLan}
+                    onChange={(e) => setShowNonTegLan(e.target.checked)}
+                    className="rounded accent-cyan-600"
+                  />
+                  <span>{t('remoteControl.lan_show_all_toggle')}</span>
+                </label>
+              </div>
+
+              {filteredLanDevices.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500">
+                  {t('remoteControl.lan_empty_filtered')}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                  {filteredLanDevices.map((ld) => {
+                    const catMeta = getLanCategoryMeta(ld.device_category)
+                    return (
+                      <div
+                        key={ld.id}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 flex items-start gap-3"
+                      >
+                        {ld.photo_url ? (
+                          <div className="w-14 h-14 rounded-xl bg-white border border-slate-200 dark:border-slate-700 p-1 shrink-0 flex items-center justify-center">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={ld.photo_url}
+                              alt={ld.model || ld.brand || ld.ip_address}
+                              className="w-full h-full object-contain"
+                            />
+                          </div>
+                        ) : (
+                          <div className="w-14 h-14 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-400 shrink-0">
+                            {ld.device_category === 'printer' ? (
+                              <Printer className="w-6 h-6 text-sky-500" />
+                            ) : ld.device_category === 'tv_display' ? (
+                              <Tv className="w-6 h-6 text-amber-500" />
+                            ) : ld.device_category === 'android_tablet' ? (
+                              <Tablet className="w-6 h-6 text-emerald-500" />
+                            ) : ld.device_category === 'windows_pc' ? (
+                              <Monitor className="w-6 h-6 text-indigo-500" />
+                            ) : (
+                              <Router className="w-6 h-6 text-slate-400" />
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${catMeta.cls}`}>
+                              {catMeta.label}
+                            </span>
+                            <span className="text-[10px] font-bold text-slate-400 truncate">
+                              {ld.storeName || ld.store_code} • {formatRelativeAgo(ld.last_seen_at)}
+                            </span>
+                          </div>
+                          <p className="text-xs font-black text-slate-900 dark:text-white truncate">
+                            {ld.brand || ld.vendor || '—'}{' '}
+                            {ld.model ? `— ${ld.model}` : ''}
+                          </p>
+                          <div className="grid grid-cols-2 gap-x-2 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                            <span className="truncate" title={ld.ip_address}>
+                              IP: {ld.ip_address}
+                            </span>
+                            <span className="truncate" title={ld.mac_address}>
+                              {ld.mac_address}
+                            </span>
+                          </div>
+                          {(ld.hostname || (ld.open_ports && ld.open_ports.length > 0)) && (
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              {[
+                                ld.hostname,
+                                ld.open_ports && ld.open_ports.length > 0
+                                  ? `${t('remoteControl.lan_ports')}: ${ld.open_ports.join(', ')}`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' • ')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1296,6 +1490,7 @@ function RemoteControlContent() {
                     <option value="reopen_board">{t('remoteControl.btn_reopen_board')}</option>
                     <option value="restart_browser">{t('remoteControl.btn_restart_browser')}</option>
                     <option value="clear_browser_cache">{t('remoteControl.btn_clear_cache')}</option>
+                    <option value="scan_store_network">{t('remoteControl.btn_scan_lan')}</option>
                     <option value="apply_hardening">{t('remoteControl.btn_hardening')}</option>
                     <option value="update_agent">{t('remoteControl.btn_update_agent')}</option>
                     <option value="run_powershell">{t('remoteControl.btn_powershell')}</option>
@@ -1713,7 +1908,11 @@ function RemoteControlContent() {
         notify={notify}
       />
       <LiveScreenModal
-        device={liveScreenDevice}
+        device={
+          liveScreenDevice
+            ? devices.find((d) => d.id === liveScreenDevice.id) || liveScreenDevice
+            : null
+        }
         onClose={() => setLiveScreenDevice(null)}
         onSendQuickCommand={sendSingleCommand}
         notify={notify}
