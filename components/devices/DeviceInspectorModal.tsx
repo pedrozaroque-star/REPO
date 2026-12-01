@@ -66,6 +66,7 @@ import { getValidBrowserTegToken } from '@/lib/supabase'
 import { formatStoreDisplayName } from '@/lib/store-display'
 import {
   computeSessionDurationSeconds,
+  formatDeviceBrandModel,
   formatDeviceDisplayTitle,
   formatSessionDuration,
   isTrackedDeviceOnline,
@@ -715,14 +716,25 @@ export default function DeviceInspectorModal({
     ? [device.geo_city, device.geo_region, device.geo_country].filter(Boolean).join(', ')
     : ''
 
-  const coordsStr =
-    device &&
-    typeof device.geo_latitude === 'number' &&
-    Number.isFinite(device.geo_latitude) &&
-    typeof device.geo_longitude === 'number' &&
-    Number.isFinite(device.geo_longitude)
-      ? `${device.geo_latitude.toFixed(4)}, ${device.geo_longitude.toFixed(4)}`
-      : null
+  const coordsStr = (() => {
+    if (!device) return null
+    const rawLat: unknown = device.geo_latitude
+    const rawLng: unknown = device.geo_longitude
+    if (
+      rawLat === null ||
+      rawLat === undefined ||
+      String(rawLat).trim() === '' ||
+      rawLng === null ||
+      rawLng === undefined ||
+      String(rawLng).trim() === ''
+    ) {
+      return null
+    }
+    const lat = Number(rawLat)
+    const lng = Number(rawLng)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+    return `${lat.toFixed(4)}, ${lng.toFixed(4)}`
+  })()
 
   const networkStr = device
     ? [
@@ -757,32 +769,21 @@ export default function DeviceInspectorModal({
       : null
 
   const latestReferrer =
-    (device?.extra_specs && typeof device.extra_specs.referrer === 'string'
-      ? device.extra_specs.referrer
+    (device?.extra_specs &&
+    typeof device.extra_specs.last_referrer === 'string' &&
+    device.extra_specs.last_referrer.trim()
+      ? device.extra_specs.last_referrer.trim()
       : null) ||
-    history.find((h) => h.referrer)?.referrer ||
+    (device?.extra_specs &&
+    typeof device.extra_specs.referrer === 'string' &&
+    device.extra_specs.referrer.trim()
+      ? device.extra_specs.referrer.trim()
+      : null) ||
+    history.find((h) => h.referrer && h.referrer.trim())?.referrer?.trim() ||
     null
 
   const brandModelStr = device
-    ? [device.device_brand, device.device_model]
-        .filter(Boolean)
-        .reduce<string[]>((acc, item) => {
-          const val = String(item).trim()
-          if (
-            val &&
-            !acc.some((existing) => val.toLowerCase().startsWith(existing.toLowerCase()))
-          ) {
-            acc.push(val)
-          } else if (
-            val &&
-            acc.length === 1 &&
-            val.toLowerCase().startsWith(acc[0].toLowerCase())
-          ) {
-            acc[0] = val
-          }
-          return acc
-        }, [])
-        .join(' ')
+    ? formatDeviceBrandModel(device.device_brand, device.device_model)
     : ''
 
   const osStr = device

@@ -17,12 +17,21 @@
  *
  * @dataFlow
  * - `/api/devices/track` | `/api/login` | `/api/auth/google/callback` | `/api/auth/refresh` | `/api/mobile/auth/verify-otp`
- *   -> `upsertDeviceAndAccessLog()` -> `supabaseAdmin` -> `public.system_devices` + `public.device_access_logs`.
+ *   | `/api/remote-control/agent/heartbeat` | `/api/remote-control/tv-bridge` | `/api/remote-control/web-bridge`
+ *   | `/api/order-ready/telemetry`
+ *   -> `upsertDeviceAndAccessLog()` / `mirrorPassiveStoreDevice()` -> `supabaseAdmin` -> `public.system_devices` + `public.device_access_logs`.
  *
  * @notes
  * - [2026-12-01] Validación estricta por allowlist de `eventType` (7 valores CHECK) y `appMode` (5 valores CHECK);
  *   resolución segura de sucursal usando `actor?.storeCode?.trim() || actor?.storeId` y `formatStoreDisplayName`
  *   para garantizar que nunca se persistan números `#` en nombres de tienda.
+ * - [2026-12-01] `mergeParsedEnvironmentWithExisting` preserva especificaciones físicas/SO precisas ya detectadas
+ *   vía Client Hints o `maxTouchPoints` (`Windows 10/11`, modelos específicos Android/Mac, `iPadOS`/`tablet`, categoría
+ *   conocida) ante peticiones subsecuentes sin Client Hints (ej. `/api/auth/refresh`, SSO callback).
+ * - [2026-12-01] `mirrorPassiveStoreDevice` refleja equipos de tienda que no montan `<DeviceTelemetryTracker />`
+ *   (Watchdog PCs PowerShell, TVs 24/7 sin recarga, Order Ready Boards y tabletas pre-deploy) con cooldown
+ *   en memoria de 5 min, Map acotado a 500 entradas, deduplicación automática por cookie `teg_device_id`,
+ *   sesión diaria `passive_<businessDate>_<uid>` y preservación estricta de `custom_label` editado por Admin.
  */
 
 import 'server-only'
@@ -40,19 +49,76 @@ import {
   sanitizeBoundedInt,
   sanitizeCleanString,
   sanitizeDeviceAppMode,
+  sanitizeDeviceCategory,
+  sanitizeDeviceSurfaceType,
   sanitizeDeviceUid,
   sanitizeDimensions,
   sanitizeRoutePath,
   sanitizeSessionKey,
   type ClientHardwareHints,
   type DeviceAccessEventType,
+  type DeviceAppMode,
+  type DeviceCategory,
   type DeviceClientTelemetryInput,
+  type DeviceSurfaceType,
   type DeviceUserType,
   type KnownDeviceUser,
+  type ParsedClientEnvironment,
 } from '@/lib/device-telemetry'
 
 const MAX_KNOWN_USERS = 12
 const MAX_RECENT_PATHS = 15
+
+export const PASSIVE_MIRROR_COOLDOWN_MS = 5 * 60 * 1000 // 5 min
+const PASSIVE_MIRROR_MAX_ENTRIES = 500
+const passiveMirrorLastRun = new Map<string, number>()
+
+export interface PassiveHardwareOverride {
+  deviceCategory?: DeviceCategory | null
+  surfaceType?: DeviceSurfaceType | null
+  appMode?: DeviceAppMode | null
+  deviceBrand?: string | null
+  deviceModel?: string | null
+  osName?: string | null
+  osVersion?: string | null
+  browserName?: string | null
+  browserVersion?: string | null
+  cpuArchitecture?: string | null
+  cpuCores?: number | null
+  deviceMemoryGb?: number | null
+  screenResolution?: string | null
+  customLabelIfNew?: string | null
+}
+
+export interface PassiveStoreDeviceMirrorOptions {
+  dedupeKey: string
+  deviceUid: string
+  path: string
+  storeHint?: string | number | null
+  skipIfBrowserCookiePresent: boolean
+  telemetry?: Partial<DeviceClientTelemetryInput> | null
+  actor?: AuthenticatedActorSnapshot | null
+  resolveActor?: () => Promise<AuthenticatedActorSnapshot | null>
+  hardwareOverride?: PassiveHardwareOverride | null
+  eventType?: DeviceAccessEventType | null
+  nowMs?: number
+}
+
+export interface PassiveMirrorResult {
+  mirrored: boolean
+  skippedReason?: 'browser_cookie_present' | 'cooldown_active' | 'invalid_input' | 'error'
+  deviceId?: string
+  deviceUid?: string
+  logId?: number
+}
+
+export function __resetPassiveMirrorCooldownCache(): void {
+  passiveMirrorLastRun.clear()
+}
+
+export function __getPassiveMirrorCacheSize(): number {
+  return passiveMirrorLastRun.size
+}
 
 export interface RequestNetworkMeta {
   ipAddress: string | null
@@ -260,7 +326,148 @@ export function mergeRecentPaths(existing: unknown, newPath: string | null): {
 }
 
 const EXISTING_DEVICE_SELECT =
-  'id, device_uid, known_users, total_sessions, total_logins, last_login_at, last_user_id, last_user_email, last_user_name, last_user_role, last_user_type, last_store_id, last_store_code, last_store_name, device_brand, device_model, os_name, os_version, browser_name, browser_version, cpu_architecture, cpu_cores, device_memory_gb, gpu_renderer, screen_resolution, viewport_size, pixel_ratio, orientation, color_depth, color_scheme, max_touch_points, battery_pct, battery_charging, network_type, network_downlink_mbps, network_rtt_ms, device_language, app_language, timezone, extra_specs' as const
+  'id, device_uid, device_category, known_users, total_sessions, total_logins, last_login_at, last_user_id, last_user_email, last_user_name, last_user_role, last_user_type, last_store_id, last_store_code, last_store_name, device_brand, device_model, os_name, os_version, browser_name, browser_version, cpu_architecture, cpu_cores, device_memory_gb, gpu_renderer, screen_resolution, viewport_size, pixel_ratio, orientation, color_depth, color_scheme, max_touch_points, battery_pct, battery_charging, network_type, network_downlink_mbps, network_rtt_ms, device_language, app_language, timezone, extra_specs' as const
+
+const GENERIC_DEVICE_MODELS = new Set([
+  'Windows 10/11 PC',
+  'Windows PC',
+  'Android Device',
+  'Mac',
+  'Speaker Display',
+  'Prep Kitchen Tablet',
+  'Digital Menu TV',
+])
+
+export function mergeParsedEnvironmentWithExisting(params: {
+  parsed: ParsedClientEnvironment
+  existingDevice: {
+    device_category?: string | null
+    device_brand?: string | null
+    device_model?: string | null
+    os_name?: string | null
+    os_version?: string | null
+    browser_name?: string | null
+    browser_version?: string | null
+    cpu_architecture?: string | null
+  } | null
+  ua: string | null
+  maxTouchPoints: number | null
+  hasPlatformVersionHint?: boolean
+}): {
+  deviceCategory: DeviceCategory
+  deviceBrand: string | null
+  deviceModel: string | null
+  osName: string | null
+  osVersion: string | null
+  browserName: string | null
+  browserVersion: string | null
+  cpuArchitecture: string | null
+} {
+  const { parsed, existingDevice, ua, maxTouchPoints, hasPlatformVersionHint } = params
+
+  // iPadOS Safari Desktop UA masquerades as Macintosh; when a subsequent server-only request
+  // arrives without `maxTouchPoints`, preserve the previously confirmed iPadOS/tablet identity.
+  const isMasqueradingIpad =
+    maxTouchPoints === null &&
+    Boolean(ua && /Macintosh/i.test(ua)) &&
+    existingDevice?.os_name === 'iPadOS'
+
+  if (isMasqueradingIpad) {
+    return {
+      deviceCategory: 'tablet',
+      deviceBrand: existingDevice?.device_brand || 'Apple',
+      deviceModel: existingDevice?.device_model || 'iPad',
+      osName: 'iPadOS',
+      osVersion: existingDevice?.os_version || parsed.osVersion || null,
+      browserName: parsed.browserName || existingDevice?.browser_name || null,
+      browserVersion: parsed.browserVersion || existingDevice?.browser_version || null,
+      cpuArchitecture: parsed.cpuArchitecture || existingDevice?.cpu_architecture || null,
+    }
+  }
+
+  const sameOsFamily = Boolean(
+    existingDevice?.os_name && parsed.osName && existingDevice.os_name === parsed.osName
+  )
+
+  let deviceCategory: DeviceCategory = parsed.deviceCategory
+  if (
+    deviceCategory === 'unknown' &&
+    existingDevice?.device_category &&
+    existingDevice.device_category !== 'unknown'
+  ) {
+    deviceCategory = existingDevice.device_category as DeviceCategory
+  } else if (
+    parsed.osName === 'Android' &&
+    parsed.deviceModel === 'Android Device' &&
+    existingDevice?.os_name === 'Android' &&
+    existingDevice?.device_category === 'tablet' &&
+    existingDevice?.device_model &&
+    !GENERIC_DEVICE_MODELS.has(existingDevice.device_model)
+  ) {
+    deviceCategory = 'tablet'
+  }
+
+  let deviceBrand = parsed.deviceBrand || existingDevice?.device_brand || null
+  if (
+    parsed.deviceBrand === 'Android' &&
+    existingDevice?.os_name === 'Android' &&
+    existingDevice?.device_brand &&
+    existingDevice.device_brand !== 'Android'
+  ) {
+    deviceBrand = existingDevice.device_brand
+  }
+
+  let deviceModel = parsed.deviceModel || existingDevice?.device_model || null
+  if (
+    parsed.deviceModel &&
+    GENERIC_DEVICE_MODELS.has(parsed.deviceModel) &&
+    sameOsFamily &&
+    existingDevice?.device_model &&
+    !GENERIC_DEVICE_MODELS.has(existingDevice.device_model)
+  ) {
+    deviceModel = existingDevice.device_model
+  }
+
+  const osName = parsed.osName || existingDevice?.os_name || null
+
+  let osVersion = parsed.osVersion || existingDevice?.os_version || null
+  if (
+    parsed.osVersion === '10/11' &&
+    existingDevice?.os_name === 'Windows' &&
+    (existingDevice.os_version === '10' || existingDevice.os_version === '11')
+  ) {
+    osVersion = existingDevice.os_version
+  } else if (
+    parsed.osName === 'Android' &&
+    !hasPlatformVersionHint &&
+    Boolean(ua && /Android\s+10;\s*K\b/i.test(ua)) &&
+    existingDevice?.os_name === 'Android' &&
+    existingDevice?.os_version &&
+    existingDevice.os_version !== '10'
+  ) {
+    osVersion = existingDevice.os_version
+  } else if (
+    parsed.osName === 'macOS' &&
+    !hasPlatformVersionHint &&
+    parsed.osVersion === '10.15.7' &&
+    existingDevice?.os_name === 'macOS' &&
+    existingDevice?.os_version &&
+    existingDevice.os_version !== '10.15.7'
+  ) {
+    osVersion = existingDevice.os_version
+  }
+
+  return {
+    deviceCategory,
+    deviceBrand,
+    deviceModel,
+    osName,
+    osVersion,
+    browserName: parsed.browserName || existingDevice?.browser_name || null,
+    browserVersion: parsed.browserVersion || existingDevice?.browser_version || null,
+    cpuArchitecture: parsed.cpuArchitecture || existingDevice?.cpu_architecture || null,
+  }
+}
 
 export async function upsertDeviceAndAccessLog(params: {
   request: Request
@@ -268,8 +475,9 @@ export async function upsertDeviceAndAccessLog(params: {
   actor?: AuthenticatedActorSnapshot | null
   eventType?: DeviceAccessEventType
   forceNewSessionKey?: string | null
+  hardwareOverride?: PassiveHardwareOverride | null
 }): Promise<{ ok: boolean; deviceId?: string; deviceUid?: string; logId?: number }> {
-  const { request, telemetry, actor } = params
+  const { request, telemetry, actor, hardwareOverride } = params
   const net = extractRequestNetworkMeta(request)
   const now = new Date()
   const nowIso = now.toISOString()
@@ -301,7 +509,9 @@ export async function upsertDeviceAndAccessLog(params: {
       : null,
   }
 
-  const screenResolution = sanitizeDimensions(telemetry?.screenResolution)
+  const screenResolution =
+    sanitizeDimensions(hardwareOverride?.screenResolution) ||
+    sanitizeDimensions(telemetry?.screenResolution)
   const viewportSize = sanitizeDimensions(telemetry?.viewportSize)
   const pixelRatio = sanitizeBoundedFloat(telemetry?.pixelRatio, 0.5, 10, 2)
   const orientation = sanitizeCleanString(telemetry?.orientation, 24)
@@ -310,8 +520,12 @@ export async function upsertDeviceAndAccessLog(params: {
     telemetry?.colorScheme === 'dark' || telemetry?.colorScheme === 'light'
       ? telemetry.colorScheme
       : null
-  const cpuCores = sanitizeBoundedInt(telemetry?.cpuCores, 1, 256)
-  const deviceMemoryGb = sanitizeBoundedFloat(telemetry?.deviceMemoryGb, 0.25, 1024, 1)
+  const cpuCores =
+    sanitizeBoundedInt(hardwareOverride?.cpuCores, 1, 256) ??
+    sanitizeBoundedInt(telemetry?.cpuCores, 1, 256)
+  const deviceMemoryGb =
+    sanitizeBoundedFloat(hardwareOverride?.deviceMemoryGb, 0.25, 1024, 1) ??
+    sanitizeBoundedFloat(telemetry?.deviceMemoryGb, 0.25, 1024, 1)
   const maxTouchPoints = sanitizeBoundedInt(telemetry?.maxTouchPoints, 0, 64)
   const gpuRenderer = sanitizeCleanString(telemetry?.gpuRenderer, 140)
   const batteryPct = sanitizeBoundedInt(telemetry?.batteryPct, 0, 100)
@@ -329,7 +543,9 @@ export async function upsertDeviceAndAccessLog(params: {
   const referrer = sanitizeCleanString(telemetry?.referrer, 220)
   const cleanPath = sanitizeRoutePath(telemetry?.path) || '/'
 
-  const validatedAppMode = sanitizeDeviceAppMode(telemetry?.appMode)
+  const validatedAppMode =
+    sanitizeDeviceAppMode(hardwareOverride?.appMode) ||
+    sanitizeDeviceAppMode(telemetry?.appMode)
 
   const parsed = parseClientEnvironment({
     userAgent: ua,
@@ -343,9 +559,22 @@ export async function upsertDeviceAndAccessLog(params: {
     isPwaStandalone: telemetry?.isPwaStandalone ?? null,
   })
 
+  const overrideCategory = sanitizeDeviceCategory(hardwareOverride?.deviceCategory)
+  const overrideSurface = sanitizeDeviceSurfaceType(hardwareOverride?.surfaceType)
+  const overrideAppMode = sanitizeDeviceAppMode(hardwareOverride?.appMode)
+  const overrideBrand = sanitizeCleanString(hardwareOverride?.deviceBrand, 80)
+  const overrideModel = sanitizeCleanString(hardwareOverride?.deviceModel, 120)
+  const overrideOsName = sanitizeCleanString(hardwareOverride?.osName, 60)
+  const overrideOsVersion = sanitizeCleanString(hardwareOverride?.osVersion, 60)
+  const overrideBrowserName = sanitizeCleanString(hardwareOverride?.browserName, 60)
+  const overrideBrowserVersion = sanitizeCleanString(hardwareOverride?.browserVersion, 32)
+  const overrideCpuArch = sanitizeCleanString(hardwareOverride?.cpuArchitecture, 48)
+  const effectiveSurface = overrideSurface || parsed.surfaceType
+  const effectiveAppMode = overrideAppMode || parsed.appMode
+
   const fingerprintHash = computeDeviceFingerprintHash({
     userAgent: ua,
-    platform: mergedHints.platform || parsed.osName,
+    platform: mergedHints.platform || overrideOsName || parsed.osName,
     screenResolution,
     timezone,
     language: deviceLanguage,
@@ -363,7 +592,9 @@ export async function upsertDeviceAndAccessLog(params: {
   const eventType: DeviceAccessEventType =
     validatedParamEventType ||
     validatedTelemetryEventType ||
-    (parsed.surfaceType === 'tv_menu' || parsed.surfaceType === 'kiosk'
+    (effectiveSurface === 'tv_menu' ||
+    effectiveSurface === 'kiosk' ||
+    effectiveSurface === 'order_ready_board'
       ? 'kiosk_boot'
       : 'session_start')
 
@@ -460,19 +691,40 @@ export async function upsertDeviceAndAccessLog(params: {
     ? sanitizeCleanString(formatStoreDisplayName(existingDevice.last_store_name), 80)
     : null
 
+  const hasPlatformVersionHint = Boolean(
+    mergedHints.platformVersion && mergedHints.platformVersion !== '0.0.0'
+  )
+  const mergedEnv = mergeParsedEnvironmentWithExisting({
+    parsed,
+    existingDevice,
+    ua,
+    maxTouchPoints,
+    hasPlatformVersionHint,
+  })
+
+  const finalCategory = overrideCategory || mergedEnv.deviceCategory
+  const finalBrand = overrideBrand || mergedEnv.deviceBrand
+  const finalModel = overrideModel || mergedEnv.deviceModel
+  const finalOsName = overrideOsName || mergedEnv.osName
+  const finalOsVersion = overrideOsVersion || mergedEnv.osVersion
+  const finalBrowserName = overrideBrowserName || mergedEnv.browserName
+  const finalBrowserVersion = overrideBrowserVersion || mergedEnv.browserVersion
+  const finalCpuArch = overrideCpuArch || mergedEnv.cpuArchitecture
+  const cleanCustomLabelIfNew = sanitizeCleanString(hardwareOverride?.customLabelIfNew, 80)
+
   const deviceUpsertPayload: Record<string, any> = {
     device_uid: deviceUid,
     fingerprint_hash: fingerprintHash,
-    device_category: parsed.deviceCategory,
-    surface_type: parsed.surfaceType,
-    app_mode: parsed.appMode,
-    device_brand: parsed.deviceBrand || existingDevice?.device_brand || null,
-    device_model: parsed.deviceModel || existingDevice?.device_model || null,
-    os_name: parsed.osName || existingDevice?.os_name || null,
-    os_version: parsed.osVersion || existingDevice?.os_version || null,
-    browser_name: parsed.browserName || existingDevice?.browser_name || null,
-    browser_version: parsed.browserVersion || existingDevice?.browser_version || null,
-    cpu_architecture: parsed.cpuArchitecture || existingDevice?.cpu_architecture || null,
+    device_category: finalCategory,
+    surface_type: effectiveSurface,
+    app_mode: effectiveAppMode,
+    device_brand: finalBrand,
+    device_model: finalModel,
+    os_name: finalOsName,
+    os_version: finalOsVersion,
+    browser_name: finalBrowserName,
+    browser_version: finalBrowserVersion,
+    cpu_architecture: finalCpuArch,
     cpu_cores: cpuCores ?? existingDevice?.cpu_cores ?? null,
     device_memory_gb: deviceMemoryGb ?? existingDevice?.device_memory_gb ?? null,
     gpu_renderer: gpuRenderer || existingDevice?.gpu_renderer || null,
@@ -522,6 +774,11 @@ export async function upsertDeviceAndAccessLog(params: {
     updated_at: nowIso,
   }
 
+  // Only populate default custom_label on initial insert — never overwrite an admin-edited label
+  if (!existingDevice && cleanCustomLabelIfNew) {
+    deviceUpsertPayload.custom_label = cleanCustomLabelIfNew
+  }
+
   const { data: savedDevice, error: upsertDevErr } = await supabaseAdmin
     .from('system_devices')
     .upsert(deviceUpsertPayload, { onConflict: 'device_uid' })
@@ -562,8 +819,8 @@ export async function upsertDeviceAndAccessLog(params: {
     store_id: resolvedStoreId ?? existingDevice?.last_store_id ?? null,
     store_code: resolvedStoreCode || existingDevice?.last_store_code || null,
     store_name: resolvedStoreName || existingCleanStoreName || null,
-    surface_type: parsed.surfaceType,
-    app_mode: parsed.appMode,
+    surface_type: effectiveSurface,
+    app_mode: effectiveAppMode,
     entry_path: existingLog?.entry_path || cleanPath,
     last_path: cleanPath,
     pages_visited: pagesVisited,
@@ -572,13 +829,13 @@ export async function upsertDeviceAndAccessLog(params: {
     geo_city: net.geoCity,
     geo_region: net.geoRegion,
     geo_country: net.geoCountry,
-    device_category: parsed.deviceCategory,
-    device_brand: parsed.deviceBrand || existingDevice?.device_brand || null,
-    device_model: parsed.deviceModel || existingDevice?.device_model || null,
-    os_name: parsed.osName || existingDevice?.os_name || null,
-    os_version: parsed.osVersion || existingDevice?.os_version || null,
-    browser_name: parsed.browserName || existingDevice?.browser_name || null,
-    browser_version: parsed.browserVersion || existingDevice?.browser_version || null,
+    device_category: finalCategory,
+    device_brand: finalBrand,
+    device_model: finalModel,
+    os_name: finalOsName,
+    os_version: finalOsVersion,
+    browser_name: finalBrowserName,
+    browser_version: finalBrowserVersion,
     screen_resolution: screenResolution || existingDevice?.screen_resolution || null,
     battery_pct: batteryPct ?? existingDevice?.battery_pct ?? null,
     network_type: networkType || existingDevice?.network_type || null,
@@ -632,5 +889,106 @@ export async function recordServerLoginEvent(
     })
   } catch (err: any) {
     console.warn('⚠️ [device-telemetry] Error no bloqueante registrando login:', err?.message || err)
+  }
+}
+
+/**
+ * Refleja pasivamente equipos de sucursal desde endpoints `POST` de latido/telemetría
+ * (Watchdog PCs PowerShell, TVs 24/7, Order Ready Boards y tabletas pre-deploy) hacia
+ * `system_devices` y `device_access_logs`, protegiendo Supabase `ci_small` con:
+ * - Cooldown en memoria de 5 min por `dedupeKey` en Map acotado (`<= 500` entradas).
+ * - Deduplicación estricta: si `skipIfBrowserCookiePresent === true` y la petición ya incluye
+ *   la cookie `teg_device_id` de `<DeviceTelemetryTracker />`, se omite por completo.
+ * - Sesión diaria única `passive_<businessDate>_<deviceUid.slice(0, 20)>` (1 fila/día por equipo).
+ * - 100% fail-safe (`try/catch`, nunca rompe el endpoint de latido padre).
+ */
+export async function mirrorPassiveStoreDevice(
+  request: Request,
+  options: PassiveStoreDeviceMirrorOptions
+): Promise<PassiveMirrorResult> {
+  try {
+    const dedupeKey = sanitizeCleanString(options.dedupeKey, 120)
+    const cleanDeviceUid = sanitizeDeviceUid(options.deviceUid)
+    if (!dedupeKey || !cleanDeviceUid) {
+      return { mirrored: false, skippedReason: 'invalid_input' }
+    }
+
+    if (options.skipIfBrowserCookiePresent) {
+      const net = extractRequestNetworkMeta(request)
+      if (net.cookieDeviceUid) {
+        return { mirrored: false, skippedReason: 'browser_cookie_present' }
+      }
+    }
+
+    const nowMs =
+      typeof options.nowMs === 'number' && Number.isFinite(options.nowMs)
+        ? options.nowMs
+        : Date.now()
+
+    const lastRun = passiveMirrorLastRun.get(dedupeKey)
+    if (lastRun !== undefined && nowMs - lastRun < PASSIVE_MIRROR_COOLDOWN_MS) {
+      return { mirrored: false, skippedReason: 'cooldown_active' }
+    }
+
+    // Evict expired entries first, then oldest entry if Map is at max capacity (<= 500)
+    if (!passiveMirrorLastRun.has(dedupeKey) && passiveMirrorLastRun.size >= PASSIVE_MIRROR_MAX_ENTRIES) {
+      for (const [key, ts] of passiveMirrorLastRun) {
+        if (nowMs - ts >= PASSIVE_MIRROR_COOLDOWN_MS) {
+          passiveMirrorLastRun.delete(key)
+        }
+        if (passiveMirrorLastRun.size < PASSIVE_MIRROR_MAX_ENTRIES) break
+      }
+      if (passiveMirrorLastRun.size >= PASSIVE_MIRROR_MAX_ENTRIES) {
+        const oldestKey = passiveMirrorLastRun.keys().next().value
+        if (oldestKey !== undefined) {
+          passiveMirrorLastRun.delete(oldestKey)
+        }
+      }
+    }
+
+    // Stamp before writing to DB to prevent concurrent bursts or retry-piling on slow DB responses
+    passiveMirrorLastRun.delete(dedupeKey)
+    passiveMirrorLastRun.set(dedupeKey, nowMs)
+
+    let resolvedActor = options.actor ?? null
+    if (!resolvedActor && typeof options.resolveActor === 'function') {
+      try {
+        resolvedActor = await options.resolveActor()
+      } catch {
+        resolvedActor = null
+      }
+    }
+
+    const businessDate = getCaliforniaBusinessDate(new Date(nowMs))
+    const sessionKey = `passive_${businessDate}_${cleanDeviceUid.slice(0, 20)}`
+    const cleanPath = sanitizeRoutePath(options.path) || '/'
+
+    const res = await upsertDeviceAndAccessLog({
+      request,
+      telemetry: {
+        ...(options.telemetry || {}),
+        deviceUid: cleanDeviceUid,
+        sessionKey,
+        path: cleanPath,
+        storeHint: options.storeHint ?? options.telemetry?.storeHint ?? null,
+      },
+      actor: resolvedActor,
+      eventType: options.eventType ?? undefined,
+      forceNewSessionKey: sessionKey,
+      hardwareOverride: options.hardwareOverride ?? null,
+    })
+
+    return {
+      mirrored: Boolean(res.ok),
+      deviceId: res.deviceId,
+      deviceUid: res.deviceUid,
+      logId: res.logId,
+    }
+  } catch (err: any) {
+    console.warn(
+      '⚠️ [device-telemetry] Error no bloqueante en mirrorPassiveStoreDevice:',
+      err?.message || err
+    )
+    return { mirrored: false, skippedReason: 'error' }
   }
 }

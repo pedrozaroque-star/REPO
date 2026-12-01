@@ -22,9 +22,12 @@
  *
  * @notes
  * - [2026-12-01] Exporta listas blancas canónicas (`ALLOWED_EVENT_TYPES`, `ALLOWED_APP_MODES`,
- *   `ALLOWED_CLIENT_TRACK_EVENT_TYPES`) y sanitizadores para los constraints CHECK de PostgreSQL;
- *   `resolveStoreMetadata` ahora resuelve `99`, `'Bodega Central'` y `'BODEGA'` a
- *   `{ storeId: 99, storeCode: 'BODEGA', storeName: 'Bodega Central' }`.
+ *   `ALLOWED_CLIENT_TRACK_EVENT_TYPES`, `ALLOWED_DEVICE_CATEGORIES`, `ALLOWED_SURFACE_TYPES`) y
+ *   sanitizadores para los constraints CHECK de PostgreSQL; `resolveStoreMetadata` ahora resuelve
+ *   `99`, `'Bodega Central'` y `'BODEGA'` a `{ storeId: 99, storeCode: 'BODEGA', storeName: 'Bodega Central' }`.
+ * - [2026-12-01] `formatDeviceBrandModel` y `formatDeviceDisplayTitle` deduplican prefijos/tokens
+ *   genéricos (`Windows PC` + `Windows 11 PC` -> `Windows 11 PC`, `Linux` + `Linux Desktop` -> `Linux Desktop`,
+ *   `Android` + `Android Device` -> `Android Device`, `Samsung` + `Samsung Smart TV` -> `Samsung Smart TV`).
  */
 
 import { normalizeRemoteStoreCode, REMOTE_STORE_OPTIONS } from '@/lib/remote-control'
@@ -94,6 +97,26 @@ export const ALLOWED_APP_MODES = new Set<DeviceAppMode>([
   'webview',
 ])
 
+export const ALLOWED_DEVICE_CATEGORIES = new Set<DeviceCategory>([
+  'desktop',
+  'mobile',
+  'tablet',
+  'tv',
+  'kiosk',
+  'bot',
+  'unknown',
+])
+
+export const ALLOWED_SURFACE_TYPES = new Set<DeviceSurfaceType>([
+  'staff_panel',
+  'store_tablet',
+  'tv_menu',
+  'order_ready_board',
+  'kiosk',
+  'customer_app',
+  'public_web',
+])
+
 export function sanitizeAccessEventType(raw: unknown): DeviceAccessEventType | null {
   if (typeof raw !== 'string') return null
   const normalized = raw.trim().toLowerCase()
@@ -107,6 +130,22 @@ export function sanitizeDeviceAppMode(raw: unknown): DeviceAppMode | null {
   const normalized = raw.trim().toLowerCase()
   return ALLOWED_APP_MODES.has(normalized as DeviceAppMode)
     ? (normalized as DeviceAppMode)
+    : null
+}
+
+export function sanitizeDeviceCategory(raw: unknown): DeviceCategory | null {
+  if (typeof raw !== 'string') return null
+  const normalized = raw.trim().toLowerCase()
+  return ALLOWED_DEVICE_CATEGORIES.has(normalized as DeviceCategory)
+    ? (normalized as DeviceCategory)
+    : null
+}
+
+export function sanitizeDeviceSurfaceType(raw: unknown): DeviceSurfaceType | null {
+  if (typeof raw !== 'string') return null
+  const normalized = raw.trim().toLowerCase()
+  return ALLOWED_SURFACE_TYPES.has(normalized as DeviceSurfaceType)
+    ? (normalized as DeviceSurfaceType)
     : null
 }
 
@@ -856,6 +895,109 @@ export function formatSessionDuration(seconds: number): string {
   return remHrs > 0 ? `${days}d ${remHrs}h` : `${days}d`
 }
 
+const GENERIC_DEVICE_BRANDS = new Set([
+  'windows pc',
+  'windows',
+  'linux',
+  'android',
+  'android tablet',
+  'smart tv',
+  'automated',
+])
+
+const CORPORATE_BRAND_SUFFIXES = new Set([
+  'inc',
+  'corp',
+  'corporation',
+  'ltd',
+  'llc',
+  'co',
+  'company',
+])
+
+function tokenizeDeviceLabelText(raw: string): string[] {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+}
+
+/**
+ * Combina marca y modelo evitando prefijos o palabras redundantes (ej. `Windows PC` +
+ * `Windows 11 PC` -> `Windows 11 PC`, `Samsung` + `Samsung Smart TV` -> `Samsung Smart TV`).
+ */
+export function formatDeviceBrandModel(
+  brandRaw?: string | null,
+  modelRaw?: string | null
+): string {
+  const brand = (brandRaw || '').trim()
+  const model = (modelRaw || '').trim()
+  if (!brand && !model) return ''
+  if (!brand) return model
+  if (!model) return brand
+
+  const brandLower = brand.toLowerCase()
+  const modelLower = model.toLowerCase()
+  if (modelLower === brandLower) return model
+  if (modelLower.startsWith(brandLower)) return model
+  if (brandLower.startsWith(modelLower)) return brand
+
+  const brandTokens = tokenizeDeviceLabelText(brand)
+  const modelTokens = tokenizeDeviceLabelText(model)
+  const brandTokenSet = new Set(brandTokens)
+  const modelTokenSet = new Set(modelTokens)
+
+  // Every token from brand is already expressed inside model (e.g. "Windows PC" inside "Windows 11 PC")
+  if (brandTokens.length > 0 && brandTokens.every((tok) => modelTokenSet.has(tok))) {
+    return model
+  }
+
+  // Every token from model is already expressed inside brand (e.g. "PC" inside "Windows PC")
+  if (modelTokens.length > 0 && modelTokens.every((tok) => brandTokenSet.has(tok))) {
+    return brand
+  }
+
+  // Corporate suffix stripping (e.g. "Dell Inc." + "Dell OptiPlex 3080" -> "Dell OptiPlex 3080")
+  const coreBrandTokens = brandTokens.filter((tok) => !CORPORATE_BRAND_SUFFIXES.has(tok))
+  if (
+    coreBrandTokens.length > 0 &&
+    coreBrandTokens.length < brandTokens.length &&
+    coreBrandTokens.every((tok) => modelTokenSet.has(tok))
+  ) {
+    return model
+  }
+
+  // Generic platform brands should not repeat when the model already names the platform
+  if (GENERIC_DEVICE_BRANDS.has(brandLower)) {
+    if (
+      (brandLower === 'windows pc' || brandLower === 'windows') &&
+      modelTokenSet.has('windows')
+    ) {
+      return model
+    }
+    if (brandLower === 'linux' && modelTokenSet.has('linux')) {
+      return model
+    }
+    if (
+      (brandLower === 'android' || brandLower === 'android tablet') &&
+      (modelTokenSet.has('android') ||
+        modelTokenSet.has('tablet') ||
+        modelTokenSet.has('tableta'))
+    ) {
+      return model
+    }
+    if (brandLower === 'smart tv' && modelTokenSet.has('tv')) {
+      return model
+    }
+  }
+
+  return `${brand} ${model}`
+}
+
 export function formatDeviceDisplayTitle(device: {
   custom_label?: string | null
   device_brand?: string | null
@@ -864,14 +1006,8 @@ export function formatDeviceDisplayTitle(device: {
   browser_name?: string | null
 }): string {
   if (device.custom_label?.trim()) return device.custom_label.trim()
-  const brand = device.device_brand?.trim() || ''
-  const model = device.device_model?.trim() || ''
-  if (brand && model) {
-    if (model.toLowerCase().startsWith(brand.toLowerCase())) return model
-    return `${brand} ${model}`
-  }
-  if (model) return model
-  if (brand) return brand
+  const combined = formatDeviceBrandModel(device.device_brand, device.device_model)
+  if (combined) return combined
   if (device.os_name && device.browser_name) return `${device.os_name} · ${device.browser_name}`
   return device.os_name || device.browser_name || 'Dispositivo Desconocido'
 }

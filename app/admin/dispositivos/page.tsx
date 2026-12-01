@@ -42,6 +42,7 @@ import { REMOTE_STORE_OPTIONS } from '@/lib/remote-control'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import {
   computeSessionDurationSeconds,
+  formatDeviceBrandModel,
   formatSessionDuration,
   isTrackedDeviceOnline,
   type BreakdownItem,
@@ -1509,7 +1510,7 @@ function DevicesRegistryContent() {
                               t('devices.categories.unknown')
                             )
                             const hwSub = dev.custom_label
-                              ? [dev.device_brand, dev.device_model].filter(Boolean).join(' ')
+                              ? formatDeviceBrandModel(dev.device_brand, dev.device_model) || null
                               : null
                             const extraUsersCount = Array.isArray(dev.known_users)
                               ? Math.max(0, dev.known_users.length - 1)

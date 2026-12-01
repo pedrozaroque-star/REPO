@@ -8,7 +8,12 @@
  * - Devuelve `desiredConfig` vigente para que la PC mantenga su Watchdog sincronizado automáticamente.
  *
  * @dataFlow
- * - PC Windows (`teg-agent.ps1`, cada 60s) -> POST `/api/remote-control/agent/heartbeat` -> Supabase (`remote_fleet_devices`).
+ * - PC Windows (`teg-agent.ps1`, cada 60s) -> POST `/api/remote-control/agent/heartbeat` -> Supabase (`remote_fleet_devices`)
+ *   -> `mirrorPassiveStoreDevice()` (cooldown 5 min) -> `system_devices` + `device_access_logs`.
+ *
+ * @notes
+ * - [2026-12-01] Espejo pasivo hacia `/admin/dispositivos` (`mirrorPassiveStoreDevice`, cooldown 5 min)
+ *   para reflejar PCs Windows Watchdog (PowerShell, sin navegador) sin sobrescribir `custom_label` editado por Admin.
  */
 
 import { NextResponse } from 'next/server'
@@ -16,8 +21,26 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { REMOTE_AGENT_LATEST_VERSION, sanitizePcWatchdogConfig } from '@/lib/remote-control'
 import { resolveAutoInternetDevicePhoto } from '@/lib/remote-control-auto-photo'
 import { authenticateWindowsAgent, extractClientIp } from '@/lib/remote-control-server'
+import { mirrorPassiveStoreDevice } from '@/lib/device-telemetry-server'
 
 export const dynamic = 'force-dynamic'
+
+function normalizeWindowsAgentOsVersion(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const m = trimmed.match(
+    /Windows\s+([0-9]+(?:\.[0-9]+)?(?:\s+(?:Pro|Home|Enterprise|Education|LTSC|IoT|Server(?:\s+\d+)?))?)/i
+  )
+  if (m?.[1]) return m[1].trim().slice(0, 40)
+  return (
+    trimmed
+      .replace(/^Microsoft\s+/i, '')
+      .replace(/^Windows\s+/i, '')
+      .trim()
+      .slice(0, 40) || null
+  )
+}
 
 export async function POST(request: Request) {
   const auth = await authenticateWindowsAgent(request)
@@ -88,6 +111,44 @@ export async function POST(request: Request) {
       .eq('id', auth.device.id)
 
     if (error) throw error
+
+    // Espejo pasivo hacia /admin/dispositivos (cooldown 5 min, fail-safe, PowerShell sin navegador)
+    const hostname = cleanHwField(mergedTelemetry.hostname, 80)
+    const osVersionFromTelemetry = normalizeWindowsAgentOsVersion(mergedTelemetry.osVersion)
+    const cpuCores =
+      mergedTelemetry.cpuCores !== null &&
+      mergedTelemetry.cpuCores !== undefined &&
+      Number.isFinite(Number(mergedTelemetry.cpuCores))
+        ? Number(mergedTelemetry.cpuCores)
+        : null
+    const ramTotalGb =
+      mergedTelemetry.ramTotalGb !== null &&
+      mergedTelemetry.ramTotalGb !== undefined &&
+      Number.isFinite(Number(mergedTelemetry.ramTotalGb))
+        ? Number(mergedTelemetry.ramTotalGb)
+        : null
+
+    await mirrorPassiveStoreDevice(request, {
+      dedupeKey: `agent:${auth.device.device_key}`,
+      deviceUid: `fleet_${auth.device.device_key}`,
+      path: '/admin/control-remoto',
+      storeHint: auth.device.store_code,
+      skipIfBrowserCookiePresent: false,
+      hardwareOverride: {
+        deviceCategory: 'desktop',
+        surfaceType: 'staff_panel',
+        appMode: 'native_app',
+        deviceBrand: effectiveBrand || 'Windows PC',
+        deviceModel: effectiveModel || hostname || 'Windows PC',
+        osName: 'Windows',
+        osVersion: osVersionFromTelemetry,
+        browserName: 'TEG Watchdog Agent',
+        browserVersion: agentVersion || auth.device.agent_version || null,
+        cpuCores,
+        deviceMemoryGb: ramTotalGb,
+        customLabelIfNew: auth.device.display_name,
+      },
+    })
 
     // Auto-actualización sin intervención humana: si la PC corre una versión anterior del agente,
     // encolar `update_agent` automáticamente con cooldown de 30 minutos para nunca ciclar.

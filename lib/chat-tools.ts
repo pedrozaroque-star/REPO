@@ -5249,10 +5249,15 @@ async function queryConnectedDevicesTool(args: any, viewerUser?: any): Promise<s
   }
 
   try {
-    const rawDays = Number(args?.days)
-    const days = Number.isFinite(rawDays) ? Math.max(1, Math.min(90, Math.round(rawDays))) : 30
-    const rawLimit = Number(args?.limit)
-    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(25, Math.round(rawLimit))) : 15
+    const parseBoundedInt = (raw: unknown, fallback: number, min: number, max: number): number => {
+      if (raw === null || raw === undefined || typeof raw === 'boolean') return fallback
+      if (typeof raw === 'string' && raw.trim() === '') return fallback
+      const n = Number(raw)
+      if (!Number.isFinite(n)) return fallback
+      return Math.max(min, Math.min(max, Math.round(n)))
+    }
+    const days = parseBoundedInt(args?.days, 30, 1, 90)
+    const limit = parseBoundedInt(args?.limit, 15, 1, 25)
     const onlyOnline = Boolean(args?.only_online)
 
     const rawStore = typeof args?.store_code === 'string' ? args.store_code.trim() : ''

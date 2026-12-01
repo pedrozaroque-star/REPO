@@ -12,7 +12,12 @@
  *   conserve avisos o modo mantenimiento tras un reinicio.
  *
  * @dataFlow
- * - Pantalla TV (`/tv`) cada 60s -> POST `/api/remote-control/tv-bridge` -> Supabase (`remote_fleet_devices`, `remote_fleet_commands`).
+ * - Pantalla TV (`/tv`) cada 60s -> POST `/api/remote-control/tv-bridge` -> Supabase (`remote_fleet_devices`, `remote_fleet_commands`)
+ *   -> `mirrorPassiveStoreDevice()` (cooldown 5 min, omitido si existe cookie `teg_device_id`) -> `system_devices` + `device_access_logs`.
+ *
+ * @notes
+ * - [2026-12-01] Espejo pasivo hacia `/admin/dispositivos` en `action === 'sync'` para Smart TVs 24/7 que aún
+ *   no recargan `<DeviceTelemetryTracker />`, protegido por cooldown de 5 min y `skipIfBrowserCookiePresent: true`.
  */
 
 import { NextResponse } from 'next/server'
@@ -34,6 +39,7 @@ import {
   extractClientIp,
   truncateCommandOutput,
 } from '@/lib/remote-control-server'
+import { mirrorPassiveStoreDevice } from '@/lib/device-telemetry-server'
 
 export const dynamic = 'force-dynamic'
 
@@ -118,13 +124,15 @@ export async function POST(request: Request) {
 
     let { data: device, error: findErr } = await supabaseAdmin
       .from('remote_fleet_devices')
-      .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
+      .select('id, display_name, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
       .eq('device_key', deviceKey)
       .maybeSingle()
 
     if (findErr) throw findErr
 
     const rawTel = body?.telemetry && typeof body.telemetry === 'object' ? body.telemetry : {}
+    const rawRoute =
+      typeof rawTel.route === 'string' ? rawTel.route.trim().slice(0, 120) || null : null
     const viewerVersion =
       typeof rawTel.viewerVersion === 'string' ? rawTel.viewerVersion.trim().slice(0, 24) || null : null
     const safeTelemetry = {
@@ -167,7 +175,7 @@ export async function POST(request: Request) {
           last_ip: ip,
           updated_at: nowIso,
         })
-        .select('id, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
+        .select('id, display_name, enrollment_status, telemetry, desired_config, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
         .single()
 
       if (insErr) throw insErr
@@ -204,6 +212,35 @@ export async function POST(request: Request) {
         .from('remote_fleet_devices')
         .update(upd)
         .eq('id', device.id)
+    }
+
+    if (action === 'sync') {
+      const effectiveBrand = inferredHw.brand || device.hardware_brand
+      const effectiveModel = inferredHw.model || device.hardware_model
+      const displayName =
+        device.display_name || `${getRemoteStoreDisplayName(storeCode)} — TV Pantalla ${screenNumber}`
+
+      await mirrorPassiveStoreDevice(request, {
+        dedupeKey: `tv:${deviceKey}`,
+        deviceUid: `fleet_${deviceKey}`,
+        path: rawRoute || '/tv',
+        storeHint: storeCode,
+        skipIfBrowserCookiePresent: true,
+        telemetry: {
+          userAgent: safeTelemetry.userAgent,
+          screenResolution: safeTelemetry.screenResolution,
+          isFullscreen: safeTelemetry.isFullscreen,
+        },
+        hardwareOverride: {
+          deviceCategory: 'tv',
+          surfaceType: 'tv_menu',
+          appMode: 'fullscreen_kiosk',
+          deviceBrand: effectiveBrand || 'Smart TV',
+          deviceModel: effectiveModel || 'Digital Menu TV',
+          screenResolution: safeTelemetry.screenResolution,
+          customLabelIfNew: displayName,
+        },
+      })
     }
 
     if (action === 'ack') {

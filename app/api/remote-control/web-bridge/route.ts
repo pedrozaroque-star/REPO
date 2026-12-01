@@ -14,7 +14,12 @@
  * - Solo entrega comandos de la lista blanca segura de navegador (`TABLET_COMMANDS`); jamás ejecuta código arbitrario.
  *
  * @dataFlow
- * - `components/RemoteDeviceBridge.tsx` (cada 45s) -> POST `/api/remote-control/web-bridge` -> Supabase (`remote_fleet_devices`, `remote_fleet_commands`).
+ * - `components/RemoteDeviceBridge.tsx` (cada 45s) -> POST `/api/remote-control/web-bridge` -> Supabase (`remote_fleet_devices`, `remote_fleet_commands`)
+ *   -> `mirrorPassiveStoreDevice()` (cooldown 5 min, omitido si existe cookie `teg_device_id`) -> `system_devices` + `device_access_logs`.
+ *
+ * @notes
+ * - [2026-12-01] Espejo pasivo hacia `/admin/dispositivos` en `action === 'sync'` para tabletas Delivery/Preparador
+ *   que aún corren bundle JS pre-deploy, protegido por cooldown de 5 min y `skipIfBrowserCookiePresent: true`.
  */
 
 import { NextResponse } from 'next/server'
@@ -33,6 +38,10 @@ import {
   extractClientIp,
   truncateCommandOutput,
 } from '@/lib/remote-control-server'
+import {
+  mirrorPassiveStoreDevice,
+  type AuthenticatedActorSnapshot,
+} from '@/lib/device-telemetry-server'
 
 export const dynamic = 'force-dynamic'
 
@@ -64,6 +73,7 @@ export async function POST(request: Request) {
     }
 
     // Seguridad por rol: prep_tablet exige JWT staff válido con alcance a esa sucursal
+    let authenticatedActor: AuthenticatedActorSnapshot | null = null
     if (deviceRole === 'prep_tablet') {
       const staff = verifyStaffAuth(request)
       if (!staff.authorized) {
@@ -80,6 +90,16 @@ export async function POST(request: Request) {
           { status: scope.status || 403 }
         )
       }
+      if (user) {
+        authenticatedActor = {
+          userId: user.id,
+          userEmail: user.email,
+          userName: user.name,
+          userRole: user.role,
+          userType: 'staff',
+          storeCode,
+        }
+      }
     }
 
     const deviceKey = buildDeviceKey(storeCode, 'android_tablet', deviceRole)
@@ -88,7 +108,7 @@ export async function POST(request: Request) {
     // Buscar o crear el registro preservando configuraciones administrativas existentes (proyección explícita, cero SELECT *)
     let { data: device, error: findErr } = await supabaseAdmin
       .from('remote_fleet_devices')
-      .select('id, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
+      .select('id, display_name, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
       .eq('device_key', deviceKey)
       .maybeSingle()
 
@@ -163,7 +183,7 @@ export async function POST(request: Request) {
           last_ip: ip,
           updated_at: nowIso,
         })
-        .select('id, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
+        .select('id, display_name, enrollment_status, telemetry, last_heartbeat_at, hardware_brand, hardware_model, photo_url, photo_storage_path')
         .single()
 
       if (insErr) throw insErr
@@ -216,6 +236,55 @@ export async function POST(request: Request) {
           .update(upd)
           .eq('id', device.id)
       }
+    }
+
+    if (action === 'sync') {
+      const storeName = getRemoteStoreDisplayName(storeCode)
+      const isPrepTablet = deviceRole === 'prep_tablet'
+      const roleLabel = isPrepTablet ? 'Tableta Preparador Cocina' : 'Tableta Blindaje Delivery'
+      const displayName = device.display_name || `${storeName} — ${roleLabel}`
+      const effectivePath =
+        safeTelemetry.route ||
+        (isPrepTablet ? '/inventory/preparador' : '/tablet/blindaje-delivery')
+      // Align pre-deploy prep_tablet UID & cooldown key with /api/order-ready/telemetry so
+      // both endpoints enrich the exact same device row and share the 5-minute cooldown.
+      const passiveDedupeKey = isPrepTablet
+        ? `orb:${storeCode}:prep_tablet`
+        : `webbridge:${deviceKey}`
+      const passiveDeviceUid = isPrepTablet
+        ? `orb_${storeCode}_prep_tablet`
+        : `fleet_${deviceKey}`
+
+      await mirrorPassiveStoreDevice(request, {
+        dedupeKey: passiveDedupeKey,
+        deviceUid: passiveDeviceUid,
+        path: effectivePath,
+        storeHint: storeCode,
+        skipIfBrowserCookiePresent: true,
+        telemetry: {
+          path: effectivePath,
+          userAgent: safeTelemetry.userAgent,
+          screenResolution: safeTelemetry.screenResolution,
+          batteryPct: safeTelemetry.batteryPct,
+          batteryCharging: safeTelemetry.isCharging,
+          isFullscreen: safeTelemetry.isFullscreen,
+          clientHints:
+            safeTelemetry.clientHintsModel ||
+            safeTelemetry.clientHintsPlatform ||
+            safeTelemetry.clientHintsPlatformVersion
+              ? {
+                  model: safeTelemetry.clientHintsModel,
+                  platform: safeTelemetry.clientHintsPlatform,
+                  platformVersion: safeTelemetry.clientHintsPlatformVersion,
+                }
+              : null,
+        },
+        actor: authenticatedActor,
+        hardwareOverride: {
+          surfaceType: 'store_tablet',
+          customLabelIfNew: displayName,
+        },
+      })
     }
 
     if (action === 'ack') {

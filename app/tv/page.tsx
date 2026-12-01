@@ -12,6 +12,7 @@
  * @notes
  * - [2026-11-19] Actualizado a revalidación `cache: "no-cache"` con intervalo de 5 min (`300000`) para aprovechar Vercel Edge CDN (`s-maxage=300`).
  * - [2026-11-30] Reutiliza `supabaseAdmin` + proyección explícita, agrega `TV_VIEWER_VERSION` (`2.0.0`) con auto-actualización en madrugada y compatibilidad ES5 para Tizen 4.0.
+ * - [2026-12-01] Agrega `credentials: 'same-origin'` a las llamadas `fetch('/api/remote-control/tv-bridge')` para compatibilidad con Tizen 4.0 (Chrome 56), garantizando envío de cookie `teg_device_id` y cero duplicados en `/admin/dispositivos`.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -308,6 +309,7 @@ export default async function TvViewerPage({
                       try {
                         fetch('/api/remote-control/tv-bridge', {
                           method: 'POST',
+                          credentials: 'same-origin',
                           headers: { 'Content-Type': 'application/json' },
                           keepalive: true,
                           body: JSON.stringify({
@@ -393,6 +395,7 @@ export default async function TvViewerPage({
                         var img = document.getElementById('tv-image');
                         fetch('/api/remote-control/tv-bridge', {
                           method: 'POST',
+                          credentials: 'same-origin',
                           headers: { 'Content-Type': 'application/json' },
                           cache: 'no-store',
                           body: JSON.stringify({

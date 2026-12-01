@@ -21,13 +21,19 @@
  *
  * @notes
  * - Umbral de dispositivo en línea (`ONLINE_WINDOW_MS`): 660,000 ms (11 minutos), tolerando intervalos de latido de 5 min (300s), omisión de latido cuando hubo `playback_ack` reciente (<4 min) y reintentos cortos de red.
+ * - [2026-12-01] `POST` refleja pasivamente tableros `speaker_board` y tabletas `prep_tablet` hacia `/admin/dispositivos`
+ *   vía `mirrorPassiveStoreDevice` (cooldown 5 min, `skipIfBrowserCookiePresent: true`, omitiendo tiendas de prueba).
+ *   `GET` permanece 100% de solo lectura.
  */
 
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
+import { getServerUser } from '@/lib/auth-server'
 import { getOrderReadyAccess, canAccessStore } from '@/lib/order-ready-access'
 import { STORE_GUID_BY_CODE, TOAST_STORE_MAP } from '@/lib/toast-stores'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
+import { formatStoreDisplayName } from '@/lib/store-display'
+import { mirrorPassiveStoreDevice } from '@/lib/device-telemetry-server'
 import {
   DEFAULT_AUTO_CALL_TIMER_CONFIG,
   getStoreAutoCallMode,
@@ -111,6 +117,49 @@ function subtractDaysIso(dateYmd: string, days: number): string {
   return d.toISOString().slice(0, 10)
 }
 
+async function mirrorOrderReadyDevice(params: {
+  request: Request
+  storeCode: string
+  deviceRole: 'prep_tablet' | 'speaker_board'
+  isFullscreen: boolean
+  isTestStore: boolean
+}): Promise<void> {
+  if (params.isTestStore) return
+  const isBoard = params.deviceRole === 'speaker_board'
+  const cleanStoreName = formatStoreDisplayName(resolveStoreDisplayName(params.storeCode))
+  const defaultLabel = isBoard
+    ? `${cleanStoreName} — Tablero Orden Lista`
+    : `${cleanStoreName} — Tableta Preparador Cocina`
+
+  await mirrorPassiveStoreDevice(params.request, {
+    dedupeKey: `orb:${params.storeCode}:${params.deviceRole}`,
+    deviceUid: `orb_${params.storeCode}_${params.deviceRole}`,
+    path: isBoard ? '/order-ready-board' : '/inventory/preparador',
+    storeHint: params.storeCode,
+    skipIfBrowserCookiePresent: true,
+    telemetry: {
+      isFullscreen: params.isFullscreen,
+    },
+    resolveActor: async () => {
+      const user = await getServerUser(params.request)
+      if (!user) return null
+      return {
+        userId: user.id,
+        userEmail: user.email,
+        userName: user.name,
+        userRole: user.role,
+        userType: String(user.role || '').toLowerCase() === 'employee' ? 'employee' : 'staff',
+        storeCode: params.storeCode,
+      }
+    },
+    hardwareOverride: {
+      surfaceType: isBoard ? 'order_ready_board' : 'store_tablet',
+      appMode: params.isFullscreen ? 'fullscreen_kiosk' : 'browser_tab',
+      customLabelIfNew: defaultLabel,
+    },
+  })
+}
+
 export async function POST(request: Request) {
   try {
     const body = await request.json()
@@ -162,6 +211,14 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: upsertErr.message }, { status: 500 })
         }
 
+        await mirrorOrderReadyDevice({
+          request,
+          storeCode,
+          deviceRole: 'prep_tablet',
+          isFullscreen: Boolean(body?.isFullscreen),
+          isTestStore,
+        })
+
         return NextResponse.json({
           success: true,
           action: 'heartbeat',
@@ -193,6 +250,14 @@ export async function POST(request: Request) {
       if (upsertErr) {
         return NextResponse.json({ error: upsertErr.message }, { status: 500 })
       }
+
+      await mirrorOrderReadyDevice({
+        request,
+        storeCode,
+        deviceRole: 'speaker_board',
+        isFullscreen: Boolean(body?.isFullscreen),
+        isTestStore,
+      })
 
       return NextResponse.json({
         success: true,
@@ -287,6 +352,14 @@ export async function POST(request: Request) {
       if (statusRes.error) {
         return NextResponse.json({ error: statusRes.error.message }, { status: 500 })
       }
+
+      await mirrorOrderReadyDevice({
+        request,
+        storeCode,
+        deviceRole: 'speaker_board',
+        isFullscreen: Boolean(body?.isFullscreen),
+        isTestStore,
+      })
 
       return NextResponse.json({
         success: true,
