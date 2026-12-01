@@ -1025,7 +1025,7 @@ export function scheduleBreaksWithDemand(
                 const bStart = new Date(b.start_time).getTime()
                 const bEnd = new Date(b.end_time).getTime()
                 // Respetar siempre los descansos manuales confirmados por el gerente mientras estén dentro del turno y sin solaparse entre sí
-                if (bStart < sMs + ms(10) || bEnd > effEndMs - ms(5)) continue
+                if (bStart < sMs || bEnd > effEndMs) continue
                 const overlapsPrev = validManual.some(prev => {
                     const pStart = new Date(prev.start_time).getTime()
                     const pEnd = new Date(prev.end_time).getTime()

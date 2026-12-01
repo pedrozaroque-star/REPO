@@ -15,8 +15,9 @@
  * @notes Renderizado progresivo ultrarrápido con caché en DB (<150ms), Motor V31 Universal Multi-Tienda
  *   (memoria por `employee_id`, puesto real del turno `s.job_id`, estaciones reales de `station_assignments`,
  *   auto-sincronización de semanas futuras ante nuevos aprendizajes y supresión de auto-eco Realtime/Polling).
- *   Incluye Escenario 1 (apoyo temporal de puesto `[TEMP_ROLE:...]` en `shifts.notes` con reajuste automático de pendientes)
- *   y Escenario 2 (ausencia de último minuto con Reajuste IA de pendientes futuros vs Solo Ocultar, protegiendo memoria semanal).
+ *   Incluye Escenario 1 (apoyo temporal de puesto `[TEMP_ROLE:...]` en `shifts.notes` con reajuste acotado a puestos afectados)
+ *   y Escenario 2 (ausencia de último minuto con acción principal segura "Sin mover descansos de los demás" y opción secundaria
+ *   de Reajuste IA estrictamente acotada al mismo puesto, congelando filas con cambios manuales, otros puestos y descansos pasados/<=15m).
  *   Mantiene la pantalla siempre encendida 24/7 (Screen Wake Lock + video silencioso de respaldo, ver `lib/use-wake-lock.ts`).
  *   Optimización 2026-11-19 (Paquete 2B): polling de respaldo bidireccional sobre `shifts` elevado de 10s a 45s con guardia `visibilityState === 'visible'` (mantiene Realtime activo).
  *   [2026-11-20] FIX CRÍTICO: Unificada la huella JSON de polling (`serializeShiftsPollingSnapshot` con `{ id, bs, ic, n }`)
@@ -118,6 +119,8 @@ export default function DescansosPage() {
     const [calendarViewDate, setCalendarViewDate] = useState(new Date())
     const lastLocalMutationAtRef = useRef<number>(0)
     const autoSyncedDaysRef = useRef<Set<string>>(new Set())
+    const activeDayContextRef = useRef<string>('')
+    const absentEmpIdsRef = useRef<Set<string>>(new Set())
 
     const resolveActiveStoreGuid = (): string => {
         return (
@@ -268,6 +271,7 @@ export default function DescansosPage() {
         
         const nextSmart = smartShifts.map(s => s.id === shift.id ? { ...s, breaks_schedule: finalShiftBreaks } : s);
         setSmartShifts(nextSmart);
+        setTodayShifts(prev => prev.map(s => s.id === shift.id ? { ...s, breaks_schedule: finalShiftBreaks } : s));
         if (lastDataRef.current?.shifts) {
             lastDataRef.current.shifts = lastDataRef.current.shifts.map(s => s.id === shift.id ? { ...s, breaks_schedule: finalShiftBreaks } : s);
         }
@@ -337,6 +341,7 @@ export default function DescansosPage() {
             if (rowsToInsert.length > 0) {
                 await supabase.from('break_manual_overrides').insert(rowsToInsert);
             }
+            lastLocalMutationAtRef.current = Date.now();
 
             const newPrefsForSlot: LearnedPreference[] = rowsToInsert.map(r => ({
                 role: r.role,
@@ -440,6 +445,8 @@ export default function DescansosPage() {
             s.id === shift.id ? { ...s, breaks_schedule: newBreaks } : s
         );
         lastDataRef.current = { ...lastDataRef.current, shifts: updatedShifts };
+        lastLocalMutationAtRef.current = Date.now();
+        setTodayShifts(updatedShifts);
         
         await triggerAiRecalculation(absentEmpIds, lastDataRef.current, false, true, false, shift.id);
 
@@ -542,6 +549,7 @@ export default function DescansosPage() {
                 s.id === shift.id ? { ...s, breaks_schedule: updatedBreaks } : s
             );
             lastDataRef.current = { ...lastDataRef.current, shifts: updatedShifts };
+            setTodayShifts(prev => prev.map(s => s.id === shift.id ? { ...s, breaks_schedule: updatedBreaks } : s));
             const nextSmart = smartShifts.map(s => s.id === shift.id ? { ...s, breaks_schedule: updatedBreaks } : s);
             setSmartShifts(nextSmart);
             syncLocalPollingSnapshot(nextSmart);
@@ -576,7 +584,10 @@ export default function DescansosPage() {
             return;
         }
 
+        const previousRoleTitle = resolveShiftRoleTitle(targetShift, emp, allJobs);
         const nextNotes = applyTempFloorRoleToNotes(targetShift.notes, nextTempRole);
+        const nextRoleTitle = nextTempRole || resolveShiftBaseRoleTitle({ ...targetShift, notes: nextNotes, job_title: undefined }, emp, allJobs);
+        const affectedRoleKeys = Array.from(new Set([previousRoleTitle, nextRoleTitle].filter(Boolean)));
         try {
             const supabase = await getSupabaseClient();
             lastLocalMutationAtRef.current = Date.now();
@@ -605,6 +616,7 @@ export default function DescansosPage() {
                 {
                     startMs: new Date(targetShift.start_time).getTime(),
                     endMs: new Date(targetShift.end_time).getTime(),
+                    affectedRoleKeys,
                     customStatusMsg: t('descansos.temp_role_applied')
                 }
             );
@@ -677,6 +689,7 @@ export default function DescansosPage() {
                 s.id === shift.id ? { ...s, breaks_schedule: updatedBreaks } : s
             );
             lastDataRef.current = { ...lastDataRef.current, shifts: updatedShifts };
+            setTodayShifts(prev => prev.map(s => s.id === shift.id ? { ...s, breaks_schedule: updatedBreaks } : s));
             const nextSmart = smartShifts.map(s => s.id === shift.id ? { ...s, breaks_schedule: updatedBreaks } : s);
             setSmartShifts(nextSmart);
             syncLocalPollingSnapshot(nextSmart);
@@ -783,7 +796,7 @@ export default function DescansosPage() {
         targetShiftIdToRecalculate?: string,
         silentBackgroundSync: boolean = false,
         preserveCoworkerBreaks: boolean = false,
-        rebalancePendingWindow?: { startMs: number; endMs: number; customStatusMsg?: string }
+        rebalancePendingWindow?: { startMs: number; endMs: number; affectedRoleKeys?: string[]; customStatusMsg?: string }
     ) => {
         if (!silentBackgroundSync) {
             setCalculating(true);
@@ -812,6 +825,19 @@ export default function DescansosPage() {
                 ? Number.POSITIVE_INFINITY
                 : Number.NEGATIVE_INFINITY;
 
+        const affectedRolesNormalized = (rebalancePendingWindow?.affectedRoleKeys || [])
+            .map(r => normalizeRoleString(r))
+            .filter(Boolean);
+        const affectedIncludesLeader = affectedRolesNormalized.some(r => resolveShiftIsLeader(r));
+        const matchesAffectedRole = (roleTitle: string): boolean => {
+            if (affectedRolesNormalized.length === 0) return true;
+            const norm = normalizeRoleString(roleTitle);
+            if (affectedRolesNormalized.includes(norm)) return true;
+            if (affectedIncludesLeader && resolveShiftIsLeader(norm)) return true;
+            return false;
+        };
+        const fullyFrozenShiftIds = new Set<string>();
+
         const shiftsForAi = presentShifts.map((s: Shift) => {
             const emp = employees.find((e: Employee) => String(e.id) === String(s.employee_id) || (e.toast_guid && e.toast_guid === (s as any).employee_toast_guid));
             let extTitle = resolveShiftRoleTitle(s, emp, jobs);
@@ -833,8 +859,14 @@ export default function DescansosPage() {
             } else if (rebalancePendingWindow) {
                 const sStart = new Date(s.start_time).getTime();
                 const sEnd = new Date(s.end_time).getTime();
-                const overlapsWindow = sStart < rebalancePendingWindow.endMs && sEnd > rebalancePendingWindow.startMs;
-                if (!overlapsWindow) {
+                const overlapMs = Math.min(sEnd, rebalancePendingWindow.endMs) - Math.max(sStart, rebalancePendingWindow.startMs);
+                const overlapsWindow = overlapMs >= 60 * 60_000;
+                const hasManualOnShift = Array.isArray(s.breaks_schedule) && s.breaks_schedule.some((b: any) => b?.is_manual === true);
+                const isRoleAffected = matchesAffectedRole(extTitle);
+
+                // Proteger al 100%: turno sin traslape real (>=60m), otros puestos, o CUALQUIER fila que el mánager ya editó manualmente hoy
+                if (!overlapsWindow || !isRoleAffected || hasManualOnShift) {
+                    if (s.id != null) fullyFrozenShiftIds.add(String(s.id));
                     safeBreaks = (s.breaks_schedule || []).map((b: any) =>
                         b?.is_manual ? b : { ...b, is_manual: true, _tempFrozen: true }
                     );
@@ -853,7 +885,13 @@ export default function DescansosPage() {
                             ) {
                                 return true;
                             }
-                            return new Date(b.start_time).getTime() <= freezeCutoffMs;
+                            const bStartMs = new Date(b.start_time).getTime();
+                            const bEndMs = new Date(b.end_time).getTime();
+                            if (bStartMs <= freezeCutoffMs) return true;
+                            // Congelar también descansos fuera de la ventana del turno ausente (±30m)
+                            if (bEndMs <= rebalancePendingWindow.startMs - 30 * 60_000) return true;
+                            if (bStartMs >= rebalancePendingWindow.endMs + 30 * 60_000) return true;
+                            return false;
                         })
                         .map((b: any) => (b.is_manual === true ? b : { ...b, is_manual: true, _tempFrozen: true }));
                 }
@@ -898,20 +936,30 @@ export default function DescansosPage() {
                     : s.is_callback
             }));
             lastDataRef.current = { ...lastDataRef.current, shifts: nextRawDbShifts };
+            setTodayShifts(nextRawDbShifts);
             if (!isRealtimeReload && shifts) {
                 const supabase = await getSupabaseClient();
                 lastLocalMutationAtRef.current = Date.now();
-                const validShifts = shifts.filter((s: Shift) => s.employee_id !== null && s.id != null);
-                await Promise.all(validShifts.map(async (s: Shift) => {
-                    const id = String(s.employee_id);
-                    if (absentSet.has(id) && s.is_callback !== true) {
-                        await supabase.from('shifts').update({ is_callback: true }).eq('id', s.id);
-                    } else if (!absentSet.has(id) && s.is_callback === true) {
-                        await supabase.from('shifts').update({ is_callback: false }).eq('id', s.id);
-                    }
-                }));
+                const changedCallbackShifts = shifts.filter((s: Shift) => {
+                    if (s.employee_id === null || s.id == null) return false;
+                    const desired = absentSet.has(String(s.employee_id));
+                    return desired !== Boolean(s.is_callback);
+                });
+                let markedNewAbsent = false;
+                for (const s of changedCallbackShifts) {
+                    const desired = absentSet.has(String(s.employee_id));
+                    if (desired) markedNewAbsent = true;
+                    await supabase.from('shifts').update({ is_callback: desired }).eq('id', s.id);
+                }
+                lastLocalMutationAtRef.current = Date.now();
                 syncLocalPollingSnapshot(nextRawDbShifts);
-                setAiStatus({ message: t('descansos.schedule_updated_no_changes'), type: 'info' });
+                setAiStatus({
+                    message: markedNewAbsent
+                        ? t('descansos.absent_marked_preserved')
+                        : t('descansos.schedule_updated_no_changes'),
+                    type: markedNewAbsent ? 'success' : 'info'
+                });
+                setTimeout(() => setAiStatus(null), 4000);
             }
             if (!silentBackgroundSync) setCalculating(false);
             return;
@@ -969,11 +1017,22 @@ export default function DescansosPage() {
                             );
                         }))
             );
-            const effectiveLearnedPrefs = hasSpecialTeamInWindow ? [] : (learnedPrefs || []);
+            const effectiveLearnedPrefs = hasSpecialTeamInWindow
+                ? affectedRolesNormalized.length > 0
+                    ? (learnedPrefs || []).filter((p: LearnedPreference) => !matchesAffectedRole(decodeLearnedRoleMeta(p.role).role))
+                    : []
+                : (learnedPrefs || []);
             const augmented = scheduleBreaksWithDemand(shiftsForAi, effectiveHours, effectiveLearnedPrefs);
 
             if (rebalancePendingWindow) {
                 augmented.forEach((s: any) => {
+                    if (s.id != null && fullyFrozenShiftIds.has(String(s.id))) {
+                        const original = presentShifts.find((old: Shift) => old.id === s.id);
+                        if (original && Array.isArray(original.breaks_schedule)) {
+                            s.breaks_schedule = [...original.breaks_schedule];
+                            return;
+                        }
+                    }
                     if (Array.isArray(s.breaks_schedule)) {
                         s.breaks_schedule = s.breaks_schedule.map((b: any) => {
                             if (b && b._tempFrozen) {
@@ -1047,14 +1106,19 @@ export default function DescansosPage() {
                 ...lastDataRef.current,
                 shifts: nextRawDbShifts
             };
+            setTodayShifts(nextRawDbShifts);
 
             if (shiftsToUpdate.length > 0 && !isRealtimeReload) {
                 lastLocalMutationAtRef.current = Date.now();
-                await Promise.all(shiftsToUpdate.map(async shift => {
-                    if (!shift.id) return;
-                    const { error } = await supabase.from('shifts').update({ breaks_schedule: shift.breaks_schedule }).eq('id', shift.id);
-                    if (error) console.warn("Supabase DB Warning:", error.message || JSON.stringify(error));
-                }));
+                for (let i = 0; i < shiftsToUpdate.length; i += 2) {
+                    const batch = shiftsToUpdate.slice(i, i + 2);
+                    await Promise.all(batch.map(async shift => {
+                        if (!shift.id) return;
+                        const { error } = await supabase.from('shifts').update({ breaks_schedule: shift.breaks_schedule }).eq('id', shift.id);
+                        if (error) console.warn("Supabase DB Warning:", error.message || JSON.stringify(error));
+                    }));
+                }
+                lastLocalMutationAtRef.current = Date.now();
                 syncLocalPollingSnapshot(nextRawDbShifts);
 
                 if (rebalancePendingWindow) {
@@ -1074,18 +1138,19 @@ export default function DescansosPage() {
                 setAiStatus({ message: t('descansos.schedule_updated_no_changes'), type: 'info' });
             }
 
-            // 🚩 PERSISTENCIA PROFUNDA: Guardar ausentes en DB en Paralelo
+            // 🚩 PERSISTENCIA SEGURA: Guardar ÚNICAMENTE cambios reales de is_callback de forma secuencial (sin fan-out)
             if (isManualAction && !isRealtimeReload && shifts) {
                 lastLocalMutationAtRef.current = Date.now();
-                const validShifts = shifts.filter((s: Shift) => s.employee_id !== null && s.id != null);
-                await Promise.all(validShifts.map(async (s: Shift) => {
-                    const id = String(s.employee_id);
-                    if (absentSet.has(id)) {
-                        await supabase.from('shifts').update({ is_callback: true }).eq('id', s.id);
-                    } else if (s.is_callback === true) {
-                        await supabase.from('shifts').update({ is_callback: false }).eq('id', s.id);
-                    }
-                }));
+                const changedCallbackShifts = shifts.filter((s: Shift) => {
+                    if (s.employee_id === null || s.id == null) return false;
+                    const desired = absentSet.has(String(s.employee_id));
+                    return desired !== Boolean(s.is_callback);
+                });
+                for (const s of changedCallbackShifts) {
+                    const desired = absentSet.has(String(s.employee_id));
+                    await supabase.from('shifts').update({ is_callback: desired }).eq('id', s.id);
+                }
+                lastLocalMutationAtRef.current = Date.now();
                 syncLocalPollingSnapshot(nextRawDbShifts);
             }
         } catch (e) {
@@ -1148,6 +1213,7 @@ export default function DescansosPage() {
     }, [stores, selectedStoreId])
 
     const dateStr = formatDateISO(currentDate)
+    activeDayContextRef.current = `${storeGuid}|${dateStr}`
 
 
 
@@ -1276,11 +1342,15 @@ export default function DescansosPage() {
 
     const loadDayData = async (isRealtimeReload: boolean = false) => {
         if (!storeGuid) return;
+        const loadStartedAt = Date.now();
+        const loadContextKey = `${storeGuid}|${dateStr}`;
         setCalculating(true) // Mostramos spinner de "Procesando" brevemente
 
         // RESET ausentes solo al cambiar de día/tienda (evita parpadeo visual durante recargas Realtime/Polling)
         if (!isRealtimeReload) {
-            setAbsentEmpIds(new Set<string>());
+            const emptySet = new Set<string>();
+            absentEmpIdsRef.current = emptySet;
+            setAbsentEmpIds(emptySet);
             setShowHiddenShiftsModal(false);
             setAiStatus(null);
         }
@@ -1434,6 +1504,7 @@ export default function DescansosPage() {
             .map(s => String(s.employee_id));
 
         const hydratedAbsentSet = new Set(dbAbsentees);
+        absentEmpIdsRef.current = hydratedAbsentSet;
         setAbsentEmpIds(hydratedAbsentSet);
 
         try {
@@ -1498,19 +1569,27 @@ export default function DescansosPage() {
                 // aún pendientes de sincronización (una sola vez por sesión y tienda+fecha)
                 fetchSlowData()
                     .then((loadedHours) => {
+                        if (activeDayContextRef.current !== loadContextKey) return;
                         if (lastDataRef.current) lastDataRef.current.hours = loadedHours;
+                        // Si el mánager ya editó o marcó ausentes mientras cargaban las proyecciones, NO sobrescribir
+                        if (lastLocalMutationAtRef.current >= loadStartedAt) return;
+                        const liveShifts = lastDataRef.current?.shifts || todayRawShifts;
                         const syncKey = `${storeGuid}|${dateStr}`;
-                        const hasAnyManualOnDay = todayRawShifts.some((s: any) =>
+                        const hasAnyManualOnDay = liveShifts.some((s: any) =>
                             Array.isArray(s.breaks_schedule) && s.breaks_schedule.some((b: any) => b?.is_manual)
                         );
+                        const hasAnyAbsentOrTemp =
+                            absentEmpIdsRef.current.size > 0 ||
+                            liveShifts.some((s: any) => s?.is_callback === true || extractTempFloorRole(s?.notes) !== null);
                         if (
                             !isRealtimeReload &&
                             dateStr > getCurrentCaliforniaBusinessDateStr() &&
                             !hasAnyManualOnDay &&
+                            !hasAnyAbsentOrTemp &&
                             !autoSyncedDaysRef.current.has(syncKey)
                         ) {
                             const targetDow = getLocalDayOfWeek(new Date(dateStr + 'T12:00:00').getTime());
-                            const shiftCreatedMs = todayRawShifts
+                            const shiftCreatedMs = liveShifts
                                 .map((s: any) => (s.created_at ? new Date(s.created_at).getTime() : 0))
                                 .filter((ms: number) => ms > 0);
                             const oldestShiftCreated = shiftCreatedMs.length > 0 ? Math.min(...shiftCreatedMs) : 0;
@@ -1522,7 +1601,7 @@ export default function DescansosPage() {
                             if (hasNewerOverrideForDay && lastDataRef.current) {
                                 autoSyncedDaysRef.current.add(syncKey);
                                 void triggerAiRecalculation(
-                                    hydratedAbsentSet,
+                                    absentEmpIdsRef.current,
                                     { ...lastDataRef.current, hours: loadedHours },
                                     false,
                                     true,
@@ -2462,10 +2541,14 @@ export default function DescansosPage() {
                                 smartShifts.find(s => String(s.employee_id) === empIdStr) ||
                                 todayShifts.find(s => String(s.employee_id) === empIdStr) ||
                                 (lastDataRef.current?.shifts || []).find((s: Shift) => String(s.employee_id) === empIdStr);
+                            const targetRoleTitle = targetModalShift
+                                ? resolveShiftRoleTitle(targetModalShift, absentModalEmp, allJobs)
+                                : undefined;
                             const shiftWindow = targetModalShift
                                 ? {
                                       startMs: new Date(targetModalShift.start_time).getTime(),
-                                      endMs: new Date(targetModalShift.end_time).getTime()
+                                      endMs: new Date(targetModalShift.end_time).getTime(),
+                                      affectedRoleKeys: targetRoleTitle ? [targetRoleTitle] : undefined
                                   }
                                 : undefined;
 
@@ -2476,6 +2559,8 @@ export default function DescansosPage() {
                                 } else {
                                     newSet.add(empIdStr);
                                 }
+                                absentEmpIdsRef.current = newSet;
+                                lastLocalMutationAtRef.current = Date.now();
                                 setAbsentEmpIds(newSet);
                                 setAbsentModalEmp(null);
                                 if (withRebalance && shiftWindow) {
@@ -2492,23 +2577,20 @@ export default function DescansosPage() {
                                     </div>
                                     <button
                                         type="button"
-                                        onClick={() => handleAbsenceChoice(true)}
+                                        onClick={() => handleAbsenceChoice(false)}
                                         className={`px-5 py-3.5 rounded-xl text-base font-black shadow-md flex items-center justify-center gap-2 transition-transform hover:scale-[1.01] active:scale-[0.99] ${isCurrentlyAbsent
                                             ? 'bg-indigo-600 text-white hover:bg-indigo-700'
                                             : 'bg-red-600 text-white hover:bg-red-700'
                                         }`}
                                     >
-                                        {isCurrentlyAbsent ? t('descansos.restore_shift_rebalance') : t('descansos.mark_absent_rebalance')}
+                                        {isCurrentlyAbsent ? t('descansos.restore_shift_only') : t('descansos.mark_absent_only_hide')}
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => handleAbsenceChoice(false)}
-                                        className={`px-5 py-3 rounded-xl text-sm font-black shadow-sm flex items-center justify-center gap-2 transition-colors ${isCurrentlyAbsent
-                                            ? 'bg-slate-700 text-white hover:bg-slate-800'
-                                            : 'bg-slate-800 text-white hover:bg-slate-900'
-                                        }`}
+                                        onClick={() => handleAbsenceChoice(true)}
+                                        className="px-5 py-3 rounded-xl text-sm font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 flex items-center justify-center gap-2 transition-colors"
                                     >
-                                        {isCurrentlyAbsent ? t('descansos.restore_shift_only') : t('descansos.mark_absent_only_hide')}
+                                        {isCurrentlyAbsent ? t('descansos.restore_shift_rebalance') : t('descansos.mark_absent_rebalance')}
                                     </button>
                                     <button
                                         type="button"
@@ -2572,12 +2654,31 @@ export default function DescansosPage() {
                                                 onClick={() => {
                                                     const newSet = new Set(absentEmpIds)
                                                     newSet.delete(String(emp.id))
+                                                    absentEmpIdsRef.current = newSet
+                                                    lastLocalMutationAtRef.current = Date.now()
+                                                    setAbsentEmpIds(newSet)
+                                                    if (newSet.size === 0) setShowHiddenShiftsModal(false)
+                                                    void triggerAiRecalculation(newSet, null, true, false, false, undefined, false, true)
+                                                }}
+                                                className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm flex items-center gap-1.5 transition-colors"
+                                            >
+                                                <RotateCcw size={14} />
+                                                <span>{t('descansos.restore_shift_only_short')}</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    const newSet = new Set(absentEmpIds)
+                                                    newSet.delete(String(emp.id))
+                                                    absentEmpIdsRef.current = newSet
+                                                    lastLocalMutationAtRef.current = Date.now()
                                                     setAbsentEmpIds(newSet)
                                                     if (newSet.size === 0) setShowHiddenShiftsModal(false)
                                                     const w = hiddenShift
                                                         ? {
                                                               startMs: new Date(hiddenShift.start_time).getTime(),
-                                                              endMs: new Date(hiddenShift.end_time).getTime()
+                                                              endMs: new Date(hiddenShift.end_time).getTime(),
+                                                              affectedRoleKeys: jobTitle ? [jobTitle] : undefined
                                                           }
                                                         : undefined
                                                     if (w) {
@@ -2586,24 +2687,10 @@ export default function DescansosPage() {
                                                         void triggerAiRecalculation(newSet, null, true, false, false, undefined, false, true)
                                                     }
                                                 }}
-                                                className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm flex items-center gap-1.5 transition-colors"
+                                                className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors"
                                             >
                                                 <Zap size={14} />
                                                 <span>{t('descansos.restore_shift_rebalance_short')}</span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    const newSet = new Set(absentEmpIds)
-                                                    newSet.delete(String(emp.id))
-                                                    setAbsentEmpIds(newSet)
-                                                    if (newSet.size === 0) setShowHiddenShiftsModal(false)
-                                                    void triggerAiRecalculation(newSet, null, true, false, false, undefined, false, true)
-                                                }}
-                                                className="px-3 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-black flex items-center gap-1.5 transition-colors"
-                                            >
-                                                <RotateCcw size={14} />
-                                                <span>{t('descansos.restore_shift_only_short')}</span>
                                             </button>
                                         </div>
                                     </div>
