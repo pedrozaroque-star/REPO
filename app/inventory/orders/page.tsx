@@ -69,6 +69,11 @@
  *   * Sincroniza la exclusión de `isTrackOnlyOrderItem` (`Flan`, `Cheesecake`) en los chips inline de anomalías (`isHighLeftover`, `isHighAdjust`, `isHighFinal`).
  *   * Corrige el sufijo de `Costo (QB)` a `/ empaque` (evitando mostrar `/ pza` o `/ lb` de receta) y muestra recordatorio visual `📦 Contar PAQUETES` en empaques multipieza (ej. `Queso Tortas/platos/Desayuno`).
  *   * Renombra la columna `🤖 Sugerido` a `🤖 Sobrante Teórico` (`Theoretical Leftover`) en encabezados, botones de columnas y guía `(i)` para distinguirla claramente de la cantidad a pedir.
+ * - [2026-12-01] Blindaje Integral Post-Auditoría (4 arreglos):
+ *   * Modal de Edición ahora persiste sobrantes editados directamente en `inventory_counts` (`manualLeftoverUpdates`) como conteo manual antes de guardar/enviar a QB y jamás los pisa con `AUTO_CYCLE_V2`.
+ *   * Eliminada race condition en `commitLeftoverSave` / `flushPendingLeftoverSaves`: promesas en vuelo rastreadas y secuenciadas por `itemId` (`inFlightLeftoverSaves`, `leftoverSaveVersionRef`) + flush al desmontar.
+ *   * UI transparente para filas `AUTO_CYCLE_V2`: excluidas de `capturedToday`/`capturedSunday`, diferenciadas en azul celeste con badge `AUTO` y botón `✓` para verificación física en 1 clic.
+ *   * Guardrail anti-"Ceros Masivos" (`>= 3` proteínas críticas o `>= 10` insumos en 0) con checkbox de confirmación explícita en el modal de anomalías y confirmación en Modal de Edición.
  * - [2026-11-23] Corrección `60x` de costo unitario en `Papelito Para Torta` (pedido por piezas frente a caja de 60) y Banner de Balance de Control de Porciones para Carne Asada y las 8 proteínas críticas.
  */
 'use client'
@@ -212,6 +217,7 @@ export default function InventoryOrdersPage() {
         anomalies: OrderAnomaly[]
         pendingAction: 'generate' | 'qb' | null
     }>({ open: false, anomalies: [], pendingAction: null })
+    const [massZeroConfirmed, setMassZeroConfirmed] = useState(false)
     const [qbAuthRequired, setQbAuthRequired] = useState(false)
 
     // Data
@@ -238,9 +244,14 @@ export default function InventoryOrdersPage() {
     const [refreshingToast, setRefreshingToast] = useState(false)
     const skipNextCalcEffectRef = useRef(false)
 
-    // Timers y buffer para guardado optimista no bloqueante de sobrantes (Ultra-fast non-blocking input)
+    // Timers, promesas en vuelo y buffer ordenado para guardado optimista no bloqueante de sobrantes
     const leftoverDebounceTimers = useRef<Record<string, NodeJS.Timeout>>({})
     const pendingLeftoverSaves = useRef<Record<string, { dateStr: string; value: number | null }>>({})
+    const inFlightLeftoverSaves = useRef<Record<string, Promise<boolean>>>({})
+    const leftoverSaveVersionRef = useRef<Record<string, number>>({})
+    const activeSaveCountRef = useRef(0)
+    const storeIdRef = useRef(storeId)
+    storeIdRef.current = storeId
     const [leftoverSyncError, setLeftoverSyncError] = useState<string | null>(null)
 
     // Emergency / extraordinary items states
@@ -622,10 +633,19 @@ export default function InventoryOrdersPage() {
         loadHistoryData()
     }, [activeTab, storeId, historyMonday, loadHistoryData])
 
-    // Limpieza de temporizadores de autoguardado al desmontar componente
+    // Limpieza de temporizadores de autoguardado al desmontar componente (despachando pendientes para no perder el último tecleo)
     useEffect(() => {
         return () => {
             Object.values(leftoverDebounceTimers.current).forEach(clearTimeout)
+            leftoverDebounceTimers.current = {}
+            const activeStore = storeIdRef.current
+            const remaining = { ...pendingLeftoverSaves.current }
+            pendingLeftoverSaves.current = {}
+            if (activeStore) {
+                for (const [itemId, pending] of Object.entries(remaining)) {
+                    void updateDailyLeftover(activeStore, itemId, pending.dateStr, pending.value).catch(() => {})
+                }
+            }
         }
     }, [])
 
@@ -717,9 +737,13 @@ export default function InventoryOrdersPage() {
                         ? (cl.leftover_value ?? saved?.leftover_value ?? 0)
                         : (saved?.leftover_value ?? cl.leftover_value),
                     effective_leftover: saved?.leftover_value ?? cl.effective_leftover ?? cl.leftover_value ?? null,
-                    effective_source: saved?.leftover_value !== null && saved?.leftover_value !== undefined
-                        ? 'manual'
-                        : (cl.effective_source || 'none'),
+                    count_source: cl.count_source ?? null,
+                    effective_source: cl.count_source === 'auto_cycle_v2'
+                        ? 'auto_cycle_v2'
+                        : saved?.leftover_value !== null && saved?.leftover_value !== undefined
+                            ? 'manual'
+                            : (cl.effective_source || 'none'),
+                    modalLeftoverDirty: false,
                     suggested_leftover: cl.suggested_leftover ?? null,
                     calculated_qty: saved?.calculated_qty ?? cl.calculated_qty,
                     adjusted_qty: saved && saved.adjusted_qty !== null && saved.adjusted_qty !== undefined
@@ -762,7 +786,9 @@ export default function InventoryOrdersPage() {
                 ...line,
                 leftover_value: numVal,
                 effective_leftover: effectiveVal,
+                count_source: numVal !== null ? 'manual' : null,
                 effective_source: numVal !== null ? 'manual' : (effectiveVal !== null ? 'system_auto' : 'none'),
+                modalLeftoverDirty: true,
                 calculated_qty: calculatedQty
             }
         }))
@@ -776,44 +802,87 @@ export default function InventoryOrdersPage() {
         }))
     }
 
-    function buildModalSubmissionPayload(modalOrderType: OrderType) {
+    function buildModalSubmissionPayload(modalOrderType: OrderType, modalOrderDate: string) {
         const modalAdjustmentsMap: Record<string, number | string> = {}
+        const modalCountsMap: Record<string, Record<string, number>> = {}
+        const modalSourcesMap: Record<string, Record<string, 'manual' | 'auto_cycle_v2'>> = {}
+        const manualLeftoverUpdates: Array<{ inventory_item_id: string; quantity_on_hand: number | null }> = []
+
         modalLines.forEach((l: any) => {
             if (l.adjusted_qty !== null && l.adjusted_qty !== undefined && l.adjusted_qty !== '') {
                 modalAdjustmentsMap[l.inventory_item_id] = l.adjusted_qty
             }
+            if (l.leftover_value !== null && l.leftover_value !== undefined && Number.isFinite(Number(l.leftover_value))) {
+                modalCountsMap[l.inventory_item_id] = { [modalOrderDate]: Number(l.leftover_value) }
+                modalSourcesMap[l.inventory_item_id] = {
+                    [modalOrderDate]: l.count_source === 'auto_cycle_v2' ? 'auto_cycle_v2' : 'manual',
+                }
+            }
+            if (modalOrderType !== 'uniforms' && l.modalLeftoverDirty && !l.is_extraordinary) {
+                manualLeftoverUpdates.push({
+                    inventory_item_id: l.inventory_item_id,
+                    quantity_on_hand: l.leftover_value === null || l.leftover_value === undefined
+                        ? null
+                        : Number(l.leftover_value),
+                })
+            }
         })
+
         const hardCapErr = validateHardCaps(modalLines as CalculatedOrderLine[], modalAdjustmentsMap)
         if (hardCapErr) {
-            return { error: hardCapErr, persistableLines: [], positiveCount: 0 }
+            return {
+                error: hardCapErr,
+                persistableLines: [],
+                positiveCount: 0,
+                manualLeftoverUpdates: [],
+                massZeroAnomaly: null as OrderAnomaly | null,
+            }
         }
         const { persistableLines, positiveCount } = buildPersistableOrderLines(
             modalLines as CalculatedOrderLine[],
             modalAdjustmentsMap,
             modalOrderType
         )
-        return { error: null, persistableLines, positiveCount }
+        const modalAnomalies = evaluateOrderAnomalies(
+            modalLines as CalculatedOrderLine[],
+            modalAdjustmentsMap,
+            modalCountsMap,
+            modalOrderDate,
+            language,
+            modalOrderType,
+            modalSourcesMap
+        )
+        const massZeroAnomaly = modalAnomalies.find(a => a.type === 'mass_zero_leftovers') || null
+        return { error: null, persistableLines, positiveCount, manualLeftoverUpdates, massZeroAnomaly }
     }
 
     async function handleSaveModalChanges() {
         if (!editModal.order || !storeId) return
         const modalOrderType: OrderType = editModal.order.order_type || 'daily'
-        const { error: validationErr, persistableLines } = buildModalSubmissionPayload(modalOrderType)
+        const { error: validationErr, persistableLines, manualLeftoverUpdates, massZeroAnomaly } =
+            buildModalSubmissionPayload(modalOrderType, editModal.order.order_date)
         if (validationErr) {
             alert(validationErr)
             return
+        }
+        if (massZeroAnomaly) {
+            if (!confirm(t('bodegaOrders.modalMassZeroConfirm', { reason: massZeroAnomaly.message }))) {
+                return
+            }
         }
 
         setSavingModal(true)
         try {
             const res = await saveOrderDraft(
-                storeId, 
-                editModal.order.order_date, 
+                storeId,
+                editModal.order.order_date,
                 editModal.order.week_start_date || getMonday(editModal.order.order_date),
-                persistableLines, 
-                user?.name, 
+                persistableLines,
+                user?.name,
                 modalNotes || undefined,
-                modalOrderType
+                modalOrderType,
+                undefined,
+                manualLeftoverUpdates.length > 0 ? manualLeftoverUpdates : undefined
             )
             if (res.error) {
                 alert(res.error)
@@ -837,7 +906,8 @@ export default function InventoryOrdersPage() {
     async function handleSendModalToQb() {
         if (!editModal.order || !storeId) return
         const modalOrderType: OrderType = editModal.order.order_type || 'daily'
-        const { error: validationErr, persistableLines, positiveCount } = buildModalSubmissionPayload(modalOrderType)
+        const { error: validationErr, persistableLines, positiveCount, manualLeftoverUpdates, massZeroAnomaly } =
+            buildModalSubmissionPayload(modalOrderType, editModal.order.order_date)
         if (validationErr) {
             alert(validationErr)
             return
@@ -846,17 +916,24 @@ export default function InventoryOrdersPage() {
             alert(t('bodegaOrders.noItemsToOrderError'))
             return
         }
+        if (massZeroAnomaly) {
+            if (!confirm(t('bodegaOrders.modalMassZeroConfirm', { reason: massZeroAnomaly.message }))) {
+                return
+            }
+        }
 
         setSendingModal(true)
         try {
             const saveRes = await saveOrderDraft(
-                storeId, 
-                editModal.order.order_date, 
+                storeId,
+                editModal.order.order_date,
                 editModal.order.week_start_date || getMonday(editModal.order.order_date),
-                persistableLines, 
-                user?.name, 
+                persistableLines,
+                user?.name,
                 modalNotes || undefined,
-                modalOrderType
+                modalOrderType,
+                undefined,
+                manualLeftoverUpdates.length > 0 ? manualLeftoverUpdates : undefined
             )
             if (saveRes.error) {
                 alert(saveRes.error)
@@ -1220,63 +1297,130 @@ export default function InventoryOrdersPage() {
         }
     }
 
-    /** Persiste un sobrante a Supabase en segundo plano con auto-reintento y sin congelar la interfaz ni bloquear el teclado */
-    async function commitLeftoverSave(itemId: string, dateStr: string, numVal: number | null, retryCount = 0): Promise<boolean> {
-        if (!storeId) return false
+    /** Persiste un sobrante a Supabase en segundo plano, secuenciado por itemId y rastreado en inFlightLeftoverSaves para eliminar race conditions */
+    function commitLeftoverSave(itemId: string, dateStr: string, numVal: number | null): Promise<boolean> {
+        const activeStoreId = storeIdRef.current || storeId
+        if (!activeStoreId) return Promise.resolve(false)
         if (leftoverDebounceTimers.current[itemId]) {
             clearTimeout(leftoverDebounceTimers.current[itemId])
             delete leftoverDebounceTimers.current[itemId]
         }
         delete pendingLeftoverSaves.current[itemId]
 
-        setIsLiveSaving(true)
-        try {
-            const res = await updateDailyLeftover(storeId, itemId, dateStr, numVal)
-            if (!res.success) {
-                // Reintento automático silencioso (1 vez tras 800ms) ante micro-cortes de red/Wi-Fi
-                if (retryCount < 1) {
-                    await new Promise(resolve => setTimeout(resolve, 800))
-                    return await commitLeftoverSave(itemId, dateStr, numVal, retryCount + 1)
+        const version = (leftoverSaveVersionRef.current[itemId] || 0) + 1
+        leftoverSaveVersionRef.current[itemId] = version
+
+        const previousPromise = inFlightLeftoverSaves.current[itemId]
+
+        const savePromise = (async (): Promise<boolean> => {
+            if (previousPromise) {
+                try {
+                    await previousPromise
+                } catch {
+                    // Continuar con el valor más reciente del usuario
                 }
-                const msg = res.error || (language === 'es' ? 'Error al guardar en el servidor' : 'Server save error')
-                console.error(`[commitLeftoverSave] Error guardando sobrante de ${itemId}:`, msg)
-                setLeftoverSyncError(language === 'es' ? `Error al sincronizar sobrante: ${msg}` : `Leftover sync error: ${msg}`)
-                pendingLeftoverSaves.current[itemId] = { dateStr, value: numVal }
-                return false
+            }
+            // Si el usuario ya capturó un valor más reciente para este ítem, omitir escritura obsoleta
+            if (leftoverSaveVersionRef.current[itemId] !== version) {
+                return true
             }
 
-            setLeftoverSyncError(null)
-            return true
-        } catch (error) {
-            // Caída de conexión a nivel de red HTTP
-            if (retryCount < 1) {
-                await new Promise(resolve => setTimeout(resolve, 800))
-                return await commitLeftoverSave(itemId, dateStr, numVal, retryCount + 1)
+            activeSaveCountRef.current += 1
+            setIsLiveSaving(true)
+            try {
+                for (let attempt = 0; attempt <= 1; attempt++) {
+                    if (leftoverSaveVersionRef.current[itemId] !== version) {
+                        return true
+                    }
+                    try {
+                        const res = await updateDailyLeftover(activeStoreId, itemId, dateStr, numVal)
+                        if (res.success) {
+                            if (leftoverSaveVersionRef.current[itemId] === version) {
+                                setLeftoverSyncError(null)
+                            }
+                            return true
+                        }
+                        if (attempt < 1) {
+                            await new Promise(resolve => setTimeout(resolve, 800))
+                            continue
+                        }
+                        const msg = res.error || (language === 'es' ? 'Error al guardar en el servidor' : 'Server save error')
+                        console.error(`[commitLeftoverSave] Error guardando sobrante de ${itemId}:`, msg)
+                        if (leftoverSaveVersionRef.current[itemId] === version) {
+                            setLeftoverSyncError(language === 'es' ? `Error al sincronizar sobrante: ${msg}` : `Leftover sync error: ${msg}`)
+                            pendingLeftoverSaves.current[itemId] = { dateStr, value: numVal }
+                        }
+                        return false
+                    } catch (error) {
+                        if (attempt < 1) {
+                            await new Promise(resolve => setTimeout(resolve, 800))
+                            continue
+                        }
+                        const msg = error instanceof Error ? error.message : 'error de red o conexión'
+                        console.error(`[commitLeftoverSave] Excepción guardando sobrante de ${itemId}:`, msg)
+                        if (leftoverSaveVersionRef.current[itemId] === version) {
+                            setLeftoverSyncError(language === 'es' ? `Error de conexión al sincronizar sobrante: ${msg}` : `Connection error syncing leftover: ${msg}`)
+                            pendingLeftoverSaves.current[itemId] = { dateStr, value: numVal }
+                        }
+                        return false
+                    }
+                }
+                return false
+            } finally {
+                activeSaveCountRef.current = Math.max(0, activeSaveCountRef.current - 1)
+                setIsLiveSaving(activeSaveCountRef.current > 0)
             }
-            const msg = error instanceof Error ? error.message : 'error de red o conexión'
-            console.error(`[commitLeftoverSave] Excepción guardando sobrante de ${itemId}:`, msg)
-            setLeftoverSyncError(language === 'es' ? `Error de conexión al sincronizar sobrante: ${msg}` : `Connection error syncing leftover: ${msg}`)
-            pendingLeftoverSaves.current[itemId] = { dateStr, value: numVal }
-            return false
-        } finally {
-            setIsLiveSaving(false)
-        }
+        })()
+
+        inFlightLeftoverSaves.current[itemId] = savePromise
+        void savePromise.finally(() => {
+            if (inFlightLeftoverSaves.current[itemId] === savePromise) {
+                delete inFlightLeftoverSaves.current[itemId]
+            }
+        })
+        return savePromise
     }
 
-    /** Vacía y guarda inmediatamente cualquier sobrante pendiente antes de generar o enviar la orden */
+    /** Vacía y espera TODOS los sobrantes pendientes Y en vuelo (incluidos reintentos de 800ms) antes de generar o enviar la orden */
     async function flushPendingLeftoverSaves() {
-        const pendingItemIds = Object.keys(pendingLeftoverSaves.current)
-        if (pendingItemIds.length === 0) return
-        const promises = pendingItemIds.map(itemId => {
-            const pending = pendingLeftoverSaves.current[itemId]
-            return commitLeftoverSave(itemId, pending.dateStr, pending.value)
-        })
-        const results = await Promise.all(promises)
-        const hasFailed = results.some(ok => !ok)
-        if (hasFailed) {
-            throw new Error(language === 'es'
-                ? 'No se pudieron sincronizar todos los sobrantes con el servidor. Revisa tu conexión Wi-Fi e intenta de nuevo.'
-                : 'Failed to synchronize all leftovers with the server. Please check your Wi-Fi connection and try again.')
+        const CONCURRENCY = 4
+        for (let pass = 0; pass < 4; pass++) {
+            const pendingItemIds = Object.keys(pendingLeftoverSaves.current)
+            if (pendingItemIds.length > 0) {
+                const batchResults: boolean[] = []
+                for (let i = 0; i < pendingItemIds.length; i += CONCURRENCY) {
+                    const chunk = pendingItemIds.slice(i, i + CONCURRENCY)
+                    const chunkPromises = chunk.map(itemId => {
+                        const pending = pendingLeftoverSaves.current[itemId]
+                        if (!pending) return inFlightLeftoverSaves.current[itemId] ?? Promise.resolve(true)
+                        return commitLeftoverSave(itemId, pending.dateStr, pending.value)
+                    })
+                    const chunkOk = await Promise.all(chunkPromises)
+                    batchResults.push(...chunkOk)
+                }
+                if (batchResults.some(ok => !ok)) {
+                    throw new Error(language === 'es'
+                        ? 'No se pudieron sincronizar todos los sobrantes con el servidor. Revisa tu conexión Wi-Fi e intenta de nuevo.'
+                        : 'Failed to synchronize all leftovers with the server. Please check your Wi-Fi connection and try again.')
+                }
+            }
+
+            const inFlightList = Object.values(inFlightLeftoverSaves.current)
+            if (inFlightList.length > 0) {
+                const inFlightResults = await Promise.all(inFlightList)
+                if (inFlightResults.some(ok => !ok)) {
+                    throw new Error(language === 'es'
+                        ? 'No se pudieron sincronizar todos los sobrantes en curso con el servidor. Revisa tu conexión Wi-Fi e intenta de nuevo.'
+                        : 'Failed to synchronize in-flight leftovers with the server. Please check your Wi-Fi connection and try again.')
+                }
+            }
+
+            if (
+                Object.keys(pendingLeftoverSaves.current).length === 0 &&
+                Object.keys(inFlightLeftoverSaves.current).length === 0
+            ) {
+                return
+            }
         }
     }
 
@@ -1568,9 +1712,14 @@ export default function InventoryOrdersPage() {
     function validateCompleteCounts(lines: CalculatedOrderLine[]): boolean {
         if (orderType !== 'daily') return true
         const allowSystemEffective = pilotSession.automationMode === 'auto_order_visible'
+        const requireHumanManual = pilotSession.automationMode === 'shadow_blind' || pilotSession.automationMode === 'off'
         const missing = lines.filter(l => {
             if (l.is_extraordinary) return false
-            const hasManual = l.leftover_value !== null && l.leftover_value !== undefined
+            const source = countSources[l.inventory_item_id]?.[selectedOrderDate] ?? l.count_source ?? null
+            const hasManual =
+                l.leftover_value !== null &&
+                l.leftover_value !== undefined &&
+                (!requireHumanManual || source !== 'auto_cycle_v2')
             const hasAutoEffective = allowSystemEffective && l.effective_leftover !== null && l.effective_leftover !== undefined
             return !hasManual && !hasAutoEffective
         }).map(l => l.item_name)
@@ -1632,7 +1781,7 @@ export default function InventoryOrdersPage() {
         orderDate: string,
         lang: string
     ): OrderAnomaly[] {
-        return evaluateOrderAnomalies(lines, adjustmentsMap, countsMap, orderDate, lang, orderType)
+        return evaluateOrderAnomalies(lines, adjustmentsMap, countsMap, orderDate, lang, orderType, countSources)
     }
 
     async function handleGenerateOrder(skipAnomalyCheck = false) {
@@ -1654,6 +1803,7 @@ export default function InventoryOrdersPage() {
         if (!skipAnomalyCheck) {
             const anomalies = detectOrderAnomalies(orderLines, adjustments, counts, selectedOrderDate, language)
             if (anomalies.length > 0) {
+                setMassZeroConfirmed(false)
                 setAnomalyModal({ open: true, anomalies, pendingAction: 'generate' })
                 return
             }
@@ -1764,6 +1914,7 @@ export default function InventoryOrdersPage() {
         if (!skipAnomalyCheck) {
             const anomalies = detectOrderAnomalies(orderLines, adjustments, counts, selectedOrderDate, language)
             if (anomalies.length > 0) {
+                setMassZeroConfirmed(false)
                 setAnomalyModal({ open: true, anomalies, pendingAction: 'qb' })
                 return
             }
@@ -1978,10 +2129,16 @@ export default function InventoryOrdersPage() {
         }
     }
 
-    // Count captured leftovers for today
-    const capturedToday = items.filter(i => counts[i.id]?.[selectedOrderDate] !== undefined).length
+    // Count manually captured leftovers for today (AUTO_CYCLE_V2 rows are NOT counted as verified human counts)
+    const capturedToday = items.filter(i =>
+        counts[i.id]?.[selectedOrderDate] !== undefined &&
+        (orderType !== 'daily' || countSources[i.id]?.[selectedOrderDate] !== 'auto_cycle_v2')
+    ).length
     const sundayDate = addDays(activeMonday, 6)
-    const capturedSunday = items.filter(i => counts[i.id]?.[sundayDate] !== undefined).length
+    const capturedSunday = items.filter(i =>
+        counts[i.id]?.[sundayDate] !== undefined &&
+        (orderType !== 'daily' || countSources[i.id]?.[sundayDate] !== 'auto_cycle_v2')
+    ).length
 
     // Summary cards for Order tab
     const itemsToOrder = orderLines.filter(l => {
@@ -2998,16 +3155,16 @@ export default function InventoryOrdersPage() {
                                                 )}
                                             </div>
                                             <div className="flex flex-wrap items-center gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowTransferModal(true)}
+                                                    className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 text-xs font-black shadow-2xs flex items-center gap-1.5 cursor-pointer transition-all"
+                                                >
+                                                    <ArrowRightLeft size={13} />
+                                                    <span>{t('food_cost.store_transfers.open_btn')}</span>
+                                                </button>
                                                 {orderType === 'daily' && (
                                                     <>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setShowTransferModal(true)}
-                                                            className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 text-xs font-black shadow-2xs flex items-center gap-1.5 cursor-pointer transition-all"
-                                                        >
-                                                            <ArrowRightLeft size={13} />
-                                                            <span>{t('food_cost.store_transfers.open_btn')}</span>
-                                                        </button>
                                                         <button
                                                             type="button"
                                                             onClick={handleRefreshToastSales}
@@ -3424,14 +3581,25 @@ export default function InventoryOrdersPage() {
                                                         (line.effective_leftover !== null && line.effective_leftover !== undefined)
                                                     const hideFinalCell = !hasEffectiveLeftover && !(orderType !== 'daily' && hasManualAdj)
                                                     const currentLeftover = counts[line.inventory_item_id]?.[selectedOrderDate]
+                                                    const currentCountSource =
+                                                        countSources[line.inventory_item_id]?.[selectedOrderDate] ?? line.count_source ?? null
+                                                    const isPersistedAutoCycle =
+                                                        orderType === 'daily' &&
+                                                        currentLeftover !== undefined &&
+                                                        currentCountSource === 'auto_cycle_v2'
                                                     const isAutoBackedRow =
                                                         orderType === 'daily' &&
-                                                        currentLeftover === undefined &&
-                                                        line.effective_leftover !== null &&
-                                                        line.effective_leftover !== undefined
+                                                        (
+                                                            isPersistedAutoCycle ||
+                                                            (
+                                                                currentLeftover === undefined &&
+                                                                line.effective_leftover !== null &&
+                                                                line.effective_leftover !== undefined
+                                                            )
+                                                        )
                                                     const isManualSource =
                                                         currentLeftover !== undefined
-                                                            ? line.count_source !== 'auto_cycle_v2'
+                                                            ? currentCountSource !== 'auto_cycle_v2'
                                                             : line.effective_source === 'manual'
                                                     const par = line.par_value || 0
                                                     const isTrackOnlyDaily = !line.is_extraordinary && orderType === 'daily' && isTrackOnlyOrderItem(line)
@@ -3462,8 +3630,15 @@ export default function InventoryOrdersPage() {
                                                                             {t('bodegaOrders.tierCriticalBadge')}
                                                                         </span>
                                                                     )}
-                                                                    {orderType === 'daily' && !isAutoOrderVisible && line.count_source === 'auto_cycle_v2' && (
-                                                                        <span className="text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded">
+                                                                    {orderType === 'daily' && isPersistedAutoCycle && (
+                                                                        <span
+                                                                            title={t('bodegaOrders.autoCycleUnverifiedTooltip')}
+                                                                            className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
+                                                                                isAutoOrderVisible
+                                                                                    ? 'bg-sky-100 text-sky-800 border-sky-200'
+                                                                                    : 'bg-amber-100 text-amber-800 border-amber-200'
+                                                                            }`}
+                                                                        >
                                                                             {t('bodegaOrders.tierCycleAutoBadge')}
                                                                         </span>
                                                                     )}
@@ -3530,7 +3705,7 @@ export default function InventoryOrdersPage() {
                                                                             >
                                                                                 {line.suggested_leftover}
                                                                             </span>
-                                                                            {orderType === 'daily' && currentLeftover === undefined && (
+                                                                            {orderType === 'daily' && (currentLeftover === undefined || isPersistedAutoCycle) && (
                                                                                 <button
                                                                                     type="button"
                                                                                     tabIndex={-1}
@@ -3555,11 +3730,18 @@ export default function InventoryOrdersPage() {
                                                                     </div>
                                                                 ) : (
                                                                     <div className="relative flex items-center">
-                                                                        {isHighLeftover && (
+                                                                        {isHighLeftover ? (
                                                                             <span className="absolute left-1 bg-amber-500 text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-2xs z-1" title={t('bodegaOrders.anomalyReasonHighLeftover').replace('{leftover}', String(currentLeftover)).replace('{par}', String(line.par_value)).replace('{percent}', String(Math.round(((currentLeftover - line.par_value)/line.par_value)*100)))}>
                                                                                 {t('bodegaOrders.anomalyWarningLeftoverChip')}
                                                                             </span>
-                                                                        )}
+                                                                        ) : isPersistedAutoCycle ? (
+                                                                            <span
+                                                                                title={t('bodegaOrders.autoCycleUnverifiedTooltip')}
+                                                                                className="absolute left-1 bg-sky-100 text-sky-800 border border-sky-300 text-[9px] font-black px-1.5 py-0.5 rounded z-1 pointer-events-none"
+                                                                            >
+                                                                                {t('bodegaOrders.autoCycleUnverifiedChip')}
+                                                                            </span>
+                                                                        ) : null}
                                                                         <input
                                                                             id={`input_${rowIndex}_0`}
                                                                             type="number"
@@ -3568,6 +3750,8 @@ export default function InventoryOrdersPage() {
                                                                             className={`w-full p-2.5 text-center outline-none font-bold text-sm placeholder:text-xs border-l-[4px] transition-all ${
                                                                                 isHighLeftover
                                                                                     ? 'bg-amber-100/70 focus:bg-white focus:ring-2 focus:ring-amber-500 text-amber-950 border-l-amber-500 placeholder:font-normal'
+                                                                                    : isPersistedAutoCycle
+                                                                                    ? 'bg-sky-50/40 focus:bg-white focus:ring-2 focus:ring-sky-500 text-sky-800 italic border-l-sky-400 placeholder:text-sky-700 placeholder:font-bold'
                                                                                     : isAutoBackedRow
                                                                                     ? 'bg-transparent focus:bg-white focus:ring-2 focus:ring-orange-400 text-orange-800 placeholder:text-sky-700 placeholder:font-bold border-l-sky-400'
                                                                                     : 'bg-transparent focus:bg-white focus:ring-2 focus:ring-orange-400 text-orange-800 placeholder:text-orange-300 placeholder:font-normal border-l-orange-400'
@@ -3828,11 +4012,22 @@ export default function InventoryOrdersPage() {
                                                 {trackingLines.map((line, idx) => {
                                                     const rowIndex = orderableLines.length + (extraordinaryLines.length > 0 ? extraordinaryLines.length + 1 : 0) + idx
                                                     const currentLeftover = counts[line.inventory_item_id]?.[selectedOrderDate]
+                                                    const currentTrackSource =
+                                                        countSources[line.inventory_item_id]?.[selectedOrderDate] ?? line.count_source ?? null
+                                                    const isPersistedAutoTrack =
+                                                        orderType === 'daily' &&
+                                                        currentLeftover !== undefined &&
+                                                        currentTrackSource === 'auto_cycle_v2'
                                                     const isAutoBackedTrackRow =
                                                         orderType === 'daily' &&
-                                                        currentLeftover === undefined &&
-                                                        line.effective_leftover !== null &&
-                                                        line.effective_leftover !== undefined
+                                                        (
+                                                            isPersistedAutoTrack ||
+                                                            (
+                                                                currentLeftover === undefined &&
+                                                                line.effective_leftover !== null &&
+                                                                line.effective_leftover !== undefined
+                                                            )
+                                                        )
 
                                                     return (
                                                         <tr key={line.inventory_item_id} className="transition-colors border-b border-slate-100 hover:bg-slate-50/50">
@@ -3881,7 +4076,7 @@ export default function InventoryOrdersPage() {
                                                                             >
                                                                                 {line.suggested_leftover}
                                                                             </span>
-                                                                            {orderType === 'daily' && currentLeftover === undefined && (
+                                                                            {orderType === 'daily' && (currentLeftover === undefined || isPersistedAutoTrack) && (
                                                                                 <button
                                                                                     type="button"
                                                                                     tabIndex={-1}
@@ -3901,12 +4096,20 @@ export default function InventoryOrdersPage() {
                                                             {/* Sobrante (EDITABLE for tracking too) */}
                                                             <td className={`p-0 border-b ${isAutoBackedTrackRow ? 'border-sky-200 bg-sky-50/25' : 'border-orange-200 bg-orange-50/20'}`}>
                                                                 <div className="relative flex items-center">
+                                                                    {isPersistedAutoTrack && (
+                                                                        <span
+                                                                            title={t('bodegaOrders.autoCycleUnverifiedTooltip')}
+                                                                            className="absolute left-1 bg-sky-100 text-sky-800 border border-sky-300 text-[9px] font-black px-1 py-0.5 rounded z-1 pointer-events-none"
+                                                                        >
+                                                                            {t('bodegaOrders.autoCycleUnverifiedChip')}
+                                                                        </span>
+                                                                    )}
                                                                     <input
                                                                         id={`input_${rowIndex}_0`}
                                                                         type="number"
                                                                         min="0"
                                                                         placeholder={isAutoBackedTrackRow ? t('bodegaOrders.autoPlaceholder', { val: line.effective_leftover }) : t('bodegaOrders.enterLeftover')}
-                                                                        className={`w-full py-2.5 ${currentLeftover !== undefined ? 'pl-3 pr-14 text-left' : 'px-2.5 text-center'} outline-none bg-transparent focus:bg-white focus:ring-2 focus:ring-orange-400 font-bold text-orange-700 text-sm placeholder:text-xs border-l-[3px] ${
+                                                                        className={`w-full py-2.5 ${isPersistedAutoTrack ? 'pl-12 pr-14 text-left text-sky-800 italic bg-sky-50/40' : currentLeftover !== undefined ? 'pl-3 pr-14 text-left text-orange-700 bg-transparent' : 'px-2.5 text-center text-orange-700 bg-transparent'} outline-none focus:bg-white focus:ring-2 focus:ring-orange-400 font-bold text-sm placeholder:text-xs border-l-[3px] ${
                                                                             isAutoBackedTrackRow
                                                                                 ? 'placeholder:text-sky-700 placeholder:font-bold border-l-sky-400'
                                                                                 : 'placeholder:text-orange-300 placeholder:font-normal border-l-orange-300'
@@ -4828,6 +5031,11 @@ export default function InventoryOrdersPage() {
                                         badge: t('bodegaOrders.anomalyNegativeBadge'),
                                         style: 'bg-red-100 text-red-900 border-red-300',
                                         border: 'border-l-red-500'
+                                    },
+                                    mass_zero_leftovers: {
+                                        badge: t('bodegaOrders.anomalyMassZeroBadge'),
+                                        style: 'bg-rose-600 text-white border-rose-700',
+                                        border: 'border-l-rose-600'
                                     }
                                 }[ano.type] || {
                                     badge: 'Alerta',
@@ -4882,30 +5090,60 @@ export default function InventoryOrdersPage() {
                         </div>
 
                         {/* Footer with actions */}
-                        <div className="sticky bottom-0 bg-slate-50 px-6 py-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-end gap-3 z-10">
-                            <button
-                                type="button"
-                                onClick={() => setAnomalyModal({ open: false, anomalies: [], pendingAction: null })}
-                                className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs shadow-2xs transition-all flex items-center justify-center gap-2"
-                            >
-                                {t('bodegaOrders.anomalyCorrectBtn')}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    const action = anomalyModal.pendingAction
-                                    setAnomalyModal({ open: false, anomalies: [], pendingAction: null })
-                                    if (action === 'generate') {
-                                        handleGenerateOrder(true)
-                                    } else if (action === 'qb') {
-                                        handleSendToQb(true)
-                                    }
-                                }}
-                                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white font-bold text-xs shadow-md transition-all flex items-center justify-center gap-2"
-                            >
-                                {t('bodegaOrders.anomalyConfirmBtn')}
-                            </button>
-                        </div>
+                        {(() => {
+                            const hasMassZero = anomalyModal.anomalies.some(a => a.type === 'mass_zero_leftovers')
+                            const confirmDisabled = hasMassZero && !massZeroConfirmed
+                            return (
+                                <div className="sticky bottom-0 bg-slate-50 px-6 py-4 border-t border-slate-200 space-y-3 z-10">
+                                    {hasMassZero && (
+                                        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 cursor-pointer select-none">
+                                            <input
+                                                type="checkbox"
+                                                checked={massZeroConfirmed}
+                                                onChange={(e) => setMassZeroConfirmed(e.target.checked)}
+                                                className="mt-0.5 h-4 w-4 rounded border-rose-400 text-rose-600 focus:ring-rose-500 shrink-0"
+                                            />
+                                            <span className="text-xs font-bold text-rose-900 leading-snug">
+                                                {t('bodegaOrders.anomalyMassZeroCheckLabel')}
+                                            </span>
+                                        </label>
+                                    )}
+                                    <div className="flex flex-col sm:flex-row items-center justify-end gap-3">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setMassZeroConfirmed(false)
+                                                setAnomalyModal({ open: false, anomalies: [], pendingAction: null })
+                                            }}
+                                            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs shadow-2xs transition-all flex items-center justify-center gap-2"
+                                        >
+                                            {t('bodegaOrders.anomalyCorrectBtn')}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={confirmDisabled}
+                                            onClick={() => {
+                                                const action = anomalyModal.pendingAction
+                                                setMassZeroConfirmed(false)
+                                                setAnomalyModal({ open: false, anomalies: [], pendingAction: null })
+                                                if (action === 'generate') {
+                                                    handleGenerateOrder(true)
+                                                } else if (action === 'qb') {
+                                                    handleSendToQb(true)
+                                                }
+                                            }}
+                                            className={`w-full sm:w-auto px-5 py-2.5 rounded-xl font-bold text-xs shadow-md transition-all flex items-center justify-center gap-2 ${
+                                                confirmDisabled
+                                                    ? 'bg-slate-300 text-slate-500 cursor-not-allowed shadow-none'
+                                                    : 'bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white'
+                                            }`}
+                                        >
+                                            {t('bodegaOrders.anomalyConfirmBtn')}
+                                        </button>
+                                    </div>
+                                </div>
+                            )
+                        })()}
                     </div>
                 </div>
             )}

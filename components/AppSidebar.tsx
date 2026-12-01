@@ -37,7 +37,7 @@ import {
     Monitor, ChefHat, Zap, X, PanelLeftClose, PanelLeft, RefreshCw,
     Settings, Keyboard, HelpCircle, ExternalLink, Moon, Sun, Globe, Shield,
     CalendarDays, Sparkles, Info, UserCircle, Menu, Folder, Truck, Timer, Shirt, Car, Calculator, Package, BarChart3, UserCheck, Bell, Receipt, Wrench, Smartphone, ShieldCheck, HardHat, Construction, Layers, PhoneCall,
-    Search, LayoutGrid, ChevronsUpDown, ChevronsDownUp
+    Search, LayoutGrid, ChevronsUpDown, ChevronsDownUp, ArrowRightLeft
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useLanguage } from '@/lib/i18n'
@@ -493,6 +493,17 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     tooltip: language === 'en'
                         ? 'Weekly supplies count, order calculation, and direct Sage 100 checkout (Insumos y desechables)'
                         : 'Conteo semanal de insumos y desechables, cálculo automático de orden y checkout en Viele & Sons'
+                },
+                {
+                    name: t('items.store_transfers'),
+                    plainName: 'Traslados de Mercancía',
+                    path: '/inventory/transfers',
+                    icon: <ArrowRightLeft size={20} />,
+                    badgeText: 'new',
+                    roles: ['admin', 'supervisor', 'manager', 'asistente'],
+                    tooltip: language === 'en'
+                        ? 'Multi-item inter-store merchandise transfers with double-lock confirmation, alerts, and USD accounting balance'
+                        : 'Registro multi-producto de traslados entre sucursales con doble confirmación, alertas y balance contable USD'
                 },
                 {
                     name: t('items.uniforms_control'),

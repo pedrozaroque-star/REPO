@@ -20,6 +20,10 @@
  *   - [2026-11-23] Corregida combinación `Carne Dorada + Double/Extra Meat` (`1.9 + 1.5 = 3.4 oz`, antes descartaba `Double Meat` quedando en `1.9 oz`),
  *     corregido modificador `Extra <Proteína>` / `Doble <Proteína>` (`6 oz Asada + 6 oz Pastor = 12 oz` en vez de `3 + 3 = 6 oz`),
  *     y exportado `MEAT_DEFAULT_BAG_LBS` canónico alineado con `daily-order-consumption-engine.ts`.
+ *   - [2026-12-01] Corregida expresión regular glotona en modificadores ponderados de carne por libra (`qtyRx`):
+ *     se reemplazó `(?:$|[^a-z])` por lookahead `(?=$|[^a-z])` para no consumir el espacio separador en repeticiones
+ *     como `"6 lb Meat (2 Pollo 2 Pollo 2 Asada)"`. También soportado `Double Meat` con botón de segunda proteína
+ *     separado por coma (ej. `"Burrito Asada (Lengua, Double Meat)"` → `6 oz Asada + 6 oz Lengua`).
  */
 
 export const ACTIVE_PROTEIN_IDS = {
@@ -355,7 +359,8 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
   if (isVariableMeatDish && modPart) {
     for (const [protein, terms] of Object.entries(proteinTerms) as Array<[ActiveProteinKey, string[]]>) {
       const termAlt = terms.join('|')
-      const qtyRx = new RegExp(`(?:^|[^a-z0-9])(\\d+)\\s*\\*?\\s*(?:${termAlt})(?:$|[^a-z])`, 'gi')
+      // Lookahead final (?=$|[^a-z]) para NO consumir el espacio separador ante modificadores repetidos ("2 Pollo 2 Pollo 2 Asada")
+      const qtyRx = new RegExp(`(?:^|[^a-z0-9])(\\d+)\\s*\\*?\\s*(?:${termAlt})(?=$|[^a-z])`, 'gi')
       for (const m of modPart.matchAll(qtyRx)) {
         const n = parseInt(m[1], 10)
         if (Number.isFinite(n) && n > 0 && n <= 20) {
@@ -404,7 +409,31 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
           : [ACTIVE_PROTEIN_IDS.asada]
   }
 
-  const hasGenericDouble = /\b(?:double\s*(?:meat|carne)|doble\s*(?:meat|carne)|extra\s*(?:meat|carne))\b/i.test(remainingText)
+  let hasGenericDouble = /\b(?:double\s*(?:meat|carne)|doble\s*(?:meat|carne)|extra\s*(?:meat|carne))\b/i.test(remainingText)
+
+  // Cuando Toast separa el botón "Double Meat" y el botón de segunda proteína por coma
+  // (ej. "Burrito Asada (Lengua, Double Meat, Sour Cream)"), asignar la porción extra a esa segunda proteína
+  // en lugar de duplicar la proteína base. Solo acepta tokens exactos de proteína (no notas libres de empaque).
+  if (hasGenericDouble && !isVariableMeatDish && !hasExplicitHalfMod && explicitExtraProteinIds.length === 0 && modPart) {
+    const cleanModTokens = modPart
+      .replace(/^\(|\)$/g, '')
+      .split(',')
+      .map((tok) => tok.replace(/\([^)]*\)/g, '').trim())
+      .filter(Boolean)
+    const doubleExtraProteins: string[] = []
+    for (const tok of cleanModTokens) {
+      const m = tok.match(/^(?:carne\s+)?(asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche)$/i)
+      if (!m) continue
+      const key = m[1].toLowerCase().replace(/^al\s+/, '')
+      const pId = termToProteinId[key]
+      if (pId) doubleExtraProteins.push(pId)
+    }
+    if (doubleExtraProteins.length > 0) {
+      explicitExtraProteinIds.push(doubleExtraProteins[0])
+      hasGenericDouble = false
+    }
+  }
+
   const isTacoDish = /\btacos?\b/i.test(baseDishPart)
   const isCarneDorada = isTacoDish && /\bcarne\s*dorada\b/i.test(text)
   const hasHalfNonGrillSide = !isVariableMeatDish && hasExplicitHalfMod && detectNonGrillSideProteinKind(modPart) !== null

@@ -22,7 +22,23 @@
  *   permite que la orden a QuickBooks esté pre-calculada desde el inicio con el sobrante del sistema,
  *   dando prioridad inmediata y absoluta (`100%`) a `leftover_value` en cuanto el asistente o manager
  *   captura su conteo físico.
+ * - [2026-12-01] Guardrail anti-"Ceros Masivos" (`mass_zero_leftovers`) en `evaluateOrderAnomalies`
+ *   (`>= 3` proteínas críticas en 0 o `>= 10` insumos diarios con PAR > 0 en 0 en la misma orden) y
+ *   clasificación correcta de `is_auto_leftover` cuando `count_source === 'auto_cycle_v2'`.
  */
+
+import { ACTIVE_PROTEIN_IDS } from '@/lib/inventory/meat-allocation'
+
+const CRITICAL_PROTEIN_ID_SET = new Set<string>(Object.values(ACTIVE_PROTEIN_IDS))
+
+function isCriticalProteinOrderLine(line: Pick<CalculatedOrderLine, 'inventory_item_id' | 'item_name'>): boolean {
+    if (CRITICAL_PROTEIN_ID_SET.has(String(line.inventory_item_id || ''))) return true
+    const n = String(line.item_name || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+    return /\b(?:milane[sz]a|salchicha|jamon)\b/.test(n)
+}
 
 export const EXTERNAL_TRACK_ONLY_ITEM_IDS = new Set<string>([
     'f8f776c5-3b8c-453e-8161-b49840823933', // Flan
@@ -219,7 +235,7 @@ export interface OrderAnomaly {
     calculatedQty: number
     adjustedQty?: number
     finalQty: number
-    type: 'high_leftover' | 'high_adjust' | 'high_final' | 'zero_critical' | 'negative_final'
+    type: 'high_leftover' | 'high_adjust' | 'high_final' | 'zero_critical' | 'negative_final' | 'mass_zero_leftovers'
     message: string
 }
 
@@ -328,14 +344,22 @@ export function buildPersistableOrderLines(
         if (!isPositive && !isExplicitZeroSuppression) continue
         if (isPositive) positiveCount++
 
-        const hasManualLeftover = l.leftover_value !== null && l.leftover_value !== undefined
+        const hasManualLeftover =
+            l.leftover_value !== null &&
+            l.leftover_value !== undefined &&
+            l.count_source !== 'auto_cycle_v2'
         persistableLines.push({
             inventory_item_id: l.inventory_item_id,
             calculated_qty: l.calculated_qty,
             adjusted_qty: adjNum,
             par_value: l.par_value,
-            leftover_value: hasManualLeftover ? l.leftover_value! : (l.effective_leftover ?? 0),
-            is_auto_leftover: !hasManualLeftover && l.effective_leftover !== null && l.effective_leftover !== undefined,
+            leftover_value: hasManualLeftover ? l.leftover_value! : (l.effective_leftover ?? l.leftover_value ?? 0),
+            is_auto_leftover:
+                !hasManualLeftover &&
+                (
+                    (l.effective_leftover !== null && l.effective_leftover !== undefined) ||
+                    l.count_source === 'auto_cycle_v2'
+                ),
         })
     }
 
@@ -354,9 +378,15 @@ export function evaluateOrderAnomalies(
     countsMap: Record<string, Record<string, number>>,
     orderDate: string,
     lang: string,
-    orderType: 'daily' | 'liquids' | 'uniforms' = 'daily'
+    orderType: 'daily' | 'liquids' | 'uniforms' = 'daily',
+    countSourcesMap?: Record<string, Record<string, 'manual' | 'auto_cycle_v2'>>
 ): OrderAnomaly[] {
     const anomalies: OrderAnomaly[] = []
+    const zeroProteinNames: string[] = []
+    const zeroDailyItemNames: string[] = []
+    let zeroMassTotalPar = 0
+    let zeroMassTotalCalc = 0
+    let zeroMassTotalFinal = 0
 
     for (const l of lines) {
         if (!l.is_extraordinary && orderType === 'daily' && isTrackOnlyOrderItem(l)) continue
@@ -364,7 +394,25 @@ export function evaluateOrderAnomalies(
         const adjNum = rawAdj !== undefined && rawAdj !== '' ? Number(rawAdj) : undefined
         const finalQty = adjNum !== undefined && !isNaN(adjNum) ? adjNum : l.calculated_qty
         const currentLeftover = countsMap[l.inventory_item_id]?.[orderDate]
+        const currentSource = countSourcesMap?.[l.inventory_item_id]?.[orderDate] ?? l.count_source ?? null
         const par = l.par_value || 0
+
+        // 0. Guardrail anti-"Ceros Masivos" (ej. Slauson 17 Nov: 10/11 proteínas en 0 en 60s)
+        if (
+            orderType === 'daily' &&
+            !l.is_extraordinary &&
+            par > 0 &&
+            currentLeftover === 0 &&
+            currentSource !== 'auto_cycle_v2'
+        ) {
+            zeroDailyItemNames.push(l.item_name)
+            zeroMassTotalPar += par
+            zeroMassTotalCalc += l.calculated_qty
+            zeroMassTotalFinal += finalQty
+            if (isCriticalProteinOrderLine(l)) {
+                zeroProteinNames.push(l.item_name)
+            }
+        }
 
         // 1. Sobrante anormalmente alto vs PAR (solo cuando el sobrante se captura manualmente: daily / liquids)
         if (
@@ -471,6 +519,30 @@ export function evaluateOrderAnomalies(
                     : `High-volume item (PAR ${par}) will have 0 ordered due to reported leftover (${currentLeftover}).`
             })
         }
+    }
+
+    if (orderType === 'daily' && (zeroProteinNames.length >= 3 || zeroDailyItemNames.length >= 10)) {
+        const previewProteins = zeroProteinNames.slice(0, 6).join(', ')
+        const extraProteins = zeroProteinNames.length > 6 ? ` (+${zeroProteinNames.length - 6})` : ''
+        const messageEs = zeroProteinNames.length >= 3
+            ? `Capturaste 0 de sobrante en ${zeroProteinNames.length} proteínas críticas (${previewProteins}${extraProteins}) y ${zeroDailyItemNames.length} insumos totales con PAR > 0. Capturar 0 por error dispara pedidos a PAR completo y provoca consumos negativos al día siguiente.`
+            : `Capturaste 0 de sobrante en ${zeroDailyItemNames.length} insumos diarios distintos con PAR > 0. Verifica que realmente estén agotados en cuarto frío antes de disparar pedidos a PAR completo.`
+        const messageEn = zeroProteinNames.length >= 3
+            ? `You entered 0 leftover on ${zeroProteinNames.length} critical proteins (${previewProteins}${extraProteins}) and ${zeroDailyItemNames.length} total items with PAR > 0. Entering 0 by mistake triggers Full-PAR orders and causes negative consumption the next day.`
+            : `You entered 0 leftover on ${zeroDailyItemNames.length} different daily items with PAR > 0. Please verify they are truly out of stock in the cooler before triggering Full-PAR orders.`
+
+        anomalies.unshift({
+            itemId: '__mass_zero_guardrail__',
+            itemName: lang === 'es'
+                ? `🚨 Ceros Masivos Detectados (${zeroDailyItemNames.length} insumos en 0)`
+                : `🚨 Mass Zeros Detected (${zeroDailyItemNames.length} items at 0)`,
+            parValue: Math.round(zeroMassTotalPar),
+            leftoverValue: 0,
+            calculatedQty: Math.round(zeroMassTotalCalc),
+            finalQty: Math.round(zeroMassTotalFinal),
+            type: 'mass_zero_leftovers',
+            message: lang === 'es' ? messageEs : messageEn,
+        })
     }
 
     return anomalies

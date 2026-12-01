@@ -47,6 +47,10 @@
  *   * Upgrade 2: Conciliación automática `QBO Invoice -> inventory_order_lines` (`reconcileStoreOrdersWithQbInvoices`) para reflejar recortes/ajustes reales de La Bodega Central.
  *   * Upgrade 3: Descongelamiento automático (>7 días) y modernización de `recalculateParIdeal` integrando pronóstico inteligente de ventas y clima (`generateSmartForecast` de `lib/intelligence.ts`) sin sobreescribir `PAR Actual`.
  *   * Upgrade 4 (Paso 3): Modo Operativo de 2 Niveles (`assisted_2tier` vs `shadow_blind`) con pre-llenado `AUTO_CYCLE_V2` de los 34 SKU estables (Lun–Sáb), auditoría física rápida de los 17 SKU críticos diarios y Ancla Física Dominical obligatoria.
+ * - [2026-12-01] Persistencia atómica de sobrantes editados desde Modal de Edición (`manualLeftoverUpdates` en `saveOrderDraft`):
+ *   * Antes de leer `sacredManualMap` o materializar `AUTO_CYCLE_V2`, cualquier sobrante editado manualmente en el modal
+ *     se guarda en `inventory_counts` con `counted_by = manager` y `notes = null`, eliminando desincronización entre
+ *     `inventory_order_lines.leftover_value` e `inventory_counts` y evitando sobrescrituras por `AUTO_CYCLE_V2`.
  * - [2026-11-10] Modo Definitivo `'auto_order_visible'` en las 15 Sucursales Activas:
  *   * `calculateDailyOrder` ejecuta el motor dual (`dual-engine-v2` + conciliación `QBO Invoice` de 7 días + respaldo telescópico multi-día hasta 7 días para cierres dominicales o días sin conteo) en TODAS las sucursales activas con `external_id`.
  *   * Los 51 SKU muestran desde el segundo 1 tanto el sobrante calculado por el sistema como la Orden Calculada a QuickBooks (`effective_leftover` / `calculated_qty`), sin candados ciegos ni bloqueos obligatorios.
@@ -2177,7 +2181,8 @@ export async function saveOrderDraft(
     createdBy?: string,
     notes?: string,
     orderType: OrderType = 'daily',
-    autoCountsFallback?: Array<{ inventory_item_id: string; quantity_on_hand: number }>
+    autoCountsFallback?: Array<{ inventory_item_id: string; quantity_on_hand: number }>,
+    manualLeftoverUpdates?: Array<{ inventory_item_id: string; quantity_on_hand: number | null }>
 ) {
     const user = await assertUserStoreAccess(storeId)
 
@@ -2199,6 +2204,72 @@ export async function saveOrderDraft(
 
     if (existingOrder?.qb_estimate_id) {
         preservedStatus = existingOrder.status // Preservar 'sent' o lo que sea
+    }
+
+    // Persistir en inventory_counts cualquier sobrante físico editado desde el Modal de Edición
+    // ANTES de leer sacredManualMap, materializar AUTO_CYCLE_V2 o validar faltantes.
+    if (orderType !== 'uniforms' && manualLeftoverUpdates && manualLeftoverUpdates.length > 0) {
+        const dedupManualUpdates = new Map<string, number | null>()
+        for (const u of manualLeftoverUpdates) {
+            const itemId = String(u.inventory_item_id || '').trim()
+            if (!itemId) continue
+            if (u.quantity_on_hand === null) {
+                dedupManualUpdates.set(itemId, null)
+            } else {
+                const qty = Number(u.quantity_on_hand)
+                if (!Number.isFinite(qty) || qty < 0) {
+                    return { error: `Sobrante inválido (${u.quantity_on_hand}) para el insumo ${itemId}. Debe ser >= 0.` }
+                }
+                dedupManualUpdates.set(itemId, qty)
+            }
+        }
+
+        const toUpsert: Array<{
+            store_id: string
+            inventory_item_id: string
+            count_date: string
+            quantity_on_hand: number
+            counted_by: string
+            notes: null
+        }> = []
+        const toDeleteIds: string[] = []
+        const counterName = createdBy || user.name || 'Manager'
+
+        for (const [itemId, qty] of dedupManualUpdates.entries()) {
+            if (qty === null) {
+                toDeleteIds.push(itemId)
+            } else {
+                toUpsert.push({
+                    store_id: String(storeId),
+                    inventory_item_id: itemId,
+                    count_date: orderDate,
+                    quantity_on_hand: qty,
+                    counted_by: counterName,
+                    notes: null,
+                })
+            }
+        }
+
+        if (toUpsert.length > 0) {
+            const { error: manualUpsertErr } = await supabase
+                .from('inventory_counts')
+                .upsert(toUpsert, { onConflict: 'store_id, inventory_item_id, count_date' })
+            if (manualUpsertErr) {
+                return { error: `No se pudieron guardar los sobrantes editados en el modal: ${manualUpsertErr.message}` }
+            }
+        }
+
+        if (toDeleteIds.length > 0) {
+            const { error: manualDelErr } = await supabase
+                .from('inventory_counts')
+                .delete()
+                .eq('store_id', String(storeId))
+                .eq('count_date', orderDate)
+                .in('inventory_item_id', toDeleteIds)
+            if (manualDelErr) {
+                return { error: `No se pudieron limpiar los sobrantes borrados en el modal: ${manualDelErr.message}` }
+            }
+        }
     }
 
     let storeMode: InventoryAutomationMode = 'off'

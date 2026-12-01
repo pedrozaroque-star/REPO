@@ -41,7 +41,7 @@ import {
     CalendarCheck, UserCog, Monitor, ChefHat, Zap, ExternalLink, Globe, Shield,
     Sparkles, Truck, Timer, Shirt, Car, Calculator, Package, BarChart3,
     UserCheck, Bell, Receipt, Wrench, Smartphone, ShieldCheck, Search,
-    ArrowRight, ChevronRight, Star, LayoutGrid, PhoneCall, SlidersHorizontal
+    ArrowRight, ArrowRightLeft, ChevronRight, Star, LayoutGrid, PhoneCall, SlidersHorizontal
 } from 'lucide-react'
 
 const BasecampIcon = ({ size = 20 }: { size?: number }) => (
@@ -470,6 +470,17 @@ function InicioHubContent() {
                     icon: <Package size={20} />,
                     iconColorClass: 'bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20',
                     roles: ['admin', 'manager', 'supervisor'],
+                },
+                {
+                    id: 'store_transfers',
+                    title: t('items.store_transfers'),
+                    description: t('home_hub.desc.store_transfers'),
+                    path: '/inventory/transfers',
+                    icon: <ArrowRightLeft size={20} />,
+                    iconColorClass: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
+                    roles: ['admin', 'supervisor', 'manager', 'asistente'],
+                    badgeType: 'new',
+                    badgeLabel: 'NEW',
                 },
                 {
                     id: 'uniforms_control',

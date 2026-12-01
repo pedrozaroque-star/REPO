@@ -1,7 +1,8 @@
 /**
  * @module lib/inventory/tvf-status-thresholds
  * @description Configuración centralizada y evaluador puro (sin dependencias de servidor) de los márgenes
- *   porcentuales de estado (`En Regla` / `Ahorro a Favor` / `Atención` / `Exceso Crítico`) para el módulo
+ *   porcentuales de estado (`En Regla` / `Ahorro a Favor` / `Atención` / `Exceso Crítico` /
+ *   `Consumo Negativo / Revisar Factura` / `Sin Conteo`) para el módulo
  *   "Platillos Vendidos y Consumo Teórico vs. Físico Real" (`/admin/food-cost/teorico-vs-fisico`).
  *
  * @businessRules
@@ -11,7 +12,10 @@
  *     * **Ahorro a Favor (`saving`)**: `diffPct < -1.0%` (`<= -1.1%` redondeado a 1 decimal).
  *     * **Atención (`warning`, exceso leve/moderado)**: `+1.1%` hasta `+5.0%`.
  *     * **Exceso Crítico (`critical`, exceso fuerte)**: `> +5.0%` (`>= +5.1%` redondeado a 1 decimal).
- *     * **Sin Conteo (`unmeasured`)**: sin tramo físico medido o sin base teórica POS (`diffPct === null`).
+ *     * **Consumo Negativo / Revisar Factura (`negative_consumption`)**: ambos conteos físicos existen,
+ *       pero `Inicial + Bodega ± Traslados − Cierre < 0` (indica factura faltante de QBO, traslado sin
+ *       registrar o error de captura — separado estrictamente de `Sin Conteo`).
+ *     * **Sin Conteo (`unmeasured`)**: falta al menos un conteo físico humano en el periodo o sin base POS.
  *   - El redondeo a 1 decimal (`Math.round(diffPct * 10) / 10`) antes de comparar garantiza 100% de
  *     coherencia visual entre el porcentaje que ve el usuario (ej. `+1.0%` vs `+1.1%`) y la etiqueta asignada.
  *
@@ -24,7 +28,13 @@
  *     para que pueda importarse de forma segura desde componentes `'use client'` de Next.js.
  */
 
-export type VarianceHealthStatus = 'ok' | 'warning' | 'critical' | 'saving' | 'unmeasured'
+export type VarianceHealthStatus =
+  | 'ok'
+  | 'warning'
+  | 'critical'
+  | 'saving'
+  | 'negative_consumption'
+  | 'unmeasured'
 
 export interface TvfStatusThresholds {
   /** Margen simétrico en % para considerar un producto o sucursal "En Regla" (ej. 1.0 => -1.0% a +1.0%). */
@@ -44,7 +54,8 @@ export const TVF_STATUS_THRESHOLDS: TvfStatusThresholds = {
 
 /**
  * Evalúa el estado operativo exclusivamente a partir de la variación porcentual (`diffPct`),
- * usando el mismo redondeo a 1 decimal que se muestra en la UI para evitar contradicciones visuales.
+ * separando explícitamente anomalías de consumo negativo (`negative_consumption`) de la falta real
+ * de conteos físicos (`unmeasured`).
  */
 export function evaluateTvfStatusByPct(
   params: {
@@ -52,9 +63,12 @@ export function evaluateTvfStatusByPct(
     diffPct: number | null
     /** Si está medido y tanto teórico como físico son ~0 (`<= 0.05`), marcar `'ok'` en vez de `'unmeasured'`. */
     isZeroExactMatch?: boolean
+    /** Verdadero cuando ambos conteos existen pero `Ini + Bodega ± Traslados - Cierre < -0.01`. */
+    isNegativeConsumption?: boolean
   },
   thresholds: TvfStatusThresholds = TVF_STATUS_THRESHOLDS
 ): VarianceHealthStatus {
+  if (params.isNegativeConsumption) return 'negative_consumption'
   if (!params.hasMeasuredSpan) return 'unmeasured'
   if (params.diffPct === null || !Number.isFinite(params.diffPct)) {
     return params.isZeroExactMatch ? 'ok' : 'unmeasured'

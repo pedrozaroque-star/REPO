@@ -82,7 +82,7 @@ const FAMILY_TRANSLATION_KEY: Record<ExecutiveDishFamilyKey, string> = {
   aguas_drinks_desserts: 'tvf.fam_aguas_drinks_desserts',
 }
 
-export function StatusPill({ status }: { status: VarianceHealthStatus }) {
+export function StatusPill({ status, compact = false }: { status: VarianceHealthStatus; compact?: boolean }) {
   const { t } = useLanguage()
   if (status === 'critical') {
     return (
@@ -105,6 +105,17 @@ export function StatusPill({ status }: { status: VarianceHealthStatus }) {
       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-300 dark:border-sky-800">
         <TrendingDown className="w-3 h-3" />
         {t('tvf.status_saving')}
+      </span>
+    )
+  }
+  if (status === 'negative_consumption') {
+    return (
+      <span
+        title={t('tvf.negative_hint')}
+        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-purple-100 text-purple-900 dark:bg-purple-950/75 dark:text-purple-200 border border-purple-300 dark:border-purple-700"
+      >
+        <AlertTriangle className="w-3 h-3 shrink-0" />
+        {compact ? t('tvf.status_negative_consumption_short') : t('tvf.status_negative_consumption')}
       </span>
     )
   }

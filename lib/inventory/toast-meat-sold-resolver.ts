@@ -995,7 +995,7 @@ export async function computeToastVsFridgeForIngredient(params: {
               'id, inventory_item_id, final_qty, adjusted_qty, calculated_qty, inventory_orders!inner(id, store_id, order_date, order_type, status, qb_invoice_number)'
             )
             .eq('inventory_item_id', params.inventoryItemId)
-            .eq('inventory_orders.order_type', 'daily')
+            .in('inventory_orders.order_type', ['daily', 'liquids'])
             .in('inventory_orders.status', ['sent', 'received'])
             .in('inventory_orders.store_id', targetStoreIds)
             .gte('inventory_orders.order_date', anchorLookbackStart)

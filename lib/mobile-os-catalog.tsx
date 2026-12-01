@@ -39,6 +39,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import {
+  ArrowRightLeft,
   BarChart3,
   Bell,
   Briefcase,
@@ -767,6 +768,21 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
             'bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400 border-amber-500/20',
           renderIcon: (size = 20) => <Package size={size} />,
           roles: ['admin', 'manager', 'supervisor'],
+        },
+        {
+          id: 'store_transfers',
+          title: t('items.store_transfers'),
+          shortTitle: compactShortTitle(t('items.store_transfers')),
+          description: t('home_hub.desc.store_transfers'),
+          path: '/inventory/transfers',
+          groupId: 'inventario',
+          appTileBg: 'bg-gradient-to-br from-indigo-500 to-violet-600',
+          iconColorClass:
+            'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400 border-indigo-500/20',
+          renderIcon: (size = 20) => <ArrowRightLeft size={size} />,
+          roles: ['admin', 'supervisor', 'manager', 'asistente'],
+          badgeType: 'new',
+          badgeLabel: 'NEW',
         },
         {
           id: 'uniforms_control',

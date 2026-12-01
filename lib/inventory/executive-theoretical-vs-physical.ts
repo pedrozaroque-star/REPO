@@ -44,6 +44,10 @@
  *        acotada a `eligibleItemIds` (~45 SKUs) sin `AUTO_CYCLE_V2`, y lookback histórico `[startDate - 28d, startDate - 5d]`
  *        restringido exclusivamente a `massBalanceItemIds` (~9 SKUs salsabar), reduciendo ~70% las filas transferidas.
  *     4) Aislamiento automático a 1 sucursal cuando `singleStore` consulta ventanas largas (`> 35` días) o rol `manager` local.
+ *   - [2026-12-01] Alineación forense de tramos y determinismo de consultas:
+ *     1) Desempates deterministas `.order('id', { ascending: true })` en paginación de `sales_daily_cache` e `inventory_orders`.
+ *     2) Celdas y filas `negative_consumption` calculan `theoUnits` / `theoCostStoreUsd` sobre su tramo físico real `(t0, t1]` (`stSpanTheoUnits`) en vez de la ventana del filtro.
+ *     3) `matchedSpanSalesUsd` usa el tramo modal (más frecuente) de carnes medidas cuando no hay Asada medida, evitando que un solo tramo 2d duplique ventas base.
  *   - [2026-11-25] Ronda 2 Calibración Forense Multimensual:
  *     1) Ancla canónica `resolveCanonicalTelescopingAnchor` (cubre viernes `-3d` en inicios de lunes), filtro de plantilla
  *        acotado a `order_type = 'daily'` (sin bolsas plásticas externas) e inclusión de llegadas `['daily', 'liquids']`.
@@ -215,6 +219,7 @@ export interface ExecutiveProductComparisonRow {
   relatedDishesEn: string
   hasMeasuredSpan: boolean
   measuredStoresCount: number
+  negativeStoresCount?: number
   spanDaysAvg: number
   anchorStart: string | null
   anchorEnd: string | null
@@ -276,6 +281,7 @@ export interface ExecutiveStoreComparisonRow {
   meatsEquivTacosDiff: number
   asadaRealOzPerTaco: number | null
   allMeasuredItemsCount: number
+  negativeItemsCount?: number
   allTheoCostStoreUsd: number
   allPhysicalCostStoreUsd: number
   allDiffCostStoreUsd: number
@@ -565,12 +571,14 @@ function evaluateHealthStatus(params: {
   hasMeasuredSpan: boolean
   diffPct: number | null
   isZeroExactMatch?: boolean
+  isNegativeConsumption?: boolean
 }): VarianceHealthStatus {
   return evaluateTvfStatusByPct(
     {
       hasMeasuredSpan: params.hasMeasuredSpan,
       diffPct: params.diffPct,
       isZeroExactMatch: params.isZeroExactMatch,
+      isNegativeConsumption: params.isNegativeConsumption,
     },
     TVF_STATUS_THRESHOLDS
   )
@@ -753,11 +761,12 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const salesRows = await fetchAllPaginated<any>((f, t) =>
     supabase
       .from('sales_daily_cache')
-      .select('store_id, business_date, net_sales, order_count')
+      .select('id, store_id, business_date, net_sales, order_count')
       .in('store_id', queriedStoreExternalIds)
       .gte('business_date', histLookbackStart)
       .lte('business_date', endDate)
       .order('business_date', { ascending: true })
+      .order('id', { ascending: true })
       .range(f, t)
   )
 
@@ -807,6 +816,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       .gte('order_date', histLookbackStart)
       .lte('order_date', endDate)
       .order('order_date', { ascending: true })
+      .order('id', { ascending: true })
       .range(f, t)
   )
 
@@ -1374,6 +1384,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
 
   const endWindowInstantMs = buildLAInstant(addDaysIso(endDate, 1), 5, 59).getTime()
   const storePrimaryMeatSpan = new Map<number, { t0: string; t1: string; spanDays: number; isAsada: boolean }>()
+  const storeMeatSpanCounts = new Map<number, Map<string, { t0: string; t1: string; spanDays: number; count: number }>>()
 
   // 6. Acumuladores por tienda para `storeRows`
   const storeMetricsMap = new Map<
@@ -1393,6 +1404,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       meatsEquivTacosDiff: number
       asadaRealOzPerTaco: number | null
       allMeasuredItemsCount: number
+      negativeItemsCount: number
       allTheoCostStoreUsd: number
       allPhysicalCostStoreUsd: number
       allDiffCostStoreUsd: number
@@ -1425,6 +1437,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       meatsEquivTacosDiff: 0,
       asadaRealOzPerTaco: null,
       allMeasuredItemsCount: 0,
+      negativeItemsCount: 0,
       allTheoCostStoreUsd: 0,
       allPhysicalCostStoreUsd: 0,
       allDiffCostStoreUsd: 0,
@@ -1596,6 +1609,17 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
 
     // Acumuladores para `selectedStores`
     let selMeasuredStores = 0
+    let selNegativeStores = 0
+    let selNegOpen = 0
+    let selNegArr = 0
+    let selNegTrans = 0
+    let selNegClose = 0
+    let selNegPhys = 0
+    let selNegTheoSpanUnits = 0
+    let selNegSpanDaysSum = 0
+    let selNegMinT0: string | null = null
+    let selNegMaxT1: string | null = null
+    const selNegInvs = new Set<string>()
     let selSpanDaysSum = 0
     let selMinT0: string | null = null
     let selMaxT1: string | null = null
@@ -1691,39 +1715,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
             refBagLbs
           : 0
         : openQty + arrivedQty + transNetQty - closeQty
-      if (rawPhysUsed < -0.01) {
-        // Anomalía de captura negativa: reportar como no medido honestamente para no distorsionar totales
-        perStoreBreakdown.push({
-          storeId: st.id,
-          storeName: st.name,
-          hasMeasuredSpan: false,
-          spanDays,
-          t0,
-          t1,
-          openingUnits: openQty,
-          arrivedUnits: round2(arrivedQty),
-          transferNetUnits: round2(transNetQty),
-          closingUnits: closeQty,
-          invoiceNumbers: stInvs,
-          theoUnits: round2(stWindowTheoUnits),
-          physicalUnits: null,
-          diffUnits: null,
-          diffUnitsPerDay: null,
-          diffPct: null,
-          theoCostStoreUsd: round2(stWindowTheoUnits * unitCostStoreUsd),
-          physicalCostStoreUsd: null,
-          diffCostStoreUsd: null,
-          diffCostBodegaUsd: null,
-          realOzPerTaco: null,
-          equivTacosDiff: null,
-          status: 'unmeasured',
-        })
-        continue
-      }
-
       const physUsed = Math.max(0, rawPhysUsed)
 
-      // Calcular esperado teórico o mediana histórica en exactamente `(t0, t1]`
+      // Calcular esperado teórico o mediana histórica en exactamente `(t0, t1]` (también para celdas negative_consumption)
       let stSpanTheoUnits = 0
       let stSpanCookedLbs = 0
       let stSpanRawLbs = 0
@@ -1809,6 +1803,52 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         }
       }
 
+      if (rawPhysUsed < -0.01) {
+        // Anomalía de consumo negativo (Ini + Bodega ± Traslados - Cierre < 0): separar estrictamente de "Sin Conteo"
+        // y conservar los números reales y el teórico POS del mismo tramo (t0, t1] sin contaminar totales monetarios.
+        const stMetNeg = storeMetricsMap.get(st.id)
+        if (stMetNeg) stMetNeg.negativeItemsCount += 1
+        if (isSelectedSt) {
+          selNegativeStores += 1
+          selNegSpanDaysSum += spanDays
+          selNegTheoSpanUnits += stSpanTheoUnits
+          selNegOpen += openQty
+          selNegArr += arrivedQty
+          selNegTrans += transNetQty
+          selNegClose += closeQty
+          selNegPhys += rawPhysUsed
+          if (!selNegMinT0 || t0 < selNegMinT0) selNegMinT0 = t0
+          if (!selNegMaxT1 || t1 > selNegMaxT1) selNegMaxT1 = t1
+          for (const tag of stInvs) selNegInvs.add(tag)
+        }
+        perStoreBreakdown.push({
+          storeId: st.id,
+          storeName: st.name,
+          hasMeasuredSpan: false,
+          spanDays,
+          t0,
+          t1,
+          openingUnits: round2(openQty),
+          arrivedUnits: round2(arrivedQty),
+          transferNetUnits: round2(transNetQty),
+          closingUnits: round2(closeQty),
+          invoiceNumbers: stInvs,
+          theoUnits: round2(stSpanTheoUnits),
+          physicalUnits: round2(rawPhysUsed),
+          diffUnits: null,
+          diffUnitsPerDay: null,
+          diffPct: null,
+          theoCostStoreUsd: round2(stSpanTheoUnits * unitCostStoreUsd),
+          physicalCostStoreUsd: null,
+          diffCostStoreUsd: null,
+          diffCostBodegaUsd: null,
+          realOzPerTaco: null,
+          equivTacosDiff: null,
+          status: 'negative_consumption',
+        })
+        continue
+      }
+
       const stDiffUnits = physUsed - stSpanTheoUnits
       const stDiffPct = stSpanTheoUnits > 0.05 ? (stDiffUnits / stSpanTheoUnits) * 100 : null
       const stTheoCostStore = stSpanTheoUnits * unitCostStoreUsd
@@ -1883,13 +1923,41 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         if (proteinKey === 'asada') {
           stMet.asadaRealOzPerTaco = stRealOzPerTaco
         }
-        const prevPrimary = storePrimaryMeatSpan.get(st.id)
-        if (
-          !prevPrimary ||
-          (proteinKey === 'asada' && !prevPrimary.isAsada) ||
-          (!prevPrimary.isAsada && spanDays > prevPrimary.spanDays)
-        ) {
-          storePrimaryMeatSpan.set(st.id, { t0, t1, spanDays, isAsada: proteinKey === 'asada' })
+        let spanBucketMap = storeMeatSpanCounts.get(st.id)
+        if (!spanBucketMap) {
+          spanBucketMap = new Map()
+          storeMeatSpanCounts.set(st.id, spanBucketMap)
+        }
+        const spanKey = `${t0}::${t1}`
+        const prevBucket = spanBucketMap.get(spanKey)
+        spanBucketMap.set(spanKey, { t0, t1, spanDays, count: (prevBucket?.count || 0) + 1 })
+
+        if (proteinKey === 'asada') {
+          storePrimaryMeatSpan.set(st.id, { t0, t1, spanDays, isAsada: true })
+        } else {
+          const prevPrimary = storePrimaryMeatSpan.get(st.id)
+          if (!prevPrimary || !prevPrimary.isAsada) {
+            // Elegir el tramo modal (más frecuente entre carnes medidas), desempatando por cercanía a windowDays
+            let best: { t0: string; t1: string; spanDays: number; count: number } | null = null
+            for (const cand of spanBucketMap.values()) {
+              if (
+                !best ||
+                cand.count > best.count ||
+                (cand.count === best.count &&
+                  Math.abs(cand.spanDays - windowDays) < Math.abs(best.spanDays - windowDays))
+              ) {
+                best = cand
+              }
+            }
+            if (best) {
+              storePrimaryMeatSpan.set(st.id, {
+                t0: best.t0,
+                t1: best.t1,
+                spanDays: best.spanDays,
+                isAsada: false,
+              })
+            }
+          }
         }
       }
 
@@ -1910,8 +1978,16 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     }
 
     const hasMeasured = selMeasuredStores > 0
-    const avgSpanDays = hasMeasured ? Math.max(1, round1(selSpanDaysSum / selMeasuredStores)) : windowDays
-    const effectiveTheoUnits = hasMeasured ? selTheoSpanUnits : selTheoWindowUnits
+    const avgSpanDays = hasMeasured
+      ? Math.max(1, round1(selSpanDaysSum / selMeasuredStores))
+      : selNegativeStores > 0
+        ? Math.max(1, round1(selNegSpanDaysSum / selNegativeStores))
+        : windowDays
+    const effectiveTheoUnits = hasMeasured
+      ? selTheoSpanUnits
+      : selNegativeStores > 0
+        ? selNegTheoSpanUnits
+        : selTheoWindowUnits
     const diffUnits = hasMeasured ? selPhysSpanUnits - selTheoSpanUnits : 0
     const diffUnitsPerDay = hasMeasured ? diffUnits / Math.max(1, avgSpanDays) : 0
     const diffPct = hasMeasured && selTheoSpanUnits > 0.05 ? (diffUnits / selTheoSpanUnits) * 100 : null
@@ -1949,10 +2025,12 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       }
     }
 
+    const isRowNegativeOnly = !hasMeasured && selNegativeStores > 0
     const rowStatus = evaluateHealthStatus({
       hasMeasuredSpan: hasMeasured,
       diffPct,
       isZeroExactMatch: selTheoSpanUnits <= 0.05 && selPhysSpanUnits <= 0.05,
+      isNegativeConsumption: isRowNegativeOnly,
     })
 
     let comparisonNoteEs = 'Sin segundo conteo físico en el periodo'
@@ -1969,12 +2047,21 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         comparisonNoteEs = `Diferencia: ${signBase} ${uMeta.baseMeasure} (${signDay}/día)`
         comparisonNoteEn = `Difference: ${signBase} ${uMeta.baseMeasure} (${signDay}/day)`
       }
+      if (selNegativeStores > 0) {
+        comparisonNoteEs += ` · ${selNegativeStores} tienda(s) con consumo negativo (revisar factura/conteo)`
+        comparisonNoteEn += ` · ${selNegativeStores} store(s) with negative usage (check invoice/count)`
+      }
+    } else if (isRowNegativeOnly) {
+      const negTransPart = Math.abs(selNegTrans) > 0.01 ? ` ${selNegTrans > 0 ? '+' : ''}${round1(selNegTrans)}` : ''
+      const formulaTxt = `(${round1(selNegOpen)} + ${round1(selNegArr)}${negTransPart} − ${round1(selNegClose)} = ${round1(selNegPhys)})`
+      comparisonNoteEs = `Consumo negativo ${formulaTxt}: falta factura QBO, traslado o error de captura`
+      comparisonNoteEn = `Negative usage ${formulaTxt}: missing QBO invoice, transfer, or count typo`
     }
 
     const related = buildRelatedDishesLabel(inv, proteinKey)
 
-    // Evitar filas completamente muertas (sin uso teórico ni físico ni llegadas)
-    if (!hasMeasured && effectiveTheoUnits < 0.01) continue
+    // Evitar filas completamente muertas (sin uso teórico ni físico ni llegadas ni anomalía negativa)
+    if (!hasMeasured && !isRowNegativeOnly && effectiveTheoUnits < 0.01) continue
 
     productRows.push({
       itemId,
@@ -1995,21 +2082,22 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       relatedDishesEn: related.en,
       hasMeasuredSpan: hasMeasured,
       measuredStoresCount: selMeasuredStores,
+      negativeStoresCount: selNegativeStores,
       spanDaysAvg: avgSpanDays,
-      anchorStart: selMinT0,
-      anchorEnd: selMaxT1,
-      openingUnits: round2(selOpen),
-      arrivedUnits: round2(selArr),
-      transferNetUnits: round2(selTrans),
-      closingUnits: round2(selClose),
-      invoiceNumbers: Array.from(selInvs).slice(0, 20),
+      anchorStart: hasMeasured ? selMinT0 : selNegMinT0,
+      anchorEnd: hasMeasured ? selMaxT1 : selNegMaxT1,
+      openingUnits: round2(hasMeasured ? selOpen : selNegOpen),
+      arrivedUnits: round2(hasMeasured ? selArr : selNegArr),
+      transferNetUnits: round2(hasMeasured ? selTrans : selNegTrans),
+      closingUnits: round2(hasMeasured ? selClose : selNegClose),
+      invoiceNumbers: Array.from(hasMeasured ? selInvs : selNegInvs).slice(0, 20),
       theoWindowUnits: round2(selTheoWindowUnits),
       theoUnits: round2(effectiveTheoUnits),
       theoBaseQty: round2(theoBaseQty),
       theoCookedLbs: proteinKey ? round2(selTheoSpanCookedLbs) : null,
       theoCostStoreUsd: round2(theoCostStore),
       theoCostBodegaUsd: round2(theoCostBodega),
-      physicalUnits: round2(selPhysSpanUnits),
+      physicalUnits: round2(hasMeasured ? selPhysSpanUnits : selNegPhys),
       physicalBaseQty: round2(physBaseQty),
       physicalCookedLbsEquiv: physCookedLbsEquiv,
       physicalCostStoreUsd: round2(physCostStore),
@@ -2102,6 +2190,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       hasMeasuredSpan: hasMeas,
       diffPct: allDiffPctRaw ?? meatsDiffPct,
       isZeroExactMatch: hasMeas && m.allTheoCostStoreUsd <= 1 && m.allPhysicalCostStoreUsd <= 1,
+      isNegativeConsumption: !hasMeas && m.negativeItemsCount > 0,
     })
 
     return {
@@ -2129,6 +2218,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       meatsEquivTacosDiff: Math.round(m.meatsEquivTacosDiff),
       asadaRealOzPerTaco: m.asadaRealOzPerTaco,
       allMeasuredItemsCount: m.allMeasuredItemsCount,
+      negativeItemsCount: m.negativeItemsCount,
       allTheoCostStoreUsd: round2(m.allTheoCostStoreUsd),
       allPhysicalCostStoreUsd: round2(m.allPhysicalCostStoreUsd),
       allDiffCostStoreUsd: round2(m.allDiffCostStoreUsd),

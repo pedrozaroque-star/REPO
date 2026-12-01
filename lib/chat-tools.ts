@@ -563,6 +563,19 @@ export const TOOL_DECLARATIONS = [
     }
   },
   {
+    name: 'query_store_transfers',
+    description: 'Consultar el registro de Traslados de Mercancía entre Sucursales (/inventory/transfers, public.inventory_store_transfers): vales multi-producto, folios TR-*, pendientes por confirmar, confirmados, rechazados, quién transportó y balance contable inter-sucursal en USD (Precio Tienda).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        store_name: { type: 'STRING', description: 'Nombre o número opcional de la sucursal (ej. "Lynwood", "Santa Ana", "14")' },
+        status: { type: 'STRING', description: 'Filtro opcional de estado: "pending", "confirmed", "rejected" o "all" (por defecto "all")' },
+        start_date: { type: 'STRING', description: 'Fecha inicial YYYY-MM-DD (por defecto últimos 30 días)' },
+        end_date: { type: 'STRING', description: 'Fecha final YYYY-MM-DD (por defecto hoy)' }
+      }
+    }
+  },
+  {
     name: 'query_viele_orders',
     description: 'Consultar órdenes de compra, números de confirmación Sage 100 (Wxxxxxx), facturas gemelas (sodas e insumos generales), cantidades, totales y estado de conciliación. No afirmar que una orden está confirmada si su status es reconciliation_required.',
     parameters: {
@@ -741,6 +754,7 @@ export async function executeTool(name: string, rawArgs: any, viewerUser?: any):
 
     switch (name) {
       case 'query_maintenance_logs': return await queryMaintenanceLogs(args)
+      case 'query_store_transfers': return await queryStoreTransfersTool(args)
       case 'query_viele_orders': return await queryVieleOrders(args)
       case 'query_pnl_consolidated': return await queryPnlConsolidatedTool(args)
       case 'query_portion_control_alerts': return await queryPortionControlAlertsTool(args)
@@ -5095,3 +5109,105 @@ async function getKoreDrivethruSimulationsTool(args: any, viewerUser?: any): Pro
     return `Error consultando simulaciones Kore Drive-Thru: ${e.message}`;
   }
 }
+
+async function queryStoreTransfersTool(args: any): Promise<string> {
+  try {
+    const supabase = supabaseAdmin
+    const todayStr = getBusinessDateLA()
+    const startDate = String(args?.start_date || addDaysIso(todayStr, -30)).trim()
+    const endDate = String(args?.end_date || todayStr).trim()
+    const statusFilter = String(args?.status || 'all').trim().toLowerCase()
+    const storeFilterRaw = String(args?.store_name || '').trim().toLowerCase()
+
+    const { data: storesData } = await supabase
+      .from('stores')
+      .select('id, name')
+      .order('id', { ascending: true })
+    const storeMap = new Map<number, string>()
+    let filterStoreId: number | null = null
+    for (const st of storesData || []) {
+      const id = Number(st.id)
+      const name = String(st.name || `#${id}`)
+      storeMap.set(id, name)
+      if (storeFilterRaw && !filterStoreId) {
+        if (String(id) === storeFilterRaw || name.toLowerCase().includes(storeFilterRaw)) {
+          filterStoreId = id
+        }
+      }
+    }
+
+    let q = supabase
+      .from('inventory_store_transfers')
+      .select(
+        'id, transfer_group_id, folio_code, transfer_date, from_store_id, to_store_id, inventory_item_id, quantity, unit_cost_usd, reason, carrier_name, status, notes, created_by_name, confirmed_by_name, item:inventory_items!inventory_store_transfers_inventory_item_id_fkey(name, sku)'
+      )
+      .gte('transfer_date', startDate)
+      .lte('transfer_date', endDate)
+      .order('transfer_date', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(200)
+
+    if (filterStoreId) {
+      q = q.or(`from_store_id.eq.${filterStoreId},to_store_id.eq.${filterStoreId}`)
+    }
+    if (statusFilter === 'pending' || statusFilter === 'confirmed' || statusFilter === 'rejected') {
+      q = q.eq('status', statusFilter)
+    }
+
+    const { data: rows, error } = await q
+    if (error) return `Error consultando traslados entre sucursales: ${error.message}`
+
+    const list = rows || []
+    if (list.length === 0) {
+      return `⇄ **Traslados de Mercancía (${startDate} a ${endDate})**: No hay traslados registrados${filterStoreId ? ` para #${filterStoreId} ${storeMap.get(filterStoreId) || ''}` : ''}${statusFilter !== 'all' ? ` con estado ${statusFilter}` : ''}.`
+    }
+
+    let pendingCount = 0
+    let confirmedUsd = 0
+    const pairUsd = new Map<string, number>()
+    const groupLines = new Map<string, any[]>()
+
+    for (const r of list) {
+      const gid = String(r.transfer_group_id || r.id)
+      const arr = groupLines.get(gid) || []
+      arr.push(r)
+      groupLines.set(gid, arr)
+      const lineUsd = Number(r.quantity || 0) * Number(r.unit_cost_usd || 0)
+      if (r.status === 'pending') pendingCount += 1
+      if (r.status === 'confirmed') {
+        confirmedUsd += lineUsd
+        const pk = `#${r.from_store_id} ${storeMap.get(Number(r.from_store_id)) || ''} → #${r.to_store_id} ${storeMap.get(Number(r.to_store_id)) || ''}`
+        pairUsd.set(pk, (pairUsd.get(pk) || 0) + lineUsd)
+      }
+    }
+
+    let out = `⇄ **Traslados de Mercancía entre Sucursales (${startDate} a ${endDate}) — /inventory/transfers**\n`
+    out += `• **Vales**: ${groupLines.size} | **Líneas**: ${list.length} | **Pendientes**: ${pendingCount} | **Valor Confirmado (USD Tienda)**: $${confirmedUsd.toFixed(2)}\n`
+
+    if (pairUsd.size > 0) {
+      out += `\n### 💰 Balance Confirmado por Ruta (Origen → Destino):\n`
+      for (const [route, usd] of Array.from(pairUsd.entries()).sort((a, b) => b[1] - a[1]).slice(0, 10)) {
+        out += `- ${route}: **$${usd.toFixed(2)} USD**\n`
+      }
+    }
+
+    out += `\n### 📋 Vales Recientes:\n`
+    for (const [, vRows] of Array.from(groupLines.entries()).slice(0, 15)) {
+      const f = vRows[0]
+      const fromName = `#${f.from_store_id} ${storeMap.get(Number(f.from_store_id)) || ''}`.trim()
+      const toName = `#${f.to_store_id} ${storeMap.get(Number(f.to_store_id)) || ''}`.trim()
+      const vTotal = vRows.reduce((s: number, r: any) => s + Number(r.quantity || 0) * Number(r.unit_cost_usd || 0), 0)
+      const itemsSummary = vRows
+        .map((r: any) => {
+          const itObj = Array.isArray(r.item) ? r.item[0] : r.item
+          return `${r.quantity}× ${itObj?.name || r.inventory_item_id}`
+        })
+        .join(', ')
+      out += `- **${f.folio_code || f.id.slice(0, 8)}** (${f.transfer_date}) | ${fromName} → ${toName} | **${f.status.toUpperCase()}** | $${vTotal.toFixed(2)} | ${itemsSummary}${f.carrier_name ? ` | Chofer: ${f.carrier_name}` : ''}\n`
+    }
+    return out
+  } catch (e: any) {
+    return `Error consultando traslados de mercancía: ${e.message}`
+  }
+}
+
