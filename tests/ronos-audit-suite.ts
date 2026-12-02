@@ -39,7 +39,14 @@ import path from 'path'
 dotenv.config({ path: path.resolve(process.cwd(), '.env.local') })
 
 import jwt from 'jsonwebtoken'
-import { verifyAdminAuth, verifyAuthToken, getJwtSecret, getCronSecret } from '../lib/auth-server'
+import {
+  activeUserStatusCache,
+  getCronSecret,
+  getJwtSecret,
+  invalidateActiveUserStatusCache,
+  verifyAdminAuth,
+  verifyAuthToken,
+} from '../lib/auth-server'
 import { POST as loginPost } from '../app/api/login/route'
 import { GET as punchesGet } from '../app/api/ronos/punches/route'
 import { GET as syncGet, POST as syncPost } from '../app/api/ronos/sync/route'
@@ -111,10 +118,23 @@ function assert(condition: boolean, suiteKey: keyof typeof stats, name: string, 
 // Token helper para pruebas de seguridad
 const TEST_JWT_SECRET = 'ronos-audit-suite-unified-jwt-secret-2026'
 
-function createTestToken(role: string, email = 'user@tacosgavilan.com'): string {
+interface SyntheticAuthFixture {
+  sub: string
+  role: string
+  email: string
+}
+
+const SYNTHETIC_AUTH_FIXTURES: ReadonlyArray<SyntheticAuthFixture> = [
+  { sub: 'test-ronos-suite-admin', role: 'admin', email: 'ronos-suite-admin@tacosgavilan.com' },
+  { sub: 'test-ronos-suite-employee', role: 'employee', email: 'ronos-suite-employee@tacosgavilan.com' },
+  { sub: 'test-ronos-suite-manager', role: 'manager', email: 'ronos-suite-manager@tacosgavilan.com' },
+  { sub: 'test-ronos-suite-user', role: 'user', email: 'ronos-suite-user@tacosgavilan.com' },
+]
+
+function createTestToken(role: string, email = 'user@tacosgavilan.com', sub = `test-ronos-suite-${role}`): string {
   return jwt.sign(
     {
-      sub: 'test-user-unified-suite',
+      sub,
       aud: 'authenticated',
       role: 'authenticated',
       email,
@@ -126,9 +146,22 @@ function createTestToken(role: string, email = 'user@tacosgavilan.com'): string 
   )
 }
 
-const adminToken = createTestToken('admin', 'carlos@tacosgavilan.com')
-const employeeToken = createTestToken('employee', 'colaborador@tacosgavilan.com')
-const managerToken = createTestToken('manager', 'gerente@tacosgavilan.com')
+function seedSyntheticAuthCache(): void {
+  const expiresAt = Date.now() + 5 * 60 * 1000
+  for (const fixture of SYNTHETIC_AUTH_FIXTURES) {
+    const entry = {
+      isActive: true,
+      role: fixture.role,
+      expiresAt,
+    }
+    activeUserStatusCache.set(`id:${fixture.sub}`, entry)
+    activeUserStatusCache.set(`email:${fixture.email.toLowerCase()}`, entry)
+  }
+}
+
+const adminToken = createTestToken('admin', 'ronos-suite-admin@tacosgavilan.com', 'test-ronos-suite-admin')
+const employeeToken = createTestToken('employee', 'ronos-suite-employee@tacosgavilan.com', 'test-ronos-suite-employee')
+const managerToken = createTestToken('manager', 'ronos-suite-manager@tacosgavilan.com', 'test-ronos-suite-manager')
 
 function authHeader(token: string): HeadersInit {
   return {
@@ -182,6 +215,8 @@ async function runGlobalRonosAuditSuite() {
 
     // Restaurar JWT secret de prueba para las validaciones subsecuentes
     process.env.JWT_SECRET = TEST_JWT_SECRET
+    // Sembrar fixtures sintéticos en activeUserStatusCache para probar verifyAdminAuthAsync fail-closed
+    seedSyntheticAuthCache()
 
     // 1.3 Validación de Tokens y Roles en auth-server
     const reqNoToken = new Request('http://localhost/test')
@@ -458,7 +493,8 @@ async function runGlobalRonosAuditSuite() {
       '/api/ronos/notify-violation POST: Servidor rechaza datos inventados sin violación comprobada'
     )
 
-    // Restaurar entorno
+    // Restaurar entorno y limpiar caché sintética de Sección 1
+    invalidateActiveUserStatusCache()
     if (originalJwtSecret) process.env.JWT_SECRET = originalJwtSecret
     if (originalSupabaseJwtSecret) process.env.SUPABASE_JWT_SECRET = originalSupabaseJwtSecret
     if (originalCronSecret) process.env.CRON_SECRET = originalCronSecret
@@ -1029,7 +1065,8 @@ async function runGlobalRonosAuditSuite() {
     }
 
   } finally {
-    // Restaurar siempre variables de entorno originales al terminar
+    // Restaurar siempre variables de entorno originales y limpiar caché sintética al terminar
+    invalidateActiveUserStatusCache()
     if (originalJwtSecret) process.env.JWT_SECRET = originalJwtSecret
     if (originalSupabaseJwtSecret) process.env.SUPABASE_JWT_SECRET = originalSupabaseJwtSecret
     if (originalCronSecret) process.env.CRON_SECRET = originalCronSecret

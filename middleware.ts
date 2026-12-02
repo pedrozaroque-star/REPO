@@ -34,13 +34,11 @@ const PUBLIC_ROUTES = [
   '/app/support',
   '/app/delete-account',
   '/clientes',
-  '/gavilan-pos',
   '/evaluacion/kiosk',
   '/feedback-publico',
   '/mantenimiento/registro',
   '/tv',
   '/t/',
-  '/order-ready-board',
   '/tablet',
   '/admin/blindaje-delivery/empaque',
   '/training/portal'

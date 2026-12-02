@@ -3,7 +3,7 @@ import { verifyStaffAuth } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 
 export async function GET(request: NextRequest) {
-    const auth = verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
+    const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
     if (!auth.authorized) return auth.response!
 
     return NextResponse.json(
@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-    const auth = verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
+    const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
     if (!auth.authorized) return auth.response!
 
     const body = await request.json().catch(() => ({}))

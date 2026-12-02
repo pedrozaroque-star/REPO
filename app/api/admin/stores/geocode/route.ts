@@ -13,7 +13,7 @@ import { NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
 export async function GET(request: Request) {
-  const auth = verifyStaffAuth(request, { allowCron: false })
+  const auth = await verifyStaffAuth(request, { allowCron: false })
   if (!auth.authorized) return auth.response!
 
   try {

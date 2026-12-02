@@ -23,7 +23,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
-import { verifyAuthToken, getCronSecret } from '@/lib/auth-server'
+import { verifyAuthTokenAsync, getCronSecret } from '@/lib/auth-server'
 import { sendMaintenanceServiceEmail } from '@/lib/maintenance-email'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 
@@ -111,10 +111,10 @@ function sanitizeTimePST(input: unknown, fallbackToNow = true): string | null {
  * Verifica que la petición provenga de un usuario autenticado con rol autorizado
  * (mediante cookie 'teg_token' o header 'Authorization: Bearer ...') o de un job interno con CRON_SECRET.
  */
-function verifyMaintenanceAuth(
+async function verifyMaintenanceAuth(
   request: NextRequest,
   requireAdminOrSupervisor = false
-): { authorized: boolean; error?: string; status?: number } {
+): Promise<{ authorized: boolean; error?: string; status?: number }> {
   const authHeader = request.headers.get('authorization') || request.headers.get('Authorization')
   const cookieHeader = request.headers.get('cookie') || ''
   const cronHeader = request.headers.get('x-cron-auth') || authHeader
@@ -136,7 +136,7 @@ function verifyMaintenanceAuth(
     }
   }
 
-  const decoded = verifyAuthToken(token)
+  const decoded = await verifyAuthTokenAsync(token, { req: request })
   if (!decoded) {
     return {
       authorized: false,
@@ -879,7 +879,7 @@ export async function GET(request: NextRequest) {
       })
     }
 
-    const auth = verifyMaintenanceAuth(request, false)
+    const auth = await verifyMaintenanceAuth(request, false)
     if (!auth.authorized) {
       return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 })
     }
@@ -1303,7 +1303,7 @@ export async function POST(request: NextRequest) {
 // ============================================================================
 export async function PATCH(request: NextRequest) {
   try {
-    const auth = verifyMaintenanceAuth(request, false)
+    const auth = await verifyMaintenanceAuth(request, false)
     if (!auth.authorized) {
       return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 })
     }
@@ -1411,7 +1411,7 @@ export async function PATCH(request: NextRequest) {
 // ============================================================================
 export async function DELETE(request: NextRequest) {
   try {
-    const auth = verifyMaintenanceAuth(request, true)
+    const auth = await verifyMaintenanceAuth(request, true)
     if (!auth.authorized) {
       return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 })
     }

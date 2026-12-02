@@ -476,7 +476,13 @@ export async function upsertDeviceAndAccessLog(params: {
   eventType?: DeviceAccessEventType
   forceNewSessionKey?: string | null
   hardwareOverride?: PassiveHardwareOverride | null
-}): Promise<{ ok: boolean; deviceId?: string; deviceUid?: string; logId?: number }> {
+}): Promise<{
+  ok: boolean
+  deviceId?: string
+  deviceUid?: string
+  logId?: number
+  lastLoginAt?: string | null
+}> {
   const { request, telemetry, actor, hardwareOverride } = params
   const net = extractRequestNetworkMeta(request)
   const now = new Date()
@@ -674,10 +680,10 @@ export async function upsertDeviceAndAccessLog(params: {
 
   const prevExtra =
     existingDevice?.extra_specs && typeof existingDevice.extra_specs === 'object'
-      ? (existingDevice.extra_specs as Record<string, any>)
+      ? (existingDevice.extra_specs as Record<string, unknown>)
       : {}
 
-  const nextExtra: Record<string, any> = {
+  const nextExtra: Record<string, unknown> = {
     ...prevExtra,
     ...(typeof telemetry?.cookiesEnabled === 'boolean' ? { cookies_enabled: telemetry.cookiesEnabled } : {}),
     ...(typeof telemetry?.isOnline === 'boolean' ? { browser_online: telemetry.isOnline } : {}),
@@ -712,7 +718,7 @@ export async function upsertDeviceAndAccessLog(params: {
   const finalCpuArch = overrideCpuArch || mergedEnv.cpuArchitecture
   const cleanCustomLabelIfNew = sanitizeCleanString(hardwareOverride?.customLabelIfNew, 80)
 
-  const deviceUpsertPayload: Record<string, any> = {
+  const deviceUpsertPayload: Record<string, unknown> = {
     device_uid: deviceUid,
     fingerprint_hash: fingerprintHash,
     device_category: finalCategory,
@@ -802,7 +808,7 @@ export async function upsertDeviceAndAccessLog(params: {
     ? effectiveUserType
     : ((existingLog?.user_type as DeviceUserType) || 'guest')
 
-  const logUpsertPayload: Record<string, any> = {
+  const logUpsertPayload: Record<string, unknown> = {
     device_id: savedDevice.id,
     device_uid: savedDevice.device_uid,
     session_key: sessionKey,
@@ -860,7 +866,17 @@ export async function upsertDeviceAndAccessLog(params: {
     deviceId: savedDevice.id,
     deviceUid: savedDevice.device_uid,
     logId: savedLog?.id,
+    lastLoginAt: (deviceUpsertPayload.last_login_at as string | null) ?? null,
   }
+}
+
+function getErrorMessage(err: unknown): string | null {
+  if (err instanceof Error && err.message) return err.message
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg
+  }
+  return null
 }
 
 /**
@@ -887,8 +903,11 @@ export async function recordServerLoginEvent(
       actor: options.actor,
       eventType: options.eventType,
     })
-  } catch (err: any) {
-    console.warn('⚠️ [device-telemetry] Error no bloqueante registrando login:', err?.message || err)
+  } catch (err: unknown) {
+    console.warn(
+      '⚠️ [device-telemetry] Error no bloqueante registrando login:',
+      getErrorMessage(err) || err
+    )
   }
 }
 
@@ -984,10 +1003,10 @@ export async function mirrorPassiveStoreDevice(
       deviceUid: res.deviceUid,
       logId: res.logId,
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.warn(
       '⚠️ [device-telemetry] Error no bloqueante en mirrorPassiveStoreDevice:',
-      err?.message || err
+      getErrorMessage(err) || err
     )
     return { mirrored: false, skippedReason: 'error' }
   }

@@ -190,7 +190,7 @@ async function authorizePosAction(
         ? ['admin', 'administrador', 'supervisor', 'manager', 'gerente', 'general_manager']
         : undefined
 
-    const auth = verifyStaffAuth(req, {
+    const auth = await verifyStaffAuth(req, {
         allowCron: false,
         allowEmployee: !requiresNonEmployeeStaff,
         allowedRoles,
@@ -436,7 +436,7 @@ function inferPrepStation(groupName: string, itemName: string): 'PARRILLA' | 'LI
 
 export async function GET(req: NextRequest) {
     try {
-        const staffAuth = verifyStaffAuth(req, { allowCron: false })
+        const staffAuth = await verifyStaffAuth(req, { allowCron: false })
         const isStaffAuthenticated = staffAuth.authorized
         const supabase = await getSupabaseAdminClient()
         const currentBusinessDate = getCurrentGavilanBusinessDate()
@@ -1843,7 +1843,7 @@ export async function POST(req: NextRequest) {
         }
 
         if (action === 'SYNC_OFFLINE_OUTBOX') {
-            const baseAuth = verifyStaffAuth(req, { allowCron: false, allowEmployee: true })
+            const baseAuth = await verifyStaffAuth(req, { allowCron: false, allowEmployee: true })
             if (!baseAuth.authorized) {
                 return NextResponse.json(
                     { ok: false, error: baseAuth.error || 'No autenticado' },

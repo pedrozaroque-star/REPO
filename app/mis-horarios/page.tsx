@@ -17,6 +17,7 @@ import { useLanguage } from '@/lib/i18n'
 import { ShiftPool } from '@/components/self-schedule/ShiftPool'
 import { ClaimModal } from '@/components/self-schedule/ClaimModal'
 import { supabase } from '@/lib/supabase'
+import { clearEmployeeOnlyAuthSession } from '@/lib/tablet-cache-cleaner'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { startOfWeek, addWeeks, addDays, format } from 'date-fns'
 import { es, enUS } from 'date-fns/locale'
@@ -95,9 +96,7 @@ export default function MisHorariosPage() {
         // Check token expiration
         if (isTokenExpired(token)) {
             console.log('⏰ Session expired - redirecting to login')
-            localStorage.removeItem('teg_token')
-            localStorage.removeItem('teg_user')
-            localStorage.removeItem('teg_user_name')
+            clearEmployeeOnlyAuthSession()
             router.replace('/login') // Use replace to prevent back navigation
             return
         }
@@ -147,9 +146,7 @@ export default function MisHorariosPage() {
             const token = localStorage.getItem('teg_token')
             if (!token || isTokenExpired(token)) {
                 console.log('⏰ Session expired during use - forcing logout')
-                localStorage.removeItem('teg_token')
-                localStorage.removeItem('teg_user')
-                localStorage.removeItem('teg_user_name')
+                clearEmployeeOnlyAuthSession()
                 setIsAuthed(false)
                 router.replace('/login')
             }
@@ -515,9 +512,8 @@ export default function MisHorariosPage() {
                             {/* Logout button */}
                             <button
                                 onClick={() => {
-                                    localStorage.removeItem('teg_token')
-                                    localStorage.removeItem('teg_user')
-                                    router.push('/login')
+                                    clearEmployeeOnlyAuthSession()
+                                    router.replace('/login')
                                 }}
                                 className="px-3 py-2 text-sm font-medium text-red-600 hover:text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20 rounded-lg transition-colors flex items-center gap-1"
                                 title={language === 'es' ? 'Cerrar Sesión' : 'Logout'}

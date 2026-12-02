@@ -27,6 +27,7 @@
  * - OPTIMIZACIÓN CACHE RAM (2026-11-19): Caché en memoria de 15 min para lookups de `stores` (`id`, `code`, `external_id`) en `authorizeStoreScope` y `resolveCachedStore`, con deduplicación in-flight, refresco acotado ante misses (cooldown 60s), cero envenenamiento ante errores y preservación exacta de semántica de autorización.
  * - ENDURECIMIENTO AUTH CORE (2026-11-21): Ventana máxima de gracia acotada a 14 días (`MAX_EXPIRED_GRACE_MS`) para tabletas 24/7, validación de `public.users.is_active` con caché TTL 60s (`activeUserStatusCache`, máx 1,000 entradas), comparación en tiempo constante (`safeTimingEqual`) para `CRON_SECRET`, bloqueo de auto-mint `internal-cron` en producción/Vercel y rate limiter reutilizable (`checkRateLimit`).
  * - AISLAMIENTO ROL BASECAMP (2026-11-21): Defensa en profundidad para `role === 'basecamp'` en `verifyStaffAuth` y `authorizeStoreScope` (`HTTP 403`).
+ * - REVOCACIÓN CRIPTOGRÁFICA DE SESIONES Y BLOQUEO DE DISPOSITIVOS (2026-12-02): Valida `users.sessions_revoked_after` (sin queries extra, proyectado en `fetchActiveStaffStatusFromDb`) y caché RAM `revokedDevicesCache` (TTL 30s, single-flight, índice parcial `idx_system_devices_revocation`) contra `system_devices.force_logout_after` e `is_blocked`.
  */
 
 import crypto from 'crypto'
@@ -34,10 +35,14 @@ import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
 import jwt from 'jsonwebtoken'
 import { getSupabaseAdminClient } from '@/lib/supabase'
+import { DEVICE_UID_COOKIE_NAME, sanitizeDeviceUid } from '@/lib/device-telemetry'
 
 export const MAX_EXPIRED_GRACE_MS = 14 * 24 * 60 * 60 * 1000 // 14 días máx de gracia para tabletas 24/7
 const ACTIVE_USER_CACHE_TTL_MS = 60 * 1000 // 60 segundos
 const ACTIVE_USER_CACHE_MAX_ENTRIES = 1_000
+const REVOKED_DEVICES_CACHE_TTL_MS = 30 * 1000 // 30 segundos (índice parcial idx_system_devices_revocation)
+const REVOKED_DEVICES_QUERY_LIMIT = 1_000
+const REVOKED_DEVICES_FORCE_LOGOUT_WINDOW_DAYS = 60
 const RATE_LIMIT_MAX_ENTRIES = 5_000
 
 export interface ActiveUserCacheEntry {
@@ -45,11 +50,91 @@ export interface ActiveUserCacheEntry {
   role: string
   storeId?: string | number
   storeScope?: any
+  sessionsRevokedAfterMs?: number
   expiresAt: number
+}
+
+export interface RevokedDeviceCacheEntry {
+  forceLogoutAfterMs: number | null
+  isBlocked: boolean
+}
+
+interface RevokedDevicesSnapshot {
+  fetchedAt: number
+  byUid: Map<string, RevokedDeviceCacheEntry>
+}
+
+export interface DeviceRevocationStatus {
+  revoked: boolean
+  blocked: boolean
+  hasForceLogout?: boolean
+  forceLogoutAfterMs?: number | null
+  reason?: 'device_blocked' | 'session_revoked'
+}
+
+export interface TokenIssuedAtInfo {
+  iatMs: number
+  hasMs: boolean
+}
+
+/**
+ * Extrae el timestamp de emisión de un JWT priorizando `iat_ms` (precisión de milisegundos,
+ * emitido por `/api/login`, Google SSO y `/api/auth/refresh`) y haciendo fallback a `iat * 1000`.
+ */
+export function extractTokenIssuedAtInfo(
+  decoded: { iat_ms?: unknown; iat?: unknown } | null | undefined
+): TokenIssuedAtInfo {
+  if (!decoded) return { iatMs: 0, hasMs: false }
+  if (typeof decoded.iat_ms === 'number' && Number.isFinite(decoded.iat_ms) && decoded.iat_ms > 0) {
+    return { iatMs: decoded.iat_ms, hasMs: true }
+  }
+  if (typeof decoded.iat === 'number' && Number.isFinite(decoded.iat) && decoded.iat > 0) {
+    return { iatMs: decoded.iat * 1000, hasMs: false }
+  }
+  return { iatMs: 0, hasMs: false }
+}
+
+/**
+ * Compara si un JWT precede a una marca de revocación (`force_logout_after` o `sessions_revoked_after`).
+ * - Si el token incluye `iat_ms`, compara con precisión exacta de milisegundos (soporta revocación y
+ *   re-login dentro del mismo segundo sin falsos positivos ni falsos negativos).
+ * - Para JWTs legados sin `iat_ms` (solo `iat` en segundos enteros), trunca `revokedAfterMs` al piso
+ *   del segundo entero para que un re-login inmediato dentro del mismo segundo no sea rechazado por error.
+ */
+export function isTokenRevokedByTimestamp(
+  tokenIatMs: number,
+  revokedAfterMs: number | null | undefined,
+  hasMillisecondPrecision = false
+): boolean {
+  if (revokedAfterMs === null || revokedAfterMs === undefined || !Number.isFinite(revokedAfterMs)) {
+    return false
+  }
+  if (!Number.isFinite(tokenIatMs)) return true
+  if (hasMillisecondPrecision) {
+    return tokenIatMs < revokedAfterMs
+  }
+  const revokedAfterSecMs = Math.floor(revokedAfterMs / 1000) * 1000
+  return tokenIatMs < revokedAfterSecMs
 }
 
 export const activeUserStatusCache = new Map<string, ActiveUserCacheEntry>()
 const inflightStaffLookups = new Map<string, Promise<ActiveUserCacheEntry | null>>()
+
+interface RevokedDevicesGlobalState {
+  cache: RevokedDevicesSnapshot | null
+  inflight: Promise<RevokedDevicesSnapshot | null> | null
+  version: number
+}
+
+const REVOKED_DEVICES_GLOBAL_KEY = '__tegRevokedDevicesCacheState_v1'
+const revokedDevicesGlobalHost = globalThis as unknown as Record<string, RevokedDevicesGlobalState | undefined>
+const revokedDevicesState: RevokedDevicesGlobalState =
+  revokedDevicesGlobalHost[REVOKED_DEVICES_GLOBAL_KEY] ||
+  (revokedDevicesGlobalHost[REVOKED_DEVICES_GLOBAL_KEY] = {
+    cache: null,
+    inflight: null,
+    version: 0,
+  })
 
 interface RateLimitEntry {
   count: number
@@ -191,6 +276,366 @@ function safeDecodeCookie(raw: string): string {
   }
 }
 
+/**
+ * Invalida la caché RAM de dispositivos revocados/bloqueados (usado en pruebas o reseteos).
+ * Para mutaciones en producción preferir `applyRevokedDeviceMutationToCache` + `refreshRevokedDevicesCacheNow`
+ * para jamás dejar la caché en `null`.
+ */
+export function invalidateRevokedDevicesCache(): void {
+  revokedDevicesState.version += 1
+  revokedDevicesState.cache = null
+  revokedDevicesState.inflight = null
+}
+
+/**
+ * Aplica de forma síncrona e inmediata cambios de revocación/bloqueo sobre la caché RAM viva
+ * para eliminar cualquier ventana fail-open tras ejecutar `/api/admin/devices/revoke`.
+ */
+export function applyRevokedDeviceMutationToCache(
+  entries: Array<{
+    deviceUid: string
+    forceLogoutAfterMs?: number | null
+    isBlocked?: boolean
+    remove?: boolean
+  }>
+): void {
+  if (!entries || entries.length === 0) return
+  if (!revokedDevicesState.cache) {
+    revokedDevicesState.cache = { fetchedAt: 0, byUid: new Map() }
+  }
+  const map = revokedDevicesState.cache.byUid
+  for (const item of entries) {
+    const uid = sanitizeDeviceUid(item.deviceUid)
+    if (!uid) continue
+    if (item.remove) {
+      map.delete(uid)
+      continue
+    }
+    const prev = map.get(uid)
+    const nextIsBlocked = item.isBlocked !== undefined ? item.isBlocked : (prev?.isBlocked ?? false)
+    const nextForceMs =
+      item.forceLogoutAfterMs !== undefined
+        ? item.forceLogoutAfterMs
+        : (prev?.forceLogoutAfterMs ?? null)
+    if (nextIsBlocked || nextForceMs !== null) {
+      map.set(uid, { forceLogoutAfterMs: nextForceMs, isBlocked: nextIsBlocked })
+    } else {
+      map.delete(uid)
+    }
+  }
+}
+
+/**
+ * Refresca de inmediato la caché RAM de dispositivos revocados/bloqueados contra Supabase
+ * sin vaciarla a `null` mientras termina la consulta.
+ */
+export async function refreshRevokedDevicesCacheNow(): Promise<void> {
+  revokedDevicesState.version += 1
+  revokedDevicesState.inflight = null
+  await loadRevokedDevicesSnapshot(true)
+}
+
+/**
+ * Actualiza en RAM la marca `sessions_revoked_after` de un usuario inmediatamente después
+ * de revocarlo (sin esperar al vencimiento de 60s de `activeUserStatusCache`).
+ */
+export function applyUserSessionRevocationToCache(
+  userId?: string | number | null,
+  email?: string | null,
+  revokedAfterMs?: number
+): void {
+  const keys: string[] = []
+  if (userId !== undefined && userId !== null && String(userId).trim()) {
+    keys.push(`id:${String(userId).trim()}`)
+  }
+  if (email && String(email).trim()) {
+    keys.push(`email:${String(email).trim().toLowerCase()}`)
+  }
+  for (const key of keys) {
+    const existing = activeUserStatusCache.get(key)
+    if (existing && typeof revokedAfterMs === 'number' && Number.isFinite(revokedAfterMs)) {
+      activeUserStatusCache.set(key, {
+        ...existing,
+        sessionsRevokedAfterMs: Math.max(existing.sessionsRevokedAfterMs ?? 0, revokedAfterMs),
+        expiresAt: Date.now() + ACTIVE_USER_CACHE_TTL_MS,
+      })
+    } else {
+      activeUserStatusCache.delete(key)
+    }
+  }
+}
+
+/**
+ * Extrae el `device_uid` de la petición priorizando el header `x-teg-device-uid` y luego
+ * la cookie `teg_device_id`.
+ */
+export function extractDeviceUidFromRequest(req?: Request): string | null {
+  if (!req) return null
+  const headerUid = sanitizeDeviceUid(req.headers.get('x-teg-device-uid'))
+  if (headerUid) return headerUid
+  const cookieHeader = req.headers.get('cookie') || req.headers.get('Cookie') || ''
+  if (!cookieHeader) return null
+  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${DEVICE_UID_COOKIE_NAME}=([^;]+)`))
+  if (!match?.[1]) return null
+  return sanitizeDeviceUid(safeDecodeCookie(match[1].trim()))
+}
+
+/**
+ * Resuelve el `device_uid` combinando `extractDeviceUidFromRequest(req)` y el cookie store de Next.js.
+ */
+export async function resolveDeviceUidFromRequestOrCookies(req?: Request): Promise<string | null> {
+  const fromReq = extractDeviceUidFromRequest(req)
+  if (fromReq) return fromReq
+  try {
+    const cookieStore = await cookies()
+    return sanitizeDeviceUid(cookieStore.get(DEVICE_UID_COOKIE_NAME)?.value)
+  } catch {
+    return null
+  }
+}
+
+function evaluateDeviceRevocationEntry(
+  entry: RevokedDeviceCacheEntry | undefined,
+  tokenIatMs: number | null,
+  hasMs = false
+): DeviceRevocationStatus {
+  if (!entry) {
+    return { revoked: false, blocked: false, hasForceLogout: false, forceLogoutAfterMs: null }
+  }
+  const hasForceLogout = entry.forceLogoutAfterMs !== null
+  if (entry.isBlocked) {
+    return {
+      revoked: true,
+      blocked: true,
+      hasForceLogout,
+      forceLogoutAfterMs: entry.forceLogoutAfterMs,
+      reason: 'device_blocked',
+    }
+  }
+  if (
+    entry.forceLogoutAfterMs !== null &&
+    tokenIatMs !== null &&
+    Number.isFinite(tokenIatMs) &&
+    isTokenRevokedByTimestamp(tokenIatMs, entry.forceLogoutAfterMs, hasMs)
+  ) {
+    return {
+      revoked: true,
+      blocked: false,
+      hasForceLogout: true,
+      forceLogoutAfterMs: entry.forceLogoutAfterMs,
+      reason: 'session_revoked',
+    }
+  }
+  return {
+    revoked: false,
+    blocked: false,
+    hasForceLogout,
+    forceLogoutAfterMs: entry.forceLogoutAfterMs,
+  }
+}
+
+async function loadRevokedDevicesSnapshot(forceRefresh = false): Promise<{
+  snapshot: RevokedDevicesSnapshot | null
+  transientError: boolean
+}> {
+  const now = Date.now()
+  if (
+    !forceRefresh &&
+    revokedDevicesState.cache &&
+    now - revokedDevicesState.cache.fetchedAt < REVOKED_DEVICES_CACHE_TTL_MS
+  ) {
+    return { snapshot: revokedDevicesState.cache, transientError: false }
+  }
+
+  if (!hasLiveSupabaseServiceConfig()) {
+    return { snapshot: revokedDevicesState.cache, transientError: true }
+  }
+
+  if (!forceRefresh && revokedDevicesState.inflight) {
+    const res = await revokedDevicesState.inflight
+    return res
+      ? { snapshot: res, transientError: false }
+      : { snapshot: revokedDevicesState.cache, transientError: true }
+  }
+
+  const startVersion = revokedDevicesState.version
+  const fetchPromise = (async (): Promise<RevokedDevicesSnapshot | null> => {
+    try {
+      const admin = await getSupabaseAdminClient()
+      const cutoffIso = new Date(
+        Date.now() - REVOKED_DEVICES_FORCE_LOGOUT_WINDOW_DAYS * 86_400_000
+      ).toISOString()
+
+      // Dos consultas acotadas sobre el índice parcial idx_system_devices_revocation (concurrencia = 2):
+      // 1) TODOS los bloqueados (`is_blocked = true`), ordenados más recientes primero — jamás truncados por revocaciones viejas.
+      // 2) Revocaciones `force_logout_after` dentro de los últimos 60 días (cubre JWT 30d + 14d de gracia + margen).
+      const [blockedRes, revokedRes] = await Promise.all([
+        admin
+          .from('system_devices')
+          .select('device_uid, force_logout_after, is_blocked')
+          .eq('is_blocked', true)
+          .order('updated_at', { ascending: false })
+          .limit(REVOKED_DEVICES_QUERY_LIMIT),
+        admin
+          .from('system_devices')
+          .select('device_uid, force_logout_after, is_blocked')
+          .gte('force_logout_after', cutoffIso)
+          .order('force_logout_after', { ascending: false })
+          .limit(REVOKED_DEVICES_QUERY_LIMIT),
+      ])
+
+      if (blockedRes.error || revokedRes.error) return null
+
+      const byUid = new Map<string, RevokedDeviceCacheEntry>()
+      const mergeRow = (row: any) => {
+        const uid = sanitizeDeviceUid(row?.device_uid)
+        if (!uid) return
+        const parsedForceMs = row?.force_logout_after
+          ? Date.parse(String(row.force_logout_after))
+          : NaN
+        const forceLogoutAfterMs = Number.isFinite(parsedForceMs) ? parsedForceMs : null
+        const isBlocked = row?.is_blocked === true
+        if (!isBlocked && forceLogoutAfterMs === null) return
+
+        const prev = byUid.get(uid)
+        if (!prev) {
+          byUid.set(uid, { forceLogoutAfterMs, isBlocked })
+        } else {
+          byUid.set(uid, {
+            isBlocked: prev.isBlocked || isBlocked,
+            forceLogoutAfterMs:
+              prev.forceLogoutAfterMs !== null && forceLogoutAfterMs !== null
+                ? Math.max(prev.forceLogoutAfterMs, forceLogoutAfterMs)
+                : (forceLogoutAfterMs ?? prev.forceLogoutAfterMs),
+          })
+        }
+      }
+
+      for (const row of blockedRes.data || []) mergeRow(row)
+      for (const row of revokedRes.data || []) mergeRow(row)
+
+      const nextSnapshot: RevokedDevicesSnapshot = {
+        fetchedAt: Date.now(),
+        byUid,
+      }
+      if (revokedDevicesState.version === startVersion) {
+        revokedDevicesState.cache = nextSnapshot
+      }
+      return nextSnapshot
+    } catch {
+      return null
+    }
+  })()
+
+  revokedDevicesState.inflight = fetchPromise
+  try {
+    const resolved = await fetchPromise
+    if (!resolved) {
+      return { snapshot: revokedDevicesState.cache, transientError: true }
+    }
+    return { snapshot: resolved, transientError: false }
+  } finally {
+    if (revokedDevicesState.inflight === fetchPromise) {
+      revokedDevicesState.inflight = null
+    }
+  }
+}
+
+/**
+ * Verifica si un `deviceUid` está bloqueado (`is_blocked`) o si el JWT emitido en `tokenIatMs`
+ * fue revocado (`force_logout_after > tokenIatMs`) usando la caché RAM de 30s.
+ */
+export async function checkDeviceRevocationStatus(
+  deviceUid: string | null,
+  tokenIatMs: number | null,
+  hasMs = false
+): Promise<DeviceRevocationStatus> {
+  const cleanUid = sanitizeDeviceUid(deviceUid)
+  if (!cleanUid) {
+    return { revoked: false, blocked: false, hasForceLogout: false, forceLogoutAfterMs: null }
+  }
+  const { snapshot } = await loadRevokedDevicesSnapshot()
+  if (!snapshot) {
+    return { revoked: false, blocked: false, hasForceLogout: false, forceLogoutAfterMs: null }
+  }
+  return evaluateDeviceRevocationEntry(snapshot.byUid.get(cleanUid), tokenIatMs, hasMs)
+}
+
+/**
+ * Verifica de forma ligera (caché RAM 30s) si un `deviceUid` está bloqueado para nuevos logins.
+ */
+export async function isDeviceBlockedByUid(deviceUid: string | null): Promise<boolean> {
+  const cleanUid = sanitizeDeviceUid(deviceUid)
+  if (!cleanUid) return false
+  const { snapshot } = await loadRevokedDevicesSnapshot()
+  if (!snapshot) return false
+  return snapshot.byUid.get(cleanUid)?.isBlocked === true
+}
+
+/**
+ * Verifica en tiempo real (consulta indexada O(1) por `device_uid` único, sin rezago multi-instancia de 30s)
+ * si un dispositivo está bloqueado (`is_blocked = true`) antes de emitir nuevos JWTs en `/api/login` y Google SSO.
+ */
+export async function isDeviceBlockedByUidFresh(deviceUid: string | null): Promise<boolean> {
+  const cleanUid = sanitizeDeviceUid(deviceUid)
+  if (!cleanUid) return false
+  if (!hasLiveSupabaseServiceConfig()) {
+    return revokedDevicesState.cache?.byUid.get(cleanUid)?.isBlocked === true
+  }
+  try {
+    const admin = await getSupabaseAdminClient()
+    const { data, error } = await admin
+      .from('system_devices')
+      .select('is_blocked, force_logout_after')
+      .eq('device_uid', cleanUid)
+      .maybeSingle()
+
+    if (error) {
+      return isDeviceBlockedByUid(cleanUid)
+    }
+
+    const isBlocked = (data as any)?.is_blocked === true
+    const parsedForceMs = (data as any)?.force_logout_after
+      ? Date.parse(String((data as any).force_logout_after))
+      : NaN
+    const forceLogoutAfterMs = Number.isFinite(parsedForceMs) ? parsedForceMs : null
+
+    if (revokedDevicesState.cache) {
+      if (isBlocked || forceLogoutAfterMs !== null) {
+        revokedDevicesState.cache.byUid.set(cleanUid, { isBlocked, forceLogoutAfterMs })
+      } else {
+        revokedDevicesState.cache.byUid.delete(cleanUid)
+      }
+    }
+
+    return isBlocked
+  } catch {
+    return isDeviceBlockedByUid(cleanUid)
+  }
+}
+
+function peekDeviceRevocationStatusSync(
+  req: Request | undefined,
+  tokenIatMs: number,
+  hasMs = false
+): DeviceRevocationStatus {
+  const deviceUid = extractDeviceUidFromRequest(req)
+  if (!deviceUid) {
+    return { revoked: false, blocked: false, hasForceLogout: false, forceLogoutAfterMs: null }
+  }
+  const now = Date.now()
+  if (
+    !revokedDevicesState.cache ||
+    now - revokedDevicesState.cache.fetchedAt >= REVOKED_DEVICES_CACHE_TTL_MS
+  ) {
+    loadRevokedDevicesSnapshot(true).catch(() => {})
+    if (!revokedDevicesState.cache) {
+      return { revoked: false, blocked: false, hasForceLogout: false, forceLogoutAfterMs: null }
+    }
+  }
+  return evaluateDeviceRevocationEntry(revokedDevicesState.cache.byUid.get(deviceUid), tokenIatMs, hasMs)
+}
+
 async function fetchActiveStaffStatusFromDb(
   userId: string,
   email: string
@@ -217,7 +662,7 @@ async function fetchActiveStaffStatusFromDb(
       if (/^\d+$/.test(cleanId)) {
         const { data, error } = await admin
           .from('users')
-          .select('id, email, role, store_id, store_scope, is_active')
+          .select('id, email, role, store_id, store_scope, is_active, sessions_revoked_after')
           .eq('id', Number(cleanId))
           .maybeSingle()
         if (error) return null
@@ -228,7 +673,7 @@ async function fetchActiveStaffStatusFromDb(
         const escapedEmail = cleanEmail.replace(/_/g, '\\_')
         const { data, error } = await admin
           .from('users')
-          .select('id, email, role, store_id, store_scope, is_active')
+          .select('id, email, role, store_id, store_scope, is_active, sessions_revoked_after')
           .ilike('email', escapedEmail)
           .limit(5)
         if (error) return null
@@ -249,11 +694,17 @@ async function fetchActiveStaffStatusFromDb(
         return negativeEntry
       }
 
+      const parsedRevokedMs = row.sessions_revoked_after
+        ? Date.parse(String(row.sessions_revoked_after))
+        : NaN
+      const sessionsRevokedAfterMs = Number.isFinite(parsedRevokedMs) ? parsedRevokedMs : undefined
+
       const positiveEntry: ActiveUserCacheEntry = {
         isActive: row.is_active !== false,
         role: String(row.role || '').trim().toLowerCase(),
         storeId: row.store_id ?? undefined,
         storeScope: row.store_scope ?? undefined,
+        sessionsRevokedAfterMs,
         expiresAt,
       }
       setActiveUserCacheBounded(`id:${String(row.id)}`, positiveEntry)
@@ -287,6 +738,129 @@ function getCachedStaffStatusSync(
   if (!candidate) return { hit: null, expiredHit: null }
   if (candidate.expiresAt > now) return { hit: candidate, expiredHit: null }
   return { hit: null, expiredHit: candidate }
+}
+
+/**
+ * Verifica si un JWT de staff emitido en `tokenIatMs` fue revocado a nivel cuenta
+ * (`users.sessions_revoked_after`), reutilizando `activeUserStatusCache` sin consultas extra.
+ */
+export async function checkUserSessionRevoked(
+  userId: string,
+  email: string,
+  tokenIatMs: number,
+  hasMs = false
+): Promise<boolean> {
+  const { hit } = getCachedStaffStatusSync(userId, email)
+  if (hit) {
+    return isTokenRevokedByTimestamp(tokenIatMs, hit.sessionsRevokedAfterMs, hasMs)
+  }
+  const dbCheck = await fetchActiveStaffStatusFromDb(userId, email)
+  if (dbCheck.transientError || !dbCheck.entry) {
+    return false
+  }
+  return isTokenRevokedByTimestamp(tokenIatMs, dbCheck.entry.sessionsRevokedAfterMs, hasMs)
+}
+
+/**
+ * Verifica en `activeUserStatusCache` (o consultando `public.users` en cold start) que el usuario
+ * exista, siga activo (`is_active !== false`) y que su JWT no preceda a `sessions_revoked_after`.
+ */
+export async function checkStaffSessionActiveAndNotRevoked(
+  userId: string,
+  email: string,
+  tokenIatMs: number,
+  hasMs = false
+): Promise<{
+  active: boolean
+  revoked: boolean
+  transientError: boolean
+  role?: string
+  storeId?: string | number
+  storeScope?: any
+}> {
+  const { hit } = getCachedStaffStatusSync(userId, email)
+  if (hit) {
+    if (!hit.isActive) {
+      return { active: false, revoked: false, transientError: false }
+    }
+    if (isTokenRevokedByTimestamp(tokenIatMs, hit.sessionsRevokedAfterMs, hasMs)) {
+      return { active: true, revoked: true, transientError: false }
+    }
+    return {
+      active: true,
+      revoked: false,
+      transientError: false,
+      role: hit.role || undefined,
+      storeId: hit.storeId,
+      storeScope: hit.storeScope,
+    }
+  }
+
+  const dbCheck = await fetchActiveStaffStatusFromDb(userId, email)
+  if (dbCheck.transientError || !dbCheck.entry) {
+    return { active: true, revoked: false, transientError: true }
+  }
+  if (!dbCheck.entry.isActive) {
+    return { active: false, revoked: false, transientError: false }
+  }
+  if (isTokenRevokedByTimestamp(tokenIatMs, dbCheck.entry.sessionsRevokedAfterMs, hasMs)) {
+    return { active: true, revoked: true, transientError: false }
+  }
+  return {
+    active: true,
+    revoked: false,
+    transientError: false,
+    role: dbCheck.entry.role || undefined,
+    storeId: dbCheck.entry.storeId,
+    storeScope: dbCheck.entry.storeScope,
+  }
+}
+
+/**
+ * Pre-calienta en arranque del servidor (`instrumentation.ts`) las cachés RAM de revocación de
+ * dispositivos (`system_devices`) y usuarios administrativos (`public.users`) en 2 consultas
+ * pequeñas, eliminando ventanas de cold start sin sobrecargar Supabase `ci_small`.
+ */
+export async function warmAuthRevocationCaches(): Promise<void> {
+  if (!hasLiveSupabaseServiceConfig()) return
+  try {
+    await Promise.all([
+      loadRevokedDevicesSnapshot(true),
+      (async () => {
+        try {
+          const admin = await getSupabaseAdminClient()
+          const { data, error } = await admin
+            .from('users')
+            .select('id, email, role, store_id, store_scope, is_active, sessions_revoked_after')
+            .order('id', { ascending: true })
+            .limit(500)
+          if (error || !Array.isArray(data)) return
+          const expiresAt = Date.now() + ACTIVE_USER_CACHE_TTL_MS
+          for (const row of data as any[]) {
+            if (!row || row.id === null || row.id === undefined) continue
+            const parsedRevokedMs = row.sessions_revoked_after
+              ? Date.parse(String(row.sessions_revoked_after))
+              : NaN
+            const entry: ActiveUserCacheEntry = {
+              isActive: row.is_active !== false,
+              role: String(row.role || '').trim().toLowerCase(),
+              storeId: row.store_id ?? undefined,
+              storeScope: row.store_scope ?? undefined,
+              sessionsRevokedAfterMs: Number.isFinite(parsedRevokedMs) ? parsedRevokedMs : undefined,
+              expiresAt,
+            }
+            setActiveUserCacheBounded(`id:${String(row.id)}`, entry)
+            const dbEmail = String(row.email || '').trim().toLowerCase()
+            if (dbEmail) setActiveUserCacheBounded(`email:${dbEmail}`, entry)
+          }
+        } catch {
+          // Non-blocking boot warmup
+        }
+      })(),
+    ])
+  } catch {
+    // Non-blocking boot warmup
+  }
 }
 
 export function getJwtSecret(): string | null {
@@ -458,12 +1032,14 @@ export async function getServerUser(req?: Request): Promise<ServerUser | null> {
 
     const userIdStr = String(decoded.sub)
     const emailStr = String(decoded.email)
+    const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(decoded)
     const isStaffToken = decoded.user_type !== 'employee' && userIdStr !== 'internal-cron'
 
     if (isStaffToken) {
       const { hit } = getCachedStaffStatusSync(userIdStr, emailStr)
       if (hit) {
         if (!hit.isActive) return null
+        if (isTokenRevokedByTimestamp(tokenIatMs, hit.sessionsRevokedAfterMs, tokenHasMs)) return null
         if (hit.role) resolvedRole = hit.role
         if (hit.storeId !== undefined) resolvedStoreId = hit.storeId
         if (hit.storeScope !== undefined) resolvedStoreScope = hit.storeScope
@@ -474,9 +1050,40 @@ export async function getServerUser(req?: Request): Promise<ServerUser | null> {
           if (isExpiredToken) return null
         } else if (dbCheck.entry) {
           if (!dbCheck.entry.isActive) return null
+          if (
+            isTokenRevokedByTimestamp(
+              tokenIatMs,
+              dbCheck.entry.sessionsRevokedAfterMs,
+              tokenHasMs
+            )
+          ) {
+            return null
+          }
           if (dbCheck.entry.role) resolvedRole = dbCheck.entry.role
           if (dbCheck.entry.storeId !== undefined) resolvedStoreId = dbCheck.entry.storeId
           if (dbCheck.entry.storeScope !== undefined) resolvedStoreScope = dbCheck.entry.storeScope
+        }
+      }
+    }
+
+    if (userIdStr !== 'internal-cron') {
+      const reqDeviceUid = await resolveDeviceUidFromRequestOrCookies(req)
+
+      if (reqDeviceUid) {
+        const { snapshot, transientError } = await loadRevokedDevicesSnapshot()
+        if (snapshot) {
+          const deviceRev = evaluateDeviceRevocationEntry(
+            snapshot.byUid.get(reqDeviceUid),
+            tokenIatMs,
+            tokenHasMs
+          )
+          if (deviceRev.blocked || deviceRev.revoked) {
+            return null
+          }
+        }
+        // Fail-open seguro ante error transitorio de DB SOLO para tokens no expirados
+        if (transientError && isExpiredToken) {
+          return null
         }
       }
     }
@@ -1114,19 +1721,24 @@ export function verifyAuthToken(token: string): DecodedToken | null {
 
     const userIdStr = String(userId)
     const emailStr = String(decoded.email)
+    const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(decoded)
     const isStaffToken = decoded.user_type !== 'employee' && userIdStr !== 'internal-cron'
 
     if (isStaffToken) {
       const { hit, expiredHit } = getCachedStaffStatusSync(userIdStr, emailStr)
       if (hit) {
         if (!hit.isActive) return null
+        if (isTokenRevokedByTimestamp(tokenIatMs, hit.sessionsRevokedAfterMs, tokenHasMs)) return null
         if (hit.role) resolvedRole = hit.role
         if (hit.storeId !== undefined && decoded.user_metadata) {
           decoded.user_metadata.store_id = hit.storeId
         }
       } else {
         if (expiredHit) {
-          if (!expiredHit.isActive) {
+          if (
+            !expiredHit.isActive ||
+            isTokenRevokedByTimestamp(tokenIatMs, expiredHit.sessionsRevokedAfterMs, tokenHasMs)
+          ) {
             fetchActiveStaffStatusFromDb(userIdStr, emailStr).catch(() => {})
             return null
           }
@@ -1148,15 +1760,136 @@ export function verifyAuthToken(token: string): DecodedToken | null {
 }
 
 /**
- * Valida que una petición HTTP cuente con sesión JWT válida de personal interno (admin, supervisor,
- * manager, asistente, shift_leader, planificador, etc.) o provenga de un Cron autorizado con CRON_SECRET.
+ * Verifica un token JWT de forma asíncrona y fail-closed en arranque en frío (cold start):
+ * consulta `public.users` (`is_active`, `sessions_revoked_after`) y, si se provee `req` o cookie
+ * `teg_device_id` (`checkDevice !== false`), verifica `system_devices` (`is_blocked`, `force_logout_after`).
+ */
+export async function verifyAuthTokenAsync(
+  token: string,
+  options?: { req?: Request; checkDevice?: boolean }
+): Promise<DecodedToken | null> {
+  try {
+    if (!token || typeof token !== 'string') {
+      return null
+    }
+
+    const secret = getJwtSecret()
+    if (!secret) {
+      console.error('❌ [verifyAuthTokenAsync] Fail-closed: JWT secret no configurado en variables de entorno')
+      return null
+    }
+
+    let decoded: any = null
+    let isExpiredToken = false
+    try {
+      decoded = jwt.verify(token, secret, { algorithms: ['HS256'] }) as any
+    } catch (verifyErr: any) {
+      if (verifyErr?.name === 'TokenExpiredError') {
+        const verifiedGrace = jwt.verify(token, secret, {
+          algorithms: ['HS256'],
+          ignoreExpiration: true,
+        }) as any
+        if (
+          verifiedGrace &&
+          verifiedGrace.user_type !== 'employee' &&
+          typeof verifiedGrace.exp === 'number' &&
+          Date.now() - verifiedGrace.exp * 1000 <= MAX_EXPIRED_GRACE_MS
+        ) {
+          decoded = verifiedGrace
+          isExpiredToken = true
+        }
+      } else {
+        throw verifyErr
+      }
+    }
+
+    const userId = decoded?.sub ?? decoded?.id
+    if (!decoded || !userId || !decoded.email) {
+      return null
+    }
+
+    // Bloquear tokens de clientes móviles GoTrue (role='authenticated' sin user_role/user_type de TEG)
+    if (decoded.role === 'authenticated' && !decoded.user_role && !decoded.user_type) {
+      return null
+    }
+
+    let resolvedRole = (
+      decoded.user_role ||
+      (decoded.role && decoded.role !== 'authenticated' ? decoded.role : '') ||
+      'user'
+    )
+      .toString()
+      .toLowerCase()
+
+    const userIdStr = String(userId)
+    const emailStr = String(decoded.email)
+    const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(decoded)
+    const isStaffToken = decoded.user_type !== 'employee' && userIdStr !== 'internal-cron'
+
+    if (isStaffToken) {
+      const status = await checkStaffSessionActiveAndNotRevoked(
+        userIdStr,
+        emailStr,
+        tokenIatMs,
+        tokenHasMs
+      )
+      if (status.transientError) {
+        if (isExpiredToken) return null
+      } else {
+        if (!status.active || status.revoked) return null
+        if (status.role) resolvedRole = status.role
+        if (status.storeId !== undefined && decoded.user_metadata) {
+          decoded.user_metadata.store_id = status.storeId
+        }
+        if (status.storeScope !== undefined && decoded.user_metadata) {
+          decoded.user_metadata.store_scope = status.storeScope
+        }
+      }
+    }
+
+    if (options?.checkDevice !== false && userIdStr !== 'internal-cron') {
+      const reqDeviceUid = await resolveDeviceUidFromRequestOrCookies(options?.req)
+      if (reqDeviceUid) {
+        const { snapshot, transientError } = await loadRevokedDevicesSnapshot()
+        if (snapshot) {
+          const deviceRev = evaluateDeviceRevocationEntry(
+            snapshot.byUid.get(reqDeviceUid),
+            tokenIatMs,
+            tokenHasMs
+          )
+          if (deviceRev.blocked || deviceRev.revoked) {
+            return null
+          }
+        }
+        if (transientError && isExpiredToken) {
+          return null
+        }
+      }
+    }
+
+    decoded.id = userIdStr
+    decoded.sub = userIdStr
+    decoded.role = resolvedRole
+    decoded.user_role = resolvedRole
+    return decoded as DecodedToken
+  } catch (err: any) {
+    console.error('❌ [verifyAuthTokenAsync] Verification failed:', err.message)
+    return null
+  }
+}
+
+/**
+ * Valida de forma asíncrona (fail-closed en cold start) que una petición HTTP cuente con sesión JWT válida
+ * de personal interno (admin, supervisor, manager, asistente, shift_leader, planificador, etc.) o provenga
+ * de un Cron autorizado con CRON_SECRET, verificando `users.is_active`, `users.sessions_revoked_after` y
+ * `system_devices` (`is_blocked`, `force_logout_after`).
  * El rol restringido `'basecamp'` se rechaza con HTTP 403 salvo que el endpoint lo autorice explícitamente
  * mediante `allowedRoles` incluyendo `'basecamp'` o `allowBasecampRole: true`.
  */
-export function verifyStaffAuth(
+export async function verifyStaffAuth(
   request: Request,
   options?: { allowedRoles?: string[]; allowCron?: boolean; allowEmployee?: boolean; allowBasecampRole?: boolean }
-): AdminAuthResult {
+): Promise<AdminAuthResult> {
   const allowCron = options?.allowCron ?? true
   const cronSecret = getCronSecret()
 
@@ -1197,14 +1930,33 @@ export function verifyStaffAuth(
     }
   }
 
-  const user = verifyAuthToken(token)
+  const user = await verifyAuthTokenAsync(token, { checkDevice: false })
   if (!user) {
-    const error = 'No autorizado: Token inválido o expirado'
+    const error = 'No autorizado: Token inválido, expirado o revocado'
     return {
       authorized: false,
       error,
       status: 401,
       response: NextResponse.json({ error }, { status: 401 })
+    }
+  }
+
+  if (user.sub !== 'internal-cron') {
+    const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(user as any)
+    const deviceUid = await resolveDeviceUidFromRequestOrCookies(request)
+    if (deviceUid) {
+      const devRev = await checkDeviceRevocationStatus(deviceUid, tokenIatMs, tokenHasMs)
+      if (devRev.blocked || devRev.revoked) {
+        const error = devRev.blocked
+          ? 'Acceso denegado: Dispositivo bloqueado por un administrador'
+          : 'No autorizado: Sesión revocada por un administrador'
+        return {
+          authorized: false,
+          error,
+          status: 401,
+          response: NextResponse.json({ error, revoked: true, reason: devRev.reason }, { status: 401 })
+        }
+      }
     }
   }
 
@@ -1336,6 +2088,22 @@ export function verifyAdminAuth(request: Request, options?: { allowCron?: boolea
     }
   }
 
+  if (user.sub !== 'internal-cron') {
+    const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(user as any)
+    const syncDevRev = peekDeviceRevocationStatusSync(request, tokenIatMs, tokenHasMs)
+    if (syncDevRev.blocked || syncDevRev.revoked) {
+      const error = syncDevRev.blocked
+        ? 'Acceso denegado: Dispositivo bloqueado por un administrador'
+        : 'No autorizado: Sesión revocada por un administrador'
+      return {
+        authorized: false,
+        error,
+        status: 401,
+        response: NextResponse.json({ error, revoked: true, reason: syncDevRev.reason }, { status: 401 })
+      }
+    }
+  }
+
   // 5. Exigir rol 'admin' obligatorio
   const userRole = (user.role || user.user_role || '').toLowerCase()
   if (userRole !== 'admin') {
@@ -1345,6 +2113,111 @@ export function verifyAdminAuth(request: Request, options?: { allowCron?: boolea
       error,
       status: 403,
       response: NextResponse.json({ error }, { status: 403 })
+    }
+  }
+
+  return { authorized: true, user }
+}
+
+/**
+ * Versión asíncrona y fail-closed en cold start de `verifyAdminAuth` para rutas API administrativas:
+ * verifica en vivo `users.is_active`, `users.sessions_revoked_after` y `system_devices`
+ * (`is_blocked` / `force_logout_after`) antes de autorizar rol `'admin'`.
+ */
+export async function verifyAdminAuthAsync(
+  request: Request,
+  options?: { allowCron?: boolean }
+): Promise<AdminAuthResult> {
+  const allowCron = options?.allowCron ?? true
+  const cronSecret = getCronSecret()
+
+  const authHeader = request.headers.get('authorization') || request.headers.get('Authorization')
+  const cookieHeader = request.headers.get('cookie') || request.headers.get('Cookie') || ''
+  const cronHeader = request.headers.get('x-cron-auth') || authHeader || ''
+
+  if (allowCron && cronSecret && cronHeader) {
+    const isCronAuthorized =
+      safeTimingEqual(cronHeader, `Bearer ${cronSecret}`) ||
+      safeTimingEqual(cronHeader, cronSecret)
+    if (isCronAuthorized) {
+      return { authorized: true }
+    }
+  }
+
+  let token: string | null = null
+  if (authHeader?.startsWith('Bearer ')) {
+    const candidate = authHeader.substring(7).trim()
+    if (candidate && candidate !== 'null' && candidate !== 'undefined') {
+      token = candidate
+    }
+  }
+  if (!token) {
+    const cookieMatch = cookieHeader.match(/(?:^|;\s*)teg_token=([^;]+)/)
+    if (cookieMatch?.[1]) {
+      token = safeDecodeCookie(cookieMatch[1].trim())
+    }
+  }
+
+  if (!token) {
+    const error = 'No autorizado: Token de autenticación no proporcionado'
+    return {
+      authorized: false,
+      error,
+      status: 401,
+      response: NextResponse.json({ error }, { status: 401 }),
+    }
+  }
+
+  const jwtSecret = getJwtSecret()
+  if (!jwtSecret) {
+    console.error('❌ [verifyAdminAuthAsync] Fail-closed: JWT_SECRET / SUPABASE_JWT_SECRET no configurado')
+    const error = 'No autorizado: Configuración de seguridad del servidor no disponible'
+    return {
+      authorized: false,
+      error,
+      status: 401,
+      response: NextResponse.json({ error }, { status: 401 }),
+    }
+  }
+
+  const user = await verifyAuthTokenAsync(token, { checkDevice: false })
+  if (!user) {
+    const error = 'No autorizado: Token inválido, expirado o revocado'
+    return {
+      authorized: false,
+      error,
+      status: 401,
+      response: NextResponse.json({ error }, { status: 401 }),
+    }
+  }
+
+  if (user.sub !== 'internal-cron') {
+    const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(user as any)
+    const deviceUid = await resolveDeviceUidFromRequestOrCookies(request)
+    if (deviceUid) {
+      const devRev = await checkDeviceRevocationStatus(deviceUid, tokenIatMs, tokenHasMs)
+      if (devRev.blocked || devRev.revoked) {
+        const error = devRev.blocked
+          ? 'Acceso denegado: Dispositivo bloqueado por un administrador'
+          : 'No autorizado: Sesión revocada por un administrador'
+        return {
+          authorized: false,
+          error,
+          status: 401,
+          response: NextResponse.json({ error, revoked: true, reason: devRev.reason }, { status: 401 }),
+        }
+      }
+    }
+  }
+
+  const userRole = (user.role || user.user_role || '').toLowerCase()
+  if (userRole !== 'admin') {
+    const error = 'Acceso denegado: Se requiere rol de administrador'
+    return {
+      authorized: false,
+      error,
+      status: 403,
+      response: NextResponse.json({ error }, { status: 403 }),
     }
   }
 
@@ -1605,7 +2478,7 @@ export async function authorizeDeliveryReconciliationRequest(
     if (Number.isFinite(numericId) && numericId > 0) {
       const { data } = await supabaseClient
         .from('users')
-        .select('id, email, full_name, role, store_id, store_scope, is_active')
+        .select('id, email, full_name, role, store_id, store_scope, is_active, sessions_revoked_after')
         .eq('id', numericId)
         .maybeSingle()
       dbUser = data
@@ -1613,7 +2486,7 @@ export async function authorizeDeliveryReconciliationRequest(
     if (!dbUser && rawEmail) {
       const { data } = await supabaseClient
         .from('users')
-        .select('id, email, full_name, role, store_id, store_scope, is_active')
+        .select('id, email, full_name, role, store_id, store_scope, is_active, sessions_revoked_after')
         .ilike('email', rawEmail)
         .maybeSingle()
       dbUser = data
@@ -1635,6 +2508,34 @@ export async function authorizeDeliveryReconciliationRequest(
       status: 403,
       code: 'USER_INACTIVE',
       error: 'Acceso denegado: Usuario inactivo en el padrón administrativo de Tacos Gavilan.',
+    }
+  }
+
+  const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(verifiedPayload)
+  if (dbUser.sessions_revoked_after) {
+    const revokedAfterMs = Date.parse(String(dbUser.sessions_revoked_after))
+    if (isTokenRevokedByTimestamp(tokenIatMs, revokedAfterMs, tokenHasMs)) {
+      return {
+        authorized: false,
+        status: 401,
+        code: 'SESSION_REVOKED',
+        error: 'No autenticado: Tu sesión fue revocada por un administrador. Inicia sesión nuevamente.',
+      }
+    }
+  }
+
+  const reqDeviceUid = await resolveDeviceUidFromRequestOrCookies(req)
+  if (reqDeviceUid) {
+    const devRev = await checkDeviceRevocationStatus(reqDeviceUid, tokenIatMs, tokenHasMs)
+    if (devRev.blocked || devRev.revoked) {
+      return {
+        authorized: false,
+        status: 401,
+        code: devRev.blocked ? 'DEVICE_BLOCKED' : 'SESSION_REVOKED',
+        error: devRev.blocked
+          ? 'Acceso denegado: Este dispositivo fue bloqueado por un administrador.'
+          : 'No autenticado: Tu sesión fue revocada por un administrador. Inicia sesión nuevamente.',
+      }
     }
   }
 

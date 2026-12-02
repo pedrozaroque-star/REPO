@@ -38,7 +38,7 @@ export async function GET(req: Request) {
     if (numericStoreId === null) return NextResponse.json({ success: false, error: 'storeId inválido' }, { status: 400 });
 
     // 1. Verificación de autenticación y autorización por sucursal
-    const auth = verifyVieleAuth(req, {
+    const auth = await verifyVieleAuth(req, {
       requiredStoreId: numericStoreId
     });
     if (!auth.authorized) {

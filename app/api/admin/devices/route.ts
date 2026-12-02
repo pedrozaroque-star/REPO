@@ -19,6 +19,9 @@
  * @notes
  * - [2026-12-01] Corregidos `clampInt` (guard para `null`/`undefined`/vacío antes de `Number()`) y
  *   el corte `status=today` usando `getBusinessDayStartMs` (DST-safe para PST/PDT en California).
+ * - [2026-12-02] Agregados campos de revocación/bloqueo (`force_logout_after`, `is_blocked`,
+ *   `blocked_reason`, `revoked_by_email`, `revoked_at`) y filtro `accessFilter`
+ *   (`staff_auth` | `public_kiosk` | `blocked_revoked`).
  */
 
 import { NextResponse } from 'next/server'
@@ -31,8 +34,12 @@ import {
 } from '@/lib/business-date'
 import {
   DEVICE_ONLINE_WINDOW_MS,
+  isDeviceRevocationPending,
   isTrackedDeviceOnline,
   type DeviceAccessLogRow,
+  type DeviceTelemetrySummary,
+  type DeviceTrustStatus,
+  type KnownDeviceUser,
   type SystemDeviceRow,
 } from '@/lib/device-telemetry'
 
@@ -99,6 +106,11 @@ const SYSTEM_DEVICES_SELECT = [
   'total_logins',
   'known_users',
   'extra_specs',
+  'force_logout_after',
+  'is_blocked',
+  'blocked_reason',
+  'revoked_by_email',
+  'revoked_at',
   'created_at',
   'updated_at',
 ].join(', ')
@@ -184,6 +196,49 @@ function daysBetweenIso(startIso: string, endIso: string): number {
   return Math.round((b - a) / 86_400_000) + 1
 }
 
+function getErrorMessage(err: unknown): string | null {
+  if (err instanceof Error && err.message) return err.message
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg
+  }
+  return null
+}
+
+interface UserViewDeviceRow {
+  id: string
+  device_uid: string
+  custom_label: string | null
+  trust_status: string | null
+  device_category: string | null
+  surface_type: string | null
+  last_path: string | null
+  device_brand: string | null
+  device_model: string | null
+  os_name: string | null
+  os_version: string | null
+  browser_name: string | null
+  last_ip: string | null
+  geo_city: string | null
+  last_user_id: string | null
+  last_user_email: string | null
+  last_user_name: string | null
+  last_user_role: string | null
+  last_user_type: string | null
+  last_store_code: string | null
+  last_store_name: string | null
+  last_seen_at: string
+  last_login_at: string | null
+  total_sessions: number | null
+  total_logins: number | null
+  known_users: KnownDeviceUser[] | null
+  force_logout_after: string | null
+  is_blocked: boolean | null
+  blocked_reason: string | null
+  revoked_by_email: string | null
+  revoked_at: string | null
+}
+
 export interface UserDevicesSummaryItem {
   userKey: string
   userId: string | null
@@ -216,6 +271,11 @@ export interface UserDevicesSummaryItem {
     last_ip: string | null
     geo_city: string | null
     is_online: boolean
+    is_blocked: boolean
+    force_logout_after: string | null
+    last_login_at: string | null
+    surface_type: string | null
+    last_path: string | null
   }>
 }
 
@@ -237,6 +297,7 @@ export async function GET(request: Request) {
     const surfaceFilter = (searchParams.get('surface') || 'all').trim().toLowerCase()
     const storeFilter = (searchParams.get('store') || 'all').trim().toUpperCase()
     const trustFilter = (searchParams.get('trust') || 'all').trim().toLowerCase()
+    const accessFilter = (searchParams.get('accessFilter') || 'all').trim().toLowerCase()
     const eventFilter = (searchParams.get('eventType') || 'all').trim().toLowerCase()
     const shiftFilter = (searchParams.get('shift') || 'all').trim().toUpperCase()
     const includeSummary = searchParams.get('includeSummary') !== '0'
@@ -262,14 +323,14 @@ export async function GET(request: Request) {
     }
 
     // 1. Summary RPC (fast SQL aggregation)
-    let summary: Record<string, any> | null = null
+    let summary: DeviceTelemetrySummary | null = null
     if (includeSummary || view === 'summary') {
       const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
         'get_device_telemetry_summary',
         { p_days: days, p_online_minutes: 10 }
       )
       if (rpcErr) throw rpcErr
-      summary = rpcData as Record<string, any>
+      summary = (rpcData as DeviceTelemetrySummary | null) ?? null
     }
 
     if (view === 'summary') {
@@ -309,6 +370,16 @@ export async function GET(request: Request) {
       if (trustFilter && trustFilter !== 'all') {
         query = query.eq('trust_status', trustFilter)
       }
+      if (accessFilter === 'staff_auth') {
+        query = query
+          .not('last_user_email', 'is', null)
+          .neq('last_user_email', '')
+          .neq('last_user_type', 'customer')
+      } else if (accessFilter === 'public_kiosk') {
+        query = query.or('last_user_email.is.null,last_user_email.eq.,last_user_type.eq.customer')
+      } else if (accessFilter === 'blocked_revoked') {
+        query = query.or('is_blocked.eq.true,force_logout_after.not.is.null')
+      }
       if (storeFilter && storeFilter !== 'ALL') {
         if (storeFilter === 'UNASSIGNED') {
           query = query.is('last_store_code', null)
@@ -344,16 +415,39 @@ export async function GET(request: Request) {
       const fromIdx = (page - 1) * limit
       const toIdx = fromIdx + limit - 1
 
-      const { data: rows, error: devErr, count } = await query
-        .order('last_seen_at', { ascending: false })
-        .range(fromIdx, toIdx)
+      let enriched: SystemDeviceRow[] = []
+      let totalCount = 0
 
-      if (devErr) throw devErr
+      if (accessFilter === 'blocked_revoked') {
+        // Filtrar en JS `is_blocked || isDeviceRevocationPending(row)` para que los equipos que ya
+        // re-iniciaron sesión después de `force_logout_after` no queden atrapados para siempre.
+        const { data: candidateRows, error: devErr } = await query
+          .order('last_seen_at', { ascending: false })
+          .limit(500)
 
-      const enriched: SystemDeviceRow[] = ((rows || []) as unknown as SystemDeviceRow[]).map((row) => ({
-        ...row,
-        is_online: isTrackedDeviceOnline(row.last_seen_at, nowMs),
-      }))
+        if (devErr) throw devErr
+
+        const activeRestricted = ((candidateRows || []) as unknown as SystemDeviceRow[]).filter(
+          (row) => row.is_blocked === true || isDeviceRevocationPending(row)
+        )
+        totalCount = activeRestricted.length
+        enriched = activeRestricted.slice(fromIdx, toIdx + 1).map((row) => ({
+          ...row,
+          is_online: isTrackedDeviceOnline(row.last_seen_at, nowMs),
+        }))
+      } else {
+        const { data: rows, error: devErr, count } = await query
+          .order('last_seen_at', { ascending: false })
+          .range(fromIdx, toIdx)
+
+        if (devErr) throw devErr
+
+        enriched = ((rows || []) as unknown as SystemDeviceRow[]).map((row) => ({
+          ...row,
+          is_online: isTrackedDeviceOnline(row.last_seen_at, nowMs),
+        }))
+        totalCount = count ?? enriched.length
+      }
 
       return NextResponse.json(
         {
@@ -366,8 +460,8 @@ export async function GET(request: Request) {
           pagination: {
             page,
             limit,
-            total: count ?? enriched.length,
-            totalPages: Math.max(1, Math.ceil((count ?? enriched.length) / limit)),
+            total: totalCount,
+            totalPages: Math.max(1, Math.ceil(totalCount / limit)),
           },
         },
         { headers: NO_STORE_HEADERS }
@@ -444,7 +538,10 @@ export async function GET(request: Request) {
 
       // Enrich with device custom_label & trust_status (batched <= 100 IDs)
       const uniqueDeviceIds = Array.from(new Set(logs.map((l) => l.device_id).filter(Boolean)))
-      const devMetaMap = new Map<string, { custom_label: string | null; trust_status: string }>()
+      const devMetaMap = new Map<
+        string,
+        { custom_label: string | null; trust_status: DeviceTrustStatus }
+      >()
       if (uniqueDeviceIds.length > 0) {
         const { data: metaRows } = await supabaseAdmin
           .from('system_devices')
@@ -453,7 +550,7 @@ export async function GET(request: Request) {
         for (const m of metaRows || []) {
           devMetaMap.set(m.id, {
             custom_label: m.custom_label ?? null,
-            trust_status: m.trust_status ?? 'unverified',
+            trust_status: (m.trust_status as DeviceTrustStatus | null) ?? 'unverified',
           })
         }
       }
@@ -463,7 +560,7 @@ export async function GET(request: Request) {
         return {
           ...l,
           custom_label: m?.custom_label ?? null,
-          trust_status: (m?.trust_status as any) ?? null,
+          trust_status: m?.trust_status ?? null,
         }
       })
 
@@ -489,15 +586,26 @@ export async function GET(request: Request) {
 
     // 4. View: Grouped By User (who is connecting from which devices)
     if (view === 'users') {
-      const { data: devRows, error: uDevErr } = await supabaseAdmin
-        .from('system_devices')
-        .select(
-          'id, device_uid, custom_label, trust_status, device_category, device_brand, device_model, os_name, os_version, browser_name, last_ip, geo_city, last_user_id, last_user_email, last_user_name, last_user_role, last_user_type, last_store_code, last_store_name, last_seen_at, last_login_at, total_sessions, total_logins, known_users'
-        )
-        .order('last_seen_at', { ascending: false })
-        .limit(500)
+      const USERS_PAGE_SIZE = 500
+      const USERS_MAX_PAGES = 6
+      const devRows: UserViewDeviceRow[] = []
+      for (let pageIdx = 0; pageIdx < USERS_MAX_PAGES; pageIdx++) {
+        const fromIdx = pageIdx * USERS_PAGE_SIZE
+        const toIdx = fromIdx + USERS_PAGE_SIZE - 1
+        const { data: pageRows, error: uDevErr } = await supabaseAdmin
+          .from('system_devices')
+          .select(
+            'id, device_uid, custom_label, trust_status, device_category, surface_type, last_path, device_brand, device_model, os_name, os_version, browser_name, last_ip, geo_city, last_user_id, last_user_email, last_user_name, last_user_role, last_user_type, last_store_code, last_store_name, last_seen_at, last_login_at, total_sessions, total_logins, known_users, force_logout_after, is_blocked, blocked_reason, revoked_by_email, revoked_at'
+          )
+          .order('last_seen_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx)
 
-      if (uDevErr) throw uDevErr
+        if (uDevErr) throw uDevErr
+        if (!pageRows || pageRows.length === 0) break
+        devRows.push(...(pageRows as unknown as UserViewDeviceRow[]))
+        if (pageRows.length < USERS_PAGE_SIZE) break
+      }
 
       const userMap = new Map<string, UserDevicesSummaryItem>()
       const addDeviceToUser = (
@@ -511,7 +619,7 @@ export async function GET(request: Request) {
           lastSeenAt: string
           loginsCount: number
         },
-        dev: any
+        dev: UserViewDeviceRow
       ) => {
         const online = isTrackedDeviceOnline(dev.last_seen_at, nowMs)
         let agg = userMap.get(key)
@@ -554,6 +662,11 @@ export async function GET(request: Request) {
             last_ip: dev.last_ip ?? null,
             geo_city: dev.geo_city ?? null,
             is_online: online,
+            is_blocked: dev.is_blocked === true,
+            force_logout_after: dev.force_logout_after ?? null,
+            last_login_at: dev.last_login_at ?? null,
+            surface_type: dev.surface_type ?? null,
+            last_path: dev.last_path ?? null,
           })
           agg.deviceCount = agg.devices.length
           if (online) agg.onlineDeviceCount += 1
@@ -665,10 +778,11 @@ export async function GET(request: Request) {
       { success: false, error: 'Parámetro view inválido (devices | logs | users | summary)' },
       { status: 400, headers: NO_STORE_HEADERS }
     )
-  } catch (err: any) {
-    console.error('❌ [api/admin/devices] GET error:', err?.message || err)
+  } catch (err: unknown) {
+    const errMsg = getErrorMessage(err)
+    console.error('❌ [api/admin/devices] GET error:', errMsg || err)
     return NextResponse.json(
-      { success: false, error: err?.message || 'Error consultando dispositivos' },
+      { success: false, error: errMsg || 'Error consultando dispositivos' },
       { status: 500, headers: NO_STORE_HEADERS }
     )
   }

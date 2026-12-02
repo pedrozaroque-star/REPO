@@ -30,7 +30,7 @@ const ANOMALY_WRITE_ROLES = [
 ]
 
 export async function GET(request: Request) {
-    const auth = verifyStaffAuth(request, { allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowCron: true })
     if (!auth.authorized) return auth.response!
 
     const supabase = await getSupabaseAdminClient()
@@ -54,7 +54,7 @@ export async function GET(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-    const auth = verifyStaffAuth(request, { allowedRoles: ANOMALY_WRITE_ROLES, allowCron: false })
+    const auth = await verifyStaffAuth(request, { allowedRoles: ANOMALY_WRITE_ROLES, allowCron: false })
     if (!auth.authorized) return auth.response!
 
     const supabase = await getSupabaseAdminClient()

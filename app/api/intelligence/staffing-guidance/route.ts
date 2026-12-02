@@ -17,7 +17,7 @@ import { generateSmartForecast } from '@/lib/intelligence'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
 export async function GET(req: NextRequest) {
-    const auth = verifyStaffAuth(req)
+    const auth = await verifyStaffAuth(req)
     if (!auth.authorized) {
         return auth.response!
     }

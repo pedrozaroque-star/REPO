@@ -51,7 +51,7 @@ async function fetchAllScalarPages<T = any>(
 }
 
 export async function GET(request: Request) {
-    const auth = verifyStaffAuth(request, { allowedRoles: MENU_CATALOG_READ_ROLES, allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowedRoles: MENU_CATALOG_READ_ROLES, allowCron: true })
     if (!auth.authorized) {
         return (
             auth.response ||

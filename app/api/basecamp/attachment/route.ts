@@ -86,7 +86,7 @@ function buildContentDisposition(rawFilename: string | null, urlPath: string, co
 }
 
 export async function GET(request: Request) {
-  const auth = verifyStaffAuth(request, {
+  const auth = await verifyStaffAuth(request, {
     allowCron: false,
     allowedRoles: BASECAMP_STAFF_ALLOWED_ROLES,
   })

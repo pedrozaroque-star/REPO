@@ -26,7 +26,7 @@ import { createClient } from '@supabase/supabase-js'
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest) {
-  const auth = verifyStaffAuth(request, {
+  const auth = await verifyStaffAuth(request, {
     allowedRoles: ['admin', 'supervisor', 'manager', 'asistente', 'assistant']
   })
   if (!auth.authorized) return auth.response!
@@ -110,7 +110,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
+  const auth = await verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
   if (!auth.authorized) return auth.response!
 
   const isAdmin = ['admin', 'administrador'].includes(

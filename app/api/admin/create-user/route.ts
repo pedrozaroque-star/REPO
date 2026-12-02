@@ -80,7 +80,7 @@ function extractDeactivateIds(body: any, otherData: any, excludeId?: number | nu
 }
 
 export async function POST(request: NextRequest) {
-    const auth = verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
+    const auth = await verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
     if (!auth.authorized || !auth.user) return auth.response!
 
     if (!supabaseServiceKey || supabaseServiceKey === 'placeholder') {

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { verifyAuthToken } from '@/lib/auth-server'
+import { verifyAuthTokenAsync } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 
 /**
@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
         }
 
         const token = authHeader.replace('Bearer ', '')
-        const user = verifyAuthToken(token)
+        const user = await verifyAuthTokenAsync(token, { req: request })
 
         if (!user) {
             return NextResponse.json({ error: 'Invalid Token' }, { status: 401 })

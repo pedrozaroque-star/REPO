@@ -38,7 +38,14 @@ import {
   sortStoresAlphabetically
 } from '@/lib/store-display'
 import { supabaseAdmin } from '@/lib/supabase'
-import { getJwtSecret } from '@/lib/auth-server'
+import {
+  checkDeviceRevocationStatus,
+  checkStaffSessionActiveAndNotRevoked,
+  extractTokenIssuedAtInfo,
+  getJwtSecret,
+  isTokenRevokedByTimestamp,
+  resolveDeviceUidFromRequestOrCookies,
+} from '@/lib/auth-server'
 
 export type PhoneModulePermission =
   | 'read_dashboard'
@@ -301,7 +308,7 @@ async function loadUserAndStores(userId: string | number, fallbackEmail?: string
       Number.isFinite(numericId) && numericId > 0
         ? supabaseAdmin
             .from('users')
-            .select('id, email, full_name, role, store_id, store_scope, is_active')
+            .select('id, email, full_name, role, store_id, store_scope, is_active, sessions_revoked_after')
             .eq('id', numericId)
             .maybeSingle()
         : Promise.resolve({ data: null, error: null }),
@@ -332,7 +339,7 @@ async function loadUserAndStores(userId: string | number, fallbackEmail?: string
     const safeEmailPattern = fallbackEmail.trim().replace(/[\\%_]/g, '\\$&')
     const { data, error: emailErr } = await supabaseAdmin
       .from('users')
-      .select('id, email, full_name, role, store_id, store_scope, is_active')
+      .select('id, email, full_name, role, store_id, store_scope, is_active, sessions_revoked_after')
       .ilike('email', safeEmailPattern)
       .maybeSingle()
     if (emailErr) {
@@ -398,7 +405,14 @@ export async function authorizePhoneModuleRequest(
     allowLongLivedStoreTerminal?: boolean
   }
 ): Promise<PhoneAuthCheckResult> {
-  let tokenUser: { id: string | number; email?: string; role?: string; user_type?: string } | null = null
+  let tokenUser: {
+    id: string | number
+    email?: string
+    role?: string
+    user_type?: string
+    iatMs: number
+    hasMs: boolean
+  } | null = null
 
   const candidateTokens = await extractCandidatePhoneAuthTokens(request)
   const secret = getJwtSecret()
@@ -426,6 +440,9 @@ export async function authorizePhoneModuleRequest(
         }
       }
       if (!decoded) continue
+      if (decoded.role === 'authenticated' && !decoded.user_role && !decoded.user_type) {
+        continue
+      }
       const sub = decoded?.sub ?? decoded?.id
       const decodedRole = String(
         decoded?.user_role ||
@@ -440,11 +457,14 @@ export async function authorizePhoneModuleRequest(
         continue
       }
       if (sub && decoded.email) {
+        const { iatMs, hasMs } = extractTokenIssuedAtInfo(decoded)
         tokenUser = {
           id: String(sub),
           email: String(decoded.email),
           role: decodedRole || 'user',
-          user_type: decoded.user_type
+          user_type: decoded.user_type,
+          iatMs,
+          hasMs,
         }
         break
       }
@@ -473,6 +493,50 @@ export async function authorizePhoneModuleRequest(
     }
   }
 
+  // Verificar revocación de dispositivo (`is_blocked` / `force_logout_after`) y revocación de cuenta (`sessions_revoked_after`)
+  const reqDeviceUid = await resolveDeviceUidFromRequestOrCookies(request)
+  if (reqDeviceUid) {
+    const devRev = await checkDeviceRevocationStatus(reqDeviceUid, tokenUser.iatMs, tokenUser.hasMs)
+    if (devRev.blocked || devRev.revoked) {
+      const error = devRev.blocked
+        ? 'Acceso denegado: Este dispositivo fue bloqueado por un administrador.'
+        : 'No autenticado: Tu sesión fue revocada por un administrador. Inicia sesión nuevamente.'
+      return {
+        authorized: false,
+        status: 401,
+        error,
+        response: NextResponse.json({ error, revoked: true, reason: devRev.reason }, { status: 401 })
+      }
+    }
+  }
+
+  const liveStaffStatus = await checkStaffSessionActiveAndNotRevoked(
+    String(tokenUser.id),
+    String(tokenUser.email || ''),
+    tokenUser.iatMs,
+    tokenUser.hasMs
+  )
+  if (!liveStaffStatus.transientError) {
+    if (liveStaffStatus.revoked) {
+      const error = 'No autenticado: Tu sesión fue revocada por un administrador. Inicia sesión nuevamente.'
+      return {
+        authorized: false,
+        status: 401,
+        error,
+        response: NextResponse.json({ error, revoked: true, reason: 'session_revoked' }, { status: 401 })
+      }
+    }
+    if (!liveStaffStatus.active) {
+      const error = 'Acceso denegado: Usuario inactivo o no registrado en el padrón administrativo.'
+      return {
+        authorized: false,
+        status: 403,
+        error,
+        response: NextResponse.json({ error }, { status: 403 })
+      }
+    }
+  }
+
   let userRow: any
   let activeStores: Array<{ id: number; code: string; name: string }>
   try {
@@ -493,6 +557,19 @@ export async function authorizePhoneModuleRequest(
       status: 403,
       error,
       response: NextResponse.json({ error }, { status: 403 })
+    }
+  }
+
+  if (userRow.sessions_revoked_after) {
+    const revokedAfterMs = Date.parse(String(userRow.sessions_revoked_after))
+    if (isTokenRevokedByTimestamp(tokenUser.iatMs, revokedAfterMs, tokenUser.hasMs)) {
+      const error = 'No autenticado: Tu sesión fue revocada por un administrador. Inicia sesión nuevamente.'
+      return {
+        authorized: false,
+        status: 401,
+        error,
+        response: NextResponse.json({ error, revoked: true, reason: 'session_revoked' }, { status: 401 })
+      }
     }
   }
 

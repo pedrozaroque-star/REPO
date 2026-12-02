@@ -31,7 +31,7 @@ const SCHEDULER_WRITE_ROLES = [
 ]
 
 export async function POST(req: NextRequest) {
-    const auth = verifyStaffAuth(req, { allowedRoles: SCHEDULER_WRITE_ROLES, allowCron: false })
+    const auth = await verifyStaffAuth(req, { allowedRoles: SCHEDULER_WRITE_ROLES, allowCron: false })
     if (!auth.authorized) return auth.response!
 
     try {

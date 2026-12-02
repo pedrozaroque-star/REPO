@@ -80,7 +80,7 @@ function buildAnnouncementStoragePath(text: string, lang: 'en' | 'es', voice: Vo
 async function hasAnnouncementStaffAccess(request: Request): Promise<boolean> {
   const access = await getOrderReadyAccess(request)
   if (access) return true
-  const staff = verifyStaffAuth(request, { allowCron: false })
+  const staff = await verifyStaffAuth(request, { allowCron: false })
   return staff.authorized
 }
 

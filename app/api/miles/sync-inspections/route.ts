@@ -21,7 +21,7 @@ import { getCaliforniaBusinessDate } from '@/lib/business-date'
 import { CANONICAL_STORE_COORDINATES, haversineDistanceMiles, normalizeStoreName } from '@/lib/store-coordinates'
 
 export async function POST(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor', 'manager'], allowCron: true })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor', 'manager'], allowCron: true })
   if (!auth.authorized) return auth.response!
 
   try {

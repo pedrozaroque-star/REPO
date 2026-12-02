@@ -25,7 +25,7 @@
 import { NextResponse } from 'next/server'
 import { sendRonosViolationWarningEmail, getEscaleraDeMando } from '@/lib/ronos-email'
 import { supabaseAdmin } from '@/lib/supabase'
-import { verifyAdminAuth } from '@/lib/auth-server'
+import { verifyAdminAuthAsync } from '@/lib/auth-server'
 import { getDynamicRonosStores, RONOS_STORES_MAP, getRonosWeeks, getRonosStoreAudit } from '@/lib/ronos-api'
 import { enrichStoreAuditWithNhpPolicy } from '@/lib/ronos-nhp-audit'
 import {
@@ -41,7 +41,7 @@ import { formatStoreDisplayName } from '@/lib/store-display'
 export async function POST(req: Request) {
   try {
     // 1. Control de acceso estricto: Requiere rol 'admin'
-    const auth = verifyAdminAuth(req)
+    const auth = await verifyAdminAuthAsync(req)
     if (!auth.authorized) {
       return NextResponse.json(
         { success: false, error: auth.error },
@@ -500,7 +500,7 @@ export async function POST(req: Request) {
 
 export async function GET(req: Request) {
   try {
-    const auth = verifyAdminAuth(req)
+    const auth = await verifyAdminAuthAsync(req)
     if (!auth.authorized) {
       return NextResponse.json(
         { success: false, error: auth.error },

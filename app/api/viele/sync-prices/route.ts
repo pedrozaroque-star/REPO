@@ -32,7 +32,7 @@ export async function POST(req: Request) {
 
   try {
     // 1. Verificación de autenticación y autorización (Admin o Cron)
-    const auth = verifyVieleAuth(req, { allowCron: true });
+    const auth = await verifyVieleAuth(req, { allowCron: true });
     if (!auth.authorized) {
       return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
     }

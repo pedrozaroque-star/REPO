@@ -1575,7 +1575,7 @@ function normalizeDateOrNull(val: unknown): string | null {
 
 export async function POST(request: Request) {
   // 1. Require authenticated staff user (including 'basecamp' role; blocks unauthenticated & employee kiosk tokens)
-  const staffAuth = verifyStaffAuth(request, {
+  const staffAuth = await verifyStaffAuth(request, {
     allowCron: false,
     allowedRoles: BASECAMP_STAFF_ALLOWED_ROLES,
   })

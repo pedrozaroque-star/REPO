@@ -28,6 +28,9 @@
  * - [2026-12-01] `formatDeviceBrandModel` y `formatDeviceDisplayTitle` deduplican prefijos/tokens
  *   genéricos (`Windows PC` + `Windows 11 PC` -> `Windows 11 PC`, `Linux` + `Linux Desktop` -> `Linux Desktop`,
  *   `Android` + `Android Device` -> `Android Device`, `Samsung` + `Samsung Smart TV` -> `Samsung Smart TV`).
+ * - [2026-12-02] Campos de revocación/bloqueo (`force_logout_after`, `is_blocked`, `blocked_reason`,
+ *   `revoked_by_email`, `revoked_at`), clasificador `classifyDeviceAccessKind` (8 categorías reales) y
+ *   guardia `isExemptPublicTrackingPath` para blindar kioskos públicos, TVs y tabletas PIN.
  */
 
 import { normalizeRemoteStoreCode, REMOTE_STORE_OPTIONS } from '@/lib/remote-control'
@@ -52,6 +55,17 @@ export type DeviceAppMode =
 
 export type DeviceTrustStatus = 'trusted' | 'unverified' | 'flagged'
 export type DeviceUserType = 'staff' | 'employee' | 'customer' | 'guest'
+
+export type DeviceAccessKind =
+  | 'staff_authenticated'
+  | 'customer_app_user'
+  | 'watchdog_agent'
+  | 'tv_menu_public'
+  | 'public_feedback_kiosk'
+  | 'delivery_pin_tablet'
+  | 'order_ready_kiosk'
+  | 'login_gate_visitor'
+  | 'guest_unknown'
 
 export type DeviceAccessEventType =
   | 'login_password'
@@ -274,7 +288,12 @@ export interface SystemDeviceRow {
   total_sessions: number
   total_logins: number
   known_users: KnownDeviceUser[]
-  extra_specs: Record<string, any>
+  extra_specs: Record<string, unknown>
+  force_logout_after: string | null
+  is_blocked: boolean
+  blocked_reason: string | null
+  revoked_by_email: string | null
+  revoked_at: string | null
   created_at: string
   updated_at: string
   is_online?: boolean
@@ -349,6 +368,8 @@ export interface DeviceTelemetrySummary {
   trusted_devices: number
   unverified_devices: number
   flagged_devices: number
+  blocked_devices?: number
+  authenticated_devices?: number
   sessions_period: number
   logins_period: number
   sessions_today: number
@@ -433,7 +454,15 @@ export function sanitizeDimensions(raw: unknown): string | null {
 }
 
 export function classifySurfaceFromPath(rawPath: string | null | undefined): DeviceSurfaceType {
-  const path = (rawPath || '/').trim().toLowerCase()
+  const withoutQueryOrHash = (rawPath || '/').split(/[?#]/)[0].trim().toLowerCase()
+  const normalized = withoutQueryOrHash
+    ? withoutQueryOrHash.startsWith('/')
+      ? withoutQueryOrHash
+      : `/${withoutQueryOrHash}`
+    : '/'
+  const path =
+    normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
+
   if (path === '/tv' || path.startsWith('/tv/') || path.startsWith('/t/')) {
     return 'tv_menu'
   }
@@ -459,8 +488,6 @@ export function classifySurfaceFromPath(rawPath: string | null | undefined): Dev
     path.startsWith('/feedback-publico/') ||
     path === '/mantenimiento/registro' ||
     path.startsWith('/mantenimiento/registro/') ||
-    path === '/gavilan-pos' ||
-    path.startsWith('/gavilan-pos/') ||
     path === '/training/portal' ||
     path.startsWith('/training/portal/')
   ) {
@@ -1010,4 +1037,128 @@ export function formatDeviceDisplayTitle(device: {
   if (combined) return combined
   if (device.os_name && device.browser_name) return `${device.os_name} · ${device.browser_name}`
   return device.os_name || device.browser_name || 'Dispositivo Desconocido'
+}
+
+export interface DeviceAccessKindCandidate {
+  last_user_email?: string | null
+  last_user_type?: DeviceUserType | string | null
+  app_mode?: DeviceAppMode | string | null
+  browser_name?: string | null
+  surface_type?: DeviceSurfaceType | string | null
+  last_path?: string | null
+  total_logins?: number | null
+}
+
+/**
+ * Clasifica el tipo real de acceso de un dispositivo registrado para distinguir con claridad
+ * sesiones autenticadas de staff, clientes de app móvil, agentes PC Watchdog verificados,
+ * TVs de menú públicas, kioskos de feedback, tabletas PIN de delivery, tableros Order Ready
+ * y visitantes de `/login`.
+ */
+export function classifyDeviceAccessKind(dev: DeviceAccessKindCandidate): DeviceAccessKind {
+  const userEmail = typeof dev?.last_user_email === 'string' ? dev.last_user_email.trim() : ''
+  const userType = typeof dev?.last_user_type === 'string' ? dev.last_user_type.trim().toLowerCase() : ''
+
+  if (
+    userType === 'customer' ||
+    (dev?.surface_type === 'customer_app' && (!userEmail || userType !== 'staff'))
+  ) {
+    return 'customer_app_user'
+  }
+  if (userEmail.length > 0) {
+    return 'staff_authenticated'
+  }
+  if (dev?.app_mode === 'native_app' && dev?.browser_name === 'TEG Watchdog Agent') {
+    return 'watchdog_agent'
+  }
+  if (dev?.surface_type === 'tv_menu') {
+    return 'tv_menu_public'
+  }
+  if (dev?.surface_type === 'kiosk') {
+    return 'public_feedback_kiosk'
+  }
+  const rawLastPath = typeof dev?.last_path === 'string' ? dev.last_path.trim() : ''
+  const pathOnly = rawLastPath.split(/[?#]/)[0].trim()
+  const lowerLastPath = pathOnly.toLowerCase()
+  if (dev?.surface_type === 'store_tablet' && lowerLastPath.includes('blindaje-delivery')) {
+    return 'delivery_pin_tablet'
+  }
+  if (dev?.surface_type === 'order_ready_board') {
+    return 'order_ready_kiosk'
+  }
+  if (
+    (lowerLastPath === '/login' || lowerLastPath === '/login/') &&
+    (Number(dev?.total_logins) || 0) === 0
+  ) {
+    return 'login_gate_visitor'
+  }
+  return 'guest_unknown'
+}
+
+/**
+ * Indica si un tipo de acceso corresponde a una superficie pública, kiosko exento, tableta PIN,
+ * app móvil de clientes o agente nativo Watchdog que NO opera con sesión JWT de personal interno
+ * y por lo tanto NO debe ser revocado ni bloqueado desde el módulo Dispositivos.
+ */
+export function isNonSessionProtectedAccessKind(kind: DeviceAccessKind): boolean {
+  return (
+    kind === 'watchdog_agent' ||
+    kind === 'tv_menu_public' ||
+    kind === 'public_feedback_kiosk' ||
+    kind === 'delivery_pin_tablet' ||
+    kind === 'customer_app_user'
+  )
+}
+
+/**
+ * Determina si un dispositivo tiene una revocación de sesión PENDIENTE/ACTIVA
+ * (`force_logout_after` presente y el equipo aún NO ha vuelto a iniciar sesión después).
+ */
+export function isDeviceRevocationPending(
+  dev: { force_logout_after?: string | null; last_login_at?: string | null } | null | undefined
+): boolean {
+  if (!dev?.force_logout_after) return false
+  const revokedMs = Date.parse(dev.force_logout_after)
+  if (!Number.isFinite(revokedMs)) return false
+  if (!dev.last_login_at) return true
+  const lastLoginMs = Date.parse(dev.last_login_at)
+  if (!Number.isFinite(lastLoginMs)) return true
+  return lastLoginMs < revokedMs
+}
+
+const EXEMPT_PUBLIC_TRACKING_PREFIXES = [
+  '/login',
+  '/auth',
+  '/clientes',
+  '/feedback-publico',
+  '/evaluacion/kiosk',
+  '/tv',
+  '/mantenimiento/registro',
+  '/ordenar',
+  '/app/privacy',
+  '/app/terms',
+  '/app/support',
+  '/app/delete-account',
+  '/training/portal',
+  '/admin/blindaje-delivery/empaque',
+  '/tablet/blindaje-delivery',
+] as const
+
+/**
+ * Determina si una ruta corresponde a una superficie pública, kiosko de clientes/empleados,
+ * TV menú o tableta PIN que JAMÁS debe ser redirigida forzosamente a `/login` por telemetría.
+ */
+export function isExemptPublicTrackingPath(pathname: string | null | undefined): boolean {
+  if (!pathname || typeof pathname !== 'string') return false
+  const trimmed = pathname.trim()
+  if (!trimmed) return false
+  const withoutQueryOrHash = trimmed.split(/[?#]/)[0].trim().toLowerCase()
+  if (!withoutQueryOrHash) return false
+  const normalized = withoutQueryOrHash.startsWith('/') ? withoutQueryOrHash : `/${withoutQueryOrHash}`
+  if (normalized.startsWith('/t/')) return true
+  const withoutTrailingSlash =
+    normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
+  return EXEMPT_PUBLIC_TRACKING_PREFIXES.some(
+    (prefix) => withoutTrailingSlash === prefix || withoutTrailingSlash.startsWith(`${prefix}/`)
+  )
 }

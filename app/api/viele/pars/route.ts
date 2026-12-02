@@ -36,7 +36,7 @@ export async function GET(req: Request) {
     if (numericStoreId === null) return NextResponse.json({ success: false, error: 'storeId inválido' }, { status: 400 });
 
     // 1. Verificación de autenticación y autorización
-    const auth = verifyVieleAuth(req, { requiredStoreId: numericStoreId });
+    const auth = await verifyVieleAuth(req, { requiredStoreId: numericStoreId });
     if (!auth.authorized) {
       return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
     }
@@ -74,7 +74,7 @@ export async function PUT(req: Request) {
     if (numericStoreId === null) return NextResponse.json({ success: false, error: 'storeId inválido' }, { status: 400 });
 
     // 1. Verificación de autenticación y autorización
-    const auth = verifyVieleAuth(req, { requiredStoreId: numericStoreId });
+    const auth = await verifyVieleAuth(req, { requiredStoreId: numericStoreId });
     if (!auth.authorized) {
       return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
     }

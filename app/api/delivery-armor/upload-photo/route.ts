@@ -19,7 +19,7 @@ import { touchActiveStorePinSession } from '@/lib/delivery-armor'
 
 export async function POST(req: NextRequest) {
   try {
-    const staffAuth = verifyStaffAuth(req, { allowCron: false })
+    const staffAuth = await verifyStaffAuth(req, { allowCron: false })
 
     const formData = await req.formData().catch(() => null)
     if (!formData) {

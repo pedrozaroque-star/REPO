@@ -23,7 +23,7 @@ import { autoExpireUnclaimedAudits, formatDisputeStatement, getBusinessDateYmdLA
 const GLOBAL_DISPUTE_ROLES = new Set(['admin', 'administrador', 'supervisor', 'accounting', 'contador', 'auditor'])
 
 export async function GET(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowCron: false })
   if (!auth.authorized || !auth.user) {
     return auth.response!
   }

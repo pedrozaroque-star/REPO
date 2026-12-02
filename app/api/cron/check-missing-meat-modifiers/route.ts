@@ -31,7 +31,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 async function handleMissingMeatCron(req: Request) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
   if (!auth.authorized) {
     return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
   }

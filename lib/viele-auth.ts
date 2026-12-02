@@ -20,7 +20,16 @@
  */
 
 import 'server-only';
-import { getJwtSecret, getCronSecret, verifyAuthToken, DecodedToken } from './auth-server';
+import {
+  checkDeviceRevocationStatus,
+  extractTokenIssuedAtInfo,
+  getCronSecret,
+  getJwtSecret,
+  resolveDeviceUidFromRequestOrCookies,
+  safeTimingEqual,
+  verifyAuthTokenAsync,
+  DecodedToken,
+} from './auth-server';
 import { VIELE_PUBLIC_STORES, matchStoreIdWithScope } from './viele-stores-public';
 
 export type VieleUserRole = 'admin' | 'supervisor' | 'manager' | 'asistente';
@@ -42,25 +51,28 @@ export interface VerifyVieleAuthOptions {
 }
 
 /**
- * Valida la autenticación y autorización de una petición para endpoints de Viele & Sons.
- * 
+ * Valida de forma asíncrona (fail-closed en cold start) la autenticación, revocación de sesión/dispositivo
+ * y autorización RBAC de una petición para endpoints de Viele & Sons.
+ *
  * @param request Objeto Request HTTP entrante
  * @param options Opciones de validación (requiredStoreId para validar sucursal, allowCron para cron jobs)
  */
-export function verifyVieleAuth(
+export async function verifyVieleAuth(
   request: Request,
   options?: VerifyVieleAuthOptions
-): VieleAuthResult {
+): Promise<VieleAuthResult> {
   const allowCron = options?.allowCron ?? false;
   const cronSecret = getCronSecret();
 
   const authHeader = request.headers.get('authorization') || request.headers.get('Authorization');
-  const cookieHeader = request.headers.get('cookie') || '';
-  const cronHeader = request.headers.get('x-cron-auth') || authHeader;
+  const cookieHeader = request.headers.get('cookie') || request.headers.get('Cookie') || '';
+  const cronHeader = request.headers.get('x-cron-auth') || authHeader || '';
 
-  // 1. Verificación de Cron si está permitido y configurado
-  if (allowCron && cronSecret) {
-    const isCronAuthorized = cronHeader === `Bearer ${cronSecret}` || cronHeader === cronSecret;
+  // 1. Verificación de Cron en tiempo constante si está permitido y configurado
+  if (allowCron && cronSecret && cronHeader) {
+    const isCronAuthorized =
+      safeTimingEqual(cronHeader, `Bearer ${cronSecret}`) ||
+      safeTimingEqual(cronHeader, cronSecret);
     if (isCronAuthorized) {
       return {
         authorized: true,
@@ -72,9 +84,23 @@ export function verifyVieleAuth(
   }
 
   // 2. Extracción de token de autenticación del usuario
-  const token = authHeader?.startsWith('Bearer ')
-    ? authHeader.substring(7).trim()
-    : (cookieHeader.match(/teg_token=([^;]+)/)?.[1]?.trim() || null);
+  let token: string | null = null;
+  if (authHeader?.startsWith('Bearer ')) {
+    const bearer = authHeader.substring(7).trim();
+    if (bearer && bearer !== 'null' && bearer !== 'undefined') {
+      token = bearer;
+    }
+  }
+  if (!token) {
+    const cookieMatch = cookieHeader.match(/(?:^|;\s*)teg_token=([^;]+)/);
+    if (cookieMatch?.[1]) {
+      try {
+        token = decodeURIComponent(cookieMatch[1].trim());
+      } catch {
+        token = cookieMatch[1].trim();
+      }
+    }
+  }
 
   if (!token) {
     return {
@@ -95,14 +121,31 @@ export function verifyVieleAuth(
     };
   }
 
-  // 4. Verificación criptográfica del token JWT
-  const user = verifyAuthToken(token);
+  // 4. Verificación criptográfica + estado activo + revocación de usuario y dispositivo (cold-start safe)
+  const user = await verifyAuthTokenAsync(token, { checkDevice: false });
   if (!user) {
     return {
       authorized: false,
-      error: 'No autorizado: Token inválido o expirado',
+      error: 'No autorizado: Token inválido, expirado o revocado',
       status: 401
     };
+  }
+
+  if (user.sub !== 'internal-cron') {
+    const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(user as any);
+    const deviceUid = await resolveDeviceUidFromRequestOrCookies(request);
+    if (deviceUid) {
+      const devRev = await checkDeviceRevocationStatus(deviceUid, tokenIatMs, tokenHasMs);
+      if (devRev.blocked || devRev.revoked) {
+        return {
+          authorized: false,
+          error: devRev.blocked
+            ? 'Acceso denegado: Dispositivo bloqueado por un administrador'
+            : 'No autorizado: Sesión revocada por un administrador',
+          status: 401
+        };
+      }
+    }
   }
 
   // 5. Extracción y validación de rol

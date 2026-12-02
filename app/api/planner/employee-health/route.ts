@@ -191,7 +191,7 @@ async function checkAuthorizedStore(
 }
 
 export async function GET(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ALLOWED_READ_ROLES, allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ALLOWED_READ_ROLES, allowCron: false })
   if (!auth.authorized) return auth.response!
 
   try {
@@ -230,7 +230,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ALLOWED_WRITE_ROLES, allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ALLOWED_WRITE_ROLES, allowCron: false })
   if (!auth.authorized) return auth.response!
 
   try {

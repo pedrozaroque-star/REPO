@@ -478,7 +478,7 @@ async function resolveSyncedAuthorUuid(opts: {
 }
 
 export async function GET(request: Request) {
-  const auth = verifyStaffAuth(request, {
+  const auth = await verifyStaffAuth(request, {
     allowCron: true,
     allowedRoles: BASECAMP_STAFF_ALLOWED_ROLES,
   })
@@ -509,7 +509,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const auth = verifyStaffAuth(request, {
+  const auth = await verifyStaffAuth(request, {
     allowCron: true,
     allowedRoles: BASECAMP_STAFF_ALLOWED_ROLES,
   })

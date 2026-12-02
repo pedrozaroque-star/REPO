@@ -75,7 +75,7 @@ async function resolveAuthenticatedSafeUser(request: Request, supabase: any, tok
 // GET — Listar conteos con diferencias y sincronización en vivo con Uniformes
 // ============================================================================
 export async function GET(request: Request) {
-  const auth = verifyStaffAuth(request, { allowCron: false })
+  const auth = await verifyStaffAuth(request, { allowCron: false })
   if (!auth.authorized || !auth.user) return auth.response!
 
   const supabase = await getSupabaseAdminClient()
@@ -226,7 +226,7 @@ export async function GET(request: Request) {
 // POST — Crear nuevo conteo (con alcance por sucursal y counted_by autoritativo)
 // ============================================================================
 export async function POST(request: Request) {
-  const auth = verifyStaffAuth(request, { allowCron: false })
+  const auth = await verifyStaffAuth(request, { allowCron: false })
   if (!auth.authorized || !auth.user) return auth.response!
 
   const supabase = await getSupabaseAdminClient()

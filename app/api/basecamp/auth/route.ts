@@ -27,7 +27,7 @@ import { verifyStaffAuth } from '@/lib/auth-server'
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request) {
-  const auth = verifyStaffAuth(request, { allowCron: false, allowedRoles: ['admin'] })
+  const auth = await verifyStaffAuth(request, { allowCron: false, allowedRoles: ['admin'] })
   if (!auth.authorized) {
     return auth.response!
   }

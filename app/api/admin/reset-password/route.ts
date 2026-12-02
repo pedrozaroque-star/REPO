@@ -24,7 +24,7 @@ import { invalidateActiveUserStatusCache, verifyStaffAuth } from '@/lib/auth-ser
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export async function POST(request: Request) {
-    const auth = verifyStaffAuth(request, { allowCron: false })
+    const auth = await verifyStaffAuth(request, { allowCron: false })
     if (!auth.authorized || !auth.user) return auth.response!
 
     try {
@@ -104,7 +104,7 @@ export async function POST(request: Request) {
         const isStrictSelfReset = Boolean(matchesCallerId && matchesCallerEmail)
 
         if (!isStrictSelfReset) {
-            const adminCheck = verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
+            const adminCheck = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
             if (!adminCheck.authorized) {
                 return adminCheck.response!
             }

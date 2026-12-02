@@ -78,7 +78,7 @@ async function getDiningOptionsMap(token: string, storeId: string): Promise<Reco
 // ═══════════════════════════════════════════════════════════════════
 export async function GET(request: Request) {
     try {
-        const auth = verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'], allowCron: true })
+        const auth = await verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'], allowCron: true })
         if (!auth.authorized) {
             return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
         }
@@ -116,7 +116,7 @@ export async function GET(request: Request) {
 // ═══════════════════════════════════════════════════════════════════
 export async function POST(request: Request) {
     try {
-        const auth = verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'], allowCron: true })
+        const auth = await verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'], allowCron: true })
         if (!auth.authorized) {
             return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
         }

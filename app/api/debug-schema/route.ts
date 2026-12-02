@@ -3,7 +3,7 @@ import { verifyStaffAuth } from '@/lib/auth-server';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export async function GET(request: NextRequest) {
-  const auth = verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false });
+  const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false });
   if (!auth.authorized) return auth.response!;
   // Check what position_type values exist
   const { data: users } = await supabaseAdmin

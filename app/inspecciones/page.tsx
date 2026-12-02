@@ -17,6 +17,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import ChecklistReviewModal from '@/components/ChecklistReviewModal'
 import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
+import { clearClientAuthSession } from '@/lib/tablet-cache-cleaner'
 import { getEmbeddableImageUrl } from '@/lib/imageUtils'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { getStatusColor, canEditChecklist } from '@/lib/checklistPermissions'
@@ -260,8 +261,7 @@ function InspeccionesContent() {
       if (error?.code === 'PGRST301' || error?.message?.includes('JWT')) {
         setErrorMsg('Tu sesión ha expirado. Redirigiendo al login...')
         setTimeout(() => {
-          localStorage.removeItem('teg_token')
-          localStorage.removeItem('teg_user')
+          clearClientAuthSession({ reason: 'logout', broadcast: false })
           window.location.href = '/login'
         }, 2000)
         return

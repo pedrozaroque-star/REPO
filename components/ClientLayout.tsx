@@ -165,19 +165,19 @@ export default function ClientLayout({
         '/tv', 
         '/admin/blindaje-delivery/empaque',
         '/tablet',
-        '/gavilan-pos',
         '/training/portal'
     ]
 
-    // Internal print-sheet routes (REQUIRE login via ProtectedRoute, but render without sidebar/chrome for printing)
-    const printSheetRoutes = [
+    // Internal print-sheet & standalone fullscreen routes (REQUIRE login via ProtectedRoute, render without sidebar/chrome)
+    const chromelessProtectedRoutes = [
         '/planificador/imprimir',
         '/procedimientos/imprimir',
         '/inventory/orders/print-sheet',
         '/admin/compras/viele/print-sheet',
+        '/gavilan-pos',
     ]
 
-    // Dedicated kiosk / TV mode ONLY for order-ready-board (public without login)
+    // Dedicated fullscreen / TV mode for order-ready-board (REQUIRES staff login via ProtectedRoute, renders chromeless)
     const checkDedicatedKioskSync = (currentPath: string | null) => {
         if (typeof window !== 'undefined' && currentPath === '/order-ready-board') {
             const params = new URLSearchParams(window.location.search)
@@ -246,13 +246,15 @@ export default function ClientLayout({
         pathname.startsWith('/mantenimiento/registro') ||
         pathname.startsWith('/tablet') ||
         pathname.startsWith('/t/') ||
-        pathname.startsWith('/auth/') ||
-        isDedicatedKiosk ||
-        (clientReady && checkDedicatedKioskSync(pathname))
+        pathname.startsWith('/auth/')
 
-    const isPrintSheetPage = printSheetRoutes.some(r => pathname === r || pathname.startsWith(r + '/'))
+    const isStaticChromelessProtected = chromelessProtectedRoutes.some(
+        r => pathname === r || pathname.startsWith(r + '/')
+    )
     const isChromelessProtectedPage =
-        isPrintSheetPage ||
+        isStaticChromelessProtected ||
+        isDedicatedKiosk ||
+        (clientReady && checkDedicatedKioskSync(pathname)) ||
         isPathProtectedAppFullscreen ||
         isProtectedAppFullscreen ||
         (clientReady && checkProtectedAppFullscreenSync(pathname))

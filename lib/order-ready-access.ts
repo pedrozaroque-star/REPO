@@ -20,7 +20,14 @@
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
-import { getServerUser, getJwtSecret } from '@/lib/auth-server'
+import {
+  checkDeviceRevocationStatus,
+  checkStaffSessionActiveAndNotRevoked,
+  extractTokenIssuedAtInfo,
+  getJwtSecret,
+  getServerUser,
+  resolveDeviceUidFromRequestOrCookies,
+} from '@/lib/auth-server'
 import { cookies } from 'next/headers'
 import jwt from 'jsonwebtoken'
 
@@ -153,6 +160,14 @@ export function canAccessStore(access: OrderReadyAccess, storeCode: string): boo
  * `null` = no autenticado (responder 401).
  */
 export async function getOrderReadyAccess(req: Request): Promise<OrderReadyAccess | null> {
+  const reqDeviceUid = await resolveDeviceUidFromRequestOrCookies(req)
+  if (reqDeviceUid) {
+    const blockStatus = await checkDeviceRevocationStatus(reqDeviceUid, null)
+    if (blockStatus.blocked) {
+      return null
+    }
+  }
+
   const user = await getServerUser(req)
   if (user && String(user.role || '').trim().toLowerCase() !== 'employee') {
     const directAccess = await resolveOrderReadyAccess(user.id, user.role)
@@ -210,10 +225,32 @@ export async function getOrderReadyAccess(req: Request): Promise<OrderReadyAcces
       try {
         const decoded = jwt.verify(candidate, secret, { algorithms: ['HS256'], ignoreExpiration: true }) as any
         if (!decoded || !decoded.sub) continue
+        if (decoded.role === 'authenticated' && !decoded.user_role && !decoded.user_type) {
+          continue
+        }
         if (decoded.user_type === 'employee' || String(decoded.user_role || '').toLowerCase() === 'employee') {
           continue
         }
-        const access = await resolveOrderReadyAccess(decoded.sub, decoded.user_role)
+
+        const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(decoded)
+
+        if (reqDeviceUid) {
+          const devRev = await checkDeviceRevocationStatus(reqDeviceUid, tokenIatMs, tokenHasMs)
+          if (devRev.blocked) return null
+          if (devRev.revoked) continue
+        }
+
+        const staffCheck = await checkStaffSessionActiveAndNotRevoked(
+          String(decoded.sub),
+          String(decoded.email || ''),
+          tokenIatMs,
+          tokenHasMs
+        )
+        if (!staffCheck.active || staffCheck.revoked) {
+          continue
+        }
+
+        const access = await resolveOrderReadyAccess(decoded.sub, staffCheck.role || decoded.user_role)
         if (access.all || access.codes.length > 0) {
           return access
         }

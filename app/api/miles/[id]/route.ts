@@ -40,7 +40,7 @@ async function verifyTripOwnership(supabase: any, trip: any, user?: DecodedToken
 }
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
   if (!auth.authorized) return auth.response!
 
   const userRole = String(auth.user?.role || auth.user?.user_role || '').toLowerCase()
@@ -159,7 +159,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
   if (!auth.authorized) return auth.response!
 
   const userRole = String(auth.user?.role || auth.user?.user_role || '').toLowerCase()

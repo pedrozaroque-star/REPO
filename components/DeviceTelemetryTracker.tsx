@@ -33,6 +33,9 @@
  * - Cero estado React (`useState`): no provoca re-renderizados en `ClientLayout` ni en rutas hijas.
  * - La cookie `teg_device_id` se sincroniza síncronamente al montar para que flujos de redirección
  *   externa como Google SSO (`/api/auth/google/callback`) hereden el mismo `device_uid`.
+ * - [2026-12-02] Envía cabecera `x-teg-device-uid`, procesa `action === 'force_logout'` limpiando
+ *   credenciales locales y redirigiendo a `/login?reason=...`, respeta `isExemptPublicTrackingPath`
+ *   para nunca expulsar kioskos/TVs públicas, y re-verifica al volver a foco tras `> 15s` en rutas autenticadas.
  */
 
 'use client'
@@ -41,9 +44,14 @@ import { useEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { getValidBrowserTegToken } from '@/lib/supabase'
 import {
+  clearClientAuthSession,
+  FORCED_LOGOUT_STORAGE_EVENT_KEY,
+} from '@/lib/tablet-cache-cleaner'
+import {
   DEVICE_SESSION_STORAGE_KEY,
   DEVICE_UID_COOKIE_NAME,
   DEVICE_UID_STORAGE_KEY,
+  isExemptPublicTrackingPath,
   sanitizeCleanString,
   sanitizeDeviceUid,
   sanitizeRoutePath,
@@ -53,6 +61,7 @@ import {
 } from '@/lib/device-telemetry'
 
 const INITIAL_STAGGER_MS = 1_800
+const VISIBILITY_RECHECK_MIN_MS = 15_000
 const ROUTE_THROTTLE_MS = 45_000
 const HEARTBEAT_NORMAL_MS = 300_000 // 5 min
 const HEARTBEAT_DEAD_HOURS_MS = 600_000 // 10 min (04:15–06:59 AM America/Los_Angeles)
@@ -749,6 +758,42 @@ function inferStoreHint(pathname: string): string | number | null {
   return null
 }
 
+function readBestBrowserAuthTokenForTrack(): string | null {
+  try {
+    const valid = getValidBrowserTegToken()
+    if (valid) return valid
+  } catch {
+    // Fallback to raw token check below
+  }
+  if (typeof window === 'undefined') return null
+  try {
+    const tabTok = window.sessionStorage.getItem('teg_tab_staff_token')?.trim()
+    if (tabTok && tabTok.split('.').length === 3) return tabTok
+  } catch {
+    // Ignore sessionStorage errors
+  }
+  try {
+    const rawTok = window.localStorage.getItem('teg_token')?.trim()
+    if (rawTok && rawTok.split('.').length === 3) return rawTok
+  } catch {
+    // Ignore localStorage errors
+  }
+  return null
+}
+
+function hasAnyBrowserAuthState(): boolean {
+  if (readCurrentUserIdentityKey() !== 'guest') return true
+  if (readBestBrowserAuthTokenForTrack()) return true
+  if (typeof window !== 'undefined') {
+    try {
+      if (window.sessionStorage.getItem('teg_tab_staff_user')) return true
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
+  return false
+}
+
 function readCurrentUserIdentityKey(): string {
   if (typeof window === 'undefined') return 'guest'
   try {
@@ -931,6 +976,7 @@ export default function DeviceTelemetryTracker() {
   const routeThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const heartbeatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const unmountedRef = useRef<boolean>(false)
+  const forcedLogoutTriggeredRef = useRef<boolean>(false)
   const sendNowFnRef = useRef<((targetPath?: string) => Promise<void>) | null>(null)
 
   useEffect(() => {
@@ -984,8 +1030,22 @@ export default function DeviceTelemetryTracker() {
       backoffUntilRef.current = Date.now() + backoffMs
     }
 
+    const performForcedClientLogout = (rawReason?: string, broadcast = true) => {
+      if (forcedLogoutTriggeredRef.current) return
+      forcedLogoutTriggeredRef.current = true
+      clearHeartbeatTimer()
+      clearRouteThrottleTimer()
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort()
+        activeAbortRef.current = null
+      }
+      const safeReason = rawReason === 'device_blocked' ? 'device_blocked' : 'session_revoked'
+      clearClientAuthSession({ reason: safeReason, broadcast })
+      window.location.replace(`/login?reason=${encodeURIComponent(safeReason)}`)
+    }
+
     const sendTelemetry = async (targetPath?: string) => {
-      if (unmountedRef.current) return
+      if (unmountedRef.current || forcedLogoutTriggeredRef.current) return
       const nowMs = Date.now()
       if (backoffUntilRef.current > nowMs) {
         scheduleNextHeartbeat()
@@ -1015,8 +1075,11 @@ export default function DeviceTelemetryTracker() {
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
         }
+        if (payload.deviceUid) {
+          headers['x-teg-device-uid'] = payload.deviceUid
+        }
         try {
-          const token = getValidBrowserTegToken()
+          const token = readBestBrowserAuthTokenForTrack()
           if (token) {
             headers['Authorization'] = `Bearer ${token}`
           }
@@ -1039,6 +1102,22 @@ export default function DeviceTelemetryTracker() {
         }
 
         if (res.ok) {
+          let trackData: { ok?: boolean; action?: string; reason?: string } | null = null
+          try {
+            trackData = await res.json()
+          } catch {
+            trackData = null
+          }
+
+          if (
+            trackData?.action === 'force_logout' &&
+            !isExemptPublicTrackingPath(pathToSend) &&
+            !isExemptPublicTrackingPath(currentPathRef.current)
+          ) {
+            performForcedClientLogout(trackData.reason || 'session_revoked')
+            return
+          }
+
           consecutiveErrorsRef.current = 0
           backoffUntilRef.current = 0
           initialSentRef.current = true
@@ -1062,7 +1141,9 @@ export default function DeviceTelemetryTracker() {
         clearTimeout(timeoutId)
         if (activeAbortRef.current === controller) {
           activeAbortRef.current = null
-          scheduleNextHeartbeat()
+          if (!forcedLogoutTriggeredRef.current) {
+            scheduleNextHeartbeat()
+          }
         }
       }
     }
@@ -1117,9 +1198,18 @@ export default function DeviceTelemetryTracker() {
       const nowMs = Date.now()
       const elapsed = nowMs - lastSentAtRef.current
       const intervalMs = getHeartbeatIntervalMs()
+      const activePath = currentPathRef.current
+      const shouldForegroundAuthRecheck =
+        !isExemptPublicTrackingPath(activePath) &&
+        hasAnyBrowserAuthState() &&
+        elapsed >= VISIBILITY_RECHECK_MIN_MS &&
+        backoffUntilRef.current <= nowMs
 
-      if (elapsed >= intervalMs && backoffUntilRef.current <= nowMs) {
-        void sendTelemetry(currentPathRef.current)
+      if (
+        (elapsed >= intervalMs && backoffUntilRef.current <= nowMs) ||
+        shouldForegroundAuthRecheck
+      ) {
+        void sendTelemetry(activePath)
       } else {
         // Schedule remaining time until next heartbeat
         clearHeartbeatTimer()
@@ -1142,6 +1232,23 @@ export default function DeviceTelemetryTracker() {
 
     const handleStorage = (event: StorageEvent) => {
       if (unmountedRef.current) return
+
+      // Sincronización multi-pestaña inmediata ante force logout o bloqueo disparado desde otra pestaña
+      if (event.key === FORCED_LOGOUT_STORAGE_EVENT_KEY && event.newValue) {
+        if (!isExemptPublicTrackingPath(currentPathRef.current)) {
+          try {
+            const parsed = JSON.parse(event.newValue) as { reason?: string }
+            if (parsed?.reason === 'device_blocked' || parsed?.reason === 'session_revoked') {
+              performForcedClientLogout(parsed.reason, false)
+              return
+            }
+          } catch {
+            // Ignore malformed storage payload
+          }
+        }
+        return
+      }
+
       if (event.key !== 'teg_user' && event.key !== 'teg_token' && event.key !== null) return
 
       const nextIdentity = readCurrentUserIdentityKey()

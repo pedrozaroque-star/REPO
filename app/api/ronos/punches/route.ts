@@ -22,13 +22,13 @@
 import { NextResponse } from 'next/server'
 import { getRonosStoreAudit, getRonosChainWideAudit, getRonosChainWideStoreAudit, getRonosWeeks, getDynamicRonosStores, RonosWeekNotFoundError } from '@/lib/ronos-api'
 import { enrichStoreAuditWithNhpPolicy } from '@/lib/ronos-nhp-audit'
-import { verifyAdminAuth } from '@/lib/auth-server'
+import { verifyAdminAuthAsync } from '@/lib/auth-server'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request) {
   try {
-    const auth = verifyAdminAuth(request)
+    const auth = await verifyAdminAuthAsync(request)
     if (!auth.authorized) {
       return NextResponse.json(
         { success: false, error: auth.error },

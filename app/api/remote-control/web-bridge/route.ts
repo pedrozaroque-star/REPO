@@ -75,7 +75,7 @@ export async function POST(request: Request) {
     // Seguridad por rol: prep_tablet exige JWT staff válido con alcance a esa sucursal
     let authenticatedActor: AuthenticatedActorSnapshot | null = null
     if (deviceRole === 'prep_tablet') {
-      const staff = verifyStaffAuth(request)
+      const staff = await verifyStaffAuth(request)
       if (!staff.authorized) {
         return staff.response || NextResponse.json({ error: 'No autorizado' }, { status: 401 })
       }

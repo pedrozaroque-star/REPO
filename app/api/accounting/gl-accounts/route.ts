@@ -101,7 +101,7 @@ interface QBQueryResponse {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
+  const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
   if (!auth.authorized) return auth.response!
 
   try {

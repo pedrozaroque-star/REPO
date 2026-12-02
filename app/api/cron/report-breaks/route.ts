@@ -50,7 +50,7 @@ const supabaseKey =
 const supabase = createClient(supabaseUrl, supabaseKey)
 
 export async function GET(req: Request) {
-    const auth = verifyStaffAuth(req, {
+    const auth = await verifyStaffAuth(req, {
         allowedRoles: ['admin', 'supervisor'],
         allowCron: true,
     })

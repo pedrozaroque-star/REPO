@@ -30,6 +30,7 @@ import ThemeToggle from './ThemeToggle'
 import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { useAuth } from './ProtectedRoute'
 import { getSupabaseClient } from '@/lib/supabase'
+import { clearClientAuthSession } from '@/lib/tablet-cache-cleaner'
 import {
     LogOut, ChevronDown, ChevronRight, ChevronLeft, User, QrCode, ClipboardList,
     Briefcase, CheckSquare, Clock, LayoutDashboard, Store, Users, FileEdit,
@@ -851,9 +852,8 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
     ]
 
     const handleLogout = () => {
-        localStorage.removeItem('teg_token')
-        localStorage.removeItem('teg_user')
-        router.push('/login')
+        clearClientAuthSession({ reason: 'logout', broadcast: true })
+        router.replace('/login')
     }
 
     // Filter groups by role (same logic as TopNav)

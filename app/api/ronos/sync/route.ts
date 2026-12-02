@@ -27,14 +27,14 @@
 import { NextResponse } from 'next/server'
 import { getRonosStoreAudit, getRonosChainWideAudit, getRonosAuthToken, RonosWeekNotFoundError } from '@/lib/ronos-api'
 import { syncSimplifyHrRates, syncAllStoresSimplifyHrRates } from '@/lib/simplifyhr-api'
-import { verifyAdminAuth } from '@/lib/auth-server'
+import { verifyAdminAuthAsync } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300 // 5 minutos — necesario para extracción masiva de 16 tiendas / ~580 empleados
 
 export async function GET(request: Request) {
-  const auth = verifyAdminAuth(request)
+  const auth = await verifyAdminAuthAsync(request)
   if (!auth.authorized) {
     return NextResponse.json(
       { success: false, error: auth.error },
@@ -111,7 +111,7 @@ export async function POST(request: Request) {
   const startTime = Date.now()
 
   try {
-    const auth = verifyAdminAuth(request)
+    const auth = await verifyAdminAuthAsync(request)
     if (!auth.authorized) {
       return NextResponse.json(
         { success: false, error: auth.error },

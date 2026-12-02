@@ -31,7 +31,7 @@ import { verifyStaffAuth } from '@/lib/auth-server'
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest) {
-    const auth = verifyStaffAuth(request)
+    const auth = await verifyStaffAuth(request)
     if (!auth.authorized) return auth.response!
 
     try {

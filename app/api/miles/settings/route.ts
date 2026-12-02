@@ -31,7 +31,7 @@ function calculateDirectDistance(orig: string, dest: string, storeMap: Record<st
 }
 
 export async function GET(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
   if (!auth.authorized) return auth.response!
 
   try {
@@ -71,7 +71,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin'], allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin'], allowCron: false })
   if (!auth.authorized) return auth.response!
 
   try {

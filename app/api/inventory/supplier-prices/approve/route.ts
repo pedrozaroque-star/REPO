@@ -33,7 +33,7 @@ import { addDaysIso, getBusinessDateLA } from '@/lib/inventory/food-cost-sales-r
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
-  const auth = verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
+  const auth = await verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
   if (!auth.authorized) {
     return auth.response || NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
   }

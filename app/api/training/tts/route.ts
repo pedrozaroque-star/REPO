@@ -228,7 +228,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'Cuerpo JSON inválido.' }, { status: 400 });
     }
 
-    const staffAuth = verifyStaffAuth(req, { allowCron: false });
+    const staffAuth = await verifyStaffAuth(req, { allowCron: false });
     if (!staffAuth.authorized) {
       const traineeAuthorized = await verifyActiveTraineeAccess(req, body);
       if (!traineeAuthorized) {

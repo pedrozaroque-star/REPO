@@ -20,7 +20,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowCron: false });
+  const auth = await verifyStaffAuth(req, { allowCron: false });
   if (!auth.authorized || !auth.user) return auth.response!;
 
   try {
@@ -58,7 +58,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowCron: false });
+  const auth = await verifyStaffAuth(req, { allowCron: false });
   if (!auth.authorized || !auth.user) return auth.response!;
 
   try {

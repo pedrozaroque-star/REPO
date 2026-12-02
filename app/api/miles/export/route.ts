@@ -13,7 +13,7 @@ import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getCaliforniaDate } from '@/lib/business-date'
 
 export async function GET(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
   if (!auth.authorized) return auth.response!
 
   try {

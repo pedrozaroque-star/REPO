@@ -73,7 +73,7 @@ function sanitizePriceChangeItems(items: unknown): PriceChangeItem[] {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = verifyStaffAuth(request, { allowedRoles: NOTIFY_ALLOWED_ROLES, allowCron: true })
+  const auth = await verifyStaffAuth(request, { allowedRoles: NOTIFY_ALLOWED_ROLES, allowCron: true })
   if (!auth.authorized) return auth.response!
 
   try {

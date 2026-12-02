@@ -115,7 +115,7 @@ function round2(val: number): number {
 }
 
 export async function GET(request: NextRequest) {
-  const auth = verifyStaffAuth(request, {
+  const auth = await verifyStaffAuth(request, {
     allowedRoles: ['admin', 'supervisor', 'manager', 'asistente', 'assistant']
   })
   if (!auth.authorized) return auth.response!

@@ -44,7 +44,15 @@ import {
   createWrongStoreTransferAlerts
 } from '@/lib/phone-kitchen-alerts'
 import { verifyRonosPin } from '@/lib/delivery-armor'
-import { getJwtSecret, getServerUser, MAX_EXPIRED_GRACE_MS } from '@/lib/auth-server'
+import {
+  checkDeviceRevocationStatus,
+  extractTokenIssuedAtInfo,
+  getJwtSecret,
+  getServerUser,
+  isTokenRevokedByTimestamp,
+  MAX_EXPIRED_GRACE_MS,
+  resolveDeviceUidFromRequestOrCookies,
+} from '@/lib/auth-server'
 import { canAccessStore, resolveOrderReadyAccess, type OrderReadyAccess } from '@/lib/order-ready-access'
 import { supabaseAdmin } from '@/lib/supabase'
 
@@ -87,20 +95,34 @@ async function resolveAuthenticatedTabletSession(
   req: NextRequest,
   storeId: number
 ): Promise<TabletSessionAuthResult> {
+  const reqDeviceUid = await resolveDeviceUidFromRequestOrCookies(req)
+  if (reqDeviceUid) {
+    const blockCheck = await checkDeviceRevocationStatus(reqDeviceUid, null)
+    if (blockCheck.blocked) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Acceso denegado: Este dispositivo fue bloqueado por un administrador.'
+      }
+    }
+  }
+
   let userId: string | number | null = null
   let fallbackName = ''
   let fallbackEmail = ''
   let tokenRole = ''
+  let fallbackTokenIatMs: number | null = null
+  let fallbackTokenHasMs = false
 
   const activeUser = await getServerUser(req)
-  if (activeUser) {
+  if (activeUser && String(activeUser.role || '').toLowerCase() !== 'employee') {
     userId = activeUser.id
     fallbackName = activeUser.name || ''
     fallbackEmail = activeUser.email || ''
     tokenRole = String(activeUser.role || '').toLowerCase()
   } else {
     // Soporte 24/7 para tabletas de piso: si el JWT expiró dentro de la ventana acotada MAX_EXPIRED_GRACE_MS (14 días),
-    // validar firma HMAC-SHA256 y verificar vigencia real del usuario en public.users.
+    // validar firma HMAC-SHA256, verificar revocación de dispositivo y vigencia real del usuario en public.users.
     let token: string | undefined
     const authHeader = req.headers.get('authorization') || req.headers.get('Authorization')
     if (authHeader?.startsWith('Bearer ')) {
@@ -115,6 +137,17 @@ async function resolveAuthenticatedTabletSession(
         // ignore
       }
     }
+    if (!token) {
+      const cookieHeader = req.headers.get('cookie') || req.headers.get('Cookie') || ''
+      const match = cookieHeader.match(/(?:^|;\s*)teg_token=([^;]+)/)
+      if (match?.[1]) {
+        try {
+          token = decodeURIComponent(match[1].trim())
+        } catch {
+          token = match[1].trim()
+        }
+      }
+    }
     if (token) {
       const secret = getJwtSecret()
       if (secret) {
@@ -123,15 +156,34 @@ async function resolveAuthenticatedTabletSession(
             algorithms: ['HS256'],
             ignoreExpiration: true
           }) as Record<string, any>
+          const isCustomerToken =
+            decoded?.role === 'authenticated' && !decoded?.user_role && !decoded?.user_type
+          const decodedRole = String(decoded?.user_role || decoded?.user_metadata?.role || '').toLowerCase()
+          const isEmployeeToken = decoded?.user_type === 'employee' || decodedRole === 'employee'
           const expSec = Number(decoded?.exp)
           const withinGrace =
             !Number.isFinite(expSec) ||
             expSec <= 0 ||
             Date.now() - expSec * 1000 <= MAX_EXPIRED_GRACE_MS
-          if (decoded?.sub && withinGrace) {
+          if (decoded?.sub && withinGrace && !isCustomerToken && !isEmployeeToken) {
+            const { iatMs, hasMs } = extractTokenIssuedAtInfo(decoded)
+            if (reqDeviceUid) {
+              const devRev = await checkDeviceRevocationStatus(reqDeviceUid, iatMs, hasMs)
+              if (devRev.blocked || devRev.revoked) {
+                return {
+                  ok: false,
+                  status: 401,
+                  error: devRev.blocked
+                    ? 'Acceso denegado: Este dispositivo fue bloqueado por un administrador.'
+                    : 'Sesión revocada por un administrador. Inicia sesión nuevamente.'
+                }
+              }
+            }
             userId = decoded.sub
             fallbackEmail = String(decoded.email || '').trim()
-            tokenRole = String(decoded.user_role || decoded.user_metadata?.role || '').toLowerCase()
+            tokenRole = decodedRole
+            fallbackTokenIatMs = iatMs
+            fallbackTokenHasMs = hasMs
           }
         } catch {
           // Firma inválida -> no autenticado
@@ -152,16 +204,33 @@ async function resolveAuthenticatedTabletSession(
   const { data: dbUser } = Number.isFinite(numericUserId) && numericUserId > 0
     ? await supabaseAdmin
         .from('users')
-        .select('id, email, full_name, role, is_active')
+        .select('id, email, full_name, role, is_active, sessions_revoked_after')
         .eq('id', numericUserId)
         .maybeSingle()
     : { data: null as any }
 
-  if (!dbUser || dbUser.is_active === false) {
+  if (
+    !dbUser ||
+    dbUser.is_active === false ||
+    (fallbackEmail &&
+      dbUser.email &&
+      String(dbUser.email).trim().toLowerCase() !== fallbackEmail.trim().toLowerCase())
+  ) {
     return {
       ok: false,
       status: 401,
       error: 'Sesión no válida o usuario inactivo.'
+    }
+  }
+
+  if (fallbackTokenIatMs !== null && dbUser.sessions_revoked_after) {
+    const revokedAfterMs = Date.parse(String(dbUser.sessions_revoked_after))
+    if (isTokenRevokedByTimestamp(fallbackTokenIatMs, revokedAfterMs, fallbackTokenHasMs)) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Sesión revocada por un administrador. Inicia sesión nuevamente.'
+      }
     }
   }
 

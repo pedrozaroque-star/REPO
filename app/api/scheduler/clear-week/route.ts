@@ -29,7 +29,7 @@ const CLEAR_WEEK_ROLES = [
 ]
 
 export async function POST(req: NextRequest) {
-    const auth = verifyStaffAuth(req, { allowedRoles: CLEAR_WEEK_ROLES, allowCron: false })
+    const auth = await verifyStaffAuth(req, { allowedRoles: CLEAR_WEEK_ROLES, allowCron: false })
     if (!auth.authorized) return auth.response!
 
     try {

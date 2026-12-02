@@ -18,7 +18,7 @@
 
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { getServerUser, verifyAdminAuth, verifyStaffAuth } from '@/lib/auth-server'
+import { getServerUser, verifyAdminAuthAsync, verifyStaffAuth } from '@/lib/auth-server'
 import {
   BASECAMP_STAFF_ALLOWED_ROLES,
   getBasecampSystemConfig,
@@ -121,7 +121,7 @@ async function buildStatusPayload(supabase: any, configOverride?: BasecampSystem
 }
 
 export async function GET(request: Request) {
-  const auth = verifyStaffAuth(request, {
+  const auth = await verifyStaffAuth(request, {
     allowCron: false,
     allowedRoles: BASECAMP_STAFF_ALLOWED_ROLES,
   })
@@ -143,7 +143,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const adminAuth = verifyAdminAuth(request, { allowCron: false })
+  const adminAuth = await verifyAdminAuthAsync(request, { allowCron: false })
   if (!adminAuth.authorized) {
     return adminAuth.response!
   }

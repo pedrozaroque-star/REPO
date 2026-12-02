@@ -6,7 +6,7 @@ import { getSupabaseClient } from '@/lib/supabase'
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest) {
-    const auth = verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
+    const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
     if (!auth.authorized) return auth.response!
     const { searchParams } = new URL(request.url)
     const date = searchParams.get('date') || getCaliforniaBusinessDate()

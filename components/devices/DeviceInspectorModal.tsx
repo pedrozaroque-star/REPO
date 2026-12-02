@@ -8,21 +8,27 @@
  *
  * @businessRules
  * - Acceso exclusivo para administradores: adjunta `Authorization: Bearer <teg_token>` (vía
- *   `getValidBrowserTegToken`) y `credentials: 'include'` en GET/PATCH/DELETE `/api/admin/devices/[id]`.
+ *   `getValidBrowserTegToken`) y `credentials: 'include'` en GET/PATCH/DELETE `/api/admin/devices/[id]`
+ *   y POST `/api/admin/devices/revoke`.
  * - 100% bilingüe (Español / Inglés) usando exclusivamente claves `devices.*` y `common.cancel` de `useLanguage()`.
- * - Confirmación de eliminación integrada en la propia interfaz (sin `window.confirm`).
+ * - Confirmaciones de eliminación, cierre forzado de sesión y bloqueo integradas en la interfaz (sin `window.confirm`).
  * - Todos los nombres de sucursal se muestran limpios sin números `#` mediante `formatStoreDisplayName`.
  * - Todas las fechas y horas se renderizan estrictamente en zona horaria `America/Los_Angeles` (Pacific Time)
  *   con protección contra `NaN` o valores nulos.
  *
  * @dataFlow
  * - `app/admin/dispositivos/page.tsx` -> `<DeviceInspectorModal deviceId={...} />` ->
- *   GET/PATCH/DELETE `/api/admin/devices/[id]` -> `public.system_devices` + `public.device_access_logs`.
+ *   GET/PATCH/DELETE `/api/admin/devices/[id]` + POST `/api/admin/devices/revoke` ->
+ *   `public.system_devices` + `public.device_access_logs`.
  *
  * @notes
  * - Exporta también componentes visuales y formateadores puros compartidos (`DeviceCategoryIcon`,
- *   `TrustStatusBadge`, `EventTypeBadge`, `formatLaDateTime`, `formatLaTimeOnly`, `formatSafeDeviceTitle`,
+ *   `TrustStatusBadge`, `DeviceAccessKindBadge`, `DeviceBlockedBadge`, `DeviceRevokedBadge`,
+ *   `EventTypeBadge`, `formatLaDateTime`, `formatLaTimeOnly`, `formatSafeDeviceTitle`,
  *   `formatCountLabel`) para mantener coherencia visual absoluta entre el modal y la tabla principal.
+ * - [2026-12-02] Agregados badges de tipo de acceso (`classifyDeviceAccessKind`), indicadores de
+ *   dispositivo bloqueado / sesión revocada y barra de acciones de seguridad de sesión (Forzar Cierre
+ *   de Sesión y Bloquear/Desbloquear Dispositivo con confirmación inline y motivo opcional).
  */
 
 'use client'
@@ -30,6 +36,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
+  Ban,
   Battery,
   BatteryCharging,
   Bot,
@@ -44,7 +51,10 @@ import {
   Globe,
   HelpCircle,
   History,
+  LogIn,
+  LogOut,
   MapPin,
+  MessageSquare,
   Monitor,
   Navigation,
   RefreshCw,
@@ -58,6 +68,8 @@ import {
   Tablet,
   Trash2,
   Tv,
+  Unlock,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react'
@@ -65,12 +77,18 @@ import { useLanguage } from '@/lib/i18n'
 import { getValidBrowserTegToken } from '@/lib/supabase'
 import { formatStoreDisplayName } from '@/lib/store-display'
 import {
+  DEVICE_UID_STORAGE_KEY,
+  classifyDeviceAccessKind,
   computeSessionDurationSeconds,
   formatDeviceBrandModel,
   formatDeviceDisplayTitle,
   formatSessionDuration,
+  isDeviceRevocationPending,
+  isNonSessionProtectedAccessKind,
   isTrackedDeviceOnline,
   type DeviceAccessEventType,
+  type DeviceAccessKind,
+  type DeviceAccessKindCandidate,
   type DeviceAccessLogRow,
   type DeviceAppMode,
   type DeviceCategory,
@@ -85,6 +103,24 @@ import {
 // Shared Pure Helpers (exported for reuse by /admin/dispositivos/page.tsx)
 // ---------------------------------------------------------------------------
 
+function isAbortError(err: unknown): boolean {
+  return (
+    err !== null &&
+    typeof err === 'object' &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  )
+}
+
+function getErrorMessage(err: unknown): string | null {
+  if (err instanceof Error && err.message) return err.message
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg
+  }
+  return null
+}
+
 export function getDeviceApiAuthHeaders(includeJson = false): Record<string, string> {
   const headers: Record<string, string> = {}
   if (includeJson) {
@@ -95,6 +131,14 @@ export function getDeviceApiAuthHeaders(includeJson = false): Record<string, str
     const raw = valid || window.localStorage.getItem('teg_token')
     if (raw && raw !== 'null' && raw !== 'undefined') {
       headers['Authorization'] = `Bearer ${raw}`
+    }
+    try {
+      const devUid = window.localStorage.getItem(DEVICE_UID_STORAGE_KEY)
+      if (devUid && devUid.trim()) {
+        headers['x-teg-device-uid'] = devUid.trim()
+      }
+    } catch {
+      // Ignore storage restrictions
     }
   }
   return headers
@@ -356,6 +400,118 @@ export function TrustStatusBadge({
   )
 }
 
+export function DeviceAccessKindBadge({
+  device,
+  t: tProp,
+  compact = false,
+}: {
+  device: DeviceAccessKindCandidate
+  t?: (key: string) => string
+  compact?: boolean
+}) {
+  const { t: ctxT } = useLanguage()
+  const tr = tProp ?? ctxT
+  const kind: DeviceAccessKind = classifyDeviceAccessKind(device)
+
+  const styles: Record<DeviceAccessKind, string> = {
+    staff_authenticated:
+      'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/70',
+    customer_app_user:
+      'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950/50 dark:text-violet-300 dark:border-violet-800/70',
+    watchdog_agent:
+      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/70',
+    tv_menu_public:
+      'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800/70',
+    public_feedback_kiosk:
+      'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/50 dark:text-cyan-300 dark:border-cyan-800/70',
+    delivery_pin_tablet:
+      'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70',
+    order_ready_kiosk:
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+    login_gate_visitor:
+      'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800/80 dark:text-slate-300 dark:border-slate-700',
+    guest_unknown:
+      'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800/70 dark:text-slate-400 dark:border-slate-700',
+  }
+
+  const iconSize = compact ? 11 : 12
+  const renderIcon = () => {
+    switch (kind) {
+      case 'staff_authenticated':
+        return <UserCheck size={iconSize} className="shrink-0" />
+      case 'customer_app_user':
+        return <Smartphone size={iconSize} className="shrink-0" />
+      case 'watchdog_agent':
+        return <ShieldCheck size={iconSize} className="shrink-0" />
+      case 'tv_menu_public':
+        return <Tv size={iconSize} className="shrink-0" />
+      case 'public_feedback_kiosk':
+        return <MessageSquare size={iconSize} className="shrink-0" />
+      case 'delivery_pin_tablet':
+        return <Tablet size={iconSize} className="shrink-0" />
+      case 'order_ready_kiosk':
+        return <Monitor size={iconSize} className="shrink-0" />
+      case 'login_gate_visitor':
+        return <LogIn size={iconSize} className="shrink-0" />
+      default:
+        return <Globe size={iconSize} className="shrink-0" />
+    }
+  }
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border font-semibold whitespace-nowrap max-w-full ${
+        compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-[11px]'
+      } ${styles[kind]}`}
+    >
+      {renderIcon()}
+      <span className="truncate">{tr(`devices.accessKinds.${kind}`)}</span>
+    </span>
+  )
+}
+
+export function DeviceBlockedBadge({
+  t: tProp,
+  compact = false,
+}: {
+  t?: (key: string) => string
+  compact?: boolean
+}) {
+  const { t: ctxT } = useLanguage()
+  const tr = tProp ?? ctxT
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border font-semibold whitespace-nowrap bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800/70 ${
+        compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-[11px]'
+      }`}
+    >
+      <Ban size={compact ? 10 : 11} className="shrink-0" />
+      <span>{tr('devices.revocation.blockedBadge')}</span>
+    </span>
+  )
+}
+
+export function DeviceRevokedBadge({
+  t: tProp,
+  compact = false,
+}: {
+  t?: (key: string) => string
+  compact?: boolean
+}) {
+  const { t: ctxT } = useLanguage()
+  const tr = tProp ?? ctxT
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border font-semibold whitespace-nowrap bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70 ${
+        compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-[11px]'
+      }`}
+    >
+      <LogOut size={compact ? 10 : 11} className="shrink-0" />
+      <span>{tr('devices.revocation.revokedBadge')}</span>
+    </span>
+  )
+}
+
 export function EventTypeBadge({
   eventType,
 }: {
@@ -488,18 +644,36 @@ export default function DeviceInspectorModal({
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [revokingAction, setRevokingAction] = useState<
+    'device' | 'block_device' | 'unblock_device' | null
+  >(null)
+  const [confirmingForceLogout, setConfirmingForceLogout] = useState(false)
+  const [confirmingBlock, setConfirmingBlock] = useState(false)
+  const [blockReason, setBlockReason] = useState('')
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   )
   const [copiedField, setCopiedField] = useState<string | null>(null)
   const [expandedLogIds, setExpandedLogIds] = useState<Record<number, boolean>>({})
 
+  const isBusy = saving || deleting || revokingAction !== null
+
   const fetchDetail = useCallback(
-    async (id: string, signal?: AbortSignal) => {
-      setLoading(true)
-      setErrorMsg(null)
-      setFeedback(null)
+    async (
+      id: string,
+      signal?: AbortSignal,
+      opts?: { preserveFeedback?: boolean; silent?: boolean }
+    ) => {
+      if (!opts?.silent) {
+        setLoading(true)
+        setErrorMsg(null)
+      }
+      if (!opts?.preserveFeedback) {
+        setFeedback(null)
+      }
       setConfirmingDelete(false)
+      setConfirmingForceLogout(false)
+      setConfirmingBlock(false)
 
       try {
         const res = await fetch(`/api/admin/devices/${encodeURIComponent(id)}`, {
@@ -516,19 +690,26 @@ export default function DeviceInspectorModal({
         const loaded: SystemDeviceRow = data.device
         setDevice(loaded)
         setHistory(Array.isArray(data.history) ? data.history : [])
-        setCustomLabel(loaded.custom_label || '')
+        if (!opts?.silent) {
+          setCustomLabel(loaded.custom_label || '')
+          setAdminNotes(loaded.admin_notes || '')
+        }
         setTrustStatus(loaded.trust_status || 'unverified')
-        setAdminNotes(loaded.admin_notes || '')
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return
-        setErrorMsg(err?.message || t('devices.table.errorLoad'))
+        if (opts?.silent) {
+          onUpdated?.(loaded)
+        }
+      } catch (err: unknown) {
+        if (isAbortError(err)) return
+        if (!opts?.silent) {
+          setErrorMsg(getErrorMessage(err) || t('devices.table.errorLoad'))
+        }
       } finally {
-        if (!signal?.aborted) {
+        if (!signal?.aborted && !opts?.silent) {
           setLoading(false)
         }
       }
     },
-    [t]
+    [onUpdated, t]
   )
 
   useEffect(() => {
@@ -538,6 +719,9 @@ export default function DeviceInspectorModal({
       setErrorMsg(null)
       setFeedback(null)
       setConfirmingDelete(false)
+      setConfirmingForceLogout(false)
+      setConfirmingBlock(false)
+      setBlockReason('')
       setExpandedLogIds({})
       return
     }
@@ -552,7 +736,7 @@ export default function DeviceInspectorModal({
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving && !deleting) {
+      if (e.key === 'Escape' && !isBusy) {
         onClose()
       }
     }
@@ -561,7 +745,7 @@ export default function DeviceInspectorModal({
       document.body.style.overflow = prevOverflow
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [deviceId, saving, deleting, onClose])
+  }, [deviceId, isBusy, onClose])
 
   const handleCopy = useCallback((fieldKey: string, text: string) => {
     if (!text) return
@@ -625,16 +809,16 @@ export default function DeviceInspectorModal({
         throw new Error(data?.error || t('devices.inspector.saveError'))
       }
       const updated: SystemDeviceRow = data.device
-      setDevice(updated)
+      setDevice((prev) => (prev ? { ...prev, ...updated } : updated))
       setCustomLabel(updated.custom_label || '')
       setTrustStatus(updated.trust_status || 'unverified')
       setAdminNotes(updated.admin_notes || '')
       setFeedback({ type: 'success', message: t('devices.inspector.savedSuccess') })
-      onUpdated?.(updated)
-    } catch (err: any) {
+      onUpdated?.(device ? { ...device, ...updated } : updated)
+    } catch (err: unknown) {
       setFeedback({
         type: 'error',
-        message: err?.message || t('devices.inspector.saveError'),
+        message: getErrorMessage(err) || t('devices.inspector.saveError'),
       })
     } finally {
       setSaving(false)
@@ -660,14 +844,109 @@ export default function DeviceInspectorModal({
       setFeedback({ type: 'success', message: t('devices.inspector.deletedSuccess') })
       onDeleted?.(device.id)
       onClose()
-    } catch (err: any) {
+    } catch (err: unknown) {
       setFeedback({
         type: 'error',
-        message: err?.message || t('devices.inspector.deleteError'),
+        message: getErrorMessage(err) || t('devices.inspector.deleteError'),
       })
       setConfirmingDelete(false)
     } finally {
       setDeleting(false)
+    }
+  }
+
+  const handleRevocationAction = async (
+    mode: 'device' | 'block_device' | 'unblock_device'
+  ) => {
+    if (!device || isBusy) return
+    setRevokingAction(mode)
+    setFeedback(null)
+
+    try {
+      const payload: Record<string, unknown> = {
+        mode,
+        deviceId: device.id,
+      }
+      if (mode === 'block_device' && blockReason.trim()) {
+        payload.reason = blockReason.trim()
+      }
+
+      const res = await fetch('/api/admin/devices/revoke', {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'include',
+        headers: getDeviceApiAuthHeaders(true),
+        body: JSON.stringify(payload),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || t('devices.revocation.actionError'))
+      }
+
+      const nowIso =
+        typeof data.revokedAt === 'string' ? data.revokedAt : new Date().toISOString()
+      const returnedDevice: SystemDeviceRow | null =
+        data.device && typeof data.device === 'object' ? (data.device as SystemDeviceRow) : null
+
+      const nextDevice: SystemDeviceRow = returnedDevice
+        ? { ...device, ...returnedDevice }
+        : {
+            ...device,
+            ...(mode === 'device'
+              ? {
+                  force_logout_after: nowIso,
+                  revoked_at: nowIso,
+                  revoked_by_email:
+                    typeof data.revokedBy === 'string'
+                      ? data.revokedBy
+                      : device.revoked_by_email,
+                }
+              : mode === 'block_device'
+                ? {
+                    is_blocked: true,
+                    blocked_reason: blockReason.trim() || null,
+                    trust_status: 'flagged' as DeviceTrustStatus,
+                    force_logout_after: nowIso,
+                    revoked_at: nowIso,
+                    revoked_by_email:
+                      typeof data.revokedBy === 'string'
+                        ? data.revokedBy
+                        : device.revoked_by_email,
+                  }
+                : {
+                    is_blocked: false,
+                    blocked_reason: null,
+                  }),
+          }
+
+      setDevice(nextDevice)
+      setTrustStatus(nextDevice.trust_status || 'unverified')
+      setConfirmingForceLogout(false)
+      setConfirmingBlock(false)
+      if (mode === 'block_device') {
+        setBlockReason('')
+      }
+
+      const successMessage =
+        mode === 'device'
+          ? t('devices.revocation.forceLogoutSuccess')
+          : mode === 'block_device'
+            ? t('devices.revocation.blockSuccess')
+            : t('devices.revocation.unblockSuccess')
+
+      setFeedback({ type: 'success', message: successMessage })
+      onUpdated?.(nextDevice)
+
+      if (!returnedDevice) {
+        fetchDetail(device.id, undefined, { preserveFeedback: true, silent: true })
+      }
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        message: getErrorMessage(err) || t('devices.revocation.actionError'),
+      })
+    } finally {
+      setRevokingAction(null)
     }
   }
 
@@ -819,6 +1098,12 @@ export default function DeviceInspectorModal({
     },
   ]
 
+  const accessKind: DeviceAccessKind = device
+    ? classifyDeviceAccessKind(device)
+    : 'guest_unknown'
+  const isNonSessionPublicDevice = isNonSessionProtectedAccessKind(accessKind)
+  const hasPendingRevocation = isDeviceRevocationPending(device)
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-sm"
@@ -826,7 +1111,7 @@ export default function DeviceInspectorModal({
       aria-modal="true"
       aria-label={t('devices.inspector.title')}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !saving && !deleting) {
+        if (e.target === e.currentTarget && !isBusy) {
           onClose()
         }
       }}
@@ -868,6 +1153,9 @@ export default function DeviceInspectorModal({
                   )}
 
                   {device && <TrustStatusBadge status={device.trust_status} />}
+                  {device && <DeviceAccessKindBadge device={device} t={t} />}
+                  {device?.is_blocked && <DeviceBlockedBadge t={t} />}
+                  {!device?.is_blocked && hasPendingRevocation && <DeviceRevokedBadge t={t} />}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -928,7 +1216,7 @@ export default function DeviceInspectorModal({
               <button
                 type="button"
                 onClick={onClose}
-                disabled={saving || deleting}
+                disabled={isBusy}
                 aria-label={t('devices.inspector.close')}
                 title={t('devices.inspector.close')}
                 className="p-2 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
@@ -1028,10 +1316,8 @@ export default function DeviceInspectorModal({
               </div>
 
               {/* Admin Controls Card */}
-              <form
-                onSubmit={handleSave}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-sm space-y-4"
-              >
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">
+              <form onSubmit={handleSave} className="space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Shield size={16} className="text-sky-600 dark:text-sky-400" />
@@ -1146,8 +1432,12 @@ export default function DeviceInspectorModal({
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <button
                       type="button"
-                      onClick={() => setConfirmingDelete(true)}
-                      disabled={saving || deleting}
+                      onClick={() => {
+                        setConfirmingDelete(true)
+                        setConfirmingForceLogout(false)
+                        setConfirmingBlock(false)
+                      }}
+                      disabled={isBusy}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/60 border border-rose-200 dark:border-rose-900/60 transition-colors disabled:opacity-50"
                     >
                       <Trash2 size={14} />
@@ -1156,7 +1446,7 @@ export default function DeviceInspectorModal({
 
                     <button
                       type="submit"
-                      disabled={saving || !hasChanges}
+                      disabled={isBusy || !hasChanges}
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {saving ? (
@@ -1174,6 +1464,193 @@ export default function DeviceInspectorModal({
                   </div>
                 )}
               </form>
+
+              {/* Session Security Actions Bar */}
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                {/* Revocation & Block Audit Details */}
+                {(device.is_blocked ||
+                  device.force_logout_after ||
+                  device.revoked_at ||
+                  device.revoked_by_email ||
+                  device.blocked_reason) && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 text-[11px] space-y-1 ${
+                      device.is_blocked
+                        ? 'bg-red-50/70 dark:bg-red-950/30 border-red-200 dark:border-red-900/70 text-red-900 dark:text-red-200'
+                        : hasPendingRevocation
+                          ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200'
+                          : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      {(device.revoked_at || device.force_logout_after) && (
+                        <span>
+                          <strong className="font-semibold">
+                            {!device.is_blocked && !hasPendingRevocation && device.force_logout_after
+                              ? t('devices.revocation.revokedResolvedHint')
+                              : t('devices.revocation.lastRevokedAt')}
+                            :
+                          </strong>{' '}
+                          {formatLaDateTime(
+                            device.revoked_at || device.force_logout_after,
+                            language,
+                            true
+                          )}
+                        </span>
+                      )}
+                      {device.revoked_by_email && (
+                        <span>
+                          <strong className="font-semibold">
+                            {t('devices.revocation.revokedBy')}:
+                          </strong>{' '}
+                          {device.revoked_by_email}
+                        </span>
+                      )}
+                    </div>
+                    {device.blocked_reason && (
+                      <div>
+                        <strong className="font-semibold">
+                          {t('devices.revocation.blockedReasonLabel')}:
+                        </strong>{' '}
+                        {device.blocked_reason}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Inline Confirm: Force Logout */}
+                {confirmingForceLogout ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80">
+                    <div className="flex items-start gap-2 text-xs font-medium text-amber-900 dark:text-amber-200">
+                      <AlertTriangle
+                        size={15}
+                        className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400"
+                      />
+                      <span>{t('devices.revocation.forceLogoutConfirm')}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingForceLogout(false)}
+                        disabled={revokingAction !== null}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRevocationAction('device')}
+                        disabled={revokingAction !== null}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-50"
+                      >
+                        {revokingAction === 'device' ? (
+                          <RefreshCw size={13} className="animate-spin" />
+                        ) : (
+                          <LogOut size={13} />
+                        )}
+                        <span>{t('devices.revocation.forceLogoutBtn')}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : confirmingBlock ? (
+                  <div className="p-3 rounded-xl bg-red-50/80 dark:bg-red-950/40 border border-red-200 dark:border-red-800/80 space-y-2.5">
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={blockReason}
+                      onChange={(e) => setBlockReason(e.target.value)}
+                      placeholder={t('devices.revocation.blockReasonPlaceholder')}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-red-500/30 focus:border-red-500"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmingBlock(false)
+                          setBlockReason('')
+                        }}
+                        disabled={revokingAction !== null}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRevocationAction('block_device')}
+                        disabled={revokingAction !== null}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white transition-colors disabled:opacity-50"
+                      >
+                        {revokingAction === 'block_device' ? (
+                          <RefreshCw size={13} className="animate-spin" />
+                        ) : (
+                          <Ban size={13} />
+                        )}
+                        <span>{t('devices.revocation.blockConfirmBtn')}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isNonSessionPublicDevice && !device.is_blocked ? (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70">
+                        <ShieldCheck size={14} className="shrink-0" />
+                        <span>{t('devices.revocation.protectedSurfaceNotice')}</span>
+                      </div>
+                    ) : (
+                      <>
+                        {!isNonSessionPublicDevice && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmingForceLogout(true)
+                              setConfirmingBlock(false)
+                              setConfirmingDelete(false)
+                            }}
+                            disabled={isBusy}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-amber-50 dark:bg-slate-900 dark:hover:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 transition-colors disabled:opacity-50"
+                          >
+                            <LogOut size={14} />
+                            <span>{t('devices.revocation.forceLogoutBtn')}</span>
+                          </button>
+                        )}
+
+                        {device.is_blocked ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRevocationAction('unblock_device')}
+                            disabled={isBusy}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 transition-colors disabled:opacity-50"
+                          >
+                            {revokingAction === 'unblock_device' ? (
+                              <RefreshCw size={14} className="animate-spin" />
+                            ) : (
+                              <Unlock size={14} />
+                            )}
+                            <span>{t('devices.revocation.unblockBtn')}</span>
+                          </button>
+                        ) : (
+                          !isNonSessionPublicDevice && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmingBlock(true)
+                                setConfirmingForceLogout(false)
+                                setConfirmingDelete(false)
+                              }}
+                              disabled={isBusy}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-red-50 dark:bg-slate-900 dark:hover:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-800 transition-colors disabled:opacity-50"
+                            >
+                              <Ban size={14} />
+                              <span>{t('devices.revocation.blockBtn')}</span>
+                            </button>
+                          )
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+              </div>
 
               {/* 3 Structured Spec Cards */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1437,9 +1914,9 @@ export default function DeviceInspectorModal({
                 </div>
 
                 {knownUsersList.length === 0 ? (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 italic">
-                    {t('devices.table.noUser')}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <DeviceAccessKindBadge device={device} t={t} />
+                  </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {knownUsersList.map((u, idx) => (

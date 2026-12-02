@@ -303,7 +303,7 @@ async function resolveUserStoreScope(
 }
 
 export async function GET(req: Request) {
-  const auth = verifyStaffAuth(req, { allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowCron: false })
   if (!auth.authorized || !auth.user) {
     return (
       auth.response ??

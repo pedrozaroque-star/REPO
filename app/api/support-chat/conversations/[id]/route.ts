@@ -38,7 +38,7 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = verifyStaffAuth(req, { allowCron: false });
+  const auth = await verifyStaffAuth(req, { allowCron: false });
   if (!auth.authorized || !auth.user) return auth.response!;
 
   try {
@@ -89,7 +89,7 @@ export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = verifyStaffAuth(req, { allowCron: false });
+  const auth = await verifyStaffAuth(req, { allowCron: false });
   if (!auth.authorized || !auth.user) return auth.response!;
 
   try {

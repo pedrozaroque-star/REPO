@@ -159,7 +159,7 @@ export async function GET(request: Request) {
 
     // 1. Verificación de autenticación y alcance de tiendas (RBAC)
     const targetStoreId = storeIdParam !== 'all' ? parseInt(storeIdParam, 10) : undefined;
-    const auth = verifyVieleAuth(request, {
+    const auth = await verifyVieleAuth(request, {
       requiredStoreId: targetStoreId
     });
     if (!auth.authorized) {

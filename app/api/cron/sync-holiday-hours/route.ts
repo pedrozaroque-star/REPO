@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
             (cronHeader === `Bearer ${cronSecret}` || cronHeader === cronSecret)
 
         if (!isAuthorizedCron) {
-            const staffAuth = verifyStaffAuth(req, { allowedRoles: ['admin'], allowCron: false })
+            const staffAuth = await verifyStaffAuth(req, { allowedRoles: ['admin'], allowCron: false })
             if (!staffAuth.authorized) {
                 return NextResponse.json(
                     { success: false, error: staffAuth.error || 'No autorizado' },

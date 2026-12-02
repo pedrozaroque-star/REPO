@@ -11,7 +11,7 @@ import { NextResponse } from 'next/server'
 import { calculateCingularPayrollReport, type CingularInvoiceSummaryReport } from '@/lib/payroll-calculator'
 import { RONOS_STORES_MAP, getPacificBusinessDate } from '@/lib/ronos-api'
 import { supabaseAdmin } from '@/lib/supabase'
-import { verifyAdminAuth } from '@/lib/auth-server'
+import { verifyAdminAuthAsync } from '@/lib/auth-server'
 import type { InvoiceReconciliation } from '@/lib/payroll-invoice-evidence'
 import { computeCingularBiWeeklyPeriods } from '@/components/ronos/helpers'
 
@@ -161,7 +161,7 @@ function aggregate(reports: CingularInvoiceSummaryReport[], failures: Failure[],
 }
 
 export async function GET(request: Request) {
-  const auth = verifyAdminAuth(request,{allowCron:false})
+  const auth = await verifyAdminAuthAsync(request,{allowCron:false})
   if (!auth.authorized) return NextResponse.json({success:false,error:auth.error},{status:auth.status || 401})
   try {
     const query = parseQuery(new URL(request.url).searchParams)

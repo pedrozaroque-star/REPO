@@ -15,6 +15,7 @@
  *
  * @notes
  * - Hardened 2026-11-21: Eliminado Reflected XSS, Open Redirect, fuga de `refresh_token` en URL, OAuth CSRF y tokens `g_sso_` sin firma.
+ * - [2026-12-02] En `mode === 'login'`, verifica `isDeviceBlockedByUid(extractDeviceUidFromRequest(req))` antes de emitir JWT y redirige a `/login?reason=device_blocked` si está bloqueado.
  */
 
 import crypto from 'crypto'
@@ -22,8 +23,10 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import jwt from 'jsonwebtoken'
 import {
+    extractDeviceUidFromRequest,
     getJwtSecret,
     invalidateActiveUserStatusCache,
+    isDeviceBlockedByUidFresh,
     safeTimingEqual,
 } from '@/lib/auth-server'
 import { OFFICIAL_NOREPLY_EMAIL, saveSystemGmailOAuthToken } from '@/lib/system-mailer'
@@ -335,6 +338,15 @@ export async function GET(req: Request) {
                 )
             }
 
+            const deviceUid = extractDeviceUidFromRequest(req)
+            if (deviceUid && (await isDeviceBlockedByUidFresh(deviceUid))) {
+                const blockedRedirect = buildSameOriginUrl(origin, '/login', '/login')
+                blockedRedirect.searchParams.set('reason', 'device_blocked')
+                const res = NextResponse.redirect(blockedRedirect)
+                res.cookies.delete('tg_google_oauth_nonce')
+                return res
+            }
+
             const updates: Record<string, unknown> = {
                 last_login: new Date().toISOString(),
             }
@@ -356,6 +368,7 @@ export async function GET(req: Request) {
                     email: user.email,
                     user_role: user.role,
                     user_type: 'admin',
+                    iat_ms: Date.now(),
                     user_metadata: {
                         full_name: user.full_name,
                         role: user.role,

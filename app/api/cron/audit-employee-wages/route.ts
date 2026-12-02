@@ -78,7 +78,7 @@ async function handleWageAuditRequest(req: Request) {
     let isGlobalAdmin = false
 
     if (!isValidCronBearer) {
-      const staffAuth = verifyStaffAuth(req, {
+      const staffAuth = await verifyStaffAuth(req, {
         allowedRoles: ['admin', 'supervisor'],
         allowCron: false,
       })

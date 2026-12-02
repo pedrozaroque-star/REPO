@@ -209,7 +209,7 @@ function parseUpdateItemPayload(body: Record<string, any>) {
 }
 
 export async function GET(request: Request) {
-    const auth = verifyStaffAuth(request, { allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowCron: true })
     if (!auth.authorized) return auth.response!
 
     const supabase = await getSupabaseAdminClient()
@@ -252,7 +252,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-    const auth = verifyStaffAuth(request, { allowedRoles: INVENTORY_WRITE_ROLES, allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowedRoles: INVENTORY_WRITE_ROLES, allowCron: true })
     if (!auth.authorized) return auth.response!
 
     let body: any
@@ -282,7 +282,7 @@ export async function POST(request: Request) {
 }
 
 export async function PUT(request: Request) {
-    const auth = verifyStaffAuth(request, { allowedRoles: INVENTORY_WRITE_ROLES, allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowedRoles: INVENTORY_WRITE_ROLES, allowCron: true })
     if (!auth.authorized) return auth.response!
 
     let body: any

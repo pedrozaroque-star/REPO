@@ -17,7 +17,7 @@
 
 import { cookies } from 'next/headers'
 import { createClient } from '@supabase/supabase-js'
-import { verifyAuthToken } from '@/lib/auth-server'
+import { verifyAuthTokenAsync } from '@/lib/auth-server'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
@@ -33,7 +33,7 @@ async function requireTvMenusStaffAuth() {
         throw new Error('No autorizado: sesión de autenticación no encontrada.')
     }
 
-    const user = verifyAuthToken(token)
+    const user = await verifyAuthTokenAsync(token)
     if (!user) {
         throw new Error('No autorizado: token inválido o expirado.')
     }

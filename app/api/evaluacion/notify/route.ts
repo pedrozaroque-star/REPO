@@ -111,7 +111,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const staffAuth = verifyStaffAuth(request, {
+    const staffAuth = await verifyStaffAuth(request, {
       allowedRoles: ['admin', 'supervisor', 'manager'],
       allowCron: false
     })

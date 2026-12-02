@@ -21,7 +21,7 @@ export async function handleVieleOrder(req: Request, db: SupabaseClient) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Body inválido.');
     const storeId = Number(body.storeId);
     if (!['number', 'string'].includes(typeof body.storeId) || !Number.isSafeInteger(storeId) || storeId <= 0) throw new Error('Sucursal inválida.');
-    const auth = verifyVieleAuth(req, { requiredStoreId: storeId });
+    const auth = await verifyVieleAuth(req, { requiredStoreId: storeId });
     if (!auth.authorized) return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
     if (!validVieleShipDate(body.shipDate)) throw new Error('Fecha de entrega inválida (YYYY-MM-DD).');
     let action = body.action;

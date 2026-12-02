@@ -61,7 +61,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
+  const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: false })
   if (!auth.authorized) return auth.response!
 
   const { id } = await params

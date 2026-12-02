@@ -16,7 +16,7 @@ import { fetchUniformsSafeBalance } from '@/app/inventory/uniforms/actions';
 import { getBusinessDate } from '@/app/inventory/uniforms/utils';
 
 export async function GET(request: Request) {
-  const auth = verifyStaffAuth(request, { allowCron: true });
+  const auth = await verifyStaffAuth(request, { allowCron: true });
   if (!auth.authorized) return auth.response!;
 
   try {

@@ -28,6 +28,8 @@ import {
   LayoutDashboard,
   ArrowRight,
   Loader2,
+  ShieldAlert,
+  AlertTriangle,
 } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { useLanguage } from '@/lib/i18n'
@@ -59,6 +61,7 @@ export default function LoginPage() {
   const [postLoginStep, setPostLoginStep] = useState<'none' | 'splash' | 'choice'>('none')
   const [selectedDest, setSelectedDest] = useState<'/inicio' | '/dashboard' | null>(null)
   const [loggedUser, setLoggedUser] = useState<LoggedUserInfo | null>(null)
+  const [logoutReason, setLogoutReason] = useState<'session_revoked' | 'device_blocked' | null>(null)
   const [error, setError] = useState('')
   const router = useRouter()
   const { t, language, setLanguage } = useLanguage()
@@ -78,10 +81,14 @@ export default function LoginPage() {
     router.push(destination)
   }, [router, selectedDest])
 
-  // Check if arriving from Google SSO callback (?welcome=1)
+  // Check if arriving from Google SSO callback (?welcome=1) or forced logout (?reason=...)
   useEffect(() => {
     if (typeof window === 'undefined') return
     const params = new URLSearchParams(window.location.search)
+    const reasonParam = (params.get('reason') || '').trim().toLowerCase()
+    if (reasonParam === 'session_revoked' || reasonParam === 'device_blocked') {
+      setLogoutReason(reasonParam)
+    }
     if (params.get('welcome') === '1') {
       const savedUserStr = localStorage.getItem('teg_user')
       const savedToken = localStorage.getItem('teg_token')
@@ -139,7 +146,12 @@ export default function LoginPage() {
       const data = await response.json()
 
       if (!response.ok) {
-        setError(data.error || t('login.error_generic'))
+        if (data?.code === 'device_blocked') {
+          setLogoutReason('device_blocked')
+          setError('')
+        } else {
+          setError(data.error || t('login.error_generic'))
+        }
         setLoading(false)
         return
       }
@@ -438,6 +450,28 @@ export default function LoginPage() {
           <h2 className="text-xl font-bold text-gray-800 mb-6 text-center">
             {t('login.card_title')}
           </h2>
+
+          {logoutReason && (
+            <div
+              role="alert"
+              className={`mb-5 flex items-start gap-3 rounded-lg border border-l-4 p-3.5 text-sm font-medium ${
+                logoutReason === 'device_blocked'
+                  ? 'bg-red-50 border-red-200 border-l-red-600 text-red-800'
+                  : 'bg-amber-50 border-amber-200 border-l-amber-500 text-amber-900'
+              }`}
+            >
+              {logoutReason === 'device_blocked' ? (
+                <ShieldAlert size={18} className="shrink-0 mt-0.5 text-red-600" />
+              ) : (
+                <AlertTriangle size={18} className="shrink-0 mt-0.5 text-amber-600" />
+              )}
+              <span>
+                {logoutReason === 'device_blocked'
+                  ? t('login.reason_device_blocked')
+                  : t('login.reason_session_revoked')}
+              </span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-5">
             <div>

@@ -47,7 +47,7 @@ export async function GET(req: Request) {
     const orderId = searchParams.get('orderId');
 
     // 1. Verificación de autenticación y autorización
-    const auth = verifyVieleAuth(req);
+    const auth = await verifyVieleAuth(req);
     if (!auth.authorized) {
       return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
     }

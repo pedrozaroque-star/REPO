@@ -121,7 +121,7 @@ async function handleSyncRonosViolations(req: Request) {
 
   let authUser: Awaited<ReturnType<typeof getServerUser>> = null
   if (!validCronBearer) {
-    const staffAuth = verifyStaffAuth(req, {
+    const staffAuth = await verifyStaffAuth(req, {
       allowedRoles: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager'],
       allowCron: false,
     })

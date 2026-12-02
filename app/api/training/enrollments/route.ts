@@ -494,7 +494,7 @@ export async function PUT(req: NextRequest) {
       body.practicalScore !== undefined ||
       (typeof body.status === 'string' && body.status.trim().toUpperCase() === 'CERTIFIED');
 
-    const staffAuth = verifyStaffAuth(req, {
+    const staffAuth = await verifyStaffAuth(req, {
       allowedRoles: requiresManagerOrAdminCertAuth ? DAY4_CERTIFICATION_ROLES : undefined,
       allowCron: false,
     });

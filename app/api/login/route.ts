@@ -15,6 +15,7 @@
  * @notes
  * - Fail-closed: verificación estricta de `SUPABASE_JWT_SECRET` en el servidor; sin secretos por defecto hardcodeados.
  * - Contraseña compartida de empleados configurable vía `process.env.EMPLOYEE_SHARED_PASSWORD` (fallback `'Gavilan123'`), comparada en tiempo constante.
+ * - [2026-12-02] Bloquea con HTTP `403` (`code: 'device_blocked'`) inicios de sesión desde dispositivos marcados con `system_devices.is_blocked = true` y sincroniza la cookie `teg_device_id` (365 días).
  */
 
 import { NextResponse } from 'next/server'
@@ -22,12 +23,15 @@ import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import {
   checkRateLimit,
+  extractDeviceUidFromRequest,
   getJwtSecret,
   invalidateActiveUserStatusCache,
+  isDeviceBlockedByUidFresh,
   peekRateLimit,
   resetRateLimit,
   safeTimingEqual,
 } from '@/lib/auth-server'
+import { DEVICE_UID_COOKIE_NAME, sanitizeDeviceUid } from '@/lib/device-telemetry'
 import { recordServerLoginEvent } from '@/lib/device-telemetry-server'
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
@@ -156,6 +160,18 @@ export async function POST(request: Request) {
       return null
     }
 
+    const bodyDeviceUid = sanitizeDeviceUid(body?.deviceContext?.deviceUid)
+    const reqDeviceUid = extractDeviceUidFromRequest(request)
+    const deviceUid = bodyDeviceUid || reqDeviceUid
+
+    const checkBlockedDevice = async (): Promise<boolean> => {
+      if (bodyDeviceUid && (await isDeviceBlockedByUidFresh(bodyDeviceUid))) return true
+      if (reqDeviceUid && reqDeviceUid !== bodyDeviceUid && (await isDeviceBlockedByUidFresh(reqDeviceUid))) {
+        return true
+      }
+      return false
+    }
+
     const escapedEmail = escapePostgrestIlike(normalizedEmail)
 
     // ============================================
@@ -213,6 +229,16 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { error: 'Credenciales incorrectas' },
           { status: 401 }
+        )
+      }
+
+      if (await checkBlockedDevice()) {
+        return NextResponse.json(
+          {
+            error: 'Este dispositivo fue bloqueado por un administrador. Contacta a Dirección.',
+            code: 'device_blocked',
+          },
+          { status: 403 }
         )
       }
 
@@ -277,6 +303,7 @@ export async function POST(request: Request) {
           email: user.email,
           user_role: user.role,
           user_type: 'admin',
+          iat_ms: Date.now(),
           user_metadata: {
             full_name: user.full_name,
             role: user.role,
@@ -323,6 +350,16 @@ export async function POST(request: Request) {
         maxAge: 30 * 24 * 60 * 60, // 30 days
       })
 
+      if (deviceUid && !deviceUid.startsWith('srv_')) {
+        response.cookies.set(DEVICE_UID_COOKIE_NAME, deviceUid, {
+          httpOnly: false,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 365 * 24 * 60 * 60, // 365 days
+        })
+      }
+
       return response
     }
 
@@ -354,6 +391,16 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { error: 'Credenciales incorrectas' },
           { status: 401 }
+        )
+      }
+
+      if (await checkBlockedDevice()) {
+        return NextResponse.json(
+          {
+            error: 'Este dispositivo fue bloqueado por un administrador. Contacta a Dirección.',
+            code: 'device_blocked',
+          },
+          { status: 403 }
         )
       }
 
@@ -456,6 +503,7 @@ export async function POST(request: Request) {
           email: employee.email,
           user_role: 'employee',
           user_type: 'employee',
+          iat_ms: Date.now(),
           position_type,
           shift_type,
           user_metadata: {
@@ -517,6 +565,16 @@ export async function POST(request: Request) {
         path: '/',
         maxAge: 15 * 60, // 15 minutes
       })
+
+      if (deviceUid && !deviceUid.startsWith('srv_')) {
+        response.cookies.set(DEVICE_UID_COOKIE_NAME, deviceUid, {
+          httpOnly: false,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 365 * 24 * 60 * 60, // 365 days
+        })
+      }
 
       return response
     }

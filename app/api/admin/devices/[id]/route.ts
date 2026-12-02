@@ -17,11 +17,16 @@
 
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
+import {
+  applyRevokedDeviceMutationToCache,
+  refreshRevokedDevicesCacheNow,
+} from '@/lib/auth-server'
 import { requireActiveAdmin } from '@/lib/remote-control-server'
 import {
   isTrackedDeviceOnline,
   sanitizeCleanString,
   type DeviceTrustStatus,
+  type SystemDeviceRow,
 } from '@/lib/device-telemetry'
 
 export const dynamic = 'force-dynamic'
@@ -30,6 +35,15 @@ export const maxDuration = 20
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ALLOWED_TRUST = new Set<DeviceTrustStatus>(['trusted', 'unverified', 'flagged'])
+
+function getErrorMessage(err: unknown): string | null {
+  if (err instanceof Error && err.message) return err.message
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg
+  }
+  return null
+}
 
 const DEVICE_DETAIL_COLUMNS = [
   'id',
@@ -89,6 +103,11 @@ const DEVICE_DETAIL_COLUMNS = [
   'total_logins',
   'known_users',
   'extra_specs',
+  'force_logout_after',
+  'is_blocked',
+  'blocked_reason',
+  'revoked_by_email',
+  'revoked_at',
   'created_at',
   'updated_at',
 ].join(', ')
@@ -177,7 +196,7 @@ export async function GET(
 
     if (histErr) throw histErr
 
-    const typedDevice = device as unknown as Record<string, any>
+    const typedDevice = device as unknown as SystemDeviceRow
     return NextResponse.json(
       {
         success: true,
@@ -189,10 +208,11 @@ export async function GET(
       },
       { headers: NO_STORE_HEADERS }
     )
-  } catch (err: any) {
-    console.error('❌ [api/admin/devices/[id]] GET error:', err?.message || err)
+  } catch (err: unknown) {
+    const errMsg = getErrorMessage(err)
+    console.error('❌ [api/admin/devices/[id]] GET error:', errMsg || err)
     return NextResponse.json(
-      { success: false, error: err?.message || 'Error consultando dispositivo' },
+      { success: false, error: errMsg || 'Error consultando dispositivo' },
       { status: 500, headers: NO_STORE_HEADERS }
     )
   }
@@ -222,7 +242,12 @@ export async function PATCH(
       )
     }
 
-    const updates: Record<string, any> = {
+    const updates: {
+      updated_at: string
+      custom_label?: string | null
+      admin_notes?: string | null
+      trust_status?: DeviceTrustStatus
+    } = {
       updated_at: new Date().toISOString(),
     }
 
@@ -258,7 +283,7 @@ export async function PATCH(
       )
     }
 
-    const typedUpdated = updated as unknown as Record<string, any>
+    const typedUpdated = updated as unknown as SystemDeviceRow
     return NextResponse.json(
       {
         success: true,
@@ -269,10 +294,11 @@ export async function PATCH(
       },
       { headers: NO_STORE_HEADERS }
     )
-  } catch (err: any) {
-    console.error('❌ [api/admin/devices/[id]] PATCH error:', err?.message || err)
+  } catch (err: unknown) {
+    const errMsg = getErrorMessage(err)
+    console.error('❌ [api/admin/devices/[id]] PATCH error:', errMsg || err)
     return NextResponse.json(
-      { success: false, error: err?.message || 'Error actualizando dispositivo' },
+      { success: false, error: errMsg || 'Error actualizando dispositivo' },
       { status: 500, headers: NO_STORE_HEADERS }
     )
   }
@@ -298,7 +324,7 @@ export async function DELETE(
       .from('system_devices')
       .delete()
       .eq('id', id)
-      .select('id')
+      .select('id, device_uid')
       .maybeSingle()
 
     if (delErr) throw delErr
@@ -309,11 +335,15 @@ export async function DELETE(
       )
     }
 
+    applyRevokedDeviceMutationToCache([{ deviceUid: deleted.device_uid, remove: true }])
+    await refreshRevokedDevicesCacheNow()
+
     return NextResponse.json({ success: true, deletedId: deleted.id }, { headers: NO_STORE_HEADERS })
-  } catch (err: any) {
-    console.error('❌ [api/admin/devices/[id]] DELETE error:', err?.message || err)
+  } catch (err: unknown) {
+    const errMsg = getErrorMessage(err)
+    console.error('❌ [api/admin/devices/[id]] DELETE error:', errMsg || err)
     return NextResponse.json(
-      { success: false, error: err?.message || 'Error eliminando dispositivo' },
+      { success: false, error: errMsg || 'Error eliminando dispositivo' },
       { status: 500, headers: NO_STORE_HEADERS }
     )
   }

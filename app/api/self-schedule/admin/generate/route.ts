@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { verifyAuthToken } from '@/lib/auth-server'
+import { verifyAuthTokenAsync } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { generateSmartForecast, CAPACITY_RULES } from '@/lib/intelligence'
 import { addDays, format } from 'date-fns'
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
         }
 
         const token = authHeader.replace('Bearer ', '')
-        const user = verifyAuthToken(token)
+        const user = await verifyAuthTokenAsync(token, { req: request })
 
         if (!user) {
             return NextResponse.json({ error: 'Invalid Token' }, { status: 401 })
@@ -961,7 +961,7 @@ export async function PUT(request: NextRequest) {
         }
 
         const token = authHeader.replace('Bearer ', '')
-        const user = verifyAuthToken(token)
+        const user = await verifyAuthTokenAsync(token, { req: request })
 
         if (!user || (user.user_role !== 'admin' && user.user_role !== 'supervisor')) {
             return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

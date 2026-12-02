@@ -86,7 +86,7 @@ function getLosAngelesDateTimeParts(date = new Date()): {
 }
 
 async function handleCronSync(request: NextRequest) {
-    const auth = verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: true });
+    const auth = await verifyStaffAuth(request, { allowedRoles: ['admin'], allowCron: true });
     if (!auth.authorized) return auth.response!;
 
     const startTime = Date.now();

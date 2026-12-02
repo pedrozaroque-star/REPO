@@ -221,7 +221,7 @@ async function getFoodCostStaticCatalog(supabase: any): Promise<FoodCostStaticCa
 }
 
 export async function GET(request: NextRequest) {
-    const auth = verifyStaffAuth(request, { allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowCron: true })
     if (!auth.authorized) return auth.response!
 
     try {

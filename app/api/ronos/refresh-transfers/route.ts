@@ -19,11 +19,11 @@
 import { NextResponse } from 'next/server'
 import { refreshTransferCache } from '@/lib/ronos-mapping'
 import { getRonosWeeks, getRonosWeekEmployees } from '@/lib/ronos-api'
-import { verifyAdminAuth } from '@/lib/auth-server'
+import { verifyAdminAuthAsync } from '@/lib/auth-server'
 
 export async function POST(req: Request) {
   try {
-    const auth = verifyAdminAuth(req)
+    const auth = await verifyAdminAuthAsync(req)
     if (!auth.authorized) {
       return NextResponse.json(
         { success: false, error: auth.error },

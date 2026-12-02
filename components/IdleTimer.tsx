@@ -14,6 +14,7 @@
 import { useEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { getSupabaseClient } from '@/lib/supabase'
+import { clearClientAuthSession } from '@/lib/tablet-cache-cleaner'
 
 const ASSISTANT_TIMEOUT = 60 * 60 * 1000 // 1 Hour
 
@@ -58,8 +59,7 @@ export default function IdleTimer() {
             const supabase = await getSupabaseClient()
             await supabase.auth.signOut()
 
-            localStorage.removeItem('teg_token')
-            localStorage.removeItem('teg_user')
+            clearClientAuthSession({ reason: 'timeout', broadcast: true })
             window.location.href = '/login?reason=timeout'
 
         } catch (error) {

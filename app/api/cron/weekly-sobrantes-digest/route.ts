@@ -160,7 +160,7 @@ async function persistDigestState(payload: DigestStatePayload): Promise<void> {
 }
 
 async function handleWeeklySobrantesDigest(req: Request) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
   if (!auth.authorized) {
     return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
   }

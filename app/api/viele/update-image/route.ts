@@ -34,7 +34,7 @@ const MAX_SIZE = 5 * 1024 * 1024; // 5 MB
 export async function POST(req: Request) {
   try {
     // 1. Verificación de autenticación y autorización
-    const auth = verifyVieleAuth(req);
+    const auth = await verifyVieleAuth(req);
     if (!auth.authorized) {
       return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
     }

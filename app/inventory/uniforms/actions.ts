@@ -16,7 +16,7 @@
  */
 
 import { cookies, headers } from 'next/headers';
-import { verifyAuthToken, getCronSecret, type DecodedToken } from '@/lib/auth-server';
+import { verifyAuthTokenAsync, getCronSecret, type DecodedToken } from '@/lib/auth-server';
 import { getSupabaseAdminClient } from '@/lib/supabase';
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
 import { getBusinessDate, getDefaultMinStock, parseUniformCategoryAndSize, type UniformCategory, type UniformSize, type UniformsSafeBalance } from './utils';
@@ -68,7 +68,7 @@ async function requireUniformsStaffAuth(explicitToken?: string): Promise<Decoded
     if (cronSecret && token === cronSecret) {
       return { id: 'cron', email: 'cron@tacosgavilan.com', role: 'admin' };
     }
-    const user = verifyAuthToken(token);
+    const user = await verifyAuthTokenAsync(token);
     if (user) {
       const role = (user.role || user.user_role || '').toLowerCase();
       if (user.user_type === 'employee' || role === 'employee' || role === 'planificador') {

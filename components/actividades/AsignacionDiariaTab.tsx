@@ -74,6 +74,7 @@ import { useLanguage } from '@/lib/i18n';
 import { useAuth } from '@/components/ProtectedRoute';
 import { useWakeLock } from '@/lib/use-wake-lock';
 import {
+  clearClientAuthSession,
   ensureFreshTabletAuth,
   getTabletNoCacheHeaders,
   purgeTabletStaleCaches,
@@ -1262,12 +1263,7 @@ export default function AsignacionDiariaTab() {
         if (res.status === 401) {
           setAuthExpiredBanner(true);
           if (typeof window !== 'undefined') {
-            try {
-              localStorage.removeItem('teg_token');
-              localStorage.removeItem('teg_user');
-              sessionStorage.removeItem('teg_tab_staff_token');
-              sessionStorage.removeItem('teg_tab_staff_user');
-            } catch {}
+            clearClientAuthSession({ reason: 'session_revoked', broadcast: false });
             window.location.replace('/login');
           }
         } else if (res.ok) {

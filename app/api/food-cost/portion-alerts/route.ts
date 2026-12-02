@@ -243,7 +243,7 @@ function resolveRequestedStoreIds(
 }
 
 export async function GET(req: Request) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ALLOWED_STAFF_ROLES, allowCron: true })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ALLOWED_STAFF_ROLES, allowCron: true })
   if (!auth.authorized) {
     return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
   }
@@ -468,7 +468,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ALLOWED_STAFF_ROLES, allowCron: true })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ALLOWED_STAFF_ROLES, allowCron: true })
   if (!auth.authorized) {
     return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
   }
@@ -726,7 +726,7 @@ export async function POST(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ALLOWED_STAFF_ROLES, allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ALLOWED_STAFF_ROLES, allowCron: false })
   if (!auth.authorized) {
     return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
   }

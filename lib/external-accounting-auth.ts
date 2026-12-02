@@ -37,7 +37,14 @@ import { cookies } from 'next/headers'
 import { NextRequest } from 'next/server'
 import { SupabaseClient } from '@supabase/supabase-js'
 import jwt from 'jsonwebtoken'
-import { getJwtSecret, ServerUser } from './auth-server'
+import {
+  checkDeviceRevocationStatus,
+  extractTokenIssuedAtInfo,
+  getJwtSecret,
+  isTokenRevokedByTimestamp,
+  resolveDeviceUidFromRequestOrCookies,
+  ServerUser,
+} from './auth-server'
 import { buildLedgerContext, buildTxnPostings, postingsToDeltaMap, type LedgerContext } from './external-accounting-ledger'
 
 export const ALLOWED_EXTERNAL_ACCOUNTING_EMAILS = new Set([
@@ -63,7 +70,9 @@ export type ExternalAccountingAuthResult =
       error: string
     }
 
-async function verifyStrictAccountingJwt(req: NextRequest | Request): Promise<ServerUser | null> {
+async function verifyStrictAccountingJwt(
+  req: NextRequest | Request
+): Promise<{ user: ServerUser; tokenIatMs: number; tokenHasMs: boolean } | null> {
   const secret = getJwtSecret()
   if (!secret) {
     return null
@@ -113,11 +122,16 @@ async function verifyStrictAccountingJwt(req: NextRequest | Request): Promise<Se
             (verified.role !== 'authenticated' ? verified.role : '') ||
             'user'
         ).toLowerCase()
+        const { iatMs: tokenIatMs, hasMs: tokenHasMs } = extractTokenIssuedAtInfo(verified)
         return {
-          id: String(verified.sub),
-          email: String(verified.email),
-          name: verified.user_metadata?.full_name || String(verified.email),
-          role: resolvedRole,
+          user: {
+            id: String(verified.sub),
+            email: String(verified.email),
+            name: verified.user_metadata?.full_name || String(verified.email),
+            role: resolvedRole,
+          },
+          tokenIatMs,
+          tokenHasMs,
         }
       }
     } catch {
@@ -129,19 +143,35 @@ async function verifyStrictAccountingJwt(req: NextRequest | Request): Promise<Se
 }
 
 /**
- * Verifica criptográficamente el JWT del usuario (con vigencia `exp` estricta) y valida que pertenezca
- * exclusivamente a Raquel Velazquez (45), Roberto Velazquez (46) o Roque (47).
+ * Verifica criptográficamente el JWT del usuario (con vigencia `exp` estricta), revocación de sesión/dispositivo
+ * y valida que pertenezca exclusivamente a Raquel Velazquez (45), Roberto Velazquez (46) o Roque (47).
  */
 export async function authorizeExternalAccounting(
   req: NextRequest | Request,
   supabase: SupabaseClient
 ): Promise<ExternalAccountingAuthResult> {
-  const user = await verifyStrictAccountingJwt(req)
-  if (!user) {
+  const verifiedAuth = await verifyStrictAccountingJwt(req)
+  if (!verifiedAuth) {
     return {
       authorized: false,
       status: 401,
       error: 'No autorizado: Sesión inválida o expirada. Por favor inicia sesión.'
+    }
+  }
+
+  const { user, tokenIatMs, tokenHasMs } = verifiedAuth
+
+  const reqDeviceUid = await resolveDeviceUidFromRequestOrCookies(req)
+  if (reqDeviceUid) {
+    const devRev = await checkDeviceRevocationStatus(reqDeviceUid, tokenIatMs, tokenHasMs)
+    if (devRev.blocked || devRev.revoked) {
+      return {
+        authorized: false,
+        status: 401,
+        error: devRev.blocked
+          ? 'Acceso denegado: Este dispositivo fue bloqueado por un administrador.'
+          : 'No autorizado: Tu sesión fue revocada por un administrador. Inicia sesión nuevamente.'
+      }
     }
   }
 
@@ -160,13 +190,13 @@ export async function authorizeExternalAccounting(
     }
   }
 
-  // Verificar en base de datos que la cuenta exista, esté activa y coincida simultáneamente en ID y correo
+  // Verificar en base de datos que la cuenta exista, esté activa, no esté revocada y coincida simultáneamente en ID y correo
   const numericId = Number(userIdStr)
   let dbUser: any = null
   if (Number.isFinite(numericId) && Number.isInteger(numericId) && numericId > 0) {
     const { data } = await supabase
       .from('users')
-      .select('id, email, full_name, role, is_active')
+      .select('id, email, full_name, role, is_active, sessions_revoked_after')
       .eq('id', numericId)
       .maybeSingle()
     dbUser = data
@@ -177,6 +207,17 @@ export async function authorizeExternalAccounting(
       authorized: false,
       status: 403,
       error: 'Acceso denegado: Usuario inactivo o no registrado en el padrón autorizado.'
+    }
+  }
+
+  if (dbUser.sessions_revoked_after) {
+    const revokedAfterMs = Date.parse(String(dbUser.sessions_revoked_after))
+    if (isTokenRevokedByTimestamp(tokenIatMs, revokedAfterMs, tokenHasMs)) {
+      return {
+        authorized: false,
+        status: 401,
+        error: 'No autorizado: Tu sesión fue revocada por un administrador. Inicia sesión nuevamente.'
+      }
     }
   }
 

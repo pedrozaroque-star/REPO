@@ -155,7 +155,7 @@ async function resolveManagerAllowedStores(
 
 export async function GET(request: NextRequest) {
   try {
-    const auth = verifyStaffAuth(request, { allowedRoles: ALLOWED_TVF_ROLES, allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowedRoles: ALLOWED_TVF_ROLES, allowCron: true })
     if (!auth.authorized) {
       return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }

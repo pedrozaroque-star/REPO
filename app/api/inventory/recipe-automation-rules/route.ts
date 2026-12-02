@@ -31,7 +31,7 @@ const RULE_WRITE_ROLES = [
 ]
 
 export async function GET(request: Request) {
-  const auth = verifyStaffAuth(request, { allowCron: true })
+  const auth = await verifyStaffAuth(request, { allowCron: true })
   if (!auth.authorized) return auth.response!
 
   const guid = new URL(request.url).searchParams.get('guid')?.trim()
@@ -56,7 +56,7 @@ export async function GET(request: Request) {
 }
 
 export async function PUT(request: Request) {
-  const auth = verifyStaffAuth(request, { allowedRoles: RULE_WRITE_ROLES, allowCron: true })
+  const auth = await verifyStaffAuth(request, { allowedRoles: RULE_WRITE_ROLES, allowCron: true })
   if (!auth.authorized) return auth.response!
 
   let body: any

@@ -47,7 +47,7 @@ async function fetchAllCostRows<T = any>(
 }
 
 export async function GET(request: Request) {
-    const auth = verifyStaffAuth(request)
+    const auth = await verifyStaffAuth(request)
     if (!auth.authorized) {
         return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }

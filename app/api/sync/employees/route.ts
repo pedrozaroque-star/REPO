@@ -25,7 +25,7 @@ import { verifyStaffAuth } from '@/lib/auth-server'
 
 export async function POST(req: Request) {
     try {
-        const auth = verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager', 'planificador', 'asistente', 'assistant'], allowCron: true })
+        const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor', 'manager', 'gerente', 'general_manager', 'planificador', 'asistente', 'assistant'], allowCron: true })
         if (!auth.authorized) {
             return auth.response || NextResponse.json({ success: false, error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
         }

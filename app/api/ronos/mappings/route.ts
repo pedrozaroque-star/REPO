@@ -18,13 +18,13 @@ import { NextResponse } from 'next/server'
 import { getStoreEmployeeMappings, saveEmployeeMapping } from '@/lib/ronos-mapping'
 import { RONOS_STORES_MAP, getDynamicRonosStores } from '@/lib/ronos-api'
 import { supabaseAdmin } from '@/lib/supabase'
-import { verifyAdminAuth } from '@/lib/auth-server'
+import { verifyAdminAuthAsync } from '@/lib/auth-server'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: Request) {
   try {
-    const auth = verifyAdminAuth(req)
+    const auth = await verifyAdminAuthAsync(req)
     if (!auth.authorized) {
       return NextResponse.json(
         { success: false, error: auth.error },
@@ -104,7 +104,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const auth = verifyAdminAuth(req)
+    const auth = await verifyAdminAuthAsync(req)
     if (!auth.authorized) {
       return NextResponse.json(
         { success: false, error: auth.error },
@@ -232,7 +232,7 @@ export async function POST(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
-    const auth = verifyAdminAuth(req)
+    const auth = await verifyAdminAuthAsync(req)
     if (!auth.authorized) {
       return NextResponse.json(
         { success: false, error: auth.error },

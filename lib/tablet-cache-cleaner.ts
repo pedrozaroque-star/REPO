@@ -23,6 +23,14 @@
  * - Fix 2026-11-24: Aísla `teg_tab_staff_token` y `teg_tab_staff_user` en `sessionStorage` por pestaña para que `/inventory/preparador` y `/order-ready-board` jamás pierdan su token Staff si un empleado abre `/mis-horarios` en otra pestaña de la misma PC.
  */
 
+import {
+  DEVICE_SESSION_STORAGE_KEY,
+  DEVICE_UID_COOKIE_NAME,
+  DEVICE_UID_STORAGE_KEY,
+  isExemptPublicTrackingPath,
+  sanitizeDeviceUid,
+} from '@/lib/device-telemetry'
+
 export interface CacheCleanerOptions {
   activeStoreId?: string
   activeDate?: string
@@ -38,6 +46,109 @@ const AUTH_REFRESH_THROTTLE_MS = 5 * 60 * 1000 // Máximo 1 intento cada 5 minut
 
 const TAB_STAFF_TOKEN_KEY = 'teg_tab_staff_token'
 const TAB_STAFF_USER_KEY = 'teg_tab_staff_user'
+export const FORCED_LOGOUT_STORAGE_EVENT_KEY = 'teg_forced_logout_event'
+
+function readBrowserCookieValue(name: string): string | null {
+  if (typeof document === 'undefined' || !document.cookie) return null
+  try {
+    const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`))
+    if (!match?.[1]) return null
+    try {
+      return decodeURIComponent(match[1].trim())
+    } catch {
+      return match[1].trim()
+    }
+  } catch {
+    return null
+  }
+}
+
+function readBrowserDeviceUidForHeaders(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const fromLs = sanitizeDeviceUid(window.localStorage.getItem(DEVICE_UID_STORAGE_KEY))
+    if (fromLs) return fromLs
+  } catch {
+    // Ignore storage errors
+  }
+  return sanitizeDeviceUid(readBrowserCookieValue(DEVICE_UID_COOKIE_NAME))
+}
+
+function expireTegTokenCookie(): void {
+  if (typeof document === 'undefined') return
+  try {
+    const isHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:'
+    document.cookie = `teg_token=; path=/; max-age=0; SameSite=Lax${isHttps ? '; Secure' : ''}`
+    document.cookie = 'teg_token=; path=/; max-age=0'
+  } catch {
+    // Ignore cookie errors
+  }
+}
+
+/**
+ * Limpia por completo las credenciales de sesión Staff del cliente (`localStorage`, `sessionStorage`
+ * de pestañas 24/7 y cookie `teg_token`) y emite un evento `storage` multi-pestaña para expulsar
+ * de inmediato a cualquier otra pestaña abierta en el mismo navegador.
+ */
+export function clearClientAuthSession(options?: {
+  reason?: 'logout' | 'session_revoked' | 'device_blocked' | 'timeout'
+  broadcast?: boolean
+}): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem('teg_token')
+    window.localStorage.removeItem('teg_user')
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    window.sessionStorage.removeItem(TAB_STAFF_TOKEN_KEY)
+    window.sessionStorage.removeItem(TAB_STAFF_USER_KEY)
+  } catch {
+    // Ignore storage errors
+  }
+  expireTegTokenCookie()
+
+  if (options?.broadcast !== false) {
+    try {
+      window.localStorage.setItem(
+        FORCED_LOGOUT_STORAGE_EVENT_KEY,
+        JSON.stringify({
+          ts: Date.now(),
+          reason: options?.reason || 'logout',
+        })
+      )
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
+
+/**
+ * Limpia únicamente la sesión temporal de empleado (`/mis-horarios`) sin destruir el respaldo
+ * Staff (`teg_tab_staff_token`) de pestañas operativas 24/7 en la misma PC de sucursal.
+ */
+export function clearEmployeeOnlyAuthSession(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem('teg_token')
+    window.localStorage.removeItem('teg_user')
+    window.localStorage.removeItem('teg_user_name')
+  } catch {
+    // Ignore storage errors
+  }
+  const cookieTok = readBrowserCookieValue('teg_token')
+  if (cookieTok) {
+    const payload = decodeJwtPayloadSafe(cookieTok)
+    const isEmployeeCookie =
+      !payload ||
+      payload.user_type === 'employee' ||
+      String(payload.user_role || '').trim().toLowerCase() === 'employee'
+    if (isEmployeeCookie) {
+      expireTegTokenCookie()
+    }
+  }
+}
 
 function decodeJwtPayloadSafe(token: string | null | undefined): Record<string, any> | null {
   if (!token) return null
@@ -153,14 +264,21 @@ export async function ensureFreshTabletAuth(force = false): Promise<string | nul
     const now = Date.now()
     if (needsRefresh && (force || isAlreadyExpired || now - lastAuthRefreshAttemptMs >= AUTH_REFRESH_THROTTLE_MS)) {
       lastAuthRefreshAttemptMs = now
+      const refreshHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache'
+      }
+      const deviceUid = readBrowserDeviceUidForHeaders()
+      if (deviceUid) {
+        refreshHeaders['x-teg-device-uid'] = deviceUid
+      }
+
       const res = await fetch(`/api/auth/refresh?_t=${now}`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          Pragma: 'no-cache'
-        },
+        credentials: 'include',
+        headers: refreshHeaders,
         body: JSON.stringify({ token }),
         cache: 'no-store',
         signal: AbortSignal.timeout(8_000)
@@ -188,6 +306,15 @@ export async function ensureFreshTabletAuth(force = false): Promise<string | nul
       }
 
       if (res.status === 401 || res.status === 403 || isAlreadyExpired) {
+        if (res.status === 401 || res.status === 403) {
+          const errData = await res.json().catch(() => null)
+          if (errData?.revoked && !isExemptPublicTrackingPath(window.location.pathname)) {
+            const safeReason =
+              errData.reason === 'device_blocked' ? 'device_blocked' : 'session_revoked'
+            clearClientAuthSession({ reason: safeReason, broadcast: true })
+            window.location.replace(`/login?reason=${encodeURIComponent(safeReason)}`)
+          }
+        }
         return null
       }
     }
@@ -355,6 +482,7 @@ export async function purgeTabletStaleCaches(options: CacheCleanerOptions = {}):
     const shouldPreserveSessionKey = (sk: string) =>
       sk === TAB_STAFF_TOKEN_KEY ||
       sk === TAB_STAFF_USER_KEY ||
+      sk === DEVICE_SESSION_STORAGE_KEY ||
       sk === 'teg_board_audio_unlocked' ||
       sk === 'teg_chunk_recovery_at' ||
       sk === 'teg_update_completed' ||

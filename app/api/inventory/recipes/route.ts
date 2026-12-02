@@ -72,7 +72,7 @@ const VOLUME_UNITS = new Set(['gal', 'qt', 'l', 'ml', 'fl oz', 'oz'])
 const IN_CHUNK_SIZE = 150
 
 export async function GET(request: Request) {
-    const auth = verifyStaffAuth(request, { allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowCron: true })
     if (!auth.authorized) return auth.response!
 
     const { searchParams } = new URL(request.url)
@@ -141,7 +141,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-    const auth = verifyStaffAuth(request, { allowedRoles: RECIPE_WRITE_ROLES, allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowedRoles: RECIPE_WRITE_ROLES, allowCron: true })
     if (!auth.authorized) return auth.response!
 
     let body: any

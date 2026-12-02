@@ -397,7 +397,7 @@ function resolveTelescopingAnchorPair(
 }
 
 export async function GET(request: NextRequest) {
-  const auth = verifyStaffAuth(request, {
+  const auth = await verifyStaffAuth(request, {
     allowedRoles: ['admin', 'accounting', 'supervisor', 'manager', 'asistente', 'assistant', 'shift_leader'],
   })
   if (!auth.authorized) {

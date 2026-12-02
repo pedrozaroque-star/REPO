@@ -366,7 +366,7 @@ export async function GET(
     request: Request,
     context: { params: Promise<{ slug?: string[] }> }
 ) {
-    const auth = verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
+    const auth = await verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
     if (!auth.authorized) return auth.response!
 
     const { slug } = await context.params
@@ -1361,7 +1361,7 @@ export async function POST(
     request: Request,
     context: { params: Promise<{ slug?: string[] }> }
 ) {
-    const auth = verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
+    const auth = await verifyStaffAuth(request, { allowedRoles: ['admin', 'supervisor'], allowCron: false })
     if (!auth.authorized) return auth.response!
 
     const { slug } = await context.params

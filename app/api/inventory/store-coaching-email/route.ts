@@ -22,7 +22,7 @@ import { buildAndSendStorePortionCoachingEmail } from '@/lib/inventory/store-por
 
 export async function POST(request: NextRequest) {
   try {
-    const auth = verifyStaffAuth(request)
+    const auth = await verifyStaffAuth(request)
     if (!auth.authorized || !auth.user) {
       return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }

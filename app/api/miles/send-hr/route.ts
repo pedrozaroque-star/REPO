@@ -25,7 +25,7 @@ function normalizeMilesMailbox(raw?: string | null): string {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = verifyStaffAuth(req, { allowedRoles: ['admin'], allowCron: true })
+  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin'], allowCron: true })
   if (!auth.authorized) return auth.response!
 
   try {

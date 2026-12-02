@@ -70,7 +70,7 @@ function parseStoredHomeViewMode(raw: unknown): HomeViewMode {
 }
 
 export async function GET(req: Request) {
-  const auth = verifyStaffAuth(req, { allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowCron: false })
   if (!auth.authorized || !auth.user) {
     return (
       auth.response ??
@@ -118,7 +118,7 @@ export async function GET(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  const auth = verifyStaffAuth(req, { allowCron: false })
+  const auth = await verifyStaffAuth(req, { allowCron: false })
   if (!auth.authorized || !auth.user) {
     return (
       auth.response ??

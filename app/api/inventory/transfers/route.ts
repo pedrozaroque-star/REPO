@@ -133,7 +133,7 @@ function classifyCatalogGroup(categoryName: string, inDailyOrder: boolean): stri
 
 export async function GET(request: NextRequest) {
   try {
-    const auth = verifyStaffAuth(request)
+    const auth = await verifyStaffAuth(request)
     if (!auth.authorized || !auth.user) {
       return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }
@@ -518,7 +518,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const auth = verifyStaffAuth(request)
+    const auth = await verifyStaffAuth(request)
     if (!auth.authorized || !auth.user) {
       return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }
@@ -737,7 +737,7 @@ export async function POST(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const auth = verifyStaffAuth(request)
+    const auth = await verifyStaffAuth(request)
     if (!auth.authorized || !auth.user) {
       return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }
@@ -881,7 +881,7 @@ export async function PATCH(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const auth = verifyStaffAuth(request)
+    const auth = await verifyStaffAuth(request)
     if (!auth.authorized || !auth.user) {
       return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }

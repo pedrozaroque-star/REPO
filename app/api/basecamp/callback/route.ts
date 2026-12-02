@@ -49,7 +49,7 @@ export async function GET(request: Request) {
 
   try {
     // 1. Require authenticated admin staff user
-    const staffAuth = verifyStaffAuth(request, { allowCron: false, allowedRoles: ['admin'] })
+    const staffAuth = await verifyStaffAuth(request, { allowCron: false, allowedRoles: ['admin'] })
     if (!staffAuth.authorized) {
       console.error('❌ [Basecamp Callback] Unauthorized or non-admin user attempted OAuth callback')
       return NextResponse.redirect(

@@ -2,17 +2,14 @@
 
 import { useRouter } from 'next/navigation'
 import { LogOut } from 'lucide-react'
+import { clearClientAuthSession } from '@/lib/tablet-cache-cleaner'
 
 export default function LogoutButton() {
   const router = useRouter()
 
   const handleLogout = () => {
-    // Limpiar localStorage
-    localStorage.removeItem('teg_token')
-    localStorage.removeItem('teg_user')
-    
-    // Redirigir a login
-    router.push('/login')
+    clearClientAuthSession({ reason: 'logout', broadcast: true })
+    router.replace('/login')
   }
 
   return (

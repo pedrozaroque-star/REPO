@@ -19,7 +19,7 @@
 import crypto from 'crypto'
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { checkRateLimit, getServerUser, safeTimingEqual, verifyAdminAuth } from '@/lib/auth-server'
+import { checkRateLimit, getServerUser, safeTimingEqual, verifyAdminAuthAsync } from '@/lib/auth-server'
 import {
   getRemoteBroadcastTopic,
   getRemoteScreenBroadcastTopic,
@@ -77,7 +77,7 @@ export interface ActiveAdminAuthResult {
  * Exige rol `admin` mediante `verifyAdminAuth` + verificación de estado activo vía `getServerUser`.
  */
 export async function requireActiveAdmin(request: Request): Promise<ActiveAdminAuthResult> {
-  const baseCheck = verifyAdminAuth(request, { allowCron: false })
+  const baseCheck = await verifyAdminAuthAsync(request, { allowCron: false })
   if (!baseCheck.authorized) {
     return {
       authorized: false,

@@ -41,7 +41,7 @@ const MIME_FALLBACK_EXT: Record<string, string> = {
 }
 
 export async function POST(request: Request) {
-  const staffAuth = verifyStaffAuth(request, {
+  const staffAuth = await verifyStaffAuth(request, {
     allowCron: false,
     allowedRoles: BASECAMP_STAFF_ALLOWED_ROLES,
   })

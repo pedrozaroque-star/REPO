@@ -17,7 +17,11 @@
 import { useEffect, useState } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import SurpriseLoader from '@/components/SurpriseLoader'
-import { ensureFreshTabletAuth } from '@/lib/tablet-cache-cleaner'
+import {
+  clearClientAuthSession,
+  ensureFreshTabletAuth,
+  FORCED_LOGOUT_STORAGE_EVENT_KEY,
+} from '@/lib/tablet-cache-cleaner'
 
 interface AuthUser {
   id: number | string
@@ -55,6 +59,55 @@ export default function ProtectedRoute({ children, allowedRoles, allowEmployee =
 
   useEffect(() => {
     checkAuth()
+  }, [pathname])
+
+  // Sincronización multi-pestaña: si otra pestaña ejecuta logout normal o force logout / bloqueo,
+  // expulsar de inmediato esta pestaña protegida sin dejar datos internos visibles en pantalla.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const is24x7KioskSurface = Boolean(
+      pathname === '/inventory/preparador' ||
+      pathname?.startsWith('/inventory/preparador/') ||
+      pathname === '/order-ready-board' ||
+      pathname?.startsWith('/order-ready-board/') ||
+      pathname === '/actividades' ||
+      pathname?.startsWith('/actividades/')
+    )
+
+    const handleStorageLogout = (event: StorageEvent) => {
+      if (event.key === FORCED_LOGOUT_STORAGE_EVENT_KEY && event.newValue) {
+        let reason = 'logout'
+        try {
+          const parsed = JSON.parse(event.newValue) as { reason?: string }
+          if (parsed?.reason) reason = String(parsed.reason)
+        } catch {
+          // ignore
+        }
+        clearClientAuthSession({ reason: 'logout', broadcast: false })
+        setUser(null)
+        if (reason === 'device_blocked' || reason === 'session_revoked') {
+          window.location.replace(`/login?reason=${encodeURIComponent(reason)}`)
+        } else {
+          window.location.replace('/login')
+        }
+        return
+      }
+
+      if ((event.key === 'teg_token' || event.key === 'teg_user') && !event.newValue) {
+        if (is24x7KioskSurface) {
+          // En pantallas 24/7 conservar sesión si existe respaldo staff propio de la pestaña
+          // (protege contra empleados cerrando sesión en /mis-horarios en otra pestaña).
+          const tabTok = sessionStorage.getItem('teg_tab_staff_token')
+          const tabUser = sessionStorage.getItem('teg_tab_staff_user')
+          if (tabTok && tabUser) return
+        }
+        setUser(null)
+        window.location.replace('/login')
+      }
+    }
+
+    window.addEventListener('storage', handleStorageLogout)
+    return () => window.removeEventListener('storage', handleStorageLogout)
   }, [pathname])
 
   const checkAuth = () => {
@@ -97,8 +150,7 @@ export default function ProtectedRoute({ children, allowedRoles, allowEmployee =
       const userData = JSON.parse(userStr) as AuthUser
 
       if (!userData.id || !userData.email || !userData.role) {
-        localStorage.removeItem('teg_token')
-        localStorage.removeItem('teg_user')
+        clearClientAuthSession({ reason: 'logout', broadcast: false })
         router.replace('/login')
         return
       }
@@ -107,8 +159,7 @@ export default function ProtectedRoute({ children, allowedRoles, allowEmployee =
       if (isTokenExpired(token)) {
         if (userData.user_type === 'employee') {
           console.log('Employee token expired, redirecting to login')
-          localStorage.removeItem('teg_token')
-          localStorage.removeItem('teg_user')
+          clearClientAuthSession({ reason: 'logout', broadcast: false })
           router.replace('/login')
           return
         }
@@ -116,17 +167,19 @@ export default function ProtectedRoute({ children, allowedRoles, allowEmployee =
         ensureFreshTabletAuth(true).then((ok) => {
           if (!ok) {
             console.log('Token expired and renewal rejected, redirecting to login')
-            localStorage.removeItem('teg_token')
-            localStorage.removeItem('teg_user')
-            try {
-              sessionStorage.removeItem('teg_tab_staff_token')
-              sessionStorage.removeItem('teg_tab_staff_user')
-            } catch {}
+            clearClientAuthSession({ reason: 'session_revoked', broadcast: true })
             router.replace('/login')
           }
         })
       } else if (userData.user_type !== 'employee') {
-        ensureFreshTabletAuth(false).catch(() => {})
+        ensureFreshTabletAuth(false)
+          .then((ok) => {
+            if (!ok) {
+              clearClientAuthSession({ reason: 'session_revoked', broadcast: true })
+              router.replace('/login')
+            }
+          })
+          .catch(() => {})
       }
 
       // Sincronizar la cookie 'teg_token' desde localStorage si no existe
@@ -192,8 +245,7 @@ export default function ProtectedRoute({ children, allowedRoles, allowEmployee =
       setLoading(false)
     } catch (err) {
       console.error('Error verificando autenticación:', err)
-      localStorage.removeItem('teg_token')
-      localStorage.removeItem('teg_user')
+      clearClientAuthSession({ reason: 'logout', broadcast: false })
       router.replace('/login')
     }
   }
@@ -289,8 +341,7 @@ export function useAuth() {
   }
 
   const logout = () => {
-    localStorage.removeItem('teg_token')
-    localStorage.removeItem('teg_user')
+    clearClientAuthSession({ reason: 'logout', broadcast: true })
     window.location.href = '/login'
   }
 

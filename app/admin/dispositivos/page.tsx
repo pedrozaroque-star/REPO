@@ -25,11 +25,16 @@
  * @dataFlow
  * - UI `/admin/dispositivos` -> GET `/api/admin/devices?view=devices|logs|users&...` ->
  *   RPC `get_device_telemetry_summary` + `public.system_devices` + `public.device_access_logs`.
- * - Click en dispositivo -> `<DeviceInspectorModal />` -> GET/PATCH/DELETE `/api/admin/devices/[id]`.
+ * - Click en dispositivo -> `<DeviceInspectorModal />` -> GET/PATCH/DELETE `/api/admin/devices/[id]` +
+ *   POST `/api/admin/devices/revoke`.
+ * - Cierre Masivo Seguro y Cierre por Usuario -> POST `/api/admin/devices/revoke` (`bulk_staff` / `user`).
  *
  * @notes
  * - Todas las fechas y horas se renderizan en `America/Los_Angeles` (Pacific Time) sin llamadas a `Date.now()`
  *   en el render inicial para garantizar cero errores de hidratación en React 19 / Next.js 16.
+ * - [2026-12-02] Agregados badges de tipo de acceso (`DeviceAccessKindBadge`), filtro `accessFilter`,
+ *   indicadores visuales de dispositivos bloqueados/revocados, modal nativo claro de Forzar Cierre Masivo
+ *   y botón de revocación de todas las sesiones por usuario en Tab 3 (`Por Usuario`).
  */
 
 'use client'
@@ -41,9 +46,11 @@ import { useLanguage } from '@/lib/i18n'
 import { REMOTE_STORE_OPTIONS } from '@/lib/remote-control'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import {
+  classifyDeviceAccessKind,
   computeSessionDurationSeconds,
   formatDeviceBrandModel,
   formatSessionDuration,
+  isDeviceRevocationPending,
   isTrackedDeviceOnline,
   type BreakdownItem,
   type DeviceAccessEventType,
@@ -56,7 +63,10 @@ import {
 } from '@/lib/device-telemetry'
 import type { UserDevicesSummaryItem } from '@/app/api/admin/devices/route'
 import DeviceInspectorModal, {
+  DeviceAccessKindBadge,
+  DeviceBlockedBadge,
   DeviceCategoryIcon,
+  DeviceRevokedBadge,
   EventTypeBadge,
   TrustStatusBadge,
   formatCountLabel,
@@ -78,6 +88,7 @@ import {
   Battery,
   BatteryCharging,
   Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -89,11 +100,13 @@ import {
   Globe,
   History,
   Laptop,
+  LogOut,
   MapPin,
   Radio,
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Store,
   Users,
   Wifi,
@@ -104,8 +117,27 @@ import {
 // Types & Constants
 // ---------------------------------------------------------------------------
 
+function isAbortError(err: unknown): boolean {
+  return (
+    err !== null &&
+    typeof err === 'object' &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  )
+}
+
+function getErrorMessage(err: unknown): string | null {
+  if (err instanceof Error && err.message) return err.message
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg
+  }
+  return null
+}
+
 type ActiveTab = 'devices' | 'logs' | 'users'
 type RangePreset = 'today' | '7d' | '30d' | '90d' | 'all'
+type AccessFilter = 'all' | 'staff_auth' | 'public_kiosk' | 'blocked_revoked'
 
 interface PaginationInfo {
   page: number
@@ -364,6 +396,7 @@ function DevicesRegistryContent() {
   const [surfaceFilter, setSurfaceFilter] = useState<string>('all')
   const [storeFilter, setStoreFilter] = useState<string>('ALL')
   const [trustFilter, setTrustFilter] = useState<string>('all')
+  const [accessFilter, setAccessFilter] = useState<AccessFilter>('all')
   const [eventFilter, setEventFilter] = useState<string>('all')
   const [shiftFilter, setShiftFilter] = useState<'all' | 'AM' | 'PM'>('all')
   const [rangePreset, setRangePreset] = useState<RangePreset>('30d')
@@ -405,6 +438,21 @@ function DevicesRegistryContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
+
+  // Bulk & per-user revocation UI states
+  const [bulkModalOpen, setBulkModalOpen] = useState(false)
+  const [bulkOnlyUnverified, setBulkOnlyUnverified] = useState(false)
+  const [bulkIncludePrepTablets, setBulkIncludePrepTablets] = useState(false)
+  const [exportingCsv, setExportingCsv] = useState(false)
+  const [bulkIncludeOrderReady, setBulkIncludeOrderReady] = useState(false)
+  const [bulkWorking, setBulkWorking] = useState(false)
+  const [bulkError, setBulkError] = useState<string | null>(null)
+  const [confirmingUserKey, setConfirmingUserKey] = useState<string | null>(null)
+  const [revokingUserKey, setRevokingUserKey] = useState<string | null>(null)
+  const [actionToast, setActionToast] = useState<{
+    type: 'success' | 'error'
+    message: string
+  } | null>(null)
 
   const abortControllerRef = useRef<AbortController | null>(null)
   const lastSuccessMsRef = useRef<number>(0)
@@ -462,6 +510,7 @@ function DevicesRegistryContent() {
           if (categoryFilter !== 'all') params.set('category', categoryFilter)
           if (surfaceFilter !== 'all') params.set('surface', surfaceFilter)
           if (trustFilter !== 'all') params.set('trust', trustFilter)
+          if (accessFilter !== 'all') params.set('accessFilter', accessFilter)
           if (rangePreset === 'all') params.set('rangeMode', 'all')
         } else if (activeTab === 'logs') {
           params.set('page', String(page))
@@ -515,9 +564,9 @@ function DevicesRegistryContent() {
         }
 
         lastSuccessMsRef.current = Date.now()
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return
-        setErrorMsg(err?.message || t('devices.table.errorLoad'))
+      } catch (err: unknown) {
+        if (isAbortError(err)) return
+        setErrorMsg(getErrorMessage(err) || t('devices.table.errorLoad'))
       } finally {
         if (!controller.signal.aborted) {
           setInitialLoading(false)
@@ -526,6 +575,7 @@ function DevicesRegistryContent() {
       }
     },
     [
+      accessFilter,
       activeTab,
       categoryFilter,
       customEndDate,
@@ -565,7 +615,7 @@ function DevicesRegistryContent() {
       const delayMs = isCaliforniaDeadHours() ? 120_000 : 60_000
       timeoutId = window.setTimeout(() => {
         if (cancelled) return
-        if (document.visibilityState === 'visible' && !selectedDeviceId) {
+        if (document.visibilityState === 'visible' && !selectedDeviceId && !bulkModalOpen) {
           fetchData({ silent: true })
         }
         scheduleNext()
@@ -573,7 +623,7 @@ function DevicesRegistryContent() {
     }
 
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && !selectedDeviceId) {
+      if (document.visibilityState === 'visible' && !selectedDeviceId && !bulkModalOpen) {
         const elapsed = Date.now() - lastSuccessMsRef.current
         if (elapsed >= 60_000) {
           fetchData({ silent: true })
@@ -589,7 +639,31 @@ function DevicesRegistryContent() {
       if (timeoutId !== null) window.clearTimeout(timeoutId)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [autoRefresh, fetchData, selectedDeviceId])
+  }, [autoRefresh, bulkModalOpen, fetchData, selectedDeviceId])
+
+  // Auto-dismiss feedback toast after 8s
+  useEffect(() => {
+    if (!actionToast) return
+    const timer = window.setTimeout(() => setActionToast(null), 8000)
+    return () => window.clearTimeout(timer)
+  }, [actionToast])
+
+  // Escape & body scroll lock for Bulk Logout modal
+  useEffect(() => {
+    if (!bulkModalOpen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !bulkWorking) {
+        setBulkModalOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [bulkModalOpen, bulkWorking])
 
   // Check if any filter is active
   const hasActiveFilters = useMemo(() => {
@@ -600,6 +674,7 @@ function DevicesRegistryContent() {
       surfaceFilter !== 'all' ||
       storeFilter !== 'ALL' ||
       trustFilter !== 'all' ||
+      accessFilter !== 'all' ||
       eventFilter !== 'all' ||
       shiftFilter !== 'all' ||
       rangePreset !== '30d' ||
@@ -607,6 +682,7 @@ function DevicesRegistryContent() {
       customEndDate !== ''
     )
   }, [
+    accessFilter,
     categoryFilter,
     customEndDate,
     customStartDate,
@@ -628,6 +704,7 @@ function DevicesRegistryContent() {
     setSurfaceFilter('all')
     setStoreFilter('ALL')
     setTrustFilter('all')
+    setAccessFilter('all')
     setEventFilter('all')
     setShiftFilter('all')
     setRangePreset('30d')
@@ -667,101 +744,191 @@ function DevicesRegistryContent() {
     setPage(1)
   }
 
-  // CSV Export for active tab
-  const handleExportCsv = () => {
+  // CSV Export for active tab (sequential bounded fetch of all filtered pages up to 1,000 rows)
+  const handleExportCsv = async () => {
+    if (exportingCsv) return
     const dateSlug = businessDate || 'export'
-    if (activeTab === 'devices') {
-      const headers = [
-        t('devices.table.device'),
-        t('devices.inspector.customLabel'),
-        t('devices.table.online'),
-        t('devices.inspector.trustStatus'),
-        t('devices.breakdown.byCategory'),
-        t('devices.breakdown.bySurface'),
-        t('devices.table.user'),
-        t('devices.table.storeAndRoute'),
-        t('devices.inspector.os'),
-        t('devices.inspector.browser'),
-        t('devices.inspector.screenRes'),
-        t('devices.inspector.ipAddress'),
-        t('devices.inspector.location'),
-        t('devices.table.lastSeen'),
-        t('devices.table.firstSeen'),
-        t('devices.table.sessionsCount'),
-        t('devices.table.loginsCount'),
-        t('devices.inspector.deviceUid'),
-      ]
-      const rows = devices.map((d) => {
-        const online =
-          typeof d.is_online === 'boolean' ? d.is_online : isTrackedDeviceOnline(d.last_seen_at)
-        const storeClean = formatStoreDisplayName(d.last_store_name || d.last_store_code || '')
-        return [
-          formatSafeDeviceTitle(d, t('devices.categories.unknown')),
-          d.custom_label || '',
-          online ? t('devices.table.online') : t('devices.table.offline'),
-          getTrustLabel(t, d.trust_status),
-          getCategoryLabel(t, d.device_category),
-          getSurfaceLabel(t, d.surface_type),
-          [d.last_user_name, d.last_user_email].filter(Boolean).join(' · '),
-          [storeClean, d.last_path].filter(Boolean).join(' · '),
-          [d.os_name, d.os_version].filter(Boolean).join(' '),
-          [d.browser_name, d.browser_version].filter(Boolean).join(' '),
-          d.screen_resolution || '',
-          d.last_ip || '',
-          [d.geo_city, d.geo_region, d.geo_country].filter(Boolean).join(', '),
-          formatLaDateTime(d.last_seen_at, language, true),
-          formatLaDateTime(d.first_seen_at, language, false),
-          d.total_sessions || 0,
-          d.total_logins || 0,
-          d.device_uid,
-        ]
-      })
-      downloadCsvFile(`tacos-gavilan-devices-${dateSlug}.csv`, headers, rows)
-      return
-    }
+    setExportingCsv(true)
+    try {
+      if (activeTab === 'devices') {
+        let exportDevices: SystemDeviceRow[] = devices
+        if (devicesPagination.total > devices.length) {
+          const collected: SystemDeviceRow[] = []
+          const maxExportPages = Math.min(10, Math.ceil(devicesPagination.total / 100))
+          for (let p = 1; p <= maxExportPages; p++) {
+            const params = new URLSearchParams()
+            params.set('view', 'devices')
+            params.set('days', String(RANGE_PRESET_DAYS[rangePreset]))
+            params.set('includeSummary', '0')
+            params.set('page', String(p))
+            params.set('limit', '100')
+            if (debouncedSearch) params.set('search', debouncedSearch)
+            if (storeFilter && storeFilter !== 'ALL') params.set('store', storeFilter)
+            if (statusFilter !== 'all') params.set('status', statusFilter)
+            if (categoryFilter !== 'all') params.set('category', categoryFilter)
+            if (surfaceFilter !== 'all') params.set('surface', surfaceFilter)
+            if (trustFilter !== 'all') params.set('trust', trustFilter)
+            if (accessFilter !== 'all') params.set('accessFilter', accessFilter)
+            if (rangePreset === 'all') params.set('rangeMode', 'all')
 
-    if (activeTab === 'logs') {
-      const headers = [
-        t('devices.table.entryDateTime'),
-        t('devices.businessDayLabel'),
-        t('devices.shiftLabel'),
-        t('devices.table.duration'),
-        t('devices.table.event'),
-        t('devices.table.user'),
-        t('devices.table.device'),
-        t('devices.inspector.os'),
-        t('devices.inspector.browser'),
-        t('devices.table.storeAndRoute'),
-        t('devices.inspector.entryPath'),
-        t('devices.inspector.lastPath'),
-        t('devices.table.pagesCount'),
-        t('devices.inspector.ipAddress'),
-        t('devices.inspector.location'),
-      ]
-      const rows = logs.map((l) => {
-        const durSec = computeSessionDurationSeconds(l.connected_at, l.last_active_at)
-        const storeClean = formatStoreDisplayName(l.store_name || l.store_code || '')
-        return [
-          formatLaDateTime(l.connected_at, language, true),
-          l.business_date,
-          l.shift_period,
-          formatSessionDuration(durSec),
-          getEventLabel(t, l.event_type),
-          [l.user_name, l.user_email, l.user_role].filter(Boolean).join(' · '),
-          formatSafeDeviceTitle(l, t('devices.categories.unknown')),
-          [l.os_name, l.os_version].filter(Boolean).join(' '),
-          [l.browser_name, l.browser_version].filter(Boolean).join(' '),
-          storeClean,
-          l.entry_path || '',
-          l.last_path || '',
-          l.pages_visited || 0,
-          l.ip_address || '',
-          [l.geo_city, l.geo_region, l.geo_country].filter(Boolean).join(', '),
+            const res = await fetch(`/api/admin/devices?${params.toString()}`, {
+              method: 'GET',
+              cache: 'no-store',
+              credentials: 'include',
+              headers: getDeviceApiAuthHeaders(false),
+            })
+            const data = await res.json().catch(() => null)
+            if (!res.ok || !data?.success || !Array.isArray(data.devices)) break
+            collected.push(...(data.devices as SystemDeviceRow[]))
+            if (data.devices.length < 100) break
+          }
+          if (collected.length > 0) exportDevices = collected
+        }
+
+        const headers = [
+          t('devices.table.device'),
+          t('devices.inspector.customLabel'),
+          t('devices.table.online'),
+          t('devices.inspector.trustStatus'),
+          t('devices.revocation.csvAccessKind'),
+          t('devices.revocation.csvBlockStatus'),
+          t('devices.revocation.blockedReasonLabel'),
+          t('devices.revocation.csvRevocationStatus'),
+          t('devices.revocation.lastRevokedAt'),
+          t('devices.revocation.revokedBy'),
+          t('devices.breakdown.byCategory'),
+          t('devices.breakdown.bySurface'),
+          t('devices.table.user'),
+          t('devices.table.storeAndRoute'),
+          t('devices.inspector.os'),
+          t('devices.inspector.browser'),
+          t('devices.inspector.screenRes'),
+          t('devices.inspector.ipAddress'),
+          t('devices.inspector.location'),
+          t('devices.table.lastSeen'),
+          t('devices.table.firstSeen'),
+          t('devices.table.sessionsCount'),
+          t('devices.table.loginsCount'),
+          t('devices.inspector.deviceUid'),
         ]
-      })
-      downloadCsvFile(`tacos-gavilan-device-logs-${dateSlug}.csv`, headers, rows)
-      return
-    }
+        const rows = exportDevices.map((d) => {
+          const online =
+            typeof d.is_online === 'boolean' ? d.is_online : isTrackedDeviceOnline(d.last_seen_at)
+          const storeClean = formatStoreDisplayName(d.last_store_name || d.last_store_code || '')
+          const kind = classifyDeviceAccessKind(d)
+          const pendingRev = isDeviceRevocationPending(d)
+          const revStatusLabel = d.force_logout_after
+            ? pendingRev
+              ? t('devices.revocation.csvStatusPending')
+              : t('devices.revocation.csvStatusResolved')
+            : t('devices.revocation.csvStatusNone')
+          return [
+            formatSafeDeviceTitle(d, t('devices.categories.unknown')),
+            d.custom_label || '',
+            online ? t('devices.table.online') : t('devices.table.offline'),
+            getTrustLabel(t, d.trust_status),
+            t(`devices.accessKinds.${kind}`),
+            d.is_blocked ? t('devices.revocation.blockedBadge') : t('devices.revocation.csvStatusActive'),
+            d.blocked_reason || '',
+            revStatusLabel,
+            d.force_logout_after ? formatLaDateTime(d.force_logout_after, language, true) : '',
+            d.revoked_by_email || '',
+            getCategoryLabel(t, d.device_category),
+            getSurfaceLabel(t, d.surface_type),
+            [d.last_user_name, d.last_user_email].filter(Boolean).join(' · '),
+            [storeClean, d.last_path].filter(Boolean).join(' · '),
+            [d.os_name, d.os_version].filter(Boolean).join(' '),
+            [d.browser_name, d.browser_version].filter(Boolean).join(' '),
+            d.screen_resolution || '',
+            d.last_ip || '',
+            [d.geo_city, d.geo_region, d.geo_country].filter(Boolean).join(', '),
+            formatLaDateTime(d.last_seen_at, language, true),
+            formatLaDateTime(d.first_seen_at, language, false),
+            d.total_sessions || 0,
+            d.total_logins || 0,
+            d.device_uid,
+          ]
+        })
+        downloadCsvFile(`tacos-gavilan-devices-${dateSlug}.csv`, headers, rows)
+        return
+      }
+
+      if (activeTab === 'logs') {
+        let exportLogs: DeviceAccessLogRow[] = logs
+        if (logsPagination.total > logs.length) {
+          const collected: DeviceAccessLogRow[] = []
+          const maxExportPages = Math.min(10, Math.ceil(logsPagination.total / 100))
+          for (let p = 1; p <= maxExportPages; p++) {
+            const params = new URLSearchParams()
+            params.set('view', 'logs')
+            params.set('days', String(RANGE_PRESET_DAYS[rangePreset]))
+            params.set('includeSummary', '0')
+            params.set('page', String(p))
+            params.set('limit', '100')
+            if (debouncedSearch) params.set('search', debouncedSearch)
+            if (storeFilter && storeFilter !== 'ALL') params.set('store', storeFilter)
+            if (eventFilter !== 'all') params.set('eventType', eventFilter)
+            if (shiftFilter !== 'all') params.set('shift', shiftFilter)
+            if (categoryFilter !== 'all') params.set('category', categoryFilter)
+            if (surfaceFilter !== 'all') params.set('surface', surfaceFilter)
+            if (customStartDate) params.set('startDate', customStartDate)
+            if (customEndDate) params.set('endDate', customEndDate)
+
+            const res = await fetch(`/api/admin/devices?${params.toString()}`, {
+              method: 'GET',
+              cache: 'no-store',
+              credentials: 'include',
+              headers: getDeviceApiAuthHeaders(false),
+            })
+            const data = await res.json().catch(() => null)
+            if (!res.ok || !data?.success || !Array.isArray(data.logs)) break
+            collected.push(...(data.logs as DeviceAccessLogRow[]))
+            if (data.logs.length < 100) break
+          }
+          if (collected.length > 0) exportLogs = collected
+        }
+
+        const headers = [
+          t('devices.table.entryDateTime'),
+          t('devices.businessDayLabel'),
+          t('devices.shiftLabel'),
+          t('devices.table.duration'),
+          t('devices.table.event'),
+          t('devices.table.user'),
+          t('devices.table.device'),
+          t('devices.inspector.os'),
+          t('devices.inspector.browser'),
+          t('devices.table.storeAndRoute'),
+          t('devices.inspector.entryPath'),
+          t('devices.inspector.lastPath'),
+          t('devices.table.pagesCount'),
+          t('devices.inspector.ipAddress'),
+          t('devices.inspector.location'),
+        ]
+        const rows = exportLogs.map((l) => {
+          const durSec = computeSessionDurationSeconds(l.connected_at, l.last_active_at)
+          const storeClean = formatStoreDisplayName(l.store_name || l.store_code || '')
+          return [
+            formatLaDateTime(l.connected_at, language, true),
+            l.business_date,
+            l.shift_period,
+            formatSessionDuration(durSec),
+            getEventLabel(t, l.event_type),
+            [l.user_name, l.user_email, l.user_role].filter(Boolean).join(' · '),
+            formatSafeDeviceTitle(l, t('devices.categories.unknown')),
+            [l.os_name, l.os_version].filter(Boolean).join(' '),
+            [l.browser_name, l.browser_version].filter(Boolean).join(' '),
+            storeClean,
+            l.entry_path || '',
+            l.last_path || '',
+            l.pages_visited || 0,
+            l.ip_address || '',
+            [l.geo_city, l.geo_region, l.geo_country].filter(Boolean).join(', '),
+          ]
+        })
+        downloadCsvFile(`tacos-gavilan-device-logs-${dateSlug}.csv`, headers, rows)
+        return
+      }
 
     // Users CSV
     const headers = [
@@ -786,7 +953,10 @@ function DevicesRegistryContent() {
       u.lastLoginAt ? formatLaDateTime(u.lastLoginAt, language, false) : '',
       [...u.cities, ...u.ips].join(' | '),
     ])
-    downloadCsvFile(`tacos-gavilan-device-users-${dateSlug}.csv`, headers, rows)
+      downloadCsvFile(`tacos-gavilan-device-users-${dateSlug}.csv`, headers, rows)
+    } finally {
+      setExportingCsv(false)
+    }
   }
 
   // Handle modal updates/deletes
@@ -799,6 +969,23 @@ function DevicesRegistryContent() {
           : l
       )
     )
+    setUsers((prev) =>
+      prev.map((u) => ({
+        ...u,
+        devices: u.devices.map((d) =>
+          d.id === updated.id
+            ? {
+                ...d,
+                custom_label: updated.custom_label,
+                trust_status: updated.trust_status,
+                is_blocked: updated.is_blocked,
+                force_logout_after: updated.force_logout_after,
+                last_login_at: updated.last_login_at,
+              }
+            : d
+        ),
+      }))
+    )
     fetchData({ silent: true })
   }
 
@@ -808,6 +995,100 @@ function DevicesRegistryContent() {
     fetchData({ silent: true })
   }
 
+  const handleBulkLogoutSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (bulkWorking) return
+    setBulkWorking(true)
+    setBulkError(null)
+
+    try {
+      const res = await fetch('/api/admin/devices/revoke', {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'include',
+        headers: getDeviceApiAuthHeaders(true),
+        body: JSON.stringify({
+          mode: 'bulk_staff',
+          includeStaff: true,
+          onlyUnverified: bulkOnlyUnverified,
+          includePrepTablets: bulkIncludePrepTablets,
+          includeOrderReady: bulkIncludeOrderReady,
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || t('devices.revocation.actionError'))
+      }
+
+      const affectedDevices = Number(data.affectedDevices ?? 0)
+      const affectedUsers = Number(data.affectedUsers ?? 0)
+      const summaryMessage = [
+        t('devices.revocation.bulkSuccessPrefix'),
+        formatCountLabel(t, 'devices.revocation.bulkDevicesAffected', affectedDevices),
+        formatCountLabel(t, 'devices.revocation.bulkUsersAffected', affectedUsers),
+      ].join(' · ')
+
+      setBulkModalOpen(false)
+      setBulkOnlyUnverified(false)
+      setBulkIncludePrepTablets(false)
+      setBulkIncludeOrderReady(false)
+      setActionToast({ type: 'success', message: summaryMessage })
+      fetchData()
+    } catch (err: unknown) {
+      setBulkError(getErrorMessage(err) || t('devices.revocation.actionError'))
+    } finally {
+      setBulkWorking(false)
+    }
+  }
+
+  const handleUserForceLogout = async (u: UserDevicesSummaryItem) => {
+    if (revokingUserKey || (!u.userId && !u.email)) return
+    setRevokingUserKey(u.userKey)
+    setActionToast(null)
+
+    try {
+      const res = await fetch('/api/admin/devices/revoke', {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'include',
+        headers: getDeviceApiAuthHeaders(true),
+        body: JSON.stringify({
+          mode: 'user',
+          userId: u.userId,
+          userEmail: u.email,
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || t('devices.revocation.actionError'))
+      }
+
+      const affectedDevices =
+        typeof data.affectedDevices === 'number' ? data.affectedDevices : null
+      const msg =
+        affectedDevices !== null
+          ? `${t('devices.revocation.userForceLogoutSuccess')} · ${formatCountLabel(
+              t,
+              'devices.revocation.bulkDevicesAffected',
+              affectedDevices
+            )}`
+          : t('devices.revocation.userForceLogoutSuccess')
+
+      setConfirmingUserKey(null)
+      setActionToast({ type: 'success', message: msg })
+      fetchData()
+    } catch (err: unknown) {
+      setActionToast({
+        type: 'error',
+        message: getErrorMessage(err) || t('devices.revocation.actionError'),
+      })
+      setConfirmingUserKey(null)
+    } finally {
+      setRevokingUserKey(null)
+    }
+  }
+
+  const blockedDevicesCount = summary?.blocked_devices ?? 0
   const securityReviewTotal =
     (summary?.flagged_devices ?? 0) + (summary?.unverified_devices ?? 0)
 
@@ -917,12 +1198,24 @@ function DevicesRegistryContent() {
 
             <button
               type="button"
-              onClick={handleExportCsv}
-              disabled={activeRowsCount === 0}
+              onClick={() => {
+                setBulkError(null)
+                setBulkModalOpen(true)
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-red-50 dark:bg-slate-900 dark:hover:bg-red-950/40 text-red-700 dark:text-red-300 border border-slate-300 hover:border-red-300 dark:border-slate-700 dark:hover:border-red-800 transition-colors"
+            >
+              <LogOut size={14} className="text-red-600 dark:text-red-400" />
+              <span>{t('devices.bulkLogoutButton')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportCsv()}
+              disabled={activeRowsCount === 0 || exportingCsv}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Download size={14} />
-              <span>{t('devices.exportCsv')}</span>
+              <Download size={14} className={exportingCsv ? 'animate-pulse' : ''} />
+              <span>{exportingCsv ? t('devices.revocation.exportingCsv') : t('devices.exportCsv')}</span>
             </button>
 
             <button
@@ -938,6 +1231,35 @@ function DevicesRegistryContent() {
         </div>
       </div>
 
+      {/* Action Feedback Toast Banner */}
+      {actionToast && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-xs font-semibold shadow-sm ${
+            actionToast.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+              : 'bg-red-50 border-red-200 text-red-800 dark:bg-red-950/40 dark:border-red-800 dark:text-red-300'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {actionToast.type === 'success' ? (
+              <CheckCircle2 size={16} className="shrink-0" />
+            ) : (
+              <AlertTriangle size={16} className="shrink-0" />
+            )}
+            <span className="break-words">{actionToast.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionToast(null)}
+            aria-label={t('devices.inspector.close')}
+            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* 6 Executive KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         {/* 1. Online Now */}
@@ -945,6 +1267,13 @@ function DevicesRegistryContent() {
           type="button"
           onClick={() => {
             setActiveTab('devices')
+            setSearchInput('')
+            setDebouncedSearch('')
+            setCategoryFilter('all')
+            setSurfaceFilter('all')
+            setStoreFilter('ALL')
+            setTrustFilter('all')
+            setAccessFilter('all')
             setStatusFilter('online')
             setPage(1)
           }}
@@ -969,6 +1298,13 @@ function DevicesRegistryContent() {
           type="button"
           onClick={() => {
             setActiveTab('devices')
+            setSearchInput('')
+            setDebouncedSearch('')
+            setCategoryFilter('all')
+            setSurfaceFilter('all')
+            setStoreFilter('ALL')
+            setTrustFilter('all')
+            setAccessFilter('all')
             setStatusFilter('today')
             setPage(1)
           }}
@@ -993,7 +1329,17 @@ function DevicesRegistryContent() {
           type="button"
           onClick={() => {
             setActiveTab('devices')
+            setSearchInput('')
+            setDebouncedSearch('')
+            setCategoryFilter('all')
+            setSurfaceFilter('all')
+            setStoreFilter('ALL')
+            setTrustFilter('all')
+            setAccessFilter('all')
             setStatusFilter('all')
+            setRangePreset('all')
+            setCustomStartDate('')
+            setCustomEndDate('')
             setPage(1)
           }}
           className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700 rounded-xl p-4 shadow-sm transition-all"
@@ -1017,6 +1363,13 @@ function DevicesRegistryContent() {
           type="button"
           onClick={() => {
             setActiveTab('logs')
+            setSearchInput('')
+            setDebouncedSearch('')
+            setCategoryFilter('all')
+            setSurfaceFilter('all')
+            setStoreFilter('ALL')
+            setEventFilter('all')
+            setShiftFilter('all')
             setPage(1)
           }}
           className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-700 rounded-xl p-4 shadow-sm transition-all"
@@ -1040,6 +1393,9 @@ function DevicesRegistryContent() {
           type="button"
           onClick={() => {
             setActiveTab('users')
+            setSearchInput('')
+            setDebouncedSearch('')
+            setStoreFilter('ALL')
             setPage(1)
           }}
           className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-violet-300 dark:hover:border-violet-700 rounded-xl p-4 shadow-sm transition-all"
@@ -1058,12 +1414,27 @@ function DevicesRegistryContent() {
           </div>
         </button>
 
-        {/* 6. Security Review (Flagged + Unverified) */}
+        {/* 6. Security Review (Flagged + Unverified + Blocked) */}
         <button
           type="button"
           onClick={() => {
             setActiveTab('devices')
-            setTrustFilter((summary?.flagged_devices ?? 0) > 0 ? 'flagged' : 'unverified')
+            setSearchInput('')
+            setDebouncedSearch('')
+            setCategoryFilter('all')
+            setSurfaceFilter('all')
+            setStoreFilter('ALL')
+            setStatusFilter('all')
+            setRangePreset('all')
+            setCustomStartDate('')
+            setCustomEndDate('')
+            if (blockedDevicesCount > 0) {
+              setAccessFilter('blocked_revoked')
+              setTrustFilter('all')
+            } else {
+              setAccessFilter('all')
+              setTrustFilter((summary?.flagged_devices ?? 0) > 0 ? 'flagged' : 'unverified')
+            }
             setPage(1)
           }}
           className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-700 rounded-xl p-4 shadow-sm transition-all"
@@ -1075,7 +1446,7 @@ function DevicesRegistryContent() {
             <ShieldAlert
               size={15}
               className={
-                (summary?.flagged_devices ?? 0) > 0
+                blockedDevicesCount > 0 || (summary?.flagged_devices ?? 0) > 0
                   ? 'text-rose-500 shrink-0'
                   : 'text-amber-500 shrink-0'
               }
@@ -1083,7 +1454,7 @@ function DevicesRegistryContent() {
           </div>
           <div
             className={`text-2xl font-extrabold tabular-nums mt-1.5 ${
-              (summary?.flagged_devices ?? 0) > 0
+              blockedDevicesCount > 0 || (summary?.flagged_devices ?? 0) > 0
                 ? 'text-rose-600 dark:text-rose-400'
                 : 'text-amber-600 dark:text-amber-400'
             }`}
@@ -1098,6 +1469,14 @@ function DevicesRegistryContent() {
             <span className="text-amber-600 dark:text-amber-400">
               {formatCountLabel(t, 'devices.kpi.unverifiedCount', summary?.unverified_devices ?? 0)}
             </span>
+            {blockedDevicesCount > 0 && (
+              <>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span className="text-red-700 dark:text-red-400 font-bold">
+                  {formatCountLabel(t, 'devices.kpi.blockedCount', blockedDevicesCount)}
+                </span>
+              </>
+            )}
           </div>
         </button>
       </div>
@@ -1317,6 +1696,22 @@ function DevicesRegistryContent() {
                     </option>
                   ))}
                 </select>
+
+                <select
+                  value={accessFilter}
+                  onChange={(e) => {
+                    setAccessFilter(e.target.value as AccessFilter)
+                    setPage(1)
+                  }}
+                  className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                >
+                  <option value="all">{t('devices.filters.accessAll')}</option>
+                  <option value="staff_auth">{t('devices.filters.accessStaffAuth')}</option>
+                  <option value="public_kiosk">{t('devices.filters.accessPublicKiosk')}</option>
+                  <option value="blocked_revoked">
+                    {t('devices.filters.accessBlockedRevoked')}
+                  </option>
+                </select>
               </>
             )}
 
@@ -1526,7 +1921,11 @@ function DevicesRegistryContent() {
                               <tr
                                 key={dev.id}
                                 onClick={() => setSelectedDeviceId(dev.id)}
-                                className="hover:bg-sky-50/50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors"
+                                className={`cursor-pointer transition-colors ${
+                                  dev.is_blocked
+                                    ? 'bg-red-50/40 dark:bg-red-950/15 hover:bg-red-50/70 dark:hover:bg-red-950/30'
+                                    : 'hover:bg-sky-50/50 dark:hover:bg-slate-800/50'
+                                }`}
                               >
                                 {/* Device */}
                                 <td className="py-3.5 px-4 align-top">
@@ -1564,6 +1963,10 @@ function DevicesRegistryContent() {
                                       )}
                                       <div className="flex flex-wrap items-center gap-1">
                                         <TrustStatusBadge status={dev.trust_status} compact />
+                                        {dev.is_blocked && <DeviceBlockedBadge t={t} compact />}
+                                        {!dev.is_blocked && isDeviceRevocationPending(dev) && (
+                                          <DeviceRevokedBadge t={t} compact />
+                                        )}
                                         <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                                           {getAppModeLabel(t, dev.app_mode)}
                                         </span>
@@ -1572,39 +1975,55 @@ function DevicesRegistryContent() {
                                   </div>
                                 </td>
 
-                                {/* User */}
+                                {/* User / Access Kind */}
                                 <td className="py-3.5 px-3 align-top">
-                                  <div className="min-w-[160px] max-w-[220px] space-y-0.5">
-                                    <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                                      {dev.last_user_name ||
-                                        dev.last_user_email ||
-                                        t('devices.table.noUser')}
-                                    </div>
-                                    {dev.last_user_email && dev.last_user_name && (
-                                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                        {dev.last_user_email}
+                                  <div className="min-w-[160px] max-w-[230px] space-y-0.5">
+                                    {dev.last_user_name || dev.last_user_email ? (
+                                      <>
+                                        <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                          {dev.last_user_name || dev.last_user_email}
+                                        </div>
+                                        {dev.last_user_email && dev.last_user_name && (
+                                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                            {dev.last_user_email}
+                                          </div>
+                                        )}
+                                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                          {dev.last_user_role && (
+                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                                              {dev.last_user_role}
+                                            </span>
+                                          )}
+                                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                            {getUserTypeLabel(t, dev.last_user_type)}
+                                          </span>
+                                          {extraUsersCount > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                              {formatCountLabel(
+                                                t,
+                                                'devices.table.moreUsers',
+                                                extraUsersCount,
+                                                { prefix: '+' }
+                                              )}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                        <DeviceAccessKindBadge device={dev} t={t} compact />
+                                        {extraUsersCount > 0 && (
+                                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                            {formatCountLabel(
+                                              t,
+                                              'devices.table.moreUsers',
+                                              extraUsersCount,
+                                              { prefix: '+' }
+                                            )}
+                                          </span>
+                                        )}
                                       </div>
                                     )}
-                                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                      {dev.last_user_role && (
-                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
-                                          {dev.last_user_role}
-                                        </span>
-                                      )}
-                                      <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                        {getUserTypeLabel(t, dev.last_user_type)}
-                                      </span>
-                                      {extraUsersCount > 0 && (
-                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-                                          {formatCountLabel(
-                                            t,
-                                            'devices.table.moreUsers',
-                                            extraUsersCount,
-                                            { prefix: '+' }
-                                          )}
-                                        </span>
-                                      )}
-                                    </div>
                                   </div>
                                 </td>
 
@@ -1775,7 +2194,11 @@ function DevicesRegistryContent() {
                           <div
                             key={dev.id}
                             onClick={() => setSelectedDeviceId(dev.id)}
-                            className="p-4 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer space-y-3"
+                            className={`p-4 cursor-pointer space-y-3 ${
+                              dev.is_blocked
+                                ? 'bg-red-50/40 dark:bg-red-950/15 hover:bg-red-50/70 dark:hover:bg-red-950/30'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                            }`}
                           >
                             <div className="flex items-start justify-between gap-3">
                               <div className="flex items-start gap-2.5 min-w-0">
@@ -1805,6 +2228,10 @@ function DevicesRegistryContent() {
                                   </div>
                                   <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                     <TrustStatusBadge status={dev.trust_status} compact />
+                                    {dev.is_blocked && <DeviceBlockedBadge t={t} compact />}
+                                    {!dev.is_blocked && isDeviceRevocationPending(dev) && (
+                                      <DeviceRevokedBadge t={t} compact />
+                                    )}
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                                       {getSurfaceLabel(t, dev.surface_type)}
                                     </span>
@@ -1830,11 +2257,15 @@ function DevicesRegistryContent() {
                                 <span className="text-[10px] uppercase font-semibold text-slate-400 block">
                                   {t('devices.table.user')}
                                 </span>
-                                <span className="font-semibold text-slate-800 dark:text-slate-100 truncate block">
-                                  {dev.last_user_name ||
-                                    dev.last_user_email ||
-                                    t('devices.table.noUser')}
-                                </span>
+                                {dev.last_user_name || dev.last_user_email ? (
+                                  <span className="font-semibold text-slate-800 dark:text-slate-100 truncate block">
+                                    {dev.last_user_name || dev.last_user_email}
+                                  </span>
+                                ) : (
+                                  <div className="mt-0.5">
+                                    <DeviceAccessKindBadge device={dev} t={t} compact />
+                                  </div>
+                                )}
                                 {extraUsersCount > 0 && (
                                   <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
                                     {formatCountLabel(
@@ -2341,7 +2772,11 @@ function DevicesRegistryContent() {
                                   key={dev.id}
                                   type="button"
                                   onClick={() => setSelectedDeviceId(dev.id)}
-                                  className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white hover:bg-sky-50 dark:bg-slate-900 dark:hover:bg-sky-950/50 border border-slate-200 hover:border-sky-300 dark:border-slate-800 dark:hover:border-sky-700 text-left transition-all group"
+                                  className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-all group ${
+                                    dev.is_blocked
+                                      ? 'bg-red-50/60 hover:bg-red-50 dark:bg-red-950/30 dark:hover:bg-red-950/50 border-red-200 hover:border-red-300 dark:border-red-800/80'
+                                      : 'bg-white hover:bg-sky-50 dark:bg-slate-900 dark:hover:bg-sky-950/50 border-slate-200 hover:border-sky-300 dark:border-slate-800 dark:hover:border-sky-700'
+                                  }`}
                                 >
                                   <span
                                     className={`w-2 h-2 rounded-full shrink-0 ${
@@ -2356,8 +2791,14 @@ function DevicesRegistryContent() {
                                     className="text-slate-500 group-hover:text-sky-600 dark:text-slate-400 dark:group-hover:text-sky-400 shrink-0"
                                   />
                                   <div className="min-w-0">
-                                    <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100 group-hover:text-sky-700 dark:group-hover:text-sky-300 truncate max-w-[180px]">
-                                      {chipTitle}
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100 group-hover:text-sky-700 dark:group-hover:text-sky-300 truncate max-w-[160px]">
+                                        {chipTitle}
+                                      </span>
+                                      {dev.is_blocked && <DeviceBlockedBadge t={t} compact />}
+                                      {!dev.is_blocked && isDeviceRevocationPending(dev) && (
+                                        <DeviceRevokedBadge t={t} compact />
+                                      )}
                                     </div>
                                     <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[180px]">
                                       {[dev.os_name, dev.browser_name].filter(Boolean).join(' · ')}
@@ -2367,6 +2808,72 @@ function DevicesRegistryContent() {
                               )
                             })}
                           </div>
+
+                          {/* Per-User Force Logout Bar */}
+                          {(u.userId || u.email) && (
+                            <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800">
+                              {confirmingUserKey === u.userKey ? (
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80">
+                                  <div className="space-y-1 text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                                    <div className="flex items-start gap-2">
+                                      <AlertTriangle
+                                        size={14}
+                                        className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400"
+                                      />
+                                      <span>{t('devices.revocation.userForceLogoutConfirm')}</span>
+                                    </div>
+                                    {u.devices.some(
+                                      (d) =>
+                                        d.surface_type === 'order_ready_board' ||
+                                        (d.surface_type === 'store_tablet' &&
+                                          !String(d.last_path || '')
+                                            .toLowerCase()
+                                            .includes('blindaje-delivery'))
+                                    ) && (
+                                      <p className="pl-5 text-[11px] font-semibold text-red-700 dark:text-red-300">
+                                        {t('devices.revocation.userTabletWarning')}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmingUserKey(null)}
+                                      disabled={revokingUserKey !== null}
+                                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                                    >
+                                      {t('common.cancel')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUserForceLogout(u)}
+                                      disabled={revokingUserKey !== null}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white transition-colors disabled:opacity-50"
+                                    >
+                                      {revokingUserKey === u.userKey ? (
+                                        <RefreshCw size={12} className="animate-spin" />
+                                      ) : (
+                                        <LogOut size={12} />
+                                      )}
+                                      <span>{t('devices.revocation.userForceLogoutBtn')}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmingUserKey(u.userKey)}
+                                    disabled={revokingUserKey !== null}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-white hover:bg-red-50 dark:bg-slate-900 dark:hover:bg-red-950/40 text-red-700 dark:text-red-300 border border-slate-300 hover:border-red-300 dark:border-slate-700 dark:hover:border-red-800 transition-colors disabled:opacity-50"
+                                  >
+                                    <LogOut size={13} />
+                                    <span>{t('devices.revocation.userForceLogoutBtn')}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )
                     })}
@@ -2420,6 +2927,157 @@ function DevicesRegistryContent() {
           </>
         )}
       </div>
+
+      {/* Bulk Force Logout Modal (Light-Mode Native SM TEG) */}
+      {bulkModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('devices.revocation.bulkModalTitle')}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !bulkWorking) {
+              setBulkModalOpen(false)
+            }
+          }}
+        >
+          <form
+            onSubmit={handleBulkLogoutSubmit}
+            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800/70 shrink-0">
+                  <LogOut size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    {t('devices.revocation.bulkModalTitle')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {t('devices.revocation.bulkModalSubtitle')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                disabled={bulkWorking}
+                aria-label={t('devices.inspector.close')}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 shrink-0"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 space-y-3.5">
+              {/* Target Checkboxes */}
+              <div className="space-y-2">
+                <label className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 cursor-not-allowed">
+                  <input
+                    type="checkbox"
+                    checked={true}
+                    readOnly
+                    disabled
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 accent-red-600 shrink-0"
+                  />
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {t('devices.revocation.bulkIncludeStaff')}
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-3 p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={bulkOnlyUnverified}
+                    onChange={(e) => setBulkOnlyUnverified(e.target.checked)}
+                    disabled={bulkWorking}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 accent-red-600 shrink-0"
+                  />
+                  <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    {t('devices.revocation.bulkOnlyUnverified')}
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-3 p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={bulkIncludePrepTablets}
+                    onChange={(e) => setBulkIncludePrepTablets(e.target.checked)}
+                    disabled={bulkWorking}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 accent-red-600 shrink-0"
+                  />
+                  <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    {t('devices.revocation.bulkIncludePrepTablets')}
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-3 p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={bulkIncludeOrderReady}
+                    onChange={(e) => setBulkIncludeOrderReady(e.target.checked)}
+                    disabled={bulkWorking}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 accent-red-600 shrink-0"
+                  />
+                  <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    {t('devices.revocation.bulkIncludeOrderReady')}
+                  </span>
+                </label>
+              </div>
+
+              {/* Automatically Protected Green Callout Box */}
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 p-3.5 space-y-1">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                  <ShieldCheck size={15} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>{t('devices.revocation.bulkProtectedTitle')}</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-emerald-700 dark:text-emerald-200/90 pl-5">
+                  {t('devices.revocation.bulkProtectedList')}
+                </p>
+              </div>
+
+              {bulkError && (
+                <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300">
+                  <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                  <span className="break-words">{bulkError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90">
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                disabled={bulkWorking}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={bulkWorking}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-700 text-white shadow-sm transition-colors disabled:opacity-60"
+              >
+                {bulkWorking ? (
+                  <>
+                    <RefreshCw size={14} className="animate-spin" />
+                    <span>{t('devices.revocation.bulkWorking')}</span>
+                  </>
+                ) : (
+                  <>
+                    <LogOut size={14} />
+                    <span>{t('devices.revocation.bulkConfirmBtn')}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Forensic Device Inspector Slide-Over Modal */}
       <DeviceInspectorModal

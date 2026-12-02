@@ -260,7 +260,7 @@ function inferProteinKey(itemId: string, itemName: string): ActiveProteinKey | u
 
 export async function GET(request: NextRequest) {
   try {
-    const auth = verifyStaffAuth(request, {
+    const auth = await verifyStaffAuth(request, {
       allowedRoles: ['admin', 'accounting', 'supervisor', 'manager', 'asistente', 'assistant', 'shift_leader'],
     })
     if (!auth.authorized) {

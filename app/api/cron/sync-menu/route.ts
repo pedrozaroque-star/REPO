@@ -31,7 +31,7 @@ const MENU_SYNC_ROLES = [
 
 export async function GET(request: Request) {
     try {
-        const auth = verifyStaffAuth(request, { allowedRoles: MENU_SYNC_ROLES, allowCron: true })
+        const auth = await verifyStaffAuth(request, { allowedRoles: MENU_SYNC_ROLES, allowCron: true })
         if (!auth.authorized) {
             return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
         }
