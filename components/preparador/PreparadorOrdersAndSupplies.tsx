@@ -128,6 +128,7 @@ export interface PreparadorOrdersAndSuppliesProps {
   callSuccessOrderIds: Set<string>
   callErrorOrderIds: Set<string>
   calledOrderCounts: Record<string, number>
+  dismissingOrderIds?: Set<string>
   hideDrinks: boolean
   isSmartAutoVoiceStore: boolean
   autoCallConfig: AutoCallTimerConfig
@@ -148,6 +149,7 @@ export interface PreparadorOrdersAndSuppliesProps {
   onSelectTab: (tab: 'alimentos' | 'ordenes') => void
   onToggleHideDrinks: () => void
   onCallOrder: (order: any) => void
+  onDismissStaleOrder?: (order: any) => void
   onProximityTouchStart: (e: React.TouchEvent<HTMLDivElement>) => void
   onProximityTouchMove: (e: React.TouchEvent<HTMLDivElement>) => void
   onProximityPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void
@@ -167,6 +169,7 @@ export default function PreparadorOrdersAndSupplies({
   callSuccessOrderIds,
   callErrorOrderIds,
   calledOrderCounts,
+  dismissingOrderIds,
   hideDrinks,
   isSmartAutoVoiceStore,
   autoCallConfig,
@@ -187,6 +190,7 @@ export default function PreparadorOrdersAndSupplies({
   onSelectTab,
   onToggleHideDrinks,
   onCallOrder,
+  onDismissStaleOrder,
   onProximityTouchStart,
   onProximityTouchMove,
   onProximityPointerDown,
@@ -267,6 +271,8 @@ export default function PreparadorOrdersAndSupplies({
     const waitMins = getWaitMinutes(ord.created_at)
     const isOver10 = waitMins >= 10
     const isOver5 = waitMins >= 5 && waitMins < 10
+    const canDismissStale = Boolean(onDismissStaleOrder) && waitMins >= 15
+    const isDismissing = Boolean(dismissingOrderIds?.has(orderId))
 
     const parsedItems = parseOrderItemsSummary(ord.items_summary)
     const foodItems = parsedItems.filter((it) => !isDrinkItem(it.name))
@@ -346,9 +352,9 @@ export default function PreparadorOrdersAndSupplies({
               ? t('prep.callShort')
               : t('prep.callOrder')
 
-    return (
+    const cardButton = (
       <button
-        key={orderId}
+        key={canDismissStale ? undefined : orderId}
         type="button"
         aria-busy={isCalling}
         data-order-card="true"
@@ -360,7 +366,7 @@ export default function PreparadorOrdersAndSupplies({
           () => onCallOrder(ord),
           shouldUseScrollSafeOrderTouch
         )}
-        className={`relative rounded-2xl border-2 border-b-[4px] overflow-hidden flex flex-col justify-between text-left transition-all active:translate-y-[1px] select-none cursor-pointer [&_*]:pointer-events-none ${cardSurfaceClass} ${
+        className={`relative rounded-2xl border-2 border-b-[4px] overflow-hidden flex flex-col justify-between text-left transition-all active:translate-y-[1px] select-none cursor-pointer [&_*]:pointer-events-none w-full ${cardSurfaceClass} ${
           isCompactCards ? 'min-h-[144px]' : 'min-h-[192px]'
         }`}
       >
@@ -457,6 +463,42 @@ export default function PreparadorOrdersAndSupplies({
           <span className="truncate">{footerText}</span>
         </div>
       </button>
+    )
+
+    if (!canDismissStale) return cardButton
+
+    // Orden rezagada >= 15 min (ej. desfase LAN vs. Toast Cloud como Slauson #147):
+    // Botón físicamente separado fuera del botón principal y excluido del radar magnético (`data-no-proximity="true"`).
+    return (
+      <div key={orderId} className="flex flex-col gap-1.5 min-w-0">
+        {cardButton}
+        <button
+          type="button"
+          data-no-proximity="true"
+          data-ultra-tap="true"
+          disabled={isDismissing}
+          title={t('prep.dismissStaleOrderTooltip')}
+          onClick={(e) => {
+            e.stopPropagation()
+            onDismissStaleOrder?.(ord)
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          className={`h-8 px-2.5 rounded-xl border text-[11px] font-black uppercase tracking-wide inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer touch-manipulation select-none disabled:opacity-60 ${
+            isDark
+              ? 'bg-[#23272F] hover:bg-[#2E3440] text-[#E5E7EB] border-[#374151]'
+              : 'bg-white hover:bg-[#F3EFE7] text-[#4B5563] border-[#D1D5DB]'
+          }`}
+        >
+          {isDismissing ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          ) : (
+            <X className="w-3.5 h-3.5 shrink-0" strokeWidth={2.75} />
+          )}
+          <span className="truncate">
+            {isDismissing ? t('prep.dismissingOrderBtn') : `${t('prep.dismissStaleOrderBtn')} (${waitMins}m)`}
+          </span>
+        </button>
+      </div>
     )
   }
 

@@ -99,6 +99,8 @@
  *     2) En la pestaña `INSUMOS` (`ALIMENTOS` y `DESECHABLES`), `bindPrepForgivingTap` usa `shouldTriggerScrollSafeTap` (sin disparar jamás en `onPointerCancel`, validando `<= 14px` de movimiento, `<= 3px` de cambio en `scrollTop` y `>= 280ms` tras inercia de scroll) para erradicar peticiones falsas a Cocina Trasera al deslizar con el dedo.
  *   - MOTOR UNIFICADO FULLSCREEN TABLETA (2026-12-01):
  *     Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) y `onClick` nativo + `data-no-touch-booster="true"` en el botón `TABLETA` (eliminando `bindInstantTap`/`onPointerDown` que perdía *transient user activation* en Chrome Android y caía en CSS falso). Prioriza `document.documentElement.requestFullscreen({ navigationUI: 'hide' })`, distingue `isNativeFullscreen` real vs Modo Tableta y ofrece autorreparación en el siguiente toque confiable + pill de recuperación `Pantalla Completa`.
+ *   - VENTANA DE 30 MIN + DISMISS SILENCIOSO DE ÓRDENES FANTASMA (2026-12-02, Slauson #147):
+ *     Reduce la ventana visible de órdenes `IN_PROGRESS` de `90 min` a `30 min` (`PREP_ORDER_WINDOW_MINUTES = 30`) y añade botón separado `Quitar orden atrasada` (solo visible `>= 15 min`, excluido del radar magnético con `data-no-proximity="true"`) que invoca `PATCH /api/order-ready/orders` con `silentDismiss: true` (cero anuncio por bocina) protegido por `shouldIgnoreStaleToastRevert` en `lib/order-ready-sync.ts`.
  */
 'use client'
 
@@ -655,6 +657,8 @@ export default function PreparadorPage() {
     const [callSuccessOrderIds, setCallSuccessOrderIds] = useState<Set<string>>(new Set())
     const [callErrorOrderIds, setCallErrorOrderIds] = useState<Set<string>>(new Set())
     const [calledOrderCounts, setCalledOrderCounts] = useState<Record<string, number>>({})
+    const [dismissingOrderIds, setDismissingOrderIds] = useState<Set<string>>(new Set())
+    const dismissingIdsRef = useRef<Set<string>>(new Set())
     const realtimeChannelRef = useRef<any>(null)
     const [hideDrinks, setHideDrinks] = useState(true)
     const [hideCookingPanel, setHideCookingPanel] = useState(false)
@@ -864,6 +868,10 @@ export default function PreparadorPage() {
         try { localStorage.setItem('prep_hide_drinks', String(next)) } catch {}
     }
 
+    // Regla operativa Tacos Gavilan (2026-12-02, Slauson #147): ventana activa de 30 minutos en Tableta Preparador
+    // para impedir que órdenes fantasma por desfase LAN vs. Toast Cloud permanezcan 90 min estorbando en pantalla.
+    const PREP_ORDER_WINDOW_MINUTES = 30
+
     // Filtra, desduplica y ordena FIFO 1:1 con Toast KDS las órdenes en preparación (IN_PROGRESS)
     const filterAndDedupePrepOrders = (rows: any[], storeCode: string, todayLA: string): any[] => {
         const now = Date.now()
@@ -877,7 +885,7 @@ export default function PreparadorPage() {
             if (o.dining_option && !['FOR_HERE', 'TOGO'].includes(String(o.dining_option).toUpperCase())) continue
 
             const t = Date.parse(o.created_at)
-            if (!isNaN(t) && now - t >= 90 * 60 * 1000) continue
+            if (!isNaN(t) && now - t >= PREP_ORDER_WINDOW_MINUTES * 60 * 1000) continue
 
             // REGLA CRÍTICA TACOS GAVILAN: Las órdenes que SOLO tienen bebidas o postres (flan, cheesecake, etc.)
             // se despachan en mostrador/caja y NO requieren preparación de cocina ni parrilla por el taquero.
@@ -991,9 +999,9 @@ export default function PreparadorPage() {
         }
         try {
             const todayLA = getCaliforniaBusinessDate()
-            // @businessRule Tacos Gavilan: Ventana de consulta activa de los últimos 90 minutos (status = IN_PROGRESS).
+            // @businessRule Tacos Gavilan: Ventana de consulta activa de los últimos 30 minutos (status = IN_PROGRESS).
             // 1. Consulta directa ultrarrápida a Supabase con columnas escalares explícitas (Ley #1: cero SELECT *)
-            const cutoffTime = new Date(Date.now() - 90 * 60 * 1000).toISOString()
+            const cutoffTime = new Date(Date.now() - PREP_ORDER_WINDOW_MINUTES * 60 * 1000).toISOString()
             const supaCtrl = new AbortController()
             const onParentAbortSupa = () => supaCtrl.abort()
             runController.signal.addEventListener('abort', onParentAbortSupa, { once: true })
@@ -1038,7 +1046,7 @@ export default function PreparadorPage() {
             const apiTimer = setTimeout(() => apiCtrl.abort(), shouldSyncToast ? 8000 : 6500)
             try {
                 const syncRes = await fetch(
-                    `/api/order-ready/orders?storeCode=${storeCode}&minutes=90&view=prep&syncToast=${shouldSyncToast ? 'true' : 'false'}&forceToast=${isManual ? 'true' : 'false'}&_t=${Date.now()}`,
+                    `/api/order-ready/orders?storeCode=${storeCode}&minutes=${PREP_ORDER_WINDOW_MINUTES}&view=prep&syncToast=${shouldSyncToast ? 'true' : 'false'}&forceToast=${isManual ? 'true' : 'false'}&_t=${Date.now()}`,
                     {
                         cache: 'no-store',
                         credentials: 'include',
@@ -2164,6 +2172,53 @@ export default function PreparadorPage() {
             callStatusTimersRef.current.set(order.id, nextTimer)
         }
     }
+
+    // Quitar manualmente en silencio una orden rezagada (>= 15 min) cuyo bump en Toast KDS quedó desfasado en Toast Cloud (ej. Slauson #147).
+    // Usa PATCH con `silentDismiss: true`: marca READY + ready_at + announced=true SIN tocar announced_at (cero voz en bocina).
+    const handleDismissStaleOrder = async (order: any) => {
+        const orderId = String(order?.id || '')
+        if (!orderId || dismissingIdsRef.current.has(orderId)) return
+        dismissingIdsRef.current.add(orderId)
+        setDismissingOrderIds(prev => new Set(prev).add(orderId))
+
+        try {
+            const doPatch = async () =>
+                fetch('/api/order-ready/orders', {
+                    method: 'PATCH',
+                    credentials: 'include',
+                    headers: { ...getTabletNoCacheHeaders(), 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        id: orderId,
+                        status: 'READY',
+                        announced: true,
+                        silentDismiss: true,
+                    }),
+                    signal: AbortSignal.timeout(8000),
+                })
+
+            let res = await doPatch()
+            if (res.status === 401) {
+                const renewed = await ensureFreshTabletAuth(true)
+                if (renewed) {
+                    res = await doPatch()
+                }
+            }
+            if (res.ok) {
+                playTabletTick()
+                setReadyOrdersList(prev => prev.filter(o => String(o?.id) !== orderId))
+                cardRectsCacheRef.current = null
+            }
+        } catch (err) {
+            console.warn('[Preparador] Error quitando orden atrasada:', err)
+        } finally {
+            dismissingIdsRef.current.delete(orderId)
+            setDismissingOrderIds(prev => {
+                const next = new Set(prev)
+                next.delete(orderId)
+                return next
+            })
+        }
+    }
     
     // Waste Dashboard Modal
     const [showWasteModal, setShowWasteModal] = useState(false)
@@ -3202,6 +3257,7 @@ export default function PreparadorPage() {
                     callSuccessOrderIds={callSuccessOrderIds}
                     callErrorOrderIds={callErrorOrderIds}
                     calledOrderCounts={calledOrderCounts}
+                    dismissingOrderIds={dismissingOrderIds}
                     hideDrinks={hideDrinks}
                     isSmartAutoVoiceStore={isSmartAutoVoiceStore}
                     autoCallConfig={autoCallConfig}
@@ -3228,6 +3284,7 @@ export default function PreparadorPage() {
                     }}
                     onToggleHideDrinks={toggleHideDrinks}
                     onCallOrder={(ord) => void handleCallOrderImpulse(ord)}
+                    onDismissStaleOrder={(ord) => void handleDismissStaleOrder(ord)}
                     onProximityTouchStart={(e) => handleOrdersProximityTouchEvent(e, 'down')}
                     onProximityTouchMove={(e) => handleOrdersProximityTouchEvent(e, 'move')}
                     onProximityPointerDown={(e) => {

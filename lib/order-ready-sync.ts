@@ -46,6 +46,7 @@
  * - FIX (2026-11-20, Reconciliación de Órdenes Huérfanas >25 min — La Puente #228): `ordersBulk` solo devuelve órdenes modificadas en los últimos 25 min (`WINDOW_MINUTES = 25`), mientras que `/inventory/preparador` muestra comandas `IN_PROGRESS` de hasta 90 min. Si la tableta estuvo inactiva >25 min o un webhook tardío revirtió una orden a `IN_PROGRESS`, quedaba fuera de `ordersBulk` hasta cumplir 90 min. Ahora `syncStoreFromToast` cruza las órdenes `IN_PROGRESS` activas en BD (ventana de 95 min del mismo `business_date`, excluyendo bebidas/postres con `isDrinkOrDessertOnlyOrder`) que no vinieron en `ordersBulk` y consulta su estado puntual en `GET /orders/v2/orders/{guid}` (con cooldown de 30 s por GUID y tope de 8 por ciclo), cerrándolas de inmediato cuando Toast ya las tiene `READY` o `COMPLETED`.
  * - FIX (2026-11-23, Buffer Clock-Skew +2m, Throttle 3.5s y Recuperación COMPLETED -> IN_PROGRESS — Huntington Park #74): amplía `endDate` de `ordersBulk` con `+2 min` para cubrir terminales Toast KDS con reloj adelantado respecto a UTC (~9s en HPARK), reduce `THROTTLE_MS` a `3,500ms` para agilizar aparición tras `Recall` en KDS y añade transición de rescate `COMPLETED -> IN_PROGRESS` cuando se disparan platillos a cocina sobre una cuenta previamente marcada `COMPLETED`.
  * - FIX (2026-12-01, Recuperación Instantánea HTTP 401 en Rotación JWT 24h Toast — Slauson #55/#59/#60): `toastFetchWithAuthRetry` agrega `AbortSignal.timeout` y, ante `HTTP 401 Unauthorized` en `ordersBulk`, lookup de huérfanas o `getDiningMap`, invalida la caché del token (`invalidateAuthToken`), renueva con `getAuthToken(true)` y reintenta 1 vez al instante (eliminando los congelamientos silenciosos de 3–55 min en las 15 tiendas cuando rota el JWT diario de Toast).
+ * - FIX (2026-12-02, Escudo Anti-Fantasma LAN vs. Toast Cloud — Slauson #147): `shouldIgnoreStaleToastRevert` evita que `syncStoreFromToast` vuelva a revivir a `IN_PROGRESS` una orden `READY` (cerrada por KDS o quitada manualmente con `silentDismiss` desde la tableta) cuando Toast Cloud sigue respondiendo el mismo snapshot congelado (`latestSnapshotMs <= existingReadyMs + 500`), preservando intactos los `RECALL` legítimos en KDS (`modifiedDate` posterior).
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -230,6 +231,31 @@ export function getLatestToastOrderSnapshotMs(orderObj: any): number {
   }
 
   return latestMs > -Infinity ? latestMs : NaN
+}
+
+/**
+ * Escudo anti-fantasma (Slauson #147): determina si un snapshot de Toast POS que sigue reportando `IN_PROGRESS`
+ * debe ser ignorado cuando la orden ya está `READY` en BD (ej. cerrada por KDS o quitada manualmente desde la tableta
+ * ante un desfase LAN vs. Toast Cloud donde la caja subió `SENT` tarde).
+ * - Si `latestSnapshotMs <= existingReadyMs + 500`, Toast NO recibió ningún evento nuevo posterior al cierre -> NO revivir.
+ * - Si el cocinero hace un RECALL legítimo en KDS después del cierre, Toast actualiza `modifiedDate > existingReadyMs + 500`
+ *   y SÍ permite regresar a `IN_PROGRESS`.
+ */
+export function shouldIgnoreStaleToastRevert(
+  rowStatus: string | null | undefined,
+  rowReadyAt: string | null | undefined,
+  orderObj: any,
+  activeItems: number
+): boolean {
+  if (rowStatus !== 'READY') return false
+  if (activeItems <= 0) return true
+  const existingReadyMs = Date.parse(rowReadyAt || '')
+  const latestSnapshotMs = getLatestToastOrderSnapshotMs(orderObj)
+  return (
+    Number.isFinite(existingReadyMs) &&
+    Number.isFinite(latestSnapshotMs) &&
+    latestSnapshotMs <= existingReadyMs + 500
+  )
 }
 
 export interface ToastOrderEvaluation {
@@ -779,11 +805,14 @@ export async function syncStoreFromToast(storeCode: string, force = false): Prom
               updatePayload.ready_at = ev.readyAt
             }
           } else if (ev.status === 'IN_PROGRESS' && (row.status === 'READY' || row.status === 'COMPLETED')) {
-            // RECALL en Toast KDS o disparo de platillos sobre orden previamente cerrada/borrador:
-            // Vuelve a preparación (IN_PROGRESS), se limpia ready_at y vuelve a aparecer en la tableta del preparador.
-            updatePayload.status = 'IN_PROGRESS'
-            updatePayload.ready_at = null
-            updatePayload.announced = false
+            // Escudo anti-fantasma (Slauson #147): si Toast Cloud sigue devolviendo el mismo snapshot viejo
+            // (sin modificación posterior a `row.ready_at` de un cierre KDS o dismiss manual en tableta), NO revivir.
+            // Un RECALL legítimo en KDS actualiza `modifiedDate > row.ready_at + 500ms` y sí regresa a IN_PROGRESS.
+            if (!shouldIgnoreStaleToastRevert(row.status, row.ready_at, ord, ev.activeItems)) {
+              updatePayload.status = 'IN_PROGRESS'
+              updatePayload.ready_at = null
+              updatePayload.announced = false
+            }
           } else if (ev.status === 'READY' && row.status === 'COMPLETED') {
             updatePayload.status = 'READY'
             updatePayload.ready_at = ev.readyAt

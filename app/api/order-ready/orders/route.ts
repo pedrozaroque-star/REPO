@@ -28,6 +28,7 @@
  *   2. Reemplazado `.select('*')` por lista explícita de las 15 columnas requeridas (`ORDER_READY_SELECT_COLUMNS`).
  *   3. Nuevo parámetro opcional `?view=prep` (usado por `/inventory/preparador`): omite la consulta secundaria `beverageCalls` y excluye `readyOrders`/`beverageCalls` de la respuesta, manteniendo 100% intacta la respuesta por defecto para `/order-ready-board`.
  * - BLINDAJE TV PÚBLICO & TOAST API (2026-11-21): Cuando `!access` (modo TV público sin cookie `teg_token`), se ignora `forceToast=true` para proteger Toast API contra ráfagas, se enmascara `customer_name` a nombre + inicial (`"Carlos R."`) y se omiten `items_summary`/`order_guid` internos.
+ * - DISMISS SILENCIOSO DE ÓRDENES FANTASMA (2026-12-02, Slauson #147): `PATCH` soporta `silentDismiss: true` con `status: 'READY'`, asignando `ready_at = now()` y `announced = true` SIN tocar `announced_at` (cero anuncio por bocina), usando columnas escalares explícitas (`ORDER_READY_SELECT_COLUMNS`).
  */
 
 import { NextResponse } from 'next/server'
@@ -397,22 +398,27 @@ export async function POST(request: Request) {
   }
 }
 
-// PATCH: Marcar orden como anunciada o completada
+// PATCH: Marcar orden como anunciada, completada o quitada manualmente en silencio (órdenes fantasma Toast Cloud)
 export async function PATCH(request: Request) {
   try {
     const access = await getOrderReadyAccess(request)
     if (!access) return NextResponse.json({ error: 'No autenticado' }, { status: 401 })
 
-    const { id, announced, status } = await request.json()
+    const { id, announced, status, silentDismiss } = await request.json()
 
     if (!id) {
       return NextResponse.json({ error: 'id es obligatorio' }, { status: 400 })
     }
 
-    // Recuperar fila completa y validar que pertenezca a una tienda permitida
+    const validStatuses = new Set(['IN_PROGRESS', 'READY', 'COMPLETED'])
+    if (status && !validStatuses.has(String(status))) {
+      return NextResponse.json({ error: 'status inválido' }, { status: 400 })
+    }
+
+    // Recuperar fila con columnas escalares explícitas y validar que pertenezca a una tienda permitida
     const { data: target } = await supabaseAdmin
       .from('order_ready_announcements')
-      .select('*')
+      .select(ORDER_READY_SELECT_COLUMNS)
       .eq('id', id)
       .limit(1)
       .maybeSingle()
@@ -425,17 +431,31 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Sin acceso a esta tienda' }, { status: 403 })
     }
 
+    const nowIso = new Date().toISOString()
     const updatePayload: any = {}
-    if (typeof announced === 'boolean') {
-      if (target.announced !== announced) {
-        updatePayload.announced = announced
+
+    if (silentDismiss === true && status === 'READY') {
+      // Quitar orden fantasma en silencio desde tableta Preparador:
+      // - Marca READY + ready_at = nowIso + announced = true para que desaparezca de la tableta y no sea revivida por Toast Cloud viejo.
+      // - NO toca `announced_at` para que Capa 4 de Polling Fallback en /order-ready-board JAMÁS anuncie la orden por bocina.
+      if (target.status !== 'READY') updatePayload.status = 'READY'
+      updatePayload.ready_at = nowIso
+      if (target.announced !== true) updatePayload.announced = true
+    } else {
+      if (typeof announced === 'boolean') {
+        if (target.announced !== announced) {
+          updatePayload.announced = announced
+        }
+        if (announced) {
+          updatePayload.announced_at = nowIso
+        }
       }
-      if (announced) {
-        updatePayload.announced_at = new Date().toISOString()
+      if (status && target.status !== status) {
+        updatePayload.status = status
+        if (status === 'READY' && !target.ready_at) {
+          updatePayload.ready_at = nowIso
+        }
       }
-    }
-    if (status && target.status !== status) {
-      updatePayload.status = status
     }
 
     if (Object.keys(updatePayload).length === 0) {
@@ -446,7 +466,7 @@ export async function PATCH(request: Request) {
       .from('order_ready_announcements')
       .update(updatePayload)
       .eq('id', id)
-      .select('*')
+      .select(ORDER_READY_SELECT_COLUMNS)
       .maybeSingle()
 
     if (error) {
@@ -456,7 +476,7 @@ export async function PATCH(request: Request) {
     if (!data) {
       const { data: refreshed } = await supabaseAdmin
         .from('order_ready_announcements')
-        .select('*')
+        .select(ORDER_READY_SELECT_COLUMNS)
         .eq('id', id)
         .limit(1)
         .maybeSingle()
