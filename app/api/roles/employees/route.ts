@@ -9,23 +9,33 @@ import {
 
 /**
  * @module StoreEmployeesRosterAPI
- * @description Endpoint acotado y autenticado del servidor para consultar el padrón completo de empleados elegibles,
- *              turnos diarios (`shifts` + síntesis de liderazgo desde `schedules`) e historial activo de una sucursal (A24).
+ * @description Endpoint acotado y autenticado del servidor para consultar el padrón operativo real de una sucursal,
+ *              turnos diarios (`shifts` + síntesis de liderazgo desde `schedules`) e historial activo para `/actividades` (A24).
  * @businessRules
- * - Usa `JSON.stringify([...])` en `.contains('store_ids', ...)` sobre columnas `jsonb` para evitar `PostgresError 22P02`,
- *   además de soportar `store_ids` serializados como texto o arreglo numérico/GUID.
  * - Pagina de forma determinista `toast_employees`, `shifts`, `station_assignments` y `schedules` (orden DESC por fecha en `-60d..+14d`)
- *   para eliminar por completo el truncamiento silencioso de 1,000 filas de PostgREST.
- * - Cruza `schedules` + `users` (`store_id = canonicalStoreNum`) vinculando por `toast_guid`, `email` o nombre normalizado
- *   para garantizar que gerentes y asistentes programados en `/horarios` siempre aparezcan en el padrón y turnos del día.
+ *   con concurrencia acotada (`<= 3` consultas por ola) para eliminar truncamientos de 1,000 filas sin sobrecargar Supabase.
+ * - Bloquea de raíz cuentas virtuales/bots/terminales POS (`@toasttab.com`, `@tryotter.com`, `Default Online Ordering`,
+ *   `TDS Driver`, `Kiosk Kiosk`, `Resturant Default`, `Gavilan SG`, `Syed Azhar Sr`, `Delivery Service Driver`, `KDS (internal)`).
+ * - Cruza `schedules` + `users` (`is_active = true`, `store_id = canonicalStoreNum`) ignorando usuarios genéricos de terminal
+ *   (ej. `full_name = 'Bell'`) y priorizando el registro `toast_employees` local de la sucursal antes de cruzar globalmente.
+ * - Preserva el 100% del personal con presencia operativa real en la sucursal (`hasStoreOperationalPresence`):
+ *   (a) empleados con `>= 1` turno en `shifts` de esta tienda en `-60d..+14d` (incluyendo préstamos legítimos entre tiendas y
+ *       gerentes operativos como Carlos Velazquez exclusivamente en Lynwood #14 donde tiene turnos reales),
+ *   (b) líderes activos vinculados a esta sucursal en `users`/`schedules`, y
+ *   (c) empleados con asignaciones históricas en `station_assignments` de esta sucursal en la ventana.
+ * - Para candidatos sin presencia operativa en esta tienda (`0` turnos en `-60d..+14d`, no líderes locales ni asignados),
+ *   excluye perfiles corporativos/multi-tienda replicados por Toast POS en `>= 2` sucursales (con equivalencia ortográfica
+ *   `Velazquez`/`Velasquez` `z -> s` y cruce por `email`), cuentas corporativas o de otra sucursal en `public.users`
+ *   (activas o inactivas) y perfiles cuyo puesto en `toast_jobs` sea exclusivamente no operativo (`Super User`, `Supervisor`,
+ *   `Accounting`, o sin puestos asignados), conservando intactos a cajeros/cocineros/taqueros recién contratados de la tienda.
  * - Mantiene 100% compatibilidad hacia atrás: sin `include_shifts=1` retorna `Employee[]`; con `include_shifts=1` retorna
  *   `{ employees, shifts, week_shift_employee_ids }`.
- * - Excluye administradores y supervisores corporativos cuyo `store_id` no corresponda a la sucursal consultada.
  * @dataFlow
- * - Cruza `toast_employees`, `shifts`, `station_assignments`, `schedules` y `users` en el servidor vía `supabaseAdmin`.
+ * - Cruza `toast_employees`, `toast_jobs`, `shifts`, `station_assignments`, `schedules` y `users` en el servidor vía `supabaseAdmin`.
  * @notes
- * - Remediación integral 2026-11-25: fix `22P02` en `.contains('store_ids')`, paginación sin tope de 1,000 filas,
- *   integración de líderes desde `schedules` y contrato unificado `include_shifts=1` para tabletas 24/7 y managers.
+ * - Remediación 2026-11-25: fix `22P02`, paginación sin tope de 1,000 filas e hidratación unificada `include_shifts=1`.
+ * - Remediación 2026-12-01: filtro quirúrgico multi-tienda / corporativo / bots POS en las 15 sucursales (Toast crea 1 fila
+ *   por tienda con `store_ids.length = 1` para dueños/admins/supervisores y discrepancia `Velazquez`/`Velasquez`).
  */
 
 const ALLOWED_VIEW_ROLES = [
@@ -52,6 +62,96 @@ const STORE_LEADERSHIP_ROLES = new Set([
     'shift_leader',
     'shift leader',
     'shiftleader',
+])
+
+const CORPORATE_OR_NON_STORE_USER_ROLES = new Set([
+    'admin',
+    'supervisor',
+    'regional_manager',
+    'planificador',
+    'basecamp',
+    'auditor',
+    'raquel',
+    'external_accounting',
+    'accounting',
+    'contador',
+    'hr',
+    'rrhh',
+    'corporativo',
+    'corp',
+    'bodega',
+    'it',
+])
+
+const VIRTUAL_EMAIL_SUFFIXES = ['@toasttab.com', '@tryotter.com']
+
+const VIRTUAL_TERMINAL_EXACT_NAMES = new Set([
+    'default online ordering',
+    'online ordering',
+    'tds driver',
+    'delivery service driver',
+    'kiosk',
+    'kiosk kiosk',
+    'kds',
+    'kds internal',
+    'restaurant default',
+    'resturant default',
+    'gavilan sg',
+    'syed azhar',
+    'syed azhar sr',
+])
+
+const GENERIC_NON_PERSON_USER_NAMES = new Set([
+    'admin',
+    'administrador',
+    'kiosk',
+    'kiosk kiosk',
+    'tablet',
+    'tableta',
+    'pos',
+    'caja',
+    'cocina',
+    'manager',
+    'gerente',
+    'rialto',
+    'west covina',
+    'azusa',
+    'la broadway',
+    'broadway',
+    'la central',
+    'central',
+    'slauson',
+    'hollywood',
+    'santa ana',
+    'la puente',
+    'huntington park',
+    'norwalk',
+    'bell',
+    'lynwood',
+    'south gate',
+    'downey',
+    'bodega',
+    'bodega central',
+    'restaurant default',
+    'resturant default',
+    'gavilan sg',
+])
+
+const VIRTUAL_ONLY_JOB_TITLES = new Set([
+    'delivery service driver',
+    'kds (internal)',
+    'kds internal',
+])
+
+const NON_OPERATIONAL_JOB_TITLES = new Set([
+    'super user',
+    'superuser',
+    'supervisor',
+    'willian supervisor',
+    'accounting',
+    'delivery service driver',
+    'kds (internal)',
+    'kds internal',
 ])
 
 const EMPLOYEE_SELECT_COLUMNS =
@@ -87,6 +187,89 @@ function parseSafeStoreIds(raw: unknown): string[] {
         }
     }
     return []
+}
+
+function normalizeCleanWords(raw: unknown): string {
+    return normalizeText(String(raw || ''))
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+}
+
+function normalizePersonKey(raw: unknown): string {
+    return normalizeCleanWords(raw).replace(/z/g, 's')
+}
+
+function normalizeRealEmail(raw: unknown): string {
+    const e = String(raw || '').trim().toLowerCase()
+    if (!e || !e.includes('@')) return ''
+    if (
+        e.endsWith('@example.com') ||
+        e.endsWith('@toasttab.com') ||
+        e.endsWith('@tryotter.com') ||
+        e.endsWith('@invalid') ||
+        e.endsWith('@localhost')
+    ) {
+        return ''
+    }
+    return e
+}
+
+function isGenericNonPersonUserName(rawFullName: unknown, storeName?: string | null): boolean {
+    const clean = normalizeCleanWords(rawFullName)
+    if (!clean) return true
+    if (GENERIC_NON_PERSON_USER_NAMES.has(clean)) return true
+    if (storeName) {
+        const cleanStore = normalizeCleanWords(storeName.replace(/#\d+/g, ''))
+        if (cleanStore && clean === cleanStore) return true
+    }
+    return false
+}
+
+function resolveEmployeeJobTitles(emp: any, jobTitleByKey: Map<string, string>): string[] {
+    if (!Array.isArray(emp?.job_references) || emp.job_references.length === 0) {
+        return []
+    }
+    const titles: string[] = []
+    for (const ref of emp.job_references) {
+        const key =
+            typeof ref === 'string'
+                ? ref.trim()
+                : String(ref?.guid || ref?.id || ref?.toast_guid || '').trim()
+        if (!key) continue
+        const title = jobTitleByKey.get(key)
+        if (title) titles.push(title)
+    }
+    return titles
+}
+
+function isSystemOrVirtualEmployee(emp: any, jobTitleByKey: Map<string, string>): boolean {
+    const emailLower = String(emp?.email || '').trim().toLowerCase()
+    if (emailLower && VIRTUAL_EMAIL_SUFFIXES.some((sfx) => emailLower.endsWith(sfx))) {
+        return true
+    }
+
+    const fullClean = normalizeCleanWords(`${emp?.first_name || ''} ${emp?.last_name || ''}`)
+    const chosenClean = normalizeCleanWords(emp?.chosen_name || '')
+
+    if (fullClean && VIRTUAL_TERMINAL_EXACT_NAMES.has(fullClean)) return true
+    if (chosenClean && VIRTUAL_TERMINAL_EXACT_NAMES.has(chosenClean)) return true
+
+    if (
+        fullClean.includes('online ordering') ||
+        fullClean.includes('tds driver') ||
+        fullClean.includes('resturant default') ||
+        fullClean.includes('restaurant default')
+    ) {
+        return true
+    }
+
+    const jobTitles = resolveEmployeeJobTitles(emp, jobTitleByKey)
+    if (jobTitles.length > 0 && jobTitles.every((t) => VIRTUAL_ONLY_JOB_TITLES.has(t))) {
+        return true
+    }
+
+    return false
 }
 
 function isWorkingScheduleEntry(sched: {
@@ -190,16 +373,18 @@ export async function GET(req: Request) {
             authScope.canonicalNumericId !== undefined && authScope.canonicalNumericId !== null
                 ? Number(authScope.canonicalNumericId)
                 : null
+        let canonicalStoreName: string | null = null
 
-        if (!canonicalStoreGuid || canonicalStoreNum === null) {
-            const cachedStore = await resolveCachedStore(store_id, supabaseAdmin)
-            if (cachedStore) {
-                if (!canonicalStoreGuid && cachedStore.external_id) {
-                    canonicalStoreGuid = cachedStore.external_id
-                }
-                if (canonicalStoreNum === null && Number.isFinite(cachedStore.id)) {
-                    canonicalStoreNum = cachedStore.id
-                }
+        const cachedStore = await resolveCachedStore(store_id, supabaseAdmin)
+        if (cachedStore) {
+            if (!canonicalStoreGuid && cachedStore.external_id) {
+                canonicalStoreGuid = cachedStore.external_id
+            }
+            if (canonicalStoreNum === null && Number.isFinite(cachedStore.id)) {
+                canonicalStoreNum = cachedStore.id
+            }
+            if (cachedStore.code) {
+                canonicalStoreName = cachedStore.code
             }
         }
         if (!canonicalStoreGuid) {
@@ -210,22 +395,12 @@ export async function GET(req: Request) {
         const windowStart = addDaysISO(targetDate, -60)
         const windowEnd = addDaysISO(targetDate, 14)
 
-        // 1. Consultas paginadas y seguras en paralelo (0 error 22P02, 0 truncamiento de 1,000 filas)
-        const [
-            shiftsWindowRes,
-            dayShiftsRes,
-            assignWindowRes,
-            activeUsersRes,
-            guidStoreEmpsRes,
-            numStrStoreEmpsRes,
-            numIntStoreEmpsRes,
-            allActiveEmpsRes,
-            schedulesWindowRes,
-        ] = await Promise.all([
+        // 1. Consultas paginadas por olas con concurrencia acotada (<= 3 por ola, Ley #2 server-db-protection)
+        const [shiftsWindowRes, assignWindowRes, allActiveEmpsRes] = await Promise.all([
             fetchPaginatedRows<any>((offset, limit) =>
                 supabaseAdmin
                     .from('shifts')
-                    .select('id, employee_id, shift_date')
+                    .select('id, employee_id, shift_date, is_open')
                     .eq('store_id', canonicalStoreGuid)
                     .gte('shift_date', windowStart)
                     .lte('shift_date', windowEnd)
@@ -233,6 +408,28 @@ export async function GET(req: Request) {
                     .order('id', { ascending: true })
                     .range(offset, offset + limit - 1)
             ),
+            fetchPaginatedRows<any>((offset, limit) =>
+                supabaseAdmin
+                    .from('station_assignments')
+                    .select('id, employee_id, assignment_date')
+                    .eq('store_id', canonicalStoreGuid)
+                    .gte('assignment_date', windowStart)
+                    .lte('assignment_date', windowEnd)
+                    .order('assignment_date', { ascending: false })
+                    .order('id', { ascending: true })
+                    .range(offset, offset + limit - 1)
+            ),
+            fetchPaginatedRows<any>((offset, limit) =>
+                supabaseAdmin
+                    .from('toast_employees')
+                    .select(EMPLOYEE_SELECT_COLUMNS)
+                    .eq('deleted', false)
+                    .order('id', { ascending: true })
+                    .range(offset, offset + limit - 1)
+            ),
+        ])
+
+        const [dayShiftsRes, schedulesWindowRes, allUsersRes] = await Promise.all([
             includeShifts
                 ? fetchPaginatedRows<any>((offset, limit) =>
                       supabaseAdmin
@@ -245,57 +442,6 @@ export async function GET(req: Request) {
                           .range(offset, offset + limit - 1)
                   )
                 : Promise.resolve({ data: [] as any[], error: null }),
-            fetchPaginatedRows<any>((offset, limit) =>
-                supabaseAdmin
-                    .from('station_assignments')
-                    .select('id, employee_id, assignment_date')
-                    .eq('store_id', canonicalStoreGuid)
-                    .gte('assignment_date', windowStart)
-                    .lte('assignment_date', windowEnd)
-                    .order('assignment_date', { ascending: false })
-                    .order('id', { ascending: true })
-                    .range(offset, offset + limit - 1)
-            ),
-            supabaseAdmin
-                .from('users')
-                .select('id, full_name, email, role, store_id, toast_guid, is_active')
-                .eq('is_active', true),
-            fetchPaginatedRows<any>((offset, limit) =>
-                supabaseAdmin
-                    .from('toast_employees')
-                    .select(EMPLOYEE_SELECT_COLUMNS)
-                    .contains('store_ids', JSON.stringify([canonicalStoreGuid]))
-                    .order('id', { ascending: true })
-                    .range(offset, offset + limit - 1)
-            ),
-            canonicalStoreNum !== null
-                ? fetchPaginatedRows<any>((offset, limit) =>
-                      supabaseAdmin
-                          .from('toast_employees')
-                          .select(EMPLOYEE_SELECT_COLUMNS)
-                          .contains('store_ids', JSON.stringify([String(canonicalStoreNum)]))
-                          .order('id', { ascending: true })
-                          .range(offset, offset + limit - 1)
-                  )
-                : Promise.resolve({ data: [] as any[], error: null }),
-            canonicalStoreNum !== null
-                ? fetchPaginatedRows<any>((offset, limit) =>
-                      supabaseAdmin
-                          .from('toast_employees')
-                          .select(EMPLOYEE_SELECT_COLUMNS)
-                          .contains('store_ids', JSON.stringify([Number(canonicalStoreNum)]))
-                          .order('id', { ascending: true })
-                          .range(offset, offset + limit - 1)
-                  )
-                : Promise.resolve({ data: [] as any[], error: null }),
-            fetchPaginatedRows<any>((offset, limit) =>
-                supabaseAdmin
-                    .from('toast_employees')
-                    .select(EMPLOYEE_SELECT_COLUMNS)
-                    .eq('deleted', false)
-                    .order('id', { ascending: true })
-                    .range(offset, offset + limit - 1)
-            ),
             canonicalStoreNum !== null
                 ? fetchPaginatedRows<any>((offset, limit) =>
                       supabaseAdmin
@@ -309,11 +455,15 @@ export async function GET(req: Request) {
                           .range(offset, offset + limit - 1)
                   )
                 : Promise.resolve({ data: [] as any[], error: null }),
+            supabaseAdmin
+                .from('users')
+                .select('id, full_name, email, role, store_id, toast_guid, is_active'),
         ])
 
-        if (guidStoreEmpsRes.error) {
-            console.error('[StoreEmployeesRosterAPI] guidStoreEmpsRes error:', guidStoreEmpsRes.error.message)
-        }
+        const toastJobsRes = await supabaseAdmin
+            .from('toast_jobs')
+            .select('id, guid, title')
+
         if (shiftsWindowRes.error) {
             return NextResponse.json({ error: shiftsWindowRes.error.message }, { status: 500 })
         }
@@ -323,12 +473,25 @@ export async function GET(req: Request) {
         if (assignWindowRes.error) {
             return NextResponse.json({ error: assignWindowRes.error.message }, { status: 500 })
         }
+        if (allActiveEmpsRes.error) {
+            return NextResponse.json({ error: allActiveEmpsRes.error.message }, { status: 500 })
+        }
+
+        // Mapa de títulos de puesto en Toast (`toast_jobs`)
+        const jobTitleByKey = new Map<string, string>()
+        for (const j of toastJobsRes.data || []) {
+            const titleLower = String(j?.title || '').trim().toLowerCase()
+            if (!titleLower) continue
+            if (j?.guid) jobTitleByKey.set(String(j.guid).trim(), titleLower)
+            if (j?.id) jobTitleByKey.set(String(j.id).trim(), titleLower)
+        }
 
         const weekShiftEmpIdsSet = new Set<string>()
+        const assignedEmpIdsInStoreWindow = new Set<string>()
         const extraEmployeeIds = new Set<string>()
 
         for (const r of shiftsWindowRes.data) {
-            if (r?.employee_id) {
+            if (r?.employee_id && !r?.is_open) {
                 const idStr = String(r.employee_id)
                 weekShiftEmpIdsSet.add(idStr)
                 extraEmployeeIds.add(idStr)
@@ -336,37 +499,63 @@ export async function GET(req: Request) {
         }
         for (const r of assignWindowRes.data) {
             if (r?.employee_id) {
-                extraEmployeeIds.add(String(r.employee_id))
+                const idStr = String(r.employee_id)
+                assignedEmpIdsInStoreWindow.add(idStr)
+                extraEmployeeIds.add(idStr)
             }
         }
 
-        const baseEmployeesMap = new Map<string, any>()
-        const addStoreEmployeeCandidate = (emp: any) => {
-            if (!emp?.id) return
-            const idStr = String(emp.id)
-            if (emp.deleted && !extraEmployeeIds.has(idStr)) return
-            baseEmployeesMap.set(idStr, emp)
-        }
-
-        for (const emp of guidStoreEmpsRes.data) addStoreEmployeeCandidate(emp)
-        for (const emp of numStrStoreEmpsRes.data) addStoreEmployeeCandidate(emp)
-        for (const emp of numIntStoreEmpsRes.data) addStoreEmployeeCandidate(emp)
-
-        // Respaldo para filas activas donde `store_ids` haya sido guardado como JSON string escalar
-        const allActiveEmployees = allActiveEmpsRes.data || []
-        for (const emp of allActiveEmployees) {
-            if (!emp?.id || baseEmployeesMap.has(String(emp.id))) continue
-            const parsedStores = parseSafeStoreIds(emp.store_ids)
-            if (
+        const empBelongsToThisStoreIds = (emp: any): boolean => {
+            const parsedStores = parseSafeStoreIds(emp?.store_ids)
+            return (
                 parsedStores.includes(canonicalStoreGuid) ||
                 (canonicalStoreNum !== null && parsedStores.includes(String(canonicalStoreNum)))
-            ) {
+            )
+        }
+
+        // Índice global sobre `allActiveEmployees` (`deleted = false`) para detectar cuentas corporativas replicadas en >= 2 sucursales
+        const allActiveEmployees = (allActiveEmpsRes.data || []).filter(
+            (emp: any) => emp?.id && !isSystemOrVirtualEmployee(emp, jobTitleByKey)
+        )
+        const storesByRealEmail = new Map<string, Set<string>>()
+        const storesByPersonKey = new Map<string, Set<string>>()
+
+        for (const emp of allActiveEmployees) {
+            const parsedStores = parseSafeStoreIds(emp.store_ids)
+            if (parsedStores.length === 0) continue
+
+            const realEmail = normalizeRealEmail(emp.email)
+            if (realEmail) {
+                let set = storesByRealEmail.get(realEmail)
+                if (!set) {
+                    set = new Set<string>()
+                    storesByRealEmail.set(realEmail, set)
+                }
+                for (const s of parsedStores) set.add(s)
+            }
+
+            const pKey = normalizePersonKey(`${emp.first_name || ''} ${emp.last_name || ''}`)
+            if (pKey) {
+                let set = storesByPersonKey.get(pKey)
+                if (!set) {
+                    set = new Set<string>()
+                    storesByPersonKey.set(pKey, set)
+                }
+                for (const s of parsedStores) set.add(s)
+            }
+        }
+
+        // Poblar candidatos activos de esta sucursal (sin bots/terminales POS)
+        const baseEmployeesMap = new Map<string, any>()
+        for (const emp of allActiveEmployees) {
+            if (empBelongsToThisStoreIds(emp)) {
                 baseEmployeesMap.set(String(emp.id), emp)
             }
         }
 
-        // 2. Vincular líderes de tienda desde `users` + `schedules` (`store_id = canonicalStoreNum`)
-        const activeUsers = Array.isArray(activeUsersRes.data) ? activeUsersRes.data : []
+        // 2. Vincular líderes reales de tienda desde `users` (`is_active = true`) + `schedules` (`store_id = canonicalStoreNum`)
+        const allUsers = Array.isArray(allUsersRes.data) ? allUsersRes.data : []
+        const activeUsers = allUsers.filter((u: any) => u?.is_active === true)
         const activeUsersById = new Map<string, any>()
         for (const u of activeUsers) {
             if (u?.id !== undefined && u?.id !== null) {
@@ -374,28 +563,35 @@ export async function GET(req: Request) {
             }
         }
 
-        const scheduledUserIdsInStore = new Set<string>(
+        const workingScheduledUserIdsInStore = new Set<string>(
             (schedulesWindowRes.data || [])
+                .filter((s: any) => s && isWorkingScheduleEntry(s))
                 .map((s: any) => (s?.user_id !== undefined && s?.user_id !== null ? String(s.user_id) : ''))
                 .filter(Boolean)
         )
 
         const storeLeaderUsers = activeUsers.filter((u: any) => {
+            if (isGenericNonPersonUserName(u?.full_name, canonicalStoreName)) {
+                return false
+            }
             const roleNorm = String(u?.role || '').trim().toLowerCase()
+            if (!STORE_LEADERSHIP_ROLES.has(roleNorm)) {
+                return false
+            }
             const uStore = u?.store_id !== undefined && u?.store_id !== null ? String(u.store_id).trim() : ''
             const belongsToThisStore =
                 uStore === canonicalStoreGuid ||
                 (canonicalStoreNum !== null && uStore === String(canonicalStoreNum))
-            if (belongsToThisStore && STORE_LEADERSHIP_ROLES.has(roleNorm)) {
+            if (belongsToThisStore) {
                 return true
             }
-            if (scheduledUserIdsInStore.has(String(u.id)) && STORE_LEADERSHIP_ROLES.has(roleNorm)) {
+            if (workingScheduledUserIdsInStore.has(String(u.id))) {
                 return true
             }
             return false
         })
 
-        // Buscar registros en `toast_employees` para líderes cuyo toast_guid pueda estar inactivo o fuera del mapa inicial
+        // Buscar registros en `toast_employees` para líderes cuyo toast_guid pueda estar fuera del mapa inicial
         const leaderGuids = Array.from(
             new Set(
                 storeLeaderUsers
@@ -410,44 +606,79 @@ export async function GET(req: Request) {
                 .select(EMPLOYEE_SELECT_COLUMNS)
                 .in('toast_guid', leaderGuids)
             if (Array.isArray(byGuid)) {
-                leaderGuidEmps.push(...byGuid)
+                for (const emp of byGuid) {
+                    if (emp?.id && !isSystemOrVirtualEmployee(emp, jobTitleByKey)) {
+                        leaderGuidEmps.push(emp)
+                    }
+                }
             }
         }
 
-        const candidatePoolForLeaders = new Map<string, any>()
-        for (const emp of allActiveEmployees) {
-            if (emp?.id) candidatePoolForLeaders.set(String(emp.id), emp)
+        // Priorizar SIEMPRE candidatos cuyo `store_ids` pertenezca a esta sucursal antes de candidatos globales
+        const localLeaderCandidates: any[] = []
+        const fallbackLeaderCandidates: any[] = []
+        const seenLeaderCandidateIds = new Set<string>()
+
+        for (const emp of [...baseEmployeesMap.values(), ...leaderGuidEmps, ...allActiveEmployees]) {
+            if (!emp?.id) continue
+            const idStr = String(emp.id)
+            if (seenLeaderCandidateIds.has(idStr)) continue
+            seenLeaderCandidateIds.add(idStr)
+            if (empBelongsToThisStoreIds(emp)) {
+                localLeaderCandidates.push(emp)
+            } else {
+                fallbackLeaderCandidates.push(emp)
+            }
         }
-        for (const emp of baseEmployeesMap.values()) {
-            if (emp?.id) candidatePoolForLeaders.set(String(emp.id), emp)
+        const orderedLeaderCandidates = [...localLeaderCandidates, ...fallbackLeaderCandidates]
+
+        const findMatchingLeaderEmp = (u: any): any | undefined => {
+            const uGuid = String(u?.toast_guid || '').trim()
+            const uEmail = normalizeRealEmail(u?.email)
+            const uPersonKey = normalizePersonKey(u?.full_name || '')
+
+            // 1) Coincidencia exacta por toast_guid (priorizando sucursal actual)
+            if (uGuid) {
+                const byGuid = orderedLeaderCandidates.find(
+                    (e) => String(e?.toast_guid || '').trim() === uGuid
+                )
+                if (byGuid) return byGuid
+            }
+            // 2) Coincidencia por email corporativo/personal real en sucursal actual primero, luego global
+            if (uEmail) {
+                const localByEmail = localLeaderCandidates.find(
+                    (e) => normalizeRealEmail(e?.email) === uEmail
+                )
+                if (localByEmail) return localByEmail
+                const globalByEmail = fallbackLeaderCandidates.find(
+                    (e) => normalizeRealEmail(e?.email) === uEmail
+                )
+                if (globalByEmail) return globalByEmail
+            }
+            // 3) Coincidencia por nombre normalizado (`z -> s`) en sucursal actual primero, luego global
+            if (uPersonKey) {
+                const matchesName = (e: any) => {
+                    const fullKey = normalizePersonKey(`${e?.first_name || ''} ${e?.last_name || ''}`)
+                    const chosenKey = normalizePersonKey(`${e?.chosen_name || ''} ${e?.last_name || ''}`)
+                    return fullKey === uPersonKey || (Boolean(chosenKey) && chosenKey === uPersonKey)
+                }
+                const localByName = localLeaderCandidates.find(matchesName)
+                if (localByName) return localByName
+                const globalByName = fallbackLeaderCandidates.find(matchesName)
+                if (globalByName) return globalByName
+            }
+            return undefined
         }
-        for (const emp of leaderGuidEmps) {
-            if (emp?.id) candidatePoolForLeaders.set(String(emp.id), emp)
-        }
-        const allLeaderCandidates = Array.from(candidatePoolForLeaders.values())
 
         const userIdToToastEmp = new Map<string, any>()
+        const matchedStoreLeaderEmpIds = new Set<string>()
+
         for (const u of storeLeaderUsers) {
-            const uGuid = String(u?.toast_guid || '').trim()
-            const uEmail = String(u?.email || '').trim().toLowerCase()
-            const uNormName = normalizeText(u?.full_name || '')
-
-            const matched =
-                (uGuid ? allLeaderCandidates.find((e) => String(e?.toast_guid || '').trim() === uGuid) : undefined) ||
-                (uEmail
-                    ? allLeaderCandidates.find((e) => String(e?.email || '').trim().toLowerCase() === uEmail)
-                    : undefined) ||
-                (uNormName
-                    ? allLeaderCandidates.find((e) => {
-                          const fullNorm = normalizeText(`${e?.first_name || ''} ${e?.last_name || ''}`)
-                          const chosenNorm = normalizeText(`${e?.chosen_name || ''} ${e?.last_name || ''}`)
-                          return fullNorm === uNormName || (Boolean(chosenNorm) && chosenNorm === uNormName)
-                      })
-                    : undefined)
-
+            const matched = findMatchingLeaderEmp(u)
             if (matched?.id) {
                 const empIdStr = String(matched.id)
                 userIdToToastEmp.set(String(u.id), matched)
+                matchedStoreLeaderEmpIds.add(empIdStr)
                 baseEmployeesMap.set(empIdStr, matched)
             }
         }
@@ -487,7 +718,7 @@ export async function GET(req: Request) {
             }
         }
 
-        // 3. Cargar empleados prestados / históricos por lotes de 200 IDs (sin truncamiento)
+        // 3. Cargar empleados prestados / históricos por lotes de 200 IDs (sin truncamiento, filtrando bots POS)
         const missingIds = Array.from(extraEmployeeIds).filter((id) => !baseEmployeesMap.has(id))
         for (let i = 0; i < missingIds.length; i += 200) {
             const chunk = missingIds.slice(i, i + 200)
@@ -499,31 +730,98 @@ export async function GET(req: Request) {
                 return NextResponse.json({ error: borrowedErr.message }, { status: 500 })
             }
             for (const emp of borrowedEmps || []) {
-                if (emp?.id) {
+                if (emp?.id && !isSystemOrVirtualEmployee(emp, jobTitleByKey)) {
                     baseEmployeesMap.set(String(emp.id), emp)
                 }
             }
         }
 
-        // 4. Excluir administradores y supervisores corporativos cuyo `store_id` no sea esta sucursal
-        const globalAdminNames = new Set(
-            activeUsers
-                .filter((u: any) => {
-                    const roleNorm = String(u?.role || '').trim().toLowerCase()
-                    if (roleNorm !== 'admin' && roleNorm !== 'supervisor') return false
-                    if (!u.store_id) return true
-                    const uStore = String(u.store_id).trim()
-                    return uStore !== canonicalStoreGuid && uStore !== String(canonicalStoreNum)
-                })
-                .map((u: any) => normalizeText(String(u.full_name || '')))
-                .filter(Boolean)
+        // 4. Construir índice de usuarios reales (`public.users` activos e inactivos, ignorando alias genéricos de tienda)
+        const realPersonUsers = allUsers.filter(
+            (u: any) => !isGenericNonPersonUserName(u?.full_name, null)
         )
+
+        const isExcludedWithoutOperationalPresence = (emp: any): boolean => {
+            const realEmail = normalizeRealEmail(emp?.email)
+            const fullKey = normalizePersonKey(`${emp?.first_name || ''} ${emp?.last_name || ''}`)
+            const chosenKey = normalizePersonKey(`${emp?.chosen_name || ''} ${emp?.last_name || ''}`)
+            const empGuid = String(emp?.toast_guid || '').trim()
+
+            // (a) Cuenta replicada en >= 2 sucursales activas en Toast POS (dueños, admins, supervisores multi-tienda)
+            if (realEmail && (storesByRealEmail.get(realEmail)?.size || 0) >= 2) {
+                return true
+            }
+            if (fullKey && (storesByPersonKey.get(fullKey)?.size || 0) >= 2) {
+                return true
+            }
+
+            // (b) Coincidencia en `public.users` (activo o inactivo) con rol corporativo/no-operativo o adscrito a OTRA sucursal
+            for (const u of realPersonUsers) {
+                const uGuid = String(u?.toast_guid || '').trim()
+                const uEmail = normalizeRealEmail(u?.email)
+                const uKey = normalizePersonKey(u?.full_name || '')
+
+                const matchesUser =
+                    (Boolean(empGuid) && Boolean(uGuid) && empGuid === uGuid) ||
+                    (Boolean(realEmail) && Boolean(uEmail) && realEmail === uEmail) ||
+                    (Boolean(fullKey) && Boolean(uKey) && (fullKey === uKey || (Boolean(chosenKey) && chosenKey === uKey)))
+
+                if (!matchesUser) continue
+
+                const uRole = String(u?.role || '').trim().toLowerCase()
+                if (CORPORATE_OR_NON_STORE_USER_ROLES.has(uRole)) {
+                    return true
+                }
+
+                const uStore = u?.store_id !== undefined && u?.store_id !== null ? String(u.store_id).trim() : ''
+                if (
+                    uStore &&
+                    uStore !== canonicalStoreGuid &&
+                    (canonicalStoreNum === null || uStore !== String(canonicalStoreNum))
+                ) {
+                    return true
+                }
+            }
+
+            // (c) Sin puestos operativos de restaurante en `toast_jobs` (ej. `Super User`, `Supervisor`, `Accounting` o `[]`)
+            const jobTitles = resolveEmployeeJobTitles(emp, jobTitleByKey)
+            if (jobTitles.length === 0) {
+                return true
+            }
+            const allNonOperationalJobs = jobTitles.every(
+                (t) =>
+                    NON_OPERATIONAL_JOB_TITLES.has(t) ||
+                    t.includes('super user') ||
+                    t.includes('supervisor') ||
+                    t.includes('accounting')
+            )
+            if (allNonOperationalJobs) {
+                return true
+            }
+
+            return false
+        }
 
         const roster = Array.from(baseEmployeesMap.values())
             .filter((emp) => {
-                if (emp?.id && extraEmployeeIds.has(String(emp.id))) return true
-                const fullNorm = normalizeText(`${emp.first_name || ''} ${emp.last_name || ''}`)
-                return !globalAdminNames.has(fullNorm)
+                if (!emp?.id) return false
+                if (isSystemOrVirtualEmployee(emp, jobTitleByKey)) return false
+
+                const empIdStr = String(emp.id)
+                const hasStoreOperationalPresence =
+                    weekShiftEmpIdsSet.has(empIdStr) ||
+                    matchedStoreLeaderEmpIds.has(empIdStr) ||
+                    assignedEmpIdsInStoreWindow.has(empIdStr)
+
+                if (emp.deleted) {
+                    return hasStoreOperationalPresence
+                }
+
+                if (hasStoreOperationalPresence) {
+                    return true
+                }
+
+                return !isExcludedWithoutOperationalPresence(emp)
             })
             .sort((a, b) => (a.first_name || '').localeCompare(b.first_name || ''))
 

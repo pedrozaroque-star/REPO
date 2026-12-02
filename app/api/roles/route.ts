@@ -634,6 +634,33 @@ export async function POST(req: Request) {
                     )
                 }
 
+                const empEmailLower = String(empRow.email || '').trim().toLowerCase()
+                const empFullClean = normalizeText(`${empRow.first_name || ''} ${empRow.last_name || ''}`)
+                    .replace(/[^a-z0-9\s]/g, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                const isVirtualOrBotEmp =
+                    empEmailLower.endsWith('@toasttab.com') ||
+                    empEmailLower.endsWith('@tryotter.com') ||
+                    empFullClean === 'default online ordering' ||
+                    empFullClean === 'online ordering' ||
+                    empFullClean === 'tds driver' ||
+                    empFullClean === 'delivery service driver' ||
+                    empFullClean === 'kiosk' ||
+                    empFullClean === 'kiosk kiosk' ||
+                    empFullClean === 'resturant default' ||
+                    empFullClean === 'restaurant default' ||
+                    empFullClean === 'gavilan sg' ||
+                    empFullClean === 'syed azhar' ||
+                    empFullClean === 'syed azhar sr'
+
+                if (isVirtualOrBotEmp) {
+                    return NextResponse.json(
+                        { error: `No se permite asignar cuentas virtuales o de sistema POS (${empRow.first_name || empId}) a estaciones operativas` },
+                        { status: 400 }
+                    )
+                }
+
                 const storeIdsArr = parseSafeStoreIds(empRow.store_ids)
                 const belongsByStoreIds =
                     storeIdsArr.includes(canonicalStoreGuid) ||
