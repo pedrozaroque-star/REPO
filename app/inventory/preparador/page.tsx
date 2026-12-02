@@ -91,6 +91,14 @@
  *   - REDISEÑO INDUSTRIAL HUMANO "WARM CERAMIC & COMAL GRAPHITE" + CALIBRACIÓN TAB S10 FE 10.9" (2026-11-26):
  *     1) UI modularizada (`components/preparador/*`) sin recortes en `1024×640` / `1152×720`: 5 carnes visibles sin scroll, dock intercom de 1 fila (`Café/Champurrado/Orden Pendiente`) sin truncar y con estado rojo de error real, cabecera única `50px`, `Manager Control Sheet` oculto en Kiosco (U54/U62), `DESECHABLES` (9) + `ALIMENTOS` (34) por estaciones, Guía 24h (48 franjas) y acabado Día/Noche por tableta.
  *     2) Blindaje técnico: columnas escalares explícitas (cero `SELECT *`), sin doble-fetch en ticks impares, `purgeTabletStaleCaches` nunca borra caché offline al montar/ver fechas pasadas, `isFullscreenRef` en telemetría, confirmación instantánea al responder WS o REST + limpieza de timers, `Map<pointerId>` + dedupe `1200ms` en `ALIMENTOS`, radar adaptativo `18px` (10.9") / `38px` (15.6"), y Mermas libre de `NaN` en tramos.
+ *   - PROTECCIÓN ANTI-PESTAÑAS DUPLICADAS Y ESCUDO REALTIME EN SEGUNDO PLANO (2026-12-01):
+ *     1) `useTabLeaderGuard('preparador:${storeCode}')` coordina pestañas duplicadas en la misma tableta: solo la pestaña líder ejecuta `syncToast=true`, `sendPrepHeartbeat`, Smart Auto-Timer y timbres de `DeliveryPhoneNotesAlertPanel` (`soundEnabled={isPrepTabLeader}`).
+ *     2) Las pestañas ocultas (`document.visibilityState === 'hidden'`) omiten refrescos Realtime redundantes (`scheduleRealtimePrepRefresh`) y recargan al volver visibles; las pestañas secundarias visibles muestran `<DuplicateTabBanner />` (0px en 1 pestaña) sin bloquear jamás el toque manual "LLAMAR ORDEN".
+ *   - FEEDBACK VISUAL OCUPADO/YA LLAMADA + INSUMOS ANTI-SCROLL ACCIDENTAL (2026-12-01):
+ *     1) Al presionar una orden, el botón entra en estado **OCUPADO** naranja/ámbar (`3.5s` bloqueado contra doble toque) con `aria-busy="true"` y spinner, y después queda permanentemente distinguido en **azul `✓ Llamada · Repetir`** (con badge `✓` y tinte azul en la tarjeta en las 15 sucursales) para que el cocinero sepa de un vistazo qué órdenes ya presionó.
+ *     2) En la pestaña `INSUMOS` (`ALIMENTOS` y `DESECHABLES`), `bindPrepForgivingTap` usa `shouldTriggerScrollSafeTap` (sin disparar jamás en `onPointerCancel`, validando `<= 14px` de movimiento, `<= 3px` de cambio en `scrollTop` y `>= 280ms` tras inercia de scroll) para erradicar peticiones falsas a Cocina Trasera al deslizar con el dedo.
+ *   - MOTOR UNIFICADO FULLSCREEN TABLETA (2026-12-01):
+ *     Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) y `onClick` nativo + `data-no-touch-booster="true"` en el botón `TABLETA` (eliminando `bindInstantTap`/`onPointerDown` que perdía *transient user activation* en Chrome Android y caía en CSS falso). Prioriza `document.documentElement.requestFullscreen({ navigationUI: 'hide' })`, distingue `isNativeFullscreen` real vs Modo Tableta y ofrece autorreparación en el siguiente toque confiable + pill de recuperación `Pantalla Completa`.
  */
 'use client'
 
@@ -98,10 +106,13 @@ import { useState, useEffect, useRef, useMemo } from 'react'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import DeliveryPhoneNotesAlertPanel from '@/components/DeliveryPhoneNotesAlertPanel'
+import DuplicateTabBanner from '@/components/DuplicateTabBanner'
+import { useTabLeaderGuard } from '@/lib/tab-leader-guard'
+import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import { 
     Loader2, ChevronLeft, ChevronRight, Flame, BarChart3, SlidersHorizontal, UtensilsCrossed
 } from 'lucide-react'
-import { getAdaptiveProximityRadiusPx } from '@/lib/kitchen-touch'
+import { getAdaptiveProximityRadiusPx, shouldTriggerScrollSafeTap } from '@/lib/kitchen-touch'
 import PreparadorTopRail from '@/components/preparador/PreparadorTopRail'
 import PreparadorManagerSheet from '@/components/preparador/PreparadorManagerSheet'
 import PreparadorGrillPanel, { type GrillMeatEditRequest } from '@/components/preparador/PreparadorGrillPanel'
@@ -257,6 +268,10 @@ export default function PreparadorPage() {
     const activeOrdersFetchAbortRef = useRef<AbortController | null>(null)
     const lastOrdersSyncSuccessAtRef = useRef<number>(Date.now())
     const ordersScrollContainerRef = useRef<HTMLDivElement | null>(null)
+    const suppliesScrollContainerRef = useRef<HTMLDivElement | null>(null)
+    const lastSuppliesScrollAtRef = useRef<number>(0)
+    const lastSuppliesPointerScrolledRef = useRef<boolean>(false)
+    const lastOrdersScrollAtRef = useRef<number>(0)
     const pendingToastSyncRef = useRef<boolean>(false)
     const pendingToastSyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const fetchHistoryRef = useRef<((overrideDow?: number, overrideDate?: string) => Promise<void>) | null>(null)
@@ -305,6 +320,7 @@ export default function PreparadorPage() {
                 setCallingOrderIds(new Set())
                 setCallSuccessOrderIds(new Set())
                 setCallErrorOrderIds(new Set())
+                setCalledOrderCounts({})
                 if (storeId) {
                     try { localStorage.removeItem(`prep_real_meat_${storeId}`) } catch {}
                     // Autolimpieza profunda de cachés de días anteriores + renovación de token en cambio de jornada (6:00 AM)
@@ -456,6 +472,7 @@ export default function PreparadorPage() {
         setCallingOrderIds(new Set())
         setCallSuccessOrderIds(new Set())
         setCallErrorOrderIds(new Set())
+        setCalledOrderCounts({})
 
         // Clear previous day's real consumptions & load only today's overrides
         setRealMeatData([])
@@ -637,6 +654,7 @@ export default function PreparadorPage() {
     const [callingOrderIds, setCallingOrderIds] = useState<Set<string>>(new Set())
     const [callSuccessOrderIds, setCallSuccessOrderIds] = useState<Set<string>>(new Set())
     const [callErrorOrderIds, setCallErrorOrderIds] = useState<Set<string>>(new Set())
+    const [calledOrderCounts, setCalledOrderCounts] = useState<Record<string, number>>({})
     const realtimeChannelRef = useRef<any>(null)
     const [hideDrinks, setHideDrinks] = useState(true)
     const [hideCookingPanel, setHideCookingPanel] = useState(false)
@@ -679,6 +697,17 @@ export default function PreparadorPage() {
         const currentStore = stores.find((s) => String(s.id) === String(storeId))
         return String(currentStore?.code || TOAST_STORE_MAP[currentStore?.external_id]?.code || '').toUpperCase()
     }, [storeId, stores])
+
+    // Protección anti-pestañas duplicadas en la misma tableta (solo la líder hace syncToast, heartbeat, Auto-Timer y timbres)
+    const {
+        isLeader: isPrepTabLeader,
+        hasDuplicateTab: hasDuplicatePrepTab,
+        takeOver: takeOverPrepTab,
+    } = useTabLeaderGuard(currentStoreCode ? `preparador:${currentStoreCode}` : null)
+    const isPrepTabLeaderRef = useRef<boolean>(true)
+    useEffect(() => {
+        isPrepTabLeaderRef.current = isPrepTabLeader
+    }, [isPrepTabLeader])
 
     const isSmartAutoVoiceStore = useMemo(
         () => isStoreSmartAutoCallEnabled(autoCallConfig, currentStoreCode),
@@ -749,8 +778,9 @@ export default function PreparadorPage() {
 
     // Telemetría silenciosa de latido de Tableta de Preparación (lee isFullscreenRef en vivo, sin stale closure)
     useEffect(() => {
-        if (!currentStoreCode) return
+        if (!currentStoreCode || !isPrepTabLeader) return
         const sendPrepHeartbeat = () => {
+            if (!isPrepTabLeaderRef.current) return
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
             fetch('/api/order-ready/telemetry', {
                 method: 'POST',
@@ -783,7 +813,7 @@ export default function PreparadorPage() {
             clearInterval(hbInterval)
             document.removeEventListener('visibilitychange', onVisible)
         }
-    }, [currentStoreCode])
+    }, [currentStoreCode, isPrepTabLeader])
 
     // Reiniciar seguimiento de observaciones del timer inteligente al cambiar de tienda o fecha laboral
     useEffect(() => {
@@ -895,6 +925,22 @@ export default function PreparadorPage() {
         }
         pendingReadyOrdersRef.current = null
         setReadyOrdersList((prev) => (areOrdersListsEqual(prev, nextOrders) ? prev : nextOrders))
+        // Podar contadores locales de órdenes ya cerradas en KDS para mantener memoria acotada 24/7
+        setCalledOrderCounts((prev) => {
+            const keys = Object.keys(prev)
+            if (keys.length === 0) return prev
+            const aliveIds = new Set(nextOrders.map((o) => String(o?.id || '')))
+            let changed = false
+            const next: Record<string, number> = {}
+            for (const k of keys) {
+                if (aliveIds.has(k)) {
+                    next[k] = prev[k]
+                } else {
+                    changed = true
+                }
+            }
+            return changed ? next : prev
+        })
     }
 
     // Consulta de órdenes en preparación de la sucursal actual (status = IN_PROGRESS / SEND)
@@ -1074,9 +1120,13 @@ export default function PreparadorPage() {
 
         const scheduleRealtimePrepRefresh = () => {
             if (unmounted) return
+            // Escudo anti-pestañas ocultas: una pestaña duplicada en segundo plano nunca dispara lecturas a Supabase;
+            // al regresar a primer plano, handleVisibilityResume recarga de inmediato.
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
             if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer)
             realtimeDebounceTimer = setTimeout(() => {
                 realtimeDebounceTimer = null
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
                 if (!unmounted && !fetchingReadyOrdersRef.current) {
                     // Callback Realtime y reconexión NUNCA inician sincronización Toast (syncToast=false)
                     fetchReadyOrdersRef.current?.(false, false)
@@ -1231,8 +1281,8 @@ export default function PreparadorPage() {
                 setupRealtimeChannel()
             }
 
-            // Sincronización Toast EXCLUSIVAMENTE en ticks pares (cada 10s); ticks impares solo lectura ligera (5s)
-            const shouldSyncToastOnTick = pollTickCount % 2 === 0
+            // Sincronización Toast EXCLUSIVAMENTE en pestaña líder y ticks pares (cada 10s); pestaña secundaria o ticks impares solo lectura ligera
+            const shouldSyncToastOnTick = isPrepTabLeaderRef.current && pollTickCount % 2 === 0
             lastPollExecutedAt = nowTickMs
             fetchReadyOrdersRef.current?.(false, shouldSyncToastOnTick)
         }, 5000)
@@ -1280,7 +1330,7 @@ export default function PreparadorPage() {
     }, [isSmartAutoVoiceStore, readyOrdersList.length])
 
     useEffect(() => {
-        if (!isSmartAutoVoiceStore || !currentStoreCode || readyOrdersList.length === 0) return
+        if (!isPrepTabLeaderRef.current || !isSmartAutoVoiceStore || !currentStoreCode || readyOrdersList.length === 0) return
 
         for (let idx = 0; idx < readyOrdersList.length; idx++) {
             const ord = readyOrdersList[idx]
@@ -1444,7 +1494,21 @@ export default function PreparadorPage() {
         }
     }, [])
 
-    const prepPointerStartsRef = useRef<Map<number, { x: number; y: number; maxDist: number; key: string; at: number; firedOnDown: boolean }>>(new Map())
+    const prepPointerStartsRef = useRef<
+        Map<
+            number,
+            {
+                x: number
+                y: number
+                maxDist: number
+                maxDeltaY: number
+                startScrollTop: number
+                key: string
+                at: number
+                firedOnDown: boolean
+            }
+        >
+    >(new Map())
     const prepLastTouchAtRef = useRef<number>(0)
     const prepLastTouchKeyRef = useRef<string>('')
     const prepLastTouchByKeyRef = useRef<Map<string, number>>(new Map())
@@ -1597,6 +1661,8 @@ export default function PreparadorPage() {
                         x: e.clientX,
                         y: e.clientY,
                         maxDist: 0,
+                        maxDeltaY: 0,
+                        startScrollTop: ordersScrollContainerRef.current?.scrollTop ?? 0,
                         key,
                         at: Date.now(),
                         firedOnDown: false
@@ -1606,7 +1672,9 @@ export default function PreparadorPage() {
                     const start = prepPointerStartsRef.current.get(e.pointerId)
                     if (!start || start.key !== key) return
                     const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y)
+                    const dy = Math.abs(e.clientY - start.y)
                     if (dist > start.maxDist) start.maxDist = dist
+                    if (dy > start.maxDeltaY) start.maxDeltaY = dy
                 },
                 onPointerUp: (e: React.PointerEvent) => {
                     if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -1616,7 +1684,8 @@ export default function PreparadorPage() {
                     if (start && start.key === key) {
                         const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y)
                         const elapsed = Date.now() - start.at
-                        if (!start.firedOnDown && dist <= 42 && start.maxDist <= 42 && elapsed <= 3500) {
+                        const scrollDrift = Math.abs((ordersScrollContainerRef.current?.scrollTop ?? 0) - start.startScrollTop)
+                        if (!start.firedOnDown && scrollDrift <= 4 && dist <= 32 && start.maxDist <= 32 && elapsed <= 3500) {
                             triggerGestureSafeTap(key, 'click', action, 450, e.pointerType === 'mouse' ? 'mouse' : 'touch')
                         }
                     }
@@ -1625,7 +1694,16 @@ export default function PreparadorPage() {
                     markPrepTouchActive(false)
                     const start = prepPointerStartsRef.current.get(e.pointerId)
                     prepPointerStartsRef.current.delete(e.pointerId)
-                    if (start && start.key === key && !start.firedOnDown && start.maxDist <= 34 && Date.now() - start.at <= 3500) {
+                    const scrollDrift = Math.abs((ordersScrollContainerRef.current?.scrollTop ?? 0) - (start?.startScrollTop ?? 0))
+                    if (
+                        start &&
+                        start.key === key &&
+                        !start.firedOnDown &&
+                        scrollDrift <= 2 &&
+                        start.maxDist <= 14 &&
+                        start.maxDeltaY <= 12 &&
+                        Date.now() - start.at <= 3500
+                    ) {
                         triggerGestureSafeTap(key, 'cancel', action, 450, e.pointerType === 'mouse' ? 'mouse' : 'touch')
                     }
                 },
@@ -1729,16 +1807,22 @@ export default function PreparadorPage() {
         }
     })
 
-    // Toque ultra-tolerante para tarjetas de Alimentos/Insumos (1200ms dedupe anti +2 en guantes lentos, Map<pointerId>)
+    // Toque 100% protegido contra scroll accidental para tarjetas de Alimentos/Desechables en INSUMOS:
+    // - Jamás dispara en `onPointerCancel` (que Android/Chrome emite al iniciar scroll vertical).
+    // - Verifica distancia <= 14px, desplazamiento vertical <= 12px, cambio real de `scrollTop` <= 3px
+    //   y enfriamiento de 280ms tras inercia de scroll (`shouldTriggerScrollSafeTap`).
     const bindPrepForgivingTap = (key: string, action: () => void) => ({
         'data-ultra-tap': 'true' as const,
         'data-tap-key': key,
         onPointerDown: (e: React.PointerEvent) => {
             if (e.pointerType === 'mouse' && e.button !== 0) return
+            lastSuppliesPointerScrolledRef.current = false
             prepPointerStartsRef.current.set(e.pointerId, {
                 x: e.clientX,
                 y: e.clientY,
                 maxDist: 0,
+                maxDeltaY: 0,
+                startScrollTop: suppliesScrollContainerRef.current?.scrollTop ?? 0,
                 key,
                 at: Date.now(),
                 firedOnDown: false
@@ -1748,26 +1832,43 @@ export default function PreparadorPage() {
             const start = prepPointerStartsRef.current.get(e.pointerId)
             if (!start || start.key !== key) return
             const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y)
+            const dy = Math.abs(e.clientY - start.y)
             if (dist > start.maxDist) start.maxDist = dist
+            if (dy > start.maxDeltaY) start.maxDeltaY = dy
+            if (dist > 14 || dy > 12) {
+                lastSuppliesPointerScrolledRef.current = true
+            }
         },
         onPointerUp: (e: React.PointerEvent) => {
             if (e.pointerType === 'mouse' && e.button !== 0) return
             const start = prepPointerStartsRef.current.get(e.pointerId)
             prepPointerStartsRef.current.delete(e.pointerId)
             if (!start || start.key !== key || start.firedOnDown) return
-            const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y)
-            const elapsed = Date.now() - start.at
-            if (dist <= 54 && start.maxDist <= 54 && elapsed <= 4000) {
+            const now = Date.now()
+            const endDistPx = Math.hypot(e.clientX - start.x, e.clientY - start.y)
+            const deltaYPx = Math.max(start.maxDeltaY, Math.abs(e.clientY - start.y))
+            const scrollDriftPx = Math.abs((suppliesScrollContainerRef.current?.scrollTop ?? 0) - start.startScrollTop)
+            const allowed = shouldTriggerScrollSafeTap({
+                endDistPx,
+                maxDistPx: Math.max(start.maxDist, endDistPx),
+                deltaYPx,
+                scrollDriftPx,
+                elapsedMs: now - start.at,
+                msSinceLastScroll: now - lastSuppliesScrollAtRef.current,
+                wasCancelled: false
+            })
+            if (allowed) {
+                lastSuppliesPointerScrolledRef.current = false
                 triggerPrepDedupedAction(key, action, 1200)
+            } else {
+                lastSuppliesPointerScrolledRef.current = true
             }
         },
         onPointerCancel: (e: React.PointerEvent) => {
-            const start = prepPointerStartsRef.current.get(e.pointerId)
+            // En listas con scroll vertical, pointercancel significa que el navegador tomó el dedo para deslizar.
+            // NUNCA agregar un producto ni llamar a cocina trasera en pointercancel.
             prepPointerStartsRef.current.delete(e.pointerId)
-            if (!start || start.key !== key || start.firedOnDown) return
-            if (start.maxDist <= 40 && Date.now() - start.at <= 4000) {
-                triggerPrepDedupedAction(key, action, 1200)
-            }
+            lastSuppliesPointerScrolledRef.current = true
         },
         onContextMenu: (e: React.MouseEvent) => {
             e.preventDefault()
@@ -1775,9 +1876,14 @@ export default function PreparadorPage() {
         onClick: (e: React.MouseEvent) => {
             if (e.detail === 0) {
                 triggerPrepDedupedAction(key, action, 320)
-            } else {
-                triggerPrepDedupedAction(key, action, 1200)
+                return
             }
+            const now = Date.now()
+            if (lastSuppliesPointerScrolledRef.current || now - lastSuppliesScrollAtRef.current < 280) {
+                lastSuppliesPointerScrolledRef.current = false
+                return
+            }
+            triggerPrepDedupedAction(key, action, 1200)
         }
     })
 
@@ -2010,6 +2116,11 @@ export default function PreparadorPage() {
             if (deliveredOk) {
                 setCallSuccessOrderIds(prev => new Set(prev).add(order.id))
                 if (!String(order.id).startsWith('bev-')) {
+                    const ordKey = String(order.id)
+                    setCalledOrderCounts(prev => ({
+                        ...prev,
+                        [ordKey]: (prev[ordKey] || (order.announced_at ? 1 : 0)) + 1
+                    }))
                     setReadyOrdersList(prev =>
                         prev.map(item => (item.id === order.id ? { ...item, announced_at: calledAt } : item))
                     )
@@ -2021,7 +2132,10 @@ export default function PreparadorPage() {
             console.error('Error enviando impulso de orden desde tableta:', err)
             setCallErrorOrderIds(prev => new Set(prev).add(order.id))
         } finally {
-            const releaseMs = deliveredOk ? 1800 : 400
+            // Mantener el botón en estado OCUPADO (naranja + spinner) durante 3.5s para que el humano note claramente
+            // que su toque activó la voz y evitar dobles pulsaciones mientras suena la bocina (450ms si falló para reintentar rápido).
+            const isIntercomBtn = String(order.id).startsWith('bev-')
+            const releaseMs = deliveredOk ? (isIntercomBtn ? 3000 : 3500) : 450
             setTimeout(() => {
                 callingIdsRef.current.delete(order.id)
                 setCallingOrderIds(prev => {
@@ -2046,7 +2160,7 @@ export default function PreparadorPage() {
                     next.delete(order.id)
                     return next
                 })
-            }, 4000)
+            }, isIntercomBtn ? 6000 : 4500)
             callStatusTimersRef.current.set(order.id, nextTimer)
         }
     }
@@ -2224,7 +2338,19 @@ export default function PreparadorPage() {
     const containerRef = useRef<HTMLDivElement>(null)
     const grillPanelRef = useRef<HTMLDivElement>(null)
     const carouselContainerRef = useRef<HTMLDivElement>(null)
-    const [isFullscreen, setIsFullscreen] = useState(false)
+    const {
+        isFullscreen,
+        needsFullscreenRetry,
+        isNativeUnsupported,
+        toggleFullscreen,
+        retryNativeFullscreen,
+    } = useTabletFullscreen({
+        containerRef,
+        onNativeChange: () => {
+            cardRectsCacheRef.current = null
+            fetchReadyOrdersRef.current?.(false, true)
+        },
+    })
     isFullscreenRef.current = isFullscreen
     const wheelThrottleRef = useRef<number>(0)
 
@@ -2282,47 +2408,6 @@ export default function PreparadorPage() {
             grillPanelRef.current.scrollTop = 0
         }
     }, [activeIndex])
-
-    // Listen to native fullscreen changes (por si cierran con ESC)
-    useEffect(() => {
-        const onFullscreenChange = () => {
-            const doc = document as any;
-            setIsFullscreen(!!(doc.fullscreenElement || doc.webkitFullscreenElement))
-            cardRectsCacheRef.current = null
-            fetchReadyOrdersRef.current?.(false, true)
-        }
-        document.addEventListener('fullscreenchange', onFullscreenChange)
-        document.addEventListener('webkitfullscreenchange', onFullscreenChange)
-        return () => {
-            document.removeEventListener('fullscreenchange', onFullscreenChange)
-            document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
-        }
-    }, [])
-
-    const toggleFullscreen = () => {
-        const doc = document as any;
-        const elem = containerRef.current as any;
-
-        if (!isFullscreen) {
-            if (elem?.requestFullscreen) {
-                elem.requestFullscreen().catch(() => setIsFullscreen(true));
-            } else if (elem?.webkitRequestFullscreen) {
-                elem.webkitRequestFullscreen();
-                setTimeout(() => { if (!doc.webkitFullscreenElement) setIsFullscreen(true) }, 200);
-            } else {
-                setIsFullscreen(true); // Fallback manual (CSS)
-            }
-        } else {
-            if (doc.exitFullscreen && doc.fullscreenElement) {
-                doc.exitFullscreen().catch(() => setIsFullscreen(false));
-            } else if (doc.webkitExitFullscreen && doc.webkitFullscreenElement) {
-                doc.webkitExitFullscreen();
-                setTimeout(() => { if (!doc.webkitFullscreenElement) setIsFullscreen(false) }, 200);
-            } else {
-                setIsFullscreen(false); // Fallback manual
-            }
-        }
-    }
 
     // Load Stores
     useEffect(() => {
@@ -2959,7 +3044,7 @@ export default function PreparadorPage() {
         <div
             ref={containerRef}
             className={`${isDark ? 'dark bg-[#111214] text-[#F5F2EB]' : 'bg-[#F3EFE7] text-[#171614]'} flex flex-col overflow-hidden transition-colors ${
-                isFullscreen ? 'fixed inset-0 z-[9999] h-screen w-screen' : 'h-[calc(100dvh-56px)] lg:h-[calc(100dvh-56px)]'
+                isFullscreen ? 'fixed inset-0 z-[9999] h-dvh w-screen' : 'h-[calc(100dvh-56px)] lg:h-[calc(100dvh-56px)]'
             }`}
         >
             <audio ref={cookAlarmRef} src="/sounds/alarm.mp3" preload="auto" loop className="hidden" />
@@ -2968,6 +3053,8 @@ export default function PreparadorPage() {
             <PreparadorTopRail
                 isDark={isDark}
                 isFullscreen={isFullscreen}
+                needsFullscreenRetry={needsFullscreenRetry}
+                isNativeUnsupported={isNativeUnsupported}
                 hideCookingPanel={hideCookingPanel}
                 activeTab={activeTab}
                 cartTotalQty={cartTotalQty}
@@ -2997,6 +3084,16 @@ export default function PreparadorPage() {
                 onWakeUpTablet={() => void handleWakeUpTablet()}
                 onOpenManagerSheet={() => setShowMobileSettingsDrawer(true)}
                 onToggleFullscreen={toggleFullscreen}
+                onRetryNativeFullscreen={retryNativeFullscreen}
+            />
+
+            {/* 1b. AVISO COMPACTO ANTI-PESTAÑAS DUPLICADAS (0px cuando solo hay 1 pestaña abierta, fuera de data-orders-hit-zone) */}
+            <DuplicateTabBanner
+                mode="preparador"
+                isLeader={isPrepTabLeader}
+                hasDuplicateTab={hasDuplicatePrepTab}
+                onTakeOver={takeOverPrepTab}
+                isDark={isDark}
             />
 
             {/* 2. BANNER DELIVERY ARMOR (STRICTLY FUERA DE data-orders-hit-zone, 0px en reposo) */}
@@ -3004,6 +3101,7 @@ export default function PreparadorPage() {
                 storeId={Number.isInteger(numericStoreId) && numericStoreId > 0 ? numericStoreId : null}
                 storeCode={currentStoreCode || null}
                 ready={mounted && Boolean(storeId)}
+                soundEnabled={isPrepTabLeader}
                 variant="tablet"
             />
 
@@ -3103,6 +3201,7 @@ export default function PreparadorPage() {
                     callingOrderIds={callingOrderIds}
                     callSuccessOrderIds={callSuccessOrderIds}
                     callErrorOrderIds={callErrorOrderIds}
+                    calledOrderCounts={calledOrderCounts}
                     hideDrinks={hideDrinks}
                     isSmartAutoVoiceStore={isSmartAutoVoiceStore}
                     autoCallConfig={autoCallConfig}
@@ -3112,6 +3211,11 @@ export default function PreparadorPage() {
                     sending={sending}
                     supplyFeedback={supplyFeedback}
                     ordersScrollContainerRef={ordersScrollContainerRef}
+                    suppliesScrollContainerRef={suppliesScrollContainerRef}
+                    onSuppliesScroll={() => {
+                        lastSuppliesScrollAtRef.current = Date.now()
+                        lastSuppliesPointerScrolledRef.current = true
+                    }}
                     shouldUseScrollSafeOrderTouch={ordersHasOverflow || readyOrdersList.length >= 5}
                     parseOrderItemsSummary={parseOrderItemsSummary}
                     isDrinkItem={isDrinkItem}

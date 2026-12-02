@@ -15,6 +15,12 @@
  *
  * @dataFlow
  * - Recibe estado y handlers desde `app/inventory/preparador/page.tsx`.
+ *
+ * @notes
+ * - Fix Fullscreen Tableta (2026-12-01): El botón `TABLETA` / `SALIR` ya NO usa `bindInstantTap` (`onPointerDown`),
+ *   sino `onClick` nativo con `data-no-touch-booster="true"` para garantizar activación transitoria de usuario
+ *   (`isTrusted: true`) en Chrome Android y evitar el modo CSS falso donde la barra del navegador quedaba visible.
+ *   Muestra un pill de recuperación de 1 toque (`Pantalla Completa`) si `needsFullscreenRetry === true`.
  */
 
 'use client'
@@ -36,6 +42,8 @@ import { formatStoreDisplayName } from '@/lib/store-display'
 export interface PreparadorTopRailProps {
   isDark: boolean
   isFullscreen: boolean
+  needsFullscreenRetry?: boolean
+  isNativeUnsupported?: boolean
   hideCookingPanel: boolean
   activeTab: 'alimentos' | 'ordenes'
   cartTotalQty: number
@@ -55,11 +63,14 @@ export interface PreparadorTopRailProps {
   onWakeUpTablet: () => void
   onOpenManagerSheet: () => void
   onToggleFullscreen: () => void
+  onRetryNativeFullscreen?: () => void
 }
 
 export default function PreparadorTopRail({
   isDark,
   isFullscreen,
+  needsFullscreenRetry = false,
+  isNativeUnsupported = false,
   hideCookingPanel,
   activeTab,
   cartTotalQty,
@@ -79,6 +90,7 @@ export default function PreparadorTopRail({
   onWakeUpTablet,
   onOpenManagerSheet,
   onToggleFullscreen,
+  onRetryNativeFullscreen,
 }: PreparadorTopRailProps) {
   const { t } = useLanguage()
 
@@ -148,14 +160,44 @@ export default function PreparadorTopRail({
             <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] dark:bg-[#22C55E]" />
             {t('prep.liveIndicator')}
           </span>
+          {needsFullscreenRetry && !isNativeUnsupported && onRetryNativeFullscreen && (
+            <button
+              type="button"
+              data-no-touch-booster="true"
+              data-fullscreen-retry="true"
+              onClick={onRetryNativeFullscreen}
+              onContextMenu={(e) => e.preventDefault()}
+              title={t('prep.retryFullscreenTooltip')}
+              className={`h-9 px-2 rounded-lg text-[10px] font-black uppercase inline-flex items-center gap-1 cursor-pointer active:scale-95 touch-manipulation select-none ${
+                isDark
+                  ? 'bg-[#B45309] hover:bg-[#D97706] text-white border border-[#F59E0B]'
+                  : 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#D97706]'
+              }`}
+            >
+              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          )}
           <button
             type="button"
-            onClick={onOpenManagerSheet}
-            className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer active:scale-95 ${btnNeutral}`}
-            title={t('prep.ajustes')}
+            data-no-touch-booster="true"
+            data-fullscreen-exit={isFullscreen ? 'true' : undefined}
+            onClick={onToggleFullscreen}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer active:scale-95 touch-manipulation select-none ${btnNeutral}`}
+            title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
           >
-            <SlidersHorizontal className="w-4 h-4" />
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
+          {!isFullscreen && (
+            <button
+              type="button"
+              onClick={onOpenManagerSheet}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer active:scale-95 ${btnNeutral}`}
+              title={t('prep.ajustes')}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </header>
 
@@ -305,11 +347,34 @@ export default function PreparadorTopRail({
             </button>
           )}
 
+          {needsFullscreenRetry && !isNativeUnsupported && onRetryNativeFullscreen && (
+            <button
+              type="button"
+              data-no-touch-booster="true"
+              data-fullscreen-retry="true"
+              onClick={onRetryNativeFullscreen}
+              onContextMenu={(e) => e.preventDefault()}
+              title={t('prep.retryFullscreenTooltip')}
+              className={`h-[34px] px-2.5 rounded-lg text-xs font-black uppercase tracking-tight whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
+                isDark
+                  ? 'bg-[#B45309] hover:bg-[#D97706] text-white border border-[#F59E0B] border-b-[3px] border-b-[#78350F]'
+                  : 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#D97706] border-b-[3px] border-b-[#B45309]'
+              }`}
+            >
+              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('prep.retryFullscreenBtn')}</span>
+            </button>
+          )}
+
+          {/* Fullscreen SIEMPRE usa onClick nativo + data-no-touch-booster para preservar transient user activation en Chrome Android */}
           <button
             type="button"
-            {...bindInstantTap('rail:fullscreen', onToggleFullscreen)}
-            title={t('prep.tabletMode')}
-            className={`h-[34px] px-3 rounded-lg text-xs font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation ${
+            data-no-touch-booster="true"
+            data-fullscreen-exit={isFullscreen ? 'true' : undefined}
+            onClick={onToggleFullscreen}
+            onContextMenu={(e) => e.preventDefault()}
+            title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
+            className={`h-[34px] px-3 rounded-lg text-xs font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
               isFullscreen
                 ? btnNeutral
                 : isDark

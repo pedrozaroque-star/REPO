@@ -1,44 +1,60 @@
 /**
  * @module lib/bean-timer
- * @description Motor determinístico del Temporizador Digital Multicanal (estilo Cooper-Atkins TFS4)
- *   para la cocción exacta de Frijoles de la Olla y Frijoles Enteros en la Tableta 2 de Cocina Trasera.
+ * @description Motor determinístico de los 3 Cronómetros Dedicados de Cocina Trasera / Bodega
+ *   (`/inventory/preparador/bodega`) para Tacos Gavilan:
+ *   1. `T1` -> `FRIJOLES_MOLIDOS` (Frijoles Molidos)
+ *   2. `T2` -> `FRIJOLES_OLLA` (Frijoles de la Olla)
+ *   3. `T3` -> `CHAMPURRADO` (Champurrado)
  *
  * @businessRules
- * - Reemplaza el temporizador físico Cooper TFS4 de 4 canales (`T1` Azul, `T2` Verde, `T3` Amarillo, `T4` Rojo)
- *   eliminando los botones manuales `+ H / M / S -` en cocina para impedir desprogramaciones accidentales.
- * - Únicamente existen 2 botones oficiales preconfigurados y bloqueados para el personal de tienda:
- *   1. `FRIJOLES_OLLA` (Frijoles de la Olla): **11 minutos exactos** (`660` segundos -> `00:11:00`).
- *   2. `FRIJOLES_ENTEROS` (Frijoles Enteros): **12 minutos exactos** (`720` segundos -> `00:12:00`).
- * - Solo el rol `admin` puede recalibrar los tiempos oficiales globales en `bean_timer_presets`.
+ * - Exactamente 3 cronómetros fijos 1-a-1 (uno por producto) sin botones `+ H / M / S -` en la tableta de cocina.
+ * - Cada gerente/manager puede editar los tiempos que determine para su sucursal desde la PC del Manager
+ *   (`/order-ready-board`, `/inventory/preparador` o `/inventory/preparador/bodega` en escritorio), persistidos en
+ *   `public.bean_timer_store_presets` (con respaldo global en `public.bean_timer_presets`) y sincronizados en
+ *   `< 1s` vía Supabase Realtime hacia la tableta de Bodega.
  * - Día laboral Tacos Gavilan (`America/Los_Angeles`): inicia a las 6:00 AM y cierra a las 5:59:59 AM del día siguiente.
  *   Turno `AM`: 06:00:00 a 16:59:59 | Turno `PM`: 17:00:00 a 05:59:59.
- * - Continuidad en corte de 6:00 AM: una olla iniciada a las 5:55 AM NO se borra ni reinicia a las 6:00 AM;
- *   continúa su cuenta regresiva real por timestamp absoluto (`expectedEndAtMs`) hasta apagarse.
- * - Al llegar a `00:00:00`, el canal entra en estado `ALARMING`, dispara la misma alarma urgente de línea
- *   (`/sounds/alarm.mp3`) amplificada por Web Audio API (`GainNode` + `DynamicsCompressorNode`) intercalada con la
- *   voz neuronal femenina oficial **`Kore`** (la misma de `Order Ready Board`), y contabiliza en vivo el tiempo
- *   excedido (`Overtime +MM:SS`) hasta que el cocinero presiona el botón rojo de Apagar, guardando `overtime_seconds`
- *   exactos en `bean_cooking_logs`.
+ * - Al llegar a `00:00:00`, el cronómetro entra en `ALARMING`, dispara `/sounds/alarm.mp3` amplificado + voz femenina
+ *   oficial `Kore` (`"Apagar Frijoles Molidos."` / `"Apagar Frijoles de la Olla."` / `"Apagar Champurrado."`),
+ *   contabiliza `overtime_seconds` y registra el resultado exacto en `bean_cooking_logs`.
  *
  * @dataFlow
- * - `bean_timer_presets` + `bean_cooking_logs` <-> `/api/preparador/bean-timer` <-> `BeanCookingTimerTFS4` (`localStorage` + Realtime).
- * - Clips de voz `Kore` pre-generados y normalizados en `/audio/bean-timer/*.wav` + caché en Supabase Storage (`order-ready-tts`).
+ * - `bean_timer_presets` + `bean_timer_store_presets` + `bean_cooking_logs` <-> `/api/preparador/bean-timer`
+ *   <-> `BeanCookingTimerTFS4` (Tableta Bodega) & `KitchenTimersSettingsModal` (PC del Manager).
  *
  * @notes
- * - Cálculos protegidos contra divisiones por cero (`0/0`), `NaN`, `Infinity` y deriva de `setInterval` en pestañas suspendidas.
+ * - Mantiene compatibilidad de lectura histórica para registros legacy `FRIJOLES_ENTEROS` en `bean_cooking_logs`.
+ * - Cálculos protegidos contra divisiones por cero (`0/0`), `NaN`, `Infinity` y deriva de `setInterval`.
  */
 
-export const BEAN_TIMER_CHANNELS = ['T1', 'T2', 'T3', 'T4'] as const
+export const BEAN_TIMER_CHANNELS = ['T1', 'T2', 'T3'] as const
 export type BeanTimerChannelId = (typeof BEAN_TIMER_CHANNELS)[number]
 
-export const BEAN_PRODUCT_KEYS = ['FRIJOLES_OLLA', 'FRIJOLES_ENTEROS'] as const
+export const BEAN_PRODUCT_KEYS = ['FRIJOLES_MOLIDOS', 'FRIJOLES_OLLA', 'CHAMPURRADO'] as const
 export type BeanProductKey = (typeof BEAN_PRODUCT_KEYS)[number]
+
+/** Incluye `FRIJOLES_ENTEROS` solo para lectura limpia de registros históricos antiguos en bitácora. */
+export type BeanHistoryProductKey = BeanProductKey | 'FRIJOLES_ENTEROS'
 
 export type BeanTimerLogStatus = 'RUNNING' | 'ALARMING' | 'COMPLETED' | 'CANCELLED'
 
+/** Mapeo canónico 1-a-1 entre cada producto y su cronómetro dedicado. */
+export const PRODUCT_TO_CHANNEL: Record<BeanProductKey, BeanTimerChannelId> = {
+  FRIJOLES_MOLIDOS: 'T1',
+  FRIJOLES_OLLA: 'T2',
+  CHAMPURRADO: 'T3',
+}
+
+export const CHANNEL_TO_PRODUCT: Record<BeanTimerChannelId, BeanProductKey> = {
+  T1: 'FRIJOLES_MOLIDOS',
+  T2: 'FRIJOLES_OLLA',
+  T3: 'CHAMPURRADO',
+}
+
 export const DEFAULT_BEAN_TIMER_PRESETS: Record<BeanProductKey, number> = {
-  FRIJOLES_OLLA: 11 * 60, // 11 minutos exactos (660s)
-  FRIJOLES_ENTEROS: 12 * 60, // 12 minutos exactos (720s)
+  FRIJOLES_MOLIDOS: 12 * 60, // 12:00 min por defecto (editable por manager)
+  FRIJOLES_OLLA: 11 * 60, // 11:00 min por defecto (editable por manager)
+  CHAMPURRADO: 15 * 60, // 15:00 min por defecto (editable por manager)
 }
 
 export const MIN_BEAN_PRESET_SECONDS = 10
@@ -48,15 +64,12 @@ export const MAX_ACTIVE_BEAN_TIMER_AGE_MS = 6 * 60 * 60 * 1000 // 6 horas máx d
 // Configuración acústica de alta potencia (misma alarma de Tableta 1 + voz oficial Kore amplificadas)
 export const BEAN_TIMER_ALARM_SOUND_URL = '/sounds/alarm.mp3' as const
 export const BEAN_TIMER_OFFICIAL_VOICE = 'Kore' as const
-export const BEAN_TIMER_ALARM_BOOST_GAIN = 3.4 // +10.6 dB sobre HTMLAudioElement estándar hacia limitador brick-wall
-export const BEAN_TIMER_ALARM_DUCKED_GAIN = 0.22 // Atenuación automática mientras habla Kore para inteligibilidad 100%
-export const BEAN_TIMER_KORE_VOICE_BOOST_GAIN = 2.8 // +8.9 dB sobre WAV Kore ya masterizado a -0.18 dBFS
-export const BEAN_TIMER_STATIC_WAV_VERSION = '2' as const
+export const BEAN_TIMER_ALARM_BOOST_GAIN = 3.4
+export const BEAN_TIMER_ALARM_DUCKED_GAIN = 0.22
+export const BEAN_TIMER_KORE_VOICE_BOOST_GAIN = 2.8
+export const BEAN_TIMER_STATIC_WAV_VERSION = '3' as const
 
-export interface BeanTimerPresetMap {
-  FRIJOLES_OLLA: number
-  FRIJOLES_ENTEROS: number
-}
+export type BeanTimerPresetMap = Record<BeanProductKey, number>
 
 export interface ActiveBeanChannelSession {
   logId: string | null
@@ -75,6 +88,7 @@ export type BeanChannelsStateMap = Record<BeanTimerChannelId, ActiveBeanChannelS
 
 export interface BeanChannelLiveSnapshot {
   channelId: BeanTimerChannelId
+  productKey: BeanProductKey
   state: 'IDLE' | 'RUNNING' | 'ALARMING'
   session: ActiveBeanChannelSession | null
   remainingSeconds: number
@@ -92,8 +106,8 @@ export interface BeanCookingHistoryEntry {
   store_id: number
   business_date: string
   shift_period: 'AM' | 'PM'
-  channel_id: BeanTimerChannelId
-  product_key: BeanProductKey
+  channel_id: string
+  product_key: BeanHistoryProductKey
   target_seconds: number
   started_at: string
   expected_end_at: string
@@ -107,6 +121,8 @@ export interface BeanCookingHistoryEntry {
 
 export interface ChannelColorSpec {
   id: BeanTimerChannelId
+  productKey: BeanProductKey
+  accentHex: string
   badgeBg: string
   badgeBorder: string
   badgeText: string
@@ -115,52 +131,54 @@ export interface ChannelColorSpec {
   ledAlarm: string
   rowActiveBorder: string
   progressBar: string
+  startBtnClass: string
 }
 
 export const COOPER_TFS4_CHANNEL_SPECS: Record<BeanTimerChannelId, ChannelColorSpec> = {
   T1: {
     id: 'T1',
-    badgeBg: 'bg-blue-600',
-    badgeBorder: 'border-blue-400',
+    productKey: 'FRIJOLES_MOLIDOS',
+    accentHex: '#D97706',
+    badgeBg: 'bg-amber-600',
+    badgeBorder: 'border-amber-300',
     badgeText: 'text-white',
-    ledIdle: 'bg-blue-950 border-blue-800/70',
-    ledRunning: 'bg-blue-500 border-blue-300 shadow-[0_0_16px_rgba(59,130,246,0.9)]',
+    ledIdle: 'bg-amber-950 border-amber-800/70',
+    ledRunning: 'bg-amber-400 border-amber-200 shadow-[0_0_16px_rgba(245,158,11,0.9)]',
     ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_22px_rgba(239,68,68,1)]',
-    rowActiveBorder: 'border-blue-500/70',
-    progressBar: 'bg-blue-500',
+    rowActiveBorder: 'border-amber-500/80',
+    progressBar: 'bg-amber-500',
+    startBtnClass:
+      'bg-amber-600 hover:bg-amber-500 border-amber-300/60 border-b-amber-800 text-white',
   },
   T2: {
     id: 'T2',
+    productKey: 'FRIJOLES_OLLA',
+    accentHex: '#15803D',
     badgeBg: 'bg-emerald-600',
-    badgeBorder: 'border-emerald-400',
+    badgeBorder: 'border-emerald-300',
     badgeText: 'text-white',
     ledIdle: 'bg-emerald-950 border-emerald-800/70',
     ledRunning: 'bg-emerald-500 border-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.9)]',
     ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_22px_rgba(239,68,68,1)]',
-    rowActiveBorder: 'border-emerald-500/70',
+    rowActiveBorder: 'border-emerald-500/80',
     progressBar: 'bg-emerald-500',
+    startBtnClass:
+      'bg-emerald-600 hover:bg-emerald-500 border-emerald-300/60 border-b-emerald-800 text-white',
   },
   T3: {
     id: 'T3',
-    badgeBg: 'bg-amber-400',
-    badgeBorder: 'border-yellow-200',
-    badgeText: 'text-slate-950',
-    ledIdle: 'bg-amber-950 border-amber-800/70',
-    ledRunning: 'bg-amber-400 border-yellow-200 shadow-[0_0_16px_rgba(250,204,21,0.9)]',
-    ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_22px_rgba(239,68,68,1)]',
-    rowActiveBorder: 'border-amber-400/70',
-    progressBar: 'bg-amber-400',
-  },
-  T4: {
-    id: 'T4',
-    badgeBg: 'bg-red-600',
-    badgeBorder: 'border-red-400',
+    productKey: 'CHAMPURRADO',
+    accentHex: '#2563EB',
+    badgeBg: 'bg-blue-600',
+    badgeBorder: 'border-blue-300',
     badgeText: 'text-white',
-    ledIdle: 'bg-red-950 border-red-800/70',
-    ledRunning: 'bg-red-500 border-red-300 shadow-[0_0_16px_rgba(239,68,68,0.9)]',
+    ledIdle: 'bg-blue-950 border-blue-800/70',
+    ledRunning: 'bg-blue-500 border-blue-300 shadow-[0_0_16px_rgba(59,130,246,0.9)]',
     ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_22px_rgba(239,68,68,1)]',
-    rowActiveBorder: 'border-red-500/70',
-    progressBar: 'bg-red-500',
+    rowActiveBorder: 'border-blue-500/80',
+    progressBar: 'bg-blue-500',
+    startBtnClass:
+      'bg-blue-600 hover:bg-blue-500 border-blue-300/60 border-b-blue-800 text-white',
   },
 }
 
@@ -169,7 +187,6 @@ export function createEmptyBeanChannelsMap(): BeanChannelsStateMap {
     T1: null,
     T2: null,
     T3: null,
-    T4: null,
   }
 }
 
@@ -179,6 +196,14 @@ export function isValidBeanChannelId(val: unknown): val is BeanTimerChannelId {
 
 export function isValidBeanProductKey(val: unknown): val is BeanProductKey {
   return typeof val === 'string' && (BEAN_PRODUCT_KEYS as readonly string[]).includes(val)
+}
+
+export function getChannelForProduct(productKey: BeanProductKey): BeanTimerChannelId {
+  return PRODUCT_TO_CHANNEL[productKey]
+}
+
+export function getProductForChannel(channelId: BeanTimerChannelId): BeanProductKey {
+  return CHANNEL_TO_PRODUCT[channelId]
 }
 
 /**
@@ -196,13 +221,17 @@ export function sanitizeBeanPresetSeconds(raw: unknown, fallbackSeconds: number)
 
 export function sanitizeBeanPresetMap(raw?: Partial<Record<string, unknown>> | null): BeanTimerPresetMap {
   return {
+    FRIJOLES_MOLIDOS: sanitizeBeanPresetSeconds(
+      raw?.FRIJOLES_MOLIDOS ?? raw?.FRIJOLES_ENTEROS,
+      DEFAULT_BEAN_TIMER_PRESETS.FRIJOLES_MOLIDOS
+    ),
     FRIJOLES_OLLA: sanitizeBeanPresetSeconds(
       raw?.FRIJOLES_OLLA,
       DEFAULT_BEAN_TIMER_PRESETS.FRIJOLES_OLLA
     ),
-    FRIJOLES_ENTEROS: sanitizeBeanPresetSeconds(
-      raw?.FRIJOLES_ENTEROS,
-      DEFAULT_BEAN_TIMER_PRESETS.FRIJOLES_ENTEROS
+    CHAMPURRADO: sanitizeBeanPresetSeconds(
+      raw?.CHAMPURRADO,
+      DEFAULT_BEAN_TIMER_PRESETS.CHAMPURRADO
     ),
   }
 }
@@ -243,7 +272,6 @@ export function resolveBeanBusinessContext(input: Date | number | string = Date.
   let targetYear = year
   let targetMonth = month
 
-  // Antes de las 6:00 AM Pacific Time pertenece al día laboral anterior (turno PM nocturno)
   if (hour < 6) {
     const prevUtc = new Date(Date.UTC(year, month - 1, day - 1, 12, 0, 0))
     targetYear = prevUtc.getUTCFullYear()
@@ -262,9 +290,6 @@ export function resolveBeanBusinessContext(input: Date | number | string = Date.
   }
 }
 
-/**
- * Descompone segundos totales en segmentos `HH`, `MM`, `SS` estilo pantalla LCD Cooper TFS4.
- */
 export function splitSecondsToHmsParts(totalSeconds: number): {
   hoursPart: string
   minutesPart: string
@@ -288,9 +313,6 @@ export function splitSecondsToHmsParts(totalSeconds: number): {
   }
 }
 
-/**
- * Formatea una duración corta de preset para botones de 1 toque (ej. `660s` -> `11:00`, `3900s` -> `1:05:00`).
- */
 export function formatPresetDurationCompact(totalSeconds: number): string {
   const safe = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0
   const h = Math.floor(safe / 3600)
@@ -302,35 +324,33 @@ export function formatPresetDurationCompact(totalSeconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
-/**
- * Formatea el tiempo excedido (`Overtime`) después de llegar a `00:00:00` (ej. `+00:45` o `+01:02:10`).
- */
 export function formatOvertimeLabel(overtimeSeconds: number): string {
   const safe = Number.isFinite(overtimeSeconds) ? Math.max(0, Math.floor(overtimeSeconds)) : 0
   return `+${formatPresetDurationCompact(safe)}`
 }
 
-/**
- * Evalúa el estado instantáneo de un canal (`T1..T4`) comparando `expectedEndAtMs` contra `nowMs`.
- * Inmune a bloqueos de pantalla, recargas de página o throttling de `setInterval`.
- */
 export function evaluateChannelLiveSnapshot(
   channelId: BeanTimerChannelId,
   session: ActiveBeanChannelSession | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  presetSecondsFallback?: number
 ): BeanChannelLiveSnapshot {
+  const productKey = session?.productKey || CHANNEL_TO_PRODUCT[channelId]
+
   if (!session) {
+    const idleParts = splitSecondsToHmsParts(presetSecondsFallback ?? DEFAULT_BEAN_TIMER_PRESETS[productKey])
     return {
       channelId,
+      productKey,
       state: 'IDLE',
       session: null,
-      remainingSeconds: 0,
+      remainingSeconds: presetSecondsFallback ?? DEFAULT_BEAN_TIMER_PRESETS[productKey],
       overtimeSeconds: 0,
       progressPct: 0,
-      hoursPart: '00',
-      minutesPart: '00',
-      secondsPart: '00',
-      formattedMain: '00:00:00',
+      hoursPart: idleParts.hoursPart,
+      minutesPart: idleParts.minutesPart,
+      secondsPart: idleParts.secondsPart,
+      formattedMain: idleParts.formatted,
       formattedOvertime: null,
     }
   }
@@ -346,6 +366,7 @@ export function evaluateChannelLiveSnapshot(
 
     return {
       channelId,
+      productKey,
       state: 'RUNNING',
       session,
       remainingSeconds,
@@ -364,6 +385,7 @@ export function evaluateChannelLiveSnapshot(
 
   return {
     channelId,
+    productKey,
     state: 'ALARMING',
     session,
     remainingSeconds: 0,
@@ -378,17 +400,19 @@ export function evaluateChannelLiveSnapshot(
 }
 
 /**
- * Selecciona el canal destino al tocar un botón de frijoles:
- * 1) Si el canal seleccionado (`preferredChannel`) está libre (`IDLE`), usa ese canal.
- * 2) Si está ocupado, asigna automáticamente el primer canal libre en orden `T1 -> T2 -> T3 -> T4`.
- * 3) Si los 4 canales están ocupados, retorna `null`.
+ * Cada producto tiene su cronómetro dedicado 1-a-1 (`FRIJOLES_MOLIDOS -> T1`, `FRIJOLES_OLLA -> T2`, `CHAMPURRADO -> T3`).
+ * Devuelve ese canal si está libre (`IDLE`), o `null` si ese cronómetro ya está corriendo/sonando.
  */
 export function pickTargetChannelForStart(
   channels: BeanChannelsStateMap,
-  preferredChannel?: BeanTimerChannelId | null
+  productOrChannel?: BeanProductKey | BeanTimerChannelId | null
 ): BeanTimerChannelId | null {
-  if (preferredChannel && isValidBeanChannelId(preferredChannel) && !channels[preferredChannel]) {
-    return preferredChannel
+  if (productOrChannel && isValidBeanProductKey(productOrChannel)) {
+    const ch = PRODUCT_TO_CHANNEL[productOrChannel]
+    return channels[ch] ? null : ch
+  }
+  if (productOrChannel && isValidBeanChannelId(productOrChannel)) {
+    return channels[productOrChannel] ? null : productOrChannel
   }
   for (const ch of BEAN_TIMER_CHANNELS) {
     if (!channels[ch]) return ch
@@ -396,10 +420,6 @@ export function pickTargetChannelForStart(
   return null
 }
 
-/**
- * Retorna la lista ordenada de canales actualmente en alarma (`00:00:00` alcanzado),
- * priorizando el que venció primero (mayor riesgo de sobrecocción en la olla).
- */
 export function getAlarmingChannelsOrdered(
   channels: BeanChannelsStateMap,
   nowMs: number = Date.now()
@@ -420,19 +440,18 @@ export function getAlarmingChannelsOrdered(
   return alarming
 }
 
-/**
- * Convierte una fila activa de `bean_cooking_logs` en `ActiveBeanChannelSession`,
- * descartando sesiones abandonadas mayores a `MAX_ACTIVE_BEAN_TIMER_AGE_MS`.
- */
 export function dbLogRowToActiveSession(
   row: any,
   nowMs: number = Date.now()
 ): ActiveBeanChannelSession | null {
-  if (!row || !isValidBeanChannelId(row.channel_id) || !isValidBeanProductKey(row.product_key)) {
+  if (!row || !isValidBeanProductKey(row.product_key)) {
     return null
   }
-  const channelId: BeanTimerChannelId = row.channel_id
   const productKey: BeanProductKey = row.product_key
+  const channelId: BeanTimerChannelId = isValidBeanChannelId(row.channel_id)
+    ? row.channel_id
+    : PRODUCT_TO_CHANNEL[productKey]
+
   if (row.status !== 'RUNNING' && row.status !== 'ALARMING') {
     return null
   }
@@ -462,12 +481,6 @@ export function dbLogRowToActiveSession(
   }
 }
 
-/**
- * Construye la frase corta y directa para la voz neuronal oficial `Kore` (la misma voz
- * usada en `Order Ready Board` para llamar órdenes de clientes):
- * - Español: `"Apagar Frijoles de la Olla."` / `"Apagar Frijoles Enteros."`
- * - Inglés: `"Turn off Frijoles de la Olla."` / `"Turn off Frijoles Enteros."`
- */
 export function getBeanTimerKorePhrase(
   productKey: BeanProductKey,
   lang: 'es' | 'en' = 'es'
@@ -475,25 +488,28 @@ export function getBeanTimerKorePhrase(
   const safeLang: 'es' | 'en' = lang === 'en' ? 'en' : 'es'
 
   if (safeLang === 'en') {
-    return productKey === 'FRIJOLES_OLLA'
-      ? 'Turn off Frijoles de la Olla.'
-      : 'Turn off Frijoles Enteros.'
+    if (productKey === 'FRIJOLES_MOLIDOS') return 'Turn off Frijoles Molidos.'
+    if (productKey === 'FRIJOLES_OLLA') return 'Turn off Frijoles de la Olla.'
+    return 'Turn off Champurrado.'
   }
 
-  return productKey === 'FRIJOLES_OLLA'
-    ? 'Apagar Frijoles de la Olla.'
-    : 'Apagar Frijoles Enteros.'
+  if (productKey === 'FRIJOLES_MOLIDOS') return 'Apagar Frijoles Molidos.'
+  if (productKey === 'FRIJOLES_OLLA') return 'Apagar Frijoles de la Olla.'
+  return 'Apagar Champurrado.'
 }
 
 /**
- * Retorna la ruta estática local pre-generada y masterizada del clip WAV de `Kore` (`0ms` de latencia).
+ * Devuelve la ruta estática local pre-generada si existe (`olla-es.wav` / `olla-en.wav`);
+ * para los demás productos devuelve `null` para usar directamente `/api/order-ready/announcement-tts?voice=Kore`
+ * (que cachea permanentemente en Supabase Storage sin provocar 404).
  */
 export function getBeanTimerStaticKoreWavUrl(
   productKey: BeanProductKey,
   lang: 'es' | 'en' = 'es'
-): string {
+): string | null {
   const safeLang: 'es' | 'en' = lang === 'en' ? 'en' : 'es'
-  const prodSlug = productKey === 'FRIJOLES_OLLA' ? 'olla' : 'enteros'
-  return `/audio/bean-timer/${prodSlug}-${safeLang}.wav?v=${BEAN_TIMER_STATIC_WAV_VERSION}`
+  if (productKey === 'FRIJOLES_OLLA') {
+    return `/audio/bean-timer/olla-${safeLang}.wav?v=${BEAN_TIMER_STATIC_WAV_VERSION}`
+  }
+  return null
 }
-

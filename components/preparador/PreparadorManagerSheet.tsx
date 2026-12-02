@@ -15,7 +15,7 @@
 
 'use client'
 
-import React from 'react'
+import React, { useState } from 'react'
 import {
   BarChart3,
   BookOpen,
@@ -26,11 +26,13 @@ import {
   Lock,
   Moon,
   Sun,
+  Timer,
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import KitchenTimersSettingsModal from '@/components/KitchenTimersSettingsModal'
 
 export interface PreparadorManagerSheetProps {
   open: boolean
@@ -88,6 +90,10 @@ export default function PreparadorManagerSheet({
   onWakeUpTablet,
 }: PreparadorManagerSheetProps) {
   const { t, language, setLanguage } = useLanguage()
+  const [showKitchenTimersModal, setShowKitchenTimersModal] = useState(false)
+  const activeStoreName = formatStoreDisplayName(
+    stores.find((s) => String(s.id) === String(storeId))?.name || ''
+  )
 
   const panelBg = isDark
     ? 'bg-[#181A1F] border-l border-[#2C3038] text-[#F5F2EB]'
@@ -112,6 +118,7 @@ export default function PreparadorManagerSheet({
     : 'bg-white hover:bg-[#F3EFE7] border border-[#D8D0C2] text-[#171614]'
 
   return (
+    <>
     <AnimatePresence>
       {open && (
         <motion.div
@@ -331,6 +338,21 @@ export default function PreparadorManagerSheet({
                   type="button"
                   onClick={() => {
                     onClose()
+                    setShowKitchenTimersModal(true)
+                  }}
+                  className={`w-full h-11 px-3 rounded-lg text-xs font-black uppercase tracking-wide flex items-center justify-between cursor-pointer active:scale-[0.99] ${actionBtn}`}
+                >
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <Timer className="w-4 h-4 text-[#C8371A] shrink-0" />
+                    <span className="truncate">{t('prep.beanTimer.managerBoardTimersBtn')}</span>
+                  </span>
+                  <Clock className="w-4 h-4 opacity-60 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose()
                     onOpenBackKitchen()
                   }}
                   className={`w-full h-11 px-3 rounded-lg text-xs font-black uppercase tracking-wide flex items-center justify-between cursor-pointer active:scale-[0.99] ${
@@ -442,5 +464,12 @@ export default function PreparadorManagerSheet({
         </motion.div>
       )}
     </AnimatePresence>
+    <KitchenTimersSettingsModal
+      open={showKitchenTimersModal}
+      storeIdentifier={storeId}
+      storeLabel={activeStoreName}
+      onClose={() => setShowKitchenTimersModal(false)}
+    />
+    </>
   )
 }

@@ -24,14 +24,22 @@
  *     3) Ninguna orden con estatus DELIVERED o con historial everDeliveredAt puede regresarse a EMPACANDO ni eliminarse con undoPackingAudit.
  *   - Fix 2026-11-11 (Soporte Prefijo Caviar `CAV`): `extractPlatformOrderIdentity` reconoce órdenes del canal hermano Caviar (`CAV <hex8>`) junto con `DD` y `SF` para empate determinístico contra DoorDash Payouts.
  *   - 2026-11-19 (Paquete 2A): Caché RAM 60s para fallback de `syncStoreRonosRoster`, caché RAM 1h para consulta `stores`, throttle 120s/sucursal en `autoExpireUnclaimedAudits` y throttle 60s/sucursal en `saveStoreOrdersL2Cache`.
+ *   - 2026-12-01 (Blindaje Toast 401 + `ci_small`): (1) `toastArmorFetchWithAuthRetry` agrega `AbortSignal.timeout(15_000)` y reintento inmediato con `invalidateAuthToken` + `getAuthToken(true)` ante `HTTP 401 Unauthorized` en `fetchDiningOptionsMap` y `ordersBulk`; (2) reemplazado `SELECT *` en `delivery_packing_audits` por proyección explícita `DELIVERY_AUDIT_SELECT_COLUMNS` (excluye JSONB pesado `items_json`) + chunking `<= 150`; (3) deduplicación single-flight (`fetchOffPremiseInflight`) de extremo a extremo para evitar ráfagas simultáneas de consultas idénticas a Supabase.
  */
 
 import { supabaseAdmin } from './supabase'
-import { getAuthToken } from './toast-api'
+import { getAuthToken, invalidateAuthToken } from './toast-api'
 import { RONOS_STORES_MAP, getRonosWeeks, getRonosWeekEmployees } from './ronos-api'
 
-// Host de Toast API
-const TOAST_API_HOST = process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
+// Host de Toast API (dinámico para pruebas locales y entornos)
+function getToastApiHost(): string {
+  return process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
+}
+
+const DELIVERY_AUDIT_SELECT_COLUMNS =
+  'id, store_id, toast_order_guid, status, order_opened_at, matched_items, match_completed, photo_open_url, photo_sealed_url, packer_ronos_name, packed_at, handed_by_ronos_name, handed_at, driver_name, driver_confirmed, quick_checks, expected_bag_count, confirmed_bag_count, catering_box_count, risk_level, risk_reasons, evidence_policy, courier_verification_method, courier_order_reference, live_pickup_confirmed'
+const DELIVERY_AUDIT_IN_CHUNK_SIZE = 150
+const TOAST_ARMOR_FETCH_TIMEOUT_MS = 15_000
 
 // Tipos del Módulo Blindaje Delivery
 export type DeliveryPlatform = 
@@ -1308,6 +1316,10 @@ export function isDeliveryPlatform(
 const diningOptionsCache = new Map<string, { at: number; map: Record<string, string> }>()
 const toastRawOrdersCache = new Map<string, { at: number; orders: any[] }>()
 const toastRawOrdersInflight = new Map<string, Promise<any[]>>()
+const fetchOffPremiseInflight = new Map<
+  string,
+  Promise<{ orders: OffPremiseOrder[]; storeName: string; businessDate: string }>
+>()
 const lastKnownAuditsByGuid = new Map<string, any>()
 const lastBuiltOrdersByStoreCache = new Map<string, { at: number; orders: OffPremiseOrder[] }>()
 const storeMetaCache = new Map<number, { at: number; store: { id: number; name: string; external_id: string } }>()
@@ -1360,28 +1372,74 @@ async function loadStoreOrdersL2Cache(storeId: number, modeKey: string): Promise
   }
 }
 
+async function toastArmorFetchWithAuthRetry(
+  url: string,
+  storeExternalId: string,
+  currentToken: string,
+  timeoutMs: number = TOAST_ARMOR_FETCH_TIMEOUT_MS
+): Promise<{ res: Response; token: string }> {
+  let activeToken = currentToken
+  let res = await fetch(url, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      Authorization: `Bearer ${activeToken}`,
+      'Toast-Restaurant-External-ID': storeExternalId
+    }
+  })
+
+  if (res.status === 401) {
+    console.warn(`[delivery-armor] Toast 401 Unauthorized (${storeExternalId}) — renovando token y reintentando 1 vez...`)
+    invalidateAuthToken(activeToken)
+    try {
+      const freshToken = await getAuthToken(true)
+      if (freshToken) {
+        activeToken = freshToken
+        res = await fetch(url, {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: {
+            Authorization: `Bearer ${activeToken}`,
+            'Toast-Restaurant-External-ID': storeExternalId
+          }
+        })
+      }
+    } catch (refreshErr) {
+      console.warn('[delivery-armor] Error renovando token Toast tras 401:', refreshErr)
+    }
+  }
+
+  return { res, token: activeToken }
+}
+
 /**
  * Consulta las opciones de comedor (Dining Options) de Toast de forma dinámica (Protocolo Toast API)
  */
-async function fetchDiningOptionsMap(token: string, storeExternalId: string): Promise<Record<string, string>> {
+async function fetchDiningOptionsMap(
+  token: string,
+  storeExternalId: string
+): Promise<{ map: Record<string, string>; token: string }> {
   const cached = diningOptionsCache.get(storeExternalId)
   if (cached && Date.now() - cached.at < 60 * 60 * 1000) {
-    return cached.map
+    return { map: cached.map, token }
   }
+  let activeToken = token
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(`${TOAST_API_HOST}/config/v2/diningOptions`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Toast-Restaurant-External-ID': storeExternalId
-        }
-      })
+      const attemptRes = await toastArmorFetchWithAuthRetry(
+        `${getToastApiHost()}/config/v2/diningOptions`,
+        storeExternalId,
+        activeToken,
+        TOAST_ARMOR_FETCH_TIMEOUT_MS
+      )
+      activeToken = attemptRes.token
+      const res = attemptRes.res
       if (!res.ok) {
         if (attempt === 0) {
           await new Promise(r => setTimeout(r, 300))
           continue
         }
-        return cached?.map || {}
+        return { map: cached?.map || {}, token: activeToken }
       }
       const data = await res.json()
       const map: Record<string, string> = {}
@@ -1394,7 +1452,7 @@ async function fetchDiningOptionsMap(token: string, storeExternalId: string): Pr
       }
       if (Object.keys(map).length > 0) {
         diningOptionsCache.set(storeExternalId, { at: Date.now(), map })
-        return map
+        return { map, token: activeToken }
       }
     } catch {
       if (attempt === 0) {
@@ -1402,7 +1460,7 @@ async function fetchDiningOptionsMap(token: string, storeExternalId: string): Pr
       }
     }
   }
-  return cached?.map || {}
+  return { map: cached?.map || {}, token: activeToken }
 }
 
 /**
@@ -1447,9 +1505,47 @@ export function getToastBusinessDate(date: Date = new Date()): string {
 }
 
 /**
- * Extrae y normaliza las órdenes de entrega y para llevar (Off-Premise) de Toast con su contenido completo
+ * Limpia cachés en memoria del módulo Blindaje Delivery (usado en pruebas automatizadas).
+ */
+export function resetDeliveryArmorLocalCache(): void {
+  diningOptionsCache.clear()
+  toastRawOrdersCache.clear()
+  toastRawOrdersInflight.clear()
+  fetchOffPremiseInflight.clear()
+  lastKnownAuditsByGuid.clear()
+  lastBuiltOrdersByStoreCache.clear()
+  storeMetaCache.clear()
+  lastAutoExpireByStore.clear()
+  lastL2CacheWriteByKey.clear()
+}
+
+/**
+ * Extrae y normaliza las órdenes de entrega y para llevar (Off-Premise) de Toast con su contenido completo.
+ * Deduplica peticiones simultáneas por (storeId, modeKey) vía `fetchOffPremiseInflight` para evitar ráfagas
+ * duplicadas de consultas a Toast API y `delivery_packing_audits` en Supabase `ci_small`.
  */
 export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?: string): Promise<{
+  orders: OffPremiseOrder[]
+  storeName: string
+  businessDate: string
+}> {
+  const inflightKey = `${storeId}:${targetBusinessDate || 'LIVE'}`
+  const existingInflight = fetchOffPremiseInflight.get(inflightKey)
+  if (existingInflight) {
+    return existingInflight
+  }
+
+  let runPromise: Promise<{ orders: OffPremiseOrder[]; storeName: string; businessDate: string }> | null = null
+  runPromise = fetchOffPremiseOrdersInternal(storeId, targetBusinessDate).finally(() => {
+    if (fetchOffPremiseInflight.get(inflightKey) === runPromise) {
+      fetchOffPremiseInflight.delete(inflightKey)
+    }
+  })
+  fetchOffPremiseInflight.set(inflightKey, runPromise)
+  return runPromise
+}
+
+async function fetchOffPremiseOrdersInternal(storeId: number, targetBusinessDate?: string): Promise<{
   orders: OffPremiseOrder[]
   storeName: string
   businessDate: string
@@ -1474,14 +1570,17 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
     storeMetaCache.set(storeId, { at: nowLookupMs, store })
   }
 
-  const token = await getAuthToken()
-  if (!token) {
+  const initialToken = await getAuthToken()
+  if (!initialToken) {
     throw new Error('No se pudo autenticar con Toast API (token no disponible).')
   }
+  let activeToken = initialToken
   const businessDate = targetBusinessDate || getToastBusinessDate()
 
-  // 2. Mapeo dinámico de Dining Options
-  const diningOptionsMap = await fetchDiningOptionsMap(token, store.external_id)
+  // 2. Mapeo dinámico de Dining Options (con auto-reintento 401 y timeout)
+  const diningResult = await fetchDiningOptionsMap(activeToken, store.external_id)
+  const diningOptionsMap = diningResult.map
+  activeToken = diningResult.token
 
   // 3. Consultar órdenes en Toast API con ventana móvil en tiempo real (últimos 180 min) para cubrir el cambio automático a las 2 horas sin paginar desde las 6 AM ni truncar en la orden #200 por rate-limit
   const modeKey = targetBusinessDate || 'LIVE'
@@ -1505,23 +1604,25 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
         const endInstant = new Date()
         const startInstant = new Date(endInstant.getTime() - 180 * 60 * 1000)
         const formatToastIso = (d: Date) => d.toISOString().replace('Z', '+0000')
+        const toastHost = getToastApiHost()
 
         while (page <= maxPages) {
           const ordersUrl = targetBusinessDate
-            ? `${TOAST_API_HOST}/orders/v2/ordersBulk?businessDate=${businessDate}&pageSize=100&page=${page}`
-            : `${TOAST_API_HOST}/orders/v2/ordersBulk?startDate=${encodeURIComponent(
+            ? `${toastHost}/orders/v2/ordersBulk?businessDate=${businessDate}&pageSize=100&page=${page}`
+            : `${toastHost}/orders/v2/ordersBulk?startDate=${encodeURIComponent(
                 formatToastIso(startInstant)
               )}&endDate=${encodeURIComponent(formatToastIso(endInstant))}&pageSize=100&page=${page}`
 
-          let oRes = await fetch(ordersUrl, {
-            cache: 'no-store',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Toast-Restaurant-External-ID': store.external_id
-            }
-          })
+          let fetchAttempt = await toastArmorFetchWithAuthRetry(
+            ordersUrl,
+            store.external_id,
+            activeToken,
+            TOAST_ARMOR_FETCH_TIMEOUT_MS
+          )
+          activeToken = fetchAttempt.token
+          let oRes = fetchAttempt.res
 
-          // Si Toast devuelve 429 (OpenResty rate-limit de 1s) o error transitorio:
+          // Si Toast devuelve 429 (OpenResty rate-limit de 1s) o error transitorio 5xx:
           // Si ya tenemos caché en memoria en esta instancia, usarla al instante sin bloquear;
           // si la instancia está fría, esperar 780ms (para cruzar la ventana de 1s de OpenResty) y reintentar.
           if (!oRes.ok) {
@@ -1530,16 +1631,18 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
               return cachedRaw.orders
             }
             await new Promise(r => setTimeout(r, 780))
-            oRes = await fetch(ordersUrl, {
-              cache: 'no-store',
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Toast-Restaurant-External-ID': store.external_id
-              }
-            })
+            fetchAttempt = await toastArmorFetchWithAuthRetry(
+              ordersUrl,
+              store.external_id,
+              activeToken,
+              TOAST_ARMOR_FETCH_TIMEOUT_MS
+            )
+            activeToken = fetchAttempt.token
+            oRes = fetchAttempt.res
           }
 
           if (!oRes.ok) {
+            console.warn(`[delivery-armor] ordersBulk HTTP ${oRes.status} para storeId=${storeId} (página ${page})`)
             abortedByError = true
             toastRateLimitedOrFailed = true
             // CRÍTICO: Toast ordena ordersBulk de la más vieja (page 1) a la más reciente (page 2+).
@@ -1586,19 +1689,20 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
       l1Built && l1Built.length > 0 ? l1Built : await loadStoreOrdersL2Cache(storeId, modeKey)
 
     if (fallbackBaseOrders && fallbackBaseOrders.length > 0) {
-      const fbGuids = fallbackBaseOrders.map(o => o.orderGuid).filter(Boolean)
+      const fbGuids = Array.from(new Set(fallbackBaseOrders.map(o => o.orderGuid).filter(Boolean)))
       const fbAuditsMap = new Map<string, any>()
       for (const [guid, cachedAudit] of lastKnownAuditsByGuid.entries()) {
         if (Number(cachedAudit?.store_id) === storeId) {
           fbAuditsMap.set(guid, cachedAudit)
         }
       }
-      if (fbGuids.length > 0) {
+      for (let i = 0; i < fbGuids.length; i += DELIVERY_AUDIT_IN_CHUNK_SIZE) {
+        const fbChunk = fbGuids.slice(i, i + DELIVERY_AUDIT_IN_CHUNK_SIZE)
         const { data: fbAudits } = await supabaseAdmin
           .from('delivery_packing_audits')
-          .select('*')
+          .select(DELIVERY_AUDIT_SELECT_COLUMNS)
           .eq('store_id', storeId)
-          .in('toast_order_guid', fbGuids)
+          .in('toast_order_guid', fbChunk)
         if (fbAudits) {
           fbAudits.forEach((a: any) => {
             lastKnownAuditsByGuid.set(a.toast_order_guid, a)
@@ -1673,12 +1777,12 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
     new Set(rawOrders.map((o: any) => String(o?.guid || '').trim()).filter(Boolean))
   )
 
-  // Consultar exactamente las auditorías de los GUIDs presentes en rawOrders (evita el techo de 1,000 filas de PostgREST)
-  for (let i = 0; i < rawOrderGuids.length; i += 200) {
-    const chunkGuids = rawOrderGuids.slice(i, i + 200)
+  // Consultar exactamente las auditorías de los GUIDs presentes en rawOrders (evita el techo de 1,000 filas de PostgREST y omite JSONB pesado items_json)
+  for (let i = 0; i < rawOrderGuids.length; i += DELIVERY_AUDIT_IN_CHUNK_SIZE) {
+    const chunkGuids = rawOrderGuids.slice(i, i + DELIVERY_AUDIT_IN_CHUNK_SIZE)
     let { data: chunkAudits, error: chunkErr } = await supabaseAdmin
       .from('delivery_packing_audits')
-      .select('*')
+      .select(DELIVERY_AUDIT_SELECT_COLUMNS)
       .eq('store_id', storeId)
       .in('toast_order_guid', chunkGuids)
 
@@ -1686,7 +1790,7 @@ export async function fetchOffPremiseOrders(storeId: number, targetBusinessDate?
       await new Promise(r => setTimeout(r, 250))
       const retryRes = await supabaseAdmin
         .from('delivery_packing_audits')
-        .select('*')
+        .select(DELIVERY_AUDIT_SELECT_COLUMNS)
         .eq('store_id', storeId)
         .in('toast_order_guid', chunkGuids)
       chunkAudits = retryRes.data

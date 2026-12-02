@@ -124,11 +124,13 @@ export function getCallbackPollIntervalMs(now: Date = new Date()): number {
 export default function PhoneCallbackAlertBanner({
   storeCode,
   ready = true,
-  includeSimulator = false
+  includeSimulator = false,
+  soundEnabled = true
 }: {
   storeCode: string
   ready?: boolean
   includeSimulator?: boolean
+  soundEnabled?: boolean
 }) {
   const { language, t } = useLanguage()
   const normalizedCode = String(storeCode || '').trim().toUpperCase()
@@ -183,6 +185,10 @@ export default function PhoneCallbackAlertBanner({
 
   const playCallbackChime = useCallback(
     async (mode: 'manager' | 'packing' = 'manager') => {
+      if (!soundEnabled) {
+        pendingInitialChimeRef.current = false
+        return
+      }
       try {
         if (typeof window === 'undefined') return
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
@@ -225,7 +231,7 @@ export default function PhoneCallbackAlertBanner({
         queueDeferredChime(mode)
       }
     },
-    [queueDeferredChime]
+    [queueDeferredChime, soundEnabled]
   )
 
   // Si la página cargó con recados pendientes pero el navegador bloqueó el AudioContext hasta el primer clic/toque, sonar al desbloquear
@@ -418,16 +424,16 @@ export default function PhoneCallbackAlertBanner({
     [pendingCallbacks]
   )
 
-  // Recordatorio acústico cada 45s únicamente para recados urgentes/críticos del Gerente (nunca para notas de condimentos)
+  // Recordatorio acústico cada 45s únicamente para recados urgentes/críticos del Gerente (nunca para notas de condimentos ni pestañas silenciadas/secundarias)
   useEffect(() => {
-    if (!hasHighUrgencyManagerCallback) return
+    if (!hasHighUrgencyManagerCallback || !soundEnabled) return
     const reminder = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         void playCallbackChime('manager')
       }
     }, 45000)
     return () => clearInterval(reminder)
-  }, [hasHighUrgencyManagerCallback, playCallbackChime])
+  }, [hasHighUrgencyManagerCallback, soundEnabled, playCallbackChime])
 
   const { managerCallbacks, condimentNotes } = useMemo(() => {
     const mgr: CallbackAlert[] = []

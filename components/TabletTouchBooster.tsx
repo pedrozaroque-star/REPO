@@ -19,6 +19,9 @@
  * - `pointerup` -> valida tolerancia (`<= 44px`, `<= 1200ms`, scroll real `<= 22px`) y si el navegador no emite
  *   `click` en `26ms`, sintetiza `.click()` sobre el nodo original o un nodo re-renderizado con el MISMO `data-tap-key`/`id`.
  * - Incluye candado anti-rebote y bloqueo estricto contra auto-clics fantasma cuando un botón (ej. Alerta #1) se desmonta.
+ * - Excluye de rescates sintéticos (`setTimeout` `.click()`) cualquier elemento marcado con `data-no-touch-booster="true"`
+ *   (ej. botones de Fullscreen / `"Tableta"`), preservando la activación de usuario nativa confiable (`isTrusted: true`)
+ *   que Chrome Android exige para `requestFullscreen()`.
  */
 
 'use client'
@@ -132,8 +135,13 @@ export default function TabletTouchBooster() {
 
       const scrollParent = findScrollParent(interactiveEl)
       interactiveEl.setAttribute('data-touch-pressing', 'true')
+      const isNoBooster = Boolean(
+        interactiveEl.hasAttribute('data-no-touch-booster') ||
+          interactiveEl.closest('[data-no-touch-booster="true"]')
+      )
       const isUltraTapHandled = Boolean(
-        interactiveEl.hasAttribute('data-order-tap-id') ||
+        isNoBooster ||
+          interactiveEl.hasAttribute('data-order-tap-id') ||
           interactiveEl.hasAttribute('data-ultra-tap') ||
           interactiveEl.closest('[data-order-tap-id], [data-ultra-tap="true"]')
       )
@@ -215,6 +223,7 @@ export default function TabletTouchBooster() {
             recovered &&
               recovered.tagName === snapshot.tagName &&
               !recovered.hasAttribute('data-ultra-tap') &&
+              !recovered.hasAttribute('data-no-touch-booster') &&
               ((snapshot.tapKey && recovered.getAttribute('data-tap-key') === snapshot.tapKey) ||
                 (snapshot.elId && recovered.id === snapshot.elId))
           )
@@ -241,7 +250,7 @@ export default function TabletTouchBooster() {
     const onClickCapture = (e: MouseEvent) => {
       const now = performance.now()
       const clickEl = e.target as HTMLElement | null
-      if (clickEl?.closest?.('[data-order-tap-id], [data-ultra-tap="true"]')) {
+      if (clickEl?.closest?.('[data-order-tap-id], [data-ultra-tap="true"], [data-no-touch-booster="true"]')) {
         lastClickTimestamp = now
         return
       }

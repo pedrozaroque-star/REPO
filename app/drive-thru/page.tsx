@@ -37,6 +37,7 @@
  * - Exportar CSV genera un archivo descargable con los datos del reporte activo
  * - Los tabs tienen animaciones suaves y soportan dark mode completo
  * - Optimización 2026-11-19 (Paquete 2B): auto-refresh del tab Leaderboard KPI elevado de 60s a 180s con guardia `visibilityState === 'visible'` (Kore IA intacto).
+ * - [2026-12-01] Fullscreen Nativo Confiable: usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) con `data-no-touch-booster="true"`, `z-[9999]`, `h-dvh`, autorreparación en el siguiente toque y pill de recuperación.
  */
 'use client'
 
@@ -46,6 +47,7 @@ import dynamic from 'next/dynamic'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
+import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import {
     Timer, Trophy, Zap, Car, AlertTriangle, TrendingUp, Clock,
     ChevronLeft, ChevronRight, Search, Download, BarChart3, Calendar,
@@ -387,46 +389,14 @@ function DriveThruContent() {
     const isLbNextDisabled = lbSlotIndex >= ALL_SLOTS.length - 1 || (isLbToday && lbSlotIndex >= realTimeSlotIndex)
 
     // Fullscreen state & helpers
-    const [isFullscreen, setIsFullscreen] = useState(false)
     const containerRef = useRef<HTMLDivElement | null>(null)
-
-    // Listen to native fullscreen changes (por si cierran con ESC o botón del navegador)
-    useEffect(() => {
-        const onFullscreenChange = () => {
-            const doc = document as any
-            setIsFullscreen(!!(doc.fullscreenElement || doc.webkitFullscreenElement))
-        }
-        document.addEventListener('fullscreenchange', onFullscreenChange)
-        document.addEventListener('webkitfullscreenchange', onFullscreenChange)
-        return () => {
-            document.removeEventListener('fullscreenchange', onFullscreenChange)
-            document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
-        }
-    }, [])
-
-    const toggleFullscreen = () => {
-        const doc = document as any
-        const elem = containerRef.current as any
-
-        if (!isFullscreen) {
-            if (elem?.requestFullscreen) {
-                elem.requestFullscreen().catch(() => setIsFullscreen(true))
-            } else if (elem?.webkitRequestFullscreen) {
-                elem.webkitRequestFullscreen()
-                setTimeout(() => { if (!doc.webkitFullscreenElement) setIsFullscreen(true) }, 200)
-            } else {
-                setIsFullscreen(true)
-            }
-        } else {
-            if (doc.exitFullscreen && doc.fullscreenElement) {
-                doc.exitFullscreen().catch(() => setIsFullscreen(false))
-            } else if (doc.webkitExitFullscreen && doc.webkitFullscreenElement) {
-                doc.webkitExitFullscreen()
-            } else {
-                setIsFullscreen(false)
-            }
-        }
-    }
+    const {
+        isFullscreen,
+        needsFullscreenRetry,
+        isNativeUnsupported,
+        toggleFullscreen,
+        retryNativeFullscreen,
+    } = useTabletFullscreen({ containerRef })
 
     // ═══════════════════════════════════════════════════════
     // TAB 2: TIMELINE
@@ -766,7 +736,7 @@ function DriveThruContent() {
             ref={containerRef}
             className={`min-h-screen bg-slate-50 dark:bg-slate-950 transition-colors ${
                 isFullscreen
-                    ? `fixed inset-0 z-50 flex flex-col p-2.5 sm:p-4 bg-slate-50 dark:bg-slate-950 ${activeTab === 'leaderboard' ? 'overflow-hidden h-screen' : 'overflow-y-auto h-screen'}`
+                    ? `fixed inset-0 z-[9999] flex flex-col p-2.5 sm:p-4 bg-slate-50 dark:bg-slate-950 ${activeTab === 'leaderboard' ? 'overflow-hidden h-dvh' : 'overflow-y-auto h-dvh'}`
                     : ''
             }`}
         >
@@ -838,9 +808,27 @@ function DriveThruContent() {
                                     className="text-xs sm:text-sm font-bold bg-transparent text-slate-900 dark:text-white outline-none cursor-pointer"
                                 />
                             </div>
+                            {needsFullscreenRetry && !isNativeUnsupported && (
+                                <button
+                                    type="button"
+                                    data-no-touch-booster="true"
+                                    data-fullscreen-retry="true"
+                                    onClick={retryNativeFullscreen}
+                                    onContextMenu={(e) => e.preventDefault()}
+                                    className="flex items-center gap-1.5 bg-amber-100 hover:bg-amber-200 dark:bg-amber-900/60 dark:hover:bg-amber-800/80 text-amber-800 dark:text-amber-200 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold border border-amber-300 dark:border-amber-700 transition-all cursor-pointer active:scale-95 touch-manipulation select-none shadow-sm"
+                                    title={t('prep.retryFullscreenTooltip')}
+                                >
+                                    <Maximize size={15} />
+                                    <span>{t('prep.retryFullscreenBtn')}</span>
+                                </button>
+                            )}
                             <button
+                                type="button"
+                                data-no-touch-booster="true"
+                                data-fullscreen-exit="true"
                                 onClick={toggleFullscreen}
-                                className="flex items-center gap-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl text-xs sm:text-sm font-bold border border-rose-200 dark:border-rose-800 transition-all cursor-pointer active:scale-95 shadow-sm"
+                                onContextMenu={(e) => e.preventDefault()}
+                                className="flex items-center gap-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl text-xs sm:text-sm font-bold border border-rose-200 dark:border-rose-800 transition-all cursor-pointer active:scale-95 touch-manipulation select-none shadow-sm"
                                 title={t('drive_thru.exit_fullscreen')}
                             >
                                 <Minimize size={16} />
@@ -966,9 +954,12 @@ function DriveThruContent() {
                             {/* Fullscreen Button (solo visible en modo normal, en pantalla completa el botón salir está en la cabecera superior) */}
                             {!isFullscreen && (
                                 <button
+                                    type="button"
+                                    data-no-touch-booster="true"
                                     onClick={toggleFullscreen}
-                                    className="flex items-center gap-2 px-3.5 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold transition-all border shadow-sm cursor-pointer active:scale-95 bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
-                                    title={t('drive_thru.fullscreen')}
+                                    onContextMenu={(e) => e.preventDefault()}
+                                    className="flex items-center gap-2 px-3.5 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold transition-all border shadow-sm cursor-pointer active:scale-95 touch-manipulation select-none bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
+                                    title={isNativeUnsupported ? t('prep.iosPwaHint') : t('drive_thru.fullscreen')}
                                 >
                                     <Maximize size={16} className="text-orange-500" />
                                     <span>{t('drive_thru.fullscreen')}</span>

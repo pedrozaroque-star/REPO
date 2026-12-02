@@ -4873,23 +4873,32 @@ async function queryBeanCookingLogsTool(args: any): Promise<string> {
     const logs = logRows || [];
 
     const completed = logs.filter((r: any) => r.status === 'COMPLETED');
+    const molidosCount = completed.filter((r: any) => r.product_key === 'FRIJOLES_MOLIDOS').length;
     const ollaCount = completed.filter((r: any) => r.product_key === 'FRIJOLES_OLLA').length;
-    const enterosCount = completed.filter((r: any) => r.product_key === 'FRIJOLES_ENTEROS').length;
+    const champCount = completed.filter((r: any) => r.product_key === 'CHAMPURRADO').length;
     const onTimeCount = completed.filter((r: any) => Number(r.overtime_seconds || 0) <= 15).length;
     const onTimePct = completed.length > 0 ? ((onTimeCount / completed.length) * 100).toFixed(1) : '100.0';
+    const formatTimerProductLabel = (k: string) =>
+      k === 'FRIJOLES_MOLIDOS'
+        ? 'Frijoles Molidos'
+        : k === 'FRIJOLES_OLLA'
+          ? 'Frijoles de la Olla'
+          : k === 'CHAMPURRADO'
+            ? 'Champurrado'
+            : 'Frijoles Enteros';
 
-    let out = `⏲️ **Temporizador Digital Cooper TFS4 — Cocción Exacta de Frijoles (/inventory/preparador/bodega)**\n`;
+    let out = `⏲️ **3 Cronómetros de Bodega — Frijoles Molidos, Frijoles de la Olla y Champurrado (/inventory/preparador/bodega)**\n`;
     out += `• **Fecha Laboral Consultada**: ${targetDate} (Actual en CA: ${currentBizDate} • Turno ${currentShift})\n`;
-    out += `• **Tiempos Oficiales Bloqueados**: Frijoles de la Olla = **${formatPresetDurationCompact(presets.FRIJOLES_OLLA)}** (${presets.FRIJOLES_OLLA}s) | Frijoles Enteros = **${formatPresetDurationCompact(presets.FRIJOLES_ENTEROS)}** (${presets.FRIJOLES_ENTEROS}s)\n`;
-    out += `• **Ollas Activas Ahora (T1–T4)**: ${active.length}\n`;
-    out += `• **Tandas Completadas (${targetDate})**: ${completed.length} (Frijoles de la Olla: ${ollaCount} | Frijoles Enteros: ${enterosCount} | Apagadas puntuales ≤15s: ${onTimePct}%)\n\n`;
+    out += `• **Tiempos Base Oficiales** (cada manager puede ajustarlos por sucursal desde su PC): Frijoles Molidos = **${formatPresetDurationCompact(presets.FRIJOLES_MOLIDOS)}** (${presets.FRIJOLES_MOLIDOS}s) | Frijoles de la Olla = **${formatPresetDurationCompact(presets.FRIJOLES_OLLA)}** (${presets.FRIJOLES_OLLA}s) | Champurrado = **${formatPresetDurationCompact(presets.CHAMPURRADO)}** (${presets.CHAMPURRADO}s)\n`;
+    out += `• **Cronómetros Activos Ahora (T1–T3)**: ${active.length}\n`;
+    out += `• **Tandas Completadas (${targetDate})**: ${completed.length} (Molidos: ${molidosCount} | Olla: ${ollaCount} | Champurrado: ${champCount} | Apagadas puntuales ≤15s: ${onTimePct}%)\n\n`;
 
     if (active.length > 0) {
-      out += `### 🔥 Canales en Cocción / Alarma en Vivo:\n`;
+      out += `### 🔥 Cronómetros en Cocción / Alarma en Vivo:\n`;
       const nowMs = Date.now();
       active.forEach((row: any) => {
         const stName = idToName[row.store_id] || `Tienda #${row.store_id}`;
-        const label = row.product_key === 'FRIJOLES_ENTEROS' ? 'Frijoles Enteros' : 'Frijoles de la Olla';
+        const label = formatTimerProductLabel(String(row.product_key || ''));
         const chId = isValidBeanChannelId(row.channel_id) ? row.channel_id : 'T1';
         const session = dbLogRowToActiveSession(row, nowMs);
         const snap = evaluateChannelLiveSnapshot(chId, session, nowMs);
@@ -4897,7 +4906,7 @@ async function queryBeanCookingLogsTool(args: any): Promise<string> {
           snap.state === 'ALARMING'
             ? `🚨 ¡LISTO! APAGAR LUMBRE (${formatOvertimeLabel(snap.overtimeSeconds)})`
             : `⏳ Restan ${snap.minutesPart}:${snap.secondsPart}`;
-        out += `- **${stName}** | Canal **${row.channel_id}** | ${label} | ${stateText}\n`;
+        out += `- **${stName}** | **${row.channel_id}** | ${label} | ${stateText}\n`;
       });
       out += `\n`;
     }
@@ -4906,7 +4915,7 @@ async function queryBeanCookingLogsTool(args: any): Promise<string> {
       out += `### 📋 Bitácora de Tandas (${logs.length} mostradas):\n`;
       logs.forEach((r: any) => {
         const stName = idToName[r.store_id] || `Tienda #${r.store_id}`;
-        const label = r.product_key === 'FRIJOLES_ENTEROS' ? 'Frijoles Enteros' : 'Frijoles de la Olla';
+        const label = formatTimerProductLabel(String(r.product_key || ''));
         const startStr = r.started_at
           ? new Date(r.started_at).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit' })
           : '-';

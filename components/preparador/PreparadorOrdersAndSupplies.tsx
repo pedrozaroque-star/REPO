@@ -127,6 +127,7 @@ export interface PreparadorOrdersAndSuppliesProps {
   callingOrderIds: Set<string>
   callSuccessOrderIds: Set<string>
   callErrorOrderIds: Set<string>
+  calledOrderCounts: Record<string, number>
   hideDrinks: boolean
   isSmartAutoVoiceStore: boolean
   autoCallConfig: AutoCallTimerConfig
@@ -136,6 +137,8 @@ export interface PreparadorOrdersAndSuppliesProps {
   sending: boolean
   supplyFeedback: { type: 'success' | 'error'; message: string } | null
   ordersScrollContainerRef: React.RefObject<HTMLDivElement | null>
+  suppliesScrollContainerRef: React.RefObject<HTMLDivElement | null>
+  onSuppliesScroll: () => void
   shouldUseScrollSafeOrderTouch: boolean
   parseOrderItemsSummary: (raw: any) => ParsedLineItem[]
   isDrinkItem: (name: string) => boolean
@@ -163,6 +166,7 @@ export default function PreparadorOrdersAndSupplies({
   callingOrderIds,
   callSuccessOrderIds,
   callErrorOrderIds,
+  calledOrderCounts,
   hideDrinks,
   isSmartAutoVoiceStore,
   autoCallConfig,
@@ -172,6 +176,8 @@ export default function PreparadorOrdersAndSupplies({
   sending,
   supplyFeedback,
   ordersScrollContainerRef,
+  suppliesScrollContainerRef,
+  onSuppliesScroll,
   shouldUseScrollSafeOrderTouch,
   parseOrderItemsSummary,
   isDrinkItem,
@@ -254,6 +260,9 @@ export default function PreparadorOrdersAndSupplies({
     const isCalling = callingOrderIds.has(orderId)
     const isSent = callSuccessOrderIds.has(orderId)
     const isErr = callErrorOrderIds.has(orderId)
+    const localCallCount = calledOrderCounts[orderId] || 0
+    const hasBeenCalled = Boolean(ord.announced_at) || localCallCount > 0 || isSent
+    const effectiveCallCount = localCallCount > 0 ? localCallCount : ord.announced_at ? 1 : 0
     const isForHere = String(ord.dining_option || '').toUpperCase() === 'FOR_HERE'
     const waitMins = getWaitMinutes(ord.created_at)
     const isOver10 = waitMins >= 10
@@ -267,15 +276,10 @@ export default function PreparadorOrdersAndSupplies({
 
     // Smart Auto-Timer (piloto Slauson)
     let smartCountdownLabel: string | null = null
-    let smartAlreadyCalled = false
-    if (isSmartAutoVoiceStore) {
-      if (ord.announced_at) {
-        smartAlreadyCalled = true
-      } else {
-        const plan = computeSmartOrderAutoCallPlan(ord, index, autoCallConfig, smartNowMs)
-        if (plan.remainingMs > 0) {
-          smartCountdownLabel = formatCountdownMmSs(plan.remainingMs)
-        }
+    if (isSmartAutoVoiceStore && !hasBeenCalled) {
+      const plan = computeSmartOrderAutoCallPlan(ord, index, autoCallConfig, smartNowMs)
+      if (plan.remainingMs > 0) {
+        smartCountdownLabel = formatCountdownMmSs(plan.remainingMs)
       }
     }
 
@@ -287,61 +291,78 @@ export default function PreparadorOrdersAndSupplies({
         ? 'bg-[#142442] text-[#93C5FD] border-b border-[#1E3A8A]'
         : 'bg-[#E8F0FE] text-[#1E3A8A] border-b border-[#BFDBFE]'
 
-    const urgencyBorder = isErr
-      ? 'border-[#C8371A] dark:border-[#EF4444]'
-      : isOver10
-        ? 'border-[#C8371A] dark:border-[#EF4444]'
-        : isOver5
-          ? 'border-[#B45309] dark:border-[#F59E0B]'
-          : isDark
-            ? 'border-[#2C3038]'
-            : 'border-[#D8D0C2]'
+    // Borde + superficie claramente diferenciados:
+    // - Ocupado/Llamando: anillo y tinte ámbar cálido
+    // - Ya llamada (15 sucursales): borde y tinte azul suave para distinguir de un vistazo qué ya se presionó
+    // - Sin llamar: blanca (o grafito en noche) con pie verde
+    const cardSurfaceClass = isErr
+      ? isDark
+        ? 'bg-[#2B1211] border-[#EF4444] border-b-[#7F1D1D] text-[#F5F2EB]'
+        : 'bg-[#FEF2F2] border-[#C8371A] border-b-[#991B1B] text-[#171614]'
+      : isCalling
+        ? isDark
+          ? 'bg-[#2A2010] border-[#F59E0B] border-b-[#92400E] ring-2 ring-[#F59E0B]/70 text-[#F5F2EB]'
+          : 'bg-[#FFFBEB] border-[#D97706] border-b-[#92400E] ring-2 ring-[#F59E0B]/70 text-[#171614]'
+        : hasBeenCalled
+          ? isDark
+            ? 'bg-[#132036] border-[#3B82F6] border-b-[#1D4ED8] text-[#F5F2EB]'
+            : 'bg-[#EFF6FF] border-[#2563EB] border-b-[#1E40AF] text-[#171614]'
+          : `${
+              isOver10
+                ? 'border-[#C8371A] dark:border-[#EF4444]'
+                : isOver5
+                  ? 'border-[#B45309] dark:border-[#F59E0B]'
+                  : isDark
+                    ? 'border-[#2C3038]'
+                    : 'border-[#D8D0C2]'
+            } ${
+              isDark
+                ? 'bg-[#1B1D21] border-b-[#090A0C] text-[#F5F2EB]'
+                : 'bg-white border-b-[#BFB5A3] text-[#171614]'
+            }`
 
+    // Prioridad visual del pie: Error (rojo) > Ocupado/Llamando (ámbar 3.5s) > Ya Llamada (azul persistente) > Auto-Timer > Sin Llamar (verde)
     const footerStyle = isErr
       ? 'bg-[#C8371A] text-white'
-      : isSent
-        ? 'bg-[#15803D] text-white'
-        : isCalling
-          ? 'bg-[#B45309] text-white'
-          : isSmartAutoVoiceStore && smartAlreadyCalled
-            ? isDark
-              ? 'bg-[#23272F] text-[#F5F2EB]'
-              : 'bg-[#171614] text-white'
-            : isSmartAutoVoiceStore && smartCountdownLabel
-              ? 'bg-[#1D4ED8] text-white'
-              : 'bg-[#15803D] text-white'
+      : isCalling
+        ? 'bg-[#D97706] text-white'
+        : hasBeenCalled
+          ? 'bg-[#1D4ED8] text-white'
+          : isSmartAutoVoiceStore && smartCountdownLabel
+            ? 'bg-[#0F766E] text-white'
+            : 'bg-[#15803D] text-white'
 
     const footerText = isErr
       ? t('prep.errorRetryShort')
-      : isSent
-        ? t('prep.orderCallSent')
-        : isCalling
-          ? t('prep.callingOrder')
-          : isSmartAutoVoiceStore && smartAlreadyCalled
-            ? t('prep.repeatCallOrder')
-            : isSmartAutoVoiceStore && smartCountdownLabel
-              ? t('prep.autoCallCompact').replace('{time}', smartCountdownLabel)
-              : isCompactCards
-                ? t('prep.callShort')
-                : t('prep.callOrder')
+      : isCalling
+        ? t('prep.orderBusyCalling')
+        : hasBeenCalled
+          ? effectiveCallCount > 1
+            ? t('prep.orderCalledCount').replace('{n}', String(effectiveCallCount))
+            : t('prep.orderAlreadyCalled')
+          : isSmartAutoVoiceStore && smartCountdownLabel
+            ? t('prep.autoCallCompact').replace('{time}', smartCountdownLabel)
+            : isCompactCards
+              ? t('prep.callShort')
+              : t('prep.callOrder')
 
     return (
       <button
         key={orderId}
         type="button"
+        aria-busy={isCalling}
         data-order-card="true"
         data-order-tap-id={`ord:${orderId}`}
+        data-order-called={hasBeenCalled ? 'true' : 'false'}
         style={{ touchAction: shouldUseScrollSafeOrderTouch ? 'pan-y' : 'none' }}
         {...bindOrderCardTap(
           `ord:${orderId}`,
           () => onCallOrder(ord),
           shouldUseScrollSafeOrderTouch
         )}
-        className={`relative rounded-2xl border-2 border-b-[4px] overflow-hidden flex flex-col justify-between text-left transition-transform active:translate-y-[1px] select-none cursor-pointer [&_*]:pointer-events-none ${urgencyBorder} ${
-          isDark
-            ? 'bg-[#1B1D21] border-b-[#090A0C] text-[#F5F2EB]'
-            : 'bg-white border-b-[#BFB5A3] text-[#171614]'
-        } ${isCompactCards ? 'min-h-[144px]' : 'min-h-[192px]'}`}
+        className={`relative rounded-2xl border-2 border-b-[4px] overflow-hidden flex flex-col justify-between text-left transition-all active:translate-y-[1px] select-none cursor-pointer [&_*]:pointer-events-none ${cardSurfaceClass} ${
+          isCompactCards ? 'min-h-[144px]' : 'min-h-[192px]'
+        }`}
       >
         {/* Franja superior completa por canal (COMEDOR verde / PARA LLEVAR azul) */}
         <div className={`w-full h-[30px] px-2.5 flex items-center justify-between gap-1.5 shrink-0 ${channelBg}`}>
@@ -350,10 +371,17 @@ export default function PreparadorOrdersAndSupplies({
             <span>{isForHere ? t('prep.forHereChannel') : t('prep.toGoChannel')}</span>
           </span>
 
-          {isSmartAutoVoiceStore && smartAlreadyCalled ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-black text-[#15803D] dark:text-[#4ADE80] whitespace-nowrap shrink-0">
-              <Check className="w-3.5 h-3.5" strokeWidth={3} />
-              <span>{t('prep.calledShort')}</span>
+          {isCalling ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D97706] text-white text-[10px] font-black uppercase whitespace-nowrap shrink-0">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>{t('prep.callingOrder')}</span>
+            </span>
+          ) : hasBeenCalled ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1D4ED8] text-white text-[10px] font-black uppercase whitespace-nowrap shrink-0">
+              <Check className="w-3 h-3" strokeWidth={3} />
+              <span>
+                {effectiveCallCount > 1 ? `${t('prep.calledShort')} ×${effectiveCallCount}` : t('prep.calledShort')}
+              </span>
             </span>
           ) : isSmartAutoVoiceStore && smartCountdownLabel ? (
             <span className="inline-flex items-center gap-1 text-[11px] font-black tabular-nums whitespace-nowrap shrink-0">
@@ -415,14 +443,14 @@ export default function PreparadorOrdersAndSupplies({
 
         {/* Pie táctil integrado (`38px`) */}
         <div
-          className={`w-full h-[38px] px-2.5 flex items-center justify-center gap-1.5 text-xs font-black uppercase tracking-wide shrink-0 overflow-hidden ${footerStyle}`}
+          className={`w-full h-[38px] px-2.5 flex items-center justify-center gap-1.5 text-xs font-black uppercase tracking-wide shrink-0 overflow-hidden transition-colors ${footerStyle}`}
         >
           {isErr ? (
             <AlertTriangle className="w-4 h-4 shrink-0" />
-          ) : isSent ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
           ) : isCalling ? (
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          ) : hasBeenCalled ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
           ) : (
             <Volume2 className="w-4 h-4 shrink-0" />
           )}
@@ -558,25 +586,26 @@ export default function PreparadorOrdersAndSupplies({
                   <button
                     key={bev.id}
                     type="button"
+                    aria-busy={isCalling}
                     data-order-card="true"
                     data-order-tap-id={`bev:${bev.id}`}
                     style={{
                       touchAction: 'none',
-                      borderLeftWidth: isSent || isErr ? '1px' : '4px',
-                      borderLeftColor: isSent || isErr ? undefined : bev.accent,
+                      borderLeftWidth: isCalling || isSent || isErr ? '1px' : '4px',
+                      borderLeftColor: isCalling || isSent || isErr ? undefined : bev.accent,
                     }}
                     {...bindOrderCardTap(
                       `bev:${bev.id}`,
                       () => onCallOrder({ id: bev.id, order_number: bev.orderNumber, dining_option: 'TOGO' }),
                       false
                     )}
-                    className={`h-[50px] px-2.5 rounded-xl border border-b-[3px] flex items-center justify-between gap-1.5 overflow-hidden transition-transform active:translate-y-[1px] select-none cursor-pointer [&_*]:pointer-events-none ${
+                    className={`h-[50px] px-2.5 rounded-xl border border-b-[3px] flex items-center justify-between gap-1.5 overflow-hidden transition-all active:translate-y-[1px] select-none cursor-pointer [&_*]:pointer-events-none ${
                       isErr
                         ? 'bg-[#C8371A] text-white border-[#9A2711] border-b-[#7F1D1D]'
-                        : isSent
-                          ? 'bg-[#15803D] text-white border-[#0E4F26] border-b-[#0B3B1D]'
-                          : isCalling
-                            ? 'bg-[#B45309] text-white border-[#92400E] border-b-[#78350F]'
+                        : isCalling
+                          ? 'bg-[#D97706] text-white border-[#92400E] border-b-[#78350F] ring-2 ring-[#F59E0B]/70'
+                          : isSent
+                            ? 'bg-[#1D4ED8] text-white border-[#1E40AF] border-b-[#1E3A8A]'
                             : isDark
                               ? 'bg-[#1B1D21] text-[#F5F2EB] border-[#2C3038] border-b-[#090A0C]'
                               : 'bg-white text-[#171614] border-[#D8D0C2] border-b-[#BFB5A3]'
@@ -587,19 +616,19 @@ export default function PreparadorOrdersAndSupplies({
                       <span className="text-xs sm:text-sm font-black tracking-tight truncate">
                         {isErr
                           ? t('prep.errorRetryShort')
-                          : isSent
-                            ? t('prep.orderCallSent')
-                            : isCalling
-                              ? t('prep.callingOrder')
+                          : isCalling
+                            ? t('prep.orderBusyCalling')
+                            : isSent
+                              ? t('prep.orderCallSent')
                               : bev.label}
                       </span>
                     </span>
                     {isErr ? (
                       <AlertTriangle className="w-4 h-4 shrink-0" />
-                    ) : isSent ? (
-                      <Check className="w-4 h-4 shrink-0" strokeWidth={3} />
                     ) : isCalling ? (
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : isSent ? (
+                      <Check className="w-4 h-4 shrink-0" strokeWidth={3} />
                     ) : (
                       <Volume2 className="w-4 h-4 shrink-0 opacity-65" />
                     )}
@@ -704,8 +733,12 @@ export default function PreparadorOrdersAndSupplies({
             </div>
           )}
 
-          {/* Grid de Insumos agrupados por estación */}
-          <div className="flex-1 min-h-0 overflow-y-auto px-3 pl-4 py-2.5 space-y-3.5 pb-6">
+          {/* Grid de Insumos agrupados por estación (scroll vertical protegido contra toques accidentales) */}
+          <div
+            ref={suppliesScrollContainerRef}
+            onScroll={onSuppliesScroll}
+            className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3 pl-4 py-2.5 space-y-3.5 pb-6"
+          >
             {supplySubTab === 'alimentos' ? (
               FOOD_STATION_GROUPS.map((group) => (
                 <div key={group.id} className="space-y-1.5">
@@ -727,10 +760,11 @@ export default function PreparadorOrdersAndSupplies({
                           type="button"
                           {...bindForgivingTap(`alim:${name}`, () => onAddToCart(name))}
                           style={{
+                            touchAction: 'pan-y',
                             borderLeftWidth: '4px',
                             borderLeftColor: group.accentColor,
                           }}
-                          className={`relative min-h-[54px] px-2.5 py-2 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer touch-manipulation ${
+                          className={`relative min-h-[54px] px-2.5 py-2 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
                             inCart
                               ? isDark
                                 ? 'bg-[#2A261E] border-[#F59E0B] border-b-[#92400E] text-[#F5F2EB]'
@@ -770,8 +804,8 @@ export default function PreparadorOrdersAndSupplies({
                         key={name}
                         type="button"
                         {...bindForgivingTap(`des:${name}`, () => onAddToCart(name))}
-                        style={{ borderLeftWidth: '4px', borderLeftColor: '#6B7280' }}
-                        className={`relative min-h-[54px] px-2.5 py-2 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer touch-manipulation ${
+                        style={{ touchAction: 'pan-y', borderLeftWidth: '4px', borderLeftColor: '#6B7280' }}
+                        className={`relative min-h-[54px] px-2.5 py-2 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
                           inCart
                             ? isDark
                               ? 'bg-[#2A261E] border-[#F59E0B] border-b-[#92400E] text-[#F5F2EB]'

@@ -17,6 +17,8 @@
  *     2) Control de secuencia fetchSeqRef y mapa inmutable stickyAuditsRef para impedir que un polling de 4s en vuelo sobrescriba o regrese una orden LISTA o ENTREGADA a EMPACANDO.
  *     3) Eliminación del botón "Regresar a EMPACANDO" en la tableta para evitar reversiones accidentales por toque involuntario.
  *   - 2026-11-19 (Paquete 2A): Polling KDS ajustado de 4s a 8s en horario operativo, ralentizado automáticamente a 60s durante ventana cerrada (`4:15–6:59 AM LA`) y pausado con guarda `document.visibilityState` (+ recarga inmediata al volver visible).
+ *   - 2026-12-01 (Protección Anti-Pestañas Duplicadas): `useTabLeaderGuard('delivery_armor:${storeId}')` + `claimCrossTabVoiceSlot` evitan doble aviso de voz KDS y doble timbre de notas telefónicas cuando se abren 2+ pestañas en la misma tableta, bloquean `fetchOrders` por Realtime broadcast en pestañas ocultas y muestran `<DuplicateTabBanner />` con traspaso de control en 1 toque.
+ *   - 2026-12-01 (Fullscreen Nativo Confiable): `ensureFullscreen` ejecuta `requestNativeFullscreen` (`lib/tablet-fullscreen.ts`) sincrónicamente antes de `unlockAudio()` y escucha también `click` confiable (`isTrusted`) para ocultar la barra del navegador desde el primer toque.
  */
 
 'use client'
@@ -26,6 +28,9 @@ import { createClient } from '@supabase/supabase-js'
 import { useLanguage } from '@/lib/i18n'
 import { useWakeLock } from '@/lib/use-wake-lock'
 import { purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
+import DuplicateTabBanner from '@/components/DuplicateTabBanner'
+import { useTabLeaderGuard, claimCrossTabVoiceSlot } from '@/lib/tab-leader-guard'
+import { getFullscreenElement, requestNativeFullscreen } from '@/lib/tablet-fullscreen'
 import {
   AlertTriangle,
   BellRing,
@@ -560,6 +565,16 @@ export default function BlindajeDeliveryEmpaquePage() {
   const rootRef = useRef<HTMLElement | null>(null)
   const wakeLock = useWakeLock(true)
   const [storeId, setStoreId] = useState(7)
+  // Protección anti-pestañas duplicadas: una sola pestaña líder reproduce avisos de voz KDS y timbres por sucursal
+  const {
+    isLeader: isArmorTabLeader,
+    hasDuplicateTab: hasDuplicateArmorTab,
+    takeOver: takeOverArmorTab
+  } = useTabLeaderGuard(storeId ? `delivery_armor:${storeId}` : null)
+  const isArmorTabLeaderRef = useRef<boolean>(true)
+  useEffect(() => {
+    isArmorTabLeaderRef.current = isArmorTabLeader
+  }, [isArmorTabLeader])
   const [packer, setPacker] = useState<Packer | null>(null)
   const [remainingMs, setRemainingMs] = useState<number>(PIN_SESSION_DURATION_MS)
   const [pin, setPin] = useState('')
@@ -1008,17 +1023,38 @@ export default function BlindajeDeliveryEmpaquePage() {
       while (audioQueueRef.current.length > 0) {
         const nextOrder = audioQueueRef.current.shift()
         if (nextOrder) {
+          const isManual = Boolean((nextOrder as Order & { _manualAnnounce?: boolean })._manualAnnounce)
+          if (!isManual) {
+            if (!isArmorTabLeaderRef.current) {
+              audioQueueRef.current = []
+              break
+            }
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+              audioQueueRef.current = []
+              break
+            }
+            const slotKey = `DA:${storeId}:${nextOrder.ticket || nextOrder.guid}`
+            if (!claimCrossTabVoiceSlot(slotKey, Date.now(), 2_500)) {
+              continue
+            }
+          }
           await speakOrderReadyToPack(nextOrder)
         }
       }
     } finally {
       isPlayingAudioRef.current = false
     }
-  }, [speakOrderReadyToPack])
+  }, [speakOrderReadyToPack, storeId])
 
   const enqueueOrderAnnouncement = useCallback(
-    (targetOrder: Order) => {
-      audioQueueRef.current.push(targetOrder)
+    (targetOrder: Order, manual = false) => {
+      if (!manual) {
+        if (!isArmorTabLeaderRef.current) return
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      }
+      audioQueueRef.current.push(
+        manual ? ({ ...targetOrder, _manualAnnounce: true } as Order) : targetOrder
+      )
       void processAudioQueue()
     },
     [processAudioQueue]
@@ -1026,32 +1062,27 @@ export default function BlindajeDeliveryEmpaquePage() {
 
   // Función para activar y mantener siempre Pantalla Completa (Fullscreen) en la tableta
   const ensureFullscreen = useCallback(async () => {
-    unlockAudio()
-    if (typeof document === 'undefined') return
-    const doc = document as any
-    if (doc.fullscreenElement || doc.webkitFullscreenElement) {
-      setIsFullscreen(true)
+    if (typeof document === 'undefined') {
+      unlockAudio()
       return
     }
-    const elem = (document.documentElement || rootRef.current) as any
-    try {
-      if (elem?.requestFullscreen) {
-        await elem.requestFullscreen({ navigationUI: 'hide' }).catch(() => elem.requestFullscreen())
-      } else if (elem?.webkitRequestFullscreen) {
-        elem.webkitRequestFullscreen()
-      }
+    if (getFullscreenElement()) {
       setIsFullscreen(true)
-    } catch {
-      setIsFullscreen(true)
+      unlockAudio()
+      return
     }
+    // Solicitar fullscreen SINCRÓNICAMENTE antes de cualquier otra operación para conservar transient user activation
+    const req = requestNativeFullscreen(rootRef.current)
+    unlockAudio()
+    const res = await req
+    setIsFullscreen(res.enteredNative || res.alreadyStandalone)
   }, [unlockAudio])
 
   // Sincronizar estado de fullscreen y activar automáticamente al primer toque en cualquier parte de la pantalla
   useEffect(() => {
     if (typeof document === 'undefined') return
-    const doc = document as any
     const onFullscreenChange = () => {
-      setIsFullscreen(!!(doc.fullscreenElement || doc.webkitFullscreenElement))
+      setIsFullscreen(Boolean(getFullscreenElement()))
     }
     const onPointerDownTrack = () => {
       isPointerPressedRef.current = true
@@ -1059,9 +1090,18 @@ export default function BlindajeDeliveryEmpaquePage() {
     }
     const onUserInteraction = () => {
       isPointerPressedRef.current = false
-      unlockAudio()
-      if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
+      if (!getFullscreenElement()) {
         void ensureFullscreen()
+      } else {
+        unlockAudio()
+      }
+    }
+    const onTrustedClick = (e: MouseEvent) => {
+      if (!e.isTrusted) return
+      if (!getFullscreenElement()) {
+        void ensureFullscreen()
+      } else {
+        unlockAudio()
       }
     }
     onFullscreenChange()
@@ -1069,16 +1109,22 @@ export default function BlindajeDeliveryEmpaquePage() {
 
     document.addEventListener('fullscreenchange', onFullscreenChange)
     document.addEventListener('webkitfullscreenchange', onFullscreenChange)
+    document.addEventListener('mozfullscreenchange', onFullscreenChange)
+    document.addEventListener('MSFullscreenChange', onFullscreenChange)
     window.addEventListener('pointerdown', onPointerDownTrack, { passive: true })
     window.addEventListener('pointerup', onUserInteraction, { passive: true })
     window.addEventListener('pointercancel', onUserInteraction, { passive: true })
+    window.addEventListener('click', onTrustedClick, { capture: true })
     window.addEventListener('keydown', onUserInteraction, { passive: true })
     return () => {
       document.removeEventListener('fullscreenchange', onFullscreenChange)
       document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
+      document.removeEventListener('mozfullscreenchange', onFullscreenChange)
+      document.removeEventListener('MSFullscreenChange', onFullscreenChange)
       window.removeEventListener('pointerdown', onPointerDownTrack)
       window.removeEventListener('pointerup', onUserInteraction)
       window.removeEventListener('pointercancel', onUserInteraction)
+      window.removeEventListener('click', onTrustedClick, { capture: true })
       window.removeEventListener('keydown', onUserInteraction)
     }
   }, [ensureFullscreen, unlockAudio])
@@ -1307,6 +1353,8 @@ export default function BlindajeDeliveryEmpaquePage() {
     const noteChannel = supabase
       .channel(`blindaje-delivery-phone-notes-${storeId}`, { config: { broadcast: { self: false } } })
       .on('broadcast', { event: 'phone_note_updated' }, () => {
+        // Escudo anti-pestañas ocultas: una pestaña en segundo plano no dispara lecturas duplicadas (al volver visible recarga)
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         void fetchOrders()
       })
       .subscribe()
@@ -1607,7 +1655,13 @@ export default function BlindajeDeliveryEmpaquePage() {
           for (const bn of brandNewPending) {
             announcedPhoneNoteIdsRef.current.add(bn.id)
           }
-          void playPhoneNoteAlertChime()
+          // Solo la pestaña líder visible reproduce el timbre de recado telefónico (evita eco si hay 2 pestañas)
+          if (
+            isArmorTabLeaderRef.current &&
+            (typeof document === 'undefined' || document.visibilityState !== 'hidden')
+          ) {
+            void playPhoneNoteAlertChime()
+          }
         }
       }
       // Si había un mensaje de error de red/polling previo, limpiarlo automáticamente al recibir datos frescos
@@ -2539,6 +2593,16 @@ export default function BlindajeDeliveryEmpaquePage() {
         className="fixed inset-0 z-[100] w-screen h-screen overflow-y-auto bg-slate-100 flex flex-col justify-center items-center p-4 sm:p-6 select-none"
       >
         {wakeUpOverlay}
+        {!isArmorTabLeader && hasDuplicateArmorTab && (
+          <div className="w-full max-w-3xl mb-3 rounded-2xl overflow-hidden shadow-md">
+            <DuplicateTabBanner
+              mode="delivery_armor"
+              isLeader={isArmorTabLeader}
+              hasDuplicateTab={hasDuplicateArmorTab}
+              onTakeOver={takeOverArmorTab}
+            />
+          </div>
+        )}
         <form
           onSubmit={login}
           className="w-full max-w-3xl bg-white border border-slate-200 shadow-2xl rounded-[2.5rem] p-6 sm:p-10"
@@ -2699,6 +2763,12 @@ export default function BlindajeDeliveryEmpaquePage() {
       className="fixed inset-0 z-[100] w-screen h-screen overflow-y-auto bg-slate-100 text-slate-950 pb-8"
     >
       {wakeUpOverlay}
+      <DuplicateTabBanner
+        mode="delivery_armor"
+        isLeader={isArmorTabLeader}
+        hasDuplicateTab={hasDuplicateArmorTab}
+        onTakeOver={takeOverArmorTab}
+      />
       <header className="sticky top-0 z-30 bg-white border-b px-5 py-3.5 shadow-sm">
         <div className="w-full flex justify-between items-center gap-3">
           <div className="flex items-center gap-3">
@@ -3294,7 +3364,7 @@ export default function BlindajeDeliveryEmpaquePage() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => enqueueOrderAnnouncement(order)}
+                        onClick={() => enqueueOrderAnnouncement(order, true)}
                         title={t('blindaje_delivery.repeat_voice_title')}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-black"
                       >

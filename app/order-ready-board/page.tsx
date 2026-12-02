@@ -76,6 +76,8 @@
  * - DESACTIVACIÓN POR DEFECTO DE RECORDATORIO AUTOMÁTICO (2026-11-23, Huntington Park): `DEFAULT_REMINDER_DELAY_MS = 0` y migración a `teg_order_ready_reminder_sec_v2` (`0s` = Desactivado por defecto en las 15 sucursales, restringido a Admin), eliminando repeticiones automáticas no solicitadas cuando una orden aún sigue en preparación durante horas pico.
  * - ALERTA TEMPORAL DE CONDIMENTOS DELIVERY ARMOR (2026-11-24 / act. 2026-11-27): Monta `<DeliveryPhoneNotesAlertPanel variant="board" />` junto a `PhoneCallbackAlertBanner` (estrictamente oculto en Modo TV/Fullscreen para proteger PII y apagado automáticamente para condimentos en `#6 LA Central`, `#7 Slauson` y `#8 Hollywood` por contar ya con tableta física Delivery Armor), con botón circular `✕` de cierre individual por orden sincronizado en tiempo real con la tableta de llamado (`/inventory/preparador`).
  * - BLINDAJE DE SESIÓN STAFF POR PESTAÑA Y AUTO-RECUPERACIÓN 24/7 (2026-11-24): Todas las llamadas a `/api/order-ready/{my-stores,orders,call,telemetry,settings}` adjuntan `getTabletNoCacheHeaders()` (`teg_tab_staff_token` aislado en `sessionStorage` inmune a sesiones de empleados en `/mis-horarios`), `my-stores` reintenta automáticamente ante micro-cortes para no bloquear `storeOk`, y `teg_board_audio_unlocked` reanuda `AudioContext` tras recargas cuando Chrome lo permite.
+ * - PROTECCIÓN ANTI-PESTAÑAS DUPLICADAS Y CERO ECO DE BOCINA (2026-12-01): `useTabLeaderGuard('order_ready_board:${store}')` elige una sola pestaña líder por sucursal en la misma PC. La líder mantiene la bocina activa incluso en segundo plano (para que el gerente pueda usar otra pestaña de trabajo), mientras toda pestaña duplicada silencia audio/timbres/Smart Auto-Timer/`speaker_board` heartbeat/`syncToast`, pausa lecturas Realtime cuando está oculta y muestra `<DuplicateTabBanner />` con botón "Activar audio aquí" (`takeOver`), reforzado con `claimCrossTabVoiceSlot` en `processAudioQueue`.
+ * - FULLSCREEN NATIVO UNIFICADO (2026-12-01): `toggleFullscreen` usa `requestNativeFullscreen` / `exitNativeFullscreen` (`lib/tablet-fullscreen.ts`) sobre `document.documentElement` con `{ navigationUI: 'hide' }`, `data-no-touch-booster="true"`, `z-[9999]` y `h-dvh`.
  */
 
 'use client'
@@ -144,7 +146,15 @@ import {
 import { purgeTabletStaleCaches, getTabletNoCacheHeaders, ensureFreshTabletAuth } from '@/lib/tablet-cache-cleaner'
 import PhoneCallbackAlertBanner from '@/components/PhoneCallbackAlertBanner'
 import DeliveryPhoneNotesAlertPanel from '@/components/DeliveryPhoneNotesAlertPanel'
+import DuplicateTabBanner from '@/components/DuplicateTabBanner'
 import OrderReadyVoiceAuditModal from '@/components/OrderReadyVoiceAuditModal'
+import KitchenTimersSettingsModal from '@/components/KitchenTimersSettingsModal'
+import { useTabLeaderGuard, claimCrossTabVoiceSlot } from '@/lib/tab-leader-guard'
+import {
+  exitNativeFullscreen,
+  getFullscreenElement,
+  requestNativeFullscreen,
+} from '@/lib/tablet-fullscreen'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
@@ -257,6 +267,18 @@ function OrderReadyBoardContent() {
     : []
   const storeOk = accessLoaded && visibleStores.some((s) => s.code === selectedStore)
 
+  // Protección anti-pestañas duplicadas: garantiza que una sola pestaña por sucursal en esta PC
+  // emita voz por bocina, ejecute syncToast, Smart Auto-Timer y envíe latidos speaker_board.
+  const {
+    isLeader: isBoardTabLeader,
+    hasDuplicateTab: hasDuplicateBoardTab,
+    takeOver: takeOverBoardTab
+  } = useTabLeaderGuard(storeOk && selectedStore ? `order_ready_board:${String(selectedStore).toUpperCase()}` : null)
+  const isBoardTabLeaderRef = useRef<boolean>(true)
+  useEffect(() => {
+    isBoardTabLeaderRef.current = isBoardTabLeader
+  }, [isBoardTabLeader])
+
   useEffect(() => {
     let cancelled = false
     const loadMyStores = async () => {
@@ -360,6 +382,7 @@ function OrderReadyBoardContent() {
   const [isSavingVoice, setIsSavingVoice] = useState<boolean>(false)
   const [isTestingVoice, setIsTestingVoice] = useState<boolean>(false)
   const [showVoiceAuditModal, setShowVoiceAuditModal] = useState<boolean>(false)
+  const [showKitchenTimersModal, setShowKitchenTimersModal] = useState<boolean>(false)
   const [isOnline, setIsOnline] = useState<boolean>(true)
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([])
   const [announceToGo, setAnnounceToGo] = useState<boolean>(true)
@@ -963,8 +986,7 @@ function OrderReadyBoardContent() {
       ) {
         setIsKioskTvQuery(true)
       }
-      const doc = document as any
-      const hasNativeFullscreen = !!(doc.fullscreenElement || doc.webkitFullscreenElement)
+      const hasNativeFullscreen = Boolean(getFullscreenElement())
       if (hasNativeFullscreen) {
         cssFullscreenRef.current = false
         setIsFullscreen(true)
@@ -988,44 +1010,37 @@ function OrderReadyBoardContent() {
     checkKioskState()
     document.addEventListener('fullscreenchange', checkKioskState)
     document.addEventListener('webkitfullscreenchange', checkKioskState)
+    document.addEventListener('mozfullscreenchange', checkKioskState)
+    document.addEventListener('MSFullscreenChange', checkKioskState)
     window.addEventListener('resize', checkKioskState)
     window.addEventListener('keydown', handleEscExitCssFs)
     return () => {
       document.removeEventListener('fullscreenchange', checkKioskState)
       document.removeEventListener('webkitfullscreenchange', checkKioskState)
+      document.removeEventListener('mozfullscreenchange', checkKioskState)
+      document.removeEventListener('MSFullscreenChange', checkKioskState)
       window.removeEventListener('resize', checkKioskState)
       window.removeEventListener('keydown', handleEscExitCssFs)
     }
   }, [])
 
   const toggleFullscreen = () => {
-    const doc = document as any
-    const elem = containerRef.current as any
     if (!isFullscreen) {
-      if (elem?.requestFullscreen) {
-        elem.requestFullscreen().catch(() => {
+      // Solicitar fullscreen SINCRÓNICAMENTE sobre documentElement con navigationUI: 'hide'
+      const req = requestNativeFullscreen(containerRef.current)
+      setShowControls(false)
+      req.then((res) => {
+        if (!res.enteredNative && !res.alreadyStandalone) {
           cssFullscreenRef.current = true
           setIsFullscreen(true)
-        })
-      } else if (elem?.webkitRequestFullscreen) {
-        elem.webkitRequestFullscreen()
-        setTimeout(() => {
-          if (!doc.webkitFullscreenElement) {
-            cssFullscreenRef.current = true
-            setIsFullscreen(true)
-          }
-        }, 200)
-      } else {
-        cssFullscreenRef.current = true
-        setIsFullscreen(true)
-      }
-      setShowControls(false)
+        }
+      })
     } else {
       cssFullscreenRef.current = false
-      if (doc.exitFullscreen && doc.fullscreenElement) {
-        doc.exitFullscreen().catch(() => setIsFullscreen(false))
-      } else if (doc.webkitExitFullscreen && doc.webkitFullscreenElement) {
-        doc.webkitExitFullscreen()
+      if (getFullscreenElement()) {
+        void exitNativeFullscreen().finally(() => {
+          if (!getFullscreenElement()) setIsFullscreen(false)
+        })
       } else {
         setIsFullscreen(false)
       }
@@ -1876,11 +1891,31 @@ function OrderReadyBoardContent() {
       return
     }
 
+    // Escudo anti-pestañas duplicadas: si esta pestaña es secundaria, descartar cualquier anuncio automático
+    // (solo se permiten clics manuales explícitos de prueba/repetir del gerente en esta pestaña).
+    if (!isBoardTabLeaderRef.current) {
+      audioQueueRef.current = audioQueueRef.current.filter(
+        (item) => Boolean(item._manualReplay) || String(item.id || '').startsWith('test-')
+      )
+      if (audioQueueRef.current.length === 0) return
+    }
+
     isPlayingRef.current = true
     const nextOrder = audioQueueRef.current.shift()
 
     try {
       if (nextOrder) {
+        const isManualOrTest = Boolean(nextOrder._manualReplay) || String(nextOrder.id || '').startsWith('test-')
+        if (!isManualOrTest) {
+          const slotStore = String(nextOrder.store_code || selectedStore || '').toUpperCase()
+          const slotOrder = String(nextOrder.order_number || '').toUpperCase()
+          const parsedEventMs = Date.parse(nextOrder._calledAtIso || nextOrder.announced_at || nextOrder.ready_at || '')
+          const slotEventMs = Number.isFinite(parsedEventMs) ? parsedEventMs : Date.now()
+          if (!claimCrossTabVoiceSlot(`ORB:${slotStore}:${slotOrder}`, slotEventMs, 1_800)) {
+            console.log(`[OrderReadyBoard] Voz omitida por candado inter-pestaña para #${slotOrder}`)
+            return
+          }
+        }
         currentlyPlayingOrderRef.current = nextOrder
         if (nextOrder._manualReplay || nextOrder._fromTablet) {
           setReplayingId(nextOrder.id)
@@ -2031,6 +2066,8 @@ function OrderReadyBoardContent() {
   // Encolar una orden lista. La cola se mantiene ORDENADA por hora real de cierre (ready_at ascendente)
   const enqueueAnnouncement = useCallback(
     (order: OrderItem) => {
+      // Escudo anti-pestañas duplicadas: solo la pestaña líder encola anuncios automáticos
+      if (!isBoardTabLeaderRef.current) return
       // Regla de Negocio Tacos Gavilan: El módulo solo opera para FOR_HERE y TOGO
       if (order.dining_option !== 'FOR_HERE' && order.dining_option !== 'TOGO') return
       if (order.dining_option === 'TOGO' && !announceToGo) return
@@ -2058,6 +2095,7 @@ function OrderReadyBoardContent() {
   // Recordatorio: se encola sin el filtro de "ya anunciada" (se permite una sola vez por orden)
   const enqueueReminder = useCallback(
     (order: OrderItem) => {
+      if (!isBoardTabLeaderRef.current) return
       audioQueueRef.current.push(order)
       audioQueueRef.current.sort(
         (a, b) =>
@@ -2507,6 +2545,7 @@ function OrderReadyBoardContent() {
     fetchOrdersRef.current?.(false, false)
     const initialToastSyncTimeout = setTimeout(() => {
       if (
+        isBoardTabLeaderRef.current &&
         (typeof document === 'undefined' || document.visibilityState === 'visible') &&
         !isLosAngelesDeadHours()
       ) {
@@ -2529,7 +2568,7 @@ function OrderReadyBoardContent() {
           ? 15_000
           : 4_000
 
-      if (nowMs - lastToastSyncAt >= toastSyncIntervalMs) {
+      if (isBoardTabLeaderRef.current && nowMs - lastToastSyncAt >= toastSyncIntervalMs) {
         lastToastSyncAt = nowMs
         lastReadOnlyAt = nowMs
         fetchOrdersRef.current?.(true, false)
@@ -2601,9 +2640,13 @@ function OrderReadyBoardContent() {
 
     const scheduleRealtimeReadOnlyRefresh = () => {
       if (unmounted) return
+      // Escudo anti-pestañas ocultas: pausa refrescos visuales DB cuando la pestaña está en segundo plano
+      // (el impulso de voz Layer 3 sigue corriendo independiente para la pestaña líder y al volver visible se recarga la lista).
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer)
       realtimeDebounceTimer = setTimeout(() => {
         realtimeDebounceTimer = null
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         if (!unmounted && !fetchingRef.current) {
           // Callback Realtime NUNCA inicia sincronización Toast (syncToast=false)
           fetchOrdersRef.current?.(false, false)
@@ -2777,9 +2820,10 @@ function OrderReadyBoardContent() {
 
   // TELEMETRÍA EN VIVO DE BOCINA (/order-ready-board): reporta estado de conexión, Mute y desbloqueo de audio cada 5 min (omitiendo latido periódico si hubo playback_ack hace <4 min) y al instante (300ms) al cambiar de estado
   useEffect(() => {
-    if (!storeOk || !selectedStore) return
+    if (!storeOk || !selectedStore || !isBoardTabLeader) return
     const normalizedStore = String(selectedStore).toUpperCase()
     const sendSpeakerHeartbeat = (isPeriodic: boolean) => {
+      if (!isBoardTabLeaderRef.current) return
       if (
         isPeriodic &&
         lastPlaybackAckRef.current.storeCode === normalizedStore &&
@@ -2817,11 +2861,11 @@ function OrderReadyBoardContent() {
       clearTimeout(debounceTimer)
       clearInterval(hbInterval)
     }
-  }, [storeOk, selectedStore, isMuted, audioUnlocked, selectedVoice, voiceVolume, isFullscreen])
+  }, [storeOk, selectedStore, isBoardTabLeader, isMuted, audioUnlocked, selectedVoice, voiceVolume, isFullscreen])
 
   // MOTOR DE TIMER INTELIGENTE MANOS LIBRES (activo exclusivamente en tiendas con modo 'smart', piloto: SLAUSON)
   useEffect(() => {
-    if (!storeOk || !isStoreSmartAutoCallEnabled(autoCallConfig, selectedStore)) {
+    if (!isBoardTabLeader || !storeOk || !isStoreSmartAutoCallEnabled(autoCallConfig, selectedStore)) {
       return
     }
     if (inProgressOrders.length === 0) {
@@ -2947,6 +2991,7 @@ function OrderReadyBoardContent() {
       break
     }
   }, [
+    isBoardTabLeader,
     storeOk,
     autoCallConfig,
     selectedStore,
@@ -3224,6 +3269,10 @@ function OrderReadyBoardContent() {
       if (data.dining_option && data.dining_option !== 'FOR_HERE' && data.dining_option !== 'TOGO') {
         return
       }
+      // Escudo anti-pestañas duplicadas: si esta pestaña es secundaria, nunca encolar ni reproducir voz
+      if (!isBoardTabLeaderRef.current) {
+        return
+      }
       unlockAudio()
 
       const now = Date.now()
@@ -3387,7 +3436,7 @@ function OrderReadyBoardContent() {
         isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
       } ${
         isFullscreen
-          ? 'fixed inset-0 z-50 w-screen h-screen rounded-none border-0'
+          ? 'fixed inset-0 z-[9999] w-screen h-dvh rounded-none border-0'
           : isDark
             ? 'rounded-2xl border border-slate-800/80 shadow-xl'
             : 'rounded-2xl border border-slate-200 shadow-sm'
@@ -3404,6 +3453,20 @@ function OrderReadyBoardContent() {
         </div>
       )}
 
+      {/* Aviso compacto anti-pestañas duplicadas (0px con 1 pestaña; oculto solo en TV kiosco público) */}
+      {!isKioskTvQuery && (
+        <DuplicateTabBanner
+          mode="order_ready_board"
+          isLeader={isBoardTabLeader}
+          hasDuplicateTab={hasDuplicateBoardTab}
+          onTakeOver={() => {
+            unlockAudio()
+            takeOverBoardTab()
+          }}
+          isDark={isDark}
+        />
+      )}
+
       {/* Banner de Recados Telefónicos Prioritarios y Alertas Delivery Armor Temporales (Contestadora IA — Ocultos en Modo TV/F11 de clientes para proteger PII) */}
       {!isFullscreen && !isKioskTvQuery && !isWindowKioskFullscreen && (
         <>
@@ -3411,13 +3474,14 @@ function OrderReadyBoardContent() {
             storeCode={selectedStore}
             ready={storeOk}
             includeSimulator={isAdmin && adminSimPreview}
-            soundEnabled={!isMuted}
+            soundEnabled={!isMuted && isBoardTabLeader}
             variant="board"
           />
           <PhoneCallbackAlertBanner
             storeCode={selectedStore}
             ready={storeOk}
             includeSimulator={isAdmin && adminSimPreview}
+            soundEnabled={!isMuted && isBoardTabLeader}
           />
         </>
       )}
@@ -3573,11 +3637,14 @@ function OrderReadyBoardContent() {
           {/* Modo TV / Pantalla Completa (Fullscreen) */}
           <button
             type="button"
+            data-no-touch-booster="true"
+            data-fullscreen-exit={isFullscreen ? 'true' : undefined}
             onClick={(e) => {
               e.stopPropagation()
               toggleFullscreen()
             }}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${
+            onContextMenu={(e) => e.preventDefault()}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition touch-manipulation select-none ${
               isDark
                 ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                 : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
@@ -3670,6 +3737,26 @@ function OrderReadyBoardContent() {
               <span className={`w-2 h-2 rounded-full ${adminSimPreview ? 'bg-amber-500 animate-pulse' : 'bg-slate-400'}`} />
               <PhoneCall className={`w-3.5 h-3.5 ${adminSimPreview ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'}`} />
               <span className="hidden xl:inline">{t('orderReadyBoard.admin_sim_preview_btn')}</span>
+            </button>
+          )}
+
+          {/* Botón Cronómetros de Bodega (3) — Permite al Manager desde su PC editar tiempos de Frijoles Molidos, Frijoles de la Olla y Champurrado */}
+          {!isFullscreen && !isKioskTvQuery && !isWindowKioskFullscreen && storeOk && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                setShowKitchenTimersModal(true)
+              }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                isDark
+                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+              }`}
+              title={t('prep.beanTimer.managerBoardTimersHint')}
+            >
+              <Timer className="w-3.5 h-3.5 text-red-600" />
+              <span className="hidden lg:inline">{t('prep.beanTimer.managerBoardTimersBtn')}</span>
             </button>
           )}
 
@@ -5486,6 +5573,16 @@ function OrderReadyBoardContent() {
         isDark={isDark}
         selectedStore={selectedStore}
         isAdmin={isAdmin}
+      />
+
+      {/* Modal de Cronómetros de Bodega (3) — Edición de tiempos por sucursal desde la PC del Manager */}
+      <KitchenTimersSettingsModal
+        open={showKitchenTimersModal}
+        storeIdentifier={selectedStore}
+        storeLabel={formatStoreDisplayName(
+          STORES_LIST.find((s) => s.code === selectedStore)?.name || selectedStore
+        )}
+        onClose={() => setShowKitchenTimersModal(false)}
       />
     </div>
   )

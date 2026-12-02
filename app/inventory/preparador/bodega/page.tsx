@@ -28,6 +28,17 @@
  *   3) Aísla `teg_galones_ack_${storeId}_${today}` por sucursal/fecha laboral, agrega rollback si falla `UPDATE`,
  *      elimina `SELECT *`, agrega `AbortSignal.timeout(8000)` + `401` retry, LED Realtime real, banner rojo si está silenciada,
  *      y traduce el Info Modal al 100% ES/EN (removiendo texto obsoleto de "Coffee").
+ * - Upgrade 2026-12-01 (Ciclo Automático Despierto/Dormido por Horario de Sucursal + Días Festivos):
+ *   1) Elimina el modal de reposo por 3h de inactividad durante horario abierto: mientras la sucursal esté abierta,
+ *      la pantalla de Bodega permanece despierta al 100% con `useWakeLock` activo (+ re-adquisición automática cada 60s).
+ *   2) Al cerrar el restaurante (respetando `stores.weekly_hours` por día de cada una de las 15 sucursales, cierres
+ *      de madrugada 12 AM–4 AM, overrides en `phone_special_hours` vía `/api/preparador/store-schedule` y los 7 festivos
+ *      oficiales de `lib/holidays.ts`), libera `WakeLock`, pausa pollings de red y activa pantalla negra OLED de descanso.
+ *   3) Al minuto exacto de apertura de la sucursal (regular o apertura tarde de festivo como 11:00 AM), despierta
+ *      automáticamente, renueva `WakeLock`, purga cachés del día anterior y recarga proyecciones y pedidos en vivo.
+ * - Upgrade 2026-12-01 (Fullscreen Nativo Confiable): Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) con
+ *   `data-no-touch-booster="true"`, `document.documentElement.requestFullscreen({ navigationUI: 'hide' })`,
+ *   autorreparación tras despertar/soltar fullscreen y pill de recuperación `Pantalla Completa` si el navegador sigue visible.
  */
 'use client'
 
@@ -45,6 +56,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Moon,
   RefreshCw,
   Store,
   Sun,
@@ -66,6 +78,12 @@ import {
 } from '@/lib/tablet-cache-cleaner'
 import { useWakeLock } from '@/lib/use-wake-lock'
 import { useKitchenTapGuard } from '@/lib/kitchen-touch'
+import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
+import {
+  evaluateStoreSleepWakeStatus,
+  getStoreEffectiveOpenTimeForDate,
+  type SpecialHourOverrideRow,
+} from '@/lib/store-hours-schedule'
 import BeanCookingTimerTFS4 from '@/components/BeanCookingTimerTFS4'
 
 interface PrepRequest {
@@ -104,31 +122,57 @@ function isLosAngelesDeadHours(): boolean {
 export default function BodegaPWA() {
   const supabase = useMemo(() => createClient(), [])
   const { user, loading: authLoading } = useAuth()
-  const { t } = useLanguage()
-  const wakeLock = useWakeLock(true)
+  const { t, language } = useLanguage()
   const { bindInstantTap } = useKitchenTapGuard()
 
   const [mounted, setMounted] = useState(false)
   const [systemStarted, setSystemStarted] = useState(false)
   const [stores, setStores] = useState<any[]>([])
   const [storeId, setStoreId] = useState('')
+  const [specialHours, setSpecialHours] = useState<SpecialHourOverrideRow[]>([])
+  const [manualWakeUntilMs, setManualWakeUntilMs] = useState<number>(0)
 
   const getLAEffectiveBusinessDate = () => getCaliforniaBusinessDate()
 
-  const INACTIVITY_WAKE_MODAL_MS = 3 * 60 * 60 * 1000
   const initialToday = getLAEffectiveBusinessDate()
   const [currentBusinessDate, setCurrentBusinessDate] = useState<string>(initialToday)
   const [selectedDate, setSelectedDate] = useState<string>(initialToday)
   const effectiveDateRef = useRef<string>(initialToday)
   const lastActivityTimeRef = useRef<number>(Date.now())
-  const [showWakeUpModal, setShowWakeUpModal] = useState(false)
-  const showWakeUpModalRef = useRef(false)
   const [wakingUpTablet, setWakingUpTablet] = useState(false)
   const [liveClockText, setLiveClockText] = useState<string>('')
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now())
   const [realtimeStatus, setRealtimeStatus] = useState<'live' | 'reconnecting' | 'offline'>('reconnecting')
   const realtimeStatusRef = useRef<'live' | 'reconnecting' | 'offline'>('reconnecting')
   const [ackErrorToast, setAckErrorToast] = useState<string | null>(null)
+
+  const activeStoreRecord = useMemo(
+    () => stores.find((s) => String(s.id) === String(storeId)) || null,
+    [stores, storeId]
+  )
+
+  const storeScheduleStatus = useMemo(() => {
+    if (!activeStoreRecord) return null
+    return evaluateStoreSleepWakeStatus({
+      storeId: activeStoreRecord.id,
+      weeklyHours: activeStoreRecord.weekly_hours,
+      openingTime: activeStoreRecord.opening_time,
+      closingTime: activeStoreRecord.closing_time,
+      specialHours,
+      now: new Date(nowTickMs),
+    })
+  }, [activeStoreRecord, specialHours, nowTickMs])
+
+  const hasManualWakeOverride = manualWakeUntilMs > nowTickMs
+  // La pantalla de Bodega se duerme ÚNICAMENTE cuando el restaurante está cerrado (según su horario y días festivos)
+  // y nadie activó un despertar temporal. Mientras el restaurante está abierto, JAMÁS se duerme.
+  const isStoreSleeping = Boolean(storeScheduleStatus?.shouldSleep) && !hasManualWakeOverride
+  const isStoreSleepingRef = useRef<boolean>(false)
+  isStoreSleepingRef.current = isStoreSleeping
+  const prevStoreOpenRef = useRef<boolean | null>(null)
+
+  // WakeLock dinámico: ACTIVO todo el horario abierto (y si hay despertar temporal), LIBERADO al cerrar el restaurante
+  const wakeLock = useWakeLock(!isStoreSleeping)
 
   const fetchHistoryRef = useRef<((overrideDow?: number) => Promise<void>) | null>(null)
   const fetchManualScheduleRef = useRef<((overrideDow?: number, overrideDate?: string, bypassCache?: boolean) => Promise<void>) | null>(null)
@@ -137,7 +181,6 @@ export default function BodegaPWA() {
   const updateBucketsRef = useRef<(() => void) | null>(null)
 
   const recordUserActivity = () => {
-    if (showWakeUpModalRef.current) return
     lastActivityTimeRef.current = Date.now()
   }
 
@@ -196,7 +239,7 @@ export default function BodegaPWA() {
     return res
   }
 
-  // Live California clock (pausado si pestaña oculta)
+  // Live California clock (cada 15s para detectar con exactitud el minuto de apertura y cierre de la sucursal)
   useEffect(() => {
     const updateClock = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
@@ -214,11 +257,61 @@ export default function BodegaPWA() {
       } catch {}
     }
     updateClock()
-    const id = setInterval(updateClock, 30_000)
-    return () => clearInterval(id)
+    const id = setInterval(updateClock, 15_000)
+    const onVis = () => {
+      if (document.visibilityState === 'visible') updateClock()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [])
 
-  // Automatic Date Rollover, 3-Hour Inactivity Wake Modal & Safe Cache Self-Cleaning
+  // Cargar horario real de la sucursal (`weekly_hours` + `phone_special_hours` de días festivos) cada 60 min
+  useEffect(() => {
+    if (!storeId) return
+    let cancelled = false
+    const loadStoreSchedule = async () => {
+      try {
+        const res = await fetchWithAuthRetry(`/api/preparador/store-schedule?storeId=${storeId}`, false)
+        if (!res.ok || cancelled) return
+        const json = await res.json()
+        if (cancelled) return
+        if (Array.isArray(json?.specialHours)) {
+          setSpecialHours(json.specialHours)
+        }
+        if (json?.store?.id) {
+          setStores((prev) =>
+            prev.map((s) =>
+              String(s.id) === String(json.store.id)
+                ? {
+                    ...s,
+                    opening_time: json.store.opening_time ?? s.opening_time,
+                    closing_time: json.store.closing_time ?? s.closing_time,
+                    weekly_hours: json.store.weekly_hours ?? s.weekly_hours,
+                  }
+                : s
+            )
+          )
+        }
+      } catch (err) {
+        console.warn('[Bodega] No se pudo cargar store-schedule (usando weekly_hours local + holidays.ts):', err)
+      }
+    }
+    void loadStoreSchedule()
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadStoreSchedule()
+      }
+    }, 60 * 60 * 1000)
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [storeId, currentBusinessDate])
+
+  // Automatic Date Rollover & Safe Cache Self-Cleaning (sin modal de inactividad de 3h durante horario abierto)
   useEffect(() => {
     const checkDateRollover = (forceToday = false) => {
       const freshBusinessDate = getLAEffectiveBusinessDate()
@@ -244,16 +337,12 @@ export default function BodegaPWA() {
       }
     }
 
-    const checkInactivityReturn = () => {
+    const checkDateReturn = () => {
       const now = Date.now()
       const idleMs = now - lastActivityTimeRef.current
       const freshBusinessDate = getLAEffectiveBusinessDate()
       if (idleMs > 120000 && selectedDate !== freshBusinessDate) {
         checkDateRollover(true)
-      }
-      if (!showWakeUpModalRef.current && idleMs >= INACTIVITY_WAKE_MODAL_MS) {
-        showWakeUpModalRef.current = true
-        setShowWakeUpModal(true)
       }
     }
 
@@ -270,11 +359,11 @@ export default function BodegaPWA() {
     const intervalId = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       checkDateRollover()
-      checkInactivityReturn()
-    }, 10000)
+      checkDateReturn()
+    }, 15000)
 
     const cacheCleanupTimer = setInterval(() => {
-      if (!storeId) return
+      if (!storeId || isStoreSleepingRef.current) return
       const freshDate = getLAEffectiveBusinessDate()
       purgeTabletStaleCaches({
         activeStoreId: storeId,
@@ -289,8 +378,8 @@ export default function BodegaPWA() {
       if (now - lastWakeAt < 1500) return
       lastWakeAt = now
       checkDateRollover()
-      checkInactivityReturn()
-      if (storeId) {
+      checkDateReturn()
+      if (storeId && !isStoreSleepingRef.current) {
         const todayLA = getLAEffectiveBusinessDate()
         purgeTabletStaleCaches({
           activeStoreId: storeId,
@@ -381,7 +470,7 @@ export default function BodegaPWA() {
     fetchManualScheduleRef.current = fetchManualSchedule
     fetchManualSchedule()
     const interval = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      if (!isStoreSleepingRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
         fetchManualSchedule()
       }
     }, 300000)
@@ -428,7 +517,13 @@ export default function BodegaPWA() {
   const containerRef = useRef<HTMLDivElement>(null)
   const bodegaPanelRef = useRef<HTMLDivElement>(null)
   const bodegaCarouselRef = useRef<HTMLDivElement>(null)
-  const [isFullscreen, setIsFullscreen] = useState(false)
+  const {
+    isFullscreen,
+    needsFullscreenRetry,
+    isNativeUnsupported,
+    toggleFullscreen,
+    retryNativeFullscreen,
+  } = useTabletFullscreen({ containerRef })
   const [isTimerMaximized, setIsTimerMaximized] = useState(false)
   const wheelThrottleRef = useRef<number>(0)
 
@@ -465,53 +560,12 @@ export default function BodegaPWA() {
     if (bodegaPanelRef.current) bodegaPanelRef.current.scrollTop = 0
   }, [activeIndex])
 
-  useEffect(() => {
-    const onFullscreenChange = () => {
-      const doc = document as any
-      setIsFullscreen(!!(doc.fullscreenElement || doc.webkitFullscreenElement))
-    }
-    document.addEventListener('fullscreenchange', onFullscreenChange)
-    document.addEventListener('webkitfullscreenchange', onFullscreenChange)
-    return () => {
-      document.removeEventListener('fullscreenchange', onFullscreenChange)
-      document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
-    }
-  }, [])
-
-  const toggleFullscreen = () => {
-    const doc = document as any
-    const elem = containerRef.current as any
-    if (!isFullscreen) {
-      if (elem?.requestFullscreen) {
-        elem.requestFullscreen().catch(() => setIsFullscreen(true))
-      } else if (elem?.webkitRequestFullscreen) {
-        elem.webkitRequestFullscreen()
-        setTimeout(() => {
-          if (!doc.webkitFullscreenElement) setIsFullscreen(true)
-        }, 200)
-      } else {
-        setIsFullscreen(true)
-      }
-    } else {
-      if (doc.exitFullscreen && doc.fullscreenElement) {
-        doc.exitFullscreen().catch(() => setIsFullscreen(false))
-      } else if (doc.webkitExitFullscreen && doc.webkitFullscreenElement) {
-        doc.webkitExitFullscreen()
-        setTimeout(() => {
-          if (!doc.webkitFullscreenElement) setIsFullscreen(false)
-        }, 200)
-      } else {
-        setIsFullscreen(false)
-      }
-    }
-  }
-
-  // Fetch Stores (con guardia !authLoading y sorted[0])
+  // Fetch Stores (con guardia !authLoading, weekly_hours reales por día y sorted[0])
   useEffect(() => {
     const fetchStores = async () => {
       const { data } = await supabase
         .from('stores')
-        .select('id, name, code, opening_time, closing_time')
+        .select('id, name, code, opening_time, closing_time, weekly_hours')
         .eq('is_active', true)
         .order('name')
       if (data && data.length > 0) {
@@ -595,7 +649,7 @@ export default function BodegaPWA() {
     fetchIntelligenceRef.current = fetchIntelligence
     fetchIntelligence()
     const int = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      if (!isStoreSleepingRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
         fetchIntelligence()
       }
     }, 10 * 60 * 1000)
@@ -629,8 +683,19 @@ export default function BodegaPWA() {
 
       const activeStoreObj = stores.find((s) => String(s.id) === String(storeId))
       let openH = 8
-      if (activeStoreObj?.opening_time) {
-        const parts = String(activeStoreObj.opening_time).split(':').map(Number)
+      const effectiveOpenHhMm = activeStoreObj
+        ? getStoreEffectiveOpenTimeForDate({
+            storeId: activeStoreObj.id,
+            weeklyHours: activeStoreObj.weekly_hours,
+            openingTime: activeStoreObj.opening_time,
+            closingTime: activeStoreObj.closing_time,
+            specialHours,
+            dateStr: selectedDate,
+          })
+        : null
+      const openSource = effectiveOpenHhMm || activeStoreObj?.opening_time
+      if (openSource) {
+        const parts = String(openSource).split(':').map(Number)
         if (Number.isFinite(parts[0])) {
           openH = Math.max(6, parts[0] - 1)
         }
@@ -751,7 +816,7 @@ export default function BodegaPWA() {
       }
     }, 15000)
     return () => clearInterval(int)
-  }, [meatData, viewMode, storeId, stores])
+  }, [meatData, viewMode, storeId, stores, specialHours, selectedDate])
 
   const [wakeToast, setWakeToast] = useState(false)
 
@@ -765,9 +830,11 @@ export default function BodegaPWA() {
         })
         .catch(() => {})
     }
-    try {
-      await wakeLock.requestNow()
-    } catch {}
+    if (!isStoreSleepingRef.current) {
+      try {
+        await wakeLock.requestNow()
+      } catch {}
+    }
     playSubtleConfirmTick()
 
     const freshDate = getLAEffectiveBusinessDate()
@@ -779,16 +846,16 @@ export default function BodegaPWA() {
     setSystemStarted(true)
   }
 
-  const handleWakeUpTablet = async () => {
+  const handleWakeUpTablet = async (silent = false) => {
     if (wakingUpTablet) return
     setWakingUpTablet(true)
-    showWakeUpModalRef.current = false
-    setShowWakeUpModal(false)
     lastActivityTimeRef.current = Date.now()
-    try {
-      await wakeLock.requestNow()
-    } catch {}
-    playSubtleConfirmTick()
+    if (!isStoreSleepingRef.current) {
+      try {
+        await wakeLock.requestNow()
+      } catch {}
+    }
+    if (!silent) playSubtleConfirmTick()
 
     const freshDate = getLAEffectiveBusinessDate()
     const freshDow = getDowFromDate(freshDate)
@@ -819,15 +886,48 @@ export default function BodegaPWA() {
     setTimeout(() => updateBucketsRef.current?.(), 50)
 
     setWakingUpTablet(false)
-    setWakeToast(true)
-    setTimeout(() => setWakeToast(false), 4000)
+    if (!silent) {
+      setWakeToast(true)
+      setTimeout(() => setWakeToast(false), 4000)
+    }
   }
+
+  // Transición automática de horario:
+  // - Al ABRIR el restaurante (`false -> true`): limpia override manual, despierta automáticamente, renueva WakeLock y recarga el día.
+  // - Al CERRAR el restaurante (`true -> false`): detiene alarmas de proyección para dormir limpiamente.
+  const handleWakeUpRef = useRef(handleWakeUpTablet)
+  handleWakeUpRef.current = handleWakeUpTablet
+  useEffect(() => {
+    if (!storeScheduleStatus) return
+    const isNowOpen = storeScheduleStatus.isOpenNow
+    const prevOpen = prevStoreOpenRef.current
+    prevStoreOpenRef.current = isNowOpen
+
+    if (prevOpen === false && isNowOpen === true) {
+      setManualWakeUntilMs(0)
+      void wakeLock.requestNow().catch(() => {})
+      void handleWakeUpRef.current(true)
+    } else if (prevOpen === true && isNowOpen === false) {
+      setManualWakeUntilMs(0)
+      if (audioRef.current) {
+        audioRef.current.pause()
+        audioRef.current.currentTime = 0
+      }
+    }
+  }, [storeScheduleStatus?.isOpenNow, wakeLock])
+
+  // Si cambia de sucursal, reiniciar tracking de transición abierto/cerrado y despertar temporal
+  useEffect(() => {
+    prevStoreOpenRef.current = null
+    setManualWakeUntilMs(0)
+  }, [storeId])
 
   // Cuotas automáticas de Champurrado (llave aislada por sucursal + fecha laboral canónica, sin isMuted en deps)
   useEffect(() => {
     if (!systemStarted || !storeId || meatData.length === 0) return
 
     const checkBeverages = () => {
+      if (isStoreSleepingRef.current) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       const laParts = new Intl.DateTimeFormat('en-US', {
         timeZone: 'America/Los_Angeles',
@@ -935,7 +1035,7 @@ export default function BodegaPWA() {
           : 45_000
       pollTimer = setTimeout(() => {
         if (disposed) return
-        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        if (!isStoreSleepingRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
           void fetchPending().finally(scheduleNextPoll)
         } else {
           scheduleNextPoll()
@@ -950,14 +1050,14 @@ export default function BodegaPWA() {
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'preparador_requests', filter: `store_id=eq.${storeId}` },
         () => {
-          if (!disposed) void fetchPending()
+          if (!disposed && !isStoreSleepingRef.current) void fetchPending()
         }
       )
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'preparador_requests', filter: `store_id=eq.${storeId}` },
         () => {
-          if (!disposed) void fetchPending()
+          if (!disposed && !isStoreSleepingRef.current) void fetchPending()
         }
       )
       .subscribe((status) => {
@@ -965,7 +1065,7 @@ export default function BodegaPWA() {
         if (status === 'SUBSCRIBED') {
           realtimeStatusRef.current = 'live'
           setRealtimeStatus('live')
-          void fetchPending()
+          if (!isStoreSleepingRef.current) void fetchPending()
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
           realtimeStatusRef.current = 'offline'
           setRealtimeStatus('offline')
@@ -984,12 +1084,12 @@ export default function BodegaPWA() {
   }, [storeId, systemStarted, supabase])
 
   useEffect(() => {
-    if (pendingRequests.length === 0 && beverageAlerts.length === 0) {
+    if (isStoreSleeping || (pendingRequests.length === 0 && beverageAlerts.length === 0)) {
       stopAlarm()
     } else if (!isMuted && systemStarted) {
       playAlarm()
     }
-  }, [pendingRequests.length, beverageAlerts.length, isMuted, systemStarted])
+  }, [isStoreSleeping, pendingRequests.length, beverageAlerts.length, isMuted, systemStarted])
 
   const playAlarm = () => {
     if (audioRef.current && (pendingRequests.length > 0 || beverageAlerts.length > 0)) {
@@ -1111,7 +1211,7 @@ export default function BodegaPWA() {
       className={`dark flex flex-col overflow-hidden transition-colors ${
         hasAlert ? 'bg-[#2B0C0B]' : 'bg-[#111214]'
       } text-[#F5F2EB] ${
-        isFullscreen ? 'fixed inset-0 z-[9999] h-screen w-screen' : 'h-[calc(100dvh-56px)]'
+        isFullscreen ? 'fixed inset-0 z-[9999] h-dvh w-screen' : 'h-[calc(100dvh-56px)]'
       }`}
     >
       <audio ref={audioRef} src="/sounds/alarm.mp3" preload="auto" className="hidden" />
@@ -1158,44 +1258,85 @@ export default function BodegaPWA() {
         </div>
       )}
 
-      {/* Modal Despertar 3h */}
+      {/* BANNER DISCRETO SI ESTÁ EN DESPERTAR TEMPORAL FUERA DE HORARIO */}
+      {hasManualWakeOverride && storeScheduleStatus?.shouldSleep && (
+        <div className="px-3 sm:px-4 py-1.5 bg-[#1F2937] border-b border-[#374151] text-[#F3F4F6] flex items-center justify-between gap-3 shrink-0 z-40">
+          <div className="flex items-center gap-2 min-w-0 text-xs font-bold">
+            <Moon className="w-4 h-4 text-[#93C5FD] shrink-0" />
+            <span className="truncate">{t('prep.bodegaWakeTempActiveBanner')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setManualWakeUntilMs(0)}
+            className="h-7 px-3 rounded-lg bg-[#111827] hover:bg-black border border-[#4B5563] text-xs font-black text-[#F3F4F6] shrink-0 cursor-pointer"
+          >
+            {t('prep.bodegaReturnSleepBtn')}
+          </button>
+        </div>
+      )}
+
+      {/* PANTALLA DE DESCANSO AUTOMÁTICO OLED (SOLO CUANDO EL RESTAURANTE ESTÁ CERRADO SEGÚN SU HORARIO Y DÍAS FESTIVOS) */}
       <AnimatePresence>
-        {showWakeUpModal && (
+        {isStoreSleeping && storeScheduleStatus && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={handleWakeUpTablet}
-            className="fixed inset-0 z-[999998] bg-black/85 flex items-center justify-center p-4 cursor-pointer select-none"
+            className="fixed inset-0 z-[999998] bg-black text-[#E5E7EB] flex flex-col items-center justify-center p-6 text-center select-none"
           >
-            <motion.div
-              initial={{ scale: 0.95, y: 16 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.95, y: 16 }}
-              onClick={(e) => {
-                e.stopPropagation()
-                void handleWakeUpTablet()
-              }}
-              className="bg-[#181A1F] border-2 border-[#F59E0B] max-w-xl w-full rounded-2xl p-6 sm:p-8 flex flex-col items-center text-center shadow-2xl"
-            >
-              <div className="w-16 h-16 rounded-2xl bg-[#33230B] border border-[#6E4912] flex items-center justify-center mb-4">
-                <Sun className="w-9 h-9 text-[#F59E0B]" />
+            <div className="max-w-xl w-full flex flex-col items-center">
+              <div className="w-16 h-16 rounded-2xl bg-[#111827] border border-[#1F2937] flex items-center justify-center mb-5">
+                <Moon className="w-8 h-8 text-[#93C5FD]" />
               </div>
-              <h2 className="text-xl sm:text-2xl font-black uppercase mb-2">{t('prep.wakeModalTitle')}</h2>
-              <p className="text-[#9CA3AF] text-xs sm:text-sm font-semibold mb-5">{t('prep.wakeModalSubtitle')}</p>
+
+              {liveClockText && (
+                <div className="text-5xl sm:text-6xl font-black tabular-nums tracking-tight text-white/90 mb-3">
+                  {liveClockText}
+                </div>
+              )}
+
+              <div className="text-sm sm:text-base font-black uppercase tracking-widest text-[#9CA3AF] mb-1">
+                {activeStoreRecord?.name || t('prep.bodegaTitle')}
+              </div>
+
+              <h2 className="text-xl sm:text-2xl font-black uppercase text-white/90 mb-2">
+                {storeScheduleStatus.isClosedAllDayHoliday
+                  ? t('prep.bodegaStoreClosedHolidayTitle')
+                  : t('prep.bodegaStoreClosedTitle')}
+              </h2>
+
+              {storeScheduleStatus.isHoliday && (storeScheduleStatus.holidayNameEs || storeScheduleStatus.holidayNameEn) && (
+                <div className="mb-4 px-3.5 py-1.5 rounded-full bg-[#1E293B] border border-[#334155] text-xs sm:text-sm font-extrabold text-[#FCD34D]">
+                  {language === 'en'
+                    ? storeScheduleStatus.holidayNameEn || storeScheduleStatus.holidayNameEs
+                    : storeScheduleStatus.holidayNameEs || storeScheduleStatus.holidayNameEn}
+                </div>
+              )}
+
+              {storeScheduleStatus.nextOpenFormattedEs && (
+                <div className="mt-2 mb-8 px-5 py-3.5 rounded-2xl bg-[#0B0F17] border border-[#1F2937] text-sm sm:text-base font-bold text-[#D1D5DB]">
+                  <span className="text-[#9CA3AF]">{t('prep.bodegaAutoWakeLabel')}: </span>
+                  <span className="text-[#86EFAC] font-black">
+                    {language === 'en'
+                      ? `${storeScheduleStatus.nextOpenDayEn || ''} ${storeScheduleStatus.nextOpenFormattedEn || ''}`.trim()
+                      : `${storeScheduleStatus.nextOpenDayEs || ''} · ${storeScheduleStatus.nextOpenFormattedEs || ''}`.trim()}
+                  </span>
+                </div>
+              )}
+
               <button
                 type="button"
-                disabled={wakingUpTablet}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void handleWakeUpTablet()
+                onClick={() => {
+                  setManualWakeUntilMs(Date.now() + 2 * 60 * 60 * 1000)
+                  void wakeLock.requestNow().catch(() => {})
+                  void handleWakeUpTablet(false)
                 }}
-                className="w-full h-14 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] border-b-[4px] border-[#B45309] text-[#171614] font-black text-base uppercase flex items-center justify-center gap-2 cursor-pointer"
+                className="h-12 px-6 rounded-xl bg-[#181A1F] hover:bg-[#23272F] border border-[#374151] text-[#D1D5DB] hover:text-white font-black text-xs sm:text-sm uppercase tracking-wide inline-flex items-center gap-2 cursor-pointer"
               >
-                {wakingUpTablet ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sun className="w-5 h-5" />}
-                <span>{wakingUpTablet ? t('prep.wakingUpTablet') : t('prep.wakeUpTablet')}</span>
+                <Sun className="w-4 h-4 text-[#F59E0B]" />
+                <span>{t('prep.bodegaWakeTempBtn')}</span>
               </button>
-            </motion.div>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -1207,15 +1348,34 @@ export default function BodegaPWA() {
         }`}
       >
         <div className="flex items-center gap-2 flex-wrap">
+          {/* Fullscreen SIEMPRE usa onClick nativo + data-no-touch-booster para preservar transient user activation en Chrome Android */}
           <button
             type="button"
+            data-no-touch-booster="true"
+            data-fullscreen-exit={isFullscreen ? 'true' : undefined}
             onClick={toggleFullscreen}
-            title={t('prep.tabletMode')}
-            className="h-9 px-2.5 rounded-lg bg-[#23272F] hover:bg-[#2C313B] border border-[#343944] border-b-[3px] border-b-[#090A0C] text-[#F5F2EB] text-xs font-black uppercase inline-flex items-center gap-1.5 cursor-pointer"
+            onContextMenu={(e) => e.preventDefault()}
+            title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
+            className="h-9 px-2.5 rounded-lg bg-[#23272F] hover:bg-[#2C313B] border border-[#343944] border-b-[3px] border-b-[#090A0C] text-[#F5F2EB] text-xs font-black uppercase inline-flex items-center gap-1.5 cursor-pointer touch-manipulation select-none"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             <span>{isFullscreen ? t('prep.shortExitBtn') : t('prep.tablet')}</span>
           </button>
+
+          {needsFullscreenRetry && !isNativeUnsupported && (
+            <button
+              type="button"
+              data-no-touch-booster="true"
+              data-fullscreen-retry="true"
+              onClick={retryNativeFullscreen}
+              onContextMenu={(e) => e.preventDefault()}
+              title={t('prep.retryFullscreenTooltip')}
+              className="h-9 px-2.5 rounded-lg bg-[#B45309] hover:bg-[#D97706] border border-[#F59E0B] border-b-[3px] border-b-[#78350F] text-white text-xs font-black uppercase inline-flex items-center gap-1.5 cursor-pointer touch-manipulation select-none"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>{t('prep.retryFullscreenBtn')}</span>
+            </button>
+          )}
 
           <span className="w-1 h-5 rounded-full bg-[#C8371A]" />
           <span className="text-xs sm:text-sm font-black uppercase tracking-tight whitespace-nowrap">
@@ -1311,6 +1471,24 @@ export default function BodegaPWA() {
         </div>
 
         <div className="flex items-center gap-2">
+          {storeScheduleStatus?.isOpenNow && (
+            <span
+              title={`${t('prep.bodegaTodayHoursLabel')}: ${
+                language === 'en'
+                  ? `${storeScheduleStatus.todayOpenFormattedEn} – ${storeScheduleStatus.todayCloseFormattedEn}`
+                  : `${storeScheduleStatus.todayOpenFormattedEs} – ${storeScheduleStatus.todayCloseFormattedEs}`
+              }`}
+              className="hidden 2xl:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-[#111214] border border-[#2C3038] text-[11px] font-extrabold text-[#D1D5DB] whitespace-nowrap"
+            >
+              <Sun className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+              <span>
+                {t('prep.bodegaClosesAtShort')}{' '}
+                {language === 'en'
+                  ? storeScheduleStatus.todayCloseFormattedEn
+                  : storeScheduleStatus.todayCloseFormattedEs}
+              </span>
+            </span>
+          )}
           {liveClockText && (
             <span className="hidden xl:inline text-xs font-black tabular-nums text-[#9CA3AF]">{liveClockText}</span>
           )}
@@ -1585,8 +1763,10 @@ export default function BodegaPWA() {
           >
             <BeanCookingTimerTFS4
               storeId={storeId}
+              storeLabel={activeStoreRecord?.name}
               isMuted={isMuted}
               userRole={user?.role}
+              isFullscreen={isFullscreen}
               compactDuringAlert={hasAlert}
               isTimerMaximized={isTimerMaximized}
               onToggleMaximize={() => setIsTimerMaximized((prev) => !prev)}

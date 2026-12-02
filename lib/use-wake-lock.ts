@@ -226,13 +226,21 @@ export function useWakeLock(enabled: boolean): UseWakeLockResult {
 
     const isActive = nativeActive || videoActive
 
-    // Si el bloqueo se perdió (ej. autoplay bloqueado), reintentar al finalizar el toque
-    // (se usa pointerup en lugar de pointerdown para no disparar setState ni re-renders a mitad de un toque)
+    // Si el bloqueo se perdió (ej. autoplay bloqueado o Android lo soltó en reposo), reintentar al finalizar un toque
+    // y también periódicamente cada 60s mientras la pestaña siga visible y `enabled === true` (sin requerir toque humano).
     useEffect(() => {
         if (!enabled || isActive) return
         const onTap = () => { acquire() }
         document.addEventListener('pointerup', onTap, { passive: true })
-        return () => document.removeEventListener('pointerup', onTap)
+        const retryInterval = setInterval(() => {
+            if (document.visibilityState === 'visible' && enabledRef.current) {
+                void acquire()
+            }
+        }, 60_000)
+        return () => {
+            document.removeEventListener('pointerup', onTap)
+            clearInterval(retryInterval)
+        }
     }, [enabled, isActive, acquire])
 
     // Limpieza total al desmontar la página

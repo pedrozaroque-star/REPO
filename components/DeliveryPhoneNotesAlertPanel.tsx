@@ -455,6 +455,7 @@ export default function DeliveryPhoneNotesAlertPanel({
       })
       .on('broadcast', { event: 'phone_note_updated' }, () => {
         if (channelDisposed) return
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         void fetchNotes({ force: true })
       })
       .subscribe((status) => {

@@ -22,6 +22,8 @@
  *   Optimización 2026-11-19 (Paquete 2B): polling de respaldo bidireccional sobre `shifts` elevado de 10s a 45s con guardia `visibilityState === 'visible'` (mantiene Realtime activo).
  *   [2026-11-20] FIX CRÍTICO: Unificada la huella JSON de polling (`serializeShiftsPollingSnapshot` con `{ id, bs, ic, n }`)
  *   entre `loadDayData`, `syncLocalPollingSnapshot` y el ciclo de 45s, eliminando ~1,920 recargas completas/día por tableta.
+ *   [2026-12-01] Fullscreen Nativo Confiable: usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) con `data-no-touch-booster="true"`,
+ *   `document.documentElement.requestFullscreen({ navigationUI: 'hide' })`, autorreparación en el siguiente toque y pill de recuperación.
  */
 
 'use client'
@@ -30,6 +32,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Calendar, Loader2, Zap, ArrowLeft, History, RefreshCw, Maximize, Minimize, ChevronLeft, ChevronRight, Plus, Trash2, Sun, MoonStar, CheckCircle2, Clock, EyeOff, RotateCcw } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { useWakeLock } from '@/lib/use-wake-lock'
+import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import { purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
 import { motion, AnimatePresence } from 'framer-motion'
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, startOfWeek, endOfWeek, isSameMonth, isSameDay } from 'date-fns'
@@ -112,9 +115,21 @@ export default function DescansosPage() {
     useEffect(() => setMounted(true), [])
 
     const containerRef = useRef<HTMLDivElement>(null)
-    const [isFullscreen, setIsFullscreen] = useState(false)
     // 🔆 Tableta 24/7: La pantalla nunca se duerme mientras la página esté abierta (con o sin Modo Pantalla Completa)
     const wakeLock = useWakeLock(true)
+    const {
+        isFullscreen,
+        needsFullscreenRetry,
+        isNativeUnsupported,
+        toggleFullscreen,
+        retryNativeFullscreen,
+    } = useTabletFullscreen({
+        containerRef,
+        onBeforeEnter: () => {
+            setShowHiddenShiftsModal(false)
+            void wakeLock.requestNow()
+        },
+    })
     const [calendarOpen, setCalendarOpen] = useState(false)
     const [calendarViewDate, setCalendarViewDate] = useState(new Date())
     const lastLocalMutationAtRef = useRef<number>(0)
@@ -700,52 +715,6 @@ export default function DescansosPage() {
             console.error('Error removing break:', err);
         }
     };
-
-    useEffect(() => {
-        const onFullscreenChange = () => {
-            const doc = document as any;
-            setIsFullscreen(!!(doc.fullscreenElement || doc.webkitFullscreenElement))
-        }
-        document.addEventListener('fullscreenchange', onFullscreenChange)
-        document.addEventListener('webkitfullscreenchange', onFullscreenChange)
-        return () => {
-            document.removeEventListener('fullscreenchange', onFullscreenChange)
-            document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
-        }
-    }, [])
-
-    const toggleFullscreen = () => {
-        const doc = document as any;
-        const elem = containerRef.current as any;
-        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-
-        if (!isFullscreen) {
-            setShowHiddenShiftsModal(false);
-            // 🔆 Pedir "pantalla siempre encendida" DENTRO del gesto del usuario (requisito de iOS para el video de respaldo)
-            wakeLock.requestNow();
-            if (isIOS) {
-                setIsFullscreen(true); // En iOS/iPadOS forzamos CSS (su API de fullscreen suele fallar o limitar a videos)
-            } else if (elem?.requestFullscreen) {
-                elem.requestFullscreen().catch(() => setIsFullscreen(true));
-            } else if (elem?.webkitRequestFullscreen) {
-                elem.webkitRequestFullscreen();
-                setTimeout(() => { if (!doc.webkitFullscreenElement) setIsFullscreen(true) }, 200);
-            } else {
-                setIsFullscreen(true);
-            }
-        } else {
-            if (isIOS) {
-                setIsFullscreen(false);
-            } else if (doc.exitFullscreen && doc.fullscreenElement) {
-                doc.exitFullscreen().catch(() => setIsFullscreen(false));
-            } else if (doc.webkitExitFullscreen && doc.webkitFullscreenElement) {
-                doc.webkitExitFullscreen();
-                setTimeout(() => { if (!doc.webkitFullscreenElement) setIsFullscreen(false) }, 200);
-            } else {
-                setIsFullscreen(false);
-            }
-        }
-    }
 
     const [loading, setLoading] = useState(true)
     const [calculating, setCalculating] = useState(false)
@@ -1825,7 +1794,7 @@ export default function DescansosPage() {
     });
 
     return (
-        <div ref={containerRef} className={`font-sans selection:bg-indigo-500/30 transition-all ${isFullscreen ? 'fixed inset-0 z-[9999] bg-slate-50 h-[100vh] w-[100vw] overflow-y-auto' : 'min-h-screen bg-slate-50 text-slate-800'}`}>
+        <div ref={containerRef} className={`font-sans selection:bg-indigo-500/30 transition-all ${isFullscreen ? 'fixed inset-0 z-[9999] bg-slate-50 h-[100dvh] w-[100vw] overflow-y-auto' : 'min-h-screen bg-slate-50 text-slate-800'}`}>
             {/* FULL SCREEN PROCESSING MODAL */}
             <AnimatePresence>
                 {(loading || calculating) && (
@@ -2017,13 +1986,32 @@ export default function DescansosPage() {
                         </button>
                     )}
 
+                    {needsFullscreenRetry && !isNativeUnsupported && (
+                        <button
+                            type="button"
+                            data-no-touch-booster="true"
+                            data-fullscreen-retry="true"
+                            onClick={retryNativeFullscreen}
+                            onContextMenu={(e) => e.preventDefault()}
+                            className="flex items-center gap-1.5 bg-amber-100 hover:bg-amber-200 text-amber-800 px-3 py-2 rounded-lg font-bold text-sm transition-colors border border-amber-300 cursor-pointer touch-manipulation select-none"
+                            title={t('prep.retryFullscreenTooltip')}
+                        >
+                            <Maximize size={15} />
+                            <span>{t('prep.retryFullscreenBtn')}</span>
+                        </button>
+                    )}
+
                     <button
+                        type="button"
+                        data-no-touch-booster="true"
+                        data-fullscreen-exit={isFullscreen ? 'true' : undefined}
                         onClick={toggleFullscreen}
-                        className="flex items-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-2 rounded-lg font-bold text-sm transition-colors border border-slate-200"
-                        title="Modo Tableta (Pantalla Completa)"
+                        onContextMenu={(e) => e.preventDefault()}
+                        className="flex items-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-2 rounded-lg font-bold text-sm transition-colors border border-slate-200 cursor-pointer touch-manipulation select-none"
+                        title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
                     >
                         {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
-                        <span className="hidden lg:inline">{isFullscreen ? 'Salir' : 'Tableta'}</span>
+                        <span className="hidden lg:inline">{isFullscreen ? t('prep.shortExitBtn') : t('prep.tablet')}</span>
                     </button>
 
                     {/* 🔆 Indicador de pantalla siempre encendida (Screen Wake Lock) — solo en Modo Tableta */}
