@@ -65,6 +65,8 @@ export const VERIFIED_CORPORATE_MAILBOXES: ReadonlySet<string> = new Set([
   'eliseo@tacosgavilan.com',
   'ap@tacosgavilan.com',
   'support@tacosgavilan.com',
+  // La Bodega
+  'eduardo@tacosgavilan.com',
   // Supervisores Regionales
   'willian@tacosgavilan.com',
   'javier@tacosgavilan.com',
