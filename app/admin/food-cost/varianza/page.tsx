@@ -205,7 +205,6 @@ function AvTVariancePageContent() {
   const [scopeReady, setScopeReady] = useState<boolean>(false)
   const [categoryFilter, setCategoryFilter] = useState<string>('all')
   const [spanPreset, setSpanPreset] = useState<SpanPreset>('7d')
-  const [qboCostMode, setQboCostMode] = useState<'store' | 'bodega'>('store')
   const [showTopSkus, setShowTopSkus] = useState<boolean>(false)
 
   const [startDate, setStartDate] = useState<string>(() => {
@@ -430,14 +429,12 @@ function AvTVariancePageContent() {
       isEn ? 'Measurement Mode' : 'Método',
       isEn ? 'Unit' : 'Unidad',
       isEn ? 'Store Unit Cost (USD)' : 'Costo Unit. Tienda (USD)',
-      isEn ? 'Bodega Unit Cost (USD)' : 'Costo Unit. Bodega (USD)',
       isEn ? 'Theoretical POS Usage' : 'Consumo Teórico POS',
       isEn ? 'Actual Physical Usage' : 'Consumo Real Físico',
       isEn ? 'Variance' : 'Varianza',
       isEn ? 'Variance Bags (Meats)' : 'Varianza Bolsas (Carnes)',
       isEn ? 'Efficiency %' : 'Eficiencia %',
       isEn ? 'Store $ Loss (USD)' : 'Pérdida Tienda $ (USD)',
-      isEn ? 'Bodega $ Loss (USD)' : 'Pérdida Bodega $ (USD)',
       isEn ? 'Status' : 'Estado',
     ]
     const rows = scopedView.items.map((i) => [
@@ -454,14 +451,12 @@ function AvTVariancePageContent() {
       ),
       escapeCsvCell(i.unit_measure),
       escapeCsvCell(i.unit_cost.toFixed(2)),
-      escapeCsvCell((i.bodega_unit_cost ?? i.unit_cost).toFixed(2)),
       escapeCsvCell(i.theoretical_qty),
       escapeCsvCell(i.hasRealInventoryData ? i.actual_qty : 'UNMEASURED'),
       escapeCsvCell(i.hasRealInventoryData ? i.variance_qty : 'UNMEASURED'),
       escapeCsvCell(i.is_meat && i.hasRealInventoryData ? i.variance_bags ?? 0 : ''),
       escapeCsvCell(i.hasRealInventoryData ? `${i.efficiency_pct}%` : 'UNMEASURED'),
       escapeCsvCell(i.hasRealInventoryData ? i.dollar_loss.toFixed(2) : '0.00'),
-      escapeCsvCell(i.hasRealInventoryData ? (i.bodega_dollar_loss ?? 0).toFixed(2) : '0.00'),
       escapeCsvCell(i.status),
     ])
 
@@ -666,7 +661,7 @@ function AvTVariancePageContent() {
                 </span>
                 <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">
                   {asada.bag_cost ? `${formatSignedUSD(asada.bag_cost)} / ${asada.bag_weight_lbs ?? 10} lb ${isEn ? 'bag' : 'bolsa'} · ` : ''}
-                  {formatSignedUSD(asada.unit_cost)}/lb {isEn ? 'Store' : 'Tienda'} · {formatSignedUSD(asada.bodega_unit_cost ?? asada.unit_cost)}/lb Bodega ·{' '}
+                  {formatSignedUSD(asada.unit_cost)}/lb ·{' '}
                   {CALIBRATED_PROTEIN_SPECS.asada.yieldPct.toFixed(1)}% Yield · {CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(1)}/{CALIBRATED_PROTEIN_SPECS.asada.burritoOz.toFixed(1)} oz
                 </span>
               </div>
@@ -726,7 +721,6 @@ function AvTVariancePageContent() {
                       {isEn ? 'bags' : 'bolsas'} ({formatSignedUSD(asada.dollar_loss, { showPlus: true })})
                     </span>
                     <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-mono">
-                      Bodega: {formatSignedUSD(asada.bodega_dollar_loss || 0, { showPlus: true })} ·{' '}
                       {Math.round(asada.excess_tacos_equiv || 0).toLocaleString()} tacos eq. ({CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(1)} oz)
                     </span>
                   </div>
@@ -779,30 +773,6 @@ function AvTVariancePageContent() {
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{t('avt.bridge_subtitle')}</p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => setQboCostMode('store')}
-                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                    qboCostMode === 'store'
-                      ? 'bg-red-600 text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
-                  }`}
-                >
-                  {t('avt.qbo_mode_store')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQboCostMode('bodega')}
-                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                    qboCostMode === 'bodega'
-                      ? 'bg-red-600 text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
-                  }`}
-                >
-                  {t('avt.qbo_mode_bodega')}
-                </button>
-              </div>
               <div className="text-right text-[11px] font-mono text-slate-500 dark:text-slate-400">
                 <span>
                   {t('avt.bridge_qbo_invoiced')}:{' '}
@@ -842,15 +812,10 @@ function AvTVariancePageContent() {
 
             {(() => {
               const b = data.qboFoodCostBridge!
-              const varUsd = qboCostMode === 'store' ? b.measuredVarianceNetStoreUsd : b.measuredVarianceNetBodegaUsd
-              const varPct =
-                qboCostMode === 'store'
-                  ? b.measuredVarianceNetPct
-                  : b.netSalesUsd > 0
-                    ? Math.round((b.measuredVarianceNetBodegaUsd / b.netSalesUsd) * 10000) / 100
-                    : 0
-              const billedUsd = qboCostMode === 'store' ? b.bodegaFoodBilledStoreUsd : b.bodegaFoodBilledCostUsd
-              const billedPct = qboCostMode === 'store' ? b.bodegaFoodBilledPct : b.bodegaFoodBilledCostPct
+              const varUsd = b.measuredVarianceNetStoreUsd
+              const varPct = b.measuredVarianceNetPct
+              const billedUsd = b.bodegaFoodBilledStoreUsd
+              const billedPct = b.bodegaFoodBilledPct
               return (
                 <>
                   <div className="rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 p-3">
@@ -868,7 +833,7 @@ function AvTVariancePageContent() {
 
                   <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/25 p-3">
                     <div className="text-[10px] font-black uppercase text-indigo-700 dark:text-indigo-400 tracking-wider">
-                      {t('avt.bridge_step4_title')} · {qboCostMode === 'store' ? t('avt.qbo_mode_store') : t('avt.qbo_mode_bodega')}
+                      {t('avt.bridge_step4_title')}
                     </div>
                     <div className="text-lg font-black font-mono text-indigo-950 dark:text-indigo-200 mt-0.5">
                       {formatSignedUSD(billedUsd, { decimals: 0 })}
@@ -1141,8 +1106,8 @@ function AvTVariancePageContent() {
             <span className="text-xl font-black text-rose-600 dark:text-rose-400 font-mono">
               {formatSignedUSD(scopedView.totalDollarLoss, { showPlus: scopedView.totalDollarLoss > 0 })}
             </span>
-            <span className="text-[10px] text-slate-500 block mt-0.5 font-mono">
-              Bodega: {formatSignedUSD(scopedView.totalBodegaDollarLoss || 0)}
+            <span className="text-[10px] text-slate-400 block mt-0.5">
+              {isEn ? 'Branch store price impact' : 'Impacto al precio de sucursal'}
             </span>
           </div>
 
@@ -1467,11 +1432,7 @@ function AvTVariancePageContent() {
                             >
                               {formatSignedUSD(item.dollar_loss, { showPlus: item.dollar_loss > 0 })}
                             </span>
-                            {item.bodega_dollar_loss !== undefined && item.is_meat && (
-                              <span className="block text-[9px] font-normal text-slate-500">
-                                Bodega: {formatSignedUSD(item.bodega_dollar_loss, { showPlus: item.bodega_dollar_loss > 0 })}
-                              </span>
-                            )}
+
                           </>
                         )}
                       </td>

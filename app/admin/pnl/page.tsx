@@ -137,8 +137,8 @@ export default function PnLPage() {
   const [startDate, setStartDate] = useState<string>(() => getMondayIso(getBusinessDateLA()))
   const [endDate, setEndDate] = useState<string>(() => getBusinessDateLA())
 
-  // Mode and View State
-  const [bodegaMode, setBodegaMode] = useState<'store' | 'corporate'>('corporate')
+  // Mode and View State (Vista Tiendas por defecto — enfoque en sucursales; Vista Corporativa opcional)
+  const [bodegaMode, setBodegaMode] = useState<'store' | 'corporate'>('store')
   const [activeTab, setActiveTab] = useState<'pnl' | 'expenses'>('pnl')
   const [selectedStoreDetail, setSelectedStoreDetail] = useState<StoreSummary | null>(null)
 

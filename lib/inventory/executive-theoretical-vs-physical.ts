@@ -307,6 +307,11 @@ export interface ExecutiveStoreComparisonRow {
   allPhysicalCostBodegaUsd: number
   allDiffCostStoreUsd: number
   allDiffCostBodegaUsd: number
+  matchedSpanSalesUsd: number
+  ventasFoodCostUsd: number
+  ventasFoodCostPct: number | null
+  theoPctOfSales: number | null
+  physicalPctOfSales: number | null
   allDiffPct: number | null
   allDiffPctBodega: number | null
   allEfficiencyPct: number | null
@@ -345,8 +350,18 @@ export interface ExecutiveTheoreticalVsPhysicalReport {
     partyTraysAndLbsSold: number
     sidesExtrasSold: number
     aguasDrinksDessertsSold: number
+    ventasFoodCostUsd: number
+    ventasFoodCostPct: number | null
+    ventasPackagingCostUsd: number
+    ventasPackagingPct: number | null
+    ventasFoodCostSalesUsd: number
+    matchedSpanSalesUsd: number
     theoCostStoreUsd: number
     theoCostBodegaUsd: number
+    posRecipeTheoCostStoreUsd: number
+    salsabarTheoCostStoreUsd: number
+    posRecipeTheoPctOfSales: number
+    salsabarTheoPctOfSales: number
     theoPctOfSales: number
     theoPctOfSalesBodega: number
     physicalCostStoreUsd: number
@@ -845,6 +860,18 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       .select('id, store_id, business_date, net_sales, order_count')
       .in('store_id', queriedStoreExternalIds)
       .gte('business_date', histLookbackStart)
+      .lte('business_date', endDate)
+      .order('business_date', { ascending: true })
+      .order('id', { ascending: true })
+      .range(f, t)
+  )
+
+  const fcCacheRows = await fetchAllPaginated<any>((f, t) =>
+    supabase
+      .from('food_cost_daily_cache')
+      .select('id, store_id, business_date, net_sales, food_cost, packaging_cost')
+      .in('store_id', queriedStoreExternalIds)
+      .gte('business_date', startDate)
       .lte('business_date', endDate)
       .order('business_date', { ascending: true })
       .order('id', { ascending: true })
@@ -1404,6 +1431,17 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       netSales: Number(s.net_sales || 0),
       orderCount: Number(s.order_count || 0),
     })
+  }
+
+  const fcCacheByStoreId = new Map<number, { sales: number; foodCost: number; packagingCost: number }>()
+  for (const fc of fcCacheRows) {
+    const st = storeByExternalId.get(String(fc.store_id))
+    if (!st) continue
+    const prev = fcCacheByStoreId.get(st.id) || { sales: 0, foodCost: 0, packagingCost: 0 }
+    prev.sales += Number(fc.net_sales || 0)
+    prev.foodCost += Number(fc.food_cost || 0)
+    prev.packagingCost += Number(fc.packaging_cost || 0)
+    fcCacheByStoreId.set(st.id, prev)
   }
 
   // `${storeId}::${itemId}` -> Map<date, { qty, by, createdAt }>
@@ -2290,6 +2328,23 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     const m = storeMetricsMap.get(st.id)!
     const d = storeDishCounters.get(st.id)!
     const hasMeas = m.allMeasuredItemsCount > 0
+    const pSpanStore = storePrimaryMeatSpan.get(st.id)
+    let storeSpanSalesUsd = 0
+    if (pSpanStore) {
+      for (let dt = addDaysIso(pSpanStore.t0, 1); dt <= pSpanStore.t1; dt = addDaysIso(dt, 1)) {
+        storeSpanSalesUsd += salesByStoreDate.get(`${st.id}::${dt}`)?.netSales || 0
+      }
+    } else if (hasMeas) {
+      storeSpanSalesUsd = m.netSalesUsd
+    }
+    const storeTheoPctOfSales =
+      hasMeas && storeSpanSalesUsd > 0 ? round1((m.allTheoCostStoreUsd / storeSpanSalesUsd) * 100) : null
+    const storePhysPctOfSales =
+      hasMeas && storeSpanSalesUsd > 0 ? round1((m.allPhysicalCostStoreUsd / storeSpanSalesUsd) * 100) : null
+    const stFcCache = fcCacheByStoreId.get(st.id)
+    const stVentasFoodCostUsd = round2(stFcCache?.foodCost || 0)
+    const stVentasFoodCostPct =
+      stFcCache && stFcCache.sales > 0 ? round1((stFcCache.foodCost / stFcCache.sales) * 100) : null
     const meatsDiffBags = m.meatsPhysicalBags - m.meatsTheoBags
     const meatsDiffLbs = m.meatsPhysicalRawLbs - m.meatsTheoRawLbs
     const meatsDiffPct = m.meatsTheoRawLbs > 0.5 ? (meatsDiffLbs / m.meatsTheoRawLbs) * 100 : null
@@ -2348,6 +2403,11 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       allPhysicalCostBodegaUsd: round2(m.allPhysicalCostBodegaUsd),
       allDiffCostStoreUsd: round2(m.allDiffCostStoreUsd),
       allDiffCostBodegaUsd: round2(m.allDiffCostBodegaUsd),
+      matchedSpanSalesUsd: round2(storeSpanSalesUsd),
+      ventasFoodCostUsd: stVentasFoodCostUsd,
+      ventasFoodCostPct: stVentasFoodCostPct,
+      theoPctOfSales: storeTheoPctOfSales,
+      physicalPctOfSales: storePhysPctOfSales,
       allDiffPct,
       allDiffPctBodega,
       allEfficiencyPct: allEff !== null ? round1(allEff) : null,
@@ -2379,8 +2439,56 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     matchedTheoCostBodegaUsd += sm.allTheoCostBodegaUsd
     matchedPhysCostBodegaUsd += sm.allPhysicalCostBodegaUsd
   }
+  let ventasFoodCostSalesUsd = 0
+  let ventasFoodCostUsd = 0
+  let ventasPackagingCostUsd = 0
+  for (const s of selectedStores) {
+    const fc = fcCacheByStoreId.get(s.id)
+    if (!fc) continue
+    ventasFoodCostSalesUsd += fc.sales
+    ventasFoodCostUsd += fc.foodCost
+    ventasPackagingCostUsd += fc.packagingCost
+  }
+  ventasFoodCostSalesUsd = round2(ventasFoodCostSalesUsd)
+  ventasFoodCostUsd = round2(ventasFoodCostUsd)
+  ventasPackagingCostUsd = round2(ventasPackagingCostUsd)
+  const ventasFoodCostPct =
+    ventasFoodCostSalesUsd > 0 ? round1((ventasFoodCostUsd / ventasFoodCostSalesUsd) * 100) : null
+  const ventasPackagingPct =
+    ventasFoodCostSalesUsd > 0 ? round1((ventasPackagingCostUsd / ventasFoodCostSalesUsd) * 100) : null
+
   const matchedVarCostStoreUsd = matchedPhysCostStoreUsd - matchedTheoCostStoreUsd
   const matchedVarCostBodegaUsd = matchedPhysCostBodegaUsd - matchedTheoCostBodegaUsd
+  const posRecipeTheoCostStore = round2(
+    measuredProducts
+      .filter((r) => r.measurementMode === 'pos_recipe')
+      .reduce((a, r) => a + r.theoCostStoreUsd, 0)
+  )
+  const salsabarTheoCostStore = round2(
+    measuredProducts
+      .filter((r) => r.measurementMode === 'salsabar_benchmark')
+      .reduce((a, r) => a + r.theoCostStoreUsd, 0)
+  )
+  const matchedStoreIdsSet = new Set(
+    selectedStores
+      .filter((s) => (storeMetricsMap.get(s.id)?.meatsMeasuredCount || 0) > 0 && storePrimaryMeatSpan.has(s.id))
+      .map((s) => s.id)
+  )
+  let matchedPosRecipeTheoStoreUsd = 0
+  let matchedSalsabarTheoStoreUsd = 0
+  for (const r of measuredProducts) {
+    let rowMatchedTheo = 0
+    for (const c of r.perStoreBreakdown) {
+      if (c.hasMeasuredSpan && matchedStoreIdsSet.has(c.storeId)) {
+        rowMatchedTheo += c.theoCostStoreUsd
+      }
+    }
+    if (r.measurementMode === 'salsabar_benchmark') {
+      matchedSalsabarTheoStoreUsd += rowMatchedTheo
+    } else {
+      matchedPosRecipeTheoStoreUsd += rowMatchedTheo
+    }
+  }
 
   const famGetUnits = (fk: ExecutiveDishFamilyKey) =>
     Math.round(familyAcc.get(fk)?.exactUnitsServed || 0)
@@ -2446,8 +2554,20 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       partyTraysAndLbsSold: famGetUnits('party_trays_lbs'),
       sidesExtrasSold: famGetUnits('sides_extras'),
       aguasDrinksDessertsSold: famGetUnits('aguas_drinks_desserts'),
+      ventasFoodCostUsd,
+      ventasFoodCostPct,
+      ventasPackagingCostUsd,
+      ventasPackagingPct,
+      ventasFoodCostSalesUsd,
+      matchedSpanSalesUsd: round2(matchedSpanSalesUsd),
       theoCostStoreUsd: totalTheoCostStore,
       theoCostBodegaUsd: totalTheoCostBodega,
+      posRecipeTheoCostStoreUsd: posRecipeTheoCostStore,
+      salsabarTheoCostStoreUsd: salsabarTheoCostStore,
+      posRecipeTheoPctOfSales:
+        matchedSpanSalesUsd > 0 ? round2((matchedPosRecipeTheoStoreUsd / matchedSpanSalesUsd) * 100) : 0,
+      salsabarTheoPctOfSales:
+        matchedSpanSalesUsd > 0 ? round2((matchedSalsabarTheoStoreUsd / matchedSpanSalesUsd) * 100) : 0,
       theoPctOfSales:
         matchedSpanSalesUsd > 0 ? round2((matchedTheoCostStoreUsd / matchedSpanSalesUsd) * 100) : 0,
       theoPctOfSalesBodega:

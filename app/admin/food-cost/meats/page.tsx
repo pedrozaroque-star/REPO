@@ -1001,8 +1001,7 @@ function MeatAnalysisPageContent() {
                   1 Taco ({tacoTargetOz.toFixed(1)} oz · {isEn ? `${proteinSpec.scoopStampSmall} scoop` : `cuchara ${proteinSpec.scoopStampSmall}`}) ={' '}
                   <strong className="text-slate-800 dark:text-slate-200">{formatSignedUSD(data.tacoPortionCostStore)}</strong> · 1 Burrito ({burritoTargetOz.toFixed(1)} oz · {isEn ? `${proteinSpec.scoopStampLarge} scoop` : `cuchara ${proteinSpec.scoopStampLarge}`}) ={' '}
                   <strong className="text-slate-800 dark:text-slate-200">{formatSignedUSD(data.burritoPortionCostStore)}</strong> · 1 {isEn ? 'Bag yields' : 'Bolsa rinde'}{' '}
-                  <strong className="text-slate-800 dark:text-slate-200">{data.tacosPerBag}</strong> tacos / <strong className="text-slate-800 dark:text-slate-200">{data.burritosPerBag}</strong> burritos (Bodega:{' '}
-                  {formatSignedUSD(data.costPerRawLbBodega)}/lb)
+                  <strong className="text-slate-800 dark:text-slate-200">{data.tacosPerBag}</strong> tacos / <strong className="text-slate-800 dark:text-slate-200">{data.burritosPerBag}</strong> burritos
                 </p>
               </div>
 

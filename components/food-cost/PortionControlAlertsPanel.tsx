@@ -1015,7 +1015,7 @@ export default function PortionControlAlertsPanel({
             {formatSignedUSD(summary.totalStoreLossUsd)}
           </div>
           <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {t('portion_alerts.bodega_cost')} {formatSignedUSD(summary.totalBodegaLossUsd)} · +{summary.totalExcessLbs.toFixed(1)} lb
+            +{summary.totalExcessLbs.toFixed(1)} lb
           </div>
         </div>
 

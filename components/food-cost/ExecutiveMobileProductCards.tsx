@@ -111,30 +111,23 @@ function getPctPillClass(
   thresholds: TvfStatusThresholds = TVF_STATUS_THRESHOLDS
 ): string {
   if (pct === null || !Number.isFinite(pct)) {
-    return 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+    return 'bg-transparent text-slate-400 border-transparent'
   }
   const eff = status ?? evaluateTvfStatusByPct({ hasMeasuredSpan: true, diffPct: pct }, thresholds)
   if (eff === 'critical') {
-    return 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/75 dark:text-rose-300 dark:border-rose-800'
+    return 'bg-transparent text-rose-600 dark:text-rose-400 border-transparent'
   }
   if (eff === 'warning') {
-    return 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/75 dark:text-amber-300 dark:border-amber-800'
-  }
-  if (eff === 'saving') {
-    return 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/75 dark:text-sky-300 dark:border-sky-800'
+    return 'bg-transparent text-amber-700 dark:text-amber-400 border-transparent'
   }
   if (eff === 'negative_consumption') {
-    return 'bg-purple-100 text-purple-900 border-purple-300 dark:bg-purple-950/75 dark:text-purple-200 dark:border-purple-700'
+    return 'bg-transparent text-purple-700 dark:text-purple-300 border-transparent'
   }
-  if (eff === 'unmeasured') {
-    return 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-  }
-  return 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/75 dark:text-emerald-300 dark:border-emerald-800'
+  return 'bg-transparent text-slate-500 dark:text-slate-400 border-transparent'
 }
 
 export interface ExecutiveMobileProductCardsProps {
   products: ExecutiveProductComparisonRow[]
-  costMode: 'store' | 'bodega'
   windowDays: number
   storeNumericId: number | null
   storeName: string
@@ -149,7 +142,6 @@ export interface ExecutiveMobileProductCardsProps {
     theo: number
     phys: number
     diff: number
-    diffSecondary: number
     diffPct: number | null
     status: VarianceHealthStatus
   }
@@ -157,7 +149,6 @@ export interface ExecutiveMobileProductCardsProps {
 
 export default function ExecutiveMobileProductCards({
   products,
-  costMode,
   windowDays,
   storeNumericId,
   storeName,
@@ -185,10 +176,9 @@ export default function ExecutiveMobileProductCards({
         const unitLabel = isEn ? r.unitLabelEn : r.unitLabelEs
         const relatedLabel = isEn ? r.relatedDishesEn : r.relatedDishesEs
         const compNote = isEn ? r.comparisonNoteEn : r.comparisonNoteEs
-        const theoCostVal = costMode === 'store' ? r.theoCostStoreUsd : r.theoCostBodegaUsd
-        const physCostVal = costMode === 'store' ? r.physicalCostStoreUsd : r.physicalCostBodegaUsd
-        const diffCostPrimary = costMode === 'store' ? r.diffCostStoreUsd : r.diffCostBodegaUsd
-        const diffCostSecondary = costMode === 'store' ? r.diffCostBodegaUsd : r.diffCostStoreUsd
+        const theoCostVal = r.theoCostStoreUsd
+        const physCostVal = r.physicalCostStoreUsd
+        const diffCostPrimary = r.diffCostStoreUsd
         const rowDiffPct = r.hasMeasuredSpan
           ? computeSafeDiffPct(r.theoUnits, r.physicalUnits, r.diffPct)
           : null
@@ -203,17 +193,13 @@ export default function ExecutiveMobileProductCards({
           r.status === 'critical'
             ? 'text-rose-600 dark:text-rose-400'
             : r.status === 'warning'
-              ? 'text-amber-600 dark:text-amber-400'
-              : r.status === 'saving'
-                ? 'text-sky-600 dark:text-sky-400'
-                : 'text-emerald-600 dark:text-emerald-400'
+              ? 'text-amber-700 dark:text-amber-400'
+              : 'text-slate-800 dark:text-slate-200'
 
         return (
           <div
             key={r.itemId}
-            className={`p-3.5 space-y-2.5 ${
-              r.status === 'critical' ? 'bg-rose-50/30 dark:bg-rose-950/15' : ''
-            }`}
+            className="p-3.5 space-y-2.5"
           >
             {/* Cabecera producto + estado */}
             <div className="flex items-start justify-between gap-2">
@@ -222,7 +208,7 @@ export default function ExecutiveMobileProductCards({
                   {r.name}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {unitLabel} · {fmtUsd(costMode === 'store' ? r.unitCostStoreUsd : r.unitCostBodegaUsd, 2)}
+                  {unitLabel} · {fmtUsd(r.unitCostStoreUsd, 2)}
                   {r.isMeat ? ` · ${t('tvf.yield_short')} ${r.yieldPct}%` : ''}
                 </div>
               </div>
@@ -326,12 +312,6 @@ export default function ExecutiveMobileProductCards({
                     {relatedLabel}
                   </div>
                 )}
-                {r.hasMeasuredSpan && (
-                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                    {costMode === 'store' ? t('tvf.bodega_cost_prefix') : t('tvf.store_cost_prefix')}{' '}
-                    {fmtSignedUsd(diffCostSecondary, 0)}
-                  </div>
-                )}
               </div>
             )}
 
@@ -339,11 +319,7 @@ export default function ExecutiveMobileProductCards({
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span
-                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
-                    r.measurementMode === 'salsabar_benchmark'
-                      ? 'bg-amber-100/80 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
+                  className="inline-block px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
                 >
                   {r.measurementMode === 'salsabar_benchmark'
                     ? t('tvf.salsabar_badge')
@@ -408,8 +384,7 @@ export default function ExecutiveMobileProductCards({
                   {r.perStoreBreakdown.map((cell) => {
                     const isActiveStore = storeNumericId !== null && cell.storeId === storeNumericId
                     const cellDiffUnits = cell.diffUnits ?? 0
-                    const cellDiffUsd =
-                      (costMode === 'store' ? cell.diffCostStoreUsd : cell.diffCostBodegaUsd) ?? 0
+                    const cellDiffUsd = cell.diffCostStoreUsd ?? 0
                     const cellDiffPct = cell.hasMeasuredSpan
                       ? computeSafeDiffPct(cell.theoUnits, cell.physicalUnits, cell.diffPct)
                       : null
@@ -418,9 +393,7 @@ export default function ExecutiveMobileProductCards({
                         ? 'text-rose-600 dark:text-rose-400'
                         : cell.status === 'warning'
                           ? 'text-amber-700 dark:text-amber-400'
-                          : cell.status === 'saving'
-                            ? 'text-sky-600 dark:text-sky-400'
-                            : 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-700 dark:text-slate-300'
 
                     return (
                       <div
@@ -564,10 +537,6 @@ export default function ExecutiveMobileProductCards({
               {fmtSignedUsd(totals.diff, 0)}
             </span>
           </div>
-        </div>
-        <div className="mt-1.5 text-[10px] font-bold text-slate-600 dark:text-slate-300 text-right">
-          {costMode === 'store' ? t('tvf.bodega_cost_prefix') : t('tvf.store_cost_prefix')}{' '}
-          {fmtSignedUsd(totals.diffSecondary, 0)}
         </div>
       </div>
     </div>

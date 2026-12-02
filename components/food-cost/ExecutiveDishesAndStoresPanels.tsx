@@ -92,24 +92,24 @@ export function StatusPill({ status, compact = false }: { status: VarianceHealth
   const { t } = useLanguage()
   if (status === 'critical') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
-        <AlertTriangle className="w-3 h-3" />
+      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200/80 dark:border-rose-900/60 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
         {t('tvf.status_critical')}
       </span>
     )
   }
   if (status === 'warning') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-        <AlertTriangle className="w-3 h-3" />
+      <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-semibold text-amber-700 dark:text-amber-400 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
         {t('tvf.status_warning')}
       </span>
     )
   }
   if (status === 'saving') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-300 dark:border-sky-800">
-        <TrendingDown className="w-3 h-3" />
+      <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
         {t('tvf.status_saving')}
       </span>
     )
@@ -118,24 +118,24 @@ export function StatusPill({ status, compact = false }: { status: VarianceHealth
     return (
       <span
         title={t('tvf.negative_hint')}
-        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-purple-100 text-purple-900 dark:bg-purple-950/75 dark:text-purple-200 border border-purple-300 dark:border-purple-700"
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700 whitespace-nowrap"
       >
-        <AlertTriangle className="w-3 h-3 shrink-0" />
+        <span className="w-1.5 h-1.5 rounded-full bg-purple-500 shrink-0" />
         {compact ? t('tvf.status_negative_consumption_short') : t('tvf.status_negative_consumption')}
       </span>
     )
   }
   if (status === 'unmeasured') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
-        <Clock className="w-3 h-3" />
+      <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0" />
         {t('tvf.status_unmeasured')}
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-      <CheckCircle2 className="w-3 h-3" />
+    <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
       {t('tvf.status_ok')}
     </span>
   )
@@ -259,14 +259,18 @@ export function ExecutiveDishesPanel({
 
 export function ExecutiveStoresRankingPanel({
   storeRows,
-  costMode,
+  chainVentasFoodCostPct,
+  chainTheoPctOfSales,
+  chainPhysicalPctOfSales,
   selectedStoreId,
   onSelectStore,
   statusThresholds = TVF_STATUS_THRESHOLDS,
   accessScope = 'chain',
 }: {
   storeRows: ExecutiveStoreComparisonRow[]
-  costMode: 'store' | 'bodega'
+  chainVentasFoodCostPct?: number | null
+  chainTheoPctOfSales?: number
+  chainPhysicalPctOfSales?: number
   selectedStoreId: string
   onSelectStore: (storeId: string) => void
   statusThresholds?: TvfStatusThresholds
@@ -278,9 +282,7 @@ export function ExecutiveStoresRankingPanel({
     const aMeas = a.allMeasuredItemsCount > 0 ? 1 : 0
     const bMeas = b.allMeasuredItemsCount > 0 ? 1 : 0
     if (aMeas !== bMeas) return bMeas - aMeas
-    const aCost = costMode === 'store' ? a.allDiffCostStoreUsd : a.allDiffCostBodegaUsd
-    const bCost = costMode === 'store' ? b.allDiffCostStoreUsd : b.allDiffCostBodegaUsd
-    return bCost - aCost
+    return b.allDiffCostStoreUsd - a.allDiffCostStoreUsd
   })
 
   const chainTotals = storeRows.reduce(
@@ -327,17 +329,16 @@ export function ExecutiveStoresRankingPanel({
     }
   )
 
-  const chainMeatsDiffBags = chainTotals.meatsPhysBags - chainTotals.meatsTheoBags
   const chainMeatsDiffLbs = chainTotals.meatsPhysLbs - chainTotals.meatsTheoLbs
   const chainMeatsDiffPctNum =
     chainTotals.meatsTheoLbs > 0.5 ? ((chainMeatsDiffLbs / chainTotals.meatsTheoLbs) * 100) : null
   const chainMeatsDiffPct = chainMeatsDiffPctNum !== null ? chainMeatsDiffPctNum.toFixed(1) : '0.0'
-  const chainAllTheo = costMode === 'store' ? chainTotals.allTheoStore : chainTotals.allTheoBodega
-  const chainAllPhys = costMode === 'store' ? chainTotals.allPhysStore : chainTotals.allPhysBodega
+  const chainAllTheo = chainTotals.allTheoStore
+  const chainAllPhys = chainTotals.allPhysStore
   const chainAllDiffPctNum =
     chainAllTheo > 1 ? ((chainAllPhys - chainAllTheo) / chainAllTheo) * 100 : null
   const chainMeatsStatus = evaluateTvfStatusByPct(
-    { hasMeasuredSpan: chainMeatsDiffPctNum !== null, diffPct: chainMeatsDiffPctNum, diffUnits: chainMeatsDiffBags },
+    { hasMeasuredSpan: chainMeatsDiffPctNum !== null, diffPct: chainMeatsDiffPctNum },
     statusThresholds
   )
   const chainAllStatus = evaluateTvfStatusByPct(
@@ -348,62 +349,67 @@ export function ExecutiveStoresRankingPanel({
     chainAllPhys > 0 ? ((chainAllTheo / chainAllPhys) * 100).toFixed(1) : null
   const isSingleStoreView = storeRows.length === 1 || accessScope === 'store'
   const isZoneView = !isSingleStoreView && accessScope === 'zone'
-  const chainMeatsCostDiff = costMode === 'store' ? chainTotals.meatsDiffStore : chainTotals.meatsDiffBodega
-  const chainAllCostDiff = costMode === 'store' ? chainTotals.allDiffStore : chainTotals.allDiffBodega
+  const chainMeatsCostDiff = chainTotals.meatsDiffStore
+  const chainAllCostDiff = chainTotals.allDiffStore
+  const chainMatchedSpanSales = storeRows.reduce((a, r) => a + (r.matchedSpanSalesUsd || 0), 0)
+  const displayChainTheoPct =
+    chainTheoPctOfSales !== undefined
+      ? chainTheoPctOfSales
+      : chainMatchedSpanSales > 0
+        ? (chainAllTheo / chainMatchedSpanSales) * 100
+        : null
+  const displayChainPhysPct =
+    chainPhysicalPctOfSales !== undefined
+      ? chainPhysicalPctOfSales
+      : chainMatchedSpanSales > 0
+        ? (chainAllPhys / chainMatchedSpanSales) * 100
+        : null
+
+  const renderStoreColor = (st: VarianceHealthStatus) =>
+    st === 'critical'
+      ? 'text-rose-600 dark:text-rose-400'
+      : st === 'warning'
+        ? 'text-amber-700 dark:text-amber-400'
+        : 'text-slate-900 dark:text-white'
 
   return (
-    <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden mb-8 print:shadow-none print:border-slate-300">
-      <div className="p-3.5 sm:p-5 border-b border-slate-200 dark:border-slate-800">
-        <h2 className="text-sm sm:text-base md:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
-          <Store className="w-4 h-4 sm:w-5 sm:h-5 text-red-600 shrink-0" />
-          <span>
-            {isSingleStoreView
-              ? t('tvf.sec_single_store_title')
-              : isZoneView
-                ? t('tvf.sec_zone_stores_title').replace('{n}', String(storeRows.length))
-                : t('tvf.sec_stores_title')}
-          </span>
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          {t('tvf.sec_stores_subtitle')}
-        </p>
+    <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden mb-6 print:shadow-none print:border-slate-300">
+      <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Store className="w-4 h-4 text-red-600 shrink-0" />
+            <span>
+              {isSingleStoreView
+                ? t('tvf.sec_single_store_title')
+                : isZoneView
+                  ? t('tvf.sec_zone_stores_title').replace('{n}', String(storeRows.length))
+                  : t('tvf.sec_stores_title')}
+            </span>
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            {t('tvf.sec_stores_subtitle')}
+          </p>
+        </div>
       </div>
 
-      {/* VISTA MÓVIL NATIVA EN TARJETAS (CERO SCROLL HORIZONTAL) */}
+      {/* VISTA MÓVIL LIMPIA EN TARJETAS (CERO SCROLL HORIZONTAL) */}
       <div className="md:hidden print:hidden divide-y divide-slate-100 dark:divide-slate-800">
         {sortedStores.map((st) => {
           const isActive = String(st.storeId) === selectedStoreId
-          const meatCostDiff = costMode === 'store' ? st.meatsDiffCostStoreUsd : st.meatsDiffCostBodegaUsd
-          const allCostDiff = costMode === 'store' ? st.allDiffCostStoreUsd : st.allDiffCostBodegaUsd
-          const stAllDiffPct = costMode === 'store' ? st.allDiffPct : st.allDiffPctBodega
-          const stAllEffPct = costMode === 'store' ? st.allEfficiencyPct : st.allEfficiencyPctBodega
-          const stStatus =
-            costMode === 'store' || st.status === 'negative_consumption'
-              ? st.status
-              : evaluateTvfStatusByPct(
-                  { hasMeasuredSpan: st.allMeasuredItemsCount > 0, diffPct: stAllDiffPct },
-                  statusThresholds
-                )
+          const meatCostDiff = st.meatsDiffCostStoreUsd
+          const allCostDiff = st.allDiffCostStoreUsd
+          const stAllEffPct = st.allEfficiencyPct
+          const stStatus = st.status
           const meatStatus = evaluateTvfStatusByPct(
-            { hasMeasuredSpan: st.meatsMeasuredCount > 0, diffPct: st.meatsDiffPct, diffUnits: st.meatsDiffBags },
+            { hasMeasuredSpan: st.meatsMeasuredCount > 0, diffPct: st.meatsDiffPct },
             statusThresholds
           )
-          const meatColor =
-            meatStatus === 'critical'
-              ? 'text-rose-600 dark:text-rose-400'
-              : meatStatus === 'warning'
-                ? 'text-amber-600 dark:text-amber-400'
-                : meatStatus === 'saving'
-                  ? 'text-sky-600 dark:text-sky-400'
-                  : 'text-emerald-600 dark:text-emerald-400'
-          const allColor =
-            stStatus === 'critical'
-              ? 'text-rose-600 dark:text-rose-400'
-              : stStatus === 'warning'
-                ? 'text-amber-600 dark:text-amber-400'
-                : stStatus === 'saving'
-                  ? 'text-sky-600 dark:text-sky-400'
-                  : 'text-emerald-600 dark:text-emerald-400'
+          const stRealFcPct =
+            st.physicalPctOfSales !== undefined
+              ? st.physicalPctOfSales
+              : st.netSalesUsd > 0 && st.allMeasuredItemsCount > 0
+                ? (st.allPhysicalCostStoreUsd / st.netSalesUsd) * 100
+                : null
 
           return (
             <div
@@ -413,24 +419,29 @@ export function ExecutiveStoresRankingPanel({
               }}
               className={`p-3.5 transition-colors ${isSingleStoreView ? '' : 'cursor-pointer active:bg-slate-50 dark:active:bg-slate-800/60 '} ${
                 isActive
-                  ? 'bg-amber-50/70 dark:bg-amber-950/25'
+                  ? 'bg-slate-50 dark:bg-slate-800/50 border-l-2 border-l-red-600'
                   : stStatus === 'critical'
-                    ? 'bg-rose-50/25 dark:bg-rose-950/10'
+                    ? 'border-l-2 border-l-rose-400'
                     : ''
               }`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 font-black text-sm text-slate-900 dark:text-white">
+                  <div className="flex items-center gap-1.5 font-bold text-sm text-slate-900 dark:text-white">
                     <span className="truncate">{st.storeName}</span>
                     {!isSingleStoreView && <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
                   </div>
-                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
-                    <span className="font-extrabold text-slate-900 dark:text-white">{fmtUsd(st.netSalesUsd, 0)}</span>{' '}
-                    · {st.orderCount.toLocaleString('en-US')} {t('tvf.orders_count_fmt')}
-                  </div>
-                  <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                    🌮 {st.tacosSold.toLocaleString('en-US')} · 🌯 {st.burritosSold.toLocaleString('en-US')} · 🥖 {st.tortasSold.toLocaleString('en-US')}
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    <strong className="text-slate-800 dark:text-slate-200">{fmtUsd(st.netSalesUsd, 0)}</strong>
+                    {st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined && stRealFcPct !== null && (
+                      <>
+                        {' · '}
+                        {t('tvf.st_fc_ventas_short')} {st.ventasFoodCostPct.toFixed(1)}% →{' '}
+                        <strong className={renderStoreColor(stStatus)}>
+                          {t('tvf.st_fc_real_short')} {stRealFcPct.toFixed(1)}%
+                        </strong>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="shrink-0">
@@ -438,55 +449,42 @@ export function ExecutiveStoresRankingPanel({
                 </div>
               </div>
 
-              <div className="mt-2.5 grid grid-cols-2 gap-2">
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 p-2.5 tabular-nums">
-                  <div className="text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
-                    {t('tvf.st_col_meats_diff')}
+              <div className="mt-2.5 grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 tabular-nums">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase text-slate-400 dark:text-slate-500">
+                    {t('tvf.st_col_leak_total')}
                   </div>
-                  {st.meatsMeasuredCount > 0 ? (
-                    <>
-                      <div className={`text-sm font-black mt-0.5 ${meatColor}`}>
-                        {fmtSignedUsd(meatCostDiff, 0)}
-                      </div>
-                      <div className="text-[10px] font-bold text-slate-700 dark:text-slate-300">
-                        {fmtSignedNum(st.meatsDiffBags, 1)} {t('tvf.bags_short')} ({fmtSignedNum(st.meatsDiffRawLbs, 0)} {t('tvf.lbs_short')})
-                        {st.meatsDiffPct !== null ? ` · ${fmtSignedNum(st.meatsDiffPct, 1)}%` : ''}
-                      </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {t('tvf.card_pos_short')} {st.meatsTheoBags.toFixed(1)} · {t('tvf.card_actual_short')} {st.meatsPhysicalBags.toFixed(1)}
-                      </div>
-                    </>
+                  {st.allMeasuredItemsCount > 0 ? (
+                    <div className="flex items-baseline gap-1.5 mt-0.5">
+                      <span className={`text-sm font-black ${renderStoreColor(stStatus)}`}>
+                        {fmtSignedUsd(allCostDiff, 0)}
+                      </span>
+                      {stAllEffPct !== null && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {stAllEffPct.toFixed(1)}%
+                        </span>
+                      )}
+                    </div>
                   ) : (
-                    <div className="text-xs font-bold text-slate-400 mt-1">—</div>
+                    <div className="text-xs text-slate-400 mt-0.5">—</div>
                   )}
                 </div>
 
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 p-2.5 tabular-nums">
-                  <div className="text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
-                    {t('tvf.st_col_all_cost_diff')}
+                <div className="text-right">
+                  <div className="text-[10px] font-semibold uppercase text-slate-400 dark:text-slate-500">
+                    {t('tvf.st_col_meats_focus')}
                   </div>
-                  {st.allMeasuredItemsCount > 0 ? (
-                    <>
-                      <div className={`text-sm font-black mt-0.5 ${allColor}`}>
-                        {fmtSignedUsd(allCostDiff, 0)}
-                        {stAllDiffPct !== null && Number.isFinite(stAllDiffPct) && (
-                          <span className="text-[10px] font-bold ml-1">
-                            ({stAllDiffPct > 0 ? '+' : ''}{stAllDiffPct.toFixed(1)}%)
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] font-bold text-slate-700 dark:text-slate-300">
-                        {t('tvf.st_col_efficiency')}: {stAllEffPct !== null ? `${stAllEffPct.toFixed(1)}%` : '—'}
-                      </div>
-                      {st.meatsMeasuredCount > 0 && (
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          {st.asadaRealOzPerTaco !== null ? `${st.asadaRealOzPerTaco.toFixed(2)} ${t('tvf.oz_per_taco_short')} · ` : ''}
-                          {fmtSignedNum(st.meatsEquivTacosDiff, 0)} {t('tvf.tacos_equiv_short')}
-                        </div>
-                      )}
-                    </>
+                  {st.meatsMeasuredCount > 0 ? (
+                    <div className="mt-0.5">
+                      <span className={`text-sm font-black ${renderStoreColor(meatStatus)}`}>
+                        {fmtSignedUsd(meatCostDiff, 0)}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-1">
+                        ({fmtSignedNum(st.meatsDiffRawLbs, 0)} {t('tvf.lbs_short')})
+                      </span>
+                    </div>
                   ) : (
-                    <div className="text-xs font-bold text-slate-400 mt-1">—</div>
+                    <div className="text-xs text-slate-400 mt-0.5">—</div>
                   )}
                 </div>
               </div>
@@ -495,9 +493,9 @@ export function ExecutiveStoresRankingPanel({
         })}
 
         {/* Total Consolidado Móvil */}
-        <div className="bg-slate-100 dark:bg-slate-800/90 border-t-2 border-slate-300 dark:border-slate-700 p-3.5 tabular-nums">
+        <div className="bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 p-3.5 tabular-nums">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-black text-slate-900 dark:text-white">
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
               {isSingleStoreView
                 ? t('tvf.st_total_single_store_row')
                 : isZoneView
@@ -506,83 +504,50 @@ export function ExecutiveStoresRankingPanel({
             </span>
             <span className="text-xs font-black text-slate-900 dark:text-white">{fmtUsd(chainTotals.sales, 0)}</span>
           </div>
-          <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
-            <div>
-              <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
-                {t('tvf.st_col_meats_cost_diff')}
-              </span>
-              <span
-                className={`font-black ${
-                  chainMeatsStatus === 'critical'
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : chainMeatsStatus === 'warning'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : chainMeatsStatus === 'saving'
-                        ? 'text-sky-700 dark:text-sky-400'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                {fmtSignedUsd(chainMeatsCostDiff, 0)} ({Number(chainMeatsDiffPct) > 0 ? '+' : ''}{chainMeatsDiffPct}%)
-              </span>
-            </div>
-            <div className="text-right">
-              <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
-                {t('tvf.st_col_all_cost_diff')}
-              </span>
-              <span
-                className={`font-black ${
-                  chainAllStatus === 'critical'
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : chainAllStatus === 'warning'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : chainAllStatus === 'saving'
-                        ? 'text-sky-700 dark:text-sky-400'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                {fmtSignedUsd(chainAllCostDiff, 0)}
-                {chainEff ? ` · ${chainEff}%` : ''}
-              </span>
-            </div>
+          <div className="mt-1.5 flex items-center justify-between text-xs">
+            <span className="text-slate-600 dark:text-slate-300">
+              {t('tvf.st_col_leak_total')}:{' '}
+              <strong className={renderStoreColor(chainAllStatus)}>{fmtSignedUsd(chainAllCostDiff, 0)}</strong>
+              {chainEff ? ` (${chainEff}%)` : ''}
+            </span>
+            <span className="text-slate-600 dark:text-slate-300">
+              {t('tvf.st_col_meats_focus')}:{' '}
+              <strong className={renderStoreColor(chainMeatsStatus)}>{fmtSignedUsd(chainMeatsCostDiff, 0)}</strong>
+            </span>
           </div>
         </div>
       </div>
 
+      {/* VISTA ESCRITORIO LIMPIA — 5 COLUMNAS ESENCIALES */}
       <div className="hidden md:block print:block overflow-x-auto">
         <table className="w-full text-xs">
           <thead>
-            <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-[11px] font-extrabold uppercase text-slate-600 dark:text-slate-300">
-              <th className="py-3 px-3 text-left">{t('tvf.st_col_store')}</th>
-              <th className="py-3 px-3 text-right">{t('tvf.st_col_sales')}</th>
-              <th className="py-3 px-3 text-center">{t('tvf.st_col_dishes')}</th>
-              <th className="py-3 px-3 text-right">{t('tvf.st_col_meats_theo')}</th>
-              <th className="py-3 px-3 text-right">{t('tvf.st_col_meats_phys')}</th>
-              <th className="py-3 px-3 text-right">{t('tvf.st_col_meats_diff')}</th>
-              <th className="py-3 px-3 text-right">{t('tvf.st_col_meats_cost_diff')}</th>
-              <th className="py-3 px-3 text-center">{t('tvf.st_col_portion_comp')}</th>
-              <th className="py-3 px-3 text-right">{t('tvf.st_col_all_cost_diff')}</th>
-              <th className="py-3 px-3 text-center">{t('tvf.st_col_efficiency')}</th>
-              <th className="py-3 px-3 text-center">{t('tvf.st_col_status')}</th>
+            <tr className="bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <th className="py-3 px-4 text-left">{t('tvf.st_col_store')}</th>
+              <th className="py-3 px-4 text-left">{t('tvf.st_col_food_cost')}</th>
+              <th className="py-3 px-4 text-right">{t('tvf.st_col_leak_total')}</th>
+              <th className="py-3 px-4 text-right">{t('tvf.st_col_meats_focus')}</th>
+              <th className="py-3 px-4 text-right">{t('tvf.st_col_status')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {sortedStores.map((st) => {
               const isActive = String(st.storeId) === selectedStoreId
-              const meatCostDiff = costMode === 'store' ? st.meatsDiffCostStoreUsd : st.meatsDiffCostBodegaUsd
-              const allCostDiff = costMode === 'store' ? st.allDiffCostStoreUsd : st.allDiffCostBodegaUsd
-              const stAllDiffPct = costMode === 'store' ? st.allDiffPct : st.allDiffPctBodega
-              const stAllEffPct = costMode === 'store' ? st.allEfficiencyPct : st.allEfficiencyPctBodega
-              const stStatus =
-                costMode === 'store' || st.status === 'negative_consumption'
-                  ? st.status
-                  : evaluateTvfStatusByPct(
-                      { hasMeasuredSpan: st.allMeasuredItemsCount > 0, diffPct: stAllDiffPct },
-                      statusThresholds
-                    )
+              const meatCostDiff = st.meatsDiffCostStoreUsd
+              const allCostDiff = st.allDiffCostStoreUsd
+              const stAllEffPct = st.allEfficiencyPct
+              const stStatus = st.status
               const meatStatus = evaluateTvfStatusByPct(
-                { hasMeasuredSpan: st.meatsMeasuredCount > 0, diffPct: st.meatsDiffPct, diffUnits: st.meatsDiffBags },
+                { hasMeasuredSpan: st.meatsMeasuredCount > 0, diffPct: st.meatsDiffPct },
                 statusThresholds
               )
+              const stRealFcPct =
+                st.physicalPctOfSales !== undefined
+                  ? st.physicalPctOfSales
+                  : st.netSalesUsd > 0 && st.allMeasuredItemsCount > 0
+                    ? (st.allPhysicalCostStoreUsd / st.netSalesUsd) * 100
+                    : null
+
               return (
                 <tr
                   key={st.storeId}
@@ -591,152 +556,114 @@ export function ExecutiveStoresRankingPanel({
                   }}
                   className={`${isSingleStoreView ? '' : 'cursor-pointer '}transition-colors ${
                     isActive
-                      ? 'bg-amber-50/70 dark:bg-amber-950/25'
-                      : stStatus === 'critical'
-                        ? 'bg-rose-50/25 hover:bg-rose-50/60 dark:bg-rose-950/10 dark:hover:bg-rose-950/25'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      ? 'bg-slate-50 dark:bg-slate-800/60'
+                      : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                   }`}
                 >
-                  <td className="py-3 px-3 font-black text-slate-900 dark:text-white whitespace-nowrap">
-                    <div className="flex items-center gap-1.5">
+                  {/* 1. Sucursal + Ventas */}
+                  <td className="py-3.5 px-4 whitespace-nowrap">
+                    <div className="flex items-center gap-1.5 font-bold text-sm text-slate-900 dark:text-white">
                       <span>{st.storeName}</span>
                       {!isSingleStoreView && (
-                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 print:hidden" />
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 print:hidden" />
                       )}
                     </div>
-                  </td>
-                  <td className="py-3 px-3 text-right whitespace-nowrap">
-                    <div className="font-extrabold text-slate-900 dark:text-white">{fmtUsd(st.netSalesUsd, 0)}</div>
-                    <div className="text-[10px] text-slate-500">
-                      {st.orderCount.toLocaleString('en-US')} {t('tvf.orders_count_fmt')}
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {fmtUsd(st.netSalesUsd, 0)} · {st.orderCount.toLocaleString('en-US')} {t('tvf.orders_count_fmt')}
                     </div>
                   </td>
-                  <td className="py-3 px-3 text-center whitespace-nowrap">
-                    <div className="font-bold text-slate-800 dark:text-slate-200">
-                      🌮 {st.tacosSold.toLocaleString('en-US')} · 🌯 {st.burritosSold.toLocaleString('en-US')} · 🥖 {st.tortasSold.toLocaleString('en-US')}
-                    </div>
-                  </td>
-                  <td className="py-3 px-3 text-right whitespace-nowrap">
-                    <div className="font-bold text-slate-800 dark:text-slate-200">
-                      {st.meatsTheoBags.toFixed(1)} {t('tvf.bags_short')}
-                    </div>
-                    <div className="text-[10px] text-slate-500">
-                      {Math.round(st.meatsTheoRawLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
-                    </div>
-                  </td>
-                  <td className="py-3 px-3 text-right whitespace-nowrap">
-                    {st.meatsMeasuredCount > 0 ? (
-                      <>
-                        <div className="font-extrabold text-slate-900 dark:text-white">
-                          {st.meatsPhysicalBags.toFixed(1)} {t('tvf.bags_short')}
+
+                  {/* 2. Food Cost: Ventas → Real */}
+                  <td className="py-3.5 px-4 whitespace-nowrap tabular-nums">
+                    {stRealFcPct !== null || (st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined) ? (
+                      <div className="space-y-1 max-w-[210px]">
+                        <div className="flex items-baseline gap-1.5 text-xs">
+                          {st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined && (
+                            <span className="text-slate-500 dark:text-slate-400">
+                              {t('tvf.st_fc_ventas_short')} <strong className="text-slate-700 dark:text-slate-300">{st.ventasFoodCostPct.toFixed(1)}%</strong>
+                            </span>
+                          )}
+                          {st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined && stRealFcPct !== null && (
+                            <span className="text-slate-400">→</span>
+                          )}
+                          {stRealFcPct !== null && (
+                            <span className={`font-black ${renderStoreColor(stStatus)}`}>
+                              {t('tvf.st_fc_real_short')} {stRealFcPct.toFixed(1)}%
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[10px] text-slate-500">
-                          {Math.round(st.meatsPhysicalRawLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 text-right whitespace-nowrap">
-                    {st.meatsMeasuredCount > 0 ? (
-                      <>
-                        <div
-                          className={`font-extrabold ${
-                            meatStatus === 'critical'
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : meatStatus === 'warning'
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : meatStatus === 'saving'
-                                  ? 'text-sky-600 dark:text-sky-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                          }`}
-                        >
-                          {fmtSignedNum(st.meatsDiffBags, 1)} {t('tvf.bags_short')}
-                        </div>
-                        <div className="text-[10px] text-slate-500">
-                          {fmtSignedNum(st.meatsDiffRawLbs, 0)} {t('tvf.lbs_short')}{' '}
-                          {st.meatsDiffPct !== null ? `(${fmtSignedNum(st.meatsDiffPct, 1)}%)` : ''}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 text-right whitespace-nowrap">
-                    {st.meatsMeasuredCount > 0 ? (
-                      <div
-                        className={`font-black ${
-                          meatStatus === 'critical'
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : meatStatus === 'warning'
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : meatStatus === 'saving'
-                                ? 'text-sky-600 dark:text-sky-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
-                        }`}
-                      >
-                        {fmtSignedUsd(meatCostDiff, 0)}
+                        {stRealFcPct !== null && (
+                          <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                stStatus === 'critical'
+                                  ? 'bg-rose-500'
+                                  : stStatus === 'warning'
+                                    ? 'bg-amber-500'
+                                    : 'bg-slate-400 dark:bg-slate-500'
+                              }`}
+                              style={{ width: `${Math.min(100, Math.max(8, (stRealFcPct / 50) * 100))}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <span className="text-slate-400">—</span>
                     )}
                   </td>
-                  <td className="py-3 px-3 text-center whitespace-nowrap">
-                    {st.meatsMeasuredCount > 0 ? (
-                      <>
-                        {st.asadaRealOzPerTaco !== null && (
-                          <div
-                            className={`font-bold ${
-                              st.asadaRealOzPerTaco >
-                              CALIBRATED_PROTEIN_SPECS.asada.tacoOz + CALIBRATED_PROTEIN_SPECS.asada.tacoToleranceOz
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-slate-800 dark:text-slate-200'
-                            }`}
-                            title={`${CALIBRATED_PROTEIN_SPECS.asada.displayNameEs}: ${CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(2)} oz (${CALIBRATED_PROTEIN_SPECS.asada.scoopStampSmall})`}
-                          >
-                            {st.asadaRealOzPerTaco.toFixed(2)} {t('tvf.oz_per_taco_short')}
-                          </div>
-                        )}
-                        <div className="text-[10px] text-slate-500">
-                          {fmtSignedNum(st.meatsEquivTacosDiff, 0)} {t('tvf.tacos_equiv_short')}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 text-right whitespace-nowrap">
+
+                  {/* 3. Fuga / Ahorro Total */}
+                  <td className="py-3.5 px-4 text-right whitespace-nowrap tabular-nums">
                     {st.allMeasuredItemsCount > 0 ? (
                       <>
-                        <div
-                          className={`font-black ${
-                            stStatus === 'critical'
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : stStatus === 'warning'
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : stStatus === 'saving'
-                                  ? 'text-sky-600 dark:text-sky-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                          }`}
-                        >
+                        <div className={`text-sm font-black ${renderStoreColor(stStatus)}`}>
                           {fmtSignedUsd(allCostDiff, 0)}
                         </div>
-                        {stAllDiffPct !== null && Number.isFinite(stAllDiffPct) && (
-                          <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
-                            ({stAllDiffPct > 0 ? '+' : ''}
-                            {stAllDiffPct.toFixed(1)}%)
-                          </div>
-                        )}
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {t('tvf.st_col_efficiency')}: {stAllEffPct !== null ? `${stAllEffPct.toFixed(1)}%` : '—'}
+                        </div>
                       </>
                     ) : (
                       <span className="text-slate-400">—</span>
                     )}
                   </td>
-                  <td className="py-3 px-3 text-center font-extrabold text-slate-800 dark:text-slate-200">
-                    {stAllEffPct !== null ? `${stAllEffPct.toFixed(1)}%` : '—'}
+
+                  {/* 4. Carnes (Lbs y $) */}
+                  <td className="py-3.5 px-4 text-right whitespace-nowrap tabular-nums">
+                    {st.meatsMeasuredCount > 0 ? (
+                      <>
+                        <div className={`font-bold ${renderStoreColor(meatStatus)}`}>
+                          {fmtSignedUsd(meatCostDiff, 0)}{' '}
+                          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                            ({fmtSignedNum(st.meatsDiffRawLbs, 0)} {t('tvf.lbs_short')})
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {Math.round(st.meatsTheoRawLbs).toLocaleString('en-US')} → {Math.round(st.meatsPhysicalRawLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
+                          {st.asadaRealOzPerTaco !== null && (
+                            <>
+                              {' · '}
+                              <span
+                                className={
+                                  st.asadaRealOzPerTaco >
+                                  CALIBRATED_PROTEIN_SPECS.asada.tacoOz + CALIBRATED_PROTEIN_SPECS.asada.tacoToleranceOz
+                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                    : ''
+                                }
+                              >
+                                {st.asadaRealOzPerTaco.toFixed(2)} {t('tvf.oz_per_taco_short')}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
                   </td>
-                  <td className="py-3 px-3 text-center whitespace-nowrap">
+
+                  {/* 5. Estado */}
+                  <td className="py-3.5 px-4 text-right whitespace-nowrap">
                     <StatusPill status={stStatus} />
                   </td>
                 </tr>
@@ -744,85 +671,55 @@ export function ExecutiveStoresRankingPanel({
             })}
           </tbody>
           <tfoot>
-            <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white border-t-2 border-slate-300 dark:border-slate-700 font-black text-xs">
-              <td className="py-3.5 px-3">
-                {isSingleStoreView
-                  ? t('tvf.st_total_single_store_row')
-                  : isZoneView
-                    ? t('tvf.st_total_zone_row').replace('{n}', String(storeRows.length))
-                    : t('tvf.st_total_chain_row')}
-              </td>
-              <td className="py-3.5 px-3 text-right">{fmtUsd(chainTotals.sales, 0)}</td>
-              <td className="py-3.5 px-3 text-center">
-                🌮 {chainTotals.tacos.toLocaleString('en-US')} · 🌯 {chainTotals.burritos.toLocaleString('en-US')} · 🥖 {chainTotals.tortas.toLocaleString('en-US')}
-              </td>
-              <td className="py-3.5 px-3 text-right">
-                {chainTotals.meatsTheoBags.toFixed(1)} {t('tvf.bags_short')}
-                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                  {Math.round(chainTotals.meatsTheoLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
+            <tr className="bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-700 font-bold text-xs tabular-nums">
+              <td className="py-3.5 px-4">
+                <div>
+                  {isSingleStoreView
+                    ? t('tvf.st_total_single_store_row')
+                    : isZoneView
+                      ? t('tvf.st_total_zone_row').replace('{n}', String(storeRows.length))
+                      : t('tvf.st_total_chain_row')}
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {fmtUsd(chainTotals.sales, 0)} · {chainTotals.orders.toLocaleString('en-US')} {t('tvf.orders_count_fmt')}
                 </div>
               </td>
-              <td className="py-3.5 px-3 text-right">
-                {chainTotals.meatsPhysBags.toFixed(1)} {t('tvf.bags_short')}
-                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                  {Math.round(chainTotals.meatsPhysLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
+              <td className="py-3.5 px-4">
+                {chainVentasFoodCostPct !== null && chainVentasFoodCostPct !== undefined && (
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {t('tvf.st_fc_ventas_short')} <strong className="text-slate-800 dark:text-slate-200">{chainVentasFoodCostPct.toFixed(1)}%</strong> →{' '}
+                  </span>
+                )}
+                {displayChainPhysPct !== null && (
+                  <span className={`font-black ${renderStoreColor(chainAllStatus)}`}>
+                    {t('tvf.st_fc_real_short')} {displayChainPhysPct.toFixed(1)}%
+                  </span>
+                )}
+              </td>
+              <td className="py-3.5 px-4 text-right">
+                <div className={`text-sm font-black ${renderStoreColor(chainAllStatus)}`}>
+                  {fmtSignedUsd(chainAllCostDiff, 0)}
                 </div>
-              </td>
-              <td
-                className={`py-3.5 px-3 text-right ${
-                  chainMeatsStatus === 'critical'
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : chainMeatsStatus === 'warning'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : chainMeatsStatus === 'saving'
-                        ? 'text-sky-700 dark:text-sky-400'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                {fmtSignedNum(chainMeatsDiffBags, 1)} {t('tvf.bags_short')}
-                <div className="text-[10px] font-semibold">
-                  {fmtSignedNum(chainMeatsDiffLbs, 0)} {t('tvf.lbs_short')} ({Number(chainMeatsDiffPct) > 0 ? '+' : ''}{chainMeatsDiffPct}%)
-                </div>
-              </td>
-              <td
-                className={`py-3.5 px-3 text-right ${
-                  chainMeatsStatus === 'critical'
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : chainMeatsStatus === 'warning'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : chainMeatsStatus === 'saving'
-                        ? 'text-sky-700 dark:text-sky-400'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                {fmtSignedUsd(chainMeatsCostDiff, 0)}
-              </td>
-              <td className="py-3.5 px-3 text-center text-slate-700 dark:text-slate-300">
-                {fmtSignedNum(chainTotals.meatsEquivTacos, 0)} {t('tvf.tacos_equiv_short')}
-              </td>
-              <td
-                className={`py-3.5 px-3 text-right ${
-                  chainAllStatus === 'critical'
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : chainAllStatus === 'warning'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : chainAllStatus === 'saving'
-                        ? 'text-sky-700 dark:text-sky-400'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                <div>{fmtSignedUsd(chainAllCostDiff, 0)}</div>
-                {chainAllDiffPctNum !== null && Number.isFinite(chainAllDiffPctNum) && (
-                  <div className="text-[10px] font-semibold opacity-90">
-                    ({chainAllDiffPctNum > 0 ? '+' : ''}
-                    {chainAllDiffPctNum.toFixed(1)}%)
+                {chainEff && (
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {t('tvf.st_col_efficiency')}: {chainEff}%
                   </div>
                 )}
               </td>
-              <td className="py-3.5 px-3 text-center text-emerald-700 dark:text-emerald-400">
-                {chainEff ? `${chainEff}%` : '—'}
+              <td className="py-3.5 px-4 text-right">
+                <div className={`font-black ${renderStoreColor(chainMeatsStatus)}`}>
+                  {fmtSignedUsd(chainMeatsCostDiff, 0)}{' '}
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    ({fmtSignedNum(chainMeatsDiffLbs, 0)} {t('tvf.lbs_short')})
+                  </span>
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {Math.round(chainTotals.meatsTheoLbs).toLocaleString('en-US')} → {Math.round(chainTotals.meatsPhysLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
+                </div>
               </td>
-              <td className="py-3.5 px-3"></td>
+              <td className="py-3.5 px-4 text-right">
+                <StatusPill status={chainAllStatus} />
+              </td>
             </tr>
           </tfoot>
         </table>
