@@ -7,7 +7,7 @@
  * @businessRules
  *   - **Cero Excusas — Política Progresiva de Strikes (Ventana Móvil de 180 Días por `employee_key`)**:
  *     1. `offense_number = 1` (`strike_1_warning`): **1ª Amonestación Escrita Obligatoria + Re-calibración Presencial en Báscula**
- *        (`1.5 oz` taco estándar / `6.0 oz` burrito).
+ *        (peso real cocido calibrado por proteína vía `getProteinScoopSpec`: cuchara `1.5 fl oz` = `1.0–1.4 oz` taco / cuchara `6 fl oz` = `4.2–5.1 oz` burrito).
  *     2. `offense_number = 2` (`strike_2_final_suspension`): **2ª Reincidencia: Acta Administrativa Final + Suspensión sin Goce
  *        (Advertencia Previa a Baja)**. Escala de inmediato a Supervisor Regional + Directiva Ejecutiva (`DEFAULT_LEADERSHIP_CC`).
  *     3. `offense_number >= 3` (`strike_3_expulsion`): **3ª Reincidencia: EXPULSIÓN / BAJA DEFINITIVA OBLIGATORIA POR REINCIDENCIA**
@@ -39,9 +39,36 @@ import { resolveAppBaseUrl } from '@/lib/basecamp-todo-email'
 import { escapeHtmlSafe, validateEmployeeViolationEmail } from '@/lib/break-violations-policy'
 import { formatSignedUSD } from '@/lib/inventory/food-cost-sales-resolver'
 import { normalizeCorporateEmail, validateTestToEmail } from '@/lib/inventory/portion-control-alerts'
+import { DEFAULT_PROTEIN_SCOOP_SPEC, getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 
-export const TACO_TARGET_COOKED_OZ = 1.5
-export const BURRITO_TARGET_COOKED_OZ = 6.0
+/** Referencia base (Carne Asada). Para cálculos exactos por carne usar `getProteinScoopSpec(meatKey)`. */
+export const TACO_TARGET_COOKED_OZ = DEFAULT_PROTEIN_SCOOP_SPEC.tacoOz
+export const BURRITO_TARGET_COOKED_OZ = DEFAULT_PROTEIN_SCOOP_SPEC.burritoOz
+
+/** Evalúa un pesaje de auditoría en báscula contra la meta y tolerancia calibrada de cada proteína. */
+export function evaluateProteinScaleAuditSample(params: {
+  meatKeyOrId?: string | null
+  sampledTacosAvgOz: number
+  sampledBurritosAvgOz: number
+}) {
+  const spec = getProteinScoopSpec(params.meatKeyOrId)
+  const tacoExcessOz = Math.round((params.sampledTacosAvgOz - spec.tacoOz) * 100) / 100
+  const burritoExcessOz = Math.round((params.sampledBurritosAvgOz - spec.burritoOz) * 100) / 100
+  const tacoOverTolerance = tacoExcessOz > spec.tacoToleranceOz
+  const burritoOverTolerance = burritoExcessOz > spec.burritoToleranceOz
+  return {
+    spec,
+    tacoTargetOz: spec.tacoOz,
+    burritoTargetOz: spec.burritoOz,
+    tacoToleranceOz: spec.tacoToleranceOz,
+    burritoToleranceOz: spec.burritoToleranceOz,
+    tacoExcessOz,
+    burritoExcessOz,
+    tacoOverTolerance,
+    burritoOverTolerance,
+    isWithinTolerance: !tacoOverTolerance && !burritoOverTolerance,
+  }
+}
 export const STRIKE_LOOKBACK_DAYS = 180
 export const MANAGER_SLA_HOURS = 24
 export const HR_MANDATORY_EXPULSION_EMAIL = 'stephany@cingularhr.com'
@@ -249,7 +276,10 @@ export function normalizeDisciplinaryRole(rawRole: unknown): DisciplinaryEmploye
 /**
  * Determina el nivel progresivo de Strike y el estado de expulsión a partir del conteo previo en 180 días.
  */
-export function computeProgressiveStrikeStage(priorStrikesCount: number): {
+export function computeProgressiveStrikeStage(
+  priorStrikesCount: number,
+  proteinOrId?: string | null
+): {
   offenseNumber: number
   disciplinaryStage: DisciplinaryStage
   expulsionStatus: ExpulsionStatus
@@ -260,12 +290,19 @@ export function computeProgressiveStrikeStage(priorStrikesCount: number): {
   const offenseNumber = safePrior + 1
 
   if (offenseNumber === 1) {
+    const spec = proteinOrId ? getProteinScoopSpec(proteinOrId) : null
+    const targetEs = spec
+      ? `${spec.displayNameEs}: ${spec.tacoOz.toFixed(2)} oz / ${spec.burritoOz.toFixed(2)} oz`
+      : 'cuchara 1.5 fl oz / 6 fl oz calibrada por proteína'
+    const targetEn = spec
+      ? `${spec.displayNameEn}: ${spec.tacoOz.toFixed(2)} oz / ${spec.burritoOz.toFixed(2)} oz`
+      : 'calibrated 1.5 fl oz / 6 fl oz protein scoops'
     return {
       offenseNumber: 1,
       disciplinaryStage: 'strike_1_warning',
       expulsionStatus: 'not_applicable',
-      stageTitleEs: '1ª Amonestación Escrita Obligatoria + Re-calibración en Báscula (1.5 oz / 6.0 oz)',
-      stageTitleEn: 'Strike 1: Mandatory Written Warning + Scale Recalibration (1.5 oz / 6.0 oz)',
+      stageTitleEs: `1ª Amonestación Escrita Obligatoria + Re-calibración en Báscula (${targetEs})`,
+      stageTitleEn: `Strike 1: Mandatory Written Warning + Scale Recalibration (${targetEn})`,
     }
   }
 
@@ -504,6 +541,7 @@ export function buildStrikeEscalationEmailHtml(params: {
   isTest?: boolean
 }): { subject: string; html: string } {
   const { action, contacts, periodStart, periodEnd, isTest = false } = params
+  const spec = getProteinScoopSpec(action.meat_key || action.meat_name)
   const isExpulsion = action.disciplinary_stage === 'strike_3_expulsion'
   const isStrike2 = action.disciplinary_stage === 'strike_2_final_suspension'
 
@@ -576,8 +614,8 @@ export function buildStrikeEscalationEmailHtml(params: {
                 <tr>
                   <td style="font-weight:700;color:#334155;border-top:1px solid #E2E8F0;">Auditoría Real en Báscula</td>
                   <td style="border-top:1px solid #E2E8F0;color:#0F172A;">
-                    5 Tacos prom: <strong>${Number(action.sampled_tacos_avg_oz).toFixed(2)} oz</strong> (meta oficial <strong>1.50 oz</strong>) ·
-                    3 Burritos prom: <strong>${Number(action.sampled_burritos_avg_oz).toFixed(2)} oz</strong> (meta oficial <strong>6.00 oz</strong>)
+                    5 Tacos prom: <strong>${Number(action.sampled_tacos_avg_oz).toFixed(2)} oz</strong> (cuchara ${spec.scoopStampSmall} · meta oficial <strong>${spec.tacoOz.toFixed(2)} oz</strong>, tol. +${spec.tacoToleranceOz.toFixed(2)} oz) ·
+                    3 Burritos prom: <strong>${Number(action.sampled_burritos_avg_oz).toFixed(2)} oz</strong> (cuchara ${spec.scoopStampLarge} · meta oficial <strong>${spec.burritoOz.toFixed(2)} oz</strong>, tol. +${spec.burritoToleranceOz.toFixed(2)} oz)
                   </td>
                 </tr>
                 <tr style="background:#F8FAFC;">
@@ -623,6 +661,7 @@ export function buildEmployeePortionStrikeEmailHtml(params: {
   isTest?: boolean
 }): { subject: string; html: string } {
   const { action, contacts, isTest = false } = params
+  const spec = getProteinScoopSpec(action.meat_key || action.meat_name)
   const isExpulsion = action.disciplinary_stage === 'strike_3_expulsion'
   const isStrike2 = action.disciplinary_stage === 'strike_2_final_suspension'
 
@@ -658,8 +697,8 @@ export function buildEmployeePortionStrikeEmailHtml(params: {
 
       <div style="background:#FEF2F2;border-left:4px solid #DC2626;padding:14px 16px;border-radius:8px;margin:18px 0;font-size:13px;line-height:1.65;">
         <strong>Resultado de Auditoría Presencial en Báscula:</strong><br/>
-        • Promedio medido en 5 Tacos: <strong>${Number(action.sampled_tacos_avg_oz).toFixed(2)} oz</strong> (Estándar obligatorio: <strong>1.50 oz cocidas</strong>)<br/>
-        • Promedio medido en 3 Burritos: <strong>${Number(action.sampled_burritos_avg_oz).toFixed(2)} oz</strong> (Estándar obligatorio: <strong>6.00 oz cocidas</strong>)<br/>
+        • Promedio medido en 5 Tacos: <strong>${Number(action.sampled_tacos_avg_oz).toFixed(2)} oz</strong> (Estándar obligatorio ${escapeHtmlSafe(spec.displayNameEs)}: cuchara ${spec.scoopStampSmall} = <strong>${spec.tacoOz.toFixed(2)} oz cocidas</strong>, tol. +${spec.tacoToleranceOz.toFixed(2)} oz)<br/>
+        • Promedio medido en 3 Burritos: <strong>${Number(action.sampled_burritos_avg_oz).toFixed(2)} oz</strong> (Estándar obligatorio ${escapeHtmlSafe(spec.displayNameEs)}: cuchara ${spec.scoopStampLarge} = <strong>${spec.burritoOz.toFixed(2)} oz cocidas</strong>, tol. +${spec.burritoToleranceOz.toFixed(2)} oz)<br/>
         • Compromiso / Medida Correctiva: <strong>${escapeHtmlSafe(action.mandatory_commitment)}</strong>
       </div>
 
@@ -804,7 +843,7 @@ export async function recordMandatoryPortionCorrectionAndStrike(
   }
 
   const priorStrikesCount = priorIds.size
-  const stageInfo = computeProgressiveStrikeStage(priorStrikesCount)
+  const stageInfo = computeProgressiveStrikeStage(priorStrikesCount, alertRow.meat_key || alertRow.meat_name)
   const nowIso = new Date().toISOString()
 
   const insertPayload = {

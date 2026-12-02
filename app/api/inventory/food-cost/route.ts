@@ -48,11 +48,13 @@
  *        asignan el volumen líquido neto sin hielo (`14 oz` / `20 oz` / `128 oz`) con la mezcla empírica real de 116 días
  *        (`001W Horchata 51.6%`, `003W Jamaica 23.3%`, `004W Piña 15.4%`, `002W Tamarindo 9.7%`), manteniendo sabores
  *        específicos (`Jamaica`/`Piña`/`Tamarindo` o `Drive Thru`/`Delivery`) 1:1 en su sabor exacto.
- *     2) `Taco Plate` con `Double Meat` (`+1.5 oz` × 3 = `+4.5 oz`) y/o `Carne Dorada` (`+0.4 oz` × 3 = `+1.2 oz`).
+ *     2) `Taco Plate` con `Double Meat` (`+spec.tacoOz` × 3) y/o `Carne Dorada` (`+spec.doradaDeltaOz` × 3) por proteína vía `getProteinScoopSpec`.
  *     3) Modificador `No Queso Fresco` (`88c87efd...`) descuenta `-1 pza` de `029W` en platillos con `029W`.
  *   - [2026-11-30] Regla `Burrito Partido en Dos` / `Cut in Half`: en todos los Burritos, sustituye el aluminio
  *     `721PR` (`c037c42a...`) de la receta base por papel WAX `EL1254` (`1×` For Here, `2×` To Go/Drive Thru/Delivery)
  *     usando el helper compartido en `lib/inventory/recipe-channels.ts`, sin doble cobro ni doble conteo de WAX.
+ *   - [2026-12-01] Calibración de cucharas reales en báscula (`lib/inventory/scoop-weights.ts`): Half Meat legacy y
+ *     `Taco Plate` (`Double Meat` / `Carne Dorada`) resuelven el peso cocido calibrado por proteína vía `getProteinScoopSpec`.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getProductMix } from '@/lib/toast-pmix'
@@ -68,6 +70,7 @@ import {
     PARTY_TRAY_CATERING_BOX_ITEM_ID,
 } from '@/lib/inventory/delivery-catering-boxes-cogs'
 import { ACTIVE_PROTEIN_IDS, detectNonGrillSideProteinKind, parseProteinAllocation } from '@/lib/inventory/meat-allocation'
+import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import {
     applyBurritoCutInHalfFoilReduction,
     computeBurritoCutInHalfContext,
@@ -793,15 +796,36 @@ async function computeFoodCostReport(params: {
                     if (primaryMeatIng) {
                         const deltaRecipe = { ingredients: [] as any[] }
                         const portionsToRemove = halfModsFound.length * 0.5
+                        const primarySpec = getProteinScoopSpec(primaryMeatIng.inventory_item_id)
+                        const isPrimaryLb = String(primaryMeatIng.unit || '').trim().toLowerCase() === 'lb'
+                        const primaryQtyOz = isPrimaryLb
+                            ? Number(primaryMeatIng.quantity || 0) * 16
+                            : Number(primaryMeatIng.quantity || 0)
+                        const isWeighedLbDish = primaryQtyOz > primarySpec.meatOnlyOz * 1.25
+                        const isSmallScoopDish = primaryQtyOz <= Math.max(primarySpec.tacoOz * 1.4, 2.0)
+                        const isDoubleLargeDish = !isWeighedLbDish && primaryQtyOz >= primarySpec.burritoOz * 1.75
+
                         deltaRecipe.ingredients.push({
                             ...primaryMeatIng,
                             quantity: -(primaryMeatIng.quantity * portionsToRemove)
                         })
 
                         halfModsFound.forEach((modGuid: string) => {
+                            const subProteinId = halfMapping[modGuid]
+                            const subSpec = getProteinScoopSpec(subProteinId)
+                            const subHalfQty = isWeighedLbDish
+                                ? primaryMeatIng.quantity * 0.5
+                                : (() => {
+                                    const subBaseOz = isSmallScoopDish
+                                        ? subSpec.tacoOz
+                                        : isDoubleLargeDish
+                                            ? subSpec.meatOnlyOz
+                                            : subSpec.burritoOz
+                                    return isPrimaryLb ? (subBaseOz * 0.5) / 16 : subBaseOz * 0.5
+                                })()
                             deltaRecipe.ingredients.push({
-                                inventory_item_id: halfMapping[modGuid],
-                                quantity: primaryMeatIng.quantity * 0.5,
+                                inventory_item_id: subProteinId,
+                                quantity: subHalfQty,
                                 unit: primaryMeatIng.unit,
                                 type: primaryMeatIng.type
                             })
@@ -836,10 +860,11 @@ async function computeFoodCostReport(params: {
             let resolvedSubTacoUnits = 0
             const resolvedSubTacoByNormName = new Map<string, number>()
 
-            // Taco Plate + Double Meat (+1.5 oz en los 3 sub-tacos = +4.5 oz) y Carne Dorada (+0.4 oz en los 3 sub-tacos = +1.2 oz)
+            // Taco Plate + Double Meat (+spec.tacoOz en los 3 sub-tacos) y Carne Dorada (+spec.doradaDeltaOz en los 3 sub-tacos)
             const isTacoPlateRow = /^\s*taco\s*plate\b/i.test(item.name)
             const normItemNameForMods = normalizeMenuLookupKey(item.name)
-            let tacoPlateExtraOzPerSubTaco = 0
+            let tacoPlateDoubleShare = 0
+            let tacoPlateDoradaShare = 0
             if (!skipModCostCalculation && isTacoPlateRow && item.quantity > 0) {
                 const rawModGuids: string[] = Array.isArray(item.modifier_guids) ? item.modifier_guids : []
                 const hasDoubleInName = /\b(?:double|doble|extra)\s*(?:meat|carne)\b/.test(normItemNameForMods)
@@ -848,7 +873,7 @@ async function computeFoodCostReport(params: {
                     const mn = normalizeMenuLookupKey(menuItemNameByGuid.get(g) || '')
                     return /^(?:double|doble|extra)\s*(?:meat|carne)\b/.test(mn) ? acc + 1 : acc
                 }, 0)
-                const doubleShare = hasDoubleInName ? 1 : Math.min(item.quantity, doubleModCount) / item.quantity
+                tacoPlateDoubleShare = hasDoubleInName ? 1 : Math.min(item.quantity, doubleModCount) / item.quantity
 
                 const hasDoradaInName = /\bcarne\s*dorada\b/.test(normItemNameForMods)
                 const doradaModCount = rawModGuids.reduce((acc, g) => {
@@ -856,18 +881,19 @@ async function computeFoodCostReport(params: {
                     const mn = normalizeMenuLookupKey(menuItemNameByGuid.get(g) || '')
                     return /\bcarne\s*dorada\b/.test(mn) ? acc + 1 : acc
                 }, 0)
-                const doradaShare = hasDoradaInName ? 1 : Math.min(item.quantity, doradaModCount) / item.quantity
-
-                tacoPlateExtraOzPerSubTaco = 1.5 * doubleShare + 0.4 * doradaShare
+                tacoPlateDoradaShare = hasDoradaInName ? 1 : Math.min(item.quantity, doradaModCount) / item.quantity
             }
             const applyTacoPlateSubTacoMeatAddons = (subRecipe: Recipe): Recipe => {
-                if (tacoPlateExtraOzPerSubTaco <= 1e-6) return subRecipe
+                if (tacoPlateDoubleShare <= 1e-6 && tacoPlateDoradaShare <= 1e-6) return subRecipe
                 return {
                     ...subRecipe,
                     ingredients: subRecipe.ingredients.map((ing) => {
                         if (!activeProteinIds.has(ing.inventory_item_id)) return ing
+                        const spec = getProteinScoopSpec(ing.inventory_item_id)
+                        const extraOz =
+                            spec.tacoOz * tacoPlateDoubleShare + spec.doradaDeltaOz * tacoPlateDoradaShare
                         const isLb = String(ing.unit || '').trim().toLowerCase() === 'lb'
-                        const delta = isLb ? tacoPlateExtraOzPerSubTaco / 16 : tacoPlateExtraOzPerSubTaco
+                        const delta = isLb ? extraOz / 16 : extraOz
                         return { ...ing, quantity: Number(ing.quantity || 0) + delta }
                     }),
                 }

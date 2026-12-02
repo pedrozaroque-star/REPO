@@ -6,7 +6,7 @@
  * @businessRules
  *   - **Cobertura Total de Platillos Vendidos en Toast POS (10 Familias)**:
  *     1. Tacos y Taco Plates (sumando exactamente los 3 sub-tacos reales de cada Taco Plate).
- *     2. Burritos (Regular, Super, Meat Only 12 oz y Burritos de Desayuno).
+ *     2. Burritos (Regular, Super, Meat Only 2 × cuchara 6 fl oz y Burritos de Desayuno).
  *     3. Quesadillas (Regular, Super Quesadilla y Quesadilla de Queso).
  *     4. Mulitas (Regular y Super Mulita).
  *     5. Sopes (de carne y de frijol).
@@ -19,8 +19,9 @@
  *     * Excluye uniformes (camisas, chamarras, gorras) y químicos/papelería de limpieza.
  *     * Normaliza `Papelito Para Torta` a costo por pieza individual (`purchase_unit_cost / 60 = $0.48/pza`),
  *       ya que en Orden Diaria y recetas se contabiliza por hoja/pieza y no por paquete de 60.
- *     * Para las 8 proteínas activas aplica `MEAT_COOKING_YIELDS` calibrados (`Asada 61.5%`, `Pastor 53.0%`,
- *       `Pollo 57.5%`, `Cabeza 78.5%`, `Lengua 92.5%`, `Chorizo 67.0%`, `Carnitas/Buche 100%`) y pesos de bolsa vigentes.
+ *     * Para las 8 proteínas activas aplica `inventory_items.yield_percent` vivo con fallback en `CALIBRATED_PROTEIN_SPECS`
+ *       (`Asada 51.88%`, `Pollo 66.25%`, `Pastor 60.0%`, `Cabeza 100.0%`, `Lengua 90.0%`, `Carnitas 70.0%`,
+ *       `Buche 71.67%`, `Chorizo 55.0%`) y pesos calibrados por cuchara (`lib/inventory/scoop-weights.ts`).
  *     * Para insumos de salsabar/autoservicio sin botón unitario en caja (`isHistoricalMassBalanceItem`),
  *       compara contra la mediana histórica propia de cada sucursal por cada $1,000 USD de venta neta
  *       y los identifica con transparencia como `'salsabar_benchmark'`.
@@ -62,11 +63,15 @@
  *     margen simétrico puro `±1.0%` para `En Regla` (`-1.0% a +1.0%`), `< -1.0%` `Ahorro a Favor`,
  *     `+1.1% a +5.0%` `Atención` y `> +5.0%` `Exceso Crítico` aplicado de forma uniforme a productos,
  *     tarjetas de sucursales y ranking de 15 tiendas (sin pisos ocultos en USD).
+ *   - [2026-12-01] Calibración en báscula digital vía `calcProteinPortionMetrics` / `getProteinScoopSpec`
+ *     (`lib/inventory/scoop-weights.ts`): porciones reales, equivalencias en tacos/burritos, `tacoTargetOz`,
+ *     `burritoTargetOz` y `comparisonNoteEs/En` usan los pesos objetivos exactos de cada proteína.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getProductMix } from '@/lib/toast-pmix'
 import { calculateDailyOrderConsumption } from '@/lib/inventory/daily-order-consumption-engine'
+import { calcProteinPortionMetrics, getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import {
   ACTIVE_PROTEIN_IDS,
   MEAT_COOKING_YIELDS,
@@ -250,6 +255,8 @@ export interface ExecutiveProductComparisonRow {
   equivBurritos6Oz: number | null
   realAvgOzPerTaco: number | null
   realAvgOzPerBurrito: number | null
+  tacoTargetOz?: number | null
+  burritoTargetOz?: number | null
   comparisonNoteEs: string
   comparisonNoteEn: string
   status: VarianceHealthStatus
@@ -894,7 +901,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     unit_type: i.unit_type,
     unit_measure: i.unit_measure,
     quantity_per_unit: Number(i.quantity_per_unit || 1),
-    yield_percent: Number(i.yield_percent || 100),
+    yield_percent: i.yield_percent != null && Number(i.yield_percent) > 0 ? Number(i.yield_percent) : null,
   }))
 
   const engineRecipes = catalog.recipes.map((r: any) => ({
@@ -1862,9 +1869,14 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         const bagLbs = refBagLbs
         const physCookedOz = physUsed * bagLbs * yieldRatio * 16
         const theoCookedOz = stSpanCookedLbs * 16
-        stEquivTacosDiff = Math.round((physCookedOz - theoCookedOz) / 1.5)
-        if (theoCookedOz > 1.5) {
-          stRealOzPerTaco = round2(1.5 * (physCookedOz / theoCookedOz))
+        const pm = calcProteinPortionMetrics({
+          proteinOrId: proteinKey,
+          physCookedOz,
+          theoCookedOz,
+        })
+        stEquivTacosDiff = Math.round(pm.equivTacos)
+        if (theoCookedOz > pm.tacoTargetOz) {
+          stRealOzPerTaco = pm.actualAvgOzPerTaco
         }
       }
 
@@ -2010,18 +2022,26 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     let realAvgOzPerTaco: number | null = null
     let realAvgOzPerBurrito: number | null = null
     let physCookedLbsEquiv: number | null = null
+    const proteinScoopSpec = proteinKey ? getProteinScoopSpec(proteinKey) : null
+    const tacoTargetOz: number | null = proteinScoopSpec ? proteinScoopSpec.tacoOz : null
+    const burritoTargetOz: number | null = proteinScoopSpec ? proteinScoopSpec.burritoOz : null
 
     if (proteinKey && hasMeasured) {
       const bagLbs = refBagLbs
-      physCookedLbsEquiv = round2(selPhysSpanUnits * bagLbs * yieldRatio)
-      const physCookedOz = physCookedLbsEquiv * 16
+      const exactPhysCookedLbs = selPhysSpanUnits * bagLbs * yieldRatio
+      physCookedLbsEquiv = round2(exactPhysCookedLbs)
+      const physCookedOz = exactPhysCookedLbs * 16
       const theoCookedOz = selTheoSpanCookedLbs * 16
-      const diffCookedOz = physCookedOz - theoCookedOz
-      equivTacos15Oz = Math.round(diffCookedOz / 1.5)
-      equivBurritos6Oz = Math.round(diffCookedOz / 6.0)
-      if (theoCookedOz > 1.5) {
-        realAvgOzPerTaco = round2(1.5 * (physCookedOz / theoCookedOz))
-        realAvgOzPerBurrito = round2(6.0 * (physCookedOz / theoCookedOz))
+      const pm = calcProteinPortionMetrics({
+        proteinOrId: proteinKey,
+        physCookedOz,
+        theoCookedOz,
+      })
+      equivTacos15Oz = Math.round(pm.equivTacos)
+      equivBurritos6Oz = Math.round(pm.equivBurritos)
+      if (theoCookedOz > pm.tacoTargetOz) {
+        realAvgOzPerTaco = pm.actualAvgOzPerTaco
+        realAvgOzPerBurrito = pm.actualAvgOzPerBurrito
       }
     }
 
@@ -2037,10 +2057,12 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     let comparisonNoteEn = 'Missing second physical count in period'
 
     if (hasMeasured) {
-      if (proteinKey && realAvgOzPerTaco !== null && equivTacos15Oz !== null) {
+      if (proteinKey && proteinScoopSpec && realAvgOzPerTaco !== null && equivTacos15Oz !== null) {
         const signTacos = equivTacos15Oz >= 0 ? `+${equivTacos15Oz.toLocaleString('en-US')}` : equivTacos15Oz.toLocaleString('en-US')
-        comparisonNoteEs = `Porción real: ${realAvgOzPerTaco.toFixed(2)} oz/taco (meta 1.50 oz) · ${realAvgOzPerBurrito?.toFixed(2)} oz/burrito (meta 6.00 oz) · Equiv. ${signTacos} tacos`
-        comparisonNoteEn = `Actual portion: ${realAvgOzPerTaco.toFixed(2)} oz/taco (1.50 oz std) · ${realAvgOzPerBurrito?.toFixed(2)} oz/burrito (6.00 oz std) · Equiv. ${signTacos} tacos`
+        const tMeta = proteinScoopSpec.tacoOz.toFixed(2)
+        const bMeta = proteinScoopSpec.burritoOz.toFixed(2)
+        comparisonNoteEs = `Porción real: ${realAvgOzPerTaco.toFixed(2)} oz/taco (meta ${tMeta} oz) · ${realAvgOzPerBurrito?.toFixed(2)} oz/burrito (meta ${bMeta} oz) · Equiv. ${signTacos} tacos`
+        comparisonNoteEn = `Actual portion: ${realAvgOzPerTaco.toFixed(2)} oz/taco (${tMeta} oz std) · ${realAvgOzPerBurrito?.toFixed(2)} oz/burrito (${bMeta} oz std) · Equiv. ${signTacos} tacos`
       } else {
         const signBase = diffBaseQty >= 0 ? `+${round1(diffBaseQty).toLocaleString('en-US')}` : round1(diffBaseQty).toLocaleString('en-US')
         const signDay = diffUnitsPerDay >= 0 ? `+${round1(diffUnitsPerDay)}` : `${round1(diffUnitsPerDay)}`
@@ -2113,6 +2135,8 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       equivBurritos6Oz,
       realAvgOzPerTaco,
       realAvgOzPerBurrito,
+      tacoTargetOz,
+      burritoTargetOz,
       comparisonNoteEs,
       comparisonNoteEn,
       status: rowStatus,

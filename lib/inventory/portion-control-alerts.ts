@@ -6,7 +6,7 @@
  *   vía `sendSystemEmail` + notificaciones de campana (`public.notifications`).
  *
  * @businessRules
- *   - **Prioridad #1 Carne Asada (`009W`, bolsa 10 lb cruda = `$60.00` Tienda / `$50.00` Bodega, rendimiento `61.5%`)**:
+ *   - **Prioridad #1 Carne Asada (`009W`, bolsa 10 lb cruda = `$60.00` Tienda / `$50.00` Bodega, rendimiento calibrado `51.88%`)**:
  *     * Dispara alerta `warning` cuando el sobre-porcionado supera `> 5%` Y `>= 2 bolsas` / `$120+ USD` en ventana de 7d
  *       (o `>= 3.5%` con `>= 5 bolsas` / `$300+ USD` de pérdida real).
  *     * Dispara alerta `critical` cuando supera `> 10%` (con `>= 2 bolsas` / `$120+`), O cuando supera `> 5%` con `>= 5 bolsas` / `$300+ USD`,
@@ -51,6 +51,10 @@ import {
   MEAT_DEFAULT_BAG_LBS,
   type ActiveProteinKey,
 } from '@/lib/inventory/meat-allocation'
+import {
+  calcProteinPortionMetrics,
+  getProteinScoopSpec,
+} from '@/lib/inventory/scoop-weights'
 import {
   addDaysIso,
   buildLAInstant,
@@ -111,7 +115,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 10,
     defaultStoreBagCost: 60.0,
     defaultBodegaBagCost: 50.0,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.asada, // 0.615
+    defaultYieldFactor: MEAT_COOKING_YIELDS.asada, // 0.5188
     priorityRank: 1,
   },
   {
@@ -124,7 +128,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 5,
     defaultStoreBagCost: 19.92,
     defaultBodegaBagCost: 16.6,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.cabeza, // 0.785
+    defaultYieldFactor: MEAT_COOKING_YIELDS.cabeza, // 1.0
     priorityRank: 2,
   },
   {
@@ -137,7 +141,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 10,
     defaultStoreBagCost: 10.68,
     defaultBodegaBagCost: 8.9,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.pastor, // 0.53
+    defaultYieldFactor: MEAT_COOKING_YIELDS.pastor, // 0.60
     priorityRank: 3,
   },
   {
@@ -150,7 +154,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 5,
     defaultStoreBagCost: 21.0,
     defaultBodegaBagCost: 17.5,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.lengua, // 0.925
+    defaultYieldFactor: MEAT_COOKING_YIELDS.lengua, // 0.90
     priorityRank: 4,
   },
   {
@@ -163,7 +167,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 10,
     defaultStoreBagCost: 7.5,
     defaultBodegaBagCost: 6.5,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.pollo, // 0.575
+    defaultYieldFactor: MEAT_COOKING_YIELDS.pollo, // 0.6625
     priorityRank: 5,
   },
   {
@@ -176,7 +180,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 0.5,
     defaultStoreBagCost: 1.554,
     defaultBodegaBagCost: 1.295,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.chorizo, // 0.67
+    defaultYieldFactor: MEAT_COOKING_YIELDS.chorizo, // 0.55
     priorityRank: 6,
   },
   {
@@ -189,7 +193,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 0.375,
     defaultStoreBagCost: 1.54,
     defaultBodegaBagCost: 1.28,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.carnitas, // 1.0
+    defaultYieldFactor: MEAT_COOKING_YIELDS.carnitas, // 0.70
     priorityRank: 7,
   },
   {
@@ -202,7 +206,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 0.375,
     defaultStoreBagCost: 1.6,
     defaultBodegaBagCost: 1.32,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.buche, // 1.0
+    defaultYieldFactor: MEAT_COOKING_YIELDS.buche, // 0.7167
     priorityRank: 8,
   },
 ] as const
@@ -647,7 +651,27 @@ export function buildPortionControlEmailHtml(
 
   const theoBags = alert.bag_weight_lbs > 0 ? alert.theoretical_lbs / alert.bag_weight_lbs : 0
   const actualBags = alert.bag_weight_lbs > 0 ? alert.actual_lbs / alert.bag_weight_lbs : 0
-  const excessOzBurrito = alert.excess_oz_per_taco * 4
+  const spec = getProteinScoopSpec(alert.meat_key || alert.inventory_item_id || alert.meat_name)
+  const physCookedOz = alert.actual_lbs * alert.yield_factor * 16
+  const theoCookedOz = alert.theoretical_lbs * alert.yield_factor * 16
+  const portionMetrics = calcProteinPortionMetrics({
+    proteinOrId: spec.key,
+    physCookedOz,
+    theoCookedOz,
+  })
+  const excessOzTaco =
+    alert.theoretical_lbs > 0
+      ? Math.max(0, portionMetrics.excessOzPerTaco)
+      : Math.max(0, alert.excess_oz_per_taco)
+  const excessOzBurrito =
+    alert.theoretical_lbs > 0
+      ? Math.max(0, portionMetrics.excessOzPerBurrito)
+      : spec.tacoOz > 0
+        ? Math.max(0, Math.round(alert.excess_oz_per_taco * (spec.burritoOz / spec.tacoOz) * 100) / 100)
+        : 0
+  const realTacoOz = Math.round((spec.tacoOz + excessOzTaco) * 100) / 100
+  const realBurritoOz = Math.round((spec.burritoOz + excessOzBurrito) * 100) / 100
+  const doradaOz = Math.round((spec.tacoOz + spec.doradaDeltaOz) * 100) / 100
 
   const shiftLabel =
     alert.dominant_shift === 'AM'
@@ -746,7 +770,7 @@ export function buildPortionControlEmailHtml(
               </table>
 
               <div style="background:#FFFBEB;border-left:4px solid #D97706;padding:12px 14px;border-radius:6px;margin-bottom:18px;font-size:13px;color:#78350F;">
-                <strong>Impacto estimado en cuchara/porción:</strong> Equivale a servir <strong>+${alert.excess_oz_per_taco.toFixed(2)} oz cocidas extra por taco</strong> (estándar <strong>1.50 oz</strong> → real <strong>${(1.5 + alert.excess_oz_per_taco).toFixed(2)} oz</strong>) o <strong>+${excessOzBurrito.toFixed(2)} oz extra por burrito</strong> (estándar <strong>6.00 oz</strong> → real <strong>${(6.0 + excessOzBurrito).toFixed(2)} oz</strong>).
+                <strong>Impacto estimado en cuchara/porción (${escapeHtml(spec.displayNameEs)}):</strong> Equivale a servir <strong>+${excessOzTaco.toFixed(2)} oz cocidas extra por taco</strong> (cuchara ${spec.scoopStampSmall} = meta <strong>${spec.tacoOz.toFixed(2)} oz</strong> → real <strong>${realTacoOz.toFixed(2)} oz</strong>) o <strong>+${excessOzBurrito.toFixed(2)} oz extra por burrito</strong> (cuchara ${spec.scoopStampLarge} = meta <strong>${spec.burritoOz.toFixed(2)} oz</strong> → real <strong>${realBurritoOz.toFixed(2)} oz</strong>).
                 <div style="margin-top:4px;font-size:12px;color:#92400E;">
                   📦 <strong>Corte de Sobrantes (Orden Diaria + Facturas Bodega):</strong> Sobrante Inicial <strong>${alert.count_t0_bags}</strong> bolsas + Entregas Bodega <strong>${alert.arrived_bags}</strong> bolsas − Sobrante Capturado <strong>${alert.count_t1_bags}</strong> bolsas = <strong>${actualBags.toFixed(2)}</strong> bolsas consumidas (@ ${formatSignedUSD(alert.store_cost_per_bag)}/bolsa de ${alert.bag_weight_lbs} lb).
                 </div>
@@ -783,12 +807,12 @@ export function buildPortionControlEmailHtml(
               <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #E5E7EB;border-radius:8px;margin-bottom:22px;font-size:13px;color:#1F2937;">
                   <tr>
                     <td style="padding:10px 14px;border-bottom:1px solid #E5E7EB;">
-                      <strong>1. Gerente de Sucursal (${escapeHtml(escalera.managerName || 'Gerente')}):</strong> Asegurar que el conteo diario de <strong>Sobrantes de Orden Diaria se realice estrictamente DESPUÉS DEL CIERRE de la tienda</strong> (con la venta del día ya cerrada) para tener cifras 100% exactas, calibrar báscula digital en línea y auditar gramaje cocido exacto: <strong>1.5 oz</strong> taco regular (` + '`1.9 oz`' + ` Carne Dorada) y <strong>6.0 oz</strong> burrito (` + '`12.0 oz`' + ` Meat Only).
+                      <strong>1. Gerente de Sucursal (${escapeHtml(escalera.managerName || 'Gerente')}):</strong> Asegurar que el conteo diario de <strong>Sobrantes de Orden Diaria se realice estrictamente DESPUÉS DEL CIERRE de la tienda</strong> (con la venta del día ya cerrada) para tener cifras 100% exactas, calibrar báscula digital en línea y auditar el peso cocido real de <strong>${escapeHtml(spec.displayNameEs)}</strong>: cuchara ${spec.scoopStampSmall} = <strong>${spec.tacoOz.toFixed(2)} oz</strong> taco regular (<code>${doradaOz.toFixed(2)} oz</code> Carne Dorada) y cuchara ${spec.scoopStampLarge} = <strong>${spec.burritoOz.toFixed(2)} oz</strong> burrito (<code>${spec.meatOnlyOz.toFixed(2)} oz</code> Meat Only).
                     </td>
                   </tr>
                 <tr>
                   <td style="padding:10px 14px;border-bottom:1px solid #E5E7EB;">
-                    <strong>2. Asistentes de Turno (${escapeHtml(escalera.assistantNames.join(', ') || 'AM y PM')}):</strong> Pesar muestra en vivo de <strong>5 tacos y 3 burritos</strong> al inicio de AM y PM, registrar coaching al taquero en turno y capturar el <strong>Conteo Cambio de Turno 5:00 PM</strong> (bolsas selladas + lbs abiertas) para aislar exactamente AM vs PM.
+                    <strong>2. Asistentes de Turno (${escapeHtml(escalera.assistantNames.join(', ') || 'AM y PM')}):</strong> Pesar muestra en vivo de <strong>5 tacos (meta ${spec.tacoOz.toFixed(2)} oz, tol. +${spec.tacoToleranceOz.toFixed(2)} oz) y 3 burritos (meta ${spec.burritoOz.toFixed(2)} oz, tol. +${spec.burritoToleranceOz.toFixed(2)} oz)</strong> al inicio de AM y PM, registrar coaching al taquero en turno y capturar el <strong>Conteo Cambio de Turno 5:00 PM</strong> (bolsas selladas + lbs abiertas) para aislar exactamente AM vs PM.
                   </td>
                 </tr>
                 <tr>
@@ -1648,8 +1672,13 @@ export async function scanPortionControlAlerts(
       const escalatedToExecs =
         severity === 'critical' && (dollarLossStore >= 500 || hasRepeatedUnresolved)
 
-      // Exceso en oz cocidas por taco estándar de 1.5 oz: `1.5 * (varianceLbs / theoreticalLbs)`
-      const excessOzPerTaco = round3(Math.max(0, 1.5 * (varianceLbs / theoreticalLbs)))
+      // Exceso en oz cocidas por taco calibrado de esta proteína vía `calcProteinPortionMetrics`
+      const portionMetrics = calcProteinPortionMetrics({
+        proteinOrId: bench.key,
+        physCookedOz: actualLbs * yieldFactor * 16,
+        theoCookedOz: theoreticalLbs * yieldFactor * 16,
+      })
+      const excessOzPerTaco = round3(Math.max(0, portionMetrics.excessOzPerTaco))
 
       triggeredAlerts.push({
         id: existingRow?.id,
@@ -1703,7 +1732,7 @@ export async function scanPortionControlAlerts(
           partyTraysCookedLbs: round2(spanPartyTraysLbs),
           toastSoldBags: bagWeightLbs > 0 ? round2(theoreticalLbs / bagWeightLbs) : 0,
           fridgeUsedBags: round2(actualBags),
-          unbilledTacosEquiv: Math.round((varianceLbs * yieldFactor * 16) / 1.5),
+          unbilledTacosEquiv: Math.round(portionMetrics.equivTacos),
         },
         email_sent_at: existingRow?.email_sent_at || null,
       })

@@ -9,9 +9,9 @@
  *     y `PMIX` en `/admin/food-cost/meats`, `/admin/food-cost/varianza` y `portion-control-alerts`.
  *   * Aplica las 4 ramas deterministas por platillo y modificador:
  *     1. `Party Trays / Fiesta Platters` (`buildPartyTrayVirtualIngredients` 15-20, 20-25, 25-30, 30-40 personas).
- *     2. `Taco Plate` (`resolveTacoPlateProteinPortion`: 3 sub-tacos = `4.5 oz` cocidas repartidas según selección).
- *     3. `parseProteinAllocation` (`Half 50/50`, `Carne Dorada 1.9 oz`, `Double/Extra +100%`, `Meat Only 12 oz`, `Catering 2/6/12 lb`, `Side Order 6 oz`).
- *     4. Receta directa paginada de `public.recipes` respetando estrictamente `r.type === 'raw'` (`Chorizo`) vs `'cooked' | 'food'`.
+ *     2. `Taco Plate` (`resolveTacoPlateProteinPortion`: 3 sub-tacos usando `spec.tacoOz` calibrado por proteína repartidos según selección).
+ *     3. `parseProteinAllocation` (`Half 50/50` por proteína, `Carne Dorada = spec.tacoOz + spec.doradaDeltaOz`, `Double/Extra`, `Meat Only = 2 × spec.burritoOz`, `Catering 2/6/12 lb`, `Side Order = spec.burritoOz`).
+ *     4. Receta directa paginada de `public.recipes` respetando estrictamente `r.type === 'raw'` (`Chorizo` desayunos 4 oz crudo) vs `'cooked' | 'food'`.
  * - **Libro Diario Real del Refrigerador (`Orden Diaria` Bolsas Cerradas + Facturas QBO de La Bodega)**:
  *   * Respeta el contrato oficial: en `Orden Diaria` las carnes se cuentan **exclusivamente en bolsas cerradas**
  *     (excluyendo `AUTO_CYCLE_V2` y capturas aisladas de sábado `dow === 6`).
@@ -32,10 +32,13 @@
  *     en lugar de `fetchAllPaginated(1000)` (~182–472 MB JSONB en 1 sola petición), eliminando `57014 statement timeout` y OOM en `ci_small`.
  *   * Añadido caché TTL de 5 min para catálogos estáticos (`recipes`, `inventory_items`, `toast_menu_items`),
  *     single-flight + caché TTL de 60s para ventanas cerradas en `loadToastMeatContext`, y 1 sola llamada global QBO en vez de 15 en paralelo.
+ * - [2026-12-01] Calibrado con `getProteinScoopSpec` (`lib/inventory/scoop-weights.ts`): Taco Plate fallback, `resolveExactUnitsServedForLine`,
+ *   y `unbilledTacos` usan `spec.tacoOz` por proteína; preservado el bypass `4 oz raw` para desayunos de Chorizo.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getProductMix, type ProductMixItem } from '@/lib/toast-pmix'
+import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import {
   isPmixCacheRowFinalized,
   PMIX_SAFE_CHUNK_ROWS,
@@ -729,7 +732,9 @@ export function evaluatePmixItemsForProtein(params: {
           displayPortionUnit = r.unit || 'oz'
         }
         if (itemCookedLbsPerUnit > 0) {
-          explicitSubUnitsPerOrder = (itemCookedLbsPerUnit * 16) / 1.5
+          const fallbackSpec = getProteinScoopSpec(proteinKey || inventoryItemId)
+          explicitSubUnitsPerOrder =
+            fallbackSpec.tacoOz > 0 ? (itemCookedLbsPerUnit * 16) / fallbackSpec.tacoOz : 3
         }
       }
     } else {
@@ -794,6 +799,7 @@ export function evaluatePmixItemsForProtein(params: {
       soldQty,
       cookedLbsPerOrder: itemCookedLbsPerUnit,
       explicitSubUnitsPerOrder,
+      proteinKey: proteinKey || inventoryItemId,
     })
 
     usage.rawLbs += rowRawLbs
@@ -946,6 +952,7 @@ export async function computeToastVsFridgeForIngredient(params: {
     targetItem.yield_percent || (proteinKey ? MEAT_COOKING_YIELDS[proteinKey] * 100 : 100) || 100
   )
   const yieldRatio = yieldPercent > 0 ? yieldPercent / 100 : 1
+  const proteinScoopSpec = getProteinScoopSpec(proteinKey || targetItem.id || targetItem.name)
 
   let costPerRawLbStore = 0
   if (proteinKey) {
@@ -1196,7 +1203,9 @@ export async function computeToastVsFridgeForIngredient(params: {
       const dollarStore = varLbs !== null ? round2(varLbs * costPerRawLbStore) : null
       const dollarBodega = varLbs !== null ? round2(varLbs * costPerRawLbBodega) : null
       const unbilledTacos =
-        varLbs !== null ? Math.round((varLbs * yieldRatio * 16) / 1.5) : null
+        varLbs !== null && proteinScoopSpec.tacoOz > 0
+          ? Math.round((varLbs * yieldRatio * 16) / proteinScoopSpec.tacoOz)
+          : null
 
       const closeDow = new Date(`${closeDate}T12:00:00Z`).getUTCDay()
       const isWeekendPair = spanDays === 2 && closeDow === 0
@@ -1445,7 +1454,10 @@ export async function computeToastVsFridgeForIngredient(params: {
     const spanVarPct = spanToastRawLbs > 0 ? round2((spanVarLbs / spanToastRawLbs) * 100) : 0
     const spanDollarStore = round2(spanVarLbs * costPerRawLbStore)
     const spanDollarBodega = round2(spanVarLbs * costPerRawLbBodega)
-    const spanUnbilledTacos = Math.round((spanVarLbs * yieldRatio * 16) / 1.5)
+    const spanUnbilledTacos =
+      proteinScoopSpec.tacoOz > 0
+        ? Math.round((spanVarLbs * yieldRatio * 16) / proteinScoopSpec.tacoOz)
+        : 0
 
     const closedEntries = dailyLedger.filter((e) => e.status !== 'pending_count' && e.closingBags !== null)
     const lastClosed = closedEntries.length > 0 ? closedEntries[closedEntries.length - 1] : null

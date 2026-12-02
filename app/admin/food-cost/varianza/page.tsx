@@ -41,6 +41,7 @@ import FoodCostNavigationTabs from '@/components/food-cost/FoodCostNavigationTab
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
+import { CALIBRATED_PROTEIN_SPECS } from '@/lib/inventory/scoop-weights'
 import {
   addDaysIso,
   escapeCsvCell,
@@ -573,7 +574,8 @@ export default function AvTVariancePage() {
                   {isEn ? '#1 Cost Priority · Carne Asada' : 'Prioridad #1 de Costo · Carne Asada'}
                 </span>
                 <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">
-                  $60.00 / {isEn ? '10 lb bag' : 'bolsa 10 lb'} ($6.00/lb {isEn ? 'Store' : 'Tienda'} · $5.00/lb Bodega · 61.5% Yield)
+                  $60.00 / {isEn ? '10 lb bag' : 'bolsa 10 lb'} ($6.00/lb {isEn ? 'Store' : 'Tienda'} · $5.00/lb Bodega ·{' '}
+                  {CALIBRATED_PROTEIN_SPECS.asada.yieldPct.toFixed(1)}% Yield · {CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(1)}/{CALIBRATED_PROTEIN_SPECS.asada.burritoOz.toFixed(1)} oz)
                 </span>
               </div>
               <h2 className="text-lg md:text-xl font-black text-slate-900 dark:text-white">
@@ -633,7 +635,7 @@ export default function AvTVariancePage() {
                     </span>
                     <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-mono">
                       Bodega: {formatSignedUSD(asada.bodega_dollar_loss || 0, { showPlus: true })} ·{' '}
-                      {Math.round(asada.excess_tacos_equiv || 0).toLocaleString()} tacos eq.
+                      {Math.round(asada.excess_tacos_equiv || 0).toLocaleString()} tacos eq. ({CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(1)} oz)
                     </span>
                   </div>
                 </>

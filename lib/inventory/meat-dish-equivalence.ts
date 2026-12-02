@@ -2,37 +2,40 @@
  * @module lib/inventory/meat-dish-equivalence
  * @description Motor compartido determinista de equivalencia operativa **"Platillos Vendidos en POS -> Bolsas Teóricas Cocinadas vs. Bolsas Reales Cocinadas"**.
  *   Clasifica cada línea de venta del Product Mix (incluyendo modificadores agrupados, *Taco Plates* desglosados por sub-taco y recetas virtuales de *Party Trays*)
- *   en las 7 familias oficiales de cocina de Tacos Gavilan, calcula las unidades reales servidas, onzas/libras cocidas, libras crudas y bolsas equivalentes,
+ *   en las 8 familias oficiales de cocina de Tacos Gavilan, calcula las unidades reales servidas, onzas/libras cocidas, libras crudas y bolsas equivalentes,
  *   y concilia contra las bolsas físicas consumidas de cámara fría (`Count(t0) + Arrived - Count(t1)`).
  *
  * @businessRules
- * - **8 Familias Oficiales del Menú Real de Tacos Gavilan (`DishFamilyKey`)**:
- *   1. `'tacos'` — Tacos regulares (`1.5 oz`), Carne Dorada (`1.9 oz`), Doble Carne (`3.0 oz`) y los sub-tacos individuales dentro de cada *Taco Plate* (`3` tacos por plato).
- *   2. `'burritos'` — *Burrito* regular (`6.0 oz`), *Super Burrito* (`6.0 oz`), *Meat Only Burrito* / *Meat Only Super Burrito* (`12.0 oz`), *Double Meat* y *Burrito Huevos con Carne* (`3.0 oz`).
- *   3. `'quesadillas'` — *Quesadilla* regular y *Super Quesadilla* (`6.0 oz`, `12.0 oz` Doble Carne, `3.0 oz` Mitad Carne).
- *   4. `'mulitas'` — *Mulita* regular y *Super Mulita* (`1.5 oz` base, `3.0 oz` Doble Carne).
- *   5. `'sopes'` — *Sope* (`1.5 oz` base, `3.0 oz` Doble Carne).
- *   6. `'tortas'` — *Torta* (`6.0 oz` base, `12.0 oz` Doble Carne, `3.0 oz` *Torta Huevos con Carne*).
- *   7. `'plates_nachos_sides'` — *Plato* (`6.0 oz`), *Super Nachos* (`6.0 oz`), *Side Order Carne* (`6.0 oz`) y *Huevos con Carne* (`3.0 oz`).
+ * - **8 Familias Oficiales del Menú Real de Tacos Gavilan (`DishFamilyKey`) — Pesos calibrados por proteína (`lib/inventory/scoop-weights.ts`)**:
+ *   1. `'tacos'` — Tacos regulares (`cuchara 1.5 fl oz` = `1.0–1.4 oz` según carne), Carne Dorada (`+0.3 oz`), Doble Carne (`2× tacoOz`) y sub-tacos de *Taco Plate* (`3` tacos por plato).
+ *   2. `'burritos'` — *Burrito* regular y *Super Burrito* (`cuchara 6 fl oz` = `4.2–5.1 oz` según carne), *Meat Only Burrito* / *Meat Only Super Burrito* (`2 × burritoOz` = `8.4–10.2 oz`), *Double Meat* y *Burrito Huevos con Carne*.
+ *   3. `'quesadillas'` — *Quesadilla* regular y *Super Quesadilla* (`1 × cuchara 6 fl oz`, `2×` Doble Carne, `0.5×` Mitad Carne).
+ *   4. `'mulitas'` — *Mulita* regular y *Super Mulita* (`1 × cuchara 1.5 fl oz`, `2×` Doble Carne).
+ *   5. `'sopes'` — *Sope* (`1 × cuchara 1.5 fl oz`, `2×` Doble Carne).
+ *   6. `'tortas'` — *Torta* (`1 × cuchara 6 fl oz`, `2×` Doble Carne, *Torta Huevos con Carne*).
+ *   7. `'plates_nachos_sides'` — *Plato*, *Super Nachos* y *Side Order Carne* (`1 × cuchara 6 fl oz`); *Huevos con Carne*.
  *   8. `'party_trays_lbs'` — *Party Trays / Fiesta Platters* (`15-20`, `20-25`, `25-30`, `30-40 People` -> `6 / 7.5 / 10 / 12 lb` cocidas repartidas entre las carnes elegidas) y carnes por libra (`2 lb / 6 lb / 12 lb Meat`).
  * - **Conteo Real de Tacos en Taco Plates**:
  *   Para un *Taco Plate* de cantidad `10` con los 3 sub-tacos de la proteína analizada, `ordersOrPlatesSold = 10` y `exactUnitsServed = 30` tacos reales servidos.
  *   Cuando el *Taco Plate* combina varias proteínas (ej. `2 Taco Asada + 1 Taco Pollo`) o incluye opciones sin carne (`Taco Vegetariano`), asigna exactamente los sub-tacos correspondientes a cada proteína sin inflar las demás.
  * - **Conciliación contra Cámara Fría (`BagCookingReconciliation`)**:
  *   Dado `physicalBagsCooked` (`Count(t0) + Arrived - Count(t1)`), calcula `excessBagsCooked` (`physical - theoretical`), `excessRawLbs`, `excessCookedOz`,
- *   `unbilledTacosEquiv` (`excessCookedOz / 1.5`), `unbilledBurritosEquiv` (`excessCookedOz / 6.0`), `dollarLossStoreUsd` y `dollarLossBodegaUsd`.
+ *   `unbilledTacosEquiv` (`excessCookedOz / spec.tacoOz`), `unbilledBurritosEquiv` (`excessCookedOz / spec.burritoOz`), `dollarLossStoreUsd` y `dollarLossBodegaUsd`.
  *
  * @dataFlow
- *   `GET /api/inventory/meat-analysis` (`pmixItems` + `recipes` + `party-tray-guidelines` + `meat-allocation` + `inventory_counts`/`inventory_orders`)
+ *   `GET /api/inventory/meat-analysis` (`pmixItems` + `recipes` + `party-tray-guidelines` + `meat-allocation` + `scoop-weights` + `inventory_counts`/`inventory_orders`)
  *   -> `classifyMeatDishFamily()` / `resolveTacoPlateProteinPortion()` / `buildBagCookingReconciliation()` -> `familyEquivalence` & `breakdown[].familyKey`.
  *
  * @notes
  * - Soporta paréntesis anidados de Toast POS (ej. `"Taco Asada (Tortilla No Grasa (In Store))"`) extrayendo de forma segura el nombre base antes del primer `(`
  *   y limpiando anotaciones operativas `(In Store)` al evaluar modificadores de *Taco Plate*.
+ * - [2026-12-01] Calibrado con `getProteinScoopSpec` (`lib/inventory/scoop-weights.ts`): `resolveTacoPlateProteinPortion`,
+ *   `resolveExactUnitsServedForLine` (divide entre `spec.tacoOz` en vez de `/ 1.5`) y `buildBagCookingReconciliation` (divide entre `spec.tacoOz` y `spec.burritoOz`).
  */
 
 import type { ActiveProteinKey } from './meat-allocation'
 import { isPartyTrayMenuItem } from './party-tray-guidelines'
+import { getProteinScoopSpec, resolveProteinKeyFromAny, type ProteinScoopSpec } from './scoop-weights'
 
 export type DishFamilyKey =
   | 'tacos'
@@ -68,50 +71,50 @@ export const DISH_FAMILY_METADATA: Record<DishFamilyKey, DishFamilyCatalogMeta> 
     familyKey: 'tacos',
     labelEs: 'Tacos y Taco Plates',
     labelEn: 'Tacos & Taco Plates',
-    standardRuleEs: '1.5 oz cocidas/taco (1.9 oz Carne Dorada, 3.0 oz Doble Carne; Taco Plate = 3 tacos)',
-    standardRuleEn: '1.5 oz cooked/taco (1.9 oz Crispy Meat, 3.0 oz Double Meat; Taco Plate = 3 tacos)',
+    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.4 oz según carne; +0.3 oz Carne Dorada; 2× Doble Carne; Taco Plate = 3 tacos)',
+    standardRuleEn: '1.5 fl oz scoop (1.0–1.4 oz by meat; +0.3 oz Crispy Meat; 2× Double Meat; Taco Plate = 3 tacos)',
   },
   burritos: {
     familyKey: 'burritos',
     labelEs: 'Burritos (Regular, Super, Meat Only y Huevos)',
     labelEn: 'Burritos (Regular, Super, Meat Only & Eggs)',
-    standardRuleEs: '6.0 oz Regular/Super (12.0 oz Meat Only / Doble Carne, 3.0 oz Burrito Huevos)',
-    standardRuleEn: '6.0 oz Regular/Super (12.0 oz Meat Only / Double Meat, 3.0 oz Egg Burrito)',
+    standardRuleEs: 'Cuchara 6 fl oz Regular/Super (4.2–5.1 oz según carne; 2× Meat Only / Doble Carne)',
+    standardRuleEn: '6 fl oz scoop Regular/Super (4.2–5.1 oz by meat; 2× Meat Only / Double Meat)',
   },
   quesadillas: {
     familyKey: 'quesadillas',
     labelEs: 'Quesadillas (Regular y Super Quesadilla)',
     labelEn: 'Quesadillas (Regular & Super Quesadilla)',
-    standardRuleEs: '6.0 oz cocidas/quesadilla (12.0 oz Doble Carne, 3.0 oz Mitad Carne)',
-    standardRuleEn: '6.0 oz cooked/quesadilla (12.0 oz Double Meat, 3.0 oz Half Meat)',
+    standardRuleEs: 'Cuchara 6 fl oz (4.2–5.1 oz según carne; 2× Doble Carne, 0.5× Mitad Carne)',
+    standardRuleEn: '6 fl oz scoop (4.2–5.1 oz by meat; 2× Double Meat, 0.5× Half Meat)',
   },
   mulitas: {
     familyKey: 'mulitas',
     labelEs: 'Mulitas (Regular y Super Mulita)',
     labelEn: 'Mulitas (Regular & Super Mulita)',
-    standardRuleEs: '1.5 oz cocidas/mulita (3.0 oz Doble Carne)',
-    standardRuleEn: '1.5 oz cooked/mulita (3.0 oz Double Meat)',
+    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.4 oz según carne; 2× Doble Carne)',
+    standardRuleEn: '1.5 fl oz scoop (1.0–1.4 oz by meat; 2× Double Meat)',
   },
   sopes: {
     familyKey: 'sopes',
     labelEs: 'Sopes',
     labelEn: 'Sopes',
-    standardRuleEs: '1.5 oz cocidas/sope (3.0 oz Doble Carne)',
-    standardRuleEn: '1.5 oz cooked/sope (3.0 oz Double Meat)',
+    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.4 oz según carne; 2× Doble Carne)',
+    standardRuleEn: '1.5 fl oz scoop (1.0–1.4 oz by meat; 2× Double Meat)',
   },
   tortas: {
     familyKey: 'tortas',
     labelEs: 'Tortas (Regular y Huevos con Carne)',
     labelEn: 'Tortas (Regular & Eggs with Meat)',
-    standardRuleEs: '6.0 oz cocidas/torta (12.0 oz Doble Carne, 3.0 oz Torta Huevos)',
-    standardRuleEn: '6.0 oz cooked/torta (12.0 oz Double Meat, 3.0 oz Egg Torta)',
+    standardRuleEs: 'Cuchara 6 fl oz (4.2–5.1 oz según carne; 2× Doble Carne)',
+    standardRuleEn: '6 fl oz scoop (4.2–5.1 oz by meat; 2× Double Meat)',
   },
   plates_nachos_sides: {
     familyKey: 'plates_nachos_sides',
     labelEs: 'Platos, Super Nachos, Huevos y Side Order Carne',
     labelEn: 'Plates, Super Nachos, Eggs & Side Order Meat',
-    standardRuleEs: '6.0 oz Plato / Super Nachos / Side Order Carne; 3.0 oz Huevos con Carne',
-    standardRuleEn: '6.0 oz Plate / Super Nachos / Side Order Meat; 3.0 oz Eggs with Meat',
+    standardRuleEs: 'Cuchara 6 fl oz Plato / Super Nachos / Side Order Carne (4.2–5.1 oz según carne)',
+    standardRuleEn: '6 fl oz scoop Plate / Super Nachos / Side Order Meat (4.2–5.1 oz by meat)',
   },
   party_trays_lbs: {
     familyKey: 'party_trays_lbs',
@@ -120,6 +123,62 @@ export const DISH_FAMILY_METADATA: Record<DishFamilyKey, DishFamilyCatalogMeta> 
     standardRuleEs: 'Party Trays 6 / 7.5 / 10 / 12 lb cocidas y órdenes 2 / 6 / 12 lb Meat',
     standardRuleEn: '6 / 7.5 / 10 / 12 lb cooked Party Trays & 2 / 6 / 12 lb Meat orders',
   },
+}
+
+function buildProteinSpecificStandardRule(
+  familyKey: DishFamilyKey,
+  spec: ProteinScoopSpec | null
+): { standardRuleEs: string; standardRuleEn: string } {
+  const base = DISH_FAMILY_METADATA[familyKey]
+  if (!spec) {
+    return { standardRuleEs: base.standardRuleEs, standardRuleEn: base.standardRuleEn }
+  }
+  const t = spec.tacoOz.toFixed(1)
+  const td = (spec.tacoOz + spec.doradaDeltaOz).toFixed(1)
+  const t2 = (spec.tacoOz * 2).toFixed(1)
+  const b = spec.burritoOz.toFixed(1)
+  const b2 = spec.meatOnlyOz.toFixed(1)
+  const bh = (spec.burritoOz / 2).toFixed(2)
+
+  switch (familyKey) {
+    case 'tacos':
+      return {
+        standardRuleEs: `${t} oz cocidas/taco (cuchara ${spec.scoopStampSmall}; ${td} oz Carne Dorada, ${t2} oz Doble Carne; Taco Plate = 3 tacos)`,
+        standardRuleEn: `${t} oz cooked/taco (${spec.scoopStampSmall} scoop; ${td} oz Crispy Meat, ${t2} oz Double Meat; Taco Plate = 3 tacos)`,
+      }
+    case 'burritos':
+      return {
+        standardRuleEs: `${b} oz Regular/Super (cuchara ${spec.scoopStampLarge}; ${b2} oz Meat Only / Doble Carne)`,
+        standardRuleEn: `${b} oz Regular/Super (${spec.scoopStampLarge} scoop; ${b2} oz Meat Only / Double Meat)`,
+      }
+    case 'quesadillas':
+      return {
+        standardRuleEs: `${b} oz cocidas/quesadilla (cuchara ${spec.scoopStampLarge}; ${b2} oz Doble Carne, ${bh} oz Mitad Carne)`,
+        standardRuleEn: `${b} oz cooked/quesadilla (${spec.scoopStampLarge} scoop; ${b2} oz Double Meat, ${bh} oz Half Meat)`,
+      }
+    case 'mulitas':
+      return {
+        standardRuleEs: `${t} oz cocidas/mulita (cuchara ${spec.scoopStampSmall}; ${t2} oz Doble Carne)`,
+        standardRuleEn: `${t} oz cooked/mulita (${spec.scoopStampSmall} scoop; ${t2} oz Double Meat)`,
+      }
+    case 'sopes':
+      return {
+        standardRuleEs: `${t} oz cocidas/sope (cuchara ${spec.scoopStampSmall}; ${t2} oz Doble Carne)`,
+        standardRuleEn: `${t} oz cooked/sope (${spec.scoopStampSmall} scoop; ${t2} oz Double Meat)`,
+      }
+    case 'tortas':
+      return {
+        standardRuleEs: `${b} oz cocidas/torta (cuchara ${spec.scoopStampLarge}; ${b2} oz Doble Carne)`,
+        standardRuleEn: `${b} oz cooked/torta (${spec.scoopStampLarge} scoop; ${b2} oz Double Meat)`,
+      }
+    case 'plates_nachos_sides':
+      return {
+        standardRuleEs: `${b} oz Plato / Super Nachos / Side Order Carne (cuchara ${spec.scoopStampLarge})`,
+        standardRuleEn: `${b} oz Plate / Super Nachos / Side Order Meat (${spec.scoopStampLarge} scoop)`,
+      }
+    default:
+      return { standardRuleEs: base.standardRuleEs, standardRuleEn: base.standardRuleEn }
+  }
 }
 
 export interface DishFamilyEquivalenceRow {
@@ -187,6 +246,8 @@ export interface BuildBagCookingReconciliationParams {
   physicalBagsCooked: number | null
   /** Libras crudas físicas exactas (opcional cuando el periodo cruza un cambio histórico de tamaño de bolsa). */
   physicalRawLbs?: number | null
+  /** Proteína analizada (clave, UUID, SKU o nombre) para resolver `tacoOz` y `burritoOz` calibrados. */
+  proteinKey?: ActiveProteinKey | string | null
 }
 
 function round2(val: number): number {
@@ -341,8 +402,10 @@ export function resolveTacoPlateProteinPortion(params: {
   const combinedNorm = rawSources.join(' ')
   const hasDoubleMeat = /\b(?:double|doble|extra)\s*(?:meat|carne)\b/.test(combinedNorm)
   const hasCarneDorada = /\bcarne\s*dorada\b/.test(combinedNorm)
-  const ozPerSubTaco = 1.5 + (hasDoubleMeat ? 1.5 : 0) + (hasCarneDorada ? 0.4 : 0)
-  const cookedOzPerOrder = subTacosPerOrder * ozPerSubTaco // 4.5 oz base por plato de 3 tacos (+ extras si aplica)
+  const spec = getProteinScoopSpec(params.proteinKey)
+  const ozPerSubTaco =
+    spec.tacoOz + (hasDoubleMeat ? spec.tacoOz : 0) + (hasCarneDorada ? spec.doradaDeltaOz : 0)
+  const cookedOzPerOrder = Math.round(subTacosPerOrder * ozPerSubTaco * 10000) / 10000
 
   return {
     recognizedSlotsCount: slots.length,
@@ -417,6 +480,7 @@ export function resolveExactUnitsServedForLine(params: {
   soldQty: number
   cookedLbsPerOrder?: number
   explicitSubUnitsPerOrder?: number
+  proteinKey?: ActiveProteinKey | string | null
 }): number {
   const qty = Number(params.soldQty || 0)
   if (!Number.isFinite(qty) || qty <= 0) return 0
@@ -426,8 +490,10 @@ export function resolveExactUnitsServedForLine(params: {
   }
 
   if (isTacoPlateMenuItem(params.itemName)) {
+    const spec = getProteinScoopSpec(params.proteinKey)
     const cookedOzPerOrder = Number(params.cookedLbsPerOrder || 0) * 16
-    const inferredSubTacos = cookedOzPerOrder > 0 ? cookedOzPerOrder / 1.5 : 3
+    const inferredSubTacos =
+      cookedOzPerOrder > 0 && spec.tacoOz > 0 ? cookedOzPerOrder / spec.tacoOz : 3
     return round2(qty * inferredSubTacos)
   }
 
@@ -498,6 +564,7 @@ export function buildBagCookingReconciliation(
             itemName: line.itemName,
             soldQty,
             cookedLbsPerOrder,
+            proteinKey: params.proteinKey,
           })
 
     const bucket = accumulators.get(familyKey)!
@@ -512,8 +579,13 @@ export function buildBagCookingReconciliation(
     exactTotalRawLbs += rawLbs
   }
 
+  const resolvedProteinKey = resolveProteinKeyFromAny(params.proteinKey)
+  const proteinSpec = getProteinScoopSpec(resolvedProteinKey)
+  const specificSpecForRules = resolvedProteinKey ? proteinSpec : null
+
   const families: DishFamilyEquivalenceRow[] = DISH_FAMILY_ORDER.map((familyKey) => {
     const meta = DISH_FAMILY_METADATA[familyKey]
+    const rule = buildProteinSpecificStandardRule(familyKey, specificSpecForRules)
     const acc = accumulators.get(familyKey)!
     const cookedOz = acc.cookedLbs * 16
     const equivalentBags = safeBagWeightLbs > 0 ? acc.rawLbs / safeBagWeightLbs : 0
@@ -532,8 +604,8 @@ export function buildBagCookingReconciliation(
       sharePct: round2(sharePct),
       costStoreUsd: round2(acc.costStoreUsd),
       costBodegaUsd: round2(acc.costBodegaUsd),
-      standardRuleEs: meta.standardRuleEs,
-      standardRuleEn: meta.standardRuleEn,
+      standardRuleEs: rule.standardRuleEs,
+      standardRuleEn: rule.standardRuleEn,
     }
   })
 
@@ -595,8 +667,8 @@ export function buildBagCookingReconciliation(
     excessBagsCooked: round2(exactExcessBags),
     excessRawLbs: round2(exactExcessRawLbs),
     excessCookedOz: round2(exactExcessCookedOz),
-    unbilledTacosEquiv: round2(exactExcessCookedOz / 1.5),
-    unbilledBurritosEquiv: round2(exactExcessCookedOz / 6.0),
+    unbilledTacosEquiv: proteinSpec.tacoOz > 0 ? round2(exactExcessCookedOz / proteinSpec.tacoOz) : 0,
+    unbilledBurritosEquiv: proteinSpec.burritoOz > 0 ? round2(exactExcessCookedOz / proteinSpec.burritoOz) : 0,
     dollarLossStoreUsd: round2(exactExcessRawLbs * costPerRawLbStore),
     dollarLossBodegaUsd: round2(exactExcessRawLbs * costPerRawLbBodega),
   }

@@ -222,7 +222,19 @@ function buildFallbackQuizForModule(mod: TrainingSopModuleSpec): TrainingQuizQue
   const firstSpec = mod.recipeSpecs?.[0];
   const itemEs = firstSpec?.itemEs || mod.titleEs;
   const itemEn = firstSpec?.itemEn || mod.titleEn;
-  const qtyText = firstSpec ? `${firstSpec.quantity} ${firstSpec.unit}` : '6 oz';
+  const hasQty = Boolean(firstSpec && firstSpec.quantity);
+  const qtyTextEs = hasQty
+    ? `${firstSpec!.quantity} ${firstSpec!.unit} exactos`
+    : 'La medida oficial calibrada con porcionador y báscula';
+  const qtyTextEn = hasQty
+    ? `Exactly ${firstSpec!.quantity} ${firstSpec!.unit}`
+    : 'The official calibrated scoop and digital scale portion';
+  const explainQtyEs = hasQty
+    ? `exactamente ${firstSpec!.quantity} ${firstSpec!.unit} de ${itemEs}`
+    : `la porción oficial calibrada de ${itemEs}`;
+  const explainQtyEn = hasQty
+    ? `exactly ${firstSpec!.quantity} ${firstSpec!.unit} of ${itemEn}`
+    : `the official calibrated portion of ${itemEn}`;
 
   return [
     {
@@ -230,20 +242,20 @@ function buildFallbackQuizForModule(mod: TrainingSopModuleSpec): TrainingQuizQue
       questionEs: `¿Cuál es la medida oficial de "${itemEs}" al preparar ${mod.titleEs}?`,
       questionEn: `What is the official portion of "${itemEn}" when preparing ${mod.titleEn}?`,
       optionsEs: [
-        `${qtyText} exactos`,
+        qtyTextEs,
         'Al cálculo sin medir',
         'El doble de la porción estándar',
         'Media porción para ahorrar producto',
       ],
       optionsEn: [
-        `Exactly ${qtyText}`,
+        qtyTextEn,
         'Guessing without measuring',
         'Double the standard portion',
         'Half portion to save product',
       ],
       correctIndex: 0,
-      explanationEs: `Siempre se sirve exactamente ${qtyText} de ${itemEs} usando la báscula o utensilio oficial.`,
-      explanationEn: `Always serve exactly ${qtyText} of ${itemEn} using the official scale or scoop.`,
+      explanationEs: `Siempre se sirve ${explainQtyEs} usando la báscula o utensilio oficial.`,
+      explanationEn: `Always serve ${explainQtyEn} using the official scale or scoop.`,
     },
     {
       id: `${mod.slug}-auto-q2`,

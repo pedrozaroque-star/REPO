@@ -275,7 +275,7 @@ Reglas estrictas de Tacos Gavilan:
 - Nombre oficial de la marca: estrictamente "Tacos Gavilan".
 - La narración será leída por una voz masculina neutra, cálida, clara y humana mientras el empleado nuevo ve el video.
 - Sé directo, claro y preciso (entre 22 y 40 palabras).
-- Respeta los gramajes oficiales cuando apliquen: Burrito (6 oz carne, 4 oz frijol, 6 oz arroz; Super añade 2.1 oz queso Jack, 2.3 oz aguacate, 1.5 oz crema), Torta (1 telera, 0.6 oz mayonesa, 1.5 oz frijol, 6 oz carne, 2.3 oz aguacate, NUNCA lleva crema), Mulita (1.5 oz carne; Super añade 1.15 oz aguacate, 0.75 oz crema), Quesadilla (6 oz carne; Super añade 1.5 oz crema, 2.3 oz aguacate), Plato (6 oz carne, 4 oz arroz, 4 oz frijol, 2 oz aguacate, 0.15 oz cotija), Taco (2 tortillas maíz, 1.5 oz carne), Plancha (250°F).
+- Distingue siempre el utensilio volumétrico (cuchara 1.5 fl oz, 6 fl oz o 4 fl oz) del peso real cocido en báscula digital: Carnes (cuchara 1.5 fl oz / cuchara 6 fl oz): Asada 1.0 / 4.4 oz, Pollo 1.1 / 4.4 oz, Pastor 1.1 / 5.1 oz, Cabeza 1.4 / 4.8 oz, Lengua 1.4 / 4.9 oz, Carnitas 1.0 / 4.2 oz, Buche 1.1 / 4.3 oz, Chorizo 1.1 / 4.4 oz (Desayunos Chorizo 4.0 oz crudas). Acompañamientos: Arroz cuchara 6 fl oz = 4.6 oz; Frijol Molido cuchara 4 fl oz = 5.0 oz (media cuchara = 2.5 oz en Tortas y Sopes). Platillos: Burrito Regular (1 cuchara 6 fl oz carne [4.4 oz Asada], 1 cuchara 4 fl oz frijol [5.0 oz], 1 cuchara 6 fl oz arroz [4.6 oz]; Super añade 2.1 oz queso Jack, 2.3 oz aguacate, 1.5 oz crema; Meat Only lleva 2 cucharas 6 fl oz carne [8.8 oz Asada] sin arroz ni frijol), Burrito Beans & Cheese (2 cucharas frijol = 10.0 oz + 6.0 oz queso Monterey Jack), Burrito Bean & Rice (2 cucharas frijol = 10.0 oz + 1 cuchara arroz = 4.6 oz), Torta (1 telera, 0.6 oz mayonesa, media cuchara 4 fl oz frijol [2.5 oz], 1 cuchara 6 fl oz carne [4.4 oz Asada], 2.3 oz aguacate, NUNCA lleva crema), Mulita (1 cuchara 1.5 fl oz carne [1.0 oz Asada]; Super añade 1.15 oz aguacate, 0.75 oz crema), Quesadilla (1 cuchara 6 fl oz carne [4.4 oz Asada]; Super añade 1.5 oz crema, 2.3 oz aguacate), Plato (1 cuchara 6 fl oz carne [4.4 oz Asada], 4.6 oz arroz, 5.0 oz frijol, 2.0 oz aguacate, 0.15 oz cotija, 2 tortillas harina 8" u 8 maíz), Taco (2 tortillas maíz, 1 cuchara 1.5 fl oz carne [1.0 oz Asada]), Plancha (250°F).
 
 Devuelve ÚNICAMENTE un JSON válido con esta estructura exacta (sin markdown):
 {"narrationEs":"...","narrationEn":"...","keyPortionEs":"...","keyPortionEn":"..."}`;
@@ -298,6 +298,7 @@ Devuelve ÚNICAMENTE un JSON válido con esta estructura exacta (sin markdown):
                   'x-goog-api-key': key,
                   'Content-Type': 'application/json',
                 },
+                signal: AbortSignal.timeout(25000),
                 body: JSON.stringify({
                   contents: [{ parts: [{ text: aiPrompt }] }],
                   generationConfig: { temperature: 0.25 },

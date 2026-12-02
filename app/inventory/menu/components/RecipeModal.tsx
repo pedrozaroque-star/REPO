@@ -6,8 +6,8 @@
  * @businessRules
  * - Cada empaque soporta los 4 canales canónicos (`cogs_dine_in`, `cogs_takeout`, `cogs_drive_thru`,
  *   `cogs_delivery`) con cantidad independiente (`channelQty`) por canal.
- * - Modificadores (`is_modifier = true`) permiten cantidades negativas en comida (`Poco Arroz -2 oz`,
- *   `1 Tortilla -1 pza`); platillos regulares y todos los empaques exigen cantidad > 0.
+ * - Modificadores (`is_modifier = true`) permiten cantidades negativas en comida (`Poco Arroz -2.3 oz`,
+ *   `Poco Frijol -2.5 oz`, `1 Tortilla -1 pza`); platillos regulares y todos los empaques exigen cantidad > 0.
  * - Si falla la carga inicial (`res.ok === false`), el botón Guardar se bloquea para impedir borrado accidental.
  * - Filtro anti-legacy oculta duplicados `qpu <= 1` de Bodega (`is_bodega = true`) cuyo SKU ya tiene registro
  *   canónico multi-pack (`qpu > 1`), sin ocultar jamás insumos de restaurante (`is_bodega = false`).
@@ -43,6 +43,7 @@ import {
 } from '@/lib/inventory/party-tray-guidelines'
 import { formatSignedUSD, getFoodCostStatus } from '@/lib/inventory/food-cost-sales-resolver'
 import { ACTIVE_PROTEIN_LIST, getDynamicMeatModifierSpec } from '@/lib/inventory/meat-allocation'
+import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import { getValidBrowserTegToken } from '@/lib/supabase'
 import { useLanguage } from '@/lib/i18n'
 
@@ -1048,11 +1049,20 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                                 const scopeLabel = language === 'en' ? dynSpec.parentScopeEn : dynSpec.parentScopeEs
                                 const rows = ACTIVE_PROTEIN_LIST.map((p) => {
                                     const inv = invByIdLocal.get(p.id)
-                                    const cost = inv ? calculateIngredientCost(dynSpec.portionOz, 'oz', inv, 'cooked') : 0
+                                    const pDynSpec = getDynamicMeatModifierSpec(item.name, item.group_name, item.guid, itemIsModifier, p.key)
+                                    const scoopSpec = getProteinScoopSpec(p.key)
+                                    const portionOz = pDynSpec ? pDynSpec.portionOz : scoopSpec.tacoOz
+                                    const scoopStamp =
+                                        Math.abs(portionOz - scoopSpec.tacoOz * 3) < 0.05
+                                            ? `3×${scoopSpec.scoopStampSmall}`
+                                            : Math.abs(portionOz - scoopSpec.tacoOz) < 0.05
+                                                ? scoopSpec.scoopStampSmall
+                                                : scoopSpec.scoopStampLarge
+                                    const cost = inv ? calculateIngredientCost(portionOz, 'oz', inv, 'cooked') : 0
                                     const validPrice = Number.isFinite(itemPrice) && itemPrice > 0 ? itemPrice : 0
                                     const fcPct = validPrice > 0 && cost > 0 ? (cost / validPrice) * 100 : null
                                     const profit = validPrice > 0 && cost > 0 ? validPrice - cost : null
-                                    return { ...p, cost, fcPct, profit, hasInv: Boolean(inv) }
+                                    return { ...p, portionOz, scoopStamp, cost, fcPct, profit, hasInv: Boolean(inv) }
                                 }).filter((r) => r.hasInv).sort((a, b) => a.cost - b.cost)
 
                                 return (
@@ -1087,8 +1097,9 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                                                             return (
                                                                 <tr key={r.id} className="text-slate-800 dark:text-slate-200">
                                                                     <td className="px-3 py-1.5 font-semibold">{r.label}</td>
-                                                                    <td className="px-3 py-1.5 text-center font-mono text-slate-500 dark:text-slate-400">
-                                                                        +{dynSpec.portionOz} oz
+                                                                    <td className="px-3 py-1.5 text-center font-mono text-slate-600 dark:text-slate-300">
+                                                                        +{r.portionOz.toFixed(1)} oz{' '}
+                                                                        <span className="text-[10px] text-slate-400">({r.scoopStamp})</span>
                                                                     </td>
                                                                     <td className="px-3 py-1.5 text-right font-mono font-bold">
                                                                         ${r.cost.toFixed(2)}

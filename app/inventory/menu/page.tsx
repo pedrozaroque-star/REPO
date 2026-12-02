@@ -36,6 +36,7 @@ import { ArrowUpDown, ArrowUp, ArrowDown, Info, X, Search, RefreshCw, AlertTrian
 import { calculateIngredientCost } from '@/lib/inventory/recipe-calculations'
 import { buildPartyTrayVirtualIngredients, isPartyTrayMenuItem } from '@/lib/inventory/party-tray-guidelines'
 import { ACTIVE_PROTEIN_LIST, getDynamicMeatModifierSpec } from '@/lib/inventory/meat-allocation'
+import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import { formatSignedUSD, getFoodCostStatus } from '@/lib/inventory/food-cost-sales-resolver'
 import { getValidBrowserTegToken } from '@/lib/supabase'
 import { useLanguage } from '@/lib/i18n'
@@ -54,6 +55,7 @@ interface ProcessedMenuItem {
     isPartyTray: boolean
     isDynamicMeatMod: boolean
     dynamicPortionOz: number | null
+    dynamicPortionRangeLabel: string | null
     dynamicMinCost: number | null
     dynamicMaxCost: number | null
     dynamicMinFcPct: number | null
@@ -319,16 +321,30 @@ export default function MenuCatalogPage() {
                 let dynamicMinProfit: number | null = null
                 let dynamicMaxProfit: number | null = null
                 let dynamicTooltip: string | null = null
+                let dynamicPortionRangeLabel: string | null = null
 
                 if (dynamicMeatSpec) {
-                    const meatCosts: Array<{ label: string; cost: number }> = []
+                    const meatCosts: Array<{ label: string; cost: number; portionOz: number }> = []
+                    const allProteinOzs: number[] = []
                     for (const protein of ACTIVE_PROTEIN_LIST) {
+                        const pDynSpec = getDynamicMeatModifierSpec(i.name, i.group_name, i.guid, isMod, protein.key)
+                        const scoopSpec = getProteinScoopSpec(protein.key)
+                        const portionOz = pDynSpec ? pDynSpec.portionOz : scoopSpec.tacoOz
+                        allProteinOzs.push(portionOz)
                         const pInv = invMap.get(protein.id)
                         if (!pInv) continue
-                        const c = calculateIngredientCost(dynamicMeatSpec.portionOz, 'oz', pInv, 'cooked')
+                        const c = calculateIngredientCost(portionOz, 'oz', pInv, 'cooked')
                         if (Number.isFinite(c) && c > 0) {
-                            meatCosts.push({ label: protein.label, cost: c })
+                            meatCosts.push({ label: protein.label, cost: c, portionOz })
                         }
+                    }
+                    if (allProteinOzs.length > 0) {
+                        const minOz = Math.min(...allProteinOzs)
+                        const maxOz = Math.max(...allProteinOzs)
+                        dynamicPortionRangeLabel =
+                            Math.abs(maxOz - minOz) < 0.05
+                                ? `+${minOz.toFixed(1)} oz`
+                                : `+${minOz.toFixed(1)}–${maxOz.toFixed(1)} oz`
                     }
                     if (meatCosts.length > 0) {
                         meatCosts.sort((a, b) => a.cost - b.cost)
@@ -337,7 +353,7 @@ export default function MenuCatalogPage() {
                         dynamicTooltip = meatCosts
                             .map((m) => {
                                 const fc = safePrice > 0 ? ` (${((m.cost / safePrice) * 100).toFixed(1)}%)` : ''
-                                return `${m.label}: $${m.cost.toFixed(2)}${fc}`
+                                return `${m.label} (${m.portionOz.toFixed(1)} oz): $${m.cost.toFixed(2)}${fc}`
                             })
                             .join(' | ')
                         if (safePrice > 0) {
@@ -378,6 +394,7 @@ export default function MenuCatalogPage() {
                     isPartyTray,
                     isDynamicMeatMod,
                     dynamicPortionOz: dynamicMeatSpec ? dynamicMeatSpec.portionOz : null,
+                    dynamicPortionRangeLabel,
                     dynamicMinCost,
                     dynamicMaxCost,
                     dynamicMinFcPct,
@@ -968,7 +985,7 @@ export default function MenuCatalogPage() {
                                                         title={item.dynamicTooltip || undefined}
                                                         className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 font-bold"
                                                     >
-                                                        🥩 {tr('menu_catalog.badges.dynamic_meat')} (+{item.dynamicPortionOz} oz)
+                                                        🥩 {tr('menu_catalog.badges.dynamic_meat')} ({item.dynamicPortionRangeLabel || `+${item.dynamicPortionOz} oz`})
                                                     </span>
                                                 )}
                                                 {!item.active && (

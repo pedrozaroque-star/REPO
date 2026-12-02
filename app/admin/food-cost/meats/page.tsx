@@ -6,15 +6,18 @@
  *   registro rápido de Conteo de Cambio de Turno 5:00 PM y envío directo de alertas a la Escalera de Mando.
  *
  * @businessRules
- * - Inicializa en Carne Asada (`fab9d589-8ae8-4381-87da-85f836068996`, `$60/bolsa 10 lb = $6.00/lb cruda, $9.76/lb cocida`),
+ * - Inicializa en Carne Asada (`fab9d589-8ae8-4381-87da-85f836068996`, `$60/bolsa 10 lb = $6.00/lb cruda, ~$11.57/lb cocida a 51.88% yield`),
  *   fecha laboral `America/Los_Angeles` (corte 06:00 AM) y ventana predeterminada de **7 días cerrados** (`1D / 7D / 14D / 30D`).
- * - Usa el peso real de bolsa (`bagWeightLbs`: `10 lb` Asada, `5 lb` Pastor/Pollo, `2.5 lb` Cabeza/Lengua, `0.5 lb` Chorizo, `0.375 lb` Carnitas/Buche)
- *   y el `yieldPercent` real del insumo, protegiendo todas las divisiones contra `0/0` (`NaN` / `Infinity`).
+ * - Usa el peso real de bolsa (`bagWeightLbs`: `10 lb` Asada, `5 lb` Pastor/Pollo, `2.5 lb` Cabeza/Lengua, `0.5 lb` Chorizo, `0.375 lb` Carnitas/Buche),
+ *   el `yieldPercent` real del insumo y los pesos reales calibrados en báscula por proteína (`lib/inventory/scoop-weights.ts`),
+ *   distinguiendo el utensilio volumétrico (`cuchara 1.5 fl oz` / `cuchara 6 fl oz`) del peso cocido meta (`tacoOz` / `burritoOz`)
+ *   y protegiendo todas las divisiones contra `0/0` (`NaN` / `Infinity`).
  *
  * @dataFlow
  * - `GET /api/stores` + `GET /api/inventory/items` + `GET /api/inventory/meat-analysis` + `GET/POST/PATCH /api/food-cost/portion-alerts`.
  *
  * @notes
+ * - [2026-12-01] Calibración real en báscula digital por proteína (`getProteinScoopSpec`): eliminados todos los hardcodes `1.5 oz / 6.0 oz` y tolerancia fija `0.1 oz`.
  * - [2026-11-23] Reconstruido como Centro de Control AM/PM de Carne Asada y 8 Carnes con atribución de personal y Escalera de Mando.
  * - [2026-11-23] Soporta deep-links completos desde correo y campana (`?store_id` / `?storeId`, `startDate`, `endDate`, `meat` → `ACTIVE_PROTEIN_IDS[qMeat]`) resolviendo parámetros dentro de `fetchInitialData` sin condición de carrera, auto-ejecutando el análisis inicial e integrando `<PortionControlAlertsPanel />` para completar los 4 pasos de Escalera de Mando en la misma pantalla.
  */
@@ -47,6 +50,7 @@ import ToastVsFridgeMeterPanel, {
 } from '@/components/food-cost/ToastVsFridgeMeterPanel'
 import { useLanguage } from '@/lib/i18n'
 import { ACTIVE_PROTEIN_IDS, type ActiveProteinKey } from '@/lib/inventory/meat-allocation'
+import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import {
   addDaysIso,
   FOOD_COST_MAX_RANGE_ALL_STORES_DAYS,
@@ -123,6 +127,8 @@ interface MeatAnalysis {
   costPerCookedLbStore: number
   tacoPortionCostStore: number
   burritoPortionCostStore: number
+  tacoTargetOz?: number
+  burritoTargetOz?: number
   cookedLbsPerBag: number
   tacosPerBag: number
   burritosPerBag: number
@@ -672,9 +678,18 @@ function MeatAnalysisPageContent() {
     }
   }
 
-  const bagWeight = data?.bagWeightLbs || 10
+  const proteinSpec = useMemo(
+    () => getProteinScoopSpec(data?.meatKey || data?.ingredientId || data?.ingredientName || selectedIngredient),
+    [data?.meatKey, data?.ingredientId, data?.ingredientName, selectedIngredient]
+  )
+  const tacoTargetOz = data?.tacoTargetOz && data.tacoTargetOz > 0 ? data.tacoTargetOz : proteinSpec.tacoOz
+  const burritoTargetOz = data?.burritoTargetOz && data.burritoTargetOz > 0 ? data.burritoTargetOz : proteinSpec.burritoOz
+  const bagWeight = data?.bagWeightLbs || proteinSpec.bagWeightLbs || 10
   const bagsUsed = data ? data.theoreticalBagsUsed : 0
-  const tacosEquivalent = data && data.yieldPercent > 0 ? ((data.totalRawLbs * (data.yieldPercent / 100) * 16) / 1.5) : 0
+  const tacosEquivalent =
+    data && data.yieldPercent > 0 && tacoTargetOz > 0
+      ? (data.totalRawLbs * (data.yieldPercent / 100) * 16) / tacoTargetOz
+      : 0
   const phys = data?.physicalReconciliation
 
   const parsedActualInput = actualBagsInput !== '' ? Number(actualBagsInput) : null
@@ -891,7 +906,8 @@ function MeatAnalysisPageContent() {
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                  1 Taco (1.5 oz) = <strong className="text-slate-800 dark:text-slate-200">{formatSignedUSD(data.tacoPortionCostStore)}</strong> · 1 Burrito (6.0 oz) ={' '}
+                  1 Taco ({tacoTargetOz.toFixed(1)} oz · {isEn ? `${proteinSpec.scoopStampSmall} scoop` : `cuchara ${proteinSpec.scoopStampSmall}`}) ={' '}
+                  <strong className="text-slate-800 dark:text-slate-200">{formatSignedUSD(data.tacoPortionCostStore)}</strong> · 1 Burrito ({burritoTargetOz.toFixed(1)} oz · {isEn ? `${proteinSpec.scoopStampLarge} scoop` : `cuchara ${proteinSpec.scoopStampLarge}`}) ={' '}
                   <strong className="text-slate-800 dark:text-slate-200">{formatSignedUSD(data.burritoPortionCostStore)}</strong> · 1 {isEn ? 'Bag yields' : 'Bolsa rinde'}{' '}
                   <strong className="text-slate-800 dark:text-slate-200">{data.tacosPerBag}</strong> tacos / <strong className="text-slate-800 dark:text-slate-200">{data.burritosPerBag}</strong> burritos (Bodega:{' '}
                   {formatSignedUSD(data.costPerRawLbBodega)}/lb)
@@ -992,19 +1008,23 @@ function MeatAnalysisPageContent() {
                   className={`text-2xl font-black font-mono ${
                     !phys?.hasMeasuredSpan
                       ? 'text-slate-500 dark:text-slate-400'
-                      : phys.excessOzPerTaco > 0.1
+                      : phys.excessOzPerTaco > proteinSpec.tacoToleranceOz
                         ? 'text-rose-700 dark:text-rose-400'
                         : 'text-emerald-700 dark:text-emerald-400'
                   }`}
                 >
-                  {phys?.hasMeasuredSpan ? `${phys.actualAvgOzPerTaco.toFixed(2)} oz / taco` : '1.50 oz meta'}
+                  {phys?.hasMeasuredSpan
+                    ? `${phys.actualAvgOzPerTaco.toFixed(2)} oz / taco`
+                    : isEn
+                      ? `${tacoTargetOz.toFixed(2)} oz target`
+                      : `${tacoTargetOz.toFixed(2)} oz meta`}
                 </span>
                 <span className="text-xs text-slate-600 dark:text-slate-300 block font-mono mt-0.5">
                   {phys?.hasMeasuredSpan
-                    ? `${phys.excessOzPerTaco > 0 ? `+${phys.excessOzPerTaco}` : phys.excessOzPerTaco} oz/taco · ${phys.actualAvgOzPerBurrito.toFixed(2)} oz/burrito`
+                    ? `${phys.excessOzPerTaco > 0 ? `+${phys.excessOzPerTaco}` : phys.excessOzPerTaco} oz/taco · ${phys.actualAvgOzPerBurrito.toFixed(2)} oz/burrito (${isEn ? 'Target' : 'Meta'}: ${tacoTargetOz.toFixed(2)} / ${burritoTargetOz.toFixed(2)} oz)`
                     : isEn
-                      ? 'Target: 1.50 oz taco / 6.00 oz burrito'
-                      : 'Meta: 1.50 oz taco / 6.00 oz burrito'}
+                      ? `Target: ${tacoTargetOz.toFixed(2)} oz taco (${proteinSpec.scoopStampSmall}) / ${burritoTargetOz.toFixed(2)} oz burrito (${proteinSpec.scoopStampLarge})`
+                      : `Meta: ${tacoTargetOz.toFixed(2)} oz taco (${proteinSpec.scoopStampSmall}) / ${burritoTargetOz.toFixed(2)} oz burrito (${proteinSpec.scoopStampLarge})`}
                 </span>
               </div>
             </div>
@@ -1462,7 +1482,9 @@ function MeatAnalysisPageContent() {
               {/* Taco Equivalence & Closing Sobrante */}
               <div className="bg-slate-50 dark:bg-slate-900/60 p-5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 space-y-2">
                 <h3 className="text-xs font-black text-slate-500 uppercase">
-                  {isEn ? 'Taco Portion Equivalence' : 'Equivalencia en Tacos (1.5 oz)'}
+                  {isEn
+                    ? `Taco Portion Equivalence (${tacoTargetOz.toFixed(2)} oz · ${proteinSpec.scoopStampSmall})`
+                    : `Equivalencia en Tacos (${tacoTargetOz.toFixed(2)} oz · cuchara ${proteinSpec.scoopStampSmall})`}
                 </h3>
                 <p className="text-2xl font-black text-slate-800 dark:text-slate-100 font-mono">
                   ~ {Math.round(tacosEquivalent).toLocaleString()}{' '}
@@ -1474,8 +1496,9 @@ function MeatAnalysisPageContent() {
                     {isEn ? 'cooked' : 'cocido'} ({data.yieldPercent}%)
                   </p>
                   <p>
-                    • <strong>{data.tacosPerBag} tacos</strong> (1.5 oz) / <strong>{data.burritosPerBag} burritos</strong>{' '}
-                    (6.0 oz) {isEn ? 'per bag' : 'por bolsa'}
+                    • <strong>{data.tacosPerBag} tacos</strong> ({tacoTargetOz.toFixed(2)} oz · {proteinSpec.scoopStampSmall}) /{' '}
+                    <strong>{data.burritosPerBag} burritos</strong> ({burritoTargetOz.toFixed(2)} oz · {proteinSpec.scoopStampLarge}){' '}
+                    {isEn ? 'per bag' : 'por bolsa'}
                   </p>
                   {phys?.closingSobranteCookedLbs !== null && phys?.closingSobranteCookedLbs !== undefined && (
                     <p className="text-amber-700 dark:text-amber-400 font-semibold">

@@ -24,6 +24,9 @@
  * @notes
  *   - [2026-11-24] Creado y calibrado con los rendimientos empíricos reales de las 15 sucursales
  *     y la regla obligatoria de conteo después del cierre indicada por Carlos.
+ *   - [2026-12-01] Actualizada la guía oficial de cocina con Utensilio Volumétrico vs. Peso Real Cocido en Báscula
+ *     por proteína + Arroz (6 fl oz = 4.6 oz) y Frijol Molido (4 fl oz = 5.0 oz; Tortas/Sopes 2.5 oz; Beans & Cheese 10.0 oz + 6.0 oz queso)
+ *     desde `lib/inventory/scoop-weights.ts`.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -48,6 +51,11 @@ import {
   scanPortionControlAlerts,
 } from '@/lib/inventory/portion-control-alerts'
 import { loadEmailDeliverabilityContext } from '@/lib/email-recipient-guard'
+import {
+  CALIBRATED_PROTEIN_SPECS,
+  CALIBRATED_SIDE_SCOOPS,
+  type CalibratedProteinKey,
+} from '@/lib/inventory/scoop-weights'
 
 export interface StoreCoachingMeatRow {
   proteinKey: ActiveProteinKey
@@ -416,39 +424,69 @@ export async function buildAndSendStorePortionCoachingEmail(
 
         ${extraNotesBoxHtml}
 
-        <!-- SECCIÓN ESTRELLA: BUEN PORCIONADO Y MEDIDAS REQUERIDAS -->
-        <div style="background:#111827;color:#FFFFFF;padding:14px 18px;border-radius:10px 10px 0 0;">
+        <!-- SECCIÓN ESTRELLA: BUEN PORCIONADO Y MEDIDAS REQUERIDAS (UTENSILIO VS. PESO REAL EN BÁSCULA) -->
+        <div style="background:#991B1B;color:#FFFFFF;padding:14px 18px;border-radius:10px 10px 0 0;">
           <div style="font-size:15px;font-weight:900;">
-            ⚖️ MEDIDAS REQUERIDAS EN LÍNEA (USAR BÁSCULA TODOS LOS DÍAS)
+            ⚖️ MEDIDAS REQUERIDAS EN LÍNEA — CUCHARA (UTENSILIO) VS. PESO REAL EN BÁSCULA
           </div>
-          <div style="font-size:12px;color:#D1D5DB;margin-top:2px;">
-            Servir media onza de más en cada taco o una onza de más en cada burrito representa varias bolsas perdidas cada día. Todo el equipo de mañana y tarde debe respetar exactamente estas medidas:
+          <div style="font-size:12px;color:#FEE2E2;margin-top:3px;">
+            Servir la cuchara copeteada (+0.3 oz de más en cada taco o +1.0 oz de más en cada burrito) representa varias bolsas y cientos de dólares (USD) perdidos cada semana. Cada carne tiene su peso real calibrado en báscula digital:
           </div>
         </div>
-        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #D1D5DB;border-top:none;border-radius:0 0 10px 10px;overflow:hidden;font-size:13px;margin-bottom:22px;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #D1D5DB;border-top:none;font-size:12.5px;margin-bottom:14px;">
+          <thead>
+            <tr style="background:#F8FAFC;color:#334155;font-size:10.5px;font-weight:800;text-transform:uppercase;border-bottom:1px solid #CBD5E1;">
+              <th style="padding:9px 10px;text-align:left;">Carne / Rendimiento</th>
+              <th style="padding:9px 8px;text-align:center;">Taco · Sope · Mulita<br><span style="font-weight:600;color:#64748B;">Cuchara 1.5 fl oz</span></th>
+              <th style="padding:9px 8px;text-align:center;">Burrito · Plato · Torta · Q.<br><span style="font-weight:600;color:#64748B;">Cuchara 6 fl oz</span></th>
+              <th style="padding:9px 8px;text-align:center;">Meat Only<br><span style="font-weight:600;color:#64748B;">2 × 6 fl oz</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${([
+              { key: 'asada', note: 'Yield 51.88% · 10 lb → 5 lb 03 oz · Dorada +0.3 oz' },
+              { key: 'pollo', note: 'Yield 66.25% · 5 lb → 3 lb 05 oz' },
+              { key: 'pastor', note: 'Yield 60.0% · 5 lb → 3 lb 00 oz' },
+              { key: 'cabeza', note: 'Yield 100.0% · 2.5 lb al vapor' },
+              { key: 'lengua', note: 'Yield 90.0% · 2.5 lb → 2 lb 04 oz al vapor' },
+              { key: 'carnitas', note: 'Yield 70.0% · bolsita 6 oz → 4.2 oz caliente' },
+              { key: 'buche', note: 'Yield 71.67% · bolsita 6 oz → 4.3 oz caliente' },
+              { key: 'chorizo', note: 'Yield 55.0% · bolsita 8 oz → 4.4 oz cocido' },
+            ] as Array<{ key: CalibratedProteinKey; note: string }>)
+              .map(({ key, note }, idx) => {
+                const s = CALIBRATED_PROTEIN_SPECS[key]
+                const bg = idx % 2 === 0 ? '#FFFFFF' : '#F9FAFB'
+                return `<tr style="border-bottom:1px solid #E5E7EB;background:${bg};">
+                  <td style="padding:8px 10px;font-weight:800;color:#111827;">${escapeHtml(s.displayNameEs)}<div style="font-size:10.5px;color:#6B7280;font-weight:500;">${escapeHtml(note)}</div></td>
+                  <td style="padding:8px 8px;text-align:center;color:#991B1B;font-weight:900;">${s.tacoOz.toFixed(1)} oz<div style="font-size:10px;color:#64748B;font-weight:600;">Doble: ${(s.tacoOz * 2).toFixed(1)} oz</div></td>
+                  <td style="padding:8px 8px;text-align:center;color:#991B1B;font-weight:900;">${s.burritoOz.toFixed(1)} oz<div style="font-size:10px;color:#64748B;font-weight:600;">cuchara ${s.scoopStampLarge}</div></td>
+                  <td style="padding:8px 8px;text-align:center;color:#111827;font-weight:800;">${s.meatOnlyOz.toFixed(1)} oz</td>
+                </tr>`
+              })
+              .join('')}
+          </tbody>
+        </table>
+
+        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #D1D5DB;border-radius:10px;overflow:hidden;font-size:13px;margin-bottom:22px;">
           <tr style="border-bottom:1px solid #E5E7EB;background:#F9FAFB;">
-            <td width="48%" style="padding:11px 14px;font-weight:800;color:#111827;">🌮 Taco Regular, Sope y Mulita</td>
-            <td width="52%" style="padding:11px 14px;color:#991B1B;font-weight:900;">1.5 oz de carne ya cocida<div style="font-size:11px;color:#4B5563;font-weight:500;">(Taco Carne Dorada = 1.9 oz · Doble Carne = 3.0 oz)</div></td>
+            <td width="42%" style="padding:10px 14px;font-weight:800;color:#111827;">🍳 Desayunos con Chorizo<div style="font-size:11px;color:#6B7280;font-weight:500;">(Burrito, Plato o Torta Huevos c/ Chorizo)</div></td>
+            <td width="58%" style="padding:10px 14px;color:#991B1B;font-weight:900;">Media bolsita cruda (4.0 oz crudas ≈ 2.2 oz cocidas al 55% yield)<div style="font-size:11px;color:#B45309;font-weight:700;">¡Nunca echar el paquetito entero de 8 oz en un solo desayuno!</div></td>
           </tr>
           <tr style="border-bottom:1px solid #E5E7EB;">
-            <td style="padding:11px 14px;font-weight:800;color:#111827;">🌯 Burrito, Plato, Torta, Quesadilla y Nachos</td>
-            <td style="padding:11px 14px;color:#991B1B;font-weight:900;">6.0 oz de carne ya cocida<div style="font-size:11px;color:#4B5563;font-weight:500;">(Meat Only Burrito = 12.0 oz · Side de Carne en vaso 8 oz = 6.0 oz)</div></td>
+            <td style="padding:10px 14px;font-weight:800;color:#111827;">🥩 Carnitas y Buche (bolsita 6 oz)</td>
+            <td style="padding:10px 14px;color:#111827;font-weight:800;">1 bolsita caliente (4.2 oz Carnitas / 4.3 oz Buche) = 1 Burrito/Plato/Torta (cuchara 6 fl oz), o 4 Tacos con cuchara 1.5 fl oz (1.0 oz / 1.1 oz c/u)</td>
           </tr>
           <tr style="border-bottom:1px solid #E5E7EB;background:#F9FAFB;">
-            <td style="padding:11px 14px;font-weight:800;color:#111827;">🍳 Desayunos con Chorizo<div style="font-size:11px;color:#6B7280;font-weight:500;">(Burrito, Plato o Torta Huevos c/ Chorizo)</div></td>
-            <td style="padding:11px 14px;color:#991B1B;font-weight:900;">Media bolsita cruda (4.0 oz crudas = ~2.7 oz cocidas)<div style="font-size:11px;color:#B45309;font-weight:700;">¡Nunca echar el paquetito entero de 8 oz en un solo desayuno!</div></td>
+            <td style="padding:10px 14px;font-weight:800;color:#111827;">🍚 Arroz (bolsa 5 lb al vapor · 100% yield)</td>
+            <td style="padding:10px 14px;color:#111827;font-weight:800;">Cuchara ${CALIBRATED_SIDE_SCOOPS.arroz.scoopStamp} rasa = <span style="color:#991B1B;">${CALIBRATED_SIDE_SCOOPS.arroz.fullScoopOz.toFixed(1)} oz</span><div style="font-size:11px;color:#4B5563;font-weight:500;">Aplica en Burritos, Platos, Taco Plate y Side Arroz · Media cuchara (Poco/Extra) = ${CALIBRATED_SIDE_SCOOPS.arroz.halfScoopOz.toFixed(1)} oz</div></td>
           </tr>
           <tr style="border-bottom:1px solid #E5E7EB;">
-            <td style="padding:11px 14px;font-weight:800;color:#111827;">🥩 Carnitas y Buche (bolsita 6 oz)</td>
-            <td style="padding:11px 14px;color:#111827;font-weight:800;">1 bolsita = 1 Burrito/Plato/Torta, o 4 Tacos de 1.5 oz</td>
+            <td style="padding:10px 14px;font-weight:800;color:#111827;">🫘 Frijol Molido (bolsa 10 lb al vapor · 100% yield)</td>
+            <td style="padding:10px 14px;color:#111827;font-weight:800;">Cuchara ${CALIBRATED_SIDE_SCOOPS.frijolMolido.scoopStamp} rasa = <span style="color:#991B1B;">${CALIBRATED_SIDE_SCOOPS.frijolMolido.fullScoopOz.toFixed(1)} oz</span> en Burritos y Platos<div style="font-size:11px;color:#4B5563;font-weight:500;">• <strong>Tortas y Sopes:</strong> media cuchara 4 fl oz = <strong>${CALIBRATED_SIDE_SCOOPS.frijolMolido.tortaSopeOz.toFixed(1)} oz</strong><br>• <strong>Burrito Beans &amp; Cheese:</strong> 2 cucharas frijol (<strong>${CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeansCheeseOz.toFixed(1)} oz</strong>) + <strong>${CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeansCheeseCheeseOz.toFixed(1)} oz queso</strong><br>• <strong>Burrito Bean &amp; Rice:</strong> 2 cucharas frijol (<strong>${CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeansCheeseOz.toFixed(1)} oz</strong>) + 1 cuchara arroz (<strong>${CALIBRATED_SIDE_SCOOPS.arroz.fullScoopOz.toFixed(1)} oz</strong>)</div></td>
           </tr>
-          <tr style="border-bottom:1px solid #E5E7EB;background:#F9FAFB;">
-            <td style="padding:11px 14px;font-weight:800;color:#111827;">🍚 Arroz y Frijol en Burritos y Platos</td>
-            <td style="padding:11px 14px;color:#111827;font-weight:800;">4.0 oz de Arroz en peso + 4.0 oz de Frijol Molido<div style="font-size:11px;color:#4B5563;font-weight:500;">(Cuchara rasa sin copetear · Taco Plate NO lleva Papelito)</div></td>
-          </tr>
-          <tr>
-            <td style="padding:11px 14px;font-weight:800;color:#111827;">🥣 Sides en Vaso Rojo de 8 oz y Queso Amarillo</td>
-            <td style="padding:11px 14px;color:#111827;font-weight:800;">Side Arroz = 6.0 oz · Side Frijol Molido = 8.0 oz · Queso Amarillo = 4.0 oz</td>
+          <tr style="background:#F9FAFB;">
+            <td style="padding:10px 14px;font-weight:800;color:#111827;">🥣 Sides y Notas Clave</td>
+            <td style="padding:10px 14px;color:#111827;font-weight:800;">Side Arroz = ${CALIBRATED_SIDE_SCOOPS.arroz.sideRiceOz.toFixed(1)} oz (1 cuchara 6 fl oz) · Side Frijol Molido = 10.0 oz (2 cucharas 4 fl oz) · Queso Amarillo = 5.0 oz<div style="font-size:11px;color:#4B5563;font-weight:500;">(Cuchara siempre al ras sin copetear · Taco Plate NO lleva Papelito)</div></td>
           </tr>
         </table>
 
@@ -464,7 +502,7 @@ export async function buildAndSendStorePortionCoachingEmail(
           </tr>
           <tr>
             <td style="padding:11px 14px;border-bottom:1px solid #E5E7EB;">
-              <strong>2. Báscula encendida al iniciar Mañana y Tarde:</strong> Pesar en línea${cooksMentionHtml} <strong>5 tacos (1.5 oz)</strong> y <strong>3 burritos/platos (6.0 oz)</strong> al arranque de cada turno para calibrar la cuchara.
+              <strong>2. Báscula encendida al iniciar Mañana y Tarde:</strong> Pesar en línea${cooksMentionHtml} <strong>5 tacos (cuchara 1.5 fl oz)</strong> y <strong>3 burritos/platos (cuchara 6 fl oz)</strong> al arranque de cada turno verificando el <strong>peso real en báscula de cada proteína</strong> (ej. Asada <strong>1.0 / 4.4 oz</strong>, Pollo <strong>1.1 / 4.4 oz</strong>, Pastor <strong>1.1 / 5.1 oz</strong>, Cabeza <strong>1.4 / 4.8 oz</strong>, Lengua <strong>1.4 / 4.9 oz</strong>).
             </td>
           </tr>
           <tr>

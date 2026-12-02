@@ -25,7 +25,8 @@
  * - Desayunos y vegetarianos usan recetas por GUID y conversiones oz/lb/pza, sin duplicar papelito. No Rice/Beans/Cheese/Sour Cream/Guacamole/Mayo eliminan el ingrediente identificado; extras o notas sin cantidad permanecen no certificados.
  * - Porciones oficiales del Sistema de Monitoreo: aguacate 2.3 oz en Super Burrito/Super Quesadilla/Torta/Nachos, 1.15 oz en Super Mulita; crema 1.5 oz en Super Burrito/Super Quesadilla/Nachos y 0.75 oz en Super Mulita/Sope; la Torta NO lleva crema y sí 0.6 oz de mayonesa. Cotija ~0.15 oz en Platos/Taco Plate/desayunos; sope 0.3–0.4 oz, registrado provisionalmente a 0.35 oz sin calibrar contra un cierre. Jack es Queso Rayado de bolsa 2 lb: 2.1 oz en Super Burrito, 0.6 oz en taco solicitado (también Taco Plate). Estas medidas no certifican por sí solas paridad con conteos físicos ni activan pedidos automáticos.
  * - Los modificadores Toast No Aguacate/No Guacamole y No Crema eliminan la porción base en platillos genéricos; el sufijo (In Store) también se reconoce en recetas específicas. Los extras sin porción confirmada no se suman arbitrariamente.
- * - Meat Only Super Burrito usa receta específica (12 oz carne, queso, aguacate y crema, sin arroz/frijol); Sope/Torta Queso y Quesadilla Jamón también descuentan sus ingredientes guardados. Exclusiones parciales/ambiguas bloquean certificación.
+ * - Meat Only Super Burrito usa receta específica (2 cucharas 6 fl oz de carne = 8.4–10.2 oz calibradas en báscula según proteína, ej. 8.8 oz Asada, más queso, aguacate y crema, sin arroz/frijol); Sope/Torta Queso y Quesadilla Jamón también descuentan sus ingredientes guardados. Exclusiones parciales/ambiguas bloquean certificación.
+ * - Calibración Real de Cucharas en Báscula Digital (2026-12-01 — `lib/inventory/scoop-weights.ts`): cuchara 1.5 fl oz (Taco/Mulita/Super Mulita/Sope) y cuchara 6 fl oz (Burrito/Super Burrito/Torta/Quesadilla/Plato/Super Nachos/Side Order Carne): Asada 1.0/4.4 oz (51.88%), Pollo 1.1/4.4 oz (66.25%), Pastor 1.1/5.1 oz (60.0%), Cabeza 1.4/4.8 oz (100%), Lengua 1.4/4.9 oz (90.0%), Carnitas 1.0/4.2 oz (70.0%), Buche 1.1/4.3 oz (71.67%), Chorizo 1.1/4.4 oz (55.0%; Desayunos 4.0 oz crudo); Arroz 4.6 oz (6 fl oz); Frijol Molido 5.0 oz (4 fl oz) / 2.5 oz media cuchara en Tortas y Sopes / 10.0 oz (2 cucharas) + 6.0 oz queso en Burrito Beans & Cheese / 10.0 oz + 4.6 oz arroz en Burrito Bean & Rice.
  * - Super Quesadilla Jamón y Plato Jamón usan sus recetas completas, incluida la porción de 5.6 oz de Jamon Pack por pieza; Plato Jamón exige elección registrada de tortilla maíz/harina.
  * - "Fiesta Platters" de Uber/plataformas Delivery es siempre el tamaño pequeño 15-20 personas, validado en el Sistema de Monitoreo; otros canales sin tamaño/precio explícito permanecen ambiguos.
  * - En tacos/platos/burritos un Half reparte la porción entre carne base y elegida. Solo Extra/Doble Carne duplica carne; Extra Salsa/Guacamole y otros extras no cárnicos no la aumentan. Notas de empaque o Cebollas Asadas no cambian proteína; sustituciones no resueltas se advierten.
@@ -61,6 +62,7 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { calculateIngredientCost, type InventoryCostData } from '@/lib/inventory/recipe-calculations'
 import { readPmixDailyCacheChunked } from '@/lib/inventory/pmix-cache-reader'
 import { computeExecutiveTheoreticalVsPhysicalReport } from '@/lib/inventory/executive-theoretical-vs-physical'
+import { getProteinScoopSpec, calcProteinPortionMetrics } from '@/lib/inventory/scoop-weights'
 import { validateDateRangeWithinMaxDays } from '@/lib/inventory/food-cost-sales-resolver'
 import { generateSmartForecast } from '@/lib/intelligence'
 import {
@@ -1235,8 +1237,8 @@ async function compareSalesPeriods(args: any): Promise<string> {
 // Variable flavor, protein allocation, and channel-specific packaging rules are stored
 // separately in recipe_automation_rules so a tool distinguishes fixed recipes from calculated consumption.
 // Canonical recipe channels: for_here, to_go, drive_thru, delivery.
-// Chorizo is restaurant-cooked: 2 oz raw → 1.5 oz cooked (75% official yield).
-// Toast protein rules: parse active protein names, split multi-protein portions evenly, add a full portion for Extra/Doble Carne, and use 1.9 oz for Taco Carne Dorada; never infer discontinued Tripa.
+// Chorizo is restaurant-cooked from 8 oz pouches -> 4.4 oz cooked (55.0% calibrated yield on 321W & Bodega 018W; breakfast eggs stay 4.0 oz raw -> ~2.2 oz cooked).
+// Toast protein rules (lib/inventory/scoop-weights.ts): parse active protein names, resolve per-protein calibrated scale weights (1.5 fl oz scoop = 1.0–1.4 oz; 6 fl oz scoop = 4.2–5.1 oz), split multi-protein portions 50/50 using each protein's own calibrated oz, add a full calibrated portion for Extra/Doble Carne, and add +0.3 oz (doradaDeltaOz) for Taco Carne Dorada; never infer discontinued Tripa.
 // Sope Queso includes one sope base, frijol, crema, queso fresco, and cotija.
 async function queryFoodCost(args: any): Promise<string> {
   const PAGE_SIZE = 1000
@@ -3825,9 +3827,26 @@ async function queryPortionControlAlertsTool(args: any): Promise<string> {
       for (const a of list.slice(0, 25)) {
         const sevEmoji = a.severity === 'critical' ? '🔴 CRÍTICA' : '🟡 ALERTA'
         const slaTag = a.is_overdue ? ' | ⏰ VENCIDA >24H (ESCALADA)' : a.disciplinary_action_id ? ' | ✅ Strike Vinculado' : ''
-        const excessOz = Number(a.excess_oz_per_taco) || 0
-        out += `- **${sevEmoji} | ${clean(a.store_name)} — ${a.meat_name || a.meat_key}** (${a.period_start} → ${a.period_end}, ${a.span_days || 1}d)${slaTag}\n`
-        out += `  • Teórico POS: **${Number(a.theoretical_lbs || 0).toFixed(1)} lb** vs Físico Real: **${Number(a.actual_lbs || 0).toFixed(1)} lb** → Exceso: **+${Number(a.variance_lbs || 0).toFixed(1)} lb** (+${Number(a.variance_bags || 0).toFixed(1)} bolsas | +${Number(a.variance_pct || 0).toFixed(1)}%${excessOz > 0 ? ` | +${excessOz.toFixed(2)} oz/taco` : ''})\n`
+        const spec = getProteinScoopSpec(a.meat_key || a.meat_name)
+        const theoLbs = Number(a.theoretical_lbs || 0)
+        const actLbs = Number(a.actual_lbs || 0)
+        const yieldRatio = spec.yieldPct / 100
+        const metrics =
+          theoLbs > 0 && actLbs > 0
+            ? calcProteinPortionMetrics({
+                proteinOrId: spec.key,
+                physCookedOz: actLbs * yieldRatio * 16,
+                theoCookedOz: theoLbs * yieldRatio * 16,
+              })
+            : null
+        const excessOz = Number(a.excess_oz_per_taco) || metrics?.excessOzPerTaco || 0
+        const actualTacoOz = metrics ? metrics.actualAvgOzPerTaco : spec.tacoOz + excessOz
+        const burritoSummary =
+          metrics && metrics.actualAvgOzPerBurrito > 0
+            ? ` · ${metrics.actualAvgOzPerBurrito.toFixed(2)} oz/burrito (meta ${spec.burritoOz.toFixed(2)} oz)`
+            : ''
+        out += `- **${sevEmoji} | ${clean(a.store_name)} — ${a.meat_name || spec.displayNameEs}** (${a.period_start} → ${a.period_end}, ${a.span_days || 1}d)${slaTag}\n`
+        out += `  • Teórico POS: **${theoLbs.toFixed(1)} lb** vs Físico Real: **${actLbs.toFixed(1)} lb** → Exceso: **+${Number(a.variance_lbs || 0).toFixed(1)} lb** (+${Number(a.variance_bags || 0).toFixed(1)} bolsas | +${Number(a.variance_pct || 0).toFixed(1)}%${excessOz > 0 ? ` | +${excessOz.toFixed(2)} oz/taco → ${actualTacoOz.toFixed(2)} oz real (meta ${spec.tacoOz.toFixed(2)} oz)${burritoSummary}` : ''})\n`
         out += `  • Pérdida Financiera: **${fmt$(Number(a.dollar_loss_store) || 0)}** Tienda | **${fmt$(Number(a.dollar_loss_bodega) || 0)}** Bodega\n`
         out += `  • Turno Dominante: **${a.dominant_shift || 'BOTH'}** (AM Teórico ${Number(a.am_theo_lbs || 0).toFixed(1)} lb${a.am_actual_lbs != null ? ` / Real ${Number(a.am_actual_lbs).toFixed(1)} lb` : ''} | PM Teórico ${Number(a.pm_theo_lbs || 0).toFixed(1)} lb${a.pm_actual_lbs != null ? ` / Real ${Number(a.pm_actual_lbs).toFixed(1)} lb` : ''})\n`
         out += `  • Equipo AM (06:00–16:59): ${formatStaff(a.am_staff)} | Equipo PM (17:00–05:59): ${formatStaff(a.pm_staff)}\n`
@@ -3838,13 +3857,14 @@ async function queryPortionControlAlertsTool(args: any): Promise<string> {
     if (strikes.length > 0) {
       out += `\n### ⚖️ Registro Inmutable de Strikes y Expulsiones (180 Días — ${strikes.length})\n`
       for (const s of strikes.slice(0, 25)) {
+        const strikeSpec = getProteinScoopSpec(s.meat_key || s.meat_name)
         const stg =
           s.disciplinary_stage === 'strike_3_expulsion'
             ? `🚨 STRIKE #${s.offense_number} (EXPULSIÓN OBLIGATORIA — ${s.expulsion_status})`
             : s.disciplinary_stage === 'strike_2_final_suspension'
               ? `⚠️ STRIKE #2 (Acta Final + Suspensión)`
               : `📌 STRIKE #1 (Amonestación + Báscula)`
-        out += `- **${stg}** | #${s.store_id} ${clean(s.store_name)} | **${clean(s.employee_name)}** (${s.employee_role}, Turno ${s.shift}) | ${s.meat_name} (+${Number(s.excess_bags || 0).toFixed(1)} bolsas / ${fmt$(Number(s.dollar_loss_store) || 0)}) | Báscula: 5 Tacos=${Number(s.sampled_tacos_avg_oz || 0).toFixed(2)} oz, 3 Burritos=${Number(s.sampled_burritos_avg_oz || 0).toFixed(2)} oz | Emitió: ${s.issued_by_name || '-'}${s.supervisor_verified_by ? ` | Validó: ${s.supervisor_verified_by}` : ''}\n`
+        out += `- **${stg}** | #${s.store_id} ${clean(s.store_name)} | **${clean(s.employee_name)}** (${s.employee_role}, Turno ${s.shift}) | ${s.meat_name} (+${Number(s.excess_bags || 0).toFixed(1)} bolsas / ${fmt$(Number(s.dollar_loss_store) || 0)}) | Báscula: 5 Tacos=${Number(s.sampled_tacos_avg_oz || 0).toFixed(2)} oz (meta ${strikeSpec.tacoOz.toFixed(2)} oz), 3 Burritos=${Number(s.sampled_burritos_avg_oz || 0).toFixed(2)} oz (meta ${strikeSpec.burritoOz.toFixed(2)} oz) | Emitió: ${s.issued_by_name || '-'}${s.supervisor_verified_by ? ` | Validó: ${s.supervisor_verified_by}` : ''}\n`
       }
     }
 
@@ -3935,7 +3955,7 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
     out += `- **Gasto Teórico Recetas (Insumos Medidos)**: **${fmt$(k.theoCostStoreUsd)}** Store (${k.theoPctOfSales.toFixed(1)}% s/venta tramo medido) | **${fmt$(k.theoCostBodegaUsd)}** Bodega\n`
     out += `- **Gasto Físico Real Cocina**: **${fmt$(k.physicalCostStoreUsd)}** Store (${k.physicalPctOfSales.toFixed(1)}% s/venta tramo medido) | **${fmt$(k.physicalCostBodegaUsd)}** Bodega\n`
     out += `- **Diferencia Físico − Teórico**: **${k.varianceCostStoreUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.varianceCostStoreUsd))}** Store (**${k.varianceCostBodegaUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.varianceCostBodegaUsd))}** Bodega, ${k.variancePctOfSales >= 0 ? '+' : ''}${k.variancePctOfSales.toFixed(2)}% s/venta) · Eficiencia: **${k.overallEfficiencyPct !== null ? `${k.overallEfficiencyPct.toFixed(1)}%` : 'N/A'}**\n`
-    out += `- **Balance 8 Carnes**: Teórico **${k.meatsSummary.theoBags.toFixed(1)} bolsas** (${Math.round(k.meatsSummary.theoRawLbs).toLocaleString('en-US')} lb) vs Físico **${k.meatsSummary.physicalBags.toFixed(1)} bolsas** (${Math.round(k.meatsSummary.physicalRawLbs).toLocaleString('en-US')} lb) → Dif: **${k.meatsSummary.diffBags >= 0 ? '+' : ''}${k.meatsSummary.diffBags.toFixed(1)} bolsas** (${k.meatsSummary.diffCostStoreUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.meatsSummary.diffCostStoreUsd))} Store · ${k.meatsSummary.equivTacos15Oz >= 0 ? '+' : ''}${Math.round(k.meatsSummary.equivTacos15Oz).toLocaleString('en-US')} tacos eq.)\n`
+    out += `- **Balance 8 Carnes**: Teórico **${k.meatsSummary.theoBags.toFixed(1)} bolsas** (${Math.round(k.meatsSummary.theoRawLbs).toLocaleString('en-US')} lb) vs Físico **${k.meatsSummary.physicalBags.toFixed(1)} bolsas** (${Math.round(k.meatsSummary.physicalRawLbs).toLocaleString('en-US')} lb) → Dif: **${k.meatsSummary.diffBags >= 0 ? '+' : ''}${k.meatsSummary.diffBags.toFixed(1)} bolsas** (${k.meatsSummary.diffCostStoreUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.meatsSummary.diffCostStoreUsd))} Store · ${k.meatsSummary.equivTacos15Oz >= 0 ? '+' : ''}${Math.round(k.meatsSummary.equivTacos15Oz).toLocaleString('en-US')} tacos eq. calibrados)\n`
 
     out += `\n#### 🌮 Platillos Vendidos por Familia POS\n`
     for (const fam of rep.dishFamilies) {
@@ -3950,7 +3970,16 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
       out += `\n#### 🔍 Top Insumos por Variación en Dólares (Físico − Teórico)\n`
       for (const p of topExcess) {
         const sign = p.diffCostStoreUsd >= 0 ? '+' : '-'
-        out += `- **${p.name}** (${p.sku}, ${p.unitLabelEs}): Teórico **${p.theoUnits.toFixed(1)}** vs Físico **${p.physicalUnits.toFixed(1)}** (Ini ${p.openingUnits} + Bod ${p.arrivedUnits}${Math.abs(p.transferNetUnits) > 0.01 ? ` ${p.transferNetUnits > 0 ? '+' : ''}${p.transferNetUnits}` : ''} − Fin ${p.closingUnits}) → Dif **${p.diffUnits >= 0 ? '+' : ''}${p.diffUnits.toFixed(1)}** (**${sign}${fmt$(Math.abs(p.diffCostStoreUsd))}** Store / ${p.diffPct !== null ? `${p.diffPct >= 0 ? '+' : ''}${p.diffPct.toFixed(1)}%` : 'N/A'})${p.realAvgOzPerTaco !== null ? ` · Porción real Asada: ${p.realAvgOzPerTaco.toFixed(2)} oz/taco` : ''}\n`
+        let portionNote = ''
+        if (p.realAvgOzPerTaco !== null) {
+          const spec = getProteinScoopSpec(p.proteinKey || p.sku || p.name)
+          const burritoPart =
+            p.realAvgOzPerBurrito !== null
+              ? ` · ${p.realAvgOzPerBurrito.toFixed(2)} oz/burrito (meta ${spec.burritoOz.toFixed(2)} oz)`
+              : ''
+          portionNote = ` · Porción real ${spec.displayNameEs}: ${p.realAvgOzPerTaco.toFixed(2)} oz/taco (meta ${spec.tacoOz.toFixed(2)} oz)${burritoPart}`
+        }
+        out += `- **${p.name}** (${p.sku}, ${p.unitLabelEs}): Teórico **${p.theoUnits.toFixed(1)}** vs Físico **${p.physicalUnits.toFixed(1)}** (Ini ${p.openingUnits} + Bod ${p.arrivedUnits}${Math.abs(p.transferNetUnits) > 0.01 ? ` ${p.transferNetUnits > 0 ? '+' : ''}${p.transferNetUnits}` : ''} − Fin ${p.closingUnits}) → Dif **${p.diffUnits >= 0 ? '+' : ''}${p.diffUnits.toFixed(1)}** (**${sign}${fmt$(Math.abs(p.diffCostStoreUsd))}** Store / ${p.diffPct !== null ? `${p.diffPct >= 0 ? '+' : ''}${p.diffPct.toFixed(1)}%` : 'N/A'})${portionNote}\n`
       }
     }
 

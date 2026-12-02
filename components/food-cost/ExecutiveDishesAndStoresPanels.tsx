@@ -41,6 +41,7 @@ import {
   type TvfStatusThresholds,
   type VarianceHealthStatus,
 } from '@/lib/inventory/tvf-status-thresholds'
+import { CALIBRATED_PROTEIN_SPECS } from '@/lib/inventory/scoop-weights'
 
 function fmtUsd(val: number, decimals = 0): string {
   const abs = Math.abs(val)
@@ -473,7 +474,15 @@ export function ExecutiveStoresRankingPanel({
                     {st.meatsMeasuredCount > 0 ? (
                       <>
                         {st.asadaRealOzPerTaco !== null && (
-                          <div className="font-bold text-slate-800 dark:text-slate-200">
+                          <div
+                            className={`font-bold ${
+                              st.asadaRealOzPerTaco >
+                              CALIBRATED_PROTEIN_SPECS.asada.tacoOz + CALIBRATED_PROTEIN_SPECS.asada.tacoToleranceOz
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-800 dark:text-slate-200'
+                            }`}
+                            title={`${CALIBRATED_PROTEIN_SPECS.asada.displayNameEs}: ${CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(2)} oz (${CALIBRATED_PROTEIN_SPECS.asada.scoopStampSmall})`}
+                          >
                             {st.asadaRealOzPerTaco.toFixed(2)} {t('tvf.oz_per_taco_short')}
                           </div>
                         )}

@@ -7,15 +7,19 @@
  *   - Solo calcula insumos de la Orden Diaria de Bodega (alimentos, carnes, tortillas, quesos,
  *     preparados, salsas, y suministros internos). Viele & Sons permanece manual y excluido.
  *   - Procesa tickets completos con selecciones, modificadores anidados y canales de venta/empaque.
- *   - Recetas de carnes aplican rendimientos oficiales calibrados (yield %):
- *     Asada: 61.5%, Pastor: 53.0%, Pollo: 57.5%, Cabeza: 78.5%,
- *     Lengua: 92.5%, Carnitas: 100%, Buche: 100%, Chorizo: 67.0%.
- *   - Modificadores de carne:
- *     * Extra/Doble Carne: +1.5 oz cocida en tacos/sopes/mulitas; +6.0 oz en burritos/platos/tortas.
- *     * Mitad y Mitad (Half Meat): 50% de carne 1 y 50% de carne 2 sin duplicar la porción base.
- *     * Carne Dorada: 1.9 oz cocida servida copeteada en taco.
- *     * Side Order Carne: 6.0 oz cocida en vaso de papel de 8 oz.
- *     * Carne por libra (Catering 2 lb, 6 lb, 12 lb): peso cocido exacto (32, 96, 192 oz).
+ *   - Recetas de carnes aplican `inventory_items.yield_percent` vivo de DB con fallback canónico
+ *     en `CALIBRATED_PROTEIN_SPECS` (`lib/inventory/scoop-weights.ts`):
+ *     Asada 51.88%, Pollo 66.25%, Pastor 60.0%, Cabeza 100.0%, Lengua 90.0%,
+ *     Carnitas 70.0%, Buche 71.67%, Chorizo 55.0%.
+ *   - Porciones y modificadores de carne calibrados por proteína en báscula digital:
+ *     * Cuchara 1.5 fl oz (tacos/sopes/mulitas): 1.0–1.4 oz según proteína (`spec.tacoOz`).
+ *     * Cuchara 6 fl oz (burritos/tortas/quesadillas/platos/nachos/Side Order Carne): 4.2–5.1 oz (`spec.burritoOz`).
+ *     * Meat Only Burrito / Super Burrito: 2 × cuchara 6 fl oz (`spec.meatOnlyOz` = 8.4–10.2 oz).
+ *     * Extra/Doble Carne: +`spec.tacoOz` en tacos/sopes/mulitas; +`spec.burritoOz` en platillos mayores
+ *       (cuando es `Extra <Proteína>`, usa el peso calibrado de LA PROTEÍNA EXTRA).
+ *     * Mitad y Mitad (Half Meat): 50% del peso calibrado de cada proteína sin duplicar porción base.
+ *     * Carne Dorada: `spec.tacoOz + spec.doradaDeltaOz` (+0.3 oz cocida copeteada en taco).
+ *     * Carne por libra (Catering 2 lb, 6 lb, 12 lb): peso cocido exacto en báscula (32, 96, 192 oz).
  *   - Tortillas:
  *     * "Tortillas, Tacos y Platos" (paquete de 60 / 5 dz):
  *       - Tacos: 2 tortillas (1 si lleva modificador "1 Tortilla").
@@ -41,10 +45,12 @@
  *   - Banquetes (Party Trays / Fiesta Platters):
  *     * Se detecta tamaño por nombre o por umbral de precio ($220, $265, $310).
  *     * Proyecta carnes, arroz, frijol molido, tortillas maíz/harina, salsas, mixta, lima y aguas.
- *   - Acompañamientos y Arroz/Frijol:
- *     * Burritos regulares/super: 4 oz arroz en peso (cuchara volumétrica de 6 fl oz) y 4 oz frijol molido.
- *     * Taco Plate y Platos combinados: 4 oz arroz y 4 oz frijol molido.
- *     * Órdenes individuales (Sides): 6 oz arroz (vaso 8 oz), 8 oz frijol molido (vaso 8 oz), 4 oz frijol entero (vaso 4 oz).
+ *   - Acompañamientos y Arroz/Frijol (`CALIBRATED_SIDE_SCOOPS`):
+ *     * Arroz (cuchara 6 fl oz): 4.6 oz completa (Burritos, Platos, Taco Plate, Side Rice) / 2.3 oz media (Poco Arroz).
+ *     * Frijol Molido (cuchara 4 fl oz): 5.0 oz completa (Burritos, Platos, Taco Plate) / 2.5 oz media (Tortas, Sopes y Poco Frijol).
+ *     * Burrito Beans & Cheese: 2 cucharas frijol (10.0 oz) + 6.0 oz queso Monterey Jack (0 oz arroz).
+ *     * Burrito Bean & Rice: 2 cucharas frijol (10.0 oz) + 1 cuchara arroz (4.6 oz).
+ *     * Side Order Beans: 2 cucharas frijol molido (10.0 oz); Frijol Entero / D/L/O: 4.0 oz.
  *   - Salsas y Condimentos:
  *     * 20 oz Salsa sin color = 50% roja, 50% verde.
  *     * Tortas especiales (Cubana, Milanesa, Jamon, Queso) = 2 salsas rojas por defecto.
@@ -180,16 +186,24 @@
  *     solo aplica vía receta DB en `Torta Queso`, `Sope Queso`, `Side Order Queso Fresco` y modificador `Extra Queso Fresco` (`+1 pza`);
  *     `026W Queso Rayado` = `0 oz` base en Mulitas y Platos, `0.6 oz` en modificadores de Taco/Mulita/Sope y `2.1 oz`
  *     en Burritos (regular, huevo o extra sobre Super Burrito), Platos, Quesadillas y Nachos.
+ *   - [2026-12-01] Calibración integral de cucharas reales en báscula digital (`CALIBRATED_PROTEIN_SPECS` y `CALIBRATED_SIDE_SCOOPS`):
+ *     sustituidos pesos fijos 1.5/6.0/12.0 oz de carnes y 4.0/1.5/6.0/8.0 oz de Arroz/Frijol Molido (incl. Burrito Beans & Cheese
+ *     10.0 oz frijol + 6.0 oz queso, Burrito Bean & Rice 10.0 oz frijol + 4.6 oz arroz, Tortas/Sopes 2.5 oz frijol, Side Rice 4.6 oz,
+ *     Poco Arroz/Frijol 2.3/2.5 oz) y lectura prioritaria de `inventory_items.yield_percent` vivo de DB.
  */
 
 import { PARTY_TRAY_GUIDELINES, resolvePartyTraySize } from './party-tray-guidelines'
 import {
-  MEAT_COOKING_YIELDS,
   ACTIVE_PROTEIN_IDS,
   detectNonGrillSideProteinKind,
   parseProteinAllocation,
   type ActiveProteinKey,
 } from './meat-allocation'
+import {
+  CALIBRATED_PROTEIN_SPECS,
+  CALIBRATED_SIDE_SCOOPS,
+  type CalibratedProteinKey,
+} from './scoop-weights'
 import { resolvePackagingChannel, resolveTicketChannel, type RecipeChannel } from './recipe-channels'
 
 export interface RawTicketModifier {
@@ -238,6 +252,7 @@ export interface InventoryItemCatalogEntry {
   unit_type?: string | null
   unit_measure?: string | null
   quantity_per_unit?: number | null
+  yield_percent?: number | null
   order_rounding_rule?: string | null
   excel_reference?: string | null
 }
@@ -459,6 +474,15 @@ export function calculateDailyOrderConsumption(
     buche: invMap.get(ACTIVE_PROTEIN_IDS.buche) || findItemByName([/^buche/i]),
   }
 
+  // Lee rendimiento vivo de `inventory_items.yield_percent` de Supabase con fallback a `CALIBRATED_PROTEIN_SPECS`
+  const getEffectiveMeatYieldFactor = (prot: CalibratedProteinKey): number => {
+    const dbYieldPct = Number(itemMeats[prot]?.yield_percent)
+    if (Number.isFinite(dbYieldPct) && dbYieldPct > 0) {
+      return dbYieldPct / 100
+    }
+    return CALIBRATED_PROTEIN_SPECS[prot].yieldPct / 100
+  }
+
   // Acumuladores de consumo atómico
   let cornTortillaCount = 0
   let burritoTortillaCount = 0
@@ -583,6 +607,26 @@ export function calculateDailyOrderConsumption(
       const keptJackQty = Math.max(0, sQty - removedJack)
       const keptRiceQty = Math.max(0, sQty - removedRice)
       const keptBeansQty = Math.max(0, sQty - removedBeans)
+      const pocoRiceUnits = Math.min(
+        keptRiceQty,
+        sumModUnits(m => /^(?:poco|light|half|mitad)\s+(?:arroz|rice)\b/.test(m.norm))
+      )
+      const pocoBeansUnits = Math.min(
+        keptBeansQty,
+        sumModUnits(m => /^(?:poco|light|half|mitad)\s+(?:frijol(?:es)?|beans?)\b/.test(m.norm))
+      )
+      const calcArrozOzForStandardDish = (units: number): number =>
+        Math.max(
+          0,
+          CALIBRATED_SIDE_SCOOPS.arroz.fullScoopOz * units -
+            CALIBRATED_SIDE_SCOOPS.arroz.halfScoopOz * Math.min(units, pocoRiceUnits)
+        )
+      const calcFrijolOzForDish = (units: number, perUnitBaseOz: number): number =>
+        Math.max(
+          0,
+          perUnitBaseOz * units -
+            CALIBRATED_SIDE_SCOOPS.frijolMolido.halfScoopOz * Math.min(units, pocoBeansUnits)
+        )
       const noAvocado = keptAvocadoQty === 0
       const noJack = keptJackQty === 0
 
@@ -655,13 +699,25 @@ export function calculateDailyOrderConsumption(
       const genericExtraMeatModRx =
         /^(?:extra|doble|double)\s+(?:carne|meat)(?:\s+\d+(?:\.\d+)?\s*oz)?(?:\s*\(in store\))?$/
 
-      const applyExplicitExtraProteinModifiers = (unitExtraOz: number) => {
+      type MeatScoopTier = 'small' | 'large' | 'meat_only'
+      const getTierBaseOz = (prot: ActiveProteinKey, tier: MeatScoopTier): number => {
+        const spec = CALIBRATED_PROTEIN_SPECS[prot]
+        if (tier === 'small') return spec.tacoOz
+        if (tier === 'meat_only') return spec.meatOnlyOz
+        return spec.burritoOz
+      }
+      const getTierExtraOz = (prot: ActiveProteinKey, tier: 'small' | 'large'): number => {
+        const spec = CALIBRATED_PROTEIN_SPECS[prot]
+        return tier === 'small' ? spec.tacoOz : spec.burritoOz
+      }
+
+      const applyExplicitExtraProteinModifiers = (extraTier: 'small' | 'large') => {
         for (const mod of mods) {
           if (!explicitExtraProteinModRx.test(mod.norm)) continue
           const extraProt = resolveProteinToken(mod.norm)
           if (!extraProt) continue
           const mUnits = Math.min(sQty, Number.isFinite(mod.qty) && mod.qty > 0 ? mod.qty : sQty)
-          cookedMeatOz[extraProt] += unitExtraOz * mUnits
+          cookedMeatOz[extraProt] += getTierExtraOz(extraProt, extraTier) * mUnits
         }
       }
 
@@ -688,11 +744,12 @@ export function calculateDailyOrderConsumption(
         }
       }
 
-      const applyNamedMeatPortion = (baseUnitOz: number, unitExtraOzOverride?: number): boolean => {
+      const applyNamedMeatPortion = (tier: MeatScoopTier, opts?: { doradaUnits?: number }): boolean => {
         const base = resolveProteinToken(normName)
         if (!base) return false
+        const extraTier: 'small' | 'large' = tier === 'small' ? 'small' : 'large'
         const genericExtraUnits = sumModUnits(m => genericExtraMeatModRx.test(m.norm))
-        const unitExtraOz = unitExtraOzOverride ?? (baseUnitOz <= 1.95 ? 1.5 : 6.0)
+        const doradaUnits = tier === 'small' ? Math.min(sQty, opts?.doradaUnits || 0) : 0
         const halfModifiers = mods.filter(m => /^(?:half|mitad)\s+/.test(m.norm))
         const halves = halfModifiers.map(m => (halfProteinModRx.test(m.norm) ? resolveProteinToken(m.norm) : undefined))
         const distinctHalves = [...new Set(halves.filter((p): p is ActiveProteinKey => !!p && p !== base))]
@@ -725,19 +782,32 @@ export function calculateDailyOrderConsumption(
           uncoveredMap.set(key, prior)
         }
 
+        const baseOz = getTierBaseOz(base, tier)
+        const baseExtraOz = getTierExtraOz(base, extraTier)
+        const baseDoradaDelta = CALIBRATED_PROTEIN_SPECS[base].doradaDeltaOz
+
         if (!invalidHalf && distinctHalves.length === 1 && totalHalfUnits > 0) {
           const secondProt = distinctHalves[0]
+          const secondBaseOz = getTierBaseOz(secondProt, tier)
+          const secondExtraOz = getTierExtraOz(secondProt, extraTier)
+          const secondDoradaDelta = CALIBRATED_PROTEIN_SPECS[secondProt].doradaDeltaOz
           const halfShare = totalHalfUnits / sQty
-          const totalBaseAndGenericOz = baseUnitOz * sQty + unitExtraOz * genericExtraUnits
-          const splitPoolOz = totalBaseAndGenericOz * halfShare
-          const unsplitOz = totalBaseAndGenericOz * (1 - halfShare)
-          cookedMeatOz[base] += unsplitOz + splitPoolOz / 2
-          cookedMeatOz[secondProt] += splitPoolOz / 2
+          const unsplitUnits = sQty - totalHalfUnits
+          const baseUnitsEff = unsplitUnits + totalHalfUnits / 2
+          const secondUnitsEff = totalHalfUnits / 2
+          const baseExtraEff = genericExtraUnits * (1 - halfShare) + (genericExtraUnits * halfShare) / 2
+          const secondExtraEff = (genericExtraUnits * halfShare) / 2
+          const baseDoradaEff = doradaUnits * (1 - halfShare) + (doradaUnits * halfShare) / 2
+          const secondDoradaEff = (doradaUnits * halfShare) / 2
+
+          cookedMeatOz[base] += baseOz * baseUnitsEff + baseExtraOz * baseExtraEff + baseDoradaDelta * baseDoradaEff
+          cookedMeatOz[secondProt] +=
+            secondBaseOz * secondUnitsEff + secondExtraOz * secondExtraEff + secondDoradaDelta * secondDoradaEff
         } else {
-          cookedMeatOz[base] += baseUnitOz * sQty + unitExtraOz * genericExtraUnits
+          cookedMeatOz[base] += baseOz * sQty + baseExtraOz * genericExtraUnits + baseDoradaDelta * doradaUnits
         }
 
-        applyExplicitExtraProteinModifiers(unitExtraOz)
+        applyExplicitExtraProteinModifiers(extraTier)
         return true
       }
 
@@ -840,7 +910,7 @@ export function calculateDailyOrderConsumption(
         const isTacoSpecific = /^taco\s/.test(normName)
         const isSmallPortionSpecific = isTacoSpecific || isSope
         const specificExtraMeatUnits = sumModUnits(m => genericExtraMeatModRx.test(m.norm))
-        const specificExtraUnitOz = isSmallPortionSpecific ? 1.5 : 6.0
+        const specificExtraTier: 'small' | 'large' = isSmallPortionSpecific ? 'small' : 'large'
         const specificHalfMods = mods.filter(m => /^(?:half|mitad)\s+/.test(m.norm))
         const specificHalfProts = specificHalfMods
           .map(m => (halfProteinModRx.test(m.norm) ? resolveProteinToken(m.norm) : undefined))
@@ -885,18 +955,30 @@ export function calculateDailyOrderConsumption(
           if (protein) {
             const ounces = unit === 'oz' ? amount : unit === 'lb' ? amount * 16 : NaN
             if (!Number.isFinite(ounces)) { flag(`unidad de carne incompatible: ${item.name}`); continue }
-            const yieldFactor = MEAT_COOKING_YIELDS[protein]
+            const yieldFactor = getEffectiveMeatYieldFactor(protein)
             const cookedPerUnit = ounces * (row.type === 'raw' ? yieldFactor : 1)
-            const totalCookedPool = cookedPerUnit * effectiveUnits + specificExtraUnitOz * specificExtraMeatUnits
+            const protExtraOz = getTierExtraOz(protein, specificExtraTier)
             const secondProt = specificHalfProts.find(p => p !== protein)
             if (secondProt && specificHalfProts.length === 1 && specificTotalHalfUnits > 0 && specificTotalHalfUnits <= effectiveUnits) {
               const halfShare = specificTotalHalfUnits / effectiveUnits
-              const splitPool = totalCookedPool * halfShare
-              const unsplitPool = totalCookedPool * (1 - halfShare)
-              cookedMeatOz[protein] += unsplitPool + splitPool / 2
-              cookedMeatOz[secondProt] += splitPool / 2
+              const unsplitUnits = effectiveUnits - specificTotalHalfUnits
+              const baseSpec = CALIBRATED_PROTEIN_SPECS[protein]
+              const secondSpec = CALIBRATED_PROTEIN_SPECS[secondProt]
+              const secondExtraOz = getTierExtraOz(secondProt, specificExtraTier)
+              const secondCookedPerUnit =
+                row.type === 'raw'
+                  ? cookedPerUnit
+                  : baseSpec.burritoOz > 0
+                    ? cookedPerUnit * (secondSpec.burritoOz / baseSpec.burritoOz)
+                    : cookedPerUnit
+              cookedMeatOz[protein] +=
+                cookedPerUnit * (unsplitUnits + specificTotalHalfUnits / 2) +
+                protExtraOz * (specificExtraMeatUnits * (1 - halfShare) + (specificExtraMeatUnits * halfShare) / 2)
+              cookedMeatOz[secondProt] +=
+                secondCookedPerUnit * (specificTotalHalfUnits / 2) +
+                secondExtraOz * ((specificExtraMeatUnits * halfShare) / 2)
             } else {
-              cookedMeatOz[protein] += totalCookedPool
+              cookedMeatOz[protein] += cookedPerUnit * effectiveUnits + protExtraOz * specificExtraMeatUnits
             }
             continue
           }
@@ -917,7 +999,7 @@ export function calculateDailyOrderConsumption(
         }
 
         // Modificadores aditivos de proteína ("Extra <Proteína>"), queso, aguacate, crema y nacho cheese en recetas específicas / desayunos
-        applyExplicitExtraProteinModifiers(specificExtraUnitOz)
+        applyExplicitExtraProteinModifiers(specificExtraTier)
         applyExtraNachoCheeseModifiers()
 
         if (isSuperBurrito && keptJackQty > 0) {
@@ -1071,11 +1153,11 @@ export function calculateDailyOrderConsumption(
         continue
       }
 
-      // 2. TACO PLATE (Exactamente 3 tacos + 4 oz arroz + 4 oz frijol)
+      // 2. TACO PLATE (Exactamente 3 tacos calibrados por carne + 4.6 oz arroz + 5.0 oz frijol)
       if (/taco\s*plate/.test(normName)) {
         cornTortillaCount += 3 * 2 * sQty
-        if (keptRiceQty > 0) arrozOz += 4 * keptRiceQty
-        if (keptBeansQty > 0) frijolMolidoOz += 4 * keptBeansQty
+        if (keptRiceQty > 0) arrozOz += calcArrozOzForStandardDish(keptRiceQty)
+        if (keptBeansQty > 0) frijolMolidoOz += calcFrijolOzForDish(keptBeansQty, CALIBRATED_SIDE_SCOOPS.frijolMolido.fullScoopOz)
         applyExtraNachoCheeseModifiers()
         // El modificador Jack Cheese corresponde a tacos concretos del plato;
         // Toast registra su cantidad, no implica queso para los tres tacos.
@@ -1086,9 +1168,8 @@ export function calculateDailyOrderConsumption(
 
         const hasPlateExtraMeat = mods.some(m => /^(?:extra|doble|double)\s*(?:carne|meat)/.test(m.norm))
         const hasPlateDorada = mods.some(m => /\bcarne\s*dorada\b/.test(m.norm))
-        const ozPerPlateTaco = 1.5 + (hasPlateExtraMeat ? 1.5 : 0) + (hasPlateDorada ? 0.4 : 0)
 
-        const tacoChoices = mods.filter(m => /taco\s+(asada|pastor|pollo|cabeza|lengua|chorizo|carnitas|buche|vegetar|veggie|vegie|tripa)/.test(m.norm))
+        const tacoChoices = mods.filter(m => /taco\s+(asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche|vegetar|veggie|vegie|tripa)/.test(m.norm))
         if (tacoChoices.length > 0) {
           const tacosInModifiers = tacoChoices.reduce((sum, mod) => sum + mod.qty, 0)
           // Toast suele guardar la cantidad TOTAL de cada modificador para toda
@@ -1103,9 +1184,12 @@ export function calculateDailyOrderConsumption(
             uncoveredMap.set(key, prior)
           } else {
             tacoChoices.forEach(tm => {
-              for (const prot of Object.keys(MEAT_COOKING_YIELDS)) {
-                if (tm.norm.includes(prot)) cookedMeatOz[prot] = (cookedMeatOz[prot] || 0) + ozPerPlateTaco * tm.qty * modifierFactor
-              }
+              const prot = resolveProteinToken(tm.norm)
+              if (!prot) return
+              const spec = CALIBRATED_PROTEIN_SPECS[prot]
+              const ozPerPlateTaco =
+                spec.tacoOz + (hasPlateExtraMeat ? spec.tacoOz : 0) + (hasPlateDorada ? spec.doradaDeltaOz : 0)
+              cookedMeatOz[prot] = (cookedMeatOz[prot] || 0) + ozPerPlateTaco * tm.qty * modifierFactor
             })
           }
         } else {
@@ -1123,9 +1207,8 @@ export function calculateDailyOrderConsumption(
         cornTortillaCount += 2 * Math.max(0, sQty - oneTortUnits) + 1 * oneTortUnits
 
         const doradaUnits = sumModUnits(m => /\bcarne\s*dorada\b/.test(m.norm))
-        const tacoBaseOz = 1.5 + (doradaUnits > 0 ? 0.4 * (doradaUnits / sQty) : 0)
 
-        const meatFound = applyNamedMeatPortion(tacoBaseOz, 1.5)
+        const meatFound = applyNamedMeatPortion('small', { doradaUnits })
         if (!meatFound && !/vegetar|veggie|vegie/.test(normName)) {
           const key = selectionKey
           const prior = uncoveredMap.get(key) || { guid: sel.guid || 'NO_GUID', name: sName, qty: 0 }
@@ -1195,31 +1278,30 @@ export function calculateDailyOrderConsumption(
         if (/huevos?\s*rancheros?/.test(normName)) salsaRancheraOz += 4 * sQty
         if (/milanesa|milaneza/.test(normName)) milanesaPieceCount += 3 * sQty
 
-        if (keptRiceQty > 0) arrozOz += 4 * keptRiceQty
-        if (keptBeansQty > 0) frijolMolidoOz += 4 * keptBeansQty
+        if (keptRiceQty > 0) arrozOz += calcArrozOzForStandardDish(keptRiceQty)
+        if (keptBeansQty > 0) frijolMolidoOz += calcFrijolOzForDish(keptBeansQty, CALIBRATED_SIDE_SCOOPS.frijolMolido.fullScoopOz)
         if (!noJack) {
           const jackUnits = sumModUnits(isJackCheeseAddMod)
           if (jackUnits > 0) quesoRayadoOz += 2.1 * jackUnits
         }
         applyExtraNachoCheeseModifiers()
 
-        if (!applyNamedMeatPortion(6, 6)) {
-          applyExplicitExtraProteinModifiers(6)
+        if (!applyNamedMeatPortion('large')) {
+          applyExplicitExtraProteinModifiers('large')
         }
         continue
       }
 
-      // 6. BURRITOS (incluye Meat Only Burrito y Meat Only Super Burrito con 12 oz base)
+      // 6. BURRITOS (incluye Meat Only Burrito / Super Burrito con 2 × cuchara 6 fl oz calibrada por proteína)
       if (/burrito/.test(normName)) {
         burritoTortillaCount += 1 * sQty
-        const isMeatOnly = /^meat\s*only\b/.test(normName)
-        const baseBurritoMeatOz = isMeatOnly ? 12.0 : 6.0
+        const isMeatOnly = /^(?:meat\s*only|only\s*meat)\b/.test(normName)
 
         // Un solo Half es la forma habitual de Toast: mitad carne del nombre,
         // mitad proteína elegida. La función también valida cantidades y mezclas.
-        const found = applyNamedMeatPortion(baseBurritoMeatOz, 6.0)
+        const found = applyNamedMeatPortion(isMeatOnly ? 'meat_only' : 'large')
         if (!found) {
-          applyExplicitExtraProteinModifiers(6.0)
+          applyExplicitExtraProteinModifiers('large')
           if (!/bean|cheese|veggie|vegie|vegetar/.test(normName)) {
             const key = `burrito_meat:${selectionKey}`
             const prior = uncoveredMap.get(key) || { guid: sel.guid || 'NO_GUID', name: `${sName} (carne no registrada)`, qty: 0 }
@@ -1228,26 +1310,41 @@ export function calculateDailyOrderConsumption(
           }
         }
 
-        // Unificado con public.recipes confirmado por Carlos:
-        // Burrito Beans & Cheese (sin arroz ni carne) lleva doble porción de frijol (8.0 oz);
-        // el resto de burritos con frijol (incl. Beans/Cheese/Rice y regulares) llevan 4.0 oz arroz y 4.0 oz frijol.
+        // Unificado con Prep Sheet oficial y `CALIBRATED_SIDE_SCOOPS`:
+        // - Burrito Beans & Cheese (sin arroz ni carne): 2 cucharas 4 fl oz frijol (10.0 oz) + 6.0 oz queso Monterey Jack
+        // - Burrito Bean & Rice (sin carne ni queso): 2 cucharas 4 fl oz frijol (10.0 oz) + 1 cuchara 6 fl oz arroz (4.6 oz)
+        // - Resto de burritos con arroz/frijol (Regulares, Super, Veggie, Beans/Cheese/Rice): 4.6 oz arroz + 5.0 oz frijol
         const isBeansCheeseOnly =
           /^burrito\s+beans?\s*(?:\/|&|and|y)\s*cheese$/.test(normName) ||
+          /^beans?\s*(?:\/|&|and|y)\s*cheese\s+burrito$/.test(normName) ||
           normName === 'burrito beans/cheese'
+        const isBeansRiceOnly =
+          /^burrito\s+(?:beans?\s*(?:\/|&|and|y)\s*rice|rice\s*(?:\/|&|and|y)\s*beans?)$/.test(normName) ||
+          /^(?:beans?\s*(?:\/|&|and|y)\s*rice|rice\s*(?:\/|&|and|y)\s*beans?)\s+burrito$/.test(normName) ||
+          normName === 'burrito beans/rice'
         const isBeansCheeseRice =
           /^burrito\s+(?:beans?\s*(?:\/|&)\s*cheese\s*(?:\/|&)\s*rice|beans?\s*(?:\/|&)\s*rice\s*(?:\/|&)\s*cheese)$/.test(normName) ||
           normName === 'burrito beans/cheese/rice'
         if (!isMeatOnly) {
-          if (!isBeansCheeseOnly && keptRiceQty > 0) arrozOz += 4 * keptRiceQty
-          if (keptBeansQty > 0) frijolMolidoOz += (isBeansCheeseOnly ? 8 : 4) * keptBeansQty
+          if (!isBeansCheeseOnly && keptRiceQty > 0) {
+            arrozOz += calcArrozOzForStandardDish(keptRiceQty)
+          }
+          if (keptBeansQty > 0) {
+            const perBurritoBeansOz = isBeansCheeseOnly
+              ? CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeansCheeseOz
+              : isBeansRiceOnly
+                ? CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeanRiceOz
+                : CALIBRATED_SIDE_SCOOPS.frijolMolido.fullScoopOz
+            frijolMolidoOz += calcFrijolOzForDish(keptBeansQty, perBurritoBeansOz)
+          }
         }
 
-        // Jack pesado: 5.0 oz en Burrito Beans/Cheese, 4.0 oz en Burrito Beans/Cheese/Rice, 2.1 oz en Super Burrito;
+        // Jack pesado: 6.0 oz en Burrito Beans/Cheese (Prep Sheet oficial), 4.0 oz en Burrito Beans/Cheese/Rice, 2.1 oz en Super Burrito;
         // más +2.1 oz cuando piden modificador Jack Cheese / Extra Cheese (en burrito regular o como extra sobre Super Burrito).
         const isInherentJackBurrito = /super|cheese|queso/.test(normName)
         if (isInherentJackBurrito && keptJackQty > 0) {
           const cheesePerBurrito = isBeansCheeseOnly
-            ? 5.0
+            ? CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeansCheeseCheeseOz
             : isBeansCheeseRice
               ? 4.0
               : isSuperBurrito
@@ -1283,8 +1380,8 @@ export function calculateDailyOrderConsumption(
           if (keptCremaQty > 0) cremaOz += fixedRecipeOz(itemCrema, 0.75) * keptCremaQty
         }
         if (/\bjamon\b/.test(normName)) jamonOz += 1.4 * sQty
-        if (!applyNamedMeatPortion(1.5, 1.5)) {
-          applyExplicitExtraProteinModifiers(1.5)
+        if (!applyNamedMeatPortion('small')) {
+          applyExplicitExtraProteinModifiers('small')
         }
         if (!noJack) {
           const jackModUnits = sumModUnits(isJackCheeseAddMod)
@@ -1294,7 +1391,7 @@ export function calculateDailyOrderConsumption(
         continue
       }
 
-      // 8. TORTAS (toppings medidos arriba, también para recetas específicas)
+      // 8. TORTAS (toppings medidos arriba, también para recetas específicas; frijol = media cuchara 4 fl oz = 2.5 oz)
       if (/torta/.test(normName)) {
         teleraCount += 1 * sQty
         if (/milanesa|milaneza/.test(normName)) milanesaPieceCount += 2 * sQty
@@ -1307,21 +1404,21 @@ export function calculateDailyOrderConsumption(
           jamonOz += 1.4 * keptJamonQty
           salchichaOz += 0.8 * keptSalchichaQty
         }
-        if (!applyNamedMeatPortion(6.0, 6.0)) {
-          applyExplicitExtraProteinModifiers(6.0)
+        if (!applyNamedMeatPortion('large')) {
+          applyExplicitExtraProteinModifiers('large')
         }
-        if (keptBeansQty > 0) frijolMolidoOz += 1.5 * keptBeansQty
+        if (keptBeansQty > 0) frijolMolidoOz += CALIBRATED_SIDE_SCOOPS.frijolMolido.tortaSopeOz * keptBeansQty
         applyExtraNachoCheeseModifiers()
         continue
       }
 
-      // 9. SOPES (un disparo de crema y una cucharada de cotija)
+      // 9. SOPES (media cuchara 4 fl oz = 2.5 oz frijol molido, un disparo de crema y una cucharada de cotija)
       if (/sope/.test(normName)) {
         sopeCount += 1 * sQty
-        if (!applyNamedMeatPortion(1.5, 1.5)) {
-          applyExplicitExtraProteinModifiers(1.5)
+        if (!applyNamedMeatPortion('small')) {
+          applyExplicitExtraProteinModifiers('small')
         }
-        if (keptBeansQty > 0) frijolMolidoOz += 1.5 * keptBeansQty
+        if (keptBeansQty > 0) frijolMolidoOz += CALIBRATED_SIDE_SCOOPS.frijolMolido.tortaSopeOz * keptBeansQty
         if (!noJack) {
           const jackModUnits = sumModUnits(isJackCheeseAddMod)
           if (jackModUnits > 0) quesoRayadoOz += 0.6 * jackModUnits
@@ -1333,8 +1430,8 @@ export function calculateDailyOrderConsumption(
       // 10. QUESADILLAS (Quesadilla Bodega es un paquete preformado de 12 ct que ya incluye queso)
       if (/quesadilla/.test(normName)) {
         quesadillaBodegaCount += 1 * sQty
-        if (!applyNamedMeatPortion(6.0, 6.0)) {
-          applyExplicitExtraProteinModifiers(6.0)
+        if (!applyNamedMeatPortion('large')) {
+          applyExplicitExtraProteinModifiers('large')
         }
         if (!noJack) {
           const jackModUnits = sumModUnits(isJackCheeseAddMod)
@@ -1354,20 +1451,20 @@ export function calculateDailyOrderConsumption(
           if (jackModUnits > 0) quesoRayadoOz += 2.1 * jackModUnits
         }
         applyExtraNachoCheeseModifiers()
-        if (!applyNamedMeatPortion(6.0, 6.0)) {
-          applyExplicitExtraProteinModifiers(6.0)
+        if (!applyNamedMeatPortion('large')) {
+          applyExplicitExtraProteinModifiers('large')
         }
         continue
       }
 
-      // 12. SIDES DE ARROZ Y FRIJOL (Confirmado por Carlos: Side Rice = 6 oz en vaso 8 oz; Side Beans = 8 oz Frijol Molido; Frijol de la olla = 4 oz en vaso 4 oz)
+      // 12. SIDES DE ARROZ Y FRIJOL (Calibrado en báscula digital: Side Rice = 4.6 oz cuchara 6 fl oz; Side Beans = 2 × 5.0 oz = 10.0 oz; Frijol entero = 4.0 oz)
       if (/^rice$/.test(normName) || /^side\s*(?:order\s*)?rice$/.test(normName)) {
-        arrozOz += 6 * sQty
+        arrozOz += CALIBRATED_SIDE_SCOOPS.arroz.sideRiceOz * sQty
         continue
       }
       if (/^side\s*order\s*beans\/rice$/.test(normName)) {
-        arrozOz += 4 * sQty
-        frijolMolidoOz += 4 * sQty
+        arrozOz += CALIBRATED_SIDE_SCOOPS.arroz.fullScoopOz * sQty
+        frijolMolidoOz += CALIBRATED_SIDE_SCOOPS.frijolMolido.fullScoopOz * sQty
         continue
       }
       if (/^beans$/.test(normName) || /^side\s*(?:order\s*)?beans$/.test(normName) || /^whole\s*beans$/.test(normName)) {
@@ -1378,7 +1475,7 @@ export function calculateDailyOrderConsumption(
         ) {
           frijolEnteroOz += 4 * sQty
         } else {
-          frijolMolidoOz += 8 * sQty
+          frijolMolidoOz += CALIBRATED_SIDE_SCOOPS.frijolMolido.fullScoopOz * 2 * sQty
         }
         continue
       }
@@ -1419,7 +1516,7 @@ export function calculateDailyOrderConsumption(
         continue
       }
 
-      // 14. SIDE ORDER CARNE (6.0 oz cocidas; Milanesa = 3 piezas; sin especificar = Carne Asada)
+      // 14. SIDE ORDER CARNE (1 cuchara 6 fl oz calibrada por proteína; Milanesa = 3 piezas; sin especificar = Carne Asada 4.4 oz)
       if (/side\s*(?:order\s*)?carne/.test(normName)) {
         const nonGrillKind = detectNonGrillSideProteinKind(combinedSelectionLabel)
         if (nonGrillKind === 'milanesa') {
@@ -1441,7 +1538,7 @@ export function calculateDailyOrderConsumption(
             if (pk) cookedMeatOz[pk] = (cookedMeatOz[pk] || 0) + oz * sQty
           }
         } else {
-          cookedMeatOz.asada = (cookedMeatOz.asada || 0) + 6.0 * sQty
+          cookedMeatOz.asada = (cookedMeatOz.asada || 0) + CALIBRATED_PROTEIN_SPECS.asada.burritoOz * sQty
         }
         continue
       }
@@ -1583,13 +1680,14 @@ export function calculateDailyOrderConsumption(
   registerUsage(itemFlan, flanCount, 'piezas')
   registerUsage(itemCheesecake, cheesecakeCount, 'piezas')
 
-  // Carnes
-  for (const [prot, yieldFactor] of Object.entries(MEAT_COOKING_YIELDS)) {
+  // Carnes (usa `inventory_items.yield_percent` vivo de DB con fallback a `CALIBRATED_PROTEIN_SPECS`)
+  for (const prot of Object.keys(CALIBRATED_PROTEIN_SPECS) as CalibratedProteinKey[]) {
+    const yieldFactor = getEffectiveMeatYieldFactor(prot)
     const cookedOz = cookedMeatOz[prot] || 0
-    const rawLbs = (cookedOz / 16) / yieldFactor
-    const bagLbs = meatBagSizes[prot] || 10
-    const bags = rawLbs / bagLbs
-    registerUsage(itemMeats[prot], bags, `bolsas_${bagLbs}lb_yield_${(yieldFactor * 100).toFixed(1)}%`)
+    const rawLbs = yieldFactor > 0 ? (cookedOz / 16) / yieldFactor : cookedOz / 16
+    const bagLbs = meatBagSizes[prot] || CALIBRATED_PROTEIN_SPECS[prot].bagWeightLbs
+    const bags = bagLbs > 0 ? rawLbs / bagLbs : 0
+    registerUsage(itemMeats[prot], bags, `bolsas_${bagLbs}lb_yield_${(yieldFactor * 100).toFixed(2)}%`)
   }
 
   // Abarrotes y preparados

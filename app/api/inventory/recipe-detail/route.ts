@@ -15,6 +15,8 @@
  *     separación explícita `food_cost` vs `packaging_cost` y paridad con `parseProteinAllocation`.
  *   - [2026-11-30] Endurecimiento DB/API: `force-dynamic`, `maxDuration = 60`, paginación determinista `.range()` sin `SELECT *`,
  *     fragmentación `.in('guid', ...)` en lotes `<= 150`, validación estricta de `quantity` y propagación explícita de errores DB.
+ *   - [2026-12-01] Paridad con `food-cost/route.ts` para `Taco Plate` con `Double Meat` (`+spec.tacoOz`) y/o `Carne Dorada`
+ *     (`+spec.doradaDeltaOz`) por proteína usando `getProteinScoopSpec` (`lib/inventory/scoop-weights.ts`).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -22,6 +24,7 @@ import { getSupabaseAdminClient } from '@/lib/supabase'
 import { calculateRecipeCost } from '@/lib/inventory/costs'
 import { buildPartyTrayVirtualIngredients, isPartyTrayMenuItem } from '@/lib/inventory/party-tray-guidelines'
 import { ACTIVE_PROTEIN_IDS, parseProteinAllocation } from '@/lib/inventory/meat-allocation'
+import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import {
     applyBurritoCutInHalfFoilReduction,
     computeBurritoCutInHalfContext,
@@ -39,6 +42,29 @@ const PAGE_SIZE = 1000
 const MAX_PAGES = 20
 const MAX_MODIFIER_GUIDS = 500
 const CATALOG_CACHE_TTL_MS = 3 * 60 * 1000
+
+const DOUBLE_MEAT_MOD_GUIDS = new Set<string>([
+    '3a2da1bd-2591-4913-988c-42c5f6f4ae21', // Double Meat ([Mod] Taco Plate Add Ons)
+    '367f25a8-17bf-4415-adf7-2120240513b1', // Double Meat ([Mod] Plato Add Ons)
+    'c467971b-e4dd-48b8-852b-aa8440106735', // Extra Carne ([Mod] Plato Extras (In Store))
+    '24f6b2aa-eaa4-4257-8097-4665254c1f3f', // Double Meat ([Mod] S.Nachos Extras)
+    '1bffc1f3-86d4-4bf2-8121-ae628c2ac8cf', // Double Meat ([Mod] Super Nachos Add Ons)
+    '413eecd5-aa63-40b0-b9d5-f5aa7d9288f7', // Double Meat ([Mod] Sope Add Ons)
+    'f7200b40-6106-4310-8028-6b182973dd9c', // Double Carne ([Mod] Taco Extras)
+])
+
+const CARNE_DORADA_MOD_GUIDS = new Set<string>([
+    '809b7c8d-f750-497f-81d6-c702c9ccc869', // Carne Dorada ([Mod] Taco Extras)
+    'fca71922-7566-4944-bad9-390ffa9d54c4', // Carne Dorada ([Mod] S.Nachos Extras)
+])
+
+function normalizeModLookupText(raw: string): string {
+    return String(raw || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
+}
 
 interface RecipeDetailCatalogSnapshot {
     recipesData: any[]
@@ -289,7 +315,8 @@ export async function GET(request: NextRequest) {
         // 5. Dynamic Protein Allocation (Half Meat EN/ES, Extra Meat, Carne Dorada, Meat Only, Catering lb Meat)
         let finalRecipe: Recipe = recipe!
         const activeProteinIds = new Set<string>(Object.values(ACTIVE_PROTEIN_IDS))
-        const proteinAllocation = !isPartyTray && recipe && effectiveItemName
+        const isTacoPlateItem = /\btaco\s*plate\b/i.test(effectiveItemName)
+        const proteinAllocation = !isPartyTray && !isTacoPlateItem && recipe && effectiveItemName
             ? parseProteinAllocation(effectiveItemName, recipe.ingredients)
             : null
 
@@ -299,12 +326,15 @@ export async function GET(request: NextRequest) {
                 ...recipe,
                 ingredients: [
                     ...recipe.ingredients.filter(ing => !activeProteinIds.has(ing.inventory_item_id)),
-                    ...Array.from(proteinAllocation.portionsOz.entries()).map(([inventory_item_id, qtyOz]): Recipe['ingredients'][number] => ({
-                        inventory_item_id,
-                        quantity: qtyOz,
-                        unit: 'oz',
-                        type: primaryProteinIngredient?.type || 'cooked'
-                    }))
+                    ...Array.from(proteinAllocation.portionsOz.entries()).map(([inventory_item_id, qtyOz]): Recipe['ingredients'][number] => {
+                        const existingSameProtein = recipe.ingredients.find(ing => ing.inventory_item_id === inventory_item_id)
+                        return {
+                            inventory_item_id,
+                            quantity: qtyOz,
+                            unit: 'oz',
+                            type: existingSameProtein?.type || primaryProteinIngredient?.type || 'cooked'
+                        }
+                    })
                 ]
             }
         }
@@ -361,7 +391,7 @@ export async function GET(request: NextRequest) {
                 '8717b04b-62c0-4276-96e9-d86430b32b64', '37c0cb59-fa76-4b81-b327-cd96784d9f78'
             ])
 
-            const isTacoPlate = /\btaco\s*plate\b/i.test(effectiveItemName)
+            const isTacoPlate = isTacoPlateItem
             const isSubTacoModifier = (modGuid: string): boolean => {
                 if (!isTacoPlate) return false
                 const meta = menuItemsByGuid.get(modGuid)
@@ -369,6 +399,42 @@ export async function GET(request: NextRequest) {
                 const gLower = String(meta.group_name || '').toLowerCase()
                 const nLower = String(meta.name || '').toLowerCase()
                 return gLower.includes('taco plate choice') || /^taco\b/.test(nLower)
+            }
+
+            // Paridad exacta con `food-cost/route.ts`: Taco Plate Double Meat (+spec.tacoOz) y Carne Dorada (+spec.doradaDeltaOz) por proteína
+            let tacoPlateDoubleShare = 0
+            let tacoPlateDoradaShare = 0
+            if (isTacoPlate && quantity > 0) {
+                const normItemNameForMods = normalizeModLookupText(effectiveItemName)
+                const hasDoubleInName = /\b(?:double|doble|extra)\s*(?:meat|carne)\b/.test(normItemNameForMods)
+                const doubleModCount = modifiers.reduce((acc, g) => {
+                    if (DOUBLE_MEAT_MOD_GUIDS.has(g)) return acc + 1
+                    const mn = normalizeModLookupText(menuItemNameByGuid.get(g) || '')
+                    return /^(?:double|doble|extra)\s*(?:meat|carne)\b/.test(mn) ? acc + 1 : acc
+                }, 0)
+                tacoPlateDoubleShare = hasDoubleInName ? 1 : Math.min(quantity, doubleModCount) / quantity
+
+                const hasDoradaInName = /\bcarne\s*dorada\b/.test(normItemNameForMods)
+                const doradaModCount = modifiers.reduce((acc, g) => {
+                    if (CARNE_DORADA_MOD_GUIDS.has(g)) return acc + 1
+                    const mn = normalizeModLookupText(menuItemNameByGuid.get(g) || '')
+                    return /\bcarne\s*dorada\b/.test(mn) ? acc + 1 : acc
+                }, 0)
+                tacoPlateDoradaShare = hasDoradaInName ? 1 : Math.min(quantity, doradaModCount) / quantity
+            }
+            const applyTacoPlateSubTacoMeatAddons = (
+                ingredients: Recipe['ingredients']
+            ): Recipe['ingredients'] => {
+                if (tacoPlateDoubleShare <= 1e-6 && tacoPlateDoradaShare <= 1e-6) return ingredients
+                return ingredients.map((ing) => {
+                    if (!activeProteinIds.has(ing.inventory_item_id)) return ing
+                    const spec = getProteinScoopSpec(ing.inventory_item_id)
+                    const extraOz =
+                        spec.tacoOz * tacoPlateDoubleShare + spec.doradaDeltaOz * tacoPlateDoradaShare
+                    const isLb = String(ing.unit || '').trim().toLowerCase() === 'lb'
+                    const delta = isLb ? extraOz / 16 : extraOz
+                    return { ...ing, quantity: Number(ing.quantity || 0) + delta }
+                })
             }
 
             const modCounts = new Map<string, number>()
@@ -416,10 +482,16 @@ export async function GET(request: NextRequest) {
                     }
                 }
 
+                // En Taco Plate, si Double Meat / Carne Dorada ya se aplica sobre los sub-tacos, evitar doble conteo de carne en su receta
+                if (isTacoPlate && (DOUBLE_MEAT_MOD_GUIDS.has(modGuid) || CARNE_DORADA_MOD_GUIDS.has(modGuid))) {
+                    continue
+                }
+
                 // En Taco Plate, los sub-tacos NO suman empaque individual (el plato principal ya lleva el empaque completo)
-                const filteredModIngs = isSubTaco
+                const baseSubIngs = isSubTaco
                     ? modRecipe.ingredients.filter((ing) => !String(ing.type || '').trim().toLowerCase().startsWith('cogs_'))
                     : modRecipe.ingredients
+                const filteredModIngs = isSubTaco ? applyTacoPlateSubTacoMeatAddons(baseSubIngs) : baseSubIngs
                 const effectiveModRecipe: Recipe = { ...modRecipe, ingredients: filteredModIngs }
                 const validModIngs = filteredModIngs.filter(ing => itemMap.has(ing.inventory_item_id))
                 const modRes = calculateRecipeCost(effectiveModRecipe, invList, undefined, itemMap)

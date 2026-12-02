@@ -49,6 +49,7 @@ import {
   recordMandatoryPortionCorrectionAndStrike,
 } from '@/lib/inventory/portion-discipline-policy'
 import { getBusinessDateLA, isValidIsoDate, validateDateRangeWithinMaxDays } from '@/lib/inventory/food-cost-sales-resolver'
+import { calcProteinPortionMetrics, getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -349,7 +350,32 @@ export async function GET(req: Request) {
     if (alertsErr) throw new Error(`Error consultando alertas: ${alertsErr.message}`)
     if (handoversErr) throw new Error(`Error consultando cortes 5:00 PM: ${handoversErr.message}`)
 
-    const alerts = alertsData || []
+    const alerts = (alertsData || []).map((a: any) => {
+      const spec = getProteinScoopSpec(a.meat_key || a.inventory_item_id || a.meat_name)
+      const yieldFactor = Number(a.yield_factor) > 0 ? Number(a.yield_factor) : spec.yieldPct / 100
+      const theoLbs = Number(a.theoretical_lbs) || 0
+      const actualLbs = Number(a.actual_lbs) || 0
+      const metrics = calcProteinPortionMetrics({
+        proteinOrId: spec.key,
+        physCookedOz: actualLbs * yieldFactor * 16,
+        theoCookedOz: theoLbs * yieldFactor * 16,
+      })
+      const storedExcessTaco = Number(a.excess_oz_per_taco) || 0
+      const excessOzPerBurrito =
+        theoLbs > 0
+          ? Math.max(0, metrics.excessOzPerBurrito)
+          : spec.tacoOz > 0
+            ? Math.max(0, Math.round(storedExcessTaco * (spec.burritoOz / spec.tacoOz) * 100) / 100)
+            : 0
+      return {
+        ...a,
+        taco_target_oz: spec.tacoOz,
+        burrito_target_oz: spec.burritoOz,
+        taco_tolerance_oz: spec.tacoToleranceOz,
+        burrito_tolerance_oz: spec.burritoToleranceOz,
+        excess_oz_per_burrito: excessOzPerBurrito,
+      }
+    })
     const handovers = handoversData || []
     const nowMs = Date.now()
 
@@ -890,11 +916,11 @@ export async function PATCH(req: Request) {
           { status: 400, headers: NO_STORE_HEADERS }
         )
       }
+      const proteinSpec = getProteinScoopSpec(existing.meat_key || existing.inventory_item_id || existing.meat_name)
       if (!Number.isFinite(rawTacosOz) || rawTacosOz <= 0 || rawTacosOz > 24) {
         return NextResponse.json(
           {
-            error:
-              'BLOQUEO DISCIPLINARIO: Ingresa el promedio real pesado en báscula de 5 Tacos (> 0 oz; estándar 1.5 oz).',
+            error: `BLOQUEO DISCIPLINARIO: Ingresa el promedio real pesado en báscula de 5 Tacos (> 0 oz; estándar ${proteinSpec.displayNameEs}: cuchara ${proteinSpec.scoopStampSmall} = ${proteinSpec.tacoOz.toFixed(2)} oz cocidas, tol. +${proteinSpec.tacoToleranceOz.toFixed(2)} oz).`,
           },
           { status: 400, headers: NO_STORE_HEADERS }
         )
@@ -902,8 +928,7 @@ export async function PATCH(req: Request) {
       if (!Number.isFinite(rawBurritosOz) || rawBurritosOz <= 0 || rawBurritosOz > 48) {
         return NextResponse.json(
           {
-            error:
-              'BLOQUEO DISCIPLINARIO: Ingresa el promedio real pesado en báscula de 3 Burritos (> 0 oz; estándar 6.0 oz).',
+            error: `BLOQUEO DISCIPLINARIO: Ingresa el promedio real pesado en báscula de 3 Burritos (> 0 oz; estándar ${proteinSpec.displayNameEs}: cuchara ${proteinSpec.scoopStampLarge} = ${proteinSpec.burritoOz.toFixed(2)} oz cocidas, tol. +${proteinSpec.burritoToleranceOz.toFixed(2)} oz).`,
           },
           { status: 400, headers: NO_STORE_HEADERS }
         )

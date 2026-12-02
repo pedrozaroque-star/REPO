@@ -11,7 +11,8 @@
  * @businessRules
  * - Respeta `recipeRow.type === 'raw'` (`yieldRatio = 1`) vs `'cooked' | 'food'` (`rawLbs = cookedLbs / yieldRatio`).
  * - Usa `MEAT_DEFAULT_BAG_LBS` (`getMeatDefaultBagLbs`) y corte histórico de bolsa `2026-07-24` (`Pastor/Pollo` `10 -> 5 lb`, `Cabeza/Lengua` `5 -> 2.5 lb`).
- * - Calcula costo real Store USD (`$60/bolsa 10 lb = $6.00/lb cruda, $9.76/lb cocida` en Carne Asada) y Bodega PurchaseCost (`$50/bolsa = $5.00/lb`).
+ * - Calcula costo real Store USD (`$60/bolsa 10 lb = $6.00/lb cruda` en Carne Asada) y Bodega PurchaseCost (`$50/bolsa = $5.00/lb`),
+ *   aplicando los rendimientos reales y pesos de cuchara calibrados en báscula por proteína (`lib/inventory/scoop-weights.ts`).
  * - Desglosa consumo teórico AM (`06:00–16:59` LA) vs PM (`17:00–05:59` LA) desde `meat_consumption_history` paginado.
  * - Cuando existe conteo de entrega de turno 5:00 PM en `meat_shift_handover_counts`, aísla bolsas físicas reales AM vs PM;
  *   de lo contrario pondera exposición por volumen teórico AM vs PM y muestra los responsables exactos en turno.
@@ -69,6 +70,11 @@ import {
   buildStoreItemDateNetTransferMap,
   fetchConfirmedStoreTransfers,
 } from '@/lib/inventory/store-transfers'
+import {
+  calcProteinBagYieldMetrics,
+  calcProteinPortionMetrics,
+  getProteinScoopSpec,
+} from '@/lib/inventory/scoop-weights'
 
 export const maxDuration = 120
 
@@ -532,11 +538,18 @@ async function computeMeatAnalysisPayload(params: {
     const costPerRawLbBodega = costPerRawLbStore * bodegaRatio
     const costPerCookedLbStore = yieldRatio > 0 ? costPerRawLbStore / yieldRatio : costPerRawLbStore
     const costPerCookedLbBodega = yieldRatio > 0 ? costPerRawLbBodega / yieldRatio : costPerRawLbBodega
-    const tacoPortionCostStore = round4((costPerCookedLbStore / 16) * 1.5)
-    const burritoPortionCostStore = round4((costPerCookedLbStore / 16) * 6.0)
-    const cookedLbsPerBag = round2(bagWeightLbs * yieldRatio)
-    const tacosPerBag = round2((cookedLbsPerBag * 16) / 1.5)
-    const burritosPerBag = round2((cookedLbsPerBag * 16) / 6.0)
+    const proteinScoopSpec = getProteinScoopSpec(proteinKey || inventoryItemId || targetItem.name)
+    const bagYieldMetrics = calcProteinBagYieldMetrics({
+      proteinOrId: proteinKey || inventoryItemId || targetItem.name,
+      bagWeightLbs,
+      yieldPct: yieldPercent,
+      bagCostStore: costPerRawLbStore * bagWeightLbs,
+    })
+    const tacoPortionCostStore = bagYieldMetrics.tacoPortionCostStore
+    const burritoPortionCostStore = bagYieldMetrics.burritoPortionCostStore
+    const cookedLbsPerBag = bagYieldMetrics.cookedLbsPerBag
+    const tacosPerBag = bagYieldMetrics.tacosPerBag
+    const burritosPerBag = bagYieldMetrics.burritosPerBag
 
     // Índices rápidos de menú y recetas
     const toastNameByGuid = new Map<string, string>()
@@ -652,7 +665,7 @@ async function computeMeatAnalysisPayload(params: {
           displayPortionUnit = mLine.unit
         }
       }
-      // Rama B: Taco Plate (3 tacos de 1.5 oz = 4.5 oz cocidos distribuidos entre los sub-tacos elegidos)
+      // Rama B: Taco Plate (3 tacos × spec.tacoOz cocidos distribuidos entre los sub-tacos elegidos)
       else if (isTacoPlateMenuItem(itemName) && proteinKey) {
         const platePortion = resolveTacoPlateProteinPortion({
           itemName,
@@ -685,7 +698,8 @@ async function computeMeatAnalysisPayload(params: {
             displayPortionUnit = r.unit || 'oz'
           }
           if (itemCookedLbsPerUnit > 0) {
-            explicitSubUnitsPerOrder = (itemCookedLbsPerUnit * 16) / 1.5
+            explicitSubUnitsPerOrder =
+              proteinScoopSpec.tacoOz > 0 ? (itemCookedLbsPerUnit * 16) / proteinScoopSpec.tacoOz : 0
           }
         }
       }
@@ -754,6 +768,7 @@ async function computeMeatAnalysisPayload(params: {
         soldQty,
         cookedLbsPerOrder: itemCookedLbsPerUnit,
         explicitSubUnitsPerOrder,
+        proteinKey: proteinKey || inventoryItemId || targetItem.name,
       })
 
       totalRawLbs += rowRawLbs
@@ -1118,7 +1133,10 @@ async function computeMeatAnalysisPayload(params: {
             prev.fridgeBalanceBags = round2(-prev.varianceBags)
             prev.fridgeBalanceDollarStore = round2(-prev.dollarImpactStore)
             prev.reboundSuspected = Boolean(prev.reboundSuspected || entry.reboundSuspected)
-            prev.unbilledTacosEquiv = Math.round((prev.varianceRawLbs * yieldRatio * 16) / 1.5)
+            prev.unbilledTacosEquiv =
+              proteinScoopSpec.tacoOz > 0
+                ? Math.round((prev.varianceRawLbs * yieldRatio * 16) / proteinScoopSpec.tacoOz)
+                : 0
             for (const inv of entry.invoiceNumbers) {
               if (!prev.invoiceNumbers.includes(inv)) prev.invoiceNumbers.push(inv)
             }
@@ -1141,12 +1159,20 @@ async function computeMeatAnalysisPayload(params: {
     const dollarLossStore = hasMeasuredPhysical ? round2(varianceRawLbs * costPerRawLbStore) : 0
     const dollarLossBodega = hasMeasuredPhysical ? round2(varianceRawLbs * costPerRawLbBodega) : 0
 
-    // Exceso promedio de onzas cocidas por taco equivalente (1.5 oz estándar) y burrito (6.0 oz estándar)
-    const theoTacoEquivUnits = referenceTheoRawLbs > 0 ? (referenceTheoRawLbs * yieldRatio * 16) / 1.5 : 0
-    const cookedVarianceOz = varianceRawLbs * yieldRatio * 16
-    const excessOzPerTaco =
-      hasMeasuredPhysical && theoTacoEquivUnits > 0 ? round2(cookedVarianceOz / theoTacoEquivUnits) : 0
-    const excessOzPerBurrito = round2(excessOzPerTaco * 4)
+    // Exceso promedio de onzas cocidas por taco y burrito calibrados por proteína (cero atajo * 4)
+    const physCookedOz = hasMeasuredPhysical ? physicalActualRawLbs * yieldRatio * 16 : 0
+    const theoCookedOz = referenceTheoRawLbs * yieldRatio * 16
+    const portionMetrics = calcProteinPortionMetrics({
+      proteinOrId: proteinKey || inventoryItemId || targetItem.name,
+      physCookedOz: hasMeasuredPhysical ? physCookedOz : theoCookedOz,
+      theoCookedOz,
+    })
+    const excessOzPerTaco = hasMeasuredPhysical && referenceTheoRawLbs > 0 ? portionMetrics.excessOzPerTaco : 0
+    const excessOzPerBurrito = hasMeasuredPhysical && referenceTheoRawLbs > 0 ? portionMetrics.excessOzPerBurrito : 0
+    const actualAvgOzPerTaco =
+      hasMeasuredPhysical && referenceTheoRawLbs > 0 ? portionMetrics.actualAvgOzPerTaco : proteinScoopSpec.tacoOz
+    const actualAvgOzPerBurrito =
+      hasMeasuredPhysical && referenceTheoRawLbs > 0 ? portionMetrics.actualAvgOzPerBurrito : proteinScoopSpec.burritoOz
 
     // Equivalencia exacta de las 7 familias de cocina -> Bolsas Teóricas Cocinadas vs. Bolsas Físicas Cocinadas
     const requestedWindowDays = diffCalendarDays(startDate, endDate) + 1
@@ -1175,6 +1201,7 @@ async function computeMeatAnalysisPayload(params: {
       costPerRawLbBodega,
       physicalBagsCooked: spanMatchesExactWindow ? physicalActualBags : null,
       physicalRawLbs: spanMatchesExactWindow ? physicalActualRawLbs : null,
+      proteinKey: proteinKey || inventoryItemId || targetItem.name,
     })
 
     // Verificar si existe conteo de corte 5:00 PM (`meat_shift_handover_counts`) para aislar AM vs PM físicamente
@@ -1678,6 +1705,10 @@ async function computeMeatAnalysisPayload(params: {
         costPerCookedLbBodega: round4(costPerCookedLbBodega),
         tacoPortionCostStore,
         burritoPortionCostStore,
+        tacoTargetOz: proteinScoopSpec.tacoOz,
+        burritoTargetOz: proteinScoopSpec.burritoOz,
+        tacoToleranceOz: proteinScoopSpec.tacoToleranceOz,
+        burritoToleranceOz: proteinScoopSpec.burritoToleranceOz,
         cookedLbsPerBag,
         tacosPerBag,
         burritosPerBag,
@@ -1752,10 +1783,12 @@ async function computeMeatAnalysisPayload(params: {
           variancePct,
           dollarLossStore,
           dollarLossBodega,
+          tacoTargetOz: proteinScoopSpec.tacoOz,
+          burritoTargetOz: proteinScoopSpec.burritoOz,
           excessOzPerTaco,
           excessOzPerBurrito,
-          actualAvgOzPerTaco: round2(1.5 + excessOzPerTaco),
-          actualAvgOzPerBurrito: round2(6.0 + excessOzPerBurrito),
+          actualAvgOzPerTaco,
+          actualAvgOzPerBurrito,
           closingSobranteCookedLbs,
           closingSobranteDate,
           closingSobranteBy,

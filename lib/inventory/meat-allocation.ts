@@ -1,40 +1,55 @@
 /**
  * @module lib/inventory/meat-allocation
  * @description Interpreta proteínas y modificadores de carne que Toast adjunta al nombre del producto,
- *   genera porciones cocidas exactas por proteína y exporta los pesos canónicos por bolsa de Bodega.
+ *   genera porciones cocidas exactas calibradas por proteína (`lib/inventory/scoop-weights.ts`) y exporta
+ *   los pesos y rendimientos canónicos por bolsa de Bodega.
  * @businessRules
- *   - Si el ticket identifica varias carnes base (ej. `Half Pastor`), la porción base se divide en partes iguales;
- *     si no hay evidencia, la receta base no cambia.
- *   - Extra/Doble Carne genérica (`Double Meat`, `Extra Carne`) agrega una porción adicional (`+1.5 oz` en tacos `<= 1.5 oz`, `+6.0 oz` en platillos mayores).
- *   - Extra/Doble de una proteína específica (`Extra Pastor`, `Doble Asada`, `Extra Carne Pastor`) conserva íntegra la porción base
- *     de la proteína principal y suma la porción extra (`+1.5 oz` o `+6.0 oz`) a la proteína extra indicada (jamás divide 50/50 la base).
- *   - `Carne Dorada` en tacos (`baseTotalOz <= 1.5`) agrega `+0.4 oz` por porción copeteada (`1.9 oz` simple; `3.4 oz` cuando además lleva `Double/Extra Meat`).
- *   - Pesos físicos reales por bolsa de Bodega (`MEAT_DEFAULT_BAG_LBS`): Asada `10 lb`, Pastor `5 lb`, Pollo `5 lb`,
- *     Cabeza `2.5 lb`, Lengua `2.5 lb`, Chorizo `0.5 lb` (`8 oz`), Buche `0.375 lb` (`6 oz`), Carnitas `0.375 lb` (`6 oz`).
+ *   - Si el ticket identifica varias carnes base (ej. `Half Pastor` en `Burrito Asada`), CADA proteína
+ *     resuelve su propia porción calibrada de cuchara dividida equitativamente (`Asada 4.4/2 = 2.2 oz` +
+ *     `Pastor 5.1/2 = 2.55 oz`); si no hay evidencia, la receta base no cambia.
+ *   - Extra/Doble Carne genérica (`Double Meat`, `Extra Carne`) agrega una porción calibrada de la(s)
+ *     proteína(s) base (`+spec.tacoOz` en tacos/sopes/mulitas, `+spec.burritoOz` en platillos mayores).
+ *   - Extra/Doble de una proteína específica (`Extra Pastor`, `Doble Asada`, `Extra Carne Pastor`) conserva
+ *     íntegra la porción base de la proteína principal y suma la porción calibrada de LA PROTEÍNA EXTRA
+ *     (`extraSpec.tacoOz` o `extraSpec.burritoOz`, jamás el peso de la proteína base ni 50/50).
+ *   - `Carne Dorada` en tacos usa `spec.tacoOz + spec.doradaDeltaOz` (`+0.3 oz` cocidas copeteadas por taco;
+ *     en `Double/Extra Meat` suma además `+spec.tacoOz`).
+ *   - `Side Order Carne` resuelve el `burritoOz` (cuchara `6 fl oz`) de la(s) proteína(s) elegida(s);
+ *     las ventas por libra (`2 / 6 / 12 lb Meat`) se mantienen exactas en libras cocidas (`N × 16 oz`).
+ *   - Pesos físicos reales por bolsa de Bodega (`MEAT_DEFAULT_BAG_LBS`) y rendimientos oficiales
+ *     (`MEAT_COOKING_YIELDS`) se derivan 1:1 de `CALIBRATED_PROTEIN_SPECS` (`lib/inventory/scoop-weights.ts`).
  *   - Solo reemplaza ingredientes de carne; tortillas, arroz, frijoles, toppings y empaques permanecen intactos.
  *   - Tripa está descontinuada y nunca se infiere como proteína activa.
  * @dataFlow
- *   PMIX item name + receta base → `parseProteinAllocation()` → consumo teórico / food cost / varianza AvT.
+ *   `lib/inventory/scoop-weights.ts` + PMIX item name + receta base → `parseProteinAllocation()` → consumo teórico / food cost / varianza AvT.
  * @notes
  *   - Una instrucción verbal que no fue capturada por Toast no puede rastrearse; entonces se conserva la proteína de la receta base.
- *   - [2026-11-23] Corregida combinación `Carne Dorada + Double/Extra Meat` (`1.9 + 1.5 = 3.4 oz`, antes descartaba `Double Meat` quedando en `1.9 oz`),
- *     corregido modificador `Extra <Proteína>` / `Doble <Proteína>` (`6 oz Asada + 6 oz Pastor = 12 oz` en vez de `3 + 3 = 6 oz`),
- *     y exportado `MEAT_DEFAULT_BAG_LBS` canónico alineado con `daily-order-consumption-engine.ts`.
- *   - [2026-12-01] Corregida expresión regular glotona en modificadores ponderados de carne por libra (`qtyRx`):
- *     se reemplazó `(?:$|[^a-z])` por lookahead `(?=$|[^a-z])` para no consumir el espacio separador en repeticiones
- *     como `"6 lb Meat (2 Pollo 2 Pollo 2 Asada)"`. También soportado `Double Meat` con botón de segunda proteína
- *     separado por coma (ej. `"Burrito Asada (Lengua, Double Meat)"` → `6 oz Asada + 6 oz Lengua`).
+ *   - [2026-11-23] Corregida combinación `Carne Dorada + Double/Extra Meat`, modificador `Extra <Proteína>`,
+ *     y exportado `MEAT_DEFAULT_BAG_LBS` canónico.
+ *   - [2026-12-01] Corregida expresión regular glotona en modificadores ponderados de carne por libra (`qtyRx`)
+ *     y soporte `Double Meat` con botón de segunda proteína separado por coma.
+ *   - [2026-12-01] Calibración real en báscula digital (`lib/inventory/scoop-weights.ts`):
+ *     * `MEAT_COOKING_YIELDS` y `MEAT_DEFAULT_BAG_LBS` sincronizados con `CALIBRATED_PROTEIN_SPECS`.
+ *     * `getDynamicMeatModifierSpec` ahora acepta `proteinKey?: string | null` para devolver pesos exactos por proteína.
+ *     * Corregidos `Side Order Carne`, `Carne Dorada` (`spec.tacoOz + spec.doradaDeltaOz`) y cruces de proteínas
+ *       en `Half Meat`, `Extra <Proteína>` y swaps para que cada proteína use su propio `tacoOz` / `burritoOz` / `meatOnlyOz`.
  */
 
+import {
+  CALIBRATED_PROTEIN_SPECS,
+  getProteinScoopSpec,
+  resolveProteinKeyFromAny,
+} from './scoop-weights'
+
 export const ACTIVE_PROTEIN_IDS = {
-  asada: 'fab9d589-8ae8-4381-87da-85f836068996',
-  pastor: 'ad7e3703-2701-4a05-aa97-77866c8c717e',
-  pollo: '4ea7ef9c-986e-4fc1-a363-7200ca558aab',
-  cabeza: '511e341b-ca42-44ed-89df-a4a84b51a619',
-  lengua: '0fb87578-1185-41a9-a318-97428db20a5d',
-  chorizo: '1e4c43b6-4e1b-4e51-8617-e127b89467f1',
-  carnitas: '14990e85-0d90-467c-ad9d-362e6ed4f1cd',
-  buche: 'baac1d41-3b80-4f80-acfc-7a19f46e03c2',
+  asada: CALIBRATED_PROTEIN_SPECS.asada.inventoryItemId,
+  pastor: CALIBRATED_PROTEIN_SPECS.pastor.inventoryItemId,
+  pollo: CALIBRATED_PROTEIN_SPECS.pollo.inventoryItemId,
+  cabeza: CALIBRATED_PROTEIN_SPECS.cabeza.inventoryItemId,
+  lengua: CALIBRATED_PROTEIN_SPECS.lengua.inventoryItemId,
+  chorizo: CALIBRATED_PROTEIN_SPECS.chorizo.inventoryItemId,
+  carnitas: CALIBRATED_PROTEIN_SPECS.carnitas.inventoryItemId,
+  buche: CALIBRATED_PROTEIN_SPECS.buche.inventoryItemId,
 } as const
 
 export type ActiveProteinKey = keyof typeof ACTIVE_PROTEIN_IDS
@@ -55,13 +70,13 @@ export const ACTIVE_PROTEIN_LIST: Array<{ key: ActiveProteinKey; id: string; lab
  * depende 100% de la carne capturada por la cajera en el platillo padre.
  */
 export const DOUBLE_MEAT_MOD_GUIDS = new Set<string>([
-  '3a2da1bd-2591-4913-988c-42c5f6f4ae21', // Double Meat ([Mod] Taco Plate Add Ons) -> +1.5 oz × 3 tacos = +4.5 oz
-  '367f25a8-17bf-4415-adf7-2120240513b1', // Double Meat ([Mod] Plato Add Ons) -> +6.0 oz
-  'c467971b-e4dd-48b8-852b-aa8440106735', // Extra Carne ([Mod] Plato Extras (In Store)) -> +6.0 oz
-  '24f6b2aa-eaa4-4257-8097-4665254c1f3f', // Double Meat ([Mod] S.Nachos Extras (In Store)) -> +6.0 oz
-  '1bffc1f3-86d4-4bf2-8121-ae628c2ac8cf', // Double Meat ([Mod] Super Nachos Add Ons) -> +6.0 oz
-  '413eecd5-aa63-40b0-b9d5-f5aa7d9288f7', // Double Meat ([Mod] Sope Add Ons) -> +1.5 oz
-  'f7200b40-6106-4310-8028-6b182973dd9c', // Double Carne 1.5 oz (In Store) ([Mod] Taco Extras (In Store)) -> +1.5 oz
+  '3a2da1bd-2591-4913-988c-42c5f6f4ae21', // Double Meat ([Mod] Taco Plate Add Ons) -> +spec.tacoOz × 3 tacos
+  '367f25a8-17bf-4415-adf7-2120240513b1', // Double Meat ([Mod] Plato Add Ons) -> +spec.burritoOz
+  'c467971b-e4dd-48b8-852b-aa8440106735', // Extra Carne ([Mod] Plato Extras (In Store)) -> +spec.burritoOz
+  '24f6b2aa-eaa4-4257-8097-4665254c1f3f', // Double Meat ([Mod] S.Nachos Extras (In Store)) -> +spec.burritoOz
+  '1bffc1f3-86d4-4bf2-8121-ae628c2ac8cf', // Double Meat ([Mod] Super Nachos Add Ons) -> +spec.burritoOz
+  '413eecd5-aa63-40b0-b9d5-f5aa7d9288f7', // Double Meat ([Mod] Sope Add Ons) -> +spec.tacoOz
+  'f7200b40-6106-4310-8028-6b182973dd9c', // Double Carne 1.5 fl oz (In Store) ([Mod] Taco Extras (In Store)) -> +spec.tacoOz
 ])
 
 export interface DynamicMeatModifierSpec {
@@ -75,12 +90,15 @@ export interface DynamicMeatModifierSpec {
 /**
  * Identifica modificadores genéricos de carne extra/doble (sin carne fija en su nombre)
  * cuya proteína y costo real dependen de la carne elegida por el cliente y capturada por la cajera.
+ * Cuando se pasa `proteinKey` (clave, UUID, SKU o nombre), resuelve el peso exacto calibrado en báscula
+ * para esa proteína; si se omite, devuelve el peso base de referencia (Asada) y rango calibrado.
  */
 export function getDynamicMeatModifierSpec(
   itemName?: string | null,
   groupName?: string | null,
   guid?: string | null,
-  isModifier?: boolean | null
+  isModifier?: boolean | null,
+  proteinKey?: string | null
 ): DynamicMeatModifierSpec | null {
   const cleanGuid = String(guid || '').trim().toLowerCase()
   const normName = String(itemName || '')
@@ -102,11 +120,19 @@ export function getDynamicMeatModifierSpec(
 
   if (!isKnownGuid && !looksLikeGenericDoubleMod) return null
 
+  const resolvedProteinKey = resolveProteinKeyFromAny(proteinKey)
+  const spec = getProteinScoopSpec(resolvedProteinKey)
+
   if (cleanGuid === '3a2da1bd-2591-4913-988c-42c5f6f4ae21' || normGroup.includes('taco plate')) {
+    const plateExtraOz = Math.round(spec.tacoOz * 3 * 100) / 100
     return {
-      portionOz: 4.5,
-      portionLabelEs: '+4.5 oz cocidas (+1.5 oz × 3 tacos)',
-      portionLabelEn: '+4.5 oz cooked (+1.5 oz × 3 tacos)',
+      portionOz: plateExtraOz,
+      portionLabelEs: resolvedProteinKey
+        ? `+${plateExtraOz.toFixed(1)} oz cocidas (+${spec.tacoOz.toFixed(1)} oz × 3 tacos, cuchara ${spec.scoopStampSmall})`
+        : '+3.0–4.2 oz cocidas (3 × cuchara 1.5 fl oz según carne)',
+      portionLabelEn: resolvedProteinKey
+        ? `+${plateExtraOz.toFixed(1)} oz cooked (+${spec.tacoOz.toFixed(1)} oz × 3 tacos, ${spec.scoopStampSmall} scoop)`
+        : '+3.0–4.2 oz cooked (3 × 1.5 fl oz scoop by meat)',
       parentScopeEs: 'Taco Plate (hereda la carne de los 3 tacos capturados)',
       parentScopeEn: 'Taco Plate (inherits meat from the 3 rung-up tacos)',
     }
@@ -119,18 +145,26 @@ export function getDynamicMeatModifierSpec(
     /\b(taco|sope|mulita)\b/.test(normGroup)
   ) {
     return {
-      portionOz: 1.5,
-      portionLabelEs: '+1.5 oz cocidas',
-      portionLabelEn: '+1.5 oz cooked',
+      portionOz: spec.tacoOz,
+      portionLabelEs: resolvedProteinKey
+        ? `+${spec.tacoOz.toFixed(1)} oz cocidas (cuchara ${spec.scoopStampSmall})`
+        : '+1.0–1.4 oz cocidas (cuchara 1.5 fl oz según carne)',
+      portionLabelEn: resolvedProteinKey
+        ? `+${spec.tacoOz.toFixed(1)} oz cooked (${spec.scoopStampSmall} scoop)`
+        : '+1.0–1.4 oz cooked (1.5 fl oz scoop by meat)',
       parentScopeEs: 'Taco / Sope / Mulita (hereda la carne capturada en el platillo)',
       parentScopeEn: 'Taco / Sope / Mulita (inherits meat rung up on the dish)',
     }
   }
 
   return {
-    portionOz: 6.0,
-    portionLabelEs: '+6.0 oz cocidas',
-    portionLabelEn: '+6.0 oz cooked',
+    portionOz: spec.burritoOz,
+    portionLabelEs: resolvedProteinKey
+      ? `+${spec.burritoOz.toFixed(1)} oz cocidas (cuchara ${spec.scoopStampLarge})`
+      : '+4.2–5.1 oz cocidas (cuchara 6 fl oz según carne)',
+    portionLabelEn: resolvedProteinKey
+      ? `+${spec.burritoOz.toFixed(1)} oz cooked (${spec.scoopStampLarge} scoop)`
+      : '+4.2–5.1 oz cooked (6 fl oz scoop by meat)',
     parentScopeEs: 'Plato / Super Nachos / Burrito / Torta / Quesadilla (hereda la carne del platillo)',
     parentScopeEn: 'Plato / Super Nachos / Burrito / Torta / Quesadilla (inherits dish meat)',
   }
@@ -138,17 +172,17 @@ export function getDynamicMeatModifierSpec(
 
 /**
  * Peso físico real en libras crudas por bolsa/paquete estándar entregado por La Bodega a sucursales.
- * Alineado 1:1 con `daily-order-consumption-engine.ts`.
+ * Derivado 1:1 de `CALIBRATED_PROTEIN_SPECS` (`lib/inventory/scoop-weights.ts`).
  */
 export const MEAT_DEFAULT_BAG_LBS: Record<ActiveProteinKey, number> = {
-  asada: 10,
-  pastor: 5,
-  pollo: 5,
-  cabeza: 2.5,
-  lengua: 2.5,
-  chorizo: 0.5,
-  buche: 0.375,
-  carnitas: 0.375,
+  asada: CALIBRATED_PROTEIN_SPECS.asada.bagWeightLbs,
+  pastor: CALIBRATED_PROTEIN_SPECS.pastor.bagWeightLbs,
+  pollo: CALIBRATED_PROTEIN_SPECS.pollo.bagWeightLbs,
+  cabeza: CALIBRATED_PROTEIN_SPECS.cabeza.bagWeightLbs,
+  lengua: CALIBRATED_PROTEIN_SPECS.lengua.bagWeightLbs,
+  chorizo: CALIBRATED_PROTEIN_SPECS.chorizo.bagWeightLbs,
+  buche: CALIBRATED_PROTEIN_SPECS.buche.bagWeightLbs,
+  carnitas: CALIBRATED_PROTEIN_SPECS.carnitas.bagWeightLbs,
 }
 
 export const MEAT_DEFAULT_BAG_LBS_BY_ID: Record<string, number> = {
@@ -269,15 +303,17 @@ const toOz = (quantity: number, unit: string) => {
   return unit === 'oz' ? quantity : 0
 }
 
+const round4 = (val: number) => (Number.isFinite(val) ? Math.round(val * 10000) / 10000 : 0)
+
 export const MEAT_COOKING_YIELDS: Record<keyof typeof ACTIVE_PROTEIN_IDS, number> = {
-  asada: 0.615,    // 61.5% merma parrilla oficial
-  pastor: 0.530,   // 53.0% rendimiento real tras adobo líquido en bolsa 5 lb + plancha
-  pollo: 0.575,    // 57.5% rendimiento real tras marinado líquido en bolsa 5 lb + cocción
-  cabeza: 0.785,   // 78.5% rendimiento real tras drenado de jugo/grasa al vapor en bolsa 2.5 lb
-  lengua: 0.925,   // 92.5% rendimiento real descontando jugo natural en bolsa al vacío 2.5 lb
-  carnitas: 1.000, // 100.0% pesaje directo (bolsita 6 oz)
-  buche: 1.000,    // 100.0% pesaje directo (bolsita 6 oz)
-  chorizo: 0.670,  // 67.0% rendimiento real tras grasa fundida en plancha (bolsita 8 oz)
+  asada: CALIBRATED_PROTEIN_SPECS.asada.yieldPct / 100,       // 51.88% rendimiento real pesado bolsa-a-cocido
+  pastor: CALIBRATED_PROTEIN_SPECS.pastor.yieldPct / 100,     // 60.0% rendimiento real pesado bolsa-a-cocido
+  pollo: CALIBRATED_PROTEIN_SPECS.pollo.yieldPct / 100,       // 66.25% rendimiento real pesado bolsa-a-cocido
+  cabeza: CALIBRATED_PROTEIN_SPECS.cabeza.yieldPct / 100,     // 100.0% pre-cocida al vapor (bolsa 2.5 lb)
+  lengua: CALIBRATED_PROTEIN_SPECS.lengua.yieldPct / 100,     // 90.0% pre-cocida al vapor (bolsa 2.5 lb)
+  carnitas: CALIBRATED_PROTEIN_SPECS.carnitas.yieldPct / 100, // 70.0% bolsa 6 oz -> 4.2 oz caliente
+  buche: CALIBRATED_PROTEIN_SPECS.buche.yieldPct / 100,       // 71.67% bolsa 6 oz -> 4.3 oz caliente
+  chorizo: CALIBRATED_PROTEIN_SPECS.chorizo.yieldPct / 100,   // 55.0% bolsa 8 oz -> 4.4 oz cocido
 }
 
 /**
@@ -315,16 +351,16 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
   const baseMeats = recipeIngredients.filter(ingredient => Object.values(ACTIVE_PROTEIN_IDS).includes(ingredient.inventory_item_id as never))
   let baseTotalOz = baseMeats.reduce((sum, ingredient) => sum + toOz(Number(ingredient.quantity) || 0, ingredient.unit || 'oz'), 0)
 
-  // Side Order Carne: confirmado por Carlos en 6.0 oz cocidas servidas en vaso de 8 oz
+  // Side Order Carne: 1 cuchara 6 fl oz de la proteína seleccionada (cada proteína resuelve su propio `burritoOz` abajo)
   if (baseTotalOz <= 0 && /side\s*(?:order\s*)?carne/.test(text)) {
-    baseTotalOz = 6.0
+    baseTotalOz = CALIBRATED_PROTEIN_SPECS.asada.burritoOz
   }
 
-  // Carne individual por libra (Catering): confirmado por Carlos que en Toast ya es cocinada
+  // Carne individual por libra (Catering): confirmado por Carlos que en Toast ya es cocinada y pesada en báscula (NO scoop)
   if (baseTotalOz <= 0) {
-    const lbMatch = text.match(/\b(\d+)\s*lb\s*meat\b/)
+    const lbMatch = text.match(/\b(\d+(?:\.\d+)?)\s*lbs?\s*meat\b/)
     if (lbMatch) {
-      baseTotalOz = parseInt(lbMatch[1], 10) * 16 // 2 lb = 32 oz, 6 lb = 96 oz, 12 lb = 192 oz
+      baseTotalOz = parseFloat(lbMatch[1]) * 16 // 2 lb = 32 oz, 6 lb = 96 oz, 12 lb = 192 oz
     }
   }
 
@@ -345,8 +381,11 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
   const baseDishPart = (openParenIdx >= 0 ? remainingText.slice(0, openParenIdx) : remainingText).trim()
   const modPart = openParenIdx >= 0 ? remainingText.slice(openParenIdx) : ''
 
-  const isVariableMeatDish =
-    /side\s*(?:order\s*)?carne/.test(baseDishPart) || /\b\d+\s*lb\s*meat\b/.test(baseDishPart)
+  const isSideOrderDish = /side\s*(?:order\s*)?carne/.test(baseDishPart)
+  const isPoundMeatDish =
+    /\b\d+(?:\.\d+)?\s*lbs?\s*(?:meat|carne|asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche)\b/.test(baseDishPart) ||
+    /^(?:asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche)$/.test(baseDishPart)
+  const isVariableMeatDish = isSideOrderDish || /\b\d+(?:\.\d+)?\s*lbs?\s*meat\b/.test(baseDishPart)
 
   const baseDishProteins = (Object.entries(strictProteinTerms) as Array<[ActiveProteinKey, string[]]>)
     .filter(([, terms]) => terms.some((term) => hasTermWithLetterBoundary(baseDishPart, term)))
@@ -434,36 +473,98 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
     }
   }
 
-  const isTacoDish = /\btacos?\b/i.test(baseDishPart)
+  const isTacoPlateBase = /\b(?:taco\s*plates?|plates?\s*of\s*tacos?|platos?\s*de\s*tacos?)\b/i.test(baseDishPart)
+  const isTacoDish = !isTacoPlateBase && /\btacos?\b/i.test(baseDishPart)
   const isCarneDorada = isTacoDish && /\bcarne\s*dorada\b/i.test(text)
   const hasHalfNonGrillSide = !isVariableMeatDish && hasExplicitHalfMod && detectNonGrillSideProteinKind(modPart) !== null
+  const isMeatOnlyDish = !isPoundMeatDish && /\b(?:meat\s*only|only\s*meat)\b/i.test(baseDishPart)
+  const isSmallScoopDish =
+    !isPoundMeatDish &&
+    !isMeatOnlyDish &&
+    !isSideOrderDish &&
+    !isTacoPlateBase &&
+    (baseTotalOz <= 1.6 || /\b(?:tacos?|sopes?|mulitas?)\b/i.test(baseDishPart))
+  const isBreakfastDish = /\bhuevos?\b/i.test(baseDishPart)
 
-  // Regla operativa oficial:
-  // - Porción extra unitaria: +1.5 oz en tacos/sopes/mulitas (<= 1.5 oz base), +6.0 oz en burritos/platos/tortas/quesadillas/nachos
-  // - Carne Dorada únicamente en tacos (<= 1.5 oz base): +0.4 oz copeteada sobre la porción base (1.9 oz simple; 3.4 oz con Double/Extra Meat)
-  const extraUnitOz = baseTotalOz <= 1.5 ? 1.5 : 6.0
-  const rawBaseEffectiveOz =
-    (isCarneDorada && baseTotalOz <= 1.5 ? 1.9 : baseTotalOz) +
-    (hasGenericDouble ? extraUnitOz : 0)
-  const baseEffectiveOz = hasHalfNonGrillSide ? rawBaseEffectiveOz * 0.5 : rawBaseEffectiveOz
+  const getExtraUnitOzForProtein = (proteinId: string): number => {
+    const spec = getProteinScoopSpec(proteinId)
+    if (isTacoPlateBase) return round4(spec.tacoOz * 3)
+    return isSmallScoopDish ? spec.tacoOz : spec.burritoOz
+  }
 
-  // Mitad y Mitad (Half Meat) o reparto proporcional explícito en órdenes variables:
+  const getBaseUnitOzForProtein = (proteinId: string): number => {
+    const spec = getProteinScoopSpec(proteinId)
+    if (isTacoPlateBase) return round4(spec.tacoOz * 3)
+    if (isSmallScoopDish) return spec.tacoOz
+    if (isMeatOnlyDish) return spec.meatOnlyOz
+    if (isBreakfastDish && baseMeats.length === 1) {
+      const baseSpec = getProteinScoopSpec(baseMeats[0].inventory_item_id)
+      if (baseTotalOz > 0 && baseSpec.burritoOz > 0 && Math.abs(baseTotalOz - baseSpec.burritoOz) > 0.25) {
+        if (proteinId === baseMeats[0].inventory_item_id) return baseTotalOz
+        return round4(spec.burritoOz * (baseTotalOz / baseSpec.burritoOz))
+      }
+    }
+    return spec.burritoOz
+  }
+
+  // Mitad y Mitad (Half Meat), swap entre proteínas o reparto proporcional en órdenes variables:
+  // Cada proteína resuelve su PROPIO peso calibrado de cuchara (`tacoOz` / `burritoOz` / `meatOnlyOz`),
+  // mientras que las órdenes pesadas por libra (`2 / 6 / 12 lb Meat`) conservan su peso exacto en libras.
   const portionsOz = new Map<string, number>()
   const totalWeightUnits = Array.from(weightedBaseCounts.values()).reduce((a, b) => a + b, 0)
-  if (isVariableMeatDish && weightedBaseCounts.size >= 2 && totalWeightUnits > 0) {
+
+  if (isPoundMeatDish) {
+    if (weightedBaseCounts.size >= 2 && totalWeightUnits > 0) {
+      for (const [proteinId, w] of weightedBaseCounts.entries()) {
+        const shareOz = round4((baseTotalOz * w) / totalWeightUnits)
+        portionsOz.set(proteinId, round4((portionsOz.get(proteinId) || 0) + shareOz))
+      }
+    } else {
+      const perProteinOz = round4(baseTotalOz / selectedBaseProteinIds.length)
+      for (const proteinId of selectedBaseProteinIds) {
+        const extra = hasGenericDouble ? getExtraUnitOzForProtein(proteinId) / selectedBaseProteinIds.length : 0
+        portionsOz.set(proteinId, round4((portionsOz.get(proteinId) || 0) + perProteinOz + extra))
+      }
+    }
+  } else if (isSideOrderDish && weightedBaseCounts.size >= 2 && totalWeightUnits > 0) {
     for (const [proteinId, w] of weightedBaseCounts.entries()) {
-      portionsOz.set(proteinId, (portionsOz.get(proteinId) || 0) + (baseEffectiveOz * w) / totalWeightUnits)
+      const spec = getProteinScoopSpec(proteinId)
+      const share = w / totalWeightUnits
+      const unitOz = hasGenericDouble ? spec.burritoOz * 2 : spec.burritoOz
+      portionsOz.set(proteinId, round4((portionsOz.get(proteinId) || 0) + unitOz * share))
     }
   } else {
-    const perBaseProteinOz = baseEffectiveOz / selectedBaseProteinIds.length
+    const isUnmodifiedSingleDbBase =
+      !isSideOrderDish &&
+      selectedBaseProteinIds.length === 1 &&
+      baseMeats.length === 1 &&
+      selectedBaseProteinIds[0] === baseMeats[0].inventory_item_id
+
     for (const proteinId of selectedBaseProteinIds) {
-      portionsOz.set(proteinId, (portionsOz.get(proteinId) || 0) + perBaseProteinOz)
+      const spec = getProteinScoopSpec(proteinId)
+      let baseForProtein: number
+      if (isCarneDorada && isSmallScoopDish) {
+        baseForProtein = round4(spec.tacoOz + spec.doradaDeltaOz)
+      } else if (isUnmodifiedSingleDbBase && baseTotalOz > 0) {
+        baseForProtein = baseTotalOz
+      } else {
+        baseForProtein = getBaseUnitOzForProtein(proteinId)
+      }
+
+      const withDouble = hasGenericDouble
+        ? round4(baseForProtein + getExtraUnitOzForProtein(proteinId))
+        : baseForProtein
+      const effectiveForProtein = round4(
+        (hasHalfNonGrillSide ? withDouble * 0.5 : withDouble) / selectedBaseProteinIds.length
+      )
+      portionsOz.set(proteinId, round4((portionsOz.get(proteinId) || 0) + effectiveForProtein))
     }
   }
 
-  // Sumar porciones de Extra/Doble con proteína específica sin diluir la proteína base
+  // Sumar porciones de Extra/Doble con proteína específica usando el peso calibrado de LA PROTEÍNA EXTRA
   for (const extraProteinId of explicitExtraProteinIds) {
-    portionsOz.set(extraProteinId, (portionsOz.get(extraProteinId) || 0) + extraUnitOz)
+    const extraOz = getExtraUnitOzForProtein(extraProteinId)
+    portionsOz.set(extraProteinId, round4((portionsOz.get(extraProteinId) || 0) + extraOz))
   }
 
   return { portionsOz, replacedBaseMeat: true }

@@ -469,8 +469,8 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
           'Actual Cost Store (USD)',
           'Cost Difference Store (USD)',
           'Cost Difference Warehouse (USD)',
-          'Actual Oz / Taco',
-          'Equivalent Tacos Diff (1.5 oz)',
+          'Actual Oz / Taco (Calibrated)',
+          'Equivalent Tacos Diff (Calibrated Scoop)',
           'Status',
         ]
       : [
@@ -498,8 +498,8 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
           'Costo Físico Tienda (USD)',
           'Diferencia Costo Tienda (USD)',
           'Diferencia Costo Bodega (USD)',
-          'Onzas Reales / Taco',
-          'Tacos Equivalentes Dif. (1.5 oz)',
+          'Onzas Reales / Taco (Calibrado)',
+          'Tacos Equivalentes Dif. (Cuchara Calibrada)',
           'Estado',
         ]
 
@@ -952,6 +952,11 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                         ? 'text-sky-700 dark:text-sky-300'
                         : 'text-emerald-700 dark:text-emerald-300'
                 }`}
+                title={
+                  isEn
+                    ? 'Per-protein calibrated scoop equivalents (1.5 fl oz = 1.0–1.4 oz · 6 fl oz = 4.2–5.1 oz)'
+                    : 'Equivalencias calibradas por proteína (cuchara 1.5 fl oz = 1.0–1.4 oz · cuchara 6 fl oz = 4.2–5.1 oz)'
+                }
               >
                 {t('tvf.kpi_meats_equiv')}: {fmtSignedNum(kpis.meatsSummary.equivTacos15Oz, 0)} tacos /{' '}
                 {fmtSignedNum(kpis.meatsSummary.equivBurritos6Oz, 0)} burritos

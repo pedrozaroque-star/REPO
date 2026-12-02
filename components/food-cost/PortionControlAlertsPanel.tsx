@@ -8,7 +8,7 @@
  * @businessRules
  *   - 100% bilingüe (`ES` / `EN`) mediante `useLanguage()` (`lib/i18n.tsx`) usando claves `portion_alerts.*` y `common.*`.
  *   - **Política Progresiva No Negociable (180 días)**:
- *     * Strike 1: Amonestación Escrita + Calibración en Báscula (`1.5 oz` taco / `6.0 oz` burrito).
+ *     * Strike 1: Amonestación Escrita + Calibración en Báscula por proteína (`cuchara 1.5 fl oz` taco / `cuchara 6 fl oz` burrito según `lib/inventory/scoop-weights.ts`).
  *     * Strike 2: Acta Administrativa Final + Suspensión sin Goce (escala a Supervisor + Directiva).
  *     * Strike 3+: Expulsión / Baja Definitiva Obligatoria por Reincidencia (`pending_mandatory_expulsion` -> `expulsion_confirmed`).
  *   - **Bloqueos Estrictos**: Ninguna alerta puede validarse ni cerrarse sin `disciplinary_action_id` (pesaje real de 5 tacos y 3 burritos,
@@ -19,6 +19,7 @@
  *   Props `{ storeId, startDate, endDate }` → `GET / POST / PATCH /api/food-cost/portion-alerts` → UI reactiva.
  *
  * @notes
+ *   - [2026-12-01] Calibración real en báscula digital por proteína (`getProteinScoopSpec`): eliminados `1.5`, `6.0`, `* 4` y umbrales fijos `1.55 / 6.15` en favor de `spec.tacoOz + spec.tacoToleranceOz` y `spec.burritoOz + spec.burritoToleranceOz`.
  *   - 100% libre de imports de servidor (`nodemailer` / `supabaseAdmin`) para mantener limpio el bundle cliente de Next.js.
  *   - Protegido contra divisiones por cero (`0/0`) y valores nulos en `am_staff` / `pm_staff`.
  */
@@ -49,6 +50,7 @@ import {
   validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
+import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 
 export interface PortionControlAlertsPanelProps {
   storeId?: string
@@ -660,10 +662,14 @@ export default function PortionControlAlertsPanel({
       setManualEmployeeName('')
     }
 
-    const estTacoOz = Math.max(1.5, 1.5 + (Number(alert.excess_oz_per_taco) || 0))
-    const estBurritoOz = Math.max(6.0, 6.0 + (Number(alert.excess_oz_per_taco) || 0) * 4)
-    setSampledTacosOz(estTacoOz > 1.5 ? estTacoOz.toFixed(2) : '')
-    setSampledBurritosOz(estBurritoOz > 6.0 ? estBurritoOz.toFixed(2) : '')
+    const spec = getProteinScoopSpec(alert.meat_key || alert.meat_name)
+    const excessTacoOz = Number(alert.excess_oz_per_taco) || 0
+    const burritoToTacoRatio = spec.tacoOz > 0 ? spec.burritoOz / spec.tacoOz : 0
+    const excessBurritoOz = excessTacoOz * burritoToTacoRatio
+    const estTacoOz = Math.max(spec.tacoOz, spec.tacoOz + excessTacoOz)
+    const estBurritoOz = Math.max(spec.burritoOz, spec.burritoOz + excessBurritoOz)
+    setSampledTacosOz(estTacoOz > spec.tacoOz ? estTacoOz.toFixed(2) : '')
+    setSampledBurritosOz(estBurritoOz > spec.burritoOz ? estBurritoOz.toFixed(2) : '')
     setScaleAuditChecked(false)
     setCoachingNotes('')
   }
@@ -810,10 +816,11 @@ export default function PortionControlAlertsPanel({
     )
   }
 
+  const coachingSpec = getProteinScoopSpec(coachingAlert?.meat_key || coachingAlert?.meat_name)
   const parsedTacosNum = Number(sampledTacosOz)
   const parsedBurritosNum = Number(sampledBurritosOz)
-  const tacosDelta = Number.isFinite(parsedTacosNum) && parsedTacosNum > 0 ? parsedTacosNum - 1.5 : null
-  const burritosDelta = Number.isFinite(parsedBurritosNum) && parsedBurritosNum > 0 ? parsedBurritosNum - 6.0 : null
+  const tacosDelta = Number.isFinite(parsedTacosNum) && parsedTacosNum > 0 ? parsedTacosNum - coachingSpec.tacoOz : null
+  const burritosDelta = Number.isFinite(parsedBurritosNum) && parsedBurritosNum > 0 ? parsedBurritosNum - coachingSpec.burritoOz : null
 
   return (
     <section className="rounded-2xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#14171f] shadow-sm overflow-hidden">
@@ -1068,7 +1075,10 @@ export default function PortionControlAlertsPanel({
             alerts.map((alert) => {
               const isCritical = alert.severity === 'critical'
               const isAsada = alert.meat_key === 'asada'
-              const bagLbs = MEAT_BAG_LBS_MAP[alert.meat_key] || 10
+              const alertSpec = getProteinScoopSpec(alert.meat_key || alert.meat_name)
+              const alertExcessTaco = Number(alert.excess_oz_per_taco) || 0
+              const alertExcessBurrito = alertSpec.tacoOz > 0 ? alertExcessTaco * (alertSpec.burritoOz / alertSpec.tacoOz) : 0
+              const bagLbs = MEAT_BAG_LBS_MAP[alert.meat_key] || alertSpec.bagWeightLbs || 10
               const theoBags = bagLbs > 0 ? alert.theoretical_lbs / bagLbs : 0
               const actualBags = bagLbs > 0 ? alert.actual_lbs / bagLbs : 0
               const isBusy = busyAlertId === alert.id
@@ -1195,8 +1205,11 @@ export default function PortionControlAlertsPanel({
                         {t('portion_alerts.scoop_drift')}
                       </span>
                       <strong className="text-sm text-amber-700 dark:text-amber-400">
-                        +{Number(alert.excess_oz_per_taco).toFixed(2)} oz / +{(Number(alert.excess_oz_per_taco) * 4).toFixed(2)} oz
+                        +{alertExcessTaco.toFixed(2)} oz / +{alertExcessBurrito.toFixed(2)} oz
                       </strong>
+                      <span className="block text-[10px] text-gray-500 dark:text-gray-400 font-mono">
+                        {alertSpec.tacoOz.toFixed(2)} / {alertSpec.burritoOz.toFixed(2)} oz ({alertSpec.scoopStampSmall} · {alertSpec.scoopStampLarge})
+                      </span>
                     </div>
                     <div className="p-2.5 rounded-lg bg-white dark:bg-white/[0.04] border border-gray-200 dark:border-white/10">
                       <span className="text-gray-500 dark:text-gray-400 block">
@@ -1465,6 +1478,9 @@ export default function PortionControlAlertsPanel({
                     const isStrike2 = row.disciplinary_stage === 'strike_2_final_suspension'
                     const isPendingExpulsion = row.expulsion_status === 'pending_mandatory_expulsion'
                     const busy = busyStrikeId === row.id
+                    const rowSpec = getProteinScoopSpec(row.meat_key || row.meat_name)
+                    const rowTacoOver = Number(row.sampled_tacos_avg_oz) > rowSpec.tacoOz + rowSpec.tacoToleranceOz
+                    const rowBurritoOver = Number(row.sampled_burritos_avg_oz) > rowSpec.burritoOz + rowSpec.burritoToleranceOz
 
                     return (
                       <tr
@@ -1507,15 +1523,21 @@ export default function PortionControlAlertsPanel({
                         <td className="py-3 px-3 align-top">
                           <div className="font-semibold text-gray-900 dark:text-white">
                             {t('portion_alerts.tacos_sample_short')}{' '}
-                            <strong className={Number(row.sampled_tacos_avg_oz) > 1.55 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                            <strong className={rowTacoOver ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
                               {Number(row.sampled_tacos_avg_oz).toFixed(2)} oz
-                            </strong>
+                            </strong>{' '}
+                            <span className="text-[10px] font-normal text-gray-500 dark:text-gray-400">
+                              ({rowSpec.tacoOz.toFixed(2)})
+                            </span>
                           </div>
                           <div className="font-semibold text-gray-900 dark:text-white">
                             {t('portion_alerts.burritos_sample_short')}{' '}
-                            <strong className={Number(row.sampled_burritos_avg_oz) > 6.15 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                            <strong className={rowBurritoOver ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
                               {Number(row.sampled_burritos_avg_oz).toFixed(2)} oz
-                            </strong>
+                            </strong>{' '}
+                            <span className="text-[10px] font-normal text-gray-500 dark:text-gray-400">
+                              ({rowSpec.burritoOz.toFixed(2)})
+                            </span>
                           </div>
                         </td>
 
@@ -1726,7 +1748,7 @@ export default function PortionControlAlertsPanel({
                 </div>
               </div>
 
-              {/* Pesaje Obligatorio en Báscula: 5 Tacos (meta 1.50 oz) y 3 Burritos (meta 6.00 oz) */}
+              {/* Pesaje Obligatorio en Báscula por Proteína: 5 Tacos y 3 Burritos */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-gray-50 dark:bg-white/[0.03] border border-gray-200 dark:border-white/10">
                 <div>
                   <label className="block text-xs font-extrabold text-gray-800 dark:text-gray-200 mb-1">
@@ -1740,14 +1762,19 @@ export default function PortionControlAlertsPanel({
                     required
                     value={sampledTacosOz}
                     onChange={(e) => setSampledTacosOz(e.target.value)}
-                    placeholder="1.50"
+                    placeholder={coachingSpec.tacoOz.toFixed(2)}
                     className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-white/15 bg-white dark:bg-black/40 text-sm font-black text-gray-900 dark:text-white"
                   />
-                  <div className="mt-1 text-[11px] flex items-center justify-between">
-                    <span className="text-gray-500 dark:text-gray-400">{t('portion_alerts.tacos_oz_target_hint')}</span>
+                  <div className="mt-1 text-[11px] flex items-center justify-between gap-2">
+                    <span className="text-gray-500 dark:text-gray-400">
+                      {t('portion_alerts.tacos_oz_target_hint', {
+                        tacoOz: coachingSpec.tacoOz.toFixed(2),
+                        stamp: coachingSpec.scoopStampSmall,
+                      })}
+                    </span>
                     {tacosDelta !== null && (
-                      <span className={tacosDelta > 0.05 ? 'font-bold text-rose-600 dark:text-rose-400' : 'font-bold text-emerald-600 dark:text-emerald-400'}>
-                        {tacosDelta > 0.05
+                      <span className={tacosDelta > coachingSpec.tacoToleranceOz ? 'font-bold text-rose-600 dark:text-rose-400' : 'font-bold text-emerald-600 dark:text-emerald-400'}>
+                        {tacosDelta > coachingSpec.tacoToleranceOz
                           ? `+${tacosDelta.toFixed(2)} oz ${t('portion_alerts.delta_over_target')}`
                           : t('portion_alerts.delta_on_target')}
                       </span>
@@ -1767,14 +1794,19 @@ export default function PortionControlAlertsPanel({
                     required
                     value={sampledBurritosOz}
                     onChange={(e) => setSampledBurritosOz(e.target.value)}
-                    placeholder="6.00"
+                    placeholder={coachingSpec.burritoOz.toFixed(2)}
                     className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-white/15 bg-white dark:bg-black/40 text-sm font-black text-gray-900 dark:text-white"
                   />
-                  <div className="mt-1 text-[11px] flex items-center justify-between">
-                    <span className="text-gray-500 dark:text-gray-400">{t('portion_alerts.burritos_oz_target_hint')}</span>
+                  <div className="mt-1 text-[11px] flex items-center justify-between gap-2">
+                    <span className="text-gray-500 dark:text-gray-400">
+                      {t('portion_alerts.burritos_oz_target_hint', {
+                        burritoOz: coachingSpec.burritoOz.toFixed(2),
+                        stamp: coachingSpec.scoopStampLarge,
+                      })}
+                    </span>
                     {burritosDelta !== null && (
-                      <span className={burritosDelta > 0.15 ? 'font-bold text-rose-600 dark:text-rose-400' : 'font-bold text-emerald-600 dark:text-emerald-400'}>
-                        {burritosDelta > 0.15
+                      <span className={burritosDelta > coachingSpec.burritoToleranceOz ? 'font-bold text-rose-600 dark:text-rose-400' : 'font-bold text-emerald-600 dark:text-emerald-400'}>
+                        {burritosDelta > coachingSpec.burritoToleranceOz
                           ? `+${burritosDelta.toFixed(2)} oz ${t('portion_alerts.delta_over_target')}`
                           : t('portion_alerts.delta_on_target')}
                       </span>
@@ -1793,7 +1825,11 @@ export default function PortionControlAlertsPanel({
                   className="mt-0.5 h-4 w-4 rounded border-gray-300 text-rose-600 focus:ring-rose-500"
                 />
                 <span className="text-xs font-bold text-gray-800 dark:text-gray-200 leading-relaxed">
-                  {t('portion_alerts.scale_checkbox_label')}
+                  {t('portion_alerts.scale_checkbox_label', {
+                    meat: coachingAlert?.meat_name || (language === 'en' ? coachingSpec.displayNameEn : coachingSpec.displayNameEs),
+                    tacoOz: coachingSpec.tacoOz.toFixed(2),
+                    burritoOz: coachingSpec.burritoOz.toFixed(2),
+                  })}
                 </span>
               </label>
 
@@ -1817,7 +1853,12 @@ export default function PortionControlAlertsPanel({
                   minLength={10}
                   value={coachingNotes}
                   onChange={(e) => setCoachingNotes(e.target.value)}
-                  placeholder={t('portion_alerts.coach_notes_placeholder')}
+                  placeholder={t('portion_alerts.coach_notes_placeholder', {
+                    sampleTacoOz: (coachingSpec.tacoOz + 0.35).toFixed(2),
+                    sampleBurritoOz: (coachingSpec.burritoOz + 0.6).toFixed(2),
+                    tacoOz: coachingSpec.tacoOz.toFixed(2),
+                    burritoOz: coachingSpec.burritoOz.toFixed(2),
+                  })}
                   className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-white/15 bg-white dark:bg-black/30 text-sm text-gray-900 dark:text-white"
                 />
               </div>

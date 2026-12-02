@@ -45,6 +45,13 @@ import {
   normalizeCorporateEmail,
   type ComputedPortionAlert,
 } from '@/lib/inventory/portion-control-alerts'
+import {
+  CALIBRATED_PROTEIN_SPECS,
+  CALIBRATED_SIDE_SCOOPS,
+  calcProteinPortionMetrics,
+  getProteinScoopSpec,
+  type CalibratedProteinKey,
+} from '@/lib/inventory/scoop-weights'
 
 const DAILY_MANAGER_STATE_SERVICE = 'daily_manager_portion_alerts_state'
 const GONZALO_CC_EMAIL = 'gonzalo@tacosgavilan.com'
@@ -331,7 +338,23 @@ export function buildConsolidatedDailyManagerAlertHtml(params: {
 
   const rowsHtml = sorted
     .map((a) => {
-      const realOz = Math.round((1.5 + a.excess_oz_per_taco) * 100) / 100
+      const spec = getProteinScoopSpec(a.meat_key || a.inventory_item_id || a.meat_name)
+      const yieldFactor = Number(a.yield_factor) > 0 ? Number(a.yield_factor) : spec.yieldPct / 100
+      const metrics = calcProteinPortionMetrics({
+        proteinOrId: spec.key,
+        physCookedOz: a.actual_lbs * yieldFactor * 16,
+        theoCookedOz: a.theoretical_lbs * yieldFactor * 16,
+      })
+      const realOz =
+        a.theoretical_lbs > 0
+          ? metrics.actualAvgOzPerTaco
+          : Math.round((spec.tacoOz + a.excess_oz_per_taco) * 100) / 100
+      const realBurritoOz =
+        a.theoretical_lbs > 0
+          ? metrics.actualAvgOzPerBurrito
+          : spec.tacoOz > 0
+            ? Math.round((spec.burritoOz + a.excess_oz_per_taco * (spec.burritoOz / spec.tacoOz)) * 100) / 100
+            : spec.burritoOz
       const shiftLbl =
         a.dominant_shift === 'AM'
           ? 'Turno AM'
@@ -348,12 +371,57 @@ export function buildConsolidatedDailyManagerAlertHtml(params: {
         <td class="td r nw fw7">${a.actual_lbs.toFixed(1)} lb</td>
         <td class="td r nw fw8 cr">+${a.variance_bags.toFixed(1)} bol.<div class="sub">+${a.variance_lbs.toFixed(1)} lb</div></td>
         <td class="td c"><span class="b ${a.severity === 'critical' ? 'b-c' : 'b-w'}">+${a.variance_pct.toFixed(1)}%</span></td>
-        <td class="td c nw"><strong>${realOz.toFixed(2)} oz</strong><div class="sub">meta 1.50 oz</div></td>
+        <td class="td c nw"><strong>${realOz.toFixed(2)} oz</strong> taco<div class="sub">cuchara ${spec.scoopStampSmall} · meta ${spec.tacoOz.toFixed(2)} oz</div><div class="sub">burrito ~${realBurritoOz.toFixed(2)} oz (meta ${spec.burritoOz.toFixed(2)} oz)</div></td>
         <td class="td r nw fw8 cr">${formatSignedUSD(a.dollar_loss_store, { decimals: 0 })}</td>
         <td class="td c">${sevBadge}</td>
       </tr>`
     })
     .join('')
+
+  const alertedTargetsSummary = sorted
+    .map((a) => {
+      const spec = getProteinScoopSpec(a.meat_key || a.inventory_item_id || a.meat_name)
+      return `${escapeHtml(spec.displayNameEs)}: <strong>${spec.tacoOz.toFixed(1)} / ${spec.burritoOz.toFixed(1)} oz</strong>`
+    })
+    .join(' · ')
+
+  const cheatSheetOrder: readonly CalibratedProteinKey[] = [
+    'asada',
+    'pollo',
+    'pastor',
+    'cabeza',
+    'lengua',
+    'carnitas',
+    'buche',
+    'chorizo',
+  ]
+  const alertedKeysSet = new Set(sorted.map((a) => getProteinScoopSpec(a.meat_key || a.meat_name).key))
+  const cheatSheetMeatRowsHtml = cheatSheetOrder
+    .map((key) => {
+      const s = CALIBRATED_PROTEIN_SPECS[key]
+      const isAlerted = alertedKeysSet.has(key)
+      const note =
+        key === 'cabeza' || key === 'lengua'
+          ? 'al vapor'
+          : key === 'carnitas'
+            ? 'bolsa 6 oz → 4.2 oz caliente'
+            : key === 'buche'
+              ? 'bolsa 6 oz → 4.3 oz caliente'
+              : key === 'chorizo'
+                ? 'bolsa 8 oz → 4.4 oz cocido (Desayunos: ½ bolsa = 4.0 oz crudas)'
+                : ''
+      const rowBg = isAlerted ? 'background:#fff1f2;' : ''
+      return `<tr style="${rowBg}">
+        <td class="td l"><span class="fw8">${escapeHtml(s.displayNameEs)}</span>${isAlerted ? ' <span class="b b-c">En Alerta</span>' : ''}${note ? `<div class="sub">${escapeHtml(note)}</div>` : ''}</td>
+        <td class="td c nw"><strong>${s.tacoOz.toFixed(1)} oz</strong><div class="sub">cuchara ${s.scoopStampSmall}</div></td>
+        <td class="td c nw"><strong>${s.burritoOz.toFixed(1)} oz</strong><div class="sub">cuchara ${s.scoopStampLarge}</div></td>
+        <td class="td c nw">${s.meatOnlyOz.toFixed(1)} oz</td>
+        <td class="td c nw">${s.yieldPct.toFixed(s.yieldPct % 1 === 0 ? 1 : 2)}%</td>
+      </tr>`
+    })
+    .join('')
+  const arrozSpec = CALIBRATED_SIDE_SCOOPS.arroz
+  const frijolSpec = CALIBRATED_SIDE_SCOOPS.frijolMolido
 
   const managerGreeting = params.recipients.managerName
     ? `Responsable de sucursal: <strong>${escapeHtml(params.recipients.managerName)}</strong>${params.recipients.supervisorName ? ` · Supervisor: <strong>${escapeHtml(params.recipients.supervisorName)}</strong>` : ''}`
@@ -407,10 +475,28 @@ body{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSys
 <div style="margin-top:14px;background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:12px 14px;">
 <div style="font-size:12px;font-weight:900;color:#92400e;margin-bottom:5px;">Acciones Obligatorias del General Manager (Plazo Máximo 24 Horas)</div>
 <ol style="margin:0;padding-left:18px;font-size:12px;color:#78350f;line-height:1.55;">
-<li><strong>Calibración física en báscula (AM y PM):</strong> Pesar muestra real de <strong>5 tacos (meta 1.50 oz)</strong> y <strong>3 burritos (meta 6.00 oz)</strong> con el taquero/parrillero en turno.</li>
+<li><strong>Calibración física en báscula (AM y PM):</strong> Pesar muestra real de <strong>5 tacos (cuchara 1.5 fl oz)</strong> y <strong>3 burritos (cuchara 6 fl oz)</strong> con el taquero/parrillero en turno contra el <strong>peso real cocido en báscula</strong> de cada carne (${alertedTargetsSummary}).</li>
 <li><strong>Verificar conteo físico post-cierre y bolsas pre-porcionadas:</strong> Confirmar que toda comida de personal, cortesías y mermas se capturen en Toast POS y que el sobrante nocturno se cuente estrictamente después del cierre.</li>
 <li><strong>Registrar evidencia en el sistema:</strong> Entrar al panel de Control de Porciones para confirmar la alerta, registrar la calibración y cerrar el seguimiento dentro de las próximas 24 horas.</li>
 </ol>
+</div>
+
+<div style="margin-top:14px;background:#ffffff;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;">
+<div style="background:#f8fafc;border-bottom:1px solid #cbd5e1;padding:9px 12px;font-size:11px;font-weight:900;color:#0f172a;text-transform:uppercase;">⚖️ Guía Oficial en Báscula Digital — Utensilio vs. Peso Real Cocido (Tacos Gavilan)</div>
+<table class="tbl" cellpadding="0" cellspacing="0" border="0" style="border:none;">
+<thead><tr>
+<th class="th l">Proteína</th>
+<th class="th c">Taco/Sope/Mulita<div class="sub">Cuchara 1.5 fl oz</div></th>
+<th class="th c">Burrito/Plato/Torta/Q.<div class="sub">Cuchara 6 fl oz</div></th>
+<th class="th c">Meat Only<div class="sub">2 × 6 fl oz</div></th>
+<th class="th c">Yield Real</th>
+</tr></thead>
+<tbody>${cheatSheetMeatRowsHtml}</tbody>
+</table>
+<div style="padding:10px 12px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11.5px;color:#334155;line-height:1.55;">
+<strong>🍚 Arroz (5 lb vapor):</strong> Cuchara <strong>${arrozSpec.scoopStamp}</strong> rasa = <strong>${arrozSpec.fullScoopOz.toFixed(1)} oz</strong> (Burritos, Platos, Taco Plate y Side Rice · ½ cuchara = ${arrozSpec.halfScoopOz.toFixed(1)} oz).<br/>
+<strong>🫘 Frijol Molido (10 lb vapor):</strong> Cuchara <strong>${frijolSpec.scoopStamp}</strong> rasa = <strong>${frijolSpec.fullScoopOz.toFixed(1)} oz</strong> (Burritos y Platos) · <strong>½ cuchara ${frijolSpec.scoopStamp} = ${frijolSpec.tortaSopeOz.toFixed(1)} oz</strong> (Tortas y Sopes) · <strong>Burrito Beans &amp; Cheese</strong> = 2 cucharas (<strong>${frijolSpec.burritoBeansCheeseOz.toFixed(1)} oz</strong>) + <strong>${frijolSpec.burritoBeansCheeseCheeseOz.toFixed(1)} oz queso</strong> · <strong>Burrito Bean &amp; Rice</strong> = 2 cucharas frijol (<strong>${frijolSpec.burritoBeansCheeseOz.toFixed(1)} oz</strong>) + 1 cuchara arroz (<strong>${arrozSpec.fullScoopOz.toFixed(1)} oz</strong>).
+</div>
 </div>
 
 <div style="text-align:center;margin:18px 0 6px 0;">

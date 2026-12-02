@@ -17,7 +17,7 @@
  *     (`2026-07-24`: Pastor `10 -> 5 lb`, Pollo `10 -> 5 lb`, Cabeza `5 -> 2.5 lb`, Lengua `5 -> 2.5 lb`; post-corte usa `MEAT_DEFAULT_BAG_LBS`).
  *   * Compara contra las **libras crudas teóricas reales de Toast POS** en `(t0, t1]` desde `meat_consumption_history` (paginado `.range()`).
  *   * Costo Store USD por lb cruda = `purchase_unit_cost / bagWeightLbs` (ej. Carne Asada `$60 / 10 lb = $6.00/lb`) y Costo Bodega (`PurchaseCost` QBO, ej. `$5.00/lb` Asada).
- *   * Calcula `variance_lbs`, `variance_bags`, `dollar_loss` (Store USD), `bodega_dollar_loss`, `excess_tacos_equiv` (`cookedVarianceOz / 1.5`)
+ *   * Calcula `variance_lbs`, `variance_bags`, `dollar_loss` (Store USD), `bodega_dollar_loss`, `excess_tacos_equiv` (`cookedVarianceOz / getProteinScoopSpec(proteinKey).tacoOz`)
  *     y marca tramos cortos (`span_days < 5`) con nota de WIP de bolsas cerradas en cámara fría (`wip_cooler_note`).
  * - **Insumos No Cárnicos Observables en POS**:
  *   * Lee consumo teórico real en `(t0, t1]` desde `inventory_usage_log` (paginado), normalizando `Papelito Para Torta` (contado en piezas contra caja de `60`)
@@ -53,6 +53,7 @@ import {
   MEAT_DEFAULT_BAG_LBS,
   type ActiveProteinKey,
 } from '@/lib/inventory/meat-allocation'
+import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import {
   calculateCausalMassBalanceFromSeries,
   computeRobustMedian,
@@ -1464,8 +1465,10 @@ async function computeVarianceAvtPayload(params: {
           const theoreticalDollar = round2(theoreticalQty * costPerRawLbStore)
           const dollarLoss = round2(varianceLbs * costPerRawLbStore)
           const bodegaDollarLoss = round2(varianceLbs * costPerRawLbBodega)
+          const proteinScoopSpec = getProteinScoopSpec(proteinKey)
           const cookedVarianceOz = varianceLbs * 16 * yieldRatio
-          const excessTacosEquiv = round2(cookedVarianceOz / 1.5)
+          const excessTacosEquiv =
+            proteinScoopSpec.tacoOz > 0 ? round2(cookedVarianceOz / proteinScoopSpec.tacoOz) : 0
           const wipCoolerNote = avgSpanDays < 5
           const sobranteInfo = getAggregatedClosingSobrante(proteinKey, measuredStoreIds)
 
