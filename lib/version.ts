@@ -20,20 +20,40 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.40.0',
-    versionNumber: '2.40.0',
+    version: 'v2.41.0',
+    versionNumber: '2.41.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.40.0',
-    labelEn: 'December 2026 • SM TEG v2.40.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.41.0',
+    labelEn: 'December 2026 • SM TEG v2.41.0',
     brand: 'SM TEG',
     lastUpdated: '2026-12-01'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.41.0',
+        date: '01-Dic-2026',
+        titleEs: 'Tabletas Cocina (Fullscreen Nativo, 3 Cronómetros por Tienda, Anti-Pestañas & Toast JWT 24h), Dispositivos Espejo 15/15 PCs/TVs/Tabletas (221/221 RLS), Food Cost Diseño Nativo Claro SM TEG, Descansos IA Preservación Manual por Rol & Actividades 15 Tiendas',
+        titleEn: 'Kitchen Tablets (Native Fullscreen, 3 Store-Configurable Timers, Anti-Duplicate Tabs & 24h Toast JWT), Devices Live 15/15 PCs/TVs/Tablets Mirror (221/221 RLS), Native Light Food Cost UI, Role-Isolated AI Breaks & 15-Store Activities Filter',
+        highlightsEs: [
+            'Tabletas Preparador, Bodega & Order Ready + Fix Toast JWT 24h (commits b124597a y de1ed0da — 27 archivos + migración 20261201234301): auto-reintento HTTP 401 respetando expiración real 24h en Toast API, fullscreen nativo confiable, 3 cronómetros de cocina configurables por tienda (Frijoles Molidos, Frijoles de la Olla y Champurrado), escudo anti-pestañas duplicadas, feedback visual de voz ocupada, insumos scroll-safe y modo sueño por horario',
+            'Dispositivos Espejo Completo 15/15 Sucursales (commit 227792c0 — 221/221 tablas públicas con RLS activo): reflejo en vivo de las 15/15 PCs Watchdog de oficina, TVs, tabletas Order Ready y Preparador en /admin/dispositivos, eliminación de títulos duplicados y guardias de auditoría Ronda 2',
+            'Food Cost Diseño Nativo Claro SM TEG (5 archivos en app/admin/food-cost/* y components/food-cost/*): eliminación de bloques oscuros "tipo IA" en Carnes, Teórico vs. Físico, Varianza, paneles ejecutivos y modal de detalle adoptando el estándar visual claro de alta legibilidad SM TEG',
+            'Descansos IA & Módulo Actividades (commits 19ecc4d3 y 9ba5118a): preservación de descansos ajustados manualmente por el manager ante ausencias con rebalanceo aislado por rol, y exclusión automática de perfiles corporativos, multi-tienda sin turno y cuentas virtuales POS en las 15 sucursales',
+            'Actualización ejecutiva de Diciembre 2026 en 5.8h (5 migraciones aplicadas en Diciembre, 221/221 tablas RLS, 43 crons sin colisiones y 0 errores TypeScript)'
+        ],
+        highlightsEn: [
+            'Kitchen Tablets (Preparador, Bodega & Order Ready) + 24h Toast JWT Auto-Retry (commits b124597a & de1ed0da — 27 files + migration 20261201234301): true 24h Toast JWT expiry with automatic HTTP 401 retry across KDS sync & webhooks, reliable native fullscreen, 3 store-configurable kitchen timers (Refried Beans, Whole Beans & Champurrado), duplicate-tab shield, busy voice feedback, scroll-safe supplies view, and schedule-based sleep mode',
+            'Connected Devices Full 15/15 Store Mirror (commit 227792c0 — 221/221 public RLS tables): live mirroring of all 15/15 office Watchdog PCs, TVs, Order Ready & Preparador tablets inside /admin/dispositivos, duplicate title cleanup, and Round 2 audit guards',
+            'Food Cost Native Light SM TEG Design (5 files across app/admin/food-cost/* & components/food-cost/*): eliminated dark "AI-style" blocks in Meats, Theoretical vs. Physical, Variance, executive panels, and product detail modal using the clean SM TEG native light standard',
+            'AI Breaks & Activities Hardening (commits 19ecc4d3 & 9ba5118a): preserved manager manual break edits on absence events with role-isolated rebalancing, and excluded corporate profiles, off-shift multi-store staff, and virtual POS accounts across all 15 branches',
+            'December 2026 executive update at 5.8h (5 December migrations applied, 221/221 public RLS tables, 43 collision-free crons, and 0 TypeScript errors)'
+        ]
+    },
     {
         version: 'v2.40.0',
         date: '01-Dic-2026',

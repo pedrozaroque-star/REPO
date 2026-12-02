@@ -1773,7 +1773,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
     "id": "diciembre",
     "monthName": "Diciembre",
     "monthYear": "Diciembre 2026",
-    "totalHours": 2,
+    "totalHours": 5.8,
     "totalTasks": 27,
     "completedTasks": 22,
     "inProgressTasks": 5,
@@ -1781,47 +1781,47 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
     "rows": [
         {
             "date": "01-Dec-2026",
-            "time": "7:08 AM - 9:10 AM",
-            "hours": 2,
+            "time": "7:08 AM - 9:50 AM & 12:00 PM - 12:43 PM & 2:38 PM - 4:58 PM",
+            "hours": 5.8,
             "badges": [
-                "Módulo Traslados de Mercancía entre Sucursales, Sync Completo Facturas QBO & 6 Fixes Auditoría (18a877d2)",
-                "Control Remoto TEG Agent v1.4.0: Visor Nativo Doble Monitor, Descubrimiento LAN, PC Primero & 1-Clic Upgrade (76272c0a)",
-                "Orden Diaria 100% Captura Manual de Sobrante Físico Real en 15 Sucursales (Migración 20261201163403)",
-                "Nuevo Módulo Dispositivos (/admin/dispositivos): Telemetría Global de Accesos, RLS service_role & Herramienta IA (Migración 20261201164631)",
-                "Cierre Definitivo Noviembre 2026 (211.4h) & Apertura Diciembre 2026 — SM TEG v2.40.0",
+                "Tabletas Preparador, Bodega & Order Ready: Fullscreen Nativo, 3 Cronómetros Cocina, Anti-Pestañas Duplicadas, Sueño por Horario & Toast JWT 24h (de1ed0da/b124597a)",
+                "Nuevo Módulo Dispositivos (/admin/dispositivos — 221/221 RLS): Telemetría Global + Espejo 15/15 PCs Watchdog, TVs y Tabletas (c344e0db/227792c0)",
+                "Food Cost & Inventario: Diseño Nativo Claro SM TEG (5 Archivos), Traslados entre Sucursales (18a877d2) & Orden Diaria 100% Manual 15 Tiendas (08df1054)",
+                "Control Remoto TEG Agent v1.4.0 Dual-Monitor & LAN (76272c0a) + Descansos IA Preservación Manual por Rol (19ecc4d3) & Actividades Exclusión Corporativos/POS (9ba5118a)",
+                "Gestión Ejecutiva Correos (3 Inboxes, DoorDash Ryan Paulk & Raquel) + Cierre Noviembre (211.4h) & Lanzamiento SM TEG v2.40.0 / v2.41.0",
                 "IT en La Bodega"
             ],
-            "descEs": "• <strong>Módulo de Traslados de Mercancía entre Sucursales &amp; Auditoría Food Cost (commit <code>18a877d2</code> + migración <code>20261201042545</code>)</strong>: Creación del registro oficial de traslados de mercancía entre las 15 sucursales para control total de inventarios, sincronización completa de facturas de QuickBooks Online, estatus de consumo negativo y 6 correcciones de auditoría profunda (Hollywood, Lynwood, South Gate, Huntington Park y varianza de bolsas).<br>• <strong>Control Remoto TEG Agent <code>v1.4.0</code> — Visor Nativo Doble Monitor y Descubrimiento LAN (commit <code>76272c0a</code> + migración <code>20261201160806</code>)</strong>: Soporte nativo de selección y visualización de los 2 monitores de cada PC de tienda dentro de <code>/admin/control-remoto</code> (<code>monitor_index</code>), descubrimiento automático en red LAN de dispositivos TEG por sucursal, ordenamiento con la PC principal siempre primero, mejora UX del botón de actualización en 1 clic y actualización de instalador USB.<br>• <strong>Orden Diaria — Política Corporativa 100% Captura Física Manual en las 15 Sucursales (migración <code>20261201163403</code>)</strong>: Bloqueo definitivo de <code>stores.inventory_automation_mode = 'off'</code> y <code>requireManual: true</code> en <code>/inventory/orders</code>, <code>actions.ts</code> y <code>send-to-qb</code>, retirando <code>auto_order_visible</code>, <code>assisted_2tier</code>, <code>shadow_blind</code>, <code>AUTO_CYCLE_V2</code> y cualquier pista automática para garantizar conteos físicos reales puros.<br>• <strong>Nuevo Módulo <code>Dispositivos</code> (<code>/admin/dispositivos</code> + migración <code>20261201164631</code> — <code>220/220</code> tablas con RLS)</strong>: Panel exclusivo <code>admin</code> de telemetría global de dispositivos conectados a SM TEG con tablas RLS <code>system_devices</code> y <code>device_access_logs</code>, RPC agregada <code>get_device_telemetry_summary</code>, APIs anti-spoofing <code>/api/devices/track</code> y <code>/api/admin/devices/*</code>, rastreador global de baja frecuencia <code>DeviceTelemetryTracker</code> (compatible con Supabase <code>ci_small</code>), inspector modal con hora/fecha/turno AM-PM (6:00 AM / 5:00 PM LA) y herramienta IA <code>query_connected_devices</code>.<br>• <strong>Consolidación y Despliegue Integral a Producción (<code>SM TEG v2.40.0</code>)</strong>: Cierre definitivo de Noviembre 2026 en <strong>211.4 hrs</strong>, apertura oficial de la pestaña <strong>Diciembre 2026</strong> en <code>/admin/reporte-actividades</code> y despliegue a Vercel Producción de todos los módulos verificados (Telefonía Kore <code>v25</code>, Basecamp Video/RLS, Conciliar Delivery Auto-Instalador, Orden Diaria Manual y Dispositivos).",
-            "descEn": "• <strong>Inter-Store Inventory Transfers Module &amp; Food Cost Audit Fixes (commit <code>18a877d2</code> + migration <code>20261201042545</code>)</strong>: Shipped full inter-branch inventory transfer tracking across all 15 stores, complete QuickBooks Online invoice synchronization, negative-usage status handling, and 6 deep audit fixes (Hollywood, Lynwood, South Gate, Huntington Park, and bag variances).<br>• <strong>Remote Control TEG Agent <code>v1.4.0</code> — Native Dual-Monitor Viewer &amp; Store LAN Discovery (commit <code>76272c0a</code> + migration <code>20261201160806</code>)</strong>: Added native dual-screen switching and viewing inside <code>/admin/control-remoto</code> (<code>monitor_index</code>), store LAN discovery for TEG hardware, PC-first sorting, 1-click upgrade UX fix, and updated USB installer.<br>• <strong>Daily Order — 100% Manual Physical Leftover Entry Enforcement Across All 15 Stores (migration <code>20261201163403</code>)</strong>: Permanently locked <code>stores.inventory_automation_mode = 'off'</code> and <code>requireManual: true</code> in <code>/inventory/orders</code>, <code>actions.ts</code>, and <code>send-to-qb</code>, removing <code>auto_order_visible</code>, <code>assisted_2tier</code>, <code>shadow_blind</code>, <code>AUTO_CYCLE_V2</code>, and all auto-fill hints for pure physical counts.<br>• <strong>New <code>Devices</code> Telemetry Module (<code>/admin/dispositivos</code> + migration <code>20261201164631</code> — <code>220/220</code> RLS Tables)</strong>: Built admin-only connected devices registry with strict <code>service_role</code> RLS tables (<code>system_devices</code>, <code>device_access_logs</code>), aggregated RPC <code>get_device_telemetry_summary</code>, anti-spoofing APIs <code>/api/devices/track</code> &amp; <code>/api/admin/devices/*</code>, <code>ci_small</code>-safe <code>DeviceTelemetryTracker</code>, detailed inspector modal with LA business-day/AM-PM shift tracking, and AI tool <code>query_connected_devices</code>.<br>• <strong>Full Production Release Consolidation (<code>SM TEG v2.40.0</code>)</strong>: Closed November 2026 at <strong>211.4 hrs</strong>, launched the <strong>December 2026</strong> tab inside <code>/admin/reporte-actividades</code>, and deployed all verified updates to Vercel Production (Kore Phone <code>v25</code>, Basecamp Video/RLS, Delivery Reconciliation Auto-Installer, Manual Daily Order, and Devices Telemetry)."
+            "descEs": "• <strong>Tabletas Preparador, Bodega &amp; Order Ready + Fix Toast JWT 24h (commits <code>b124597a</code> y <code>de1ed0da</code> — 27 archivos + migración <code>20261201234301</code>)</strong>: Corrección de expiración real de 24h del token JWT de Toast API con auto-reintento en <code>HTTP 401</code> (eliminando órdenes fantasma en Slauson); pantalla completa nativa confiable en botón Tableta, <strong>3 cronómetros de cocina configurables por tienda</strong> (Frijoles Molidos, Frijoles de la Olla y Champurrado), escudo anti-pestañas duplicadas, feedback visual de botón ocupado al activar la voz de orden, vista de insumos <em>scroll-safe</em> y modo sueño automático según horario de tienda.<br>• <strong>Nuevo Módulo <code>Dispositivos</code> (<code>/admin/dispositivos</code> — commits <code>c344e0db</code> y <code>227792c0</code> + migración <code>20261201164631</code> — <code>221/221</code> tablas RLS)</strong>: Panel exclusivo <code>admin</code> de telemetría global con tablas RLS <code>system_devices</code> y <code>device_access_logs</code>, RPC <code>get_device_telemetry_summary</code>, APIs anti-spoofing, espejo en vivo de las <code>15/15</code> PCs Watchdog de sucursal, TVs, tabletas Order Ready/Preparador, eliminación de títulos duplicados, guardias de auditoría Ronda 2 y herramienta IA <code>query_connected_devices</code>.<br>• <strong>Food Cost &amp; Inventario — Diseño Nativo Claro SM TEG (5 archivos), Traslados entre Sucursales (<code>18a877d2</code>) &amp; Orden Diaria 100% Manual (<code>08df1054</code>)</strong>: Eliminación de bloques oscuros \"tipo IA\" en <code>/admin/food-cost/meats</code>, <code>teorico-vs-fisico</code>, <code>varianza</code>, <code>ExecutiveDishesAndStoresPanels</code> y <code>ProductDetailModal</code> adoptando el estándar claro nativo de SM TEG; nuevo registro de traslados de mercancía entre las 15 sucursales con sync completo de facturas QBO y 6 fixes de auditoría; y bloqueo permanente de Orden Diaria en captura física manual real (<code>inventory_automation_mode = \"off\"</code>, migración <code>20261201163403</code>).<br>• <strong>Control Remoto TEG Agent <code>v1.4.0</code> Dual-Monitor (<code>76272c0a</code>), Descansos IA (<code>19ecc4d3</code>) &amp; Módulo Actividades (<code>9ba5118a</code>)</strong>: Visor nativo doble monitor (<code>monitor_index</code>), descubrimiento LAN y ordenamiento PC primero en Control Remoto; preservación de descansos ajustados manualmente por el manager al marcar ausencias y rebalanceo aislado por rol en Descansos IA; y exclusión de perfiles corporativos, multi-tienda sin turno y cuentas virtuales POS en las 15 sucursales dentro de Actividades.<br>• <strong>Gestión Ejecutiva de Correos &amp; Despliegues Integrales a Producción (<code>SM TEG v2.40.0</code> / <code>v2.41.0</code>)</strong>: Auditoría de 3 bandejas de correo (<code>pedrozaroque</code>, <code>noreply</code>, <code>carlos</code>), revisión de comunicado de DoorDash (<code>Ryan Paulk</code>) y despacho oficial a Raquel Velázquez; cierre definitivo de Noviembre 2026 (<strong>211.4 hrs</strong>), apertura de Diciembre 2026 (<strong>5.8 hrs</strong>) y despliegue completo a Vercel Producción (incluyendo Kore <code>v25</code>, Basecamp Video/RLS y Conciliar Delivery Auto-Instalador).",
+            "descEn": "• <strong>Kitchen Tablets (Preparador, Bodega &amp; Order Ready) + Toast 24h JWT Fix (commits <code>b124597a</code> &amp; <code>de1ed0da</code> — 27 files + migration <code>20261201234301</code>)</strong>: Respected real 24h Toast JWT expiry with automatic <code>HTTP 401</code> retry across KDS sync &amp; webhooks (fixing ghost orders in Slauson); reliable native fullscreen mode on Tablet button, <strong>3 store-configurable kitchen timers</strong> (Refried Beans, Whole Beans, Champurrado), duplicate-tab shield, busy-state voice feedback, scroll-safe supplies view, and schedule-based sleep mode.<br>• <strong>New <code>Devices</code> Telemetry Module (<code>/admin/dispositivos</code> — commits <code>c344e0db</code> &amp; <code>227792c0</code> + migration <code>20261201164631</code> — <code>221/221</code> RLS Tables)</strong>: Admin-only global connected devices dashboard with strict <code>service_role</code> RLS tables (<code>system_devices</code>, <code>device_access_logs</code>), <code>get_device_telemetry_summary</code> RPC, anti-spoofing APIs, live mirror of all <code>15/15</code> store Watchdog PCs, TVs &amp; tablets, duplicate title cleanup, Round 2 audit guards, and AI tool <code>query_connected_devices</code>.<br>• <strong>Food Cost &amp; Inventory — Native Light SM TEG UI (5 files), Inter-Store Transfers (<code>18a877d2</code>) &amp; 100% Manual Daily Order (<code>08df1054</code>)</strong>: Replaced dark \"AI-style\" blocks across <code>meats</code>, <code>teorico-vs-fisico</code>, <code>varianza</code>, <code>ExecutiveDishesAndStoresPanels</code>, and <code>ProductDetailModal</code> with native SM TEG light UI; shipped inter-store inventory transfers with full QBO invoice sync and 6 audit fixes; and enforced 100% manual physical leftover capture across all 15 stores (migration <code>20261201163403</code>).<br>• <strong>Remote Control TEG Agent <code>v1.4.0</code> Dual-Monitor (<code>76272c0a</code>), AI Breaks (<code>19ecc4d3</code>) &amp; Activities Filter (<code>9ba5118a</code>)</strong>: Added native dual-monitor viewer (<code>monitor_index</code>), store LAN discovery, and PC-first sorting; preserved manager manual breaks on absence events with role-isolated rebalancing; and excluded corporate profiles, off-shift multi-store staff, and virtual POS accounts across all 15 branches in Activities.<br>• <strong>Executive Email Operations &amp; Full Production Releases (<code>SM TEG v2.40.0</code> / <code>v2.41.0</code>)</strong>: Reviewed 3 email inboxes (<code>pedrozaroque</code>, <code>noreply</code>, <code>carlos</code>), analyzed DoorDash notice (<code>Ryan Paulk</code>), sent official executive table to Raquel Velázquez, closed November 2026 (<strong>211.4 hrs</strong>), opened December 2026 (<strong>5.8 hrs</strong>), and deployed all verified updates to Vercel Production."
         }
     ],
     "effortSummary": [
         {
-            "name": "Nuevo Módulo Dispositivos (/admin/dispositivos, 220/220 RLS, Telemetría & IA) + Control Remoto TEG Agent v1.4.0 (Doble Monitor & LAN)",
-            "hours": 1.1,
-            "percent": 55
+            "name": "Tabletas Cocina (Preparador/Bodega/Order Ready: Fullscreen, 3 Cronómetros, Anti-Pestañas & Toast JWT 24h) + Dispositivos 15/15 PCs & Control Remoto v1.4.0 Dual",
+            "hours": 3.1,
+            "percent": 53.4
         },
         {
-            "name": "Traslados de Mercancía entre Sucursales (18a877d2), Orden Diaria 100% Captura Manual (15 Tiendas) & Auditoría Food Cost/QBO",
-            "hours": 0.7,
-            "percent": 35
+            "name": "Food Cost & Inventario: Diseño Nativo Claro SM TEG (5 Archivos), Traslados entre Sucursales (18a877d2) & Orden Diaria 100% Captura Manual (15 Tiendas)",
+            "hours": 1.5,
+            "percent": 25.9
         },
         {
-            "name": "Cierre Oficial Noviembre 2026 (211.4h), Apertura Diciembre 2026, Consolidación Multi-Chat & Despliegue Producción SM TEG v2.40.0",
-            "hours": 0.2,
-            "percent": 10
+            "name": "Descansos IA (Preservación Manual por Rol), Actividades (Exclusión Corporativos/POS), Correos Ejecutivos/DoorDash & Releases SM TEG v2.40.0 / v2.41.0",
+            "hours": 1.2,
+            "percent": 20.7
         }
     ],
     "parallelActivities": [
         {
-            "title": "IT en La Bodega Central & Desarrollador del Sistema SM TEG (220/220 RLS, Dispositivos, Control Remoto v1.4.0 Dual & 43 Crons)",
-            "hours": 8,
-            "desc": "Operación continua en Diciembre 2026 de Carlos Velázquez como IT en La Bodega Central y Desarrollador del Sistema SM TEG, supervisando servidores Supabase/Vercel (220/220 tablas públicas con RLS activo, 43 crons sin colisiones y Centinela de Salud v2 cada 2h), nuevo módulo de Telemetría Global de Dispositivos (/admin/dispositivos), flota de Control Remoto TEG Agent v1.4.0 con visor nativo doble monitor y descubrimiento LAN, Telefonía Kore 3.8 Live v25 (Deploy v28) y soporte técnico directo a las 15 sucursales."
+            "title": "IT en La Bodega Central & Desarrollador del Sistema SM TEG (221/221 RLS, Dispositivos 15/15, Tabletas 3 Cronómetros, Agent v1.4.0 Dual & 43 Crons)",
+            "hours": 12,
+            "desc": "Operación continua en Diciembre 2026 de Carlos Velázquez como IT en La Bodega Central y Desarrollador del Sistema SM TEG, supervisando servidores Supabase/Vercel (221/221 tablas públicas con RLS activo, 5 migraciones en Diciembre, 43 crons sin colisiones y Centinela de Salud v2 cada 2h), nuevo módulo de Telemetría Global de Dispositivos (/admin/dispositivos con espejo de 15/15 PCs Watchdog, TVs y tabletas), tabletas de cocina con fullscreen confiable y 3 cronómetros configurables por tienda, flota de Control Remoto TEG Agent v1.4.0 doble monitor, Telefonía Kore 3.8 Live v25 (Deploy v28) y soporte técnico directo a las 15 sucursales."
         },
         {
-            "title": "Monitoreo Automático de Orden Diaria Manual 15 Tiendas, Traslados entre Sucursales, Conciliar Delivery Auto-Sync & Contabilidad QBO V3",
-            "hours": 4,
-            "desc": "Supervisión diaria de Orden Diaria en modo 100% captura física manual en las 15 sucursales, control de traslados de mercancía entre tiendas, alertas obligatorias de carnes a Managers/Supervisores/Dirección, sincronización dual de Conciliar Delivery (PC de Yasmín + Cron 3 lotes) y pólizas automáticas Cohesion/QBO V3 (8 empresas)."
+            "title": "Monitoreo Automático de Orden Diaria Manual 15 Tiendas, Traslados entre Sucursales, Food Cost Claro Nativo, Conciliar Delivery Auto-Sync & QBO V3",
+            "hours": 6,
+            "desc": "Supervisión diaria de Orden Diaria en modo 100% captura física manual en las 15 sucursales, control de traslados de mercancía entre tiendas, tableros de Food Cost estandarizados en diseño nativo claro SM TEG, alertas obligatorias de carnes a Managers/Supervisores/Dirección, sincronización dual de Conciliar Delivery (PC de Yasmín + Cron 3 lotes) y pólizas automáticas Cohesion/QBO V3 (8 empresas)."
         }
     ],
     "tasks": [
@@ -1841,7 +1841,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
             ],
             "status": "completado",
             "statusLabel": "Completado",
-            "audit": "<strong>✓ Completado y Endurecido (Diciembre 2026).</strong> Orden Diaria bloqueada al 100% en modo captura física manual real (<code>inventory_automation_mode = \"off\"</code>, migración <code>20261201163403</code>) en las 15 sucursales, nuevo Módulo de Traslados de Mercancía entre Sucursales (<code>18a877d2</code>), sincronización completa de facturas QBO, TVF <code>1D</code>/<code>±1%</code> y alertas obligatorias de carnes a Managers, Supervisores y Dirección."
+            "audit": "<strong>✓ Completado y Endurecido (Diciembre 2026).</strong> Orden Diaria bloqueada al 100% en modo captura física manual real (<code>inventory_automation_mode = \"off\"</code>, migración <code>20261201163403</code>) en las 15 sucursales, nuevo Módulo de Traslados de Mercancía entre Sucursales (<code>18a877d2</code>), tableros Food Cost en diseño nativo claro SM TEG, sincronización completa de facturas QBO, TVF <code>1D</code>/<code>±1%</code> y alertas obligatorias de carnes a Managers, Supervisores y Dirección."
         },
         {
             "num": 2,
@@ -1931,7 +1931,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
             ],
             "status": "completado",
             "statusLabel": "Completado",
-            "audit": "<strong>✓ Completado y Modernizado (Noviembre 2026).</strong> Arquitectura modular de tabletas Preparador y Bodega (<code>components/preparador/*</code> + <code>lib/kitchen-touch.ts</code>), Escudo Triple Anti-Toque Fantasma, tirador retráctil anclado para 10.9\"–1920px y adquisición de flota comercial de 15 tabletas Samsung Galaxy Tab S10 FE para cocina."
+            "audit": "<strong>✓ Completado y Endurecido (Diciembre 2026).</strong> Tabletas Preparador, Bodega y Order Ready actualizadas (<code>de1ed0da</code> + <code>b124597a</code> + migración <code>20261201234301</code>): fullscreen nativo confiable, 3 cronómetros de cocina configurables por tienda (Frijoles Molidos, Olla y Champurrado), escudo anti-pestañas duplicadas, feedback visual de voz ocupada, insumos scroll-safe, modo sueño por horario y auto-reintento Toast JWT 24h."
         },
         {
             "num": 7,
@@ -2227,7 +2227,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
             ],
             "status": "completado",
             "statusLabel": "Completado",
-            "audit": "<strong>✓ Completado y Evolucionado a Motor V31 Universal (Noviembre 2026).</strong> Motor inteligente V30/V31 con Rol Piso y rebalanceo automático de ausencias (Escenarios 1 y 2), Planificador con renderizado instantáneo en Realtime, calibración confidencial estricta de cumplimiento laboral CA y notificaciones institucionales vía <code>noreply@tacosgavilan.com</code>."
+            "audit": "<strong>✓ Completado y Refinado (Diciembre 2026).</strong> Descansos IA (<code>19ecc4d3</code>) preserva descansos ajustados manualmente por el manager ante ausencias y aísla el rebalanceo por rol; Módulo Actividades (<code>9ba5118a</code>) excluye perfiles corporativos, multi-tienda sin turno y cuentas virtuales POS en las 15 sucursales; cumplimiento CA estricto y notificaciones institucionales vía <code>noreply@tacosgavilan.com</code>."
         },
         {
             "num": 23,
@@ -2288,7 +2288,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
         },
         {
             "num": 26,
-            "title": "26. Dispositivos (/admin/dispositivos), Control Remoto v1.4.0 Dual, Kore IA v25 & Seguridad 220 RLS",
+            "title": "26. Dispositivos (/admin/dispositivos), Control Remoto v1.4.0 Dual, Kore IA v25 & Seguridad 221 RLS",
             "category": "Cocina & Temporadas",
             "badgeDept": "☕ Operaciones",
             "badgePriority": "🟡 Media",
@@ -2303,7 +2303,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
             ],
             "status": "completado",
             "statusLabel": "Completado",
-            "audit": "<strong>✓ Completado y en Producción (Diciembre 2026).</strong> Nuevo Módulo Dispositivos (<code>/admin/dispositivos</code>, migración <code>20261201164631</code> — 220/220 tablas RLS) con telemetría global y herramienta IA <code>query_connected_devices</code>, Control Remoto TEG Agent <code>v1.4.0</code> con visor nativo doble monitor y descubrimiento LAN, Telefonía Kore Live <code>v25</code> (Deploy <code>v28</code>) + Drive-Thru Fase 29, Salud del Sistema Centinela v2 y 43 crons sin colisiones."
+            "audit": "<strong>✓ Completado y en Producción (Diciembre 2026).</strong> Nuevo Módulo Dispositivos (<code>/admin/dispositivos</code>, <code>c344e0db</code>/<code>227792c0</code> — 221/221 tablas RLS) con espejo en vivo de 15/15 PCs Watchdog, TVs y tabletas + herramienta IA <code>query_connected_devices</code>, Control Remoto TEG Agent <code>v1.4.0</code> con visor nativo doble monitor y descubrimiento LAN, Telefonía Kore Live <code>v25</code> (Deploy <code>v28</code>) + Drive-Thru Fase 29, Salud del Sistema Centinela v2 y 43 crons sin colisiones."
         },
         {
             "num": 27,

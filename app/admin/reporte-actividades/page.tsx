@@ -576,13 +576,13 @@ function ExecutiveReportDashboard() {
                                 className="text-xs text-slate-400 font-medium truncate"
                                 title={
                                     selectedMonth === 'diciembre'
-                                        ? '220/220 RLS, Orden Manual 15 Tiendas, Kore v25 & Delivery Auto'
+                                        ? '221/221 RLS, 3 Cronómetros KDS, Diseño Claro & Dispositivos 15/15'
                                         : selectedMonth === 'noviembre'
                                             ? '60 Migraciones, 211.4h, Planificador, Food Cost & 15 Tiendas'
                                             : undefined
                                 }
                             >
-                                {selectedMonth === 'diciembre' && '220/220 RLS, Orden Manual 15 Tiendas, Kore v25 & Delivery Auto'}
+                                {selectedMonth === 'diciembre' && '221/221 RLS, 3 Cronómetros KDS, Diseño Claro & Dispositivos 15/15'}
                                 {selectedMonth === 'noviembre' && '60 Migraciones, 211.4h, Planificador, Food Cost & 15 Tiendas'}
                                 {selectedMonth === 'octubre' && 'IT La Bodega, Mantenimiento CCTV, Motor V29 y 15 Sucursales'}
                                 {selectedMonth === 'septiembre' && 'Compras V&S, ausencias RONOS, QBO y centinela'}
