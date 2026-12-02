@@ -20,20 +20,36 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.41.0',
-    versionNumber: '2.41.0',
+    version: 'v2.42.0',
+    versionNumber: '2.42.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.41.0',
-    labelEn: 'December 2026 • SM TEG v2.41.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.42.0',
+    labelEn: 'December 2026 • SM TEG v2.42.0',
     brand: 'SM TEG',
     lastUpdated: '2026-12-01'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.42.0',
+        date: '01-Dic-2026',
+        titleEs: 'Calibración Real en Báscula de Cucharones (Scoop Weights) & Rendimientos por Bolsa en Todo el Sistema (34 Archivos), Estándar UI Nativo Claro SM TEG, Registro Verificado de La Bodega en Guardián Anti-Rebotes & Cierre Día 1 Diciembre (8.7h)',
+        titleEn: 'Real Scale Scoop Weights & Bag Yields Calibration Across All Modules (34 Files), Native Light SM TEG UI Standard, Verified La Bodega Recipient Guard & Dec 1 Closure (8.7h)',
+        highlightsEs: [
+            'Calibración Real en Báscula de Pesos de Cucharones y Rendimientos por Bolsa (commit e214e22c — 34 archivos + migración Supabase 20261202035740): nueva fuente canónica lib/inventory/scoop-weights.ts propagada integralmente a meat-allocation, daily-order-consumption-engine, Teórico vs. Físico, meat-dish-equivalence, alertas/correos de porcionado, recetas /inventory/menu, catálogo SOP /training y herramientas IA',
+            'Estándar Permanente de Diseño Nativo Claro SM TEG (.agents/rules/ui-design-native-teg.md) y Guardián Anti-Rebotes de Correo (lib/email-recipient-guard.ts): incorporación verificada de eduardo@tacosgavilan.com (La Bodega) para notificaciones y comunicados oficiales sin rebotes',
+            'Despliegue Operativo de Campaña de Porcionado y Monitoreo de Carnes en Basecamp (videos oficiales de porcionado para gerentes activos y La Bodega) + cierre consolidado del Día 1 de Diciembre 2026 en 8.7h (221/221 tablas públicas con RLS activo, 6 migraciones en Diciembre, 43 crons sin colisiones y 0 errores TypeScript)'
+        ],
+        highlightsEn: [
+            'Real Scale Scoop Weights & Bag Yields Calibration (commit e214e22c — 34 files + live Supabase migration 20261202035740): new canonical lib/inventory/scoop-weights.ts propagated across meat-allocation, daily-order-consumption-engine, Theoretical vs. Physical, meat-dish-equivalence, portion alerts/coaching emails, /inventory/menu recipes, /training SOP catalog, and AI tools',
+            'Permanent Native Light SM TEG UI Standard (.agents/rules/ui-design-native-teg.md) & Anti-Bounce Email Recipient Guard (lib/email-recipient-guard.ts): added verified La Bodega mailbox eduardo@tacosgavilan.com for zero-bounce operational dispatches',
+            'Operational Portioning & Meat Tracking Rollout in Basecamp (official portioning videos to active managers & La Bodega) + consolidated Dec 1, 2026 closure at 8.7h (221/221 public RLS tables, 6 December migrations, 43 collision-free crons, and 0 TypeScript errors)'
+        ]
+    },
     {
         version: 'v2.41.0',
         date: '01-Dic-2026',
