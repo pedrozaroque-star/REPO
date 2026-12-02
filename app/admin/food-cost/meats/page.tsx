@@ -875,25 +875,25 @@ function MeatAnalysisPageContent() {
 
           {showTechnicalDetail && (
             <>
-              {/* SPOTLIGHT BANNER: Selected Meat Cost & Physical vs POS Mass-Balance */}
-              <div className="rounded-2xl border-2 border-red-500/40 bg-gradient-to-r from-slate-950 via-red-950 to-slate-900 text-white p-5 shadow-lg space-y-4">
+              {/* RESUMEN TÉCNICO DE PROTEÍNA — Estilo nativo limpio SM TEG */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-5 shadow-sm space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2 mb-1">
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase bg-red-600 text-white">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
                     <Flame className="w-3.5 h-3.5" />
                     {data.ingredientName} · {data.storeName}
                   </span>
-                  <span className="text-xs text-red-200 font-mono">
+                  <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">
                     {formatSignedUSD(data.bagCostStore)} / {isEn ? `bag (${bagWeight} lb)` : `bolsa (${bagWeight} lb)`} ·{' '}
                     {formatSignedUSD(data.costPerRawLbStore)}/lb {isEn ? 'raw' : 'cruda'} ·{' '}
                     {formatSignedUSD(data.costPerCookedLbStore)}/lb {isEn ? 'cooked' : 'cocida'} ({data.yieldPercent}% Yield)
                   </span>
                 </div>
-                <p className="text-xs text-slate-300 font-mono">
-                  1 Taco (1.5 oz) = <strong>{formatSignedUSD(data.tacoPortionCostStore)}</strong> · 1 Burrito (6.0 oz) ={' '}
-                  <strong>{formatSignedUSD(data.burritoPortionCostStore)}</strong> · 1 {isEn ? 'Bag yields' : 'Bolsa rinde'}{' '}
-                  <strong>{data.tacosPerBag}</strong> tacos / <strong>{data.burritosPerBag}</strong> burritos (Bodega:{' '}
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                  1 Taco (1.5 oz) = <strong className="text-slate-800 dark:text-slate-200">{formatSignedUSD(data.tacoPortionCostStore)}</strong> · 1 Burrito (6.0 oz) ={' '}
+                  <strong className="text-slate-800 dark:text-slate-200">{formatSignedUSD(data.burritoPortionCostStore)}</strong> · 1 {isEn ? 'Bag yields' : 'Bolsa rinde'}{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">{data.tacosPerBag}</strong> tacos / <strong className="text-slate-800 dark:text-slate-200">{data.burritosPerBag}</strong> burritos (Bodega:{' '}
                   {formatSignedUSD(data.costPerRawLbBodega)}/lb)
                 </p>
               </div>
@@ -903,7 +903,7 @@ function MeatAnalysisPageContent() {
                   type="button"
                   onClick={handleSendEscaleraAlert}
                   disabled={sendingAlert}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-md disabled:opacity-50 transition-all cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   {sendingAlert ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                   <span>{t('food_cost.fridge_meter.send_test_alert_btn')}</span>
@@ -915,41 +915,41 @@ function MeatAnalysisPageContent() {
               <div
                 className={`p-3 rounded-xl text-xs font-bold ${
                   alertFeedback.ok
-                    ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
-                    : 'bg-rose-500/20 border border-rose-400/40 text-rose-200'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                    : 'bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
                 }`}
               >
                 {alertFeedback.text}
               </div>
             )}
 
-            {/* 4 Spotlight KPI Tiles (Centrados en Cierre del Refrigerador vs. Toast POS) */}
+            {/* 4 KPI Tiles Claros (Centrados en Cierre del Refrigerador vs. Toast POS) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="bg-white/10 border border-white/15 rounded-xl p-3.5">
-                <span className="text-[10px] uppercase tracking-wider text-slate-300 font-bold block">
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5">
+                <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold block">
                   {t('food_cost.fridge_meter.col_toast_sold')}
                 </span>
-                <span className="text-2xl font-black font-mono text-cyan-300">
+                <span className="text-2xl font-black font-mono text-sky-700 dark:text-sky-400">
                   −{bagsUsed.toLocaleString()} {isEn ? 'bags' : 'bolsas'}
                 </span>
-                <span className="text-xs text-slate-300 block font-mono mt-0.5">
+                <span className="text-xs text-slate-600 dark:text-slate-300 block font-mono mt-0.5">
                   {data.totalRawLbs.toLocaleString()} lb {isEn ? 'raw' : 'crudas'} ·{' '}
                   {formatSignedUSD(data.theoreticalCostStore)}
                 </span>
               </div>
 
-              <div className="bg-white/10 border border-white/15 rounded-xl p-3.5">
-                <span className="text-[10px] uppercase tracking-wider text-slate-300 font-bold block">
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5">
+                <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold block">
                   {t('food_cost.fridge_meter.col_expected_close')}
                 </span>
-                <span className="text-2xl font-black font-mono text-indigo-300">
+                <span className="text-2xl font-black font-mono text-indigo-700 dark:text-indigo-400">
                   {phys?.hasMeasuredSpan && phys.expectedEndingBags !== null
                     ? `${phys.expectedEndingBags.toFixed(2)} ${isEn ? 'bags' : 'bolsas'}`
                     : isEn
                       ? 'Unmeasured'
                       : 'Sin tramo físico'}
                 </span>
-                <span className="text-xs text-slate-300 block font-mono mt-0.5">
+                <span className="text-xs text-slate-600 dark:text-slate-300 block font-mono mt-0.5">
                   {phys?.hasMeasuredSpan
                     ? `${isEn ? 'Open' : 'Ini'} ${phys.openingBags} + ${isEn ? 'Bodega' : 'Bodega'} ${phys.arrivedBags} − Toast ${phys.spanTheoBags}`
                     : isEn
@@ -958,11 +958,11 @@ function MeatAnalysisPageContent() {
                 </span>
               </div>
 
-              <div className="bg-white/10 border border-white/15 rounded-xl p-3.5">
-                <span className="text-[10px] uppercase tracking-wider text-slate-300 font-bold block">
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5">
+                <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold block">
                   {t('food_cost.fridge_meter.col_close')}
                 </span>
-                <span className="text-2xl font-black font-mono text-amber-300">
+                <span className="text-2xl font-black font-mono text-slate-900 dark:text-white">
                   {phys?.hasMeasuredSpan
                     ? `${phys.endingBags.toLocaleString()} ${isEn ? 'bags' : 'bolsas'}`
                     : '—'}
@@ -970,12 +970,12 @@ function MeatAnalysisPageContent() {
                 <span
                   className={`text-xs block font-mono font-bold mt-0.5 ${
                     !phys?.hasMeasuredSpan
-                      ? 'text-slate-300'
+                      ? 'text-slate-500 dark:text-slate-400'
                       : phys.fridgeBalanceBags < -0.5
-                        ? 'text-rose-300'
+                        ? 'text-rose-700 dark:text-rose-400'
                         : phys.fridgeBalanceBags > 0.5
-                          ? 'text-sky-300'
-                          : 'text-emerald-300'
+                          ? 'text-sky-700 dark:text-sky-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
                   }`}
                 >
                   {phys?.hasMeasuredSpan
@@ -984,22 +984,22 @@ function MeatAnalysisPageContent() {
                 </span>
               </div>
 
-              <div className="bg-white/10 border border-white/15 rounded-xl p-3.5">
-                <span className="text-[10px] uppercase tracking-wider text-slate-300 font-bold block">
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5">
+                <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold block">
                   {isEn ? 'Real Scoop Calibration' : 'Calibración Real de Cuchara'}
                 </span>
                 <span
                   className={`text-2xl font-black font-mono ${
                     !phys?.hasMeasuredSpan
-                      ? 'text-slate-400'
+                      ? 'text-slate-500 dark:text-slate-400'
                       : phys.excessOzPerTaco > 0.1
-                        ? 'text-rose-300'
-                        : 'text-emerald-300'
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
                   }`}
                 >
                   {phys?.hasMeasuredSpan ? `${phys.actualAvgOzPerTaco.toFixed(2)} oz / taco` : '1.50 oz meta'}
                 </span>
-                <span className="text-xs text-slate-300 block font-mono mt-0.5">
+                <span className="text-xs text-slate-600 dark:text-slate-300 block font-mono mt-0.5">
                   {phys?.hasMeasuredSpan
                     ? `${phys.excessOzPerTaco > 0 ? `+${phys.excessOzPerTaco}` : phys.excessOzPerTaco} oz/taco · ${phys.actualAvgOzPerBurrito.toFixed(2)} oz/burrito`
                     : isEn
@@ -1010,7 +1010,7 @@ function MeatAnalysisPageContent() {
             </div>
 
             {phys?.wipCoolerNote && (
-              <div className="text-[11px] text-amber-200 bg-amber-500/15 border border-amber-400/30 rounded-lg px-3 py-2 flex items-center gap-2">
+              <div className="text-[11px] text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2 flex items-center gap-2">
                 <Clock className="w-4 h-4 flex-shrink-0" />
                 <span>
                   {isEn

@@ -562,53 +562,53 @@ export default function AvTVariancePage() {
         </div>
       </div>
 
-      {/* CARNE ASADA #1 PRIORITY SPOTLIGHT BANNER */}
+      {/* CARNE ASADA #1 PRIORITY SUMMARY CARD — Estilo nativo limpio SM TEG */}
       {asada && !loading && (
-        <div className="mb-6 rounded-2xl border-2 border-red-500/40 bg-gradient-to-r from-red-950 via-slate-900 to-slate-900 text-white p-5 shadow-lg">
+        <div className="mb-6 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-5 shadow-sm">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider bg-red-600 text-white">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
                   <Flame className="w-3.5 h-3.5" />
                   {isEn ? '#1 Cost Priority · Carne Asada' : 'Prioridad #1 de Costo · Carne Asada'}
                 </span>
-                <span className="text-xs text-red-200 font-mono">
+                <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">
                   $60.00 / {isEn ? '10 lb bag' : 'bolsa 10 lb'} ($6.00/lb {isEn ? 'Store' : 'Tienda'} · $5.00/lb Bodega · 61.5% Yield)
                 </span>
               </div>
-              <h2 className="text-lg md:text-xl font-black">
+              <h2 className="text-lg md:text-xl font-black text-slate-900 dark:text-white">
                 {asada.hasRealInventoryData ? (
                   <>
                     {isEn ? 'Physical Used:' : 'Consumo Físico:'}{' '}
-                    <span className="text-amber-300 font-mono">
+                    <span className="text-amber-700 dark:text-amber-400 font-mono">
                       {(asada.actual_bags ?? 0).toLocaleString()} {isEn ? 'bags' : 'bolsas'} ({asada.actual_qty.toLocaleString()} lb)
                     </span>{' '}
                     vs POS:{' '}
-                    <span className="text-cyan-300 font-mono">
+                    <span className="text-sky-700 dark:text-sky-400 font-mono">
                       {(asada.theoretical_bags ?? 0).toLocaleString()} {isEn ? 'bags' : 'bolsas'} ({asada.theoretical_qty.toLocaleString()} lb)
                     </span>
                   </>
                 ) : (
                   <>
                     {isEn ? 'POS Theoretical:' : 'Consumo Teórico POS:'}{' '}
-                    <span className="text-cyan-300 font-mono">
+                    <span className="text-sky-700 dark:text-sky-400 font-mono">
                       {(asada.theoretical_bags ?? 0).toLocaleString()} {isEn ? 'bags' : 'bolsas'} ({asada.theoretical_qty.toLocaleString()} lb)
                     </span>{' '}
-                    <span className="text-xs font-normal text-slate-300">
+                    <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
                       ({isEn ? 'Awaiting closing physical count' : 'Pendiente conteo físico de cierre'})
                     </span>
                   </>
                 )}
               </h2>
               {asada.hasRealInventoryData && (
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 font-mono">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300 font-mono">
                   <span>
-                    {isEn ? 'Opening' : 'Inicial'}: <strong>{asada.opening_count_units ?? 0}</strong>b +{' '}
-                    {isEn ? 'Arrived' : 'Llegadas'}: <strong>{asada.arrived_units ?? 0}</strong>b −{' '}
-                    {isEn ? 'Closing' : 'Final'}: <strong>{asada.ending_count_units ?? 0}</strong>b
+                    {isEn ? 'Opening' : 'Inicial'}: <strong className="text-slate-900 dark:text-white">{asada.opening_count_units ?? 0}</strong>b +{' '}
+                    {isEn ? 'Arrived' : 'Llegadas'}: <strong className="text-slate-900 dark:text-white">{asada.arrived_units ?? 0}</strong>b −{' '}
+                    {isEn ? 'Closing' : 'Final'}: <strong className="text-slate-900 dark:text-white">{asada.ending_count_units ?? 0}</strong>b
                   </span>
                   {asada.closing_sobrante_cooked_lbs !== null && asada.closing_sobrante_cooked_lbs !== undefined && (
-                    <span className="px-2 py-0.5 rounded bg-white/10 text-amber-200">
+                    <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
                       {isEn ? 'Closing Cooked Sobrante:' : 'Sobrante Cocido Cierre:'} {asada.closing_sobrante_cooked_lbs} lb
                     </span>
                   )}
@@ -619,19 +619,19 @@ export default function AvTVariancePage() {
             <div className="flex flex-wrap items-center gap-3">
               {asada.hasRealInventoryData && (
                 <>
-                  <div className="bg-white/10 border border-white/15 rounded-xl px-4 py-2.5 text-right">
-                    <span className="text-[10px] uppercase tracking-wider text-slate-300 block font-bold">
+                  <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-right">
+                    <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 block font-bold">
                       {isEn ? 'Variance (Bags / Store $)' : 'Varianza (Bolsas / $ Tienda)'}
                     </span>
                     <span
                       className={`text-lg font-black font-mono ${
-                        (asada.dollar_loss || 0) > 0 ? 'text-rose-400' : 'text-emerald-400'
+                        (asada.dollar_loss || 0) > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'
                       }`}
                     >
                       {(asada.variance_bags || 0) > 0 ? `+${asada.variance_bags}` : asada.variance_bags}{' '}
                       {isEn ? 'bags' : 'bolsas'} ({formatSignedUSD(asada.dollar_loss, { showPlus: true })})
                     </span>
-                    <span className="text-[10px] text-slate-300 block font-mono">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-mono">
                       Bodega: {formatSignedUSD(asada.bodega_dollar_loss || 0, { showPlus: true })} ·{' '}
                       {Math.round(asada.excess_tacos_equiv || 0).toLocaleString()} tacos eq.
                     </span>
@@ -641,7 +641,7 @@ export default function AvTVariancePage() {
 
               <Link
                 href={`/admin/food-cost/meats?storeId=${encodeURIComponent(storeId)}&startDate=${startDate}&endDate=${endDate}`}
-                className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black shadow-md transition-all"
+                className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs transition-colors"
               >
                 <span>{isEn ? 'AM / PM Shift Attribution' : 'Atribución Turno AM / PM'}</span>
                 <ArrowRight className="w-4 h-4" />

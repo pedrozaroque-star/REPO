@@ -17,6 +17,7 @@
  *   `GET /api/food-cost/teorico-vs-fisico?storeId=...&startDate=...&endDate=...` -> estado React -> Tablero + CSV + Print.
  *
  * @notes
+ *   - [2026-12-01] Rediseño limpio y nativo SM TEG (cabecera blanca clara, controles 100% legibles y totales en tono claro sin bloques oscuros tipo IA).
  *   - [2026-12-01] Claridad de tramos multi-día (`· 2d`, `t0 → t1`) en fila maestra, aclaración de ventana en `Platillos Vendidos Relacionados`, y encabezado + resaltado de tienda activa en el panel comparativo de 15 tiendas.
  *   - [2026-12-01] Elevación de porcentajes de variación (`%`) para escaneo ejecutivo rápido:
  *     * Tarjetas de las 15 sucursales dentro de Sección 2 ahora muestran el `%` firmado en píldora destacada con código de color junto a `Dif`.
@@ -39,7 +40,6 @@ import {
   RefreshCw,
   Scale,
   Search,
-  Sparkles,
 } from 'lucide-react'
 import FoodCostNavigationTabs from '@/components/food-cost/FoodCostNavigationTabs'
 import StoreTransferModal from '@/components/inventory/StoreTransferModal'
@@ -607,32 +607,33 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
         />
       </div>
 
-      {/* CABECERA EJECUTIVA */}
-      <header className="bg-gradient-to-r from-slate-900 via-red-950 to-slate-900 text-white rounded-2xl p-5 md:p-6 mb-5 shadow-lg border border-red-900/40 print:bg-white print:text-slate-900 print:border-slate-300 print:shadow-none">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-500/20 border border-red-400/30 text-red-200 text-[11px] font-black tracking-wider uppercase print:bg-slate-100 print:text-slate-800">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{t('tvf.badge_executive')}</span>
+      {/* CABECERA EJECUTIVA — Estilo nativo limpio SM TEG */}
+      <header className="mb-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="flex items-start gap-3">
+            <span className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shrink-0 mt-0.5 print:hidden">
+              <Scale className="w-5 h-5" />
+            </span>
+            <div>
+              <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                {t('tvf.title')}
+              </h1>
+              <p className="text-xs md:text-sm text-slate-500 dark:text-slate-400 mt-0.5 max-w-4xl">
+                {t('tvf.subtitle')}
+              </p>
             </div>
-            <h1 className="text-xl md:text-2xl font-black mt-2 tracking-tight">
-              {t('tvf.title')}
-            </h1>
-            <p className="text-xs md:text-sm text-slate-300 mt-1 max-w-4xl print:text-slate-600">
-              {t('tvf.subtitle')}
-            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 print:hidden">
             {/* Selector Costo Tienda vs Bodega */}
-            <div className="inline-flex rounded-xl bg-slate-800/90 p-1 border border-slate-700">
+            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700">
               <button
                 type="button"
                 onClick={() => setCostMode('store')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                   costMode === 'store'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-300 hover:text-white'
+                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-2xs border border-slate-200 dark:border-slate-700'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {t('tvf.cost_mode_store')}
@@ -640,10 +641,10 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               <button
                 type="button"
                 onClick={() => setCostMode('bodega')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                   costMode === 'bodega'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-300 hover:text-white'
+                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-2xs border border-slate-200 dark:border-slate-700'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {t('tvf.cost_mode_bodega')}
@@ -653,9 +654,9 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
             <button
               type="button"
               onClick={() => setShowTransferModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold shadow transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
             >
-              <ArrowRightLeft className="w-4 h-4" />
+              <ArrowRightLeft className="w-4 h-4 text-red-600 dark:text-red-400" />
               <span>{t('food_cost.store_transfers.quick_tvf_btn')}</span>
             </button>
 
@@ -663,9 +664,9 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               type="button"
               onClick={handleExportCsv}
               disabled={!report || loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold shadow transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4" />
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span>{t('tvf.export_csv_btn')}</span>
             </button>
 
@@ -673,18 +674,18 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               type="button"
               onClick={() => window.print()}
               disabled={!report || loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white text-xs font-extrabold border border-white/20 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
             >
-              <Printer className="w-4 h-4" />
+              <Printer className="w-4 h-4 text-slate-500 dark:text-slate-400" />
               <span>{t('tvf.print_pdf_btn')}</span>
             </button>
           </div>
         </div>
 
-        {/* BARRA DE FILTROS: SUCURSAL + PRESETS + FECHAS */}
-        <div className="mt-4 pt-4 border-t border-white/10 flex flex-wrap items-end gap-3 print:hidden">
+        {/* BARRA DE FILTROS CLARA Y LEGIBLE */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs flex flex-wrap items-end gap-3 print:hidden">
           <div className="min-w-[240px] flex-1 sm:flex-initial">
-            <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
               {t('tvf.store_label')}
             </label>
             <div className="relative">
@@ -692,7 +693,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               <select
                 value={storeId}
                 onChange={(e) => handleStoreChange(e.target.value)}
-                className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-900/90 border border-slate-700 text-white text-xs font-extrabold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
               >
                 <option value="all">{t('tvf.all_15_stores')}</option>
                 {(report?.storesCatalog || []).map((st) => (
@@ -704,7 +705,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-700">
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
             {(['1d', '7d', '14d', '30d'] as const).map((preset) => {
               const labelKey =
                 preset === '1d'
@@ -719,10 +720,10 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                   key={preset}
                   type="button"
                   onClick={() => applyPreset(preset)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     activePreset === preset
-                      ? 'bg-red-600 text-white shadow'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                      ? 'bg-red-600 text-white shadow-2xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
                   }`}
                 >
                   {t(labelKey)}
@@ -733,7 +734,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
 
           <div className="flex flex-wrap items-end gap-2">
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-300 mb-1">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
                 {t('tvf.from_label')}
               </label>
               <input
@@ -741,11 +742,11 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                 value={draftStartDate}
                 max={rawClosedYesterday}
                 onChange={(e) => setDraftStartDate(e.target.value)}
-                className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-white text-xs font-bold"
+                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-red-500"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-300 mb-1">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
                 {t('tvf.to_label')}
               </label>
               <input
@@ -753,14 +754,14 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                 value={draftEndDate}
                 max={rawClosedYesterday}
                 onChange={(e) => setDraftEndDate(e.target.value)}
-                className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-white text-xs font-bold"
+                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-red-500"
               />
             </div>
             <button
               type="button"
               onClick={handleApplyCustomDates}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold shadow transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>{t('tvf.analyze_btn')}</span>
@@ -1535,7 +1536,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                 </tbody>
 
                 <tfoot>
-                  <tr className="bg-slate-900 text-white font-black text-xs">
+                  <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white border-t-2 border-slate-300 dark:border-slate-700 font-black text-xs">
                     <td colSpan={3} className="py-3.5 px-3">
                       {t('tvf.total_measured_row')} ({filteredTotals.measuredCount})
                     </td>
@@ -1552,7 +1553,6 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                         pct={filteredTotalDiffPct}
                         status={filteredTotalStatus}
                         thresholds={activeThresholds}
-                        darkSurface
                         titleNoBaseline={t('tvf.pct_no_baseline_tooltip')}
                         size="md"
                       />
@@ -1560,17 +1560,17 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                     <td
                       className={`py-3.5 px-3 text-right tabular-nums ${
                         filteredTotalStatus === 'critical'
-                          ? 'text-rose-300'
+                          ? 'text-rose-700 dark:text-rose-400'
                           : filteredTotalStatus === 'warning'
-                            ? 'text-amber-300'
+                            ? 'text-amber-700 dark:text-amber-400'
                             : filteredTotalStatus === 'saving'
-                              ? 'text-sky-300'
-                              : 'text-emerald-300'
+                              ? 'text-sky-700 dark:text-sky-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
                       }`}
                     >
                       {fmtSignedUsd(filteredTotalDiff, 0)}
                     </td>
-                    <td colSpan={2} className="py-3.5 px-3 text-right text-slate-300 text-[11px] tabular-nums">
+                    <td colSpan={2} className="py-3.5 px-3 text-right text-slate-600 dark:text-slate-300 text-[11px] tabular-nums">
                       {costMode === 'store' ? t('tvf.bodega_cost_prefix') : t('tvf.store_cost_prefix')}{' '}
                       {fmtSignedUsd(costMode === 'store' ? filteredTotals.diffBodega : filteredTotals.diffStore, 0)}
                     </td>

@@ -523,7 +523,7 @@ export function ExecutiveStoresRankingPanel({
             })}
           </tbody>
           <tfoot>
-            <tr className="bg-slate-900 text-white font-black text-xs">
+            <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white border-t-2 border-slate-300 dark:border-slate-700 font-black text-xs">
               <td className="py-3.5 px-3">
                 {isSingleStoreView ? t('tvf.st_total_single_store_row') : t('tvf.st_total_chain_row')}
               </td>
@@ -533,25 +533,25 @@ export function ExecutiveStoresRankingPanel({
               </td>
               <td className="py-3.5 px-3 text-right">
                 {chainTotals.meatsTheoBags.toFixed(1)} {t('tvf.bags_short')}
-                <div className="text-[10px] font-semibold text-slate-300">
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                   {Math.round(chainTotals.meatsTheoLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
                 </div>
               </td>
               <td className="py-3.5 px-3 text-right">
                 {chainTotals.meatsPhysBags.toFixed(1)} {t('tvf.bags_short')}
-                <div className="text-[10px] font-semibold text-slate-300">
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                   {Math.round(chainTotals.meatsPhysLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
                 </div>
               </td>
               <td
                 className={`py-3.5 px-3 text-right ${
                   chainMeatsStatus === 'critical'
-                    ? 'text-rose-300'
+                    ? 'text-rose-700 dark:text-rose-400'
                     : chainMeatsStatus === 'warning'
-                      ? 'text-amber-300'
+                      ? 'text-amber-700 dark:text-amber-400'
                       : chainMeatsStatus === 'saving'
-                        ? 'text-sky-300'
-                        : 'text-emerald-300'
+                        ? 'text-sky-700 dark:text-sky-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
                 }`}
               >
                 {fmtSignedNum(chainMeatsDiffBags, 1)} {t('tvf.bags_short')}
@@ -562,28 +562,28 @@ export function ExecutiveStoresRankingPanel({
               <td
                 className={`py-3.5 px-3 text-right ${
                   chainMeatsStatus === 'critical'
-                    ? 'text-rose-300'
+                    ? 'text-rose-700 dark:text-rose-400'
                     : chainMeatsStatus === 'warning'
-                      ? 'text-amber-300'
+                      ? 'text-amber-700 dark:text-amber-400'
                       : chainMeatsStatus === 'saving'
-                        ? 'text-sky-300'
-                        : 'text-emerald-300'
+                        ? 'text-sky-700 dark:text-sky-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
                 }`}
               >
                 {fmtSignedUsd(chainMeatsCostDiff, 0)}
               </td>
-              <td className="py-3.5 px-3 text-center text-slate-200">
+              <td className="py-3.5 px-3 text-center text-slate-700 dark:text-slate-300">
                 {fmtSignedNum(chainTotals.meatsEquivTacos, 0)} {t('tvf.tacos_equiv_short')}
               </td>
               <td
                 className={`py-3.5 px-3 text-right ${
                   chainAllStatus === 'critical'
-                    ? 'text-rose-300'
+                    ? 'text-rose-700 dark:text-rose-400'
                     : chainAllStatus === 'warning'
-                      ? 'text-amber-300'
+                      ? 'text-amber-700 dark:text-amber-400'
                       : chainAllStatus === 'saving'
-                        ? 'text-sky-300'
-                        : 'text-emerald-300'
+                        ? 'text-sky-700 dark:text-sky-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
                 }`}
               >
                 <div>{fmtSignedUsd(chainAllCostDiff, 0)}</div>
@@ -594,7 +594,7 @@ export function ExecutiveStoresRankingPanel({
                   </div>
                 )}
               </td>
-              <td className="py-3.5 px-3 text-center text-emerald-300">
+              <td className="py-3.5 px-3 text-center text-emerald-700 dark:text-emerald-400">
                 {chainEff ? `${chainEff}%` : '—'}
               </td>
               <td className="py-3.5 px-3"></td>

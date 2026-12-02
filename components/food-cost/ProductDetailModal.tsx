@@ -243,36 +243,36 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
 
     const fcBarColor = fcStatus === 'critical' ? 'bg-rose-500' : fcStatus === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'
     const fcCardColor = fcStatus === 'critical'
-        ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
         : fcStatus === 'warning'
-            ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
-            : 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+            ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+            : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6" onClick={onClose}>
             {/* Backdrop */}
-            <div className="absolute inset-0 bg-black/70 backdrop-blur-md transition-opacity" />
+            <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity" />
 
             {/* Main Modal Container */}
             <div
-                className="relative w-full max-w-2xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200 max-h-[92vh] flex flex-col cursor-default"
+                className="relative w-full max-w-2xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200 max-h-[92vh] flex flex-col cursor-default"
                 onClick={e => e.stopPropagation()}
             >
-                {/* ═══ TOP HEADER BAR ═══ */}
-                <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 px-6 pt-5 pb-0 shrink-0 text-white border-b border-slate-700/50">
+                {/* ═══ TOP HEADER BAR (Nativo Claro SM TEG) ═══ */}
+                <div className="bg-white dark:bg-slate-900 px-6 pt-5 pb-0 shrink-0 text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-800">
                     <div className="flex items-start justify-between gap-4">
                         <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                                <span className="text-[10px] font-black uppercase tracking-wider text-sky-400 bg-sky-500/20 px-2.5 py-0.5 rounded-full border border-sky-400/30">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-full border border-slate-200 dark:border-slate-700">
                                     {item.group_name || (isEn ? 'General Channel' : 'Canal General')}
                                 </span>
-                                <span className="text-[10px] text-slate-400 font-mono">GUID: {item.guid.slice(0, 8)}</span>
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">GUID: {item.guid.slice(0, 8)}</span>
                             </div>
-                            <h2 className="font-black text-white text-lg md:text-xl leading-tight truncate tracking-tight">{item.name}</h2>
+                            <h2 className="font-bold text-slate-900 dark:text-white text-lg md:text-xl leading-tight truncate tracking-tight">{item.name}</h2>
                         </div>
                         <button
                             onClick={onClose}
-                            className="p-1.5 bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white rounded-full transition-all shrink-0 cursor-pointer"
+                            className="p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded-full transition-colors shrink-0 cursor-pointer"
                         >
                             <X size={18} />
                         </button>
@@ -281,29 +281,29 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                     {/* ═══ HIGHLIGHTED KPI CARDS ═══ */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 mb-2">
                         {/* Venta Neta */}
-                        <div className="bg-slate-800/80 dark:bg-slate-900/80 rounded-xl p-2.5 border border-slate-700/60 text-center">
-                            <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                        <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 border border-slate-200 dark:border-slate-700 text-center">
+                            <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                                 {isEn ? 'Net Sales' : 'Venta Neta'}
                             </span>
-                            <span className="font-mono font-black text-emerald-400 text-sm md:text-base block mt-0.5">
+                            <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 text-sm md:text-base block mt-0.5">
                                 ${item.net_sales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </span>
                         </div>
                         {/* Food Cost $ */}
-                        <div className="bg-slate-800/80 dark:bg-slate-900/80 rounded-xl p-2.5 border border-slate-700/60 text-center">
-                            <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                        <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 border border-slate-200 dark:border-slate-700 text-center">
+                            <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                                 {isEn ? 'Food Cost ($)' : 'Costo Comida'}
                             </span>
-                            <span className="font-mono font-black text-rose-300 text-sm md:text-base block mt-0.5">
+                            <span className="font-mono font-black text-rose-700 dark:text-rose-400 text-sm md:text-base block mt-0.5">
                                 ${item.total_cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </span>
                         </div>
                         {/* Ganancia */}
-                        <div className="bg-slate-800/80 dark:bg-slate-900/80 rounded-xl p-2.5 border border-slate-700/60 text-center">
-                            <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                        <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 border border-slate-200 dark:border-slate-700 text-center">
+                            <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                                 {isEn ? 'Food Margin' : 'Ganancia'}
                             </span>
-                            <span className={`font-mono font-black text-sm md:text-base block mt-0.5 ${totalProfit >= 0 ? 'text-sky-300' : 'text-rose-400'}`}>
+                            <span className={`font-mono font-black text-sm md:text-base block mt-0.5 ${totalProfit >= 0 ? 'text-sky-700 dark:text-sky-400' : 'text-rose-700 dark:text-rose-400'}`}>
                                 ${totalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </span>
                         </div>
@@ -314,7 +314,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 {item.net_sales > 0 ? `${costPercent.toFixed(1)}%` : 'N/A'}
                             </span>
                             {pkgPercent > 0 && (
-                                <span className="font-mono text-[10px] text-sky-300 block">
+                                <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400 block">
                                     +{pkgPercent.toFixed(1)}% {isEn ? 'Pkg' : 'Empaque'}
                                 </span>
                             )}
@@ -325,20 +325,20 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                     <div className="flex items-center gap-6 mt-3">
                         <button
                             onClick={() => setActiveTab('summary')}
-                            className={`pb-3 text-xs md:text-sm font-bold tracking-wide transition-all flex items-center gap-2 border-b-2 cursor-pointer ${
+                            className={`pb-3 text-xs md:text-sm font-bold tracking-wide transition-colors flex items-center gap-2 border-b-2 cursor-pointer ${
                                 activeTab === 'summary'
-                                    ? 'text-white border-sky-400'
-                                    : 'text-slate-400 border-transparent hover:text-slate-200'
+                                    ? 'text-red-700 dark:text-red-400 border-red-600 dark:border-red-400'
+                                    : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                         >
                             <FileText size={15} /> {isEn ? 'Food & Packaging Breakdown' : 'Desglose de Food Cost y Empaque'}
                         </button>
                         <button
                             onClick={() => setActiveTab('tickets')}
-                            className={`pb-3 text-xs md:text-sm font-bold tracking-wide transition-all flex items-center gap-2 border-b-2 cursor-pointer ${
+                            className={`pb-3 text-xs md:text-sm font-bold tracking-wide transition-colors flex items-center gap-2 border-b-2 cursor-pointer ${
                                 activeTab === 'tickets'
-                                    ? 'text-white border-sky-400'
-                                    : 'text-slate-400 border-transparent hover:text-slate-200'
+                                    ? 'text-red-700 dark:text-red-400 border-red-600 dark:border-red-400'
+                                    : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                         >
                             <Receipt size={15} /> {isEn ? 'Toast Receipts & Tickets' : 'Recibos & Tickets Toast'} ({tickets ? tickets.length : item.quantity})
