@@ -13,6 +13,7 @@
  *
  * @notes
  *   - [2026-11-20] FIX CRÍTICO: Cerrado Open Corporate SMTP Relay + inyección HTML en `supplierSku`/`description`/`supplierName`.
+ *   - [2026-12-02] FIX (Oleada 3): Filtrados ítems con `newCasePrice <= 0` o no finitos en `sanitizePriceChangeItems` para impedir alertas manuales de falsos `$0` / `-100%`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -57,19 +58,25 @@ function sanitizeSupplierTitle(raw: unknown): string {
 
 function sanitizePriceChangeItems(items: unknown): PriceChangeItem[] {
   if (!Array.isArray(items)) return []
-  return items.slice(0, 200).map((raw: any) => ({
-    supplierSku: escapeHtmlStrict(raw?.supplierSku || ''),
-    description: escapeHtmlStrict(raw?.description || ''),
-    packUnit: raw?.packUnit ? escapeHtmlStrict(raw.packUnit) : undefined,
-    packQuantity: Number.isFinite(Number(raw?.packQuantity)) ? Math.max(1, Number(raw.packQuantity)) : undefined,
-    previousCasePrice: Number(raw?.previousCasePrice) || 0,
-    newCasePrice: Number(raw?.newCasePrice) || 0,
-    diffAmount: Number(raw?.diffAmount) || 0,
-    changePercent: Number(raw?.changePercent) || 0,
-    annualVolume: Number(raw?.annualVolume) || 0,
-    annualImpactUsd: Number(raw?.annualImpactUsd) || 0,
-    lastApprovedDate: typeof raw?.lastApprovedDate === 'string' ? raw.lastApprovedDate.slice(0, 40) : undefined,
-  }))
+  return items
+    .slice(0, 200)
+    .filter((raw: any) => {
+      const price = Number(raw?.newCasePrice)
+      return Number.isFinite(price) && price > 0
+    })
+    .map((raw: any) => ({
+      supplierSku: escapeHtmlStrict(raw?.supplierSku || ''),
+      description: escapeHtmlStrict(raw?.description || ''),
+      packUnit: raw?.packUnit ? escapeHtmlStrict(raw.packUnit) : undefined,
+      packQuantity: Number.isFinite(Number(raw?.packQuantity)) ? Math.max(1, Number(raw.packQuantity)) : undefined,
+      previousCasePrice: Number(raw?.previousCasePrice) || 0,
+      newCasePrice: Number(raw?.newCasePrice) || 0,
+      diffAmount: Number(raw?.diffAmount) || 0,
+      changePercent: Number(raw?.changePercent) || 0,
+      annualVolume: Number(raw?.annualVolume) || 0,
+      annualImpactUsd: Number(raw?.annualImpactUsd) || 0,
+      lastApprovedDate: typeof raw?.lastApprovedDate === 'string' ? raw.lastApprovedDate.slice(0, 40) : undefined,
+    }))
 }
 
 export async function POST(request: NextRequest) {

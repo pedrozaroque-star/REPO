@@ -7,7 +7,10 @@
  * @dataFlow Toast dining option/source → canonical channel → recipe automation rule → consumption engine.
  * @notes Drive Thru se mantiene separado de To Go porque puede requerir utensilios sellados distintos.
  *   La resolución de tickets exige evidencia. Nombre explícito prevalece sobre behavior: Lynwood configura Drive Thru como DINE_IN.
- *   TakeOut y Toast Online usan empaque Delivery sin modificar el canal de venta.
+ *   TakeOut de plataformas y Toast Online usan empaque Delivery sin modificar el canal comercial de venta.
+ *   [2026-12-02] Corregido `Kiosk Take Out` (kioskos en tienda Hollywood/LA Central) → `cogs_takeout` / `'to_go'`
+ *   (y `Kiosk Dine In` → `cogs_dine_in` / `'for_here'`) para eliminar inflación +29.2% en empaque Delivery;
+ *   corregido `resolveTicketChannel` en `Toast Online` / `Toast Online Ordering` / `3rd Party` para no devolver `'unknown'`.
  */
 
 export const RECIPE_CHANNELS = ['for_here', 'to_go', 'drive_thru', 'delivery'] as const
@@ -18,6 +21,7 @@ export type CogsRecipeType = 'cogs_dine_in' | 'cogs_takeout' | 'cogs_drive_thru'
 
 /**
  * Mapea cualquier `diningOption` / `group_name` de Toast POS al tipo canónico de empaque (`recipes.type`):
+ * - Kiosk en tienda (`Kiosk Dine In` / `Kiosk For Here` -> `cogs_dine_in`; `Kiosk Take Out` / `Kiosk To Go` -> `cogs_takeout`)
  * - Delivery / Uber / DoorDash / Grubhub / Postmates / Caviar / 3rd Party / Toast Online / TakeOut -> `cogs_delivery`
  * - Drive Thru / DT -> `cogs_drive_thru` (cubiertos negros envueltos, tapa+popote rojo obligatorio, tapón naranja caliente)
  * - For Here / Dine In -> `cogs_dine_in` (sin tapa en 4oz/8oz/983/981, sin cubiertos fijos)
@@ -26,6 +30,10 @@ export type CogsRecipeType = 'cogs_dine_in' | 'cogs_takeout' | 'cogs_drive_thru'
 export function resolveCogsTypeForDiningOption(diningOption?: string | null): CogsRecipeType {
   const raw = String(diningOption || '').trim().toLowerCase().replace(/[_-]+/g, ' ')
   if (!raw || raw === 'uncategorized') return 'cogs_takeout'
+  if (/\bkiosk\b/.test(raw)) {
+    if (/\b(for\s*here|dine\s*in|comedor)\b/.test(raw)) return 'cogs_dine_in'
+    return 'cogs_takeout'
+  }
   if (
     /\b(uber|uber\s*eats|door\s*dash|doordash|grub\s*hub|grubhub|postmates|caviar|delivery|3rd\s*party|third\s*party|toast\s*online|toast\s*pickup\s*app|online\s*ordering|take\s*out|takeout)\b/.test(
       raw
@@ -48,8 +56,12 @@ export function resolvePackagingChannel(input: {
   const salesChannel = resolveTicketChannel(input)
   const name = (input.diningOption || '').toLowerCase().replace(/[_-]+/g, ' ')
   const context = `${name} ${input.source || ''} ${input.deliveryService || ''}`.toLowerCase()
+  if (/\bkiosk\b/.test(name)) {
+    if (/\b(for\s*here|dine\s*in|comedor)\b/.test(name)) return 'for_here'
+    return 'to_go'
+  }
   if (/\b(toast\s*online|online\s*ordering|take\s*out|takeout|toast\s*pickup\s*app)\b/.test(name)) return 'delivery'
-  if (/\b(uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|3rd\s*party|third\s*party)\b/.test(context)) {
+  if (/\b(uber|uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|3rd\s*party|third\s*party)\b/.test(context)) {
     return 'delivery'
   }
   return salesChannel
@@ -59,15 +71,27 @@ export function resolveTicketChannel(input: {
   diningOption?: string | null; behavior?: string | null; source?: string | null; deliveryService?: string | null
 }): RecipeChannel | 'unknown' {
   const name = (input.diningOption || '').toLowerCase().replace(/[_-]+/g, ' ')
+  if (/\bkiosk\b/.test(name)) {
+    if (/\b(for\s*here|dine\s*in|comedor)\b/.test(name)) return 'for_here'
+    return 'to_go'
+  }
   if (/\bdrive\s*(thru|through)\b|\bdt\b/.test(name)) return 'drive_thru'
-  if (/\b(uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|delivery)\b/.test(name)) return 'delivery'
+  if (/\b(uber|uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|delivery|3rd\s*party|third\s*party)\b/.test(name)) {
+    return 'delivery'
+  }
+  if (/\b(toast\s*online|online\s*ordering|toast\s*pickup\s*app)\b/.test(name)) {
+    return input.behavior === 'DELIVERY' ? 'delivery' : 'to_go'
+  }
   if (/\b(to\s*go|take\s*out|takeout|pick\s*up|pickup|phone)\b/.test(name)) return 'to_go'
   if (/\b(for\s*here|dine\s*in|comedor)\b/.test(name)) return 'for_here'
-  if (input.behavior === 'TAKE_OUT') return 'to_go'
   if (input.behavior === 'DELIVERY') return 'delivery'
+  if (input.behavior === 'TAKE_OUT') return 'to_go'
   if (input.behavior === 'DINE_IN') return 'for_here'
   if (/\bpickup\b/i.test(input.source || '')) return 'to_go'
-  if (/\b(uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar)\b/i.test(input.deliveryService || '')) return 'delivery'
+  if (/\b(uber|uber\s*eats|doordash|door\s*dash|grubhub|grub\s*hub|postmates|caviar|3rd\s*party|third\s*party)\b/i.test(input.deliveryService || '')) {
+    return 'delivery'
+  }
+  if (/\bonline\b/i.test(input.source || '')) return 'to_go'
   return 'unknown'
 }
 

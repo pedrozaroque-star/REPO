@@ -24,6 +24,11 @@
  *
  * @notes
  * - Protegido con `verifyStaffAuth` y cliente admin `getSupabaseAdminClient()` con paginación `.range()` anti-1,000 filas.
+ * - [2026-12-02] RBAC unificado vía `tvf-access-scope.ts`: aislamiento estricto por zona para `supervisor` (3–4 tiendas) y
+ *   por tienda para `manager`/`asistente`/`shift_leader`, aceptando alias ES (`gerente`, `general_manager`, `administrador`,
+ *   `contador`) y aislando `reqCacheKey`, `storesComparison` y consultas RPC/checklists por `allowedStoreIds`.
+ * - [2026-12-02] Protección Supabase `ci_small` (`.agents/rules/server-db-protection.md`): reducidos ambos bloques
+ *   `Promise.all` de 6 consultas paralelas a lotes secuenciales de concurrencia `<= 2`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -75,6 +80,13 @@ import {
   calcProteinPortionMetrics,
   getProteinScoopSpec,
 } from '@/lib/inventory/scoop-weights'
+import { resolveCogsTypeForDiningOption } from '@/lib/inventory/recipe-channels'
+import {
+  ALLOWED_FOOD_COST_OPERATIONAL_ROLES,
+  loadTvfUserAccessFromDb,
+  resolveRequestedTvfStoreParam,
+  type TvfAccessScope,
+} from '@/lib/inventory/tvf-access-scope'
 
 export const maxDuration = 120
 
@@ -261,42 +273,35 @@ function inferProteinKey(itemId: string, itemName: string): ActiveProteinKey | u
 export async function GET(request: NextRequest) {
   try {
     const auth = await verifyStaffAuth(request, {
-      allowedRoles: ['admin', 'accounting', 'supervisor', 'manager', 'asistente', 'assistant', 'shift_leader'],
+      allowedRoles: [...ALLOWED_FOOD_COST_OPERATIONAL_ROLES],
+      allowCron: true,
     })
     if (!auth.authorized) {
       return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }
 
     const searchParams = request.nextUrl.searchParams
-    let rawStoreId = (searchParams.get('storeId') || 'all').trim()
-    let allowedStoreTokens: string[] | null = null
+    const requestedStoreParam = (searchParams.get('storeId') || 'all').trim()
 
-    if (auth.user) {
-      const role = String(auth.user.role || '').toLowerCase().trim()
-      const isGlobalRole = role === 'admin' || role === 'accounting' || role === 'supervisor'
-      if (!isGlobalRole) {
-        const assignedStoreId = (auth.user as any).storeId ?? (auth.user as any).store_id ?? null
-        const scopeRaw = (auth.user as any).storeScope ?? (auth.user as any).store_scope ?? null
-        const tokens = new Set<string>()
-        if (assignedStoreId !== null && assignedStoreId !== undefined && String(assignedStoreId).trim() !== '') {
-          tokens.add(String(assignedStoreId).trim().toLowerCase())
-        }
-        if (Array.isArray(scopeRaw)) {
-          for (const s of scopeRaw) {
-            if (s !== null && s !== undefined && String(s).trim() !== '') {
-              tokens.add(String(s).trim().toLowerCase())
-            }
-          }
-        }
-        if (tokens.size === 0) {
-          return NextResponse.json({ error: 'No autorizado: sin sucursal asignada' }, { status: 403 })
-        }
-        allowedStoreTokens = Array.from(tokens)
-        if (rawStoreId.toLowerCase() === 'all') {
-          rawStoreId = allowedStoreTokens[0]
-        }
-      }
+    const supabase = await getSupabaseAdminClient()
+    const { access, activeStores } = await loadTvfUserAccessFromDb(supabase, auth.user ?? null, {
+      allowedRoles: ALLOWED_FOOD_COST_OPERATIONAL_ROLES,
+      resourceLabel: 'el Centro de Control de Carnes',
+    })
+    if (!access.authorized) {
+      return NextResponse.json({ error: access.error }, { status: access.status })
     }
+
+    const storeCheck = resolveRequestedTvfStoreParam({
+      rawStoreId: requestedStoreParam,
+      accessScope: access.accessScope,
+      allowedStoreIds: access.allowedStoreIds,
+      activeStores,
+    })
+    if (!storeCheck.ok) {
+      return NextResponse.json({ error: storeCheck.error }, { status: storeCheck.status })
+    }
+    const rawStoreId = storeCheck.resolvedRawStoreId
 
     const todayLA = getBusinessDateLA()
     const defaultEnd = addDaysIso(todayLA, -1)
@@ -313,9 +318,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: rangeCheck.error }, { status: 400 })
     }
 
-    const scopeTag = allowedStoreTokens ? allowedStoreTokens.sort().join(',') : 'global'
     const isClosedWindow = endDate < todayLA
-    const reqCacheKey = `${rawStoreId.toLowerCase()}|${startDate}|${endDate}|${requestedIngredientId}|${scopeTag}`
+    const reqCacheKey = `${access.cacheScopeKey}|${rawStoreId.toLowerCase()}|${startDate}|${endDate}|${requestedIngredientId}`
     if (isClosedWindow) {
       const cached = meatAnalysisClosedCache.get(reqCacheKey)
       if (cached && cached.expiresAt > Date.now()) {
@@ -339,7 +343,8 @@ export async function GET(request: NextRequest) {
       startDate,
       endDate,
       requestedIngredientId,
-      allowedStoreTokens,
+      accessScope: access.accessScope,
+      allowedStoreIds: access.allowedStoreIds,
     })
     meatAnalysisInFlight.set(reqCacheKey, runPromise)
     let result: { status: number; body: any }
@@ -372,12 +377,13 @@ async function computeMeatAnalysisPayload(params: {
   startDate: string
   endDate: string
   requestedIngredientId: string
-  allowedStoreTokens?: string[] | null
+  accessScope: TvfAccessScope
+  allowedStoreIds?: number[]
 }): Promise<{ status: number; body: any }> {
-    const { rawStoreId, todayLA, startDate, endDate, requestedIngredientId, allowedStoreTokens } = params
+    const { rawStoreId, todayLA, startDate, endDate, requestedIngredientId, accessScope, allowedStoreIds } = params
     const supabase = await getSupabaseAdminClient()
 
-    // 1. Resolver sucursales activas
+    // 1. Resolver sucursales activas dentro del alcance autorizado (chain=15, zone=3-4, store=1)
     const { data: storesRows, error: storesError } = await supabase
       .from('stores')
       .select('id, name, code, external_id, supervisor_id, supervisor_name, is_active')
@@ -389,7 +395,11 @@ async function computeMeatAnalysisPayload(params: {
       throw new Error('No active stores found')
     }
 
-    let selectedStores = storesRows.filter((s: any) => Boolean(s.external_id))
+    const allowedStoreIdSet = allowedStoreIds ? new Set<number>(allowedStoreIds) : null
+    const scopedStores = storesRows.filter(
+      (s: any) => Boolean(s.external_id) && (!allowedStoreIdSet || allowedStoreIdSet.has(Number(s.id)))
+    )
+    let selectedStores = scopedStores
     let singleStore: any = null
 
     if (rawStoreId.toLowerCase() !== 'all') {
@@ -399,14 +409,8 @@ async function computeMeatAnalysisPayload(params: {
       if (!singleStore) {
         return { status: 404, body: { error: 'Store not found' } }
       }
-      if (allowedStoreTokens && allowedStoreTokens.length > 0) {
-        const numMatch = allowedStoreTokens.includes(String(singleStore.id).toLowerCase())
-        const guidMatch =
-          Boolean(singleStore.external_id) &&
-          allowedStoreTokens.includes(String(singleStore.external_id).toLowerCase())
-        if (!numMatch && !guidMatch) {
-          return { status: 403, body: { error: 'No autorizado para consultar otra sucursal.' } }
-        }
+      if (allowedStoreIdSet && !allowedStoreIdSet.has(Number(singleStore.id))) {
+        return { status: 403, body: { error: 'No autorizado para consultar otra sucursal.' } }
       }
       selectedStores = [singleStore]
     }
@@ -415,10 +419,10 @@ async function computeMeatAnalysisPayload(params: {
     const targetNumericStoreSet = new Set<number>(targetNumericStoreIds)
     const targetGuids = selectedStores.map((s: any) => String(s.external_id)).filter(Boolean)
 
-    // 2. UNA SOLA carga unificada y fragmentada (<= 15 filas/lote) para las sucursales permitidas + catálogos estáticos (cacheados 5 min)
-    //    Elimina por completo el fan-out paralelo de 15× getProductMix y la doble descarga en Fase 4.
-    const allActiveStoreIds = allowedStoreTokens
-      ? targetNumericStoreIds
+    // 2. UNA SOLA carga unificada y fragmentada (<= 15 filas/lote) estrictamente para las sucursales permitidas
+    //    (garantiza que `storesComparison` jamás filtre sucursales fuera de la zona del supervisor ni de la tienda del gerente).
+    const allActiveStoreIds = allowedStoreIdSet
+      ? scopedStores.map((s: any) => Number(s.id))
       : storesRows.filter((s: any) => Boolean(s.external_id)).map((s: any) => Number(s.id))
 
     const [sharedToastMeatCtx, priceHistoryRows] = await Promise.all([
@@ -643,7 +647,9 @@ async function computeMeatAnalysisPayload(params: {
             : soldQty > 0
               ? Number(soldItem.net_sales || 0) / soldQty
               : 0
-        const isDeliveryChannel = /uber|doordash|grubhub|postmates|delivery/i.test(String(soldItem.group_name || ''))
+        const isDeliveryChannel =
+          resolveCogsTypeForDiningOption(soldItem.group_name) === 'cogs_delivery' ||
+          /\bonline\b/i.test(String(soldItem.group_name || ''))
         const virtual = buildPartyTrayVirtualIngredients({
           itemName,
           unitPrice,
@@ -826,8 +832,11 @@ async function computeMeatAnalysisPayload(params: {
     const possibleCountStoreTokens = Array.from(new Set([...targetNumericStoreIds.map(String), ...targetGuids]))
     const historyMeatType = proteinKey ? PROTEIN_KEY_TO_HISTORY_TYPE[proteinKey] : null
 
+    // Lotes secuenciales de concurrencia <= 2 para proteger Supabase ci_small (2 GB RAM)
     // Omitir consultas de conteos/órdenes/handover cuando rawStoreId === 'all' (solo se consumen en modo singleStore)
-    const [rawCounts, rawOrderLines, meatHistoryAmPmRows, sobranteRows, handoverResult, confirmedTransfers] = await Promise.all([
+    const filterByTargetStores = rawStoreId !== 'all' || Boolean(allowedStoreIdSet)
+
+    const [rawCounts, rawOrderLines] = await Promise.all([
       singleStore && possibleCountStoreTokens.length > 0
         ? fetchAllRows<any>((from, to) =>
             supabase
@@ -858,13 +867,16 @@ async function computeMeatAnalysisPayload(params: {
               .range(from, to)
           )
         : Promise.resolve([]),
+    ])
+
+    const [meatHistoryAmPmRows, sobranteRows] = await Promise.all([
       historyMeatType
         ? (async (): Promise<Array<{ store_id: number; business_date: string; am_lbs: number; pm_lbs: number }>> => {
             const { data: rpcRows, error: rpcErr } = await supabase.rpc('get_meat_consumption_ampm_summary', {
               p_start_date: anchorLookbackStart,
               p_end_date: endDate,
               p_meat_types: [historyMeatType],
-              p_store_ids: rawStoreId === 'all' ? null : targetNumericStoreIds,
+              p_store_ids: filterByTargetStores ? targetNumericStoreIds : null,
             })
             if (!rpcErr && Array.isArray(rpcRows)) {
               return rpcRows as any[]
@@ -879,7 +891,7 @@ async function computeMeatAnalysisPayload(params: {
                 .lte('business_date', endDate)
                 .order('id', { ascending: true })
                 .range(from, to)
-              if (rawStoreId !== 'all') {
+              if (filterByTargetStores) {
                 q = q.in('store_id', targetNumericStoreIds)
               }
               return q
@@ -911,12 +923,15 @@ async function computeMeatAnalysisPayload(params: {
               .order('checklist_date', { ascending: true })
               .order('id', { ascending: true })
               .range(from, to)
-            if (rawStoreId !== 'all') {
+            if (filterByTargetStores) {
               q = q.in('store_id', targetNumericStoreIds)
             }
             return q
           })
         : Promise.resolve([]),
+    ])
+
+    const [handoverResult, confirmedTransfers] = await Promise.all([
       // Consulta resiliente de `meat_shift_handover_counts` (5:00 PM shift handover; solo en singleStore)
       (async () => {
         if (!proteinKey || !singleStore) return []
@@ -1359,7 +1374,8 @@ async function computeMeatAnalysisPayload(params: {
       const storeNumericId = Number(singleStore.id)
       const storeToastGuid = String(singleStore.external_id || '')
 
-      const [activeUsersRes, schedulesRes, checklistsRes, stationRes, punchesRows, jobsRes] = await Promise.all([
+      // Lotes secuenciales de concurrencia <= 2 para proteger Supabase ci_small (2 GB RAM)
+      const [activeUsersRes, schedulesRes] = await Promise.all([
         supabase
           .from('users')
           .select('id, full_name, email, google_email_connected, role, store_id, store_scope, is_active')
@@ -1372,6 +1388,9 @@ async function computeMeatAnalysisPayload(params: {
           .gte('date', startDate)
           .lte('date', endDate)
           .limit(1000),
+      ])
+
+      const [checklistsRes, stationRes] = await Promise.all([
         supabase
           .from('assistant_checklists')
           .select('user_id, user_name, checklist_date, shift')
@@ -1388,6 +1407,9 @@ async function computeMeatAnalysisPayload(params: {
               .lte('assignment_date', endDate)
               .limit(1000)
           : Promise.resolve({ data: [] as any[] }),
+      ])
+
+      const [punchesRows, jobsRes] = await Promise.all([
         storeToastGuid
           ? fetchAllRows<any>((from, to) =>
               supabase
@@ -1422,11 +1444,13 @@ async function computeMeatAnalysisPayload(params: {
         return false
       }
 
+      const isManagerRole = (r: unknown) => {
+        const norm = String(r || '').trim().toLowerCase()
+        return norm === 'manager' || norm === 'gerente' || norm === 'general_manager'
+      }
       const managerUser =
-        activeUsers.find(
-          (u: any) => String(u.role || '').toLowerCase() === 'manager' && Number(u.store_id) === storeNumericId
-        ) ||
-        activeUsers.find((u: any) => String(u.role || '').toLowerCase() === 'manager' && matchesStoreScope(u)) ||
+        activeUsers.find((u: any) => isManagerRole(u.role) && Number(u.store_id) === storeNumericId) ||
+        activeUsers.find((u: any) => isManagerRole(u.role) && matchesStoreScope(u)) ||
         null
 
       const assistantUsers = activeUsers.filter((u: any) => {
@@ -1689,7 +1713,13 @@ async function computeMeatAnalysisPayload(params: {
       body: {
         storeId: rawStoreId,
         storeNumericId: singleStore ? Number(singleStore.id) : null,
-        storeName: singleStore ? String(singleStore.name) : '15 Sucursales (Consolidado)',
+        storeName: singleStore
+          ? String(singleStore.name)
+          : accessScope === 'zone'
+            ? `Mi Zona (${selectedStores.length} Sucursales)`
+            : `${selectedStores.length} Sucursales (Consolidado)`,
+        accessScope,
+        allowedStoreIds: allowedStoreIds ?? null,
         startDate,
         endDate,
         todayBusinessDateLA: todayLA,

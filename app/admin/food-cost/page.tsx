@@ -14,17 +14,22 @@
  *   - Food Cost y Empaque se reportan por separado sin mezclar desechables dentro de Food Cost %.
  *
  * @dataFlow
- *   `GET /api/inventory/food-cost?storeId=all` + `GET /api/inventory/anomalies` -> Agregación por sucursal -> `FoodCostSummary` + `FoodCostCharts` + Tabla / CSV.
+ *   `GET /api/stores` (acotado por `resolveTvfUserStoreAccess`) + `GET /api/inventory/food-cost?storeId=<selectedStore>` + `GET /api/inventory/anomalies`
+ *   -> Agregación por sucursal -> `FoodCostSummary` + `FoodCostCharts` + Tabla / CSV.
  *
  * @notes
+ *   - [2026-12-02] Envuelto en `<ProtectedRoute allowedRoles>` + `<Suspense>` alineado a `tvf-access-scope` (roles y aislamiento por tienda/zona);
+ *     ahora envía el `storeId` real al seleccionar una sucursal (evitando recargar las 15 tiendas con `storeId=all`), usa `router.push` en lugar de `_blank`,
+ *     y formatea fechas de anomalías en formato oficial US (`MM/DD/YYYY`).
  *   - [2026-11-23] Unificados umbrales `<=32% / 32-35% / >35%`, separados Food Cost vs Empaque + Carne Asada,
  *     corregido denominador con filtro de búsqueda y tienda individual, y habilitada exportación CSV sanitizada.
  */
 
-import React, { useState, useEffect, useMemo, useRef } from 'react'
+import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react'
 import { ChevronDown, ChevronUp, Store, RefreshCw, Download, ArrowUpDown, Search, CheckCircle2, AlertTriangle, ShieldAlert } from 'lucide-react'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import FoodCostSummary from '@/components/food-cost/FoodCostSummary'
 import FoodCostCharts from '@/components/food-cost/FoodCostCharts'
 import PortionControlAlertsPanel from '@/components/food-cost/PortionControlAlertsPanel'
@@ -33,6 +38,15 @@ import { compareStoreNamesAlphabetically, sortStoresAlphabetically } from '@/lib
 import DateRangeFilter from '@/components/sales/DateRangeFilter'
 import FoodCostNavigationTabs from '@/components/food-cost/FoodCostNavigationTabs'
 import { useLanguage } from '@/lib/i18n'
+import { formatIsoToUsDate } from '@/lib/us-date-format'
+import {
+    ALLOWED_FOOD_COST_ROLES,
+    buildTvfStoreLookupMap,
+    lookupStoreIdInDirectory,
+    resolveTvfUserStoreAccess,
+    type TvfAccessScope,
+    type TvfDirectoryStoreRow,
+} from '@/lib/inventory/tvf-access-scope'
 import {
     getBusinessDateLA,
     getFoodCostStatus,
@@ -40,8 +54,17 @@ import {
     calculateSafePackagingCostPct,
     escapeCsvCell,
     FOOD_COST_MAX_RANGE_ALL_STORES_DAYS,
+    FOOD_COST_MAX_RANGE_FOOD_COST_SINGLE_DAYS,
     validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
+
+const FOOD_COST_PAGE_ROLES = [...ALLOWED_FOOD_COST_ROLES]
+
+function buildAuthHeaders(): Record<string, string> {
+    if (typeof window === 'undefined') return {}
+    const token = window.localStorage.getItem('teg_token')
+    return token ? { Authorization: `Bearer ${token}` } : {}
+}
 
 function clampInitialDateRange(start: string, end: string, maxDays: number): { start: string; end: string } {
     const check = validateDateRangeWithinMaxDays(start, end, maxDays)
@@ -108,11 +131,13 @@ function getFcBadgeClasses(pct: number): string {
     return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
 }
 
-export default function FoodCostPage() {
+function FoodCostPageContent() {
     const { t } = useLanguage()
     const tRef = useRef(t)
     tRef.current = t
+    const router = useRouter()
     const urlParams = useSearchParams()
+    const { user: authUser, loading: authLoading } = useAuth()
 
     const [loading, setLoading] = useState(false)
     const [loadingMessage, setLoadingMessage] = useState('')
@@ -120,6 +145,7 @@ export default function FoodCostPage() {
     const [lastUpdated, setLastUpdated] = useState<Date>(new Date())
     const [showPortionPanel, setShowPortionPanel] = useState(false)
     const abortRef = useRef<AbortController | null>(null)
+    const initialStoreResolvedRef = useRef(false)
 
     const initialClamped = useMemo(() => {
         const today = getBusinessDateLA()
@@ -139,11 +165,13 @@ export default function FoodCostPage() {
     })
     const [startDate, setStartDate] = useState(() => initialClamped.start)
     const [endDate, setEndDate] = useState(() => initialClamped.end)
-    const [selectedStore, setSelectedStore] = useState<string>(() => urlParams.get('store') || urlParams.get('storeId') || 'all')
+    const [selectedStore, setSelectedStore] = useState<string>('all')
+    const [scopedStores, setScopedStores] = useState<TvfDirectoryStoreRow[]>([])
+    const [accessScope, setAccessScope] = useState<TvfAccessScope>('chain')
+    const [scopeReady, setScopeReady] = useState(false)
     const [filterTerm, setFilterTerm] = useState('')
 
     const [data, setData] = useState<FoodCostItem[] | null>(null)
-    const [storeList, setStoreList] = useState<string[]>([])
     const [salesNetSales, setSalesNetSales] = useState<Record<string, number> | null>(null)
     const [anomalies, setAnomalies] = useState<any[]>([])
 
@@ -157,11 +185,81 @@ export default function FoodCostPage() {
         setSortConfig({ key, direction })
     }
 
+    // Load active stores and apply strict RBAC role/zone/store scoping before fetching Food Cost
+    useEffect(() => {
+        if (authLoading || initialStoreResolvedRef.current) return
+        initialStoreResolvedRef.current = true
+        const controller = new AbortController()
+        ;(async () => {
+            try {
+                const res = await fetch('/api/stores', {
+                    credentials: 'include',
+                    headers: buildAuthHeaders(),
+                    signal: controller.signal,
+                })
+                const rawStores = res.ok ? await res.json() : []
+                if (controller.signal.aborted) return
+
+                const activeStores: TvfDirectoryStoreRow[] = Array.isArray(rawStores)
+                    ? rawStores
+                          .filter((s: any) => Boolean(s?.external_id))
+                          .map((s: any) => ({
+                              id: Number(s.id),
+                              name: String(s.name || ''),
+                              code: String(s.code || ''),
+                              external_id: String(s.external_id || ''),
+                              supervisor_id:
+                                  s.supervisor_id !== null && s.supervisor_id !== undefined && Number.isFinite(Number(s.supervisor_id))
+                                      ? Number(s.supervisor_id)
+                                      : null,
+                          }))
+                    : []
+
+                const access = resolveTvfUserStoreAccess({ user: authUser, activeStores })
+                const urlStoreRaw = (urlParams.get('storeId') || urlParams.get('store') || '').trim()
+
+                if (access.authorized) {
+                    setAccessScope(access.accessScope)
+                    const allowedSet = access.allowedStoreIds ? new Set(access.allowedStoreIds) : null
+                    const visible = sortStoresAlphabetically(
+                        allowedSet ? activeStores.filter((s) => allowedSet.has(s.id)) : activeStores,
+                        (s) => formatStoreName(s.name)
+                    )
+                    setScopedStores(visible)
+
+                    if (access.accessScope === 'store' && visible.length > 0) {
+                        // Single-store manager: lock directly to assigned store (never query 'all')
+                        setSelectedStore(visible[0].external_id || String(visible[0].id))
+                    } else if (urlStoreRaw && urlStoreRaw.toLowerCase() !== 'all') {
+                        const lookup = buildTvfStoreLookupMap(visible)
+                        const matchedId = lookupStoreIdInDirectory(urlStoreRaw, lookup)
+                        const matchedStore = matchedId ? visible.find((s) => s.id === matchedId) : null
+                        setSelectedStore(matchedStore ? matchedStore.external_id || String(matchedStore.id) : 'all')
+                    } else {
+                        setSelectedStore('all')
+                    }
+                } else {
+                    setScopedStores(sortStoresAlphabetically(activeStores, (s) => formatStoreName(s.name)))
+                    setSelectedStore(urlStoreRaw || 'all')
+                }
+            } catch (err: any) {
+                if (err?.name === 'AbortError') return
+            } finally {
+                if (!controller.signal.aborted) setScopeReady(true)
+            }
+        })()
+        return () => controller.abort()
+    }, [authLoading, authUser, urlParams])
+
     useEffect(() => {
         const controller = new AbortController()
         ;(async () => {
             try {
-                const res = await fetch('/api/inventory/anomalies', { signal: controller.signal })
+                const res = await fetch('/api/inventory/anomalies', {
+                    credentials: 'include',
+                    headers: buildAuthHeaders(),
+                    signal: controller.signal,
+                })
                 if (res.ok) {
                     const text = await res.text()
                     const json = text ? JSON.parse(text) : {}
@@ -180,19 +278,25 @@ export default function FoodCostPage() {
         try {
             await fetch('/api/inventory/anomalies', {
                 method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', ...buildAuthHeaders() },
                 body: JSON.stringify({ id })
             })
             setAnomalies(prev => prev.filter(a => a.id !== id))
         } catch {}
     }
 
+    const maxAllowedDays = selectedStore === 'all' ? FOOD_COST_MAX_RANGE_ALL_STORES_DAYS : FOOD_COST_MAX_RANGE_FOOD_COST_SINGLE_DAYS
+
     const refreshData = React.useCallback(async () => {
+        if (!scopeReady) return
         const queryStart = startDate || getBusinessDateLA()
         const queryEnd = endDate || queryStart
-        const rangeCheck = validateDateRangeWithinMaxDays(queryStart, queryEnd, FOOD_COST_MAX_RANGE_ALL_STORES_DAYS)
+        const queryStoreId = selectedStore && selectedStore !== 'all' ? selectedStore : 'all'
+        const currentMaxDays = queryStoreId === 'all' ? FOOD_COST_MAX_RANGE_ALL_STORES_DAYS : FOOD_COST_MAX_RANGE_FOOD_COST_SINGLE_DAYS
+        const rangeCheck = validateDateRangeWithinMaxDays(queryStart, queryEnd, currentMaxDays)
         if (!rangeCheck.ok) {
-            setErrorMsg(tRef.current('food_cost.max_range_exceeded', { max: FOOD_COST_MAX_RANGE_ALL_STORES_DAYS }))
+            setErrorMsg(tRef.current('food_cost.max_range_exceeded', { max: currentMaxDays }))
             setLoading(false)
             setLoadingMessage('')
             return
@@ -208,8 +312,8 @@ export default function FoodCostPage() {
         try {
             setLoadingMessage(tRef.current('sales.loading_processing'))
             const res = await fetch(
-                `/api/inventory/food-cost?storeId=all&startDate=${encodeURIComponent(queryStart)}&endDate=${encodeURIComponent(queryEnd)}`,
-                { signal: controller.signal }
+                `/api/inventory/food-cost?storeId=${encodeURIComponent(queryStoreId)}&startDate=${encodeURIComponent(queryStart)}&endDate=${encodeURIComponent(queryEnd)}`,
+                { credentials: 'include', headers: buildAuthHeaders(), signal: controller.signal }
             )
             const rawText = await res.text()
             let json: any = null
@@ -230,25 +334,8 @@ export default function FoodCostPage() {
                 } else {
                     setSalesNetSales(null)
                 }
-
-                const stores = Array.from(new Set(json.data.map((r: FoodCostItem) => r.store_name || tRef.current('sales.unknown_store')))) as string[]
-                const sortedStores = sortStoresAlphabetically(stores)
-                setStoreList(sortedStores)
-
-                setSelectedStore(prev => {
-                    if (prev === 'all' || sortedStores.includes(prev)) return prev
-                    const normPrev = formatStoreName(prev).toLowerCase().trim()
-                    const matchedRow = json.data.find((r: FoodCostItem) =>
-                        r.store_id === prev ||
-                        r.store_name === prev ||
-                        formatStoreName(r.store_name || '').toLowerCase().trim() === normPrev ||
-                        (r.store_name || '').toLowerCase().includes(normPrev)
-                    )
-                    return matchedRow?.store_name || prev
-                })
             } else {
                 setData([])
-                setStoreList([])
                 setSalesNetSales(null)
             }
         } catch (e: any) {
@@ -263,7 +350,7 @@ export default function FoodCostPage() {
                 setLoadingMessage('')
             }
         }
-    }, [endDate, startDate])
+    }, [endDate, scopeReady, selectedStore, startDate])
 
     useEffect(() => {
         refreshData()
@@ -483,6 +570,10 @@ export default function FoodCostPage() {
     // so typing in `filterTerm` NEVER triggers `/api/food-cost/portion-alerts` refetches.
     const resolvedPanelStoreId = useMemo(() => {
         if (selectedStore === 'all') return undefined
+        const matchedScoped = scopedStores.find(
+            (s) => s.external_id === selectedStore || String(s.id) === selectedStore
+        )
+        if (matchedScoped) return String(matchedScoped.id)
         if (!data || data.length === 0) return selectedStore
         const normSelected = formatStoreName(selectedStore).toLowerCase().trim()
         const match = data.find((item) => {
@@ -492,7 +583,16 @@ export default function FoodCostPage() {
                 formatStoreName(rawName).toLowerCase().trim() === normSelected
         })
         return match?.store_id || selectedStore
-    }, [data, selectedStore])
+    }, [data, scopedStores, selectedStore])
+
+    const navigateToStore = (targetStoreId: string, e: React.MouseEvent) => {
+        const href = `/admin/food-cost/${encodeURIComponent(targetStoreId)}?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&period=${encodeURIComponent(period)}`
+        if (e.metaKey || e.ctrlKey) {
+            window.open(href, '_blank', 'noopener,noreferrer')
+            return
+        }
+        router.push(href)
+    }
 
     if (!data && !errorMsg) return (
         <div className="flex flex-col items-center justify-center min-h-screen gap-4">
@@ -512,7 +612,7 @@ export default function FoodCostPage() {
         <div className="min-h-screen bg-transparent text-slate-900 dark:text-white font-sans pb-24">
             <div className="w-full mx-auto px-4 md:px-6 py-8 relative z-10">
 
-                <FoodCostNavigationTabs preserveParams={{ startDate, endDate, period, store: selectedStore }} />
+                <FoodCostNavigationTabs preserveParams={{ startDate, endDate, period, storeId: selectedStore }} />
 
                 {/* Header Context */}
                 <div className="relative z-10 space-y-6">
@@ -523,7 +623,7 @@ export default function FoodCostPage() {
                                     {t('sales.live_connected')}
                                 </span>
                                 <span className="text-xs text-slate-600 dark:text-slate-500 flex items-center gap-1 font-medium italic opacity-80">
-                                    <span>{t('sales.updated')}: {lastUpdated.toLocaleTimeString()}</span>
+                                    <span>{t('sales.updated')}: {lastUpdated.toLocaleTimeString('en-US')}</span>
                                 </span>
                             </div>
                             <h1 className="text-3xl md:text-4xl font-semibold tracking-tight text-slate-900 dark:text-white">
@@ -534,14 +634,14 @@ export default function FoodCostPage() {
                             </p>
                         </div>
 
-                        {/* Floating Glass Filter Bar */}
+                        {/* Floating Filter Bar */}
                         <div className="flex flex-col sm:flex-row items-center gap-2 bg-white/70 dark:bg-slate-900/80 p-1.5 rounded-2xl border border-black/5 dark:border-slate-800 backdrop-blur-xl shadow-lg shadow-black/5 w-full md:w-auto z-50">
                             <DateRangeFilter
                                 period={period as 'today' | 'yesterday' | 'week' | 'month' | 'quarter' | 'custom' | 'last_week' | 'last_7' | 'last_month'}
                                 startDate={startDate}
                                 endDate={endDate}
-                                maxDays={FOOD_COST_MAX_RANGE_ALL_STORES_DAYS}
-                                hiddenPresets={['quarter']}
+                                maxDays={maxAllowedDays}
+                                hiddenPresets={selectedStore === 'all' ? ['quarter'] : []}
                                 onChange={(p, s, e) => {
                                     setPeriod(p as 'today' | 'yesterday' | 'week' | 'month' | 'quarter' | 'custom' | 'last_week' | 'last_7' | 'last_month')
                                     setStartDate(s)
@@ -549,17 +649,35 @@ export default function FoodCostPage() {
                                 }}
                             />
 
-                            {storeList.length > 0 && (
+                            {scopedStores.length > 0 && (
                                 <div className="relative">
                                     <select
                                         value={selectedStore}
-                                        onChange={(e) => setSelectedStore(e.target.value)}
-                                        className="appearance-none pl-8 pr-8 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-700 dark:text-slate-300 text-xs font-medium transition-colors border border-black/5 dark:border-slate-700 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+                                        disabled={accessScope === 'store'}
+                                        title={accessScope === 'store' ? t('food_cost.single_store_locked') : undefined}
+                                        onChange={(e) => {
+                                            const next = e.target.value
+                                            setSelectedStore(next)
+                                            if (next === 'all') {
+                                                const clamped = clampInitialDateRange(startDate, endDate, FOOD_COST_MAX_RANGE_ALL_STORES_DAYS)
+                                                if (clamped.start !== startDate || clamped.end !== endDate) {
+                                                    setStartDate(clamped.start)
+                                                    setEndDate(clamped.end)
+                                                    setPeriod('custom')
+                                                }
+                                            }
+                                        }}
+                                        className="appearance-none pl-8 pr-8 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-xl text-slate-800 dark:text-slate-200 text-xs font-medium transition-colors border border-slate-300 dark:border-slate-700 cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-red-500/40"
                                     >
-                                        <option value="all">{t('sales.all_stores')}</option>
-                                        {storeList.map((store) => (
-                                            <option key={store} value={store}>
-                                                {formatStoreName(store)}
+                                        {accessScope === 'chain' && (
+                                            <option value="all">{t('sales.all_stores')}</option>
+                                        )}
+                                        {accessScope === 'zone' && (
+                                            <option value="all">{t('food_cost.all_zone_stores', { count: scopedStores.length })}</option>
+                                        )}
+                                        {scopedStores.map((store) => (
+                                            <option key={store.id} value={store.external_id || String(store.id)}>
+                                                {formatStoreName(store.name)}
                                             </option>
                                         ))}
                                     </select>
@@ -573,7 +691,7 @@ export default function FoodCostPage() {
                             <button
                                 onClick={refreshData}
                                 disabled={loading}
-                                className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors border border-black/5 dark:border-slate-700 shrink-0"
+                                className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors border border-black/5 dark:border-slate-700 shrink-0 cursor-pointer"
                                 title={t('sales.refresh')}
                             >
                                 <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
@@ -599,7 +717,7 @@ export default function FoodCostPage() {
                                             {Number(a.food_cost_percent).toFixed(0)}%
                                         </span>
                                         <span className="text-slate-700 dark:text-slate-300 font-medium">{a.item_name}</span>
-                                        <span className="text-slate-400 ml-2 text-xs">({a.business_date})</span>
+                                        <span className="text-slate-400 ml-2 text-xs">({formatIsoToUsDate(a.business_date)})</span>
                                     </div>
                                     <button
                                         onClick={() => resolveAnomaly(a.id)}
@@ -723,7 +841,7 @@ export default function FoodCostPage() {
                                         <div
                                             key={`mobile-${item.store_id}_${idx}`}
                                             className="px-4 py-3.5 active:bg-black/5 dark:active:bg-white/5 transition-colors cursor-pointer"
-                                            onClick={() => window.open(`/admin/food-cost/${item.store_id}?startDate=${startDate}&endDate=${endDate}&period=${period}`, '_blank')}
+                                            onClick={(e) => navigateToStore(item.store_id, e)}
                                         >
                                             <div className="flex items-center justify-between gap-2 mb-2">
                                                 <div className="flex items-center gap-2 min-w-0">
@@ -910,9 +1028,7 @@ export default function FoodCostPage() {
                                             <tr
                                                 key={`${item.store_id}_${idx}`}
                                                 className="hover:bg-black/5 dark:hover:bg-white/5 transition-colors group cursor-pointer"
-                                                onClick={() => {
-                                                    window.open(`/admin/food-cost/${item.store_id}?startDate=${startDate}&endDate=${endDate}&period=${period}`, '_blank')
-                                                }}
+                                                onClick={(e) => navigateToStore(item.store_id, e)}
                                             >
                                                 <td className="px-3 py-3 md:px-4 md:py-4 sticky left-0 z-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm group-hover:bg-slate-50 dark:group-hover:bg-slate-800/90 transition-colors">
                                                     <div className="flex items-center gap-2">
@@ -1050,5 +1166,23 @@ export default function FoodCostPage() {
                 }
             `}</style>
         </div>
+    )
+}
+
+function FoodCostPageFallback() {
+    return (
+        <div className="flex flex-col items-center justify-center min-h-screen gap-4">
+            <SurpriseLoader />
+        </div>
+    )
+}
+
+export default function FoodCostPage() {
+    return (
+        <ProtectedRoute allowedRoles={FOOD_COST_PAGE_ROLES}>
+            <Suspense fallback={<FoodCostPageFallback />}>
+                <FoodCostPageContent />
+            </Suspense>
+        </ProtectedRoute>
     )
 }

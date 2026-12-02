@@ -42,6 +42,13 @@
  *   desbloqueados los ~21 insumos de Aguas Frescas, Salsabar y Granel (`category: 'Salsabar'`, `measurement_mode: 'salsabar_benchmark'`)
  *   contra su mediana histórica causal `weekday/weekend` sin fuga del futuro, y agregado `qboFoodCostBridge` (Puente Conciliatorio
  *   Teórico POS + Aguas/Salsabar + Varianza Física + Δ Cámara Fría vs. Facturado Bodega QBO).
+ * - [2026-12-02] Remediación integral Oleadas 0–2:
+ *   1) RBAC unificado vía `tvf-access-scope.ts` (`ALLOWED_FOOD_COST_OPERATIONAL_ROLES`, alias ES `gerente`/`general_manager`/
+ *      `administrador`/`contador`, aislamiento estricto por zona para `supervisor` y tienda para `manager` en todas las consultas y caché).
+ *   2) Corrección Stage B fallback: 5.º parámetro `catItem.unit_measure` en `calculateInventoryUsage`, `hasModifierWaxCogs` real,
+ *      inclusión de modificadores (sin tope `qtySold` y excluyendo empaque de sub-tacos), respeto a `coreHandledItemIds` /
+ *      `step18ProcessedKeys`, y precios históricos desde `inventory_price_history` en rangos cerrados.
+ *   3) Uso de `resolveCachedFoodCostDollars` + `isInvalidFoodCostCacheRow` en `food_cost_daily_cache` y propagación de zona/cobertura a `cogsBridge`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -67,8 +74,19 @@ import {
   computeBurritoCutInHalfContext,
   getBurritoCutInHalfWaxQtyPerUnit,
   resolveCogsTypeForDiningOption,
+  resolvePackagingChannel,
   WAX_EL1254_ITEM_ID,
 } from '@/lib/inventory/recipe-channels'
+import {
+  isPartyTrayMenuItem,
+  PARTY_TRAY_EMPTY_GALLON_ITEM_ID,
+} from '@/lib/inventory/party-tray-guidelines'
+import {
+  ALLOWED_FOOD_COST_OPERATIONAL_ROLES,
+  loadTvfUserAccessFromDb,
+  resolveRequestedTvfStoreParam,
+  type TvfAccessScope,
+} from '@/lib/inventory/tvf-access-scope'
 import { computeCogsReconciliationBridge, type CogsReconciliationBridge } from '@/lib/inventory/cogs-reconciliation-bridge'
 import {
   computeNormalizedFoodLineStoreUsd,
@@ -79,11 +97,14 @@ import {
 import { EXTERNAL_TRACK_ONLY_ITEM_IDS } from '@/app/inventory/orders/utils'
 import {
   addDaysIso,
+  buildLAInstant,
   diffCalendarDays,
   FOOD_COST_MAX_RANGE_ALL_STORES_DAYS,
   FOOD_COST_MAX_RANGE_SINGLE_STORE_DAYS,
   getBusinessDateLA,
+  isInvalidFoodCostCacheRow,
   isValidIsoDate,
+  resolveCachedFoodCostDollars,
   validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
 import {
@@ -111,6 +132,27 @@ import type { ProductMixItem } from '@/lib/toast-pmix'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
+
+const SUB_TACO_MOD_GUIDS = new Set<string>([
+  '6141b8b8-8707-4632-a837-81cfccffc0e6',
+  'a29735c2-48a6-4f65-86c1-e2f27614f718',
+  '87bbf158-caf5-4d15-b747-d8af3185c802',
+  '2073726e-5ec6-417d-a6d2-ae367e663c04',
+  '24d8b7d3-a261-42a3-bdbb-d44345d51548',
+  'f6c84203-de05-485b-b1db-c80ff297d211',
+  '51886888-6e37-477b-8147-9741c7145d0b',
+  'f97a828f-18d0-48aa-ad0d-2b26d0ff59a1',
+  '7b591175-fa2c-455a-83cf-2627cd11fcad',
+  '805f478f-ccde-4f29-9382-cf2fbd52fb81',
+  'b269208e-224e-4d32-b6b6-b5348a4e60e6',
+  'cf155144-c32d-4e59-a8de-2df89174e5af',
+  '7a6f5b1f-0ae1-4f32-b12b-db59a4f7ae2b',
+  'd2cc407f-0e92-4fd3-8dcd-2b9f80e95ef9',
+  '8d294851-8467-4f2f-8516-3a257a8dc303',
+  '1bf17785-6d16-453f-b456-4ba6db53ad32',
+  '51e161dc-41cb-4c5c-a3a4-4b16f936bbad',
+  '5bcb26d6-53ee-4c9c-9f72-bf66faba53bd',
+])
 
 const varianceAvtInFlight = new Map<string, Promise<{ status: number; body: any }>>()
 const varianceAvtClosedCache = new Map<string, { expiresAt: number; body: any }>()
@@ -398,43 +440,36 @@ function resolveTelescopingAnchorPair(
 
 export async function GET(request: NextRequest) {
   const auth = await verifyStaffAuth(request, {
-    allowedRoles: ['admin', 'accounting', 'supervisor', 'manager', 'asistente', 'assistant', 'shift_leader'],
+    allowedRoles: [...ALLOWED_FOOD_COST_OPERATIONAL_ROLES],
+    allowCron: true,
   })
   if (!auth.authorized) {
-    return auth.response!
+    return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
   }
 
   try {
     const { searchParams } = new URL(request.url)
-    let storeId = (searchParams.get('storeId') || 'all').trim()
-    let allowedStoreTokens: string[] | null = null
+    const requestedStoreParam = (searchParams.get('storeId') || 'all').trim()
 
-    if (auth.user) {
-      const role = String(auth.user.role || '').toLowerCase().trim()
-      const isGlobalRole = role === 'admin' || role === 'accounting' || role === 'supervisor'
-      if (!isGlobalRole) {
-        const assignedStoreId = (auth.user as any).storeId ?? (auth.user as any).store_id ?? null
-        const scopeRaw = (auth.user as any).storeScope ?? (auth.user as any).store_scope ?? null
-        const tokens = new Set<string>()
-        if (assignedStoreId !== null && assignedStoreId !== undefined && String(assignedStoreId).trim() !== '') {
-          tokens.add(String(assignedStoreId).trim().toLowerCase())
-        }
-        if (Array.isArray(scopeRaw)) {
-          for (const s of scopeRaw) {
-            if (s !== null && s !== undefined && String(s).trim() !== '') {
-              tokens.add(String(s).trim().toLowerCase())
-            }
-          }
-        }
-        if (tokens.size === 0) {
-          return NextResponse.json({ error: 'No autorizado: sin sucursal asignada.' }, { status: 403 })
-        }
-        allowedStoreTokens = Array.from(tokens)
-        if (storeId.toLowerCase() === 'all') {
-          storeId = allowedStoreTokens[0]
-        }
-      }
+    const supabase = await getSupabaseAdminClient()
+    const { access, activeStores } = await loadTvfUserAccessFromDb(supabase, auth.user ?? null, {
+      allowedRoles: ALLOWED_FOOD_COST_OPERATIONAL_ROLES,
+      resourceLabel: 'Varianza Real vs. Teórica (AvT)',
+    })
+    if (!access.authorized) {
+      return NextResponse.json({ error: access.error }, { status: access.status })
     }
+
+    const storeCheck = resolveRequestedTvfStoreParam({
+      rawStoreId: requestedStoreParam,
+      accessScope: access.accessScope,
+      allowedStoreIds: access.allowedStoreIds,
+      activeStores,
+    })
+    if (!storeCheck.ok) {
+      return NextResponse.json({ error: storeCheck.error }, { status: storeCheck.status })
+    }
+    const storeId = storeCheck.resolvedRawStoreId
 
     const todayLA = getBusinessDateLA()
     const defaultEnd = addDaysIso(todayLA, -1)
@@ -451,9 +486,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: rangeCheck.error }, { status: 400 })
     }
 
-    const scopeTag = allowedStoreTokens ? allowedStoreTokens.sort().join(',') : 'global'
     const isClosedWindow = endDate < todayLA
-    const cacheKey = `${storeId.toLowerCase()}|${startDate}|${endDate}|${categoryFilter}|${scopeTag}`
+    const cacheKey = `${access.cacheScopeKey}|${storeId.toLowerCase()}|${startDate}|${endDate}|${categoryFilter}`
     if (isClosedWindow) {
       const hit = varianceAvtClosedCache.get(cacheKey)
       if (hit && hit.expiresAt > Date.now()) {
@@ -477,7 +511,8 @@ export async function GET(request: NextRequest) {
       endDate,
       categoryFilter,
       todayLA,
-      allowedStoreTokens,
+      accessScope: access.accessScope,
+      allowedStoreIds: access.allowedStoreIds,
     })
     varianceAvtInFlight.set(cacheKey, workPromise)
     let result: { status: number; body: any }
@@ -510,12 +545,13 @@ async function computeVarianceAvtPayload(params: {
   endDate: string
   categoryFilter: string
   todayLA: string
-  allowedStoreTokens?: string[] | null
+  accessScope: TvfAccessScope
+  allowedStoreIds?: number[]
 }): Promise<{ status: number; body: any }> {
-    const { storeId, startDate, endDate, categoryFilter, todayLA, allowedStoreTokens } = params
+    const { storeId, startDate, endDate, categoryFilter, todayLA, accessScope, allowedStoreIds } = params
     const supabase = await getSupabaseAdminClient()
 
-    // 1. Resolver sucursales activas (ID numérico + external_id GUID de Toast)
+    // 1. Resolver sucursales activas (ID numérico + external_id GUID de Toast) acotadas por RBAC (chain/zone/store)
     const { data: storesData, error: storesErr } = await supabase
       .from('stores')
       .select('id, name, code, external_id, is_active')
@@ -523,6 +559,9 @@ async function computeVarianceAvtPayload(params: {
       .order('id', { ascending: true })
 
     if (storesErr) throw new Error(storesErr.message)
+
+    const allowedStoreIdSet =
+      Array.isArray(allowedStoreIds) && allowedStoreIds.length > 0 ? new Set<number>(allowedStoreIds) : null
 
     const storeByNumericId = new Map<number, { id: number; name: string; external_id: string | null }>()
     const storeByGuid = new Map<string, { id: number; name: string; external_id: string | null }>()
@@ -534,7 +573,11 @@ async function computeVarianceAvtPayload(params: {
       if (row.external_id) storeByGuid.set(row.external_id, row)
     }
 
-    let targetStores = Array.from(storeByNumericId.values())
+    const scopedStoresList = Array.from(storeByNumericId.values()).filter((s) =>
+      allowedStoreIdSet ? allowedStoreIdSet.has(s.id) : true
+    )
+
+    let targetStores = scopedStoresList
     if (storeId.toLowerCase() !== 'all') {
       const single = /^\d+$/.test(storeId)
         ? storeByNumericId.get(Number(storeId))
@@ -545,14 +588,8 @@ async function computeVarianceAvtPayload(params: {
       if (!single) {
         return { status: 404, body: { error: 'Sucursal no encontrada.' } }
       }
-      if (allowedStoreTokens && allowedStoreTokens.length > 0) {
-        const numMatch = allowedStoreTokens.includes(String(single.id).toLowerCase())
-        const guidMatch =
-          Boolean(single.external_id) &&
-          allowedStoreTokens.includes(String(single.external_id).toLowerCase())
-        if (!numMatch && !guidMatch) {
-          return { status: 403, body: { error: 'No autorizado para consultar otra sucursal.' } }
-        }
+      if (allowedStoreIdSet && !allowedStoreIdSet.has(single.id)) {
+        return { status: 403, body: { error: 'Acceso denegado: No tienes permisos sobre la sucursal solicitada.' } }
       }
       targetStores = [single]
     }
@@ -560,9 +597,11 @@ async function computeVarianceAvtPayload(params: {
     const targetNumericIds = targetStores.map((s) => s.id)
     const targetNumericIdSet = new Set<number>(targetNumericIds)
     const targetGuids = targetStores.map((s) => s.external_id).filter((g): g is string => Boolean(g))
+    const isRestrictedStoreScope =
+      storeId.toLowerCase() !== 'all' || Boolean(allowedStoreIdSet && allowedStoreIdSet.size > 0)
 
-    // 2. Catálogo de inventario completo (paginado) + mapeo de proveedores externos + ventas netas y caché Food Cost (concurrencia <= 2)
-    const [rawItems, supplierMappingRows] = await Promise.all([
+    // 2. Catálogo de inventario completo (paginado) + mapeo de proveedores externos + precios históricos + ventas netas y caché Food Cost (concurrencia <= 2)
+    const [rawItemsBase, supplierMappingRows] = await Promise.all([
       fetchAllRows<any>((from, to) =>
         supabase
           .from('inventory_items')
@@ -579,6 +618,43 @@ async function computeVarianceAvtPayload(params: {
           .range(from, to)
       ).catch(() => []),
     ])
+
+    // Aplicar precios históricos vigentes al cierre `endDate` cuando el rango está cerrado (`endDate < todayLA`)
+    let rawItems = rawItemsBase
+    if (endDate < todayLA) {
+      const priceHistoryRows = await fetchAllRows<any>((from, to) =>
+        supabase
+          .from('inventory_price_history')
+          .select('id, inventory_item_id, purchase_unit_cost, quantity_per_unit, effective_date')
+          .order('effective_date', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+      ).catch(() => [])
+      if (priceHistoryRows.length > 0) {
+        const endWindowInstantMs = buildLAInstant(endDate, 23, 59).getTime()
+        const latestHistByItemId = new Map<string, { cost: number; qpu: number }>()
+        for (const ph of priceHistoryRows) {
+          const iid = String(ph.inventory_item_id || '')
+          const effMs = Date.parse(String(ph.effective_date || ''))
+          const cost = Number(ph.purchase_unit_cost || 0)
+          const qpu = Number(ph.quantity_per_unit || 0)
+          if (!iid || !Number.isFinite(effMs) || effMs > endWindowInstantMs || cost <= 0) continue
+          latestHistByItemId.set(iid, { cost, qpu })
+        }
+        if (latestHistByItemId.size > 0) {
+          rawItems = rawItemsBase.map((it: any) => {
+            const hist = latestHistByItemId.get(String(it.id))
+            if (!hist) return it
+            return {
+              ...it,
+              purchase_unit_cost: hist.cost,
+              quantity_per_unit: hist.qpu > 0 ? hist.qpu : it.quantity_per_unit,
+            }
+          })
+        }
+      }
+    }
+
     let fcCacheLoaded = true
     const [salesRows, fcCacheRows] = await Promise.all([
       fetchAllRows<any>((from, to) => {
@@ -589,7 +665,7 @@ async function computeVarianceAvtPayload(params: {
           .lte('business_date', endDate)
           .order('id', { ascending: true })
           .range(from, to)
-        if (storeId.toLowerCase() !== 'all' && targetGuids.length > 0) {
+        if (isRestrictedStoreScope && targetGuids.length > 0) {
           q = q.in('store_id', targetGuids)
         }
         return q
@@ -597,12 +673,12 @@ async function computeVarianceAvtPayload(params: {
       fetchAllRows<any>((from, to) => {
         let q = supabase
           .from('food_cost_daily_cache')
-          .select('id, store_id, business_date, food_cost, packaging_cost, net_sales')
+          .select('id, store_id, business_date, food_cost, total_cost, packaging_cost, net_sales')
           .gte('business_date', startDate)
           .lte('business_date', endDate)
           .order('id', { ascending: true })
           .range(from, to)
-        if (storeId.toLowerCase() !== 'all' && targetGuids.length > 0) {
+        if (isRestrictedStoreScope && targetGuids.length > 0) {
           q = q.in('store_id', targetGuids)
         }
         return q
@@ -642,7 +718,7 @@ async function computeVarianceAvtPayload(params: {
         .order('count_date', { ascending: true })
         .order('id', { ascending: true })
         .range(from, to)
-      if (storeId !== 'all' && possibleCountStoreTokens.length > 0) {
+      if (isRestrictedStoreScope && possibleCountStoreTokens.length > 0) {
         q = q.in('store_id', possibleCountStoreTokens)
       }
       return q
@@ -739,7 +815,7 @@ async function computeVarianceAvtPayload(params: {
           .lte('inventory_orders.order_date', endDate)
           .order('id', { ascending: true })
           .range(from, to)
-        if (storeId.toLowerCase() !== 'all') {
+        if (isRestrictedStoreScope) {
           q = q.in('inventory_orders.store_id', targetNumericIds)
         }
         return q
@@ -753,7 +829,7 @@ async function computeVarianceAvtPayload(params: {
               .lte('business_date', endDate)
               .order('id', { ascending: true })
               .range(from, to)
-            if (storeId.toLowerCase() !== 'all') {
+            if (isRestrictedStoreScope) {
               q = q.in('store_id', targetNumericIds.map(String))
             }
             return q
@@ -773,7 +849,7 @@ async function computeVarianceAvtPayload(params: {
               .order('checklist_date', { ascending: true })
               .order('id', { ascending: true })
               .range(from, to)
-            if (storeId.toLowerCase() !== 'all') {
+            if (isRestrictedStoreScope) {
               q = q.in('store_id', targetNumericIds)
             }
             return q
@@ -1044,6 +1120,7 @@ async function computeVarianceAvtPayload(params: {
 
           const dayUsageMap = new Map<string, number>()
           const codexHandledIds = new Set<string>()
+          const codexStep18Keys = new Set<string>()
           try {
             const codexRes = calculateDailyOrderConsumption(
               mp.storeId,
@@ -1055,39 +1132,92 @@ async function computeVarianceAvtPayload(params: {
             for (const [, res] of codexRes.itemConsumption.entries()) {
               if (res.totalCalculatedUsage > 0) {
                 dayUsageMap.set(res.inventoryItemId, res.totalCalculatedUsage)
-                codexHandledIds.add(res.inventoryItemId)
               }
+            }
+            if (codexRes.coreHandledItemIds) {
+              for (const id of codexRes.coreHandledItemIds) codexHandledIds.add(id)
+            } else {
+              for (const [, res] of codexRes.itemConsumption.entries()) {
+                if (res.totalCalculatedUsage > 0) codexHandledIds.add(res.inventoryItemId)
+              }
+            }
+            if (codexRes.step18ProcessedKeys) {
+              for (const k of codexRes.step18ProcessedKeys) codexStep18Keys.add(k)
             }
           } catch (codexErr) {
             console.warn(`[VarianceAvT] Error en CODEX fallback (${mp.storeId} ${mp.date}):`, codexErr)
           }
 
+          const matchesStageBChannel = (recipeType: string, groupName?: string, recipeHasExplicitDt?: boolean) => {
+            const normalizedType = String(recipeType || '').trim().toLowerCase()
+            if (!normalizedType || !normalizedType.startsWith('cogs_')) return true
+            const resolved = resolveCogsTypeForDiningOption(groupName)
+            const effective = resolved === 'cogs_drive_thru' && !recipeHasExplicitDt ? 'cogs_takeout' : resolved
+            return normalizedType === effective
+          }
+
           for (const pmixItem of pmixItems) {
             const qtySold = Number(pmixItem.quantity) || 0
             if (qtySold <= 0) continue
+            // Party Trays ya emitieron alimentos, 254W Galones Vacios y empaques en CODEX Paso 1
+            if (isPartyTrayMenuItem(pmixItem.name, pmixItem.guid)) continue
+
             const rawDbIngs = recipesByMenuGuid.get(pmixItem.guid) || []
             const channelForCogs =
               pmixItem.group_name && pmixItem.group_name !== 'Uncategorized' ? pmixItem.group_name : 'To Go'
+            const pmixPkgChannel = resolvePackagingChannel({
+              diningOption: channelForCogs,
+              deliveryService: /uber|doordash|grubhub|postmates/i.test(channelForCogs) ? channelForCogs : undefined,
+            })
+            const isStep18Handled = Boolean(
+              pmixItem.guid && codexStep18Keys.has(`${pmixItem.guid}::${pmixPkgChannel}`)
+            )
             const burritoCut = computeBurritoCutInHalfContext({
               itemName: pmixItem.name,
               quantity: qtySold,
               modifierGuids: pmixItem.modifier_guids,
-              hasModifierWaxCogs: () => false,
+              menuItemNameByGuid: menuNameByGuid,
+              hasModifierWaxCogs: (g) => {
+                const mIngs = recipesByMenuGuid.get(g) || []
+                const mHasDt = mIngs.some(
+                  (x: any) =>
+                    String(x.type || '').trim().toLowerCase() === 'cogs_drive_thru' &&
+                    itemsByIdMap.has(String(x.inventory_item_id))
+                )
+                return mIngs.some(
+                  (x: any) =>
+                    String(x.inventory_item_id) === WAX_EL1254_ITEM_ID &&
+                    String(x.type || '').trim().toLowerCase().startsWith('cogs_') &&
+                    matchesStageBChannel(x.type || 'food', channelForCogs, mHasDt)
+                )
+              },
             })
             const dbIngs =
               burritoCut.cutInHalfShare > 0
                 ? applyBurritoCutInHalfFoilReduction(rawDbIngs, burritoCut.cutInHalfShare)
                 : rawDbIngs
-            const hasExplicitDriveThru = rawDbIngs.some((r: any) => String(r.type || '') === 'cogs_drive_thru')
+            const hasExplicitDriveThru = rawDbIngs.some(
+              (r: any) =>
+                String(r.type || '').trim().toLowerCase() === 'cogs_drive_thru' &&
+                itemsByIdMap.has(String(r.inventory_item_id))
+            )
             const resolvedCogsChannel = resolveCogsTypeForDiningOption(channelForCogs)
             const effectiveCogsChannel =
               resolvedCogsChannel === 'cogs_drive_thru' && !hasExplicitDriveThru
                 ? 'cogs_takeout'
                 : resolvedCogsChannel
             for (const ing of dbIngs) {
-              if (codexHandledIds.has(ing.inventory_item_id)) continue
-              const rType = String(ing.type || 'food')
-              if (rType.startsWith('cogs_') && rType !== effectiveCogsChannel) continue
+              const rType = String(ing.type || 'food').trim().toLowerCase()
+              const isCogsLine = rType.startsWith('cogs_')
+              if (!isCogsLine && codexHandledIds.has(ing.inventory_item_id)) continue
+              if (isCogsLine && isStep18Handled) continue
+              if (
+                String(ing.inventory_item_id) === PARTY_TRAY_EMPTY_GALLON_ITEM_ID &&
+                codexHandledIds.has(PARTY_TRAY_EMPTY_GALLON_ITEM_ID)
+              ) {
+                continue
+              }
+              if (isCogsLine && rType !== effectiveCogsChannel) continue
               const catItem = itemsByIdMap.get(String(ing.inventory_item_id))
               if (!catItem) continue
               const rawU = calculateRawUsage(
@@ -1100,13 +1230,81 @@ async function computeVarianceAvtPayload(params: {
                 rawU.quantity * qtySold,
                 rawU.unit,
                 catItem.unit_type || 'pza',
-                catItem.quantity_per_unit
+                catItem.quantity_per_unit,
+                catItem.unit_measure
               )
               if (invU > 0) {
                 dayUsageMap.set(String(catItem.id), (dayUsageMap.get(String(catItem.id)) || 0) + invU)
               }
             }
-            if (burritoCut.fallbackWaxUnits > 0 && !codexHandledIds.has(WAX_EL1254_ITEM_ID)) {
+
+            // Modificadores Stage B (paridad con usage-sync: sin tope qtySold, sub-tacos escalados <= 3*qtySold y sin empaque)
+            if (Array.isArray(pmixItem.modifier_guids) && pmixItem.modifier_guids.length > 0) {
+              const isTacoPlateItem = /^\s*taco\s*plate\b/i.test(String(pmixItem.name || ''))
+              const modCounts = new Map<string, number>()
+              for (const g of pmixItem.modifier_guids) {
+                if (g) modCounts.set(g, (modCounts.get(g) || 0) + 1)
+              }
+              const isSubTacoMod = (guid: string) =>
+                isTacoPlateItem &&
+                (SUB_TACO_MOD_GUIDS.has(guid) || /^taco\s+/i.test(String(menuNameByGuid.get(guid) || '').trim()))
+              const totalRawSubTacoCount = isTacoPlateItem
+                ? Array.from(modCounts.entries())
+                    .filter(([g]) => isSubTacoMod(g))
+                    .reduce((acc, [, c]) => acc + c, 0)
+                : 0
+              const subTacoScale =
+                isTacoPlateItem && totalRawSubTacoCount > qtySold * 3 && totalRawSubTacoCount > 0
+                  ? (qtySold * 3) / totalRawSubTacoCount
+                  : 1
+
+              for (const [modGuid, rawCount] of modCounts.entries()) {
+                const isSubTaco = isSubTacoMod(modGuid)
+                const effectiveModCount = isSubTaco ? rawCount * subTacoScale : rawCount
+                if (effectiveModCount <= 0) continue
+
+                const modIngs = recipesByMenuGuid.get(modGuid) || []
+                if (modIngs.length === 0) continue
+                const modHasExplicitDt = modIngs.some(
+                  (x: any) =>
+                    String(x.type || '').trim().toLowerCase() === 'cogs_drive_thru' &&
+                    itemsByIdMap.has(String(x.inventory_item_id))
+                )
+                for (const modIng of modIngs) {
+                  const modType = String(modIng.type || 'food').trim().toLowerCase()
+                  const isModCogs = modType.startsWith('cogs_')
+                  if (isSubTaco && isModCogs) continue
+                  if (!isModCogs && codexHandledIds.has(modIng.inventory_item_id)) continue
+                  if (
+                    String(modIng.inventory_item_id) === PARTY_TRAY_EMPTY_GALLON_ITEM_ID &&
+                    codexHandledIds.has(PARTY_TRAY_EMPTY_GALLON_ITEM_ID)
+                  ) {
+                    continue
+                  }
+                  if (!matchesStageBChannel(modType, channelForCogs, modHasExplicitDt)) continue
+                  const modItem = itemsByIdMap.get(String(modIng.inventory_item_id))
+                  if (!modItem) continue
+                  const rawM = calculateRawUsage(
+                    Number(modIng.quantity) || 0,
+                    modIng.unit || 'oz',
+                    modItem.yield_percent || 100,
+                    modType
+                  )
+                  const invM = calculateInventoryUsage(
+                    rawM.quantity * effectiveModCount,
+                    rawM.unit,
+                    modItem.unit_type || 'pza',
+                    modItem.quantity_per_unit,
+                    modItem.unit_measure
+                  )
+                  if (invM > 0) {
+                    dayUsageMap.set(String(modItem.id), (dayUsageMap.get(String(modItem.id)) || 0) + invM)
+                  }
+                }
+              }
+            }
+
+            if (burritoCut.fallbackWaxUnits > 0 && !isStep18Handled) {
               const waxCat = itemsByIdMap.get(WAX_EL1254_ITEM_ID)
               if (waxCat) {
                 const waxQtyPerUnit = getBurritoCutInHalfWaxQtyPerUnit(channelForCogs)
@@ -1115,7 +1313,8 @@ async function computeVarianceAvtPayload(params: {
                   rawW.quantity * burritoCut.fallbackWaxUnits,
                   rawW.unit,
                   waxCat.unit_type || 'pza',
-                  waxCat.quantity_per_unit
+                  waxCat.quantity_per_unit,
+                  waxCat.unit_measure
                 )
                 if (invW > 0) {
                   dayUsageMap.set(WAX_EL1254_ITEM_ID, (dayUsageMap.get(WAX_EL1254_ITEM_ID) || 0) + invW)
@@ -1218,7 +1417,7 @@ async function computeVarianceAvtPayload(params: {
             .order('count_date', { ascending: true })
             .order('id', { ascending: true })
             .range(from, to)
-          if (storeId.toLowerCase() !== 'all' && possibleCountStoreTokens.length > 0) {
+          if (isRestrictedStoreScope && possibleCountStoreTokens.length > 0) {
             q = q.in('store_id', possibleCountStoreTokens)
           }
           return q
@@ -1236,7 +1435,7 @@ async function computeVarianceAvtPayload(params: {
             .lt('inventory_orders.order_date', globalMinT0)
             .order('id', { ascending: true })
             .range(from, to)
-          if (storeId.toLowerCase() !== 'all') {
+          if (isRestrictedStoreScope) {
             q = q.in('inventory_orders.store_id', targetNumericIds)
           }
           return q
@@ -1250,7 +1449,7 @@ async function computeVarianceAvtPayload(params: {
           .lt('business_date', startDate)
           .order('id', { ascending: true })
           .range(from, to)
-        if (storeId.toLowerCase() !== 'all' && targetGuids.length > 0) {
+        if (isRestrictedStoreScope && targetGuids.length > 0) {
           q = q.in('store_id', targetGuids)
         }
         return q
@@ -1879,11 +2078,29 @@ async function computeVarianceAvtPayload(params: {
     const rawItemById = new Map<string, any>(rawItems.map((it: any) => [String(it.id), it]))
     let theoreticalPosFoodUsd = 0
     let theoreticalPosPackagingUsd = 0
+    const fcStoresPerDate = new Map<string, Set<string>>()
     for (const fc of fcCacheRows || []) {
-      const val = Number(fc.food_cost || 0)
-      if (Number.isFinite(val) && val > 0) theoreticalPosFoodUsd += val
+      const fcNetSales = Number(fc.net_sales || 0)
+      const val = resolveCachedFoodCostDollars(fc)
       const pkgVal = Number(fc.packaging_cost || 0)
+      if (isInvalidFoodCostCacheRow(val, fcNetSales)) continue
+      if (isInvalidFoodCostCacheRow(pkgVal, fcNetSales)) continue
+      if (fc.business_date && fc.store_id && (fcNetSales > 0 || val > 0 || pkgVal > 0)) {
+        const bDate = String(fc.business_date)
+        let stSet = fcStoresPerDate.get(bDate)
+        if (!stSet) {
+          stSet = new Set<string>()
+          fcStoresPerDate.set(bDate, stSet)
+        }
+        stSet.add(String(fc.store_id))
+      }
+      if (Number.isFinite(val) && val > 0) theoreticalPosFoodUsd += val
       if (Number.isFinite(pkgVal) && pkgVal > 0) theoreticalPosPackagingUsd += pkgVal
+    }
+    const expectedFcStoresPerDay = Math.max(1, targetGuids.length)
+    let fullyCoveredFcDays = 0
+    for (const stSet of fcStoresPerDate.values()) {
+      if (stSet.size >= expectedFcStoresPerDay) fullyCoveredFcDays++
     }
     theoreticalPosFoodUsd = round2(theoreticalPosFoodUsd)
     theoreticalPosPackagingUsd = round2(theoreticalPosPackagingUsd)
@@ -2021,8 +2238,11 @@ async function computeVarianceAvtPayload(params: {
         endDate,
         storeIdNum: singleStore ? Number(singleStore.id) : null,
         storeExternalId: singleStore ? String(singleStore.external_id || '') || null : null,
+        allowedStoreIds: allowedStoreIds ?? null,
+        allowedStoreExternalIds: allowedStoreIds ? targetGuids : null,
         netSalesUsd: totalNetSales,
         theoreticalPosPackagingUsd: fcCacheLoaded ? theoreticalPosPackagingUsd : null,
+        posPackagingCoveredDays: fcCacheLoaded ? fullyCoveredFcDays : null,
         inventoryCostById: invCostMap,
       })
     } catch (cogsErr) {
@@ -2047,6 +2267,9 @@ async function computeVarianceAvtPayload(params: {
       status: 200,
       body: {
         storeId,
+        accessScope,
+        allowedStoreIds: allowedStoreIds ?? null,
+        scopedStores: scopedStoresList.map((s) => ({ id: s.id, name: s.name, external_id: s.external_id })),
         startDate,
         endDate,
         todayBusinessDateLA: todayLA,

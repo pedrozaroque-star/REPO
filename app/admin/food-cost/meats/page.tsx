@@ -17,6 +17,7 @@
  * - `GET /api/stores` + `GET /api/inventory/items` + `GET /api/inventory/meat-analysis` + `GET/POST/PATCH /api/food-cost/portion-alerts`.
  *
  * @notes
+ * - [2026-12-02] Envuelto en `<ProtectedRoute allowedRoles>` alineado a `tvf-access-scope` + selector de tiendas filtrado por rol/zona; reemplazado `<input type="date">` del corte 5 PM por `UsDateInput` (`MM/DD/YYYY`); pasados `startDate`/`endDate` reales a `ToastVsFridgeMeterPanel`; eliminados precios Asada hardcodeados (`$60/10 lb`); eliminado refetch innecesario al cambiar idioma (`tRef`).
  * - [2026-12-01] Calibración real en báscula digital por proteína (`getProteinScoopSpec`): eliminados todos los hardcodes `1.5 oz / 6.0 oz` y tolerancia fija `0.1 oz`.
  * - [2026-11-23] Reconstruido como Centro de Control AM/PM de Carne Asada y 8 Carnes con atribución de personal y Escalera de Mando.
  * - [2026-11-23] Soporta deep-links completos desde correo y campana (`?store_id` / `?storeId`, `startDate`, `endDate`, `meat` → `ACTIVE_PROTEIN_IDS[qMeat]`) resolviendo parámetros dentro de `fetchInitialData` sin condición de carrera, auto-ejecutando el análisis inicial e integrando `<PortionControlAlertsPanel />` para completar los 4 pasos de Escalera de Mando en la misma pantalla.
@@ -40,8 +41,19 @@ import {
   Clock,
 } from 'lucide-react'
 import DateRangeFilter from '@/components/sales/DateRangeFilter'
+import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
+import UsDateInput from '@/components/ui/UsDateInput'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
+import { formatIsoToUsDate } from '@/lib/us-date-format'
 import FoodCostNavigationTabs from '@/components/food-cost/FoodCostNavigationTabs'
+import {
+  ALLOWED_FOOD_COST_ROLES,
+  buildTvfStoreLookupMap,
+  lookupStoreIdInDirectory,
+  resolveTvfUserStoreAccess,
+  type TvfAccessScope,
+  type TvfDirectoryStoreRow,
+} from '@/lib/inventory/tvf-access-scope'
 import PortionControlAlertsPanel from '@/components/food-cost/PortionControlAlertsPanel'
 import ToastVsFridgeMeterPanel, {
   type ClientFamilyEquivalence,
@@ -247,32 +259,44 @@ function resolveMeatIngredientId(rawMeat: string | null | undefined): string | n
   return null
 }
 
+const MEATS_ALLOWED_PAGE_ROLES = [...ALLOWED_FOOD_COST_ROLES]
+
 function resolveStoreSelectValue(
-  storesList: { id: string; name: string; external_id: string }[],
+  storesList: { id: string; name: string; code?: string; external_id: string; supervisor_id?: number | null }[],
   qStoreRaw: string,
-  fallbackStoreRaw?: string
+  fallbackStoreRaw?: string,
+  allowAll = true
 ): string {
   const qStore = qStoreRaw.trim()
-  if (qStore.toLowerCase() === 'all') return 'all'
-  if (qStore) {
-    const matchedFromQuery = storesList.find(
-      (s) => String(s.id) === qStore || String(s.external_id) === qStore || (s.external_id && String(s.external_id).toLowerCase() === qStore.toLowerCase())
-    )
+  const dirRows: TvfDirectoryStoreRow[] = storesList.map((s) => ({
+    id: Number(s.id),
+    name: String(s.name || ''),
+    code: String(s.code || ''),
+    external_id: String(s.external_id || ''),
+    supervisor_id: s.supervisor_id ?? null,
+  }))
+  const lookup = buildTvfStoreLookupMap(dirRows)
+
+  if (qStore.toLowerCase() === 'all' && allowAll) return 'all'
+  if (qStore && qStore.toLowerCase() !== 'all') {
+    const matchedId = lookupStoreIdInDirectory(qStore, lookup)
+    const matchedFromQuery = matchedId ? storesList.find((s) => Number(s.id) === matchedId) : undefined
     if (matchedFromQuery) {
       return matchedFromQuery.external_id || String(matchedFromQuery.id)
     }
   }
   const fb = String(fallbackStoreRaw || '').trim()
   if (fb && fb.toLowerCase() !== 'all') {
-    const matchedFb = storesList.find(
-      (s) => String(s.id) === fb || String(s.external_id) === fb || (s.external_id && String(s.external_id).toLowerCase() === fb.toLowerCase())
-    )
+    const matchedFbId = lookupStoreIdInDirectory(fb, lookup)
+    const matchedFb = matchedFbId ? storesList.find((s) => Number(s.id) === matchedFbId) : undefined
     if (matchedFb) {
       return matchedFb.external_id || String(matchedFb.id)
     }
   }
   const lynwood = storesList.find((s) => Number(s.id) === 14)
-  return lynwood ? lynwood.external_id || String(lynwood.id) : storesList[0]?.external_id || 'all'
+  if (lynwood) return lynwood.external_id || String(lynwood.id)
+  if (storesList[0]) return storesList[0].external_id || String(storesList[0].id)
+  return allowAll ? 'all' : ''
 }
 
 function getLoggedInSingleStoreDefault(): string {
@@ -303,7 +327,10 @@ function getLoggedInSingleStoreDefault(): string {
 
 function MeatAnalysisPageContent() {
   const { t, language } = useLanguage()
+  const tRef = useRef(t)
+  tRef.current = t
   const isEn = language === 'en'
+  const { user: authUser, loading: authLoading } = useAuth()
   const searchParams = useSearchParams()
   const searchParamsKey = searchParams.toString()
 
@@ -311,9 +338,11 @@ function MeatAnalysisPageContent() {
   const [loading, setLoading] = useState<boolean>(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [data, setData] = useState<MeatAnalysis | null>(null)
-  const [stores, setStores] = useState<{ id: string; name: string; external_id: string }[]>([])
+  const [stores, setStores] = useState<{ id: string; name: string; code?: string; external_id: string; supervisor_id?: number | null }[]>([])
+  const [accessScope, setAccessScope] = useState<TvfAccessScope>('chain')
   const [alertsPanelKey, setAlertsPanelKey] = useState<number>(0)
   const lastAppliedSearchRef = useRef<string | null>(null)
+  const initialStartedRef = useRef<boolean>(false)
 
   // Default: Lynwood #14 or first active store when loaded, or URL query param
   const [storeId, setStoreId] = useState<string>('14')
@@ -342,14 +371,16 @@ function MeatAnalysisPageContent() {
   const [alertFeedback, setAlertFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [showTechnicalDetail, setShowTechnicalDetail] = useState<boolean>(false)
 
-  // Unified initial load: reads URLSearchParams(window.location.search) directly inside fetchInitialData
-  // to eliminate any race between ?store_id / ?storeId / ?meat / dates and /api/stores + /api/inventory/items.
+  // Unified initial load: waits for auth scope, reads URLSearchParams directly inside fetchInitialData
+  // and applies strict role/zone/store scoping via resolveTvfUserStoreAccess.
   useEffect(() => {
+    if (authLoading || initialStartedRef.current) return
+    initialStartedRef.current = true
     let cancelled = false
 
     const fetchInitialData = async () => {
       const sp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams()
-      const qStore = (sp.get('storeId') || sp.get('store_id') || '').trim()
+      const qStore = (sp.get('storeId') || sp.get('store_id') || sp.get('store') || '').trim()
       const qStart = (sp.get('startDate') || sp.get('start_date') || '').trim()
       const qEnd = (sp.get('endDate') || sp.get('end_date') || '').trim()
       const qMeatUuid = resolveMeatIngredientId(sp.get('meat') || sp.get('meat_key') || sp.get('ingredientId'))
@@ -360,9 +391,6 @@ function MeatAnalysisPageContent() {
         setEndDate(clamped.end)
         setSpanPreset('custom')
         setPeriod('custom')
-      }
-      if (qStore) {
-        setStoreId(qStore)
       }
       if (qMeatUuid) {
         setSelectedIngredient(qMeatUuid)
@@ -379,16 +407,47 @@ function MeatAnalysisPageContent() {
         try {
           const sJson = await storesSettled.value.json()
           if (!cancelled && Array.isArray(sJson)) {
-            setStores(
-              sortStoresAlphabetically(
-                sJson.map((s: any) => ({ ...s, name: formatStoreDisplayName({ id: s.id, name: s.name }) || s.name })),
-                (s) => s.name
-              )
+            const activeDirRows: TvfDirectoryStoreRow[] = sJson
+              .filter((s: any) => Boolean(s?.external_id))
+              .map((s: any) => ({
+                id: Number(s.id),
+                name: String(s.name || ''),
+                code: String(s.code || ''),
+                external_id: String(s.external_id || ''),
+                supervisor_id:
+                  s.supervisor_id !== null && s.supervisor_id !== undefined && Number.isFinite(Number(s.supervisor_id))
+                    ? Number(s.supervisor_id)
+                    : null,
+              }))
+            const access = resolveTvfUserStoreAccess({ user: authUser, activeStores: activeDirRows })
+            const resolvedScope: TvfAccessScope = access.authorized ? access.accessScope : 'chain'
+            setAccessScope(resolvedScope)
+
+            const allowedSet =
+              access.authorized && access.allowedStoreIds ? new Set(access.allowedStoreIds) : null
+            const filteredRaw = allowedSet
+              ? sJson.filter((s: any) => allowedSet.has(Number(s.id)))
+              : sJson
+
+            const normalizedStores = sortStoresAlphabetically(
+              filteredRaw.map((s: any) => ({
+                ...s,
+                id: String(s.id),
+                name: formatStoreDisplayName({ id: s.id, name: s.name }) || s.name,
+              })),
+              (s) => s.name
             )
+            setStores(normalizedStores)
+
             const liveSp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : sp
-            const liveQStore = (liveSp.get('storeId') || liveSp.get('store_id') || qStore).trim()
+            const liveQStore = (liveSp.get('storeId') || liveSp.get('store_id') || liveSp.get('store') || qStore).trim()
             const defaultFallback = getLoggedInSingleStoreDefault()
-            setStoreId(resolveStoreSelectValue(sJson, liveQStore, defaultFallback))
+            const allowAll = resolvedScope !== 'store'
+            if (!allowAll && normalizedStores.length > 0) {
+              setStoreId(normalizedStores[0].external_id || String(normalizedStores[0].id))
+            } else {
+              setStoreId(resolveStoreSelectValue(normalizedStores, liveQStore, defaultFallback, allowAll))
+            }
           }
         } catch (e) {
           console.error('Failed to parse stores', e)
@@ -454,7 +513,7 @@ function MeatAnalysisPageContent() {
       cancelled = true
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [authLoading, authUser])
 
   // Sync subsequent in-app bell notification navigations when already mounted on /admin/food-cost/meats
   useEffect(() => {
@@ -463,16 +522,16 @@ function MeatAnalysisPageContent() {
     lastAppliedSearchRef.current = searchParamsKey
     if (!searchParamsKey) return
 
-    const qStore = (searchParams.get('storeId') || searchParams.get('store_id') || '').trim()
+    const qStore = (searchParams.get('storeId') || searchParams.get('store_id') || searchParams.get('store') || '').trim()
     const qStart = (searchParams.get('startDate') || searchParams.get('start_date') || '').trim()
     const qEnd = (searchParams.get('endDate') || searchParams.get('end_date') || '').trim()
     const qMeatUuid = resolveMeatIngredientId(
       searchParams.get('meat') || searchParams.get('meat_key') || searchParams.get('ingredientId')
     )
 
-    if (qStore && stores.length > 0) {
-      setStoreId((prev) => resolveStoreSelectValue(stores, qStore, prev))
-    } else if (qStore) {
+    if (qStore && stores.length > 0 && accessScope !== 'store') {
+      setStoreId((prev) => resolveStoreSelectValue(stores, qStore, prev, true))
+    } else if (qStore && accessScope !== 'store') {
       setStoreId(qStore)
     }
 
@@ -487,7 +546,7 @@ function MeatAnalysisPageContent() {
     if (qMeatUuid) {
       setSelectedIngredient(qMeatUuid)
     }
-  }, [initialReady, searchParamsKey, searchParams, stores])
+  }, [initialReady, searchParamsKey, searchParams, stores, accessScope])
 
   const resolvedAlertsStoreId = useMemo(() => {
     if (!storeId || storeId === 'all') return 'all'
@@ -506,7 +565,7 @@ function MeatAnalysisPageContent() {
     if (!selectedIngredient || !startDate || !endDate) return
     const check = validateDateRangeWithinMaxDays(startDate, endDate, maxAllowedDays)
     if (!check.ok) {
-      setErrorMsg(t('food_cost.max_range_exceeded', { max: maxAllowedDays }))
+      setErrorMsg(tRef.current('food_cost.max_range_exceeded', { max: maxAllowedDays }))
       return
     }
 
@@ -554,13 +613,13 @@ function MeatAnalysisPageContent() {
       }
     } catch (e: any) {
       if (e?.name === 'AbortError') return
-      setErrorMsg(e?.message || t('food_cost.load_error'))
+      setErrorMsg(e?.message || tRef.current('food_cost.load_error'))
     } finally {
       if (analysisAbortRef.current === controller) {
         setLoading(false)
       }
     }
-  }, [storeId, startDate, endDate, selectedIngredient, maxAllowedDays, t])
+  }, [storeId, startDate, endDate, selectedIngredient, maxAllowedDays])
 
   // Auto-run analysis as soon as stores + ingredients + URL params finish resolving
   useEffect(() => {
@@ -700,9 +759,32 @@ function MeatAnalysisPageContent() {
   const manualDollarDiff =
     manualBagDiff !== null && data ? manualBagDiff * data.bagCostStore : 0
 
+  const asadaCatalogItem = useMemo(
+    () => ingredients.find((i) => i.id === ACTIVE_PROTEIN_IDS.asada) || null,
+    [ingredients]
+  )
+  const asadaBagCostDisplay =
+    data?.ingredientId === ACTIVE_PROTEIN_IDS.asada && Number(data?.bagCostStore) > 0
+      ? Number(data.bagCostStore)
+      : Number(asadaCatalogItem?.purchase_unit_cost || 0)
+  const asadaBagWeightDisplay =
+    data?.ingredientId === ACTIVE_PROTEIN_IDS.asada && Number(data?.bagWeightLbs) > 0
+      ? Number(data.bagWeightLbs)
+      : Number(asadaCatalogItem?.quantity_per_unit || 10)
+  const asadaSubtitlePriceTag =
+    asadaBagCostDisplay > 0
+      ? isEn
+        ? ` ($${asadaBagCostDisplay.toFixed(2)} / ${asadaBagWeightDisplay} lb bag)`
+        : ` ($${asadaBagCostDisplay.toFixed(2)} / bolsa ${asadaBagWeightDisplay} lb)`
+      : ''
+  const asadaChipPriceTag =
+    asadaBagCostDisplay > 0
+      ? ` ($${asadaBagCostDisplay.toFixed(0)}/${asadaBagWeightDisplay}lb)`
+      : ''
+
   return (
     <div className="p-4 md:p-6 max-w-[1650px] mx-auto space-y-6">
-      <FoodCostNavigationTabs />
+      <FoodCostNavigationTabs preserveParams={{ startDate, endDate, period, storeId }} />
 
       {/* Header & Controls */}
       <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
@@ -716,14 +798,16 @@ function MeatAnalysisPageContent() {
           </h1>
           <p className="text-xs md:text-sm text-slate-500 mt-1">
             {isEn
-              ? 'Carne Asada ($60 / 10 lb bag) & 8-Meat Mass-Balance, Shift Attribution, and Chain-of-Command Escalation'
-              : 'Balance físico vs. tickets Toast POS para Carne Asada ($60 / bolsa 10 lb) y las 8 proteínas con atribución AM/PM'}
+              ? `Carne Asada${asadaSubtitlePriceTag} & 8-Meat Mass-Balance, Shift Attribution, and Chain-of-Command Escalation`
+              : `Balance físico vs. tickets Toast POS para Carne Asada${asadaSubtitlePriceTag} y las 8 proteínas con atribución AM/PM`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 bg-white dark:bg-slate-900 p-2.5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800">
           <select
             value={storeId}
+            disabled={accessScope === 'store'}
+            title={accessScope === 'store' ? t('food_cost.single_store_locked') : undefined}
             onChange={(e) => {
               const nextStore = e.target.value
               setStoreId(nextStore)
@@ -737,9 +821,14 @@ function MeatAnalysisPageContent() {
                 }
               }
             }}
-            className="px-3 py-2 text-xs font-bold border rounded-lg bg-slate-50 dark:bg-slate-800 dark:text-white border-slate-300 dark:border-slate-700 outline-none"
+            className="px-3 py-2 text-xs font-bold border rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white border-slate-300 dark:border-slate-700 outline-none disabled:opacity-75 disabled:cursor-not-allowed"
           >
-            <option value="all">{t('sales.all_stores') || (isEn ? 'All 15 Stores' : '15 Sucursales (Consolidado)')}</option>
+            {accessScope === 'chain' && (
+              <option value="all">{t('sales.all_stores') || (isEn ? 'All 15 Stores' : '15 Sucursales (Consolidado)')}</option>
+            )}
+            {accessScope === 'zone' && (
+              <option value="all">{t('food_cost.all_zone_stores', { count: stores.length })}</option>
+            )}
             {stores.map((s) => (
               <option key={s.id} value={s.external_id || s.id}>
                 {formatStoreDisplayName({ id: s.id, name: s.name })}
@@ -821,7 +910,7 @@ function MeatAnalysisPageContent() {
                       : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100'
                 }`}
               >
-                {isAsada ? `🥩 ${m.name} ($60/10lb)` : m.name}
+                {isAsada ? `🥩 ${m.name}${asadaChipPriceTag}` : m.name}
               </button>
             )
           })}
@@ -864,9 +953,12 @@ function MeatAnalysisPageContent() {
             familyEquivalence={data.familyEquivalence || null}
             selectedStoreNumericId={data.storeNumericId}
             defaultIngredientId={selectedIngredient}
+            startDate={startDate}
+            endDate={endDate}
             onTransfersUpdated={runAnalysis}
-            onBackToAllStores={() => setStoreId('all')}
+            onBackToAllStores={accessScope === 'store' ? undefined : () => setStoreId('all')}
             onSelectStoreNumericId={(targetNumericId) => {
+              if (accessScope === 'store') return
               const found = stores.find((s) => Number(s.id) === Number(targetNumericId))
               if (found) {
                 setStoreId(found.external_id || String(found.id))
@@ -1305,11 +1397,13 @@ function MeatAnalysisPageContent() {
                         <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                           {isEn ? 'Date' : 'Fecha'}
                         </label>
-                        <input
-                          type="date"
+                        <UsDateInput
                           value={handoverDate}
-                          onChange={(e) => setHandoverDate(e.target.value)}
-                          className="w-full px-2 py-1.5 border rounded-lg bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-mono text-xs"
+                          onChange={(iso) => setHandoverDate(iso)}
+                          maxDate={getBusinessDateLA()}
+                          required
+                          ariaLabel={t('portion_alerts.date_label')}
+                          inputClassName="w-full pl-2.5 pr-8 py-1.5 border rounded-lg bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-slate-100"
                         />
                       </div>
                       <div>
@@ -1503,7 +1597,7 @@ function MeatAnalysisPageContent() {
                   {phys?.closingSobranteCookedLbs !== null && phys?.closingSobranteCookedLbs !== undefined && (
                     <p className="text-amber-700 dark:text-amber-400 font-semibold">
                       • {isEn ? 'Closing Cooked Sobrante:' : 'Sobrante Cocido al Cierre:'} {phys.closingSobranteCookedLbs} lb (
-                      {phys.closingSobranteDate})
+                      {formatIsoToUsDate(phys.closingSobranteDate)})
                     </p>
                   )}
                 </div>
@@ -1609,8 +1703,10 @@ function MeatPageSuspenseFallback() {
 
 export default function MeatAnalysisPage() {
   return (
-    <Suspense fallback={<MeatPageSuspenseFallback />}>
-      <MeatAnalysisPageContent />
-    </Suspense>
+    <ProtectedRoute allowedRoles={MEATS_ALLOWED_PAGE_ROLES}>
+      <Suspense fallback={<MeatPageSuspenseFallback />}>
+        <MeatAnalysisPageContent />
+      </Suspense>
+    </ProtectedRoute>
   )
 }

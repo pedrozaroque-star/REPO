@@ -3,7 +3,11 @@
  * @description Emisión y persistencia íntegra de compras Viele para Tacos Gavilan.
  * @businessRules Catálogo server-side; idempotencia durable; nunca confirmar conciliaciones fallidas.
  * @dataFlow Auth → catálogo/membresía → claim DB → V&S → persistencia atómica → respuesta durable.
- * @notes Requiere migración 202609220001; fallos inciertos retienen bloqueo hasta conciliación manual.
+ * @notes
+ * - [2026-12-02] Persiste líneas con `order_quantity = 0` y `leftover_quantity` capturado atómicamente en
+ *   `viele_order_items` vía `persist_viele_order_batch`, enviando exclusivamente `orderedLines` (`quantity > 0`)
+ *   al portal externo ClearNine/Sage sin alterar `total_cases` ni `total_amount`.
+ * - Requiere migración 202609220001; fallos inciertos retienen bloqueo hasta conciliación manual.
  */
 import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
@@ -40,10 +44,17 @@ export async function handleVieleOrder(req: Request, db: SupabaseClient) {
       db.from('viele_store_sort_orders').select('item_code').eq('store_id', storeId)
     ]);
     if (catalog.error || membership.error) return NextResponse.json({ success: false, error: 'No se pudo verificar el catálogo de esta sucursal.' }, { status: 503 });
-    const lines = normalizeVieleOrderLines(body.items, catalog.data || [], (membership.data || []).map(row => row.item_code));
+    const allLines = normalizeVieleOrderLines(
+      body.items,
+      catalog.data || [],
+      (membership.data || []).map(row => row.item_code),
+      { allowLeftoverOnly: action === 'draft' }
+    );
+    const orderedLines = allLines.filter(line => line.quantity > 0);
+    const leftoverOnlyLines = allLines.filter(line => line.quantity === 0);
     const round = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-    const totalCases = lines.reduce((sum, line) => sum + line.quantity, 0);
-    const subtotal = round(lines.reduce((sum, line) => sum + round(line.quantity * line.unitPrice), 0));
+    const totalCases = orderedLines.reduce((sum, line) => sum + line.quantity, 0);
+    const subtotal = round(orderedLines.reduce((sum, line) => sum + round(line.quantity * line.unitPrice), 0));
     const orderDate = vieleOrderDate();
     const toItems = (items: OrderLine[]) => items.map(i => ({ item_code: i.itemCode, description: i.description, uom: i.uom,
       unit_price: i.unitPrice, par_quantity: i.parQuantity ?? 0, leftover_quantity: i.leftoverQuantity ?? 0,
@@ -51,18 +62,21 @@ export async function handleVieleOrder(req: Request, db: SupabaseClient) {
     const baseHeader = { store_id: storeId, order_date: orderDate, ship_date: body.shipDate, buyer_name: buyerName, customer_po_no: customerPo, notes };
     if (action === 'simulation') return NextResponse.json({ success: true, mode: 'simulation', isSimulation: true,
       totalCases, subtotalAmount: subtotal, taxAmount: null, totalAmount: subtotal, taxPending: true,
-      split: lines.some(i => isVieleSoda(i.itemCode)) && lines.some(i => !isVieleSoda(i.itemCode)), itemsCount: lines.length });
+      split: orderedLines.some(i => isVieleSoda(i.itemCode)) && orderedLines.some(i => !isVieleSoda(i.itemCode)), itemsCount: allLines.length });
     if (action === 'draft') {
       const draftNumber = `BORR-${storeId}-${randomUUID()}`;
-      const category = lines.every(i => isVieleSoda(i.itemCode)) ? 'sodas' : lines.some(i => isVieleSoda(i.itemCode)) ? 'mixed' : 'general';
+      const categorySource = orderedLines.length > 0 ? orderedLines : allLines;
+      const category = categorySource.every(i => isVieleSoda(i.itemCode)) ? 'sodas' : categorySource.some(i => isVieleSoda(i.itemCode)) ? 'mixed' : 'general';
       const { data, error } = await db.rpc('persist_viele_order_batch', { p_orders: [{ header: { ...baseHeader,
         order_number: draftNumber, order_category: category, status: 'draft', total_cases: totalCases,
-        subtotal_amount: subtotal, tax_amount: 0, total_amount: subtotal, viele_response: { taxPending: true } }, items: toItems(lines) }] });
+        subtotal_amount: subtotal, tax_amount: 0, total_amount: subtotal, viele_response: { taxPending: true } }, items: toItems(allLines) }] });
       if (error) return NextResponse.json({ success: false, error: 'No se guardó el borrador. Verifica la migración de persistencia de Viele.' }, { status: 503 });
-      return NextResponse.json({ success: true, mode: 'draft', order: data[0], orderNumber: draftNumber, itemsCount: lines.length, totalCases, totalAmount: subtotal, isSimulation: true, taxPending: true });
+      return NextResponse.json({ success: true, mode: 'draft', order: data[0], orderNumber: draftNumber, itemsCount: allLines.length, totalCases, totalAmount: subtotal, isSimulation: true, taxPending: true });
     }
 
-    const canonical = JSON.stringify({ storeId, shipDate: body.shipDate, buyerName, customerPo, notes, lines: [...lines].sort((a, b) => a.itemCode.localeCompare(b.itemCode)) });
+    if (orderedLines.length === 0) throw new Error('Debe ordenar al menos un producto.');
+
+    const canonical = JSON.stringify({ storeId, shipDate: body.shipDate, buyerName, customerPo, notes, lines: [...orderedLines].sort((a, b) => a.itemCode.localeCompare(b.itemCode)) });
     const hash = createHash('sha256').update(canonical).digest('hex');
     const providedKey = req.headers.get('Idempotency-Key') ?? body.idempotencyKey;
     if (providedKey !== undefined && (typeof providedKey !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(providedKey))) throw new Error('Idempotency-Key inválida.');
@@ -74,13 +88,49 @@ export async function handleVieleOrder(req: Request, db: SupabaseClient) {
       return NextResponse.json({ success: false, recoveryRequired: claim.state === 'recovery_required', error: claim.mismatch ? 'La clave ya pertenece a otra captura.' : 'Existe un envío en proceso o pendiente de conciliación para esta sucursal. No reenvíes el pedido.', requestKey }, { status: 409 });
     }
     claimedKey = requestKey;
-    const result = await placeVieleOrder({ storeId, items: lines, shipDate: body.shipDate, buyerName, customerPo, notes, isSimulation: false });
+    // NUNCA enviar líneas con quantity === 0 al portal externo ClearNine/Sage 100
+    const result = await placeVieleOrder({ storeId, items: orderedLines, shipDate: body.shipDate, buyerName, customerPo, notes, isSimulation: false });
     const batches = [result.orderSodas, result.orderGeneral].filter((order): order is SingleOrderResult => !!order);
     const verified = (order: SingleOrderResult) => order.vieleRawResponse?.validation?.valid === true && order.vieleRawResponse?.financialsVerified === true;
-    const orders = batches.map(order => ({ header: { ...baseHeader, order_number: order.orderNumber, order_category: order.orderCategory,
-      linked_order_number: batches.find(other => other !== order)?.orderNumber ?? null, status: verified(order) ? 'confirmed' : 'reconciliation_required',
-      total_cases: order.totalCases, subtotal_amount: order.subtotalAmount, tax_amount: order.taxAmount, total_amount: order.totalAmount,
-      viele_response: { ...order.vieleRawResponse, requestKey } }, items: toItems(order.items.map(i => ({ ...i, parQuantity: i.parQuantity ?? 0, leftoverQuantity: i.leftoverQuantity ?? 0 }))) }));
+    const hasSodaBatch = batches.some(b => b.orderCategory === 'sodas');
+    const hasGeneralBatch = batches.some(b => b.orderCategory !== 'sodas');
+    const hasSodaOrdered = orderedLines.some(l => isVieleSoda(l.itemCode));
+    const hasGeneralOrdered = orderedLines.some(l => !isVieleSoda(l.itemCode));
+    const resolveLeftoverOnlyForBatch = (batch: SingleOrderResult): OrderLine[] => {
+      if (leftoverOnlyLines.length === 0) return [];
+      const isSodaBatch = batch.orderCategory === 'sodas';
+      if (hasSodaBatch && hasGeneralBatch) {
+        return leftoverOnlyLines.filter(l => isVieleSoda(l.itemCode) === isSodaBatch);
+      }
+      // En éxito parcial (una categoría falló), no mezclar sobrantes de la categoría pendiente de reintento
+      if (isSodaBatch && hasGeneralOrdered && !hasGeneralBatch) {
+        return leftoverOnlyLines.filter(l => isVieleSoda(l.itemCode));
+      }
+      if (!isSodaBatch && hasSodaOrdered && !hasSodaBatch) {
+        return leftoverOnlyLines.filter(l => !isVieleSoda(l.itemCode));
+      }
+      return leftoverOnlyLines;
+    };
+    const orders = batches.map(order => {
+      const orderedItems: OrderLine[] = order.items.map(i => ({ ...i, parQuantity: i.parQuantity ?? 0, leftoverQuantity: i.leftoverQuantity ?? 0 }));
+      const orderedCodes = new Set(orderedItems.map(i => i.itemCode.trim().toUpperCase()));
+      const extraLeftovers = resolveLeftoverOnlyForBatch(order).filter(l => !orderedCodes.has(l.itemCode.trim().toUpperCase()));
+      return {
+        header: {
+          ...baseHeader,
+          order_number: order.orderNumber,
+          order_category: order.orderCategory,
+          linked_order_number: batches.find(other => other !== order)?.orderNumber ?? null,
+          status: verified(order) ? 'confirmed' : 'reconciliation_required',
+          total_cases: order.totalCases,
+          subtotal_amount: order.subtotalAmount,
+          tax_amount: order.taxAmount,
+          total_amount: order.totalAmount,
+          viele_response: { ...order.vieleRawResponse, requestKey }
+        },
+        items: toItems([...orderedItems, ...extraLeftovers])
+      };
+    });
     let saved: any[] = [];
     let persistenceError = false;
     if (orders.length) {

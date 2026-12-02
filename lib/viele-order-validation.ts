@@ -3,9 +3,22 @@
  * @description Valida captura de compras contra el catálogo server-side de Tacos Gavilan.
  * @businessRules Cantidades de pedido enteras; sobrantes/PAR admiten fracciones; no taxes estimados.
  * @dataFlow Body cliente + catálogo activo + membresía de sucursal → partidas normalizadas.
- * @notes Rechaza duplicados, tipos coercibles peligrosos y cambios de precio antes del checkout.
+ * @notes
+ * - [2026-12-02] Conserva líneas con `orderQuantity === 0` cuando se capturó `leftoverQuantity` válido
+ *   (`leftoverCaptured === true` o `leftoverQuantity > 0`) para persistir sobrantes semanales completos
+ *   en `viele_order_items` sin perder trazabilidad telescópica cuando el pedido de la semana es 0.
+ * - Rechaza duplicados, tipos coercibles peligrosos y cambios de precio antes del checkout.
  */
-export type OrderLine = { itemCode: string; description: string; uom: string; quantity: number; unitPrice: number; parQuantity: number; leftoverQuantity: number };
+export type OrderLine = {
+  itemCode: string;
+  description: string;
+  uom: string;
+  quantity: number;
+  unitPrice: number;
+  parQuantity: number;
+  leftoverQuantity: number;
+  leftoverCaptured?: boolean;
+};
 type CatalogRow = { item_code: string; description: string; uom: string; unit_price: number | string };
 
 export function finiteAmount(value: unknown, label: string, integer = false): number {
@@ -15,7 +28,12 @@ export function finiteAmount(value: unknown, label: string, integer = false): nu
   return n;
 }
 
-export function normalizeVieleOrderLines(items: unknown, catalog: CatalogRow[], membership: string[]): OrderLine[] {
+export function normalizeVieleOrderLines(
+  items: unknown,
+  catalog: CatalogRow[],
+  membership: string[],
+  options?: { allowLeftoverOnly?: boolean }
+): OrderLine[] {
   if (!Array.isArray(items) || items.length === 0 || items.length > 500) throw new Error('Se requiere un arreglo de 1 a 500 artículos.');
   const rows = new Map(catalog.map(row => [row.item_code.trim().toUpperCase(), row]));
   const allowed = new Set(membership.map(code => code.trim().toUpperCase()));
@@ -32,13 +50,28 @@ export function normalizeVieleOrderLines(items: unknown, catalog: CatalogRow[], 
     const quantity = finiteAmount(item.orderQuantity, `${code} cantidad`, true);
     const parQuantity = finiteAmount(item.parQuantity ?? 0, `${code} PAR`);
     const leftoverQuantity = finiteAmount(item.leftoverQuantity ?? 0, `${code} sobrante`);
+    const leftoverCaptured = item.leftoverCaptured === true || leftoverQuantity > 0;
     const requestedPrice = finiteAmount(item.unitPrice, `${code} precio`);
     const unitPrice = finiteAmount(row.unit_price, `${code} precio de catálogo`);
     if (Math.round(requestedPrice * 100) !== Math.round(unitPrice * 100)) throw new Error(`${code}: precio cambió; actualiza el catálogo antes de enviar.`);
     if (item.uom !== row.uom) throw new Error(`${code}: unidad de compra cambió; actualiza el catálogo.`);
-    if (quantity > 0) result.push({ itemCode: row.item_code, description: row.description, uom: row.uom, quantity, unitPrice, parQuantity, leftoverQuantity });
+    if (quantity > 0 || leftoverCaptured) {
+      result.push({
+        itemCode: row.item_code,
+        description: row.description,
+        uom: row.uom,
+        quantity,
+        unitPrice,
+        parQuantity,
+        leftoverQuantity,
+        leftoverCaptured
+      });
+    }
   }
-  if (!result.length) throw new Error('Debe ordenar al menos un producto.');
+  const hasOrderedItem = result.some(row => row.quantity > 0);
+  if (!result.length || (!options?.allowLeftoverOnly && !hasOrderedItem)) {
+    throw new Error('Debe ordenar al menos un producto.');
+  }
   const subtotal = result.reduce((sum, row) => sum + row.quantity * row.unitPrice, 0);
   if (!Number.isFinite(subtotal) || subtotal > 99999999.99) throw new Error('El importe supera el límite permitido.');
   return result;

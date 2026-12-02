@@ -15,20 +15,26 @@
  * - `GET /api/inventory/food-cost?storeId=X&startDate=Y&endDate=Z` -> `FoodCostSummary` + Tabla de productos + `ProductDetailModal`.
  *
  * @notes
+ * - [2026-12-02] Envuelto en `<ProtectedRoute allowedRoles>` + `<Suspense>` (alineado a `tvf-access-scope`); agregada vista móvil
+ *   nativa en tarjetas (`md:hidden`) para evitar desbordamiento horizontal de la tabla de 13 columnas; fechas oficiales US (`MM/DD/YYYY`),
+ *   nota de paridad `salesNetSales` vs suma PMIX y encabezados 100% bilingües.
  * - [2026-11-23] Corregido `useEffect` en rangos `custom`, fecha inicial LA 6:00 AM, hijack de `quantity desc`,
  *   botón Volver cuando se abre vía `_blank`, paridad `salesNetSales` y separación de Empaque.
  */
 
-import React, { useState, useEffect, useMemo, useRef } from 'react'
-import { ChevronDown, ChevronUp, Store, RefreshCw, ArrowUpDown, Search, CheckCircle2, ArrowLeft, Download, AlertTriangle } from 'lucide-react'
+import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react'
+import { ChevronDown, ChevronUp, Store, RefreshCw, ArrowUpDown, Search, CheckCircle2, ArrowLeft, Download, AlertTriangle, Info } from 'lucide-react'
 import { useParams, useSearchParams, useRouter } from 'next/navigation'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import ProtectedRoute from '@/components/ProtectedRoute'
 import FoodCostSummary from '@/components/food-cost/FoodCostSummary'
 import FoodCostNavigationTabs from '@/components/food-cost/FoodCostNavigationTabs'
 import ProductDetailModal from '@/components/food-cost/ProductDetailModal'
 import DateRangeFilter from '@/components/sales/DateRangeFilter'
 import { formatStoreName } from '@/lib/supabase'
 import { useLanguage } from '@/lib/i18n'
+import { formatIsoToUsDate } from '@/lib/us-date-format'
+import { ALLOWED_FOOD_COST_ROLES } from '@/lib/inventory/tvf-access-scope'
 import {
     getBusinessDateLA,
     addDaysIso,
@@ -40,6 +46,14 @@ import {
     FOOD_COST_MAX_RANGE_FOOD_COST_SINGLE_DAYS,
     validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
+
+const STORE_DETAIL_ALLOWED_ROLES = [...ALLOWED_FOOD_COST_ROLES]
+
+function buildAuthHeaders(): Record<string, string> {
+    if (typeof window === 'undefined') return {}
+    const token = window.localStorage.getItem('teg_token')
+    return token ? { Authorization: `Bearer ${token}` } : {}
+}
 
 interface FoodCostItem {
     guid: string
@@ -112,7 +126,7 @@ function resolveInitialRange(periodParam: string | null, startParam: string | nu
     }
 }
 
-export default function StoreFoodCostDetail() {
+function StoreFoodCostDetailContent() {
     const { t } = useLanguage()
     const tRef = useRef(t)
     tRef.current = t
@@ -185,7 +199,7 @@ export default function StoreFoodCostDetail() {
             setLoadingMessage(tRef.current('sales.loading_processing'))
             const res = await fetch(
                 `/api/inventory/food-cost?storeId=${encodeURIComponent(storeIdParam)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`,
-                { signal: controller.signal }
+                { credentials: 'include', headers: buildAuthHeaders(), signal: controller.signal }
             )
             const rawText = await res.text()
             let json: any = null
@@ -319,7 +333,7 @@ export default function StoreFoodCostDetail() {
     const handleExportCSV = () => {
         if (!filteredTableData || filteredTableData.length === 0) return
         const headers = [
-            escapeCsvCell('Group'),
+            escapeCsvCell(t('food_cost.table_channel')),
             escapeCsvCell(t('food_cost.table.product')),
             escapeCsvCell(t('food_cost.table.quantity')),
             escapeCsvCell(t('food_cost.meat_lbs_col')),
@@ -328,8 +342,8 @@ export default function StoreFoodCostDetail() {
             escapeCsvCell(t('food_cost.table.extras')),
             escapeCsvCell(t('food_cost.table.net_sales')),
             escapeCsvCell(t('food_cost.table.unit_cost')),
-            escapeCsvCell('Food Cost $'),
-            escapeCsvCell('Food Cost %'),
+            escapeCsvCell(t('food_cost.table_food_dollar')),
+            escapeCsvCell(t('food_cost.table_food_pct')),
             escapeCsvCell(t('food_cost.packaging_col'))
         ]
 
@@ -399,7 +413,10 @@ export default function StoreFoodCostDetail() {
                                     {t('sales.live_connected')}
                                 </span>
                                 <span className="text-xs text-slate-600 dark:text-slate-500 flex items-center gap-1 font-medium italic opacity-80">
-                                    <span>{t('sales.updated')}: {lastUpdated.toLocaleTimeString()}</span>
+                                    <span>{t('sales.updated')}: {lastUpdated.toLocaleTimeString('en-US')}</span>
+                                </span>
+                                <span className="text-xs font-mono font-semibold text-slate-500 dark:text-slate-400">
+                                    {startDate === endDate ? formatIsoToUsDate(startDate) : `${formatIsoToUsDate(startDate)} – ${formatIsoToUsDate(endDate)}`}
                                 </span>
                             </div>
                             <h1 className="text-3xl md:text-4xl font-semibold tracking-tight text-slate-900 dark:text-white flex items-center gap-3">
@@ -503,13 +520,164 @@ export default function StoreFoodCostDetail() {
                                 </div>
                             </div>
 
-                            <div className="overflow-x-auto max-h-[800px] overflow-y-auto relative styled-scrollbar">
+                            {/* PMIX vs Official Toast Close Parity Footnote */}
+                            {!filterTerm.trim() && summaryData && Math.abs(subtotalSalesForTable - tablePmixSales) > 0.5 && (
+                                <div className="px-4 md:px-6 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-black/5 dark:border-slate-800 flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
+                                    <Info size={14} className="text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                                    <span>
+                                        {t('food_cost.pmix_parity_note', {
+                                            auth: subtotalSalesForTable.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+                                            pmix: tablePmixSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+                                        })}
+                                    </span>
+                                </div>
+                            )}
+
+                            {/* MOBILE: Card-based layout (zero horizontal overflow) */}
+                            <div className="md:hidden divide-y divide-black/5 dark:divide-slate-800">
+                                {filteredTableData.map((item, idx) => {
+                                    const pkgCost = Number(item.packaging_cost ?? 0)
+                                    const foodCostVal = Number(item.food_cost ?? item.total_cost ?? 0)
+                                    return (
+                                        <div
+                                            key={`mob-${item.guid}_${item.group_name || 'Uncategorized'}_${idx}`}
+                                            onClick={() => setSelectedProduct(item)}
+                                            className="p-4 active:bg-slate-50 dark:active:bg-slate-800/60 transition-colors cursor-pointer space-y-2.5"
+                                        >
+                                            <div className="flex items-start justify-between gap-2">
+                                                <div className="min-w-0">
+                                                    <div className="font-bold text-sm text-slate-900 dark:text-white leading-snug">
+                                                        {item.name}
+                                                    </div>
+                                                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                                        <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                                            {item.group_name || 'N/A'}
+                                                        </span>
+                                                        {!item.has_recipe && (
+                                                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                                                {t('food_cost.no_recipe')}
+                                                            </span>
+                                                        )}
+                                                        {item.has_recipe && item.missing_prices && (
+                                                            <span className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse" title={t('food_cost.missing_price')} />
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <div className="shrink-0">
+                                                    {item.net_sales > 0 ? (
+                                                        <span className={`px-2 py-0.5 rounded text-xs font-bold font-mono border ${getFcBadgeClasses(item.food_cost_percent)}`}>
+                                                            {item.food_cost_percent.toFixed(1)}%
+                                                        </span>
+                                                    ) : item.total_cost > 0 ? (
+                                                        <span className="text-[10px] font-bold text-rose-500 bg-rose-50 dark:bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-500/20 uppercase">
+                                                            {t('food_cost.zero_sales')}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-slate-300 font-mono text-xs">-</span>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="grid grid-cols-3 gap-2 text-[11px] font-mono bg-slate-50 dark:bg-slate-800/50 rounded-xl p-2.5 border border-slate-100 dark:border-slate-800">
+                                                <div>
+                                                    <span className="text-[10px] font-sans text-slate-400 block">{t('food_cost.table.quantity')}</span>
+                                                    <strong className="text-slate-800 dark:text-slate-100">
+                                                        {item.quantity.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                                                    </strong>
+                                                    {(item.total_meat_lbs || 0) > 0 && (
+                                                        <span className="block text-[10px] text-orange-600 dark:text-orange-400">
+                                                            {item.total_meat_lbs.toFixed(1)} lb
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div>
+                                                    <span className="text-[10px] font-sans text-slate-400 block">{t('food_cost.table.net_sales')}</span>
+                                                    <strong className="text-emerald-600 dark:text-emerald-400">
+                                                        ${item.net_sales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    </strong>
+                                                    <span className="block text-[10px] text-slate-400">
+                                                        @${item.unit_price.toFixed(2)}
+                                                    </span>
+                                                </div>
+                                                <div className="text-right">
+                                                    <span className="text-[10px] font-sans text-slate-400 block">{t('food_cost.table_food_dollar')}</span>
+                                                    <strong className="text-slate-900 dark:text-white">
+                                                        ${foodCostVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    </strong>
+                                                    {pkgCost > 0 && (
+                                                        <span className="block text-[10px] text-sky-600 dark:text-sky-400">
+                                                            +${pkgCost.toFixed(2)} {t('food_cost.modal_pkg_short')}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )
+                                })}
+
+                                {/* Mobile Subtotal Card */}
+                                {filteredTableData.length > 0 && summaryData && (
+                                    <div className="p-4 bg-slate-100 dark:bg-slate-800/90 border-t-2 border-slate-300 dark:border-slate-700 space-y-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="font-black text-xs text-slate-900 dark:text-white uppercase tracking-wider">
+                                                {t('food_cost.subtotal')} ({filteredTableData.length})
+                                            </span>
+                                            {subtotalSalesForTable > 0 && (
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className={`px-2 py-0.5 rounded text-xs font-bold font-mono border ${getFcBadgeClasses(subtotalFcPct)}`}>
+                                                        {subtotalFcPct.toFixed(1)}%
+                                                    </span>
+                                                    {subtotalPkgPct > 0 && (
+                                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-500/10 dark:text-sky-400 dark:border-sky-500/20">
+                                                            +{subtotalPkgPct.toFixed(1)}%
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                                            <div>
+                                                <span className="text-[10px] font-sans text-slate-500 block">{t('food_cost.table.quantity')}</span>
+                                                <strong className="text-slate-900 dark:text-white">
+                                                    {summaryData.totalQuantity.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                                                </strong>
+                                            </div>
+                                            <div>
+                                                <span className="text-[10px] font-sans text-slate-500 block">{t('food_cost.table.net_sales')}</span>
+                                                <strong className="text-emerald-700 dark:text-emerald-400">
+                                                    ${subtotalSalesForTable.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </strong>
+                                            </div>
+                                            <div className="text-right">
+                                                <span className="text-[10px] font-sans text-slate-500 block">{t('food_cost.table_food_dollar')}</span>
+                                                <strong className="text-slate-900 dark:text-white">
+                                                    ${summaryData.totalCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </strong>
+                                                {summaryData.totalPackagingCost > 0 && (
+                                                    <span className="block text-[10px] text-sky-700 dark:text-sky-400">
+                                                        +${summaryData.totalPackagingCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {filteredTableData.length === 0 && !loading && (
+                                    <div className="p-12 text-center">
+                                        <p className="text-slate-500 dark:text-slate-400">{t('food_cost.no_data')}</p>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* DESKTOP: Full 13-column Table */}
+                            <div className="hidden md:block overflow-x-auto max-h-[800px] overflow-y-auto relative styled-scrollbar">
                                 <table className="w-full text-base text-left border-collapse">
                                     <thead className="bg-slate-100/80 dark:bg-slate-950/80 backdrop-blur-md sticky top-0 z-20 text-slate-700 dark:text-slate-400 text-[10px] md:text-xs uppercase font-semibold tracking-widest border-b border-black/5 dark:border-slate-800">
                                         <tr>
                                             <th className="px-4 py-3 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('group_name')}>
                                                 <div className="flex items-center gap-1">
-                                                    Group
+                                                    {t('food_cost.table_channel')}
                                                     {sortConfig?.key === 'group_name' ? (sortConfig.direction === 'asc' ? <ChevronUp size={14} className="text-blue-500" /> : <ChevronDown size={14} className="text-blue-500" />) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
                                                 </div>
                                             </th>
@@ -557,19 +725,19 @@ export default function StoreFoodCostDetail() {
                                             </th>
                                             <th className="px-4 py-3 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('unit_cost')}>
                                                 <div className="flex items-center justify-end gap-1 text-slate-500">
-                                                    U. COST
+                                                    {t('food_cost.table_u_cost')}
                                                     {sortConfig?.key === 'unit_cost' ? (sortConfig.direction === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
                                                 </div>
                                             </th>
                                             <th className="px-4 py-3 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('total_cost')}>
                                                 <div className="flex items-center justify-end gap-1">
-                                                    FOOD $
+                                                    {t('food_cost.table_food_dollar')}
                                                     {sortConfig?.key === 'total_cost' ? (sortConfig.direction === 'asc' ? <ChevronUp size={14} className="text-blue-500" /> : <ChevronDown size={14} className="text-blue-500" />) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
                                                 </div>
                                             </th>
                                             <th className="px-4 py-3 text-right cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors group" onClick={() => requestSort('food_cost_percent')}>
                                                 <div className="flex items-center justify-end gap-1">
-                                                    FOOD %
+                                                    {t('food_cost.table_food_pct')}
                                                     {sortConfig?.key === 'food_cost_percent' ? (sortConfig.direction === 'asc' ? <ChevronUp size={14} className="text-rose-500" /> : <ChevronDown size={14} className="text-rose-500" />) : <ArrowUpDown size={14} className="opacity-0 group-hover:opacity-30" />}
                                                 </div>
                                             </th>
@@ -750,5 +918,23 @@ export default function StoreFoodCostDetail() {
                 onClose={() => setSelectedProduct(null)}
             />
         </div>
+    )
+}
+
+function StoreFoodCostDetailFallback() {
+    return (
+        <div className="flex flex-col items-center justify-center min-h-screen gap-4">
+            <SurpriseLoader />
+        </div>
+    )
+}
+
+export default function StoreFoodCostDetail() {
+    return (
+        <ProtectedRoute allowedRoles={STORE_DETAIL_ALLOWED_ROLES}>
+            <Suspense fallback={<StoreFoodCostDetailFallback />}>
+                <StoreFoodCostDetailContent />
+            </Suspense>
+        </ProtectedRoute>
     )
 }

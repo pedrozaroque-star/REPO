@@ -8,7 +8,7 @@
  * - Dynamic dining options mapping and delivery channel segregation (Uber, DoorDash, Grubhub).
  * @dataFlow
  * - Client -> /api/ventas (Toast + Supabase Cache) -> Live Projections -> Food Cost Sync -> Recharts Dashboard.
- * @notes Self-heals historical discrepancies silently via /api/integrity/verify-day. Validates food cost cache store completeness (>= 14 stores, FC% > 0, and 0 broken stores with cost > 0 & sales <= 0) before accepting cache. [2026-11-23] Guarded against fake green 0.0% FC badges and fixed double $$ typo in mobile store cards.
+ * @notes Self-heals historical discrepancies silently via /api/integrity/verify-day. Validates food cost cache store completeness (>= 14 stores, FC% > 0, and 0 broken stores with cost > 0 & sales <= 0) before accepting cache. [2026-11-23] Guarded against fake green 0.0% FC badges and fixed double $$ typo in mobile store cards. [2026-12-02] Eliminado el bucle secuencial de hasta 14 recálculos multi-día contra `/api/inventory/food-cost?storeId=all` (protección Supabase `ci_small` / `server-db-protection.md`): rangos multi-día leen exclusivamente caché precalculada.
  */
 'use client'
 
@@ -820,13 +820,13 @@ function SalesPageContent() {
                 console.log(`[FoodCost] ⚠️ Cache is partial (${cachedStoresCount}/15 stores, FC: ${cacheJson.costPercentage}%). Refreshing live calculation...`)
             }
 
-            // Step 2A: Single-day cache miss or partial cache — direct full calculation (proven, fast path)
-            // This handles "Today" and "Yesterday" reliably by reading the API response directly
+            // Step 2A: Single-day cache miss or partial cache — direct single-day calculation (at most 1 request)
+            // This handles "Today" and "Yesterday" reliably without looping across multiple days
             if (sDate === eDate) {
-                console.log(`[FoodCost] 🔄 Cache miss or partial for ${sDate}, falling back to full calculation...`)
+                console.log(`[FoodCost] 🔄 Cache miss or partial for ${sDate}, falling back to single-day calculation...`)
                 const fullRes = await fetch(`/api/inventory/food-cost?storeId=all&startDate=${sDate}&endDate=${eDate}`, { headers: authHeaders, signal })
                 if (!fullRes.ok) {
-                    if (!signal?.aborted) setFoodCostData(null)
+                    if (!signal?.aborted && !(cacheJson.totalCost > 0)) setFoodCostData(null)
                     return
                 }
                 const fullJson = await fullRes.json()
@@ -881,82 +881,21 @@ function SalesPageContent() {
                     console.log(`[FoodCost] ✅ Calculated & cached for ${sDate}`)
                     return
                 }
-                setFoodCostData(null)
+                if (!(cacheJson.totalCost > 0)) setFoodCostData(null)
                 return
             }
 
-            // Step 2B: Multi-day cache miss — fill gaps day by day
-            // Only for short ranges (≤14 days) to avoid overloading Toast API
-            if (rangeDays <= 14) {
-                // Build list of all dates in range
-                const allDates: string[] = []
-                const cursor = new Date(sDate + 'T12:00:00')
-                const endCursor = new Date(eDate + 'T12:00:00')
-                while (cursor <= endCursor) {
-                    allDates.push(cursor.toISOString().split('T')[0])
-                    cursor.setDate(cursor.getDate() + 1)
-                }
-
-                // For each date without complete cache, trigger full calculation (auto-caches via write-through)
-                let filledAny = false
-                for (const date of allDates) {
-                    if (signal?.aborted) return
-                    const dayCheck = await fetch(`/api/inventory/food-cost-cache?startDate=${date}&endDate=${date}`, { headers: authHeaders, signal })
-                    if (dayCheck.ok) {
-                        const dayJson = await dayCheck.json()
-                        const dayStoreEntries = Object.values(dayJson.byStore || {}) as Array<{ totalCost: number, netSales: number }>
-                        const dayStoresCount = dayStoreEntries.length
-                        const dayHasBrokenStore = (dayJson.invalidStoresCount || 0) > 0 ||
-                            dayStoreEntries.some(s => (s.totalCost || 0) > 0 && (s.netSales || 0) <= 0)
-                        if (dayJson.totalCost > 0 && dayStoresCount >= 14 && dayJson.costPercentage > 0 && !dayHasBrokenStore) {
-                            continue
-                        }
-                    }
-
-                    if (signal?.aborted) return
-                    console.log(`[FoodCost] 🔄 Gap-fill: calculating ${date}...`)
-                    try {
-                        const calcRes = await fetch(`/api/inventory/food-cost?storeId=all&startDate=${date}&endDate=${date}`, { headers: authHeaders, signal })
-                        if (calcRes.ok) filledAny = true
-                    } catch (dayErr: any) {
-                        if (dayErr?.name === 'AbortError') throw dayErr
-                        console.warn(`[FoodCost] ⚠️ Failed to calculate ${date}:`, dayErr)
-                    }
-                }
-
-                if (signal?.aborted) return
-                // Re-read cache with all gaps filled
-                if (filledAny || !(cacheJson.totalCost > 0)) {
-                    const finalRes = await fetch(`/api/inventory/food-cost-cache?startDate=${sDate}&endDate=${eDate}`, { headers: authHeaders, signal })
-                    if (!finalRes.ok) {
-                        if (!signal?.aborted) setFoodCostData(null)
-                        return
-                    }
-                    const finalJson = await finalRes.json()
-
-                    if (signal?.aborted) return
-
-                    if (finalJson.totalCost > 0) {
-                        setFoodCostData({
-                            totalCost: finalJson.totalFoodCost ?? finalJson.totalCost,
-                            totalSales: finalJson.totalSales,
-                            costPercentage: finalJson.costPercentage,
-                            totalPackagingCost: finalJson.totalPackagingCost ?? 0,
-                            packagingPercentage: finalJson.packagingPercentage ?? 0,
-                            byStore: finalJson.byStore || {},
-                            byStoreName: finalJson.byStoreName || {}
-                        })
-                        console.log(`[FoodCost] ✅ Gap-fill complete: ${finalJson.daysWithData}/${finalJson.totalDaysInRange} days`)
-                        return
-                    }
-                }
+            // Step 2B (Server Protection): Multi-day ranges on /ventas are strictly cache-only.
+            // Never launch sequential multi-day recalculation loops (`/api/inventory/food-cost?storeId=all`) from the browser;
+            // `/api/cron/sync-food-cost` maintains historical days in `food_cost_daily_cache`.
+            if (cacheJson.totalCost > 0) {
+                console.log(`[FoodCost] ℹ️ Using partial cache (${cacheJson.daysWithData}/${cacheJson.totalDaysInRange} days) for ${rangeDays}-day range without triggering heavy live recalculations.`)
+                return
             }
 
-            // Step 3: No data available (long ranges without cache, or calculation returned empty)
-            if (!(cacheJson.totalCost > 0)) {
-                if (!signal?.aborted) setFoodCostData(null)
-                console.log(`[FoodCost] ℹ️ No cached data for ${rangeDays}-day range.`)
-            }
+            // Step 3: No cached data available for this multi-day range
+            if (!signal?.aborted) setFoodCostData(null)
+            console.log(`[FoodCost] ℹ️ No cached data for ${rangeDays}-day range.`)
         } catch (e: any) {
             if (e.name === 'AbortError') return
             console.error('Error fetching food cost data:', e)

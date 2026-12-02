@@ -23,6 +23,10 @@
  *     cuando VIELE_PORTAL_USER / VIELE_PORTAL_PASS no están definidas por separado, y deduplicación de cookies en Fetch.
  *   - [2026-11-23] Pasado `sku` (`d.ItemID`) como 3er argumento a `inferPackQuantity(packUnit, description, sku)` para
  *     garantizar resolución exacta 87/87 contra `VIELE_CATALOG_87` en sincronización directa API v3.
+ *   - [2026-12-02] FIX (Oleada 4): Agregado barrido suplementario secuencial no-bloqueante para SKUs exclusivos de sucursales
+ *     (`PFSMVI` en tienda #3 y `PFXLVIBLK` en tienda #13) cuando faltan en el Order Guide principal (#14 Lynwood), elevando
+ *     cobertura a 89/89 SKUs activos sin alterar precios primarios ni fallar si una cuenta suplementaria no está disponible.
+ *     Añadido timeout explícito de proceso (`30_000ms`) en llamadas `execFileAsync`.
  */
 import { ParsedSupplierItem, cleanPriceNumber, inferPackQuantity } from './supplier-price-parser'
 import { execFile } from 'child_process'
@@ -80,7 +84,7 @@ async function syncVieleViaCurl(user: string, pass: string): Promise<VieleApiRes
       '--connect-timeout', '10',
       '--max-time', '15',
       '-o', process.platform === 'win32' ? 'NUL' : '/dev/null'
-    ])
+    ], { timeout: 25_000 })
 
     // 2. POST Login con credenciales
     const postData = `UserID=${encodeURIComponent(user)}&Password=${encodeURIComponent(pass)}&RememberMe=RememberMe&submit=User+Login`
@@ -98,7 +102,7 @@ async function syncVieleViaCurl(user: string, pass: string): Promise<VieleApiRes
       '--connect-timeout', '10',
       '--max-time', '20',
       '-o', process.platform === 'win32' ? 'NUL' : '/dev/null'
-    ])
+    ], { timeout: 30_000 })
 
     // 3. GET API v3 Order Guide JSON (87 items de Tacos Gavilan)
     const { stdout } = await execFileAsync(curlBin, [
@@ -111,7 +115,7 @@ async function syncVieleViaCurl(user: string, pass: string): Promise<VieleApiRes
       '-H', 'Referer: https://shop.vieleandsons.com/orderguide_new/',
       '--connect-timeout', '10',
       '--max-time', '25'
-    ])
+    ], { timeout: 30_000 })
 
     if (!stdout || !stdout.trim().startsWith('{')) {
       throw new Error('La respuesta de Viele no es un JSON válido o la sesión no se autenticó.')
@@ -210,6 +214,29 @@ async function syncVieleViaFetch(user: string, pass: string): Promise<VieleApiRe
 }
 
 /**
+ * SKUs activos exclusivos de sucursales que no aparecen en el Order Guide de la cuenta principal (#14 Lynwood).
+ * Si faltan tras el escaneo principal, se consultan secuencialmente sus cuentas de tienda en `VIELE_STORE_ACCOUNTS_JSON`
+ * de forma estrictamente no-bloqueante para alcanzar 89/89 SKUs sin afectar jamás el catálogo principal.
+ */
+const SUPPLEMENTAL_STORE_SKUS: ReadonlyArray<{ sku: string; storeId: string }> = [
+  { sku: 'PFSMVI', storeId: '3' },
+  { sku: 'PFXLVIBLK', storeId: '13' },
+]
+
+function parseVieleStoreAccountsVault(): Record<string, { email?: string; password?: string }> {
+  const rawJson = process.env.VIELE_STORE_ACCOUNTS_JSON
+  if (!rawJson) return {}
+  try {
+    const cleaned = rawJson.trim().replace(/^['"]|['"]$/g, '')
+    const parsed = JSON.parse(cleaned) as Record<string, { email?: string; password?: string }>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch (err) {
+    console.warn('[VendorScraper] No se pudo parsear VIELE_STORE_ACCOUNTS_JSON:', err)
+    return {}
+  }
+}
+
+/**
  * Resuelve las credenciales del portal de Viele & Sons con respaldo automático:
  * 1) Parámetros explícitos (username / password)
  * 2) Variables dedicadas VIELE_PORTAL_USER / VIELE_PORTAL_PASS
@@ -222,31 +249,67 @@ function resolveVielePortalCredentials(username?: string, password?: string): { 
     return { user: directUser, pass: directPass }
   }
 
-  const rawJson = process.env.VIELE_STORE_ACCOUNTS_JSON
-  if (rawJson) {
-    try {
-      const cleaned = rawJson.trim().replace(/^['"]|['"]$/g, '')
-      const parsed = JSON.parse(cleaned) as Record<string, { email?: string; password?: string }>
-      const preferred = parsed?.['14'] || Object.values(parsed || {}).find(acc => acc?.email && acc?.password)
-      if (preferred?.email?.trim() && preferred?.password) {
-        return { user: preferred.email.trim(), pass: preferred.password }
-      }
-    } catch (err) {
-      console.warn('[VendorScraper] No se pudo parsear VIELE_STORE_ACCOUNTS_JSON como respaldo:', err)
-    }
+  const parsed = parseVieleStoreAccountsVault()
+  const preferred = parsed?.['14'] || Object.values(parsed).find(acc => acc?.email && acc?.password)
+  if (preferred?.email?.trim() && preferred?.password) {
+    return { user: preferred.email.trim(), pass: preferred.password }
   }
 
   return { user: directUser || undefined, pass: directPass || undefined }
 }
 
+function normalizeVieleDetails(
+  details: NonNullable<NonNullable<VieleApiResponse['data']>['detail']>,
+  startIndex: number = 1
+): ParsedSupplierItem[] {
+  return details
+    .filter(d => d.ItemID && d.ItemID.trim().length > 0)
+    .map((d, idx) => {
+      const sku = (d.ItemID || '').trim().toUpperCase()
+      const description = (d.Description || '').trim()
+      const packUnit = (d.UnitOfMeasure || 'CS').trim().toUpperCase()
+      const casePrice = cleanPriceNumber(d.Price)
+      const packQuantity = inferPackQuantity(packUnit, description, sku)
+      const comment = (d.Comment || '').trim()
+
+      return {
+        rawLineIndex: startIndex + idx,
+        supplierSku: sku,
+        description,
+        packUnit,
+        packQuantity,
+        casePrice,
+        comment: comment || undefined,
+      }
+    })
+}
+
+async function fetchVieleOrderGuideWithFallback(user: string, pass: string): Promise<{ data: VieleApiResponse | null; error: string | null }> {
+  let lastError: string | null = null
+  try {
+    const jsonData = await syncVieleViaCurl(user, pass)
+    return { data: jsonData, error: null }
+  } catch (err1: any) {
+    lastError = err1?.message || 'Error en curl'
+    try {
+      const jsonData = await syncVieleViaFetch(user, pass)
+      return { data: jsonData, error: null }
+    } catch (err2: any) {
+      return { data: null, error: `${lastError} | Fetch: ${err2?.message || 'Error en fetch'}` }
+    }
+  }
+}
+
 /**
- * Función principal: Extrae el catálogo completo de Viele & Sons con fallback de motores.
+ * Función principal: Extrae el catálogo completo de Viele & Sons con fallback de motores
+ * y cobertura suplementaria secuencial para SKUs exclusivos de sucursales (`PFSMVI`, `PFXLVIBLK`).
  */
 export async function syncVielePortalDirect(
   username?: string,
   password?: string
 ): Promise<VendorSyncResult> {
   const startTime = Date.now()
+  const hasExplicitCredentials = Boolean(username?.trim() && password?.trim())
   const { user, pass } = resolveVielePortalCredentials(username, password)
   if (!user || !pass) {
     return {
@@ -257,34 +320,20 @@ export async function syncVielePortalDirect(
     }
   }
 
-  let jsonData: VieleApiResponse | null = null
-  let lastError: string | null = null
-
-  // Intento 1: Curl (alta velocidad y compatibilidad en entornos CLI y serverless)
-  try {
-    jsonData = await syncVieleViaCurl(user, pass)
-  } catch (err1: any) {
-    lastError = err1?.message
-    // Intento 2: Fetch nativo
-    try {
-      jsonData = await syncVieleViaFetch(user, pass)
-    } catch (err2: any) {
-      lastError = `${lastError} | Fetch: ${err2?.message}`
-    }
-  }
-
-  if (!jsonData) {
+  // Intento principal (Curl -> fallback Fetch nativo)
+  const primaryFetch = await fetchVieleOrderGuideWithFallback(user, pass)
+  if (!primaryFetch.data) {
     return {
       success: false,
       supplierCode: 'VIELE',
       totalItems: 0,
       items: [],
       durationMs: Date.now() - startTime,
-      errorMessage: lastError || 'No se pudo conectar con el portal de Viele & Sons.',
+      errorMessage: primaryFetch.error || 'No se pudo conectar con el portal de Viele & Sons.',
     }
   }
 
-  const details = jsonData?.data?.detail || []
+  const details = primaryFetch.data?.data?.detail || []
   if (!Array.isArray(details) || details.length === 0) {
     return {
       success: false,
@@ -296,27 +345,55 @@ export async function syncVielePortalDirect(
     }
   }
 
-  // Normalizar a ParsedSupplierItem[]
-  const parsedItems: ParsedSupplierItem[] = details
-    .filter(d => d.ItemID && d.ItemID.trim().length > 0)
-    .map((d, idx) => {
-      const sku = (d.ItemID || '').trim().toUpperCase()
-      const description = (d.Description || '').trim()
-      const packUnit = (d.UnitOfMeasure || 'CS').trim().toUpperCase()
-      const casePrice = cleanPriceNumber(d.Price)
-      const packQuantity = inferPackQuantity(packUnit, description, sku)
-      const comment = (d.Comment || '').trim()
+  // Normalizar catálogo principal a ParsedSupplierItem[] preservando orden y precios primarios
+  const parsedItems = normalizeVieleDetails(details, 1)
+  const seenSkus = new Set<string>(parsedItems.map(i => i.supplierSku))
 
-      return {
-        rawLineIndex: idx + 1,
-        supplierSku: sku,
-        description,
-        packUnit,
-        packQuantity,
-        casePrice,
-        comment: comment || undefined,
+  // Cobertura suplementaria secuencial y no-bloqueante para SKUs ausentes del Order Guide principal (ej. PFSMVI #3, PFXLVIBLK #13)
+  if (!hasExplicitCredentials) {
+    const missingSupplementalStoreIds = Array.from(
+      new Set(
+        SUPPLEMENTAL_STORE_SKUS
+          .filter(entry => !seenSkus.has(entry.sku))
+          .map(entry => entry.storeId)
+      )
+    )
+
+    if (missingSupplementalStoreIds.length > 0) {
+      const vault = parseVieleStoreAccountsVault()
+      for (const storeId of missingSupplementalStoreIds) {
+        const acc = vault[storeId]
+        const supEmail = acc?.email?.trim()
+        const supPass = acc?.password
+        if (!supEmail || !supPass) continue
+        if (supEmail.toLowerCase() === user.toLowerCase()) continue
+
+        try {
+          const supRes = await fetchVieleOrderGuideWithFallback(supEmail, supPass)
+          const supDetails = supRes.data?.data?.detail || []
+          if (!Array.isArray(supDetails) || supDetails.length === 0) {
+            console.warn(`[VendorScraper] ⚠️ Escaneo suplementario tienda #${storeId} sin detalle (${supRes.error || 'vacío'})`)
+            continue
+          }
+
+          const supItems = normalizeVieleDetails(supDetails, parsedItems.length + 1)
+          let addedCount = 0
+          for (const item of supItems) {
+            if (seenSkus.has(item.supplierSku)) continue
+            if (!Number.isFinite(item.casePrice) || item.casePrice <= 0) continue
+            seenSkus.add(item.supplierSku)
+            parsedItems.push({ ...item, rawLineIndex: parsedItems.length + 1 })
+            addedCount++
+          }
+          if (addedCount > 0) {
+            console.log(`[VendorScraper] ➕ Agregados ${addedCount} SKU(s) suplementarios desde tienda #${storeId} (total: ${parsedItems.length})`)
+          }
+        } catch (supErr: any) {
+          console.warn(`[VendorScraper] ⚠️ Falló escaneo suplementario tienda #${storeId} (no bloqueante):`, supErr?.message || supErr)
+        }
       }
-    })
+    }
+  }
 
   return {
     success: true,

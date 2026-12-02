@@ -36,6 +36,7 @@
  *   los últimos 7 días laborales cerrados (incluyendo `yesterday` el día 1 de cada mes) más todo el MTD;
  *   (2) Validación de cobertura completa de tiendas (`>= 14`) y que el caché haya sido escrito DESPUÉS del cierre de las 06:00 AM LA;
  *   (3) Persistido `toast_item_guid: a.guid || null`, sucursal `[Store] Item` en `item_name` y `store_number`/`store_name` dinámicos.
+ * - [2026-12-02] FIX CRÍTICO (Oleada 1): (1) Ampliada la ventana mínima móvil a 10 días (`hoy - 10d`) y durante los primeros 5 días de cada mes se cubre también todo el mes anterior para que ningún día de cierre (como `hoy - 8d`) quede huérfano al cambiar de mes; (2) Corregida la verificación rota de `inventory_usage_log` (antes comparaba el conteo total de filas de ingredientes contra `< 15`, bastando 1 sola tienda para saltarse el sync): ahora pagina `id, store_id` determinísticamente para contar **tiendas distintas** (`unique store_id < validActiveStores.length`), sincronizando las sucursales faltantes incluso cuando `food_cost_daily_cache` ya estaba fresco.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -67,11 +68,17 @@ export async function GET(request: Request) {
         const todayBusinessDate = getBusinessDateLA(now)
         const yesterdayStr = addDaysIso(todayBusinessDate, -1)
         const fourDaysAgoStr = addDaysIso(todayBusinessDate, -4)
-        const sevenDaysAgoStr = addDaysIso(todayBusinessDate, -7)
+        const tenDaysAgoStr = addDaysIso(todayBusinessDate, -10)
         const firstOfMonthStr = `${todayBusinessDate.slice(0, 8)}01`
+        const dayOfMonth = parseInt(todayBusinessDate.slice(8, 10), 10)
+        const prevMonthEndStr = addDaysIso(firstOfMonthStr, -1)
+        const prevMonthFirstStr = `${prevMonthEndStr.slice(0, 8)}01`
 
-        // Garantizar SIEMPRE al menos los últimos 7 días cerrados + MTD completo, ordenados DEL MÁS RECIENTE AL MÁS ANTIGUO
-        const rangeStartStr = firstOfMonthStr < sevenDaysAgoStr ? firstOfMonthStr : sevenDaysAgoStr
+        // Garantizar SIEMPRE al menos los últimos 10 días cerrados + MTD completo (y todo el mes anterior durante los
+        // primeros 5 días de cada mes para que ningún día de cierre como `hoy - 8d` quede huérfano al cambiar de mes),
+        // ordenados DEL MÁS RECIENTE AL MÁS ANTIGUO.
+        const monthFloorStr = dayOfMonth <= 5 ? prevMonthFirstStr : firstOfMonthStr
+        const rangeStartStr = monthFloorStr < tenDaysAgoStr ? monthFloorStr : tenDaysAgoStr
 
         const datesToSync: string[] = []
         let cur = yesterdayStr
@@ -111,6 +118,35 @@ export async function GET(request: Request) {
             .select('store_number, store_name')
             .limit(0)
         const hasAnomalyStoreCols = !storeColsProbeErr
+
+        // Pagina `inventory_usage_log` (solo columnas escalares `id, store_id`) para verificar
+        // cuántas **tiendas distintas** están cubiertas en `dateStr`, sin truncamiento de 1,000 filas.
+        const getCoveredUsageStoreIds = async (dateStr: string): Promise<Set<string>> => {
+            const covered = new Set<string>()
+            const PAGE_SIZE = 1000
+            const MAX_PAGES = 10
+            for (let page = 0; page < MAX_PAGES; page++) {
+                const from = page * PAGE_SIZE
+                const to = from + PAGE_SIZE - 1
+                const { data, error } = await supabase
+                    .from('inventory_usage_log')
+                    .select('id, store_id')
+                    .eq('business_date', dateStr)
+                    .order('id', { ascending: true })
+                    .range(from, to)
+                if (error) {
+                    throw new Error(`Error consultando inventory_usage_log (${dateStr}): ${error.message}`)
+                }
+                const rows = data || []
+                for (const row of rows) {
+                    if (row.store_id !== null && row.store_id !== undefined && String(row.store_id).trim() !== '') {
+                        covered.add(String(row.store_id).trim())
+                    }
+                }
+                if (rows.length < PAGE_SIZE) break
+            }
+            return covered
+        }
 
         console.log(`⏰ [CRON FOOD-COST] Verificando ${datesToSync.length} días cerrados (reciente→antiguo): ${datesToSync[0]} → ${datesToSync[datesToSync.length - 1]} (hoy laboral=${todayBusinessDate})`)
 
@@ -160,7 +196,32 @@ export async function GET(request: Request) {
                 }
 
                 if (isCacheUpToDate) {
-                    results.push({ date: dateStr, status: 'skipped_fresh_cache', stores: validRows.length })
+                    // Aun cuando `food_cost_daily_cache` esté fresco, aseguramos que `inventory_usage_log`
+                    // tenga cobertura de las 15 tiendas distintas en la ventana reciente (últimos 10 días).
+                    let usageBackfilledStores = 0
+                    if (dateStr >= tenDaysAgoStr) {
+                        try {
+                            const coveredStoreIds = await getCoveredUsageStoreIds(dateStr)
+                            if (coveredStoreIds.size < validActiveStores.length) {
+                                const missingStores = validActiveStores.filter(s => !coveredStoreIds.has(String(s.id)))
+                                for (const s of missingStores) {
+                                    if (Date.now() - startedAt > TIME_BUDGET_MS) break
+                                    if (s.external_id) {
+                                        await syncDailyInventoryUsage(s.external_id, dateStr)
+                                        usageBackfilledStores++
+                                    }
+                                }
+                            }
+                        } catch (usageCheckErr: any) {
+                            console.error(`⚠️ [CRON FOOD-COST] Error verificando cobertura de inventory_usage_log para ${dateStr}:`, usageCheckErr.message)
+                        }
+                    }
+                    results.push({
+                        date: dateStr,
+                        status: usageBackfilledStores > 0 ? 'usage_backfilled' : 'skipped_fresh_cache',
+                        stores: validRows.length,
+                        ...(usageBackfilledStores > 0 ? { usage_stores_synced: usageBackfilledStores } : {}),
+                    })
                     continue
                 }
 
@@ -251,18 +312,20 @@ export async function GET(request: Request) {
                 }
                 // ═══ END CAPA B ═══
 
-                // Sincronizar consumo teórico en `inventory_usage_log` para días recientes (últimos 4 días) o cuando falte cobertura
+                // Sincronizar consumo teórico en `inventory_usage_log` para días recientes (últimos 4 días)
+                // o cuando falten tiendas distintas cubiertas (`unique store_id < validActiveStores.length`).
                 try {
-                    let shouldRunUsageSync = dateStr >= fourDaysAgoStr
-                    if (!shouldRunUsageSync) {
-                        const { count: existingUsageCount } = await supabase
-                            .from('inventory_usage_log')
-                            .select('*', { count: 'exact', head: true })
-                            .eq('business_date', dateStr)
-                        shouldRunUsageSync = (existingUsageCount || 0) < validActiveStores.length
+                    let storesToSyncUsage = validActiveStores
+                    if (dateStr < fourDaysAgoStr) {
+                        const coveredStoreIds = await getCoveredUsageStoreIds(dateStr)
+                        if (coveredStoreIds.size < validActiveStores.length) {
+                            storesToSyncUsage = validActiveStores.filter(s => !coveredStoreIds.has(String(s.id)))
+                        } else {
+                            storesToSyncUsage = []
+                        }
                     }
-                    if (shouldRunUsageSync) {
-                        for (const s of validActiveStores) {
+                    if (storesToSyncUsage.length > 0) {
+                        for (const s of storesToSyncUsage) {
                             if (Date.now() - startedAt > TIME_BUDGET_MS) break
                             if (s.external_id) {
                                 await syncDailyInventoryUsage(s.external_id, dateStr)

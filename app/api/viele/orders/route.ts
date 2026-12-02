@@ -21,6 +21,9 @@
  * - Supabase → RPC transaccional de encabezados y partidas; fallos requieren conciliación sin reenviar.
  *
  * @notes
+ * - [2026-12-02] Paginación segura con `.range()` y orden determinista (`created_at DESC, id DESC`)
+ *   reemplazando el tope fijo previo de 200 filas (evita truncar las 363+ órdenes históricas), soporte para filtro
+ *   multi-año (`year=2025,2026` además de `^\d{4}$`), y `export const dynamic = 'force-dynamic'`.
  * - [2026-10-04] Migración 202610040001 (estado 'superseded') + maxDuration=60 por los reintentos de verificación.
  * - [2026-09-22] Migración 202609220001 requerida; fail-closed si falta. Tax desconocido queda pendiente.
  * - [2026-09-21] Implementación de control de acceso verifyVieleAuth, persistencia de éxito parcial,
@@ -33,7 +36,11 @@ import { handleVieleOrder } from '@/lib/viele-order-handler';
 import { verifyVieleAuth } from '@/lib/viele-auth';
 
 // Peor caso: checkout + sondeo de verificación en Sage de hasta 40s por lote (2 lotes) => 120s de margen.
+export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
+
+const ORDERS_PAGE_SIZE = 150;
+const ORDERS_MAX_PAGES = 20;
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -85,65 +92,116 @@ export async function GET(req: Request) {
       return NextResponse.json({ success: true, order, items });
     }
 
-    // Listado de órdenes
-    let dbQuery = supabase
-      .from('viele_orders')
-      .select(`
-        id,
-        store_id,
-        order_number,
-        order_category,
-        linked_order_number,
-        order_date,
-        ship_date,
-        status,
-        total_cases,
-        subtotal_amount,
-        tax_amount,
-        total_amount,
-        buyer_name,
-        customer_po_no,
-        created_at,
-        stores (id, name, code),
-        viele_order_items (id)
-      `)
-      .order('created_at', { ascending: false });
-
+    // Validación previa de tienda y permisos (antes de paginar)
+    let targetStoreId: number | null = null;
     if (storeId && storeId !== 'all') {
-      const sid = parseInt(storeId);
+      const sid = parseInt(storeId, 10);
+      if (!Number.isSafeInteger(sid) || sid <= 0) {
+        return NextResponse.json({ success: false, error: 'Sucursal inválida' }, { status: 400 });
+      }
       if (auth.role !== 'admin' && auth.allowedStoreIds && !auth.allowedStoreIds.includes(sid)) {
         return NextResponse.json({ success: false, error: 'Acceso denegado a esta sucursal' }, { status: 403 });
       }
-      dbQuery = dbQuery.eq('store_id', sid);
-    } else {
-      // Restricción por alcance de rol cuando no se filtra por una tienda específica
-      if (auth.role !== 'admin') {
-        if (!auth.allowedStoreIds || auth.allowedStoreIds.length === 0) {
-          return NextResponse.json({ success: false, error: 'Acceso denegado: no tienes sucursales asignadas.' }, { status: 403 });
-        }
-        dbQuery = dbQuery.in('store_id', auth.allowedStoreIds);
+      targetStoreId = sid;
+    } else if (auth.role !== 'admin') {
+      if (!auth.allowedStoreIds || auth.allowedStoreIds.length === 0) {
+        return NextResponse.json({ success: false, error: 'Acceso denegado: no tienes sucursales asignadas.' }, { status: 403 });
       }
     }
 
     const categoryFilter = searchParams.get('category');
-    if (categoryFilter && categoryFilter !== 'all') {
-      dbQuery = dbQuery.eq('order_category', categoryFilter);
-    }
 
+    // Soporta año único (`2026`) o lista multi-año (`2025,2026`, `2023,2024,2025,2026`)
     const yearFilter = searchParams.get('year');
-    if (yearFilter && /^\d{4}$/.test(yearFilter)) {
-      dbQuery = dbQuery
-        .gte('order_date', `${yearFilter}-01-01`)
-        .lte('order_date', `${yearFilter}-12-31`);
+    const parsedYears = yearFilter
+      ? Array.from(
+          new Set(
+            yearFilter
+              .split(',')
+              .map(y => y.trim())
+              .filter(y => /^\d{4}$/.test(y))
+              .map(Number)
+              .filter(y => y >= 2020 && y <= 2100)
+          )
+        )
+          .sort((a, b) => a - b)
+          .slice(0, 10)
+      : [];
+
+    const isContiguousYears =
+      parsedYears.length > 0 &&
+      parsedYears.every((y, idx) => idx === 0 || y === parsedYears[idx - 1] + 1);
+
+    // Listado paginado de órdenes con `.range()` y orden determinista (server-db-protection.md)
+    const allOrders: any[] = [];
+    for (let page = 0; page < ORDERS_MAX_PAGES; page++) {
+      const from = page * ORDERS_PAGE_SIZE;
+      const to = from + ORDERS_PAGE_SIZE - 1;
+
+      let dbQuery = supabase
+        .from('viele_orders')
+        .select(`
+          id,
+          store_id,
+          order_number,
+          order_category,
+          linked_order_number,
+          order_date,
+          ship_date,
+          status,
+          total_cases,
+          subtotal_amount,
+          tax_amount,
+          total_amount,
+          buyer_name,
+          customer_po_no,
+          created_at,
+          stores (id, name, code),
+          viele_order_items (id)
+        `)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false });
+
+      if (targetStoreId !== null) {
+        dbQuery = dbQuery.eq('store_id', targetStoreId);
+      } else if (auth.role !== 'admin' && auth.allowedStoreIds) {
+        dbQuery = dbQuery.in('store_id', auth.allowedStoreIds);
+      }
+
+      if (categoryFilter && categoryFilter !== 'all') {
+        dbQuery = dbQuery.eq('order_category', categoryFilter);
+      }
+
+      if (parsedYears.length === 1) {
+        const yr = parsedYears[0];
+        dbQuery = dbQuery
+          .gte('order_date', `${yr}-01-01`)
+          .lte('order_date', `${yr}-12-31`);
+      } else if (parsedYears.length > 1) {
+        if (isContiguousYears) {
+          dbQuery = dbQuery
+            .gte('order_date', `${parsedYears[0]}-01-01`)
+            .lte('order_date', `${parsedYears[parsedYears.length - 1]}-12-31`);
+        } else {
+          const orFilter = parsedYears
+            .map(y => `and(order_date.gte.${y}-01-01,order_date.lte.${y}-12-31)`)
+            .join(',');
+          dbQuery = dbQuery.or(orFilter);
+        }
+      }
+
+      const { data: pageRows, error } = await dbQuery.range(from, to);
+
+      if (error) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+      }
+
+      const batch = pageRows || [];
+      allOrders.push(...batch);
+      if (batch.length < ORDERS_PAGE_SIZE) break;
     }
 
-    const { data, error } = await dbQuery.limit(200);
-
-    if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
-    }
-
-    const mappedOrders = (data || []).map((o: any) => {
+    const mappedOrders = allOrders.map((o: any) => {
       const itemsCount = Array.isArray(o.viele_order_items) ? o.viele_order_items.length : 0;
       const { viele_order_items, ...rest } = o;
       return {

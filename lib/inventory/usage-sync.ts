@@ -35,28 +35,26 @@
  *     (2) Tickets sintéticos agrupados por canal real `diningOptionName: p.group_name || 'To Go'` en vez de `'Take Out'` fijo;
  *     (3) Paginación `.range()` en catálogos y filtro de empaque por canal en Stage B sin inflación `qtySold²`.
  *   - [2026-11-30] Paridad de fallback Drive-Thru → Takeout en modificadores Stage B (`modHasExplicitDt` validado contra `inventoryItemsMap`).
+ *   - [2026-12-02] Corrección `P0-4` (`storeNumericId: Number(dbStoreId)` elimina multiplicación 15× en Cajas Catering `231880`),
+ *     integración oficial de empaques de Party Trays + `254W Galones Vacios` vía `calculateDailyOrderConsumption` (eliminando código muerto
+ *     `getPartyTrayVirtualRecipe`), corrección Stage B (sin tope `qtySold` en modificadores que rompía 3× en Taco Plate, exclusión de empaques
+ *     `cogs_*` en sub-tacos y respeto a `coreHandledItemIds` / `step18ProcessedKeys`), y actualización de `updated_at` + poda segura
+ *     post-upsert de ítems huérfanos en `inventory_usage_log`.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getProductMix, ProductMixItem } from '@/lib/toast-pmix'
 import { calculateRawUsage, calculateInventoryUsage } from './conversions'
-import { InventoryItem, Recipe } from '@/types/inventory'
+import { InventoryItem } from '@/types/inventory'
 import {
-  getPartyTrayFoodTrayAllocation,
-  getPartyTrayTortillaAllocation,
+  isPartyTrayMenuItem,
   PARTY_TRAY_EMPTY_GALLON_ITEM_ID,
-  PARTY_TRAY_FLOUR_TORTILLA_ITEM_ID,
-  PARTY_TRAY_GUIDELINES,
-  PARTY_TRAY_NAPKIN_ITEM_ID,
-  PARTY_TRAY_NAPKINS_PER_PACK,
-  resolvePartyTraySize,
 } from './party-tray-guidelines'
 import {
   fetchExtraDeliveryCateringBoxesByStore,
   PARTY_TRAY_CATERING_BOX_ITEM_ID,
 } from './delivery-catering-boxes-cogs'
 import { calculateHistoricalAllocation, type HistoricalOrder } from './historical-allocation'
-import { ACTIVE_PROTEIN_IDS, parseProteinAllocation } from './meat-allocation'
 import { calculateDailyOrderConsumption, type RawToastTicket } from './daily-order-consumption-engine'
 
 export interface DailyUsageSummary {
@@ -66,124 +64,27 @@ export interface DailyUsageSummary {
   unitType: string
 }
 
-/**
- * Receta virtual para Banquetes (Party Trays) basada en la guía oficial TEG
- */
-function getPartyTrayVirtualRecipe(
-  itemName: string,
-  itemsMap: Map<string, InventoryItem>,
-  historicalOrders: HistoricalOrder[],
-  businessDate: string,
-): { itemId: string; qty: number; unit: string }[] {
-  const nameLower = itemName.toLowerCase()
-  if (!/party\s*tray|fiesta\s*platter|\d+\s*-\s*\d+\s*people|\btray\b/.test(nameLower)) return []
-
-  // Helper para buscar ítems por coincidencia de nombre
-  const findItem = (term: string) => {
-    for (const [id, item] of itemsMap.entries()) {
-      if (item.name.toLowerCase().includes(term.toLowerCase())) {
-        return item
-      }
-    }
-    return null
-  }
-  const findItemBySku = (sku: string) => {
-    for (const item of itemsMap.values()) {
-      if ((item as InventoryItem & { sku?: string }).sku === sku) return item
-    }
-    return null
-  }
-
-  const asadaItem = findItem('carne asada')
-  const polloItem = findItem('pollo')
-  const pastorItem = findItem('pastor')
-  const arrozItem = findItem('arroz')
-  const frijolItem = findItem('frijol molido') || findItem('frijol entero')
-  const tortillaCornItem = findItem('1100 tortilla')
-  const tortillaFlourItem =
-    itemsMap.get(PARTY_TRAY_FLOUR_TORTILLA_ITEM_ID) || findItem('358_9604bt') || findItem('flour tortilla')
-  const salsaRojaItem = findItem('1.5 oz salsa roja pack')
-  const salsaVerdeItem = findItem('1.5 oz salsa verde pack')
-  const mixtaItem = findItem('1 oz bolsa de mixta')
-  const limaItem = findItem('lima bolsita')
-  const jalapeñoItem = findItem('rajas y zanahorias')
-  const galonesVaciosItem = itemsMap.get(PARTY_TRAY_EMPTY_GALLON_ITEM_ID) || findItem('galones vacios')
-  const waterItems = [
-    { keys: ['tamarindo'], item: findItem('tamarindo') },
-    { keys: ['horchata'], item: findItem('horchata') },
-    { keys: ['jamaica'], item: findItem('jamaica') },
-    { keys: ['piña', 'pina'], item: findItem('piña') || findItem('pina') },
-  ]
-  const platoItem = findItem('plato #3') || findItem('plato ovalado')
-  const tenedorItem = findItem('heavy duty plastic fork') || findItem('fork, heavy white')
-  const cucharaItem = findItem('heavy duty plastic spoon') || findItem('spoon, heavy white')
-  const vasoItem = findItem('water cup, 12 oz')
-  const servilletaItem =
-    itemsMap.get(PARTY_TRAY_NAPKIN_ITEM_ID) ||
-    Array.from(itemsMap.values()).find(
-      (item) => (item as InventoryItem & { sku?: string }).sku === 'DX900GE' && Number(item.quantity_per_unit || 0) >= 250
-    ) ||
-    findItemBySku('DX900GE')
-  const cutleryBagItem = findItem('bag, 7x15+2.5 seal2go')
-  const tortillaContainerItem = findItem('aluminum container, 9" round')
-  const tortillaContainerLidItem = findItem('container dome lid, 9" round')
-
-  // Determinar tamaño de Party Tray
-  const config = PARTY_TRAY_GUIDELINES[resolvePartyTraySize(itemName)]
-  const tortillas = getPartyTrayTortillaAllocation(itemName, config)
-  const trayAllocation = getPartyTrayFoodTrayAllocation(config)
-  const selectedWaterItems = waterItems
-    .filter(({ keys, item }) => item && keys.some(key => nameLower.includes(key)))
-    .map(({ item }) => item!)
-
-  const ingredients: { itemId: string; qty: number; unit: string }[] = []
-
-  // Carnes: detectar si la carne viene en el nombre
-  let primaryMeat = asadaItem
-  if (nameLower.includes('pollo') || nameLower.includes('chicken')) primaryMeat = polloItem
-  else if (nameLower.includes('pastor')) primaryMeat = pastorItem
-
-  if (primaryMeat) {
-    ingredients.push({ itemId: primaryMeat.id, qty: config.meatLbs, unit: 'lb' })
-  }
-
-  if (arrozItem) ingredients.push({ itemId: arrozItem.id, qty: config.riceLbs, unit: 'lb' })
-  if (frijolItem) ingredients.push({ itemId: frijolItem.id, qty: config.beansLbs, unit: 'lb' })
-  if (tortillaCornItem && tortillas.cornTortillas > 0) ingredients.push({ itemId: tortillaCornItem.id, qty: tortillas.cornTortillas, unit: 'pza' })
-  if (tortillaFlourItem && tortillas.flourTortillas > 0) ingredients.push({ itemId: tortillaFlourItem.id, qty: tortillas.flourTortillas, unit: 'pza' })
-  if (tortillaContainerItem) ingredients.push({ itemId: tortillaContainerItem.id, qty: tortillas.containerPairs, unit: 'pza' })
-  if (tortillaContainerLidItem) ingredients.push({ itemId: tortillaContainerLidItem.id, qty: tortillas.containerPairs, unit: 'pza' })
-  for (const trayLine of trayAllocation.lines) {
-    ingredients.push({ itemId: trayLine.containerId, qty: trayLine.quantity, unit: 'pza' })
-    ingredients.push({ itemId: trayLine.lidId, qty: trayLine.quantity, unit: 'pza' })
-  }
-  if (salsaRojaItem) ingredients.push({ itemId: salsaRojaItem.id, qty: config.salsaRojaPacks, unit: 'pza' })
-  if (salsaVerdeItem) ingredients.push({ itemId: salsaVerdeItem.id, qty: config.salsaVerdePacks, unit: 'pza' })
-  if (mixtaItem) ingredients.push({ itemId: mixtaItem.id, qty: config.mixtaBags, unit: 'pza' })
-  if (limaItem) ingredients.push({ itemId: limaItem.id, qty: config.limeBags, unit: 'pza' })
-  if (jalapeñoItem) ingredients.push({ itemId: jalapeñoItem.id, qty: config.jalapenoOz / 16, unit: 'lb' })
-  if (selectedWaterItems.length > 0) {
-    for (const waterItem of selectedWaterItems) {
-      ingredients.push({ itemId: waterItem.id, qty: config.aguaGallons / selectedWaterItems.length, unit: 'gal' })
-    }
-  } else {
-    const candidates = waterItems.flatMap(({ item }) => item ? [item] : [])
-    const allocation = calculateHistoricalAllocation(historicalOrders, candidates.map(item => item.id), businessDate)
-    for (const waterItem of candidates) {
-      const share = allocation.shares.get(waterItem.id) || 0
-      if (share > 0) ingredients.push({ itemId: waterItem.id, qty: config.aguaGallons * share, unit: 'gal' })
-    }
-  }
-  if (galonesVaciosItem) ingredients.push({ itemId: galonesVaciosItem.id, qty: config.aguaGallons, unit: 'pza' })
-  if (platoItem) ingredients.push({ itemId: platoItem.id, qty: config.plates, unit: 'pza' })
-  if (tenedorItem) ingredients.push({ itemId: tenedorItem.id, qty: config.forks, unit: 'pza' })
-  if (cucharaItem) ingredients.push({ itemId: cucharaItem.id, qty: config.spoons, unit: 'pza' })
-  if (vasoItem) ingredients.push({ itemId: vasoItem.id, qty: config.cups, unit: 'pza' })
-  if (cutleryBagItem) ingredients.push({ itemId: cutleryBagItem.id, qty: 1, unit: 'pza' })
-  if (servilletaItem) ingredients.push({ itemId: servilletaItem.id, qty: config.napkinPacks * PARTY_TRAY_NAPKINS_PER_PACK, unit: 'pza' })
-
-  return ingredients
-}
+/** GUIDs canónicos y alternos de sub-tacos dentro de Taco Plate (cuyo empaque individual NO debe duplicar el plato). */
+const SUB_TACO_MOD_GUIDS = new Set<string>([
+  '6141b8b8-8707-4632-a837-81cfccffc0e6', // Taco Asada
+  'a29735c2-48a6-4f65-86c1-e2f27614f718', // Taco Pastor
+  '87bbf158-caf5-4d15-b747-d8af3185c802', // Taco Pollo
+  '2073726e-5ec6-417d-a6d2-ae367e663c04', // Taco Cabeza
+  '24d8b7d3-a261-42a3-bdbb-d44345d51548', // Taco Lengua
+  'f6c84203-de05-485b-b1db-c80ff297d211', // Taco Chorizo
+  '51886888-6e37-477b-8147-9741c7145d0b', // Taco Carnitas
+  'f97a828f-18d0-48aa-ad0d-2b26d0ff59a1', // Taco Buche
+  '7b591175-fa2c-455a-83cf-2627cd11fcad', // Taco Vegetariano
+  '805f478f-ccde-4f29-9382-cf2fbd52fb81', // Taco Asada (Taco Plate mod)
+  'b269208e-224e-4d32-b6b6-b5348a4e60e6', // Taco Pastor (Taco Plate mod)
+  'cf155144-c32d-4e59-a8de-2df89174e5af', // Taco Pollo (Taco Plate mod)
+  '7a6f5b1f-0ae1-4f32-b12b-db59a4f7ae2b', // Taco Cabeza (Taco Plate mod)
+  'd2cc407f-0e92-4fd3-8dcd-2b9f80e95ef9', // Taco Lengua (Taco Plate mod)
+  '8d294851-8467-4f2f-8516-3a257a8dc303', // Taco Chorizo (Taco Plate mod)
+  '1bf17785-6d16-453f-b456-4ba6db53ad32', // Taco Carnitas (Taco Plate mod)
+  '51e161dc-41cb-4c5c-a3a4-4b16f936bbad', // Taco Buche (Taco Plate mod)
+  '5bcb26d6-53ee-4c9c-9f72-bf66faba53bd', // Taco Vegetariano (Taco Plate mod)
+])
 
 /**
  * Recetas variables de productos vendidos por volumen: galones de agua y salsa de 20 oz.
@@ -347,7 +248,12 @@ export async function syncDailyInventoryUsage(
     return []
   }
 
-  const dbStoreId = storeObj.id.toString()
+  const numericStoreId = Number(storeObj.id)
+  if (!Number.isInteger(numericStoreId) || numericStoreId <= 0) {
+    console.warn(`[UsageSync] ID numérico de sucursal inválido para storeIdInput="${rawStoreInput}"`)
+    return []
+  }
+  const dbStoreId = String(numericStoreId)
   const toastExternalId = String(storeObj.external_id)
 
   console.log(`[UsageSync] Sync de consumo teórico para tienda ID:${dbStoreId} (Toast:${toastExternalId}) en fecha ${businessDate}`)
@@ -408,9 +314,10 @@ export async function syncDailyInventoryUsage(
     recipeMap.get(r.toast_menu_item_guid)!.push(r)
   }
 
-  // 4. Acumular consumo teórico utilizando el Motor Determinista de CODEX (Bodega Staples)
+  // 4. Acumular consumo teórico utilizando el Motor Determinista de CODEX (Bodega Staples + Party Trays completos)
   const usageAccumulator = new Map<string, number>()
   const codexHandledItemIds = new Set<string>()
+  const codexStep18ProcessedKeys = new Set<string>()
 
   // A) Ejecutar el Motor Determinista de CODEX agrupando por canal real (`diningOptionName`) y nombres reales de modificadores
   const normalizeModText = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
@@ -478,10 +385,17 @@ export async function syncDailyInventoryUsage(
             }
           }
 
+          const unitPrice =
+            Number(p.unit_price) > 0
+              ? Number(p.unit_price)
+              : sQty > 0
+                ? Number(p.gross_sales ?? p.net_sales ?? 0) / sQty
+                : 0
+
           return {
             guid: p.guid,
             name: baseMenuName || p.name,
-            price: p.unit_price || 0,
+            price: unitPrice,
             quantity: p.quantity,
             modifiers: resolvedMods,
           }
@@ -490,29 +404,43 @@ export async function syncDailyInventoryUsage(
     }
 
     const codexOutput = calculateDailyOrderConsumption(
-      Number(dbStoreId) || 14,
+      numericStoreId,
       businessDate,
       synthesizedTickets,
       (recipesData || []) as any,
       (inventoryItemsData || []) as any
     )
 
-    for (const [id, res] of codexOutput.itemConsumption.entries()) {
+    for (const [, res] of codexOutput.itemConsumption.entries()) {
       if (res.totalCalculatedUsage > 0) {
         usageAccumulator.set(res.inventoryItemId, res.totalCalculatedUsage)
-        codexHandledItemIds.add(res.inventoryItemId)
+      }
+    }
+    if (codexOutput.coreHandledItemIds) {
+      for (const id of codexOutput.coreHandledItemIds) {
+        codexHandledItemIds.add(id)
+      }
+    } else {
+      for (const [, res] of codexOutput.itemConsumption.entries()) {
+        if (res.totalCalculatedUsage > 0) codexHandledItemIds.add(res.inventoryItemId)
+      }
+    }
+    if (codexOutput.step18ProcessedKeys) {
+      for (const key of codexOutput.step18ProcessedKeys) {
+        codexStep18ProcessedKeys.add(key)
       }
     }
   } catch (err: any) {
     console.error(`[UsageSync] Error ejecutando motor CODEX:`, err?.message || err)
   }
 
-  // B) Fallback para insumos/ingredientes adicionales que tengan receta directa en DB pero no estén en el motor de bodega
+  // B) Fallback para empaques 4 canales y recetas directas no cubiertas por CODEX
   const {
     applyBurritoCutInHalfFoilReduction,
     computeBurritoCutInHalfContext,
     getBurritoCutInHalfWaxQtyPerUnit,
     resolveCogsTypeForDiningOption,
+    resolvePackagingChannel,
     WAX_EL1254_ITEM_ID,
   } = await import('@/lib/inventory/recipe-channels')
   const matchesChannelType = (recipeType: string, groupName?: string, recipeHasExplicitDt?: boolean) => {
@@ -526,6 +454,19 @@ export async function syncDailyInventoryUsage(
   for (const pmixItem of pmixItems) {
     const qtySold = pmixItem.quantity || 0
     if (qtySold <= 0) continue
+
+    // Party Trays / Fiesta Platters ya emitieron el 100% de alimentos, 254W Galones Vacios y empaques en CODEX Paso 1
+    if (isPartyTrayMenuItem(pmixItem.name, pmixItem.guid)) continue
+
+    const pmixDiningOption =
+      pmixItem.group_name && pmixItem.group_name !== 'Uncategorized' ? pmixItem.group_name : 'To Go'
+    const pmixPkgChannel = resolvePackagingChannel({
+      diningOption: pmixDiningOption,
+      deliveryService: /uber|doordash|grubhub|postmates/i.test(pmixDiningOption) ? pmixDiningOption : undefined,
+    })
+    const isStep18Handled = Boolean(
+      pmixItem.guid && codexStep18ProcessedKeys.has(`${pmixItem.guid}::${pmixPkgChannel}`)
+    )
 
     const burritoCut = computeBurritoCutInHalfContext({
       itemName: pmixItem.name,
@@ -560,9 +501,17 @@ export async function syncDailyInventoryUsage(
           ? applyBurritoCutInHalfFoilReduction(dbIngredients, burritoCut.cutInHalfShare)
           : dbIngredients
       for (const ing of effectiveDbIngredients) {
-        if (codexHandledItemIds.has(ing.inventory_item_id)) continue
+        const recipeType = String(ing.type || 'food').trim().toLowerCase()
+        const isCogsLine = recipeType.startsWith('cogs_')
+        if (!isCogsLine && codexHandledItemIds.has(ing.inventory_item_id)) continue
+        if (isCogsLine && isStep18Handled) continue
+        if (
+          ing.inventory_item_id === PARTY_TRAY_EMPTY_GALLON_ITEM_ID &&
+          codexHandledItemIds.has(PARTY_TRAY_EMPTY_GALLON_ITEM_ID)
+        ) {
+          continue
+        }
 
-        const recipeType = ing.type || 'food'
         if (!matchesChannelType(recipeType, pmixItem.group_name, recipeHasExplicitDt)) continue
 
         const item = inventoryItemsMap.get(ing.inventory_item_id)
@@ -589,14 +538,32 @@ export async function syncDailyInventoryUsage(
       }
     }
 
-    // Modificadores para items no cubiertos por CODEX (`modifier_guids` ya viene pre-escalado por Toast)
+    // Modificadores para items no cubiertos por CODEX (`modifier_guids` ya viene pre-escalado por Toast):
+    // NO topar a `qtySold` (rompía 3× en Taco Plate), normalizar sub-tacos a <= 3 * qtySold y excluir empaques de sub-tacos.
     if (Array.isArray(pmixItem.modifier_guids) && pmixItem.modifier_guids.length > 0) {
+      const isTacoPlateItem = /^\s*taco\s*plate\b/i.test(String(pmixItem.name || ''))
       const modCounts = new Map<string, number>()
       for (const g of pmixItem.modifier_guids) {
         if (g) modCounts.set(g, (modCounts.get(g) || 0) + 1)
       }
+      const isSubTacoMod = (guid: string) =>
+        isTacoPlateItem &&
+        (SUB_TACO_MOD_GUIDS.has(guid) || /^taco\s+/i.test(String(menuItemNameMap.get(guid) || '').trim()))
+      const totalRawSubTacoCount = isTacoPlateItem
+        ? Array.from(modCounts.entries())
+            .filter(([g]) => isSubTacoMod(g))
+            .reduce((acc, [, c]) => acc + c, 0)
+        : 0
+      const subTacoScale =
+        isTacoPlateItem && totalRawSubTacoCount > qtySold * 3 && totalRawSubTacoCount > 0
+          ? (qtySold * 3) / totalRawSubTacoCount
+          : 1
+
       for (const [modGuid, rawCount] of modCounts.entries()) {
-        const effectiveModCount = Math.min(rawCount, Math.max(1, qtySold))
+        const isSubTaco = isSubTacoMod(modGuid)
+        const effectiveModCount = isSubTaco ? rawCount * subTacoScale : rawCount
+        if (effectiveModCount <= 0) continue
+
         const modIngredients = recipeMap.get(modGuid)
         if (!modIngredients || modIngredients.length === 0) continue
 
@@ -606,9 +573,18 @@ export async function syncDailyInventoryUsage(
             inventoryItemsMap.has(x.inventory_item_id)
         )
         for (const modIng of modIngredients) {
-          if (codexHandledItemIds.has(modIng.inventory_item_id)) continue
+          const modRecipeType = String(modIng.type || 'food').trim().toLowerCase()
+          const isModCogs = modRecipeType.startsWith('cogs_')
+          // Los sub-tacos de un Taco Plate van servidos en el empaque del plato (no en empaque individual de taco)
+          if (isSubTaco && isModCogs) continue
+          if (!isModCogs && codexHandledItemIds.has(modIng.inventory_item_id)) continue
+          if (
+            modIng.inventory_item_id === PARTY_TRAY_EMPTY_GALLON_ITEM_ID &&
+            codexHandledItemIds.has(PARTY_TRAY_EMPTY_GALLON_ITEM_ID)
+          ) {
+            continue
+          }
 
-          const modRecipeType = modIng.type || 'food'
           if (!matchesChannelType(modRecipeType, pmixItem.group_name, modHasExplicitDt)) continue
 
           const modItem = inventoryItemsMap.get(modIng.inventory_item_id)
@@ -637,7 +613,7 @@ export async function syncDailyInventoryUsage(
     }
 
     // Fallback WAX (EL1254) si "Partido en Dos" / "Cut in Half" vino en el nombre sin modifier GUID cubierto
-    if (burritoCut.fallbackWaxUnits > 0 && !codexHandledItemIds.has(WAX_EL1254_ITEM_ID)) {
+    if (burritoCut.fallbackWaxUnits > 0 && !isStep18Handled) {
       const waxItem = inventoryItemsMap.get(WAX_EL1254_ITEM_ID)
       if (waxItem) {
         const waxQtyPerUnit = getBurritoCutInHalfWaxQtyPerUnit(pmixItem.group_name)
@@ -663,7 +639,7 @@ export async function syncDailyInventoryUsage(
       supabase,
       startDate: businessDate,
       endDate: businessDate,
-      storeNumericId: dbStoreId,
+      storeNumericId: numericStoreId,
     })
     const storeExtraBoxes = Array.from(extraBoxesByStore.values()).reduce(
       (sum, row) => sum + (row.extraBoxesForCogs || 0),
@@ -692,12 +668,14 @@ export async function syncDailyInventoryUsage(
   // 5. Preparar filas para upsert en `inventory_usage_log`
   const summary: DailyUsageSummary[] = []
   const upsertRows: any[] = []
+  const nowIso = new Date().toISOString()
 
   for (const [itemId, usageQty] of usageAccumulator.entries()) {
     const item = inventoryItemsMap.get(itemId)
     if (!item) continue
 
     const roundedUsage = Number(usageQty.toFixed(4))
+    if (!Number.isFinite(roundedUsage) || roundedUsage <= 0) continue
 
     summary.push({
       inventoryItemId: itemId,
@@ -710,11 +688,12 @@ export async function syncDailyInventoryUsage(
       store_id: dbStoreId,
       business_date: businessDate,
       inventory_item_id: itemId,
-      theoretical_usage: roundedUsage
+      theoretical_usage: roundedUsage,
+      updated_at: nowIso,
     })
   }
 
-  // 6. Guardar en Supabase (`inventory_usage_log`)
+  // 6. Guardar en Supabase (`inventory_usage_log`) con upsert atómico y poda segura post-upsert de huérfanos
   if (upsertRows.length > 0) {
     const { error: upsertError } = await supabase
       .from('inventory_usage_log')
@@ -723,6 +702,43 @@ export async function syncDailyInventoryUsage(
     if (upsertError) {
       console.error(`[UsageSync] Error al hacer upsert en inventory_usage_log:`, upsertError.message)
       throw upsertError
+    }
+
+    // Podar limpiamente ítems huérfanos que ya no existan en el cálculo vigente (solo tras upsert exitoso)
+    const validItemIdSet = new Set(upsertRows.map((r) => String(r.inventory_item_id)))
+    const { data: existingLogRows, error: existingLogErr } = await supabase
+      .from('inventory_usage_log')
+      .select('id, inventory_item_id')
+      .eq('store_id', dbStoreId)
+      .eq('business_date', businessDate)
+
+    if (existingLogErr) {
+      console.warn(
+        `[UsageSync] Advertencia verificando huérfanos en inventory_usage_log (${dbStoreId} ${businessDate}):`,
+        existingLogErr.message
+      )
+    } else if (existingLogRows && existingLogRows.length > 0) {
+      const orphanRowIds = existingLogRows
+        .filter((r: any) => !validItemIdSet.has(String(r.inventory_item_id)))
+        .map((r: any) => r.id)
+      for (let i = 0; i < orphanRowIds.length; i += 150) {
+        const slice = orphanRowIds.slice(i, i + 150)
+        const { error: delErr } = await supabase
+          .from('inventory_usage_log')
+          .delete()
+          .in('id', slice)
+        if (delErr) {
+          console.warn(
+            `[UsageSync] Advertencia podando ${slice.length} huérfanos en inventory_usage_log:`,
+            delErr.message
+          )
+        }
+      }
+      if (orphanRowIds.length > 0) {
+        console.log(
+          `[UsageSync] Podados ${orphanRowIds.length} ítems huérfanos en inventory_usage_log (${dbStoreId} ${businessDate})`
+        )
+      }
     }
 
     console.log(`[UsageSync] Sincronizados exitosamente ${upsertRows.length} ingredientes en inventory_usage_log`)

@@ -37,6 +37,10 @@
  *   glitches `$0`/no finitos, preservación de `pack_quantity`/`pack_unit`/`base_unit` curados, deduplicación por SKU
  *   en `inventory_items`, clasificación segura de `baseUnit` para accesorios químicos (`QT10`, `POURSC`, `AEASFR`, `AEDISP`),
  *   `cleanPriceNumber` y `AbortSignal.timeout(15_000)` + guardado seguro `EROFS` en descarga de imágenes.
+ * - [2026-12-02] FIX (Oleada 3): `syncVielePurchasesCatalog` ahora registra variaciones de precio en `supplier_price_history`
+ *   con deduplicación de 7 días (sin duplicar entradas creadas por `cron_sync`), usando fecha calendario LA (`getLANowParts().calendarDate`),
+ *   proyección escalar explícita en `viele_items`, `unit_cost = newPrice / packQty` real y convención canónica consistente para
+ *   `previous_unit_cost` (almacena precio anterior por CAJA, 1:1 con `case_price`, `sync-supplier-prices`, `approve` y UI Radar).
  */
 
 import fs from 'fs';
@@ -47,6 +51,7 @@ import { isVieleSoda, isVieleChemical } from './viele-catalog-data';
 import { parseVieleNonnegativeInteger } from './viele-catalog-validation';
 import { loginViele, fetchVieleOrderGuide } from './viele-api';
 import { getVieleStoreAccount, getVieleStoreAccounts, getMissingVieleStoreCredentialStoreIds } from './viele-credentials-server';
+import { addDaysIso, getLANowParts } from './inventory/food-cost-sales-resolver';
 
 /**
  * Diccionario oficial de reemplazos de SKUs de Viele & Sons.
@@ -167,13 +172,37 @@ export async function syncVielePurchasesCatalog(
 
     const supplierId = supplier?.id;
 
-    // 2. Obtener catálogo actual de viele_items
+    // 2. Obtener catálogo actual de viele_items (proyección escalar explícita)
     const { data: existingItems, error: itemsErr } = await supabase
       .from('viele_items')
-      .select('*');
+      .select('item_code, description, uom, unit_price, category, sort_order, is_active, previous_price, price_change_percent, price_status');
 
     if (itemsErr) {
       throw new Error(`Error al leer viele_items: ${itemsErr.message}`);
+    }
+
+    // 2b. Obtener historial reciente en `supplier_price_history` (últimos 7 días calendario LA) para deduplicación
+    //     cruzada con `cron_sync` y ejecuciones repetidas de `POST /api/viele/sync-prices`.
+    const calendarDateLA = getLANowParts().calendarDate;
+    const dedupeLookbackDate = addDaysIso(calendarDateLA, -7);
+    const recentHistorySet = new Set<string>();
+    if (supplierId) {
+      const { data: recentHist, error: recentHistErr } = await supabase
+        .from('supplier_price_history')
+        .select('supplier_sku, case_price')
+        .eq('supplier_id', supplierId)
+        .gte('effective_date', dedupeLookbackDate);
+
+      if (recentHistErr) {
+        throw new Error(`Error al leer supplier_price_history reciente: ${recentHistErr.message}`);
+      }
+      for (const h of recentHist || []) {
+        const skuKey = String(h.supplier_sku || '').trim().toUpperCase();
+        const priceNum = Number(h.case_price);
+        if (skuKey && Number.isFinite(priceNum) && priceNum > 0) {
+          recentHistorySet.add(`${skuKey}|${priceNum.toFixed(2)}`);
+        }
+      }
     }
 
     const itemsMap = new Map<string, any>();
@@ -192,6 +221,19 @@ export async function syncVielePurchasesCatalog(
     let totalUnchanged = 0;
     let totalNew = 0;
     const newItemsList: string[] = [];
+    const supplierHistoryInserts: Array<{
+      supplier_id: string;
+      supplier_sku: string;
+      master_item_id: string | null;
+      case_price: number;
+      unit_cost: number;
+      previous_unit_cost: number | null;
+      change_percent: number;
+      effective_date: string;
+      source_type: string;
+      notes: string;
+      created_by: string;
+    }> = [];
     const changedItemsList: Array<{
       itemCode: string;
       description: string;
@@ -381,10 +423,13 @@ export async function syncVielePurchasesCatalog(
           // 1. Cascada a `inventory_items.purchase_unit_cost` ANTES de actualizar `viele_items.unit_price`.
           //    Si la lectura del mapeo o la escritura en inventory_items falla, lanzamos error antes de marcar
           //    viele_items como actualizado para que ningún fallo transitorio deje Food Cost obsoleto permanentemente.
+          let resolvedMasterItemId: string | null = null;
+          let resolvedPackQty = Number.isFinite(scraped.packQuantity) && scraped.packQuantity > 0 ? scraped.packQuantity : 1;
+
           if (supplierId) {
             const { data: mapRow, error: mapErr } = await supabase
               .from('supplier_item_mappings')
-              .select('master_item_id')
+              .select('master_item_id, pack_quantity')
               .eq('supplier_id', supplierId)
               .eq('supplier_sku', code)
               .maybeSingle();
@@ -393,7 +438,12 @@ export async function syncVielePurchasesCatalog(
               throw new Error(`Error al consultar supplier_item_mappings para ${code}: ${mapErr.message}`);
             }
 
+            if (Number(mapRow?.pack_quantity) > 0) {
+              resolvedPackQty = Number(mapRow!.pack_quantity);
+            }
+
             if (mapRow?.master_item_id) {
+              resolvedMasterItemId = mapRow.master_item_id;
               const { error: invUpdateErr } = await supabase
                 .from('inventory_items')
                 .update({ purchase_unit_cost: newPrice, updated_at: nowIso })
@@ -423,6 +473,30 @@ export async function syncVielePurchasesCatalog(
             throw new Error(`Error al actualizar ${code}: ${updateErr.message}`);
           }
 
+          // 3. Registrar variación en `supplier_price_history` con deduplicación (7 días calendario LA)
+          if (supplierId) {
+            const dedupeKey = `${code}|${newPrice.toFixed(2)}`;
+            if (!recentHistorySet.has(dedupeKey)) {
+              recentHistorySet.add(dedupeKey);
+              const newUnitCost = Number((newPrice / resolvedPackQty).toFixed(4));
+              supplierHistoryInserts.push({
+                supplier_id: supplierId,
+                supplier_sku: code,
+                master_item_id: resolvedMasterItemId,
+                case_price: newPrice,
+                unit_cost: newUnitCost,
+                // Convención canónica Radar de Precios (consistente con sync-supplier-prices, approve y UI):
+                // `previous_unit_cost` almacena el precio anterior por CAJA para compararse 1:1 con `case_price`.
+                previous_unit_cost: currentPrice > 0 ? currentPrice : null,
+                change_percent: changePercent,
+                effective_date: calendarDateLA,
+                source_type: 'viele_sync',
+                notes: `Sincronización Viele & Sons: $${currentPrice.toFixed(2)} → $${newPrice.toFixed(2)} (${diff > 0 ? '+' : ''}${changePercent}%).`,
+                created_by: 'Viele Price Sync',
+              });
+            }
+          }
+
           itemsMap.set(code, { ...existing, unit_price: newPrice });
         } else {
           // PRECIO SIN CAMBIO
@@ -436,6 +510,18 @@ export async function syncVielePurchasesCatalog(
             .eq('item_code', code).throwOnError();
         }
       }
+    }
+
+    // 3b. Persistir variaciones nuevas en `supplier_price_history` (sin duplicar entradas previas de cron_sync/viele_sync)
+    if (supplierHistoryInserts.length > 0) {
+      const { error: historyInsertErr } = await supabase
+        .from('supplier_price_history')
+        .insert(supplierHistoryInserts);
+
+      if (historyInsertErr) {
+        throw new Error(`Error al insertar variaciones en supplier_price_history: ${historyInsertErr.message}`);
+      }
+      console.log(`[VielePriceSync] 📝 Registradas ${supplierHistoryInserts.length} variaciones nuevas en supplier_price_history.`);
     }
 
     // 4. Reconciliación automática de SKUs reemplazados y descontinuados

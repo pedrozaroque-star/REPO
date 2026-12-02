@@ -17,6 +17,11 @@
  *   `GET /api/food-cost/teorico-vs-fisico?storeId=...&startDate=...&endDate=...` -> estado React -> Tablero + CSV + Print.
  *
  * @notes
+ *   - [2026-12-02] Conectados campos reales de modo Costo Bodega (`theoPctOfSalesBodega`, `physicalPctOfSalesBodega`, `overallEfficiencyPctBodega`) y alias `general_manager` en `TVF_ALLOWED_PAGE_ROLES` para que al activar Costo Bodega cambien tanto `$` como `% de Venta Neta` y `Eficiencia %`.
+ *   - [2026-12-02] Actualización del filtro de fechas al componente avanzado de Ventas (`components/sales/DateRangeFilter.tsx` con `maxDate` al último día cerrado, flechas `<`/`>`, vista dual desktop y modal full-screen móvil `100dvh`) + diseño 100% responsivo móvil (cabecera, KPIs 2 columnas, tarjetas nativas de productos vía `ExecutiveMobileProductCards` y tarjetas de sucursales sin scroll horizontal).
+ *   - [2026-12-01] Control de acceso y aislamiento estricto por rol (`ProtectedRoute` + `meta.accessScope`):
+ *     abierto a `admin`, `accounting`, `supervisor` (solo su zona de 3–4 sucursales en selector, KPIs, desglose y tabla comparativa)
+ *     y `manager` (bloqueado exclusivamente a su propia sucursal sin exponer otras tiendas).
  *   - [2026-12-01] Rediseño limpio y nativo SM TEG (cabecera blanca clara, controles 100% legibles y totales en tono claro sin bloques oscuros tipo IA).
  *   - [2026-12-01] Claridad de tramos multi-día (`· 2d`, `t0 → t1`) en fila maestra, aclaración de ventana en `Platillos Vendidos Relacionados`, y encabezado + resaltado de tienda activa en el panel comparativo de 15 tiendas.
  *   - [2026-12-01] Elevación de porcentajes de variación (`%`) para escaneo ejecutivo rápido:
@@ -33,6 +38,8 @@ import {
   ArrowRightLeft,
   Building2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   FileSpreadsheet,
   Info,
@@ -42,14 +49,18 @@ import {
   Search,
 } from 'lucide-react'
 import FoodCostNavigationTabs from '@/components/food-cost/FoodCostNavigationTabs'
+import DateRangeFilter, { type Period as SalesDatePeriod } from '@/components/sales/DateRangeFilter'
+import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import StoreTransferModal from '@/components/inventory/StoreTransferModal'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import ExecutiveMobileProductCards from '@/components/food-cost/ExecutiveMobileProductCards'
 import {
   ExecutiveDishesPanel,
   ExecutiveStoresRankingPanel,
   StatusPill,
 } from '@/components/food-cost/ExecutiveDishesAndStoresPanels'
 import { useLanguage } from '@/lib/i18n'
+import { formatIsoToUsDate, formatIsoToUsShort } from '@/lib/us-date-format'
 import type {
   ExecutiveProductCategory,
   ExecutiveProductComparisonRow,
@@ -248,9 +259,24 @@ function escapeCsvCell(raw: unknown): string {
   return safe
 }
 
-export default function ExecutiveTheoreticalVsPhysicalPage() {
+const TVF_ALLOWED_PAGE_ROLES = [
+  'admin',
+  'administrador',
+  'accounting',
+  'contador',
+  'supervisor',
+  'manager',
+  'gerente',
+  'general_manager',
+]
+
+function ExecutiveTheoreticalVsPhysicalContent() {
   const { t, language } = useLanguage()
+  const { user: authUser, loading: authLoading } = useAuth()
   const isEn = language === 'en'
+  const authRole = String(authUser?.role || '').trim().toLowerCase()
+  const isAuthManager = authRole === 'manager' || authRole === 'gerente' || authRole === 'general_manager'
+  const isAuthSupervisor = authRole === 'supervisor'
 
   const rawClosedYesterday = useMemo(() => computeClosedBusinessDateLA(1), [])
   const isYesterdaySaturday = useMemo(
@@ -264,12 +290,13 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
   const defaultStart = defaultEnd
 
   const [storeId, setStoreId] = useState<string>('all')
+  const [readyToFetch, setReadyToFetch] = useState<boolean>(false)
   const [showTransferModal, setShowTransferModal] = useState<boolean>(false)
   const [startDate, setStartDate] = useState<string>(defaultStart)
   const [endDate, setEndDate] = useState<string>(defaultEnd)
-  const [draftStartDate, setDraftStartDate] = useState<string>(defaultStart)
-  const [draftEndDate, setDraftEndDate] = useState<string>(defaultEnd)
-  const [activePreset, setActivePreset] = useState<'1d' | '7d' | '14d' | '30d' | 'custom'>('1d')
+  const [period, setPeriod] = useState<SalesDatePeriod>(() =>
+    isYesterdaySaturday ? 'custom' : 'yesterday'
+  )
   const [costMode, setCostMode] = useState<'store' | 'bodega'>('store')
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExecutiveProductCategory>('all')
@@ -282,32 +309,55 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const initializedFromUrl = useRef(false)
+  const skipNextFetchStoreRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (initializedFromUrl.current || typeof window === 'undefined') return
+    if (authLoading || initializedFromUrl.current || typeof window === 'undefined') return
     initializedFromUrl.current = true
     const sp = new URLSearchParams(window.location.search)
     const urlStore = sp.get('storeId') || sp.get('store')
     const urlStart = sp.get('startDate')
     const urlEnd = sp.get('endDate')
-    if (urlStore) setStoreId(urlStore)
-    if (urlStart && /^\d{4}-\d{2}-\d{2}$/.test(urlStart) && urlEnd && /^\d{4}-\d{2}-\d{2}$/.test(urlEnd) && urlStart <= urlEnd) {
-      const sMs = new Date(`${urlStart}T12:00:00Z`).getTime()
-      const eMs = new Date(`${urlEnd}T12:00:00Z`).getTime()
-      const spanDays = Math.round((eMs - sMs) / 86_400_000) + 1
-      const maxDays = (urlStore || 'all').toLowerCase() === 'all' ? 35 : 65
-      const safeStart = spanDays > maxDays ? shiftIsoDate(urlEnd, -(maxDays - 1)) : urlStart
-      setStartDate(safeStart)
-      setEndDate(urlEnd)
-      setDraftStartDate(safeStart)
-      setDraftEndDate(urlEnd)
-      if (urlEnd === defaultEnd && safeStart === defaultEnd) setActivePreset('1d')
-      else if (urlEnd === defaultEnd && safeStart === shiftIsoDate(defaultEnd, -6)) setActivePreset('7d')
-      else if (urlEnd === defaultEnd && safeStart === shiftIsoDate(defaultEnd, -13)) setActivePreset('14d')
-      else if (urlEnd === defaultEnd && safeStart === shiftIsoDate(defaultEnd, -29)) setActivePreset('30d')
-      else setActivePreset('custom')
+    const urlPeriod = sp.get('period')
+
+    const userStoreIdStr =
+      authUser?.store_id !== null && authUser?.store_id !== undefined && String(authUser.store_id).trim() !== ''
+        ? String(authUser.store_id).trim()
+        : null
+    const hasMultiStoreScope = Array.isArray(authUser?.store_scope) && authUser.store_scope.length > 1
+
+    let resolvedInitialStore = urlStore || 'all'
+    if (isAuthManager && !hasMultiStoreScope && userStoreIdStr) {
+      // Gerente de 1 sucursal: iniciar directamente en su propia tienda para evitar error 403 por links antiguos o "all"
+      resolvedInitialStore = userStoreIdStr
     }
-  }, [defaultEnd])
+    setStoreId(resolvedInitialStore)
+
+    if (urlStart && /^\d{4}-\d{2}-\d{2}$/.test(urlStart) && urlEnd && /^\d{4}-\d{2}-\d{2}$/.test(urlEnd) && urlStart <= urlEnd) {
+      const clampedEnd = urlEnd > rawClosedYesterday ? rawClosedYesterday : urlEnd
+      const safeRawStart = urlStart > clampedEnd ? clampedEnd : urlStart
+      const sMs = new Date(`${safeRawStart}T12:00:00Z`).getTime()
+      const eMs = new Date(`${clampedEnd}T12:00:00Z`).getTime()
+      const spanDays = Math.round((eMs - sMs) / 86_400_000) + 1
+      const maxDays = resolvedInitialStore.toLowerCase() === 'all' ? 35 : 65
+      const safeStart = spanDays > maxDays ? shiftIsoDate(clampedEnd, -(maxDays - 1)) : safeRawStart
+      setStartDate(safeStart)
+      setEndDate(clampedEnd)
+      if (
+        urlPeriod &&
+        ['yesterday', 'week', 'last_week', 'last_7', 'month', 'last_month', 'custom'].includes(urlPeriod)
+      ) {
+        setPeriod(urlPeriod as SalesDatePeriod)
+      } else if (clampedEnd === rawClosedYesterday && safeStart === rawClosedYesterday) {
+        setPeriod('yesterday')
+      } else if (clampedEnd === rawClosedYesterday && safeStart === shiftIsoDate(rawClosedYesterday, -6)) {
+        setPeriod('last_7')
+      } else {
+        setPeriod('custom')
+      }
+    }
+    setReadyToFetch(true)
+  }, [authLoading, authUser, isAuthManager, rawClosedYesterday])
 
   const loadReport = useCallback(async (targetStore: string, sDate: string, eDate: string) => {
     if (abortRef.current) abortRef.current.abort()
@@ -322,15 +372,27 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
         startDate: sDate,
         endDate: eDate,
       })
+      const headers: Record<string, string> = {}
+      if (typeof window !== 'undefined') {
+        const token = window.localStorage.getItem('teg_token')
+        if (token) headers['Authorization'] = `Bearer ${token}`
+      }
       const res = await fetch(`/api/food-cost/teorico-vs-fisico?${qs.toString()}`, {
         signal: ctrl.signal,
         cache: 'no-store',
+        credentials: 'include',
+        headers,
       })
       const json = await res.json().catch(() => null)
       if (!res.ok || !json) {
         throw new Error(json?.error || `HTTP ${res.status}`)
       }
-      setReport(json as ExecutiveTheoreticalVsPhysicalReport)
+      const parsed = json as ExecutiveTheoreticalVsPhysicalReport
+      setReport(parsed)
+      if (parsed?.meta?.storeId && parsed.meta.storeId !== targetStore) {
+        skipNextFetchStoreRef.current = parsed.meta.storeId
+        setStoreId(parsed.meta.storeId)
+      }
     } catch (err: any) {
       if (err?.name === 'AbortError') return
       setErrorMsg(err?.message || 'Error')
@@ -342,23 +404,81 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
   }, [])
 
   useEffect(() => {
+    if (!readyToFetch) return
+    if (skipNextFetchStoreRef.current && skipNextFetchStoreRef.current === storeId) {
+      skipNextFetchStoreRef.current = null
+      return
+    }
     loadReport(storeId, startDate, endDate)
     return () => {
       if (abortRef.current) abortRef.current.abort()
     }
-  }, [storeId, startDate, endDate, loadReport])
+  }, [readyToFetch, storeId, startDate, endDate, loadReport])
 
-  const applyPreset = (preset: '1d' | '7d' | '14d' | '30d') => {
-    const rawEnd = computeClosedBusinessDateLA(1)
-    const end =
-      new Date(`${rawEnd}T12:00:00Z`).getUTCDay() === 6 ? shiftIsoDate(rawEnd, -1) : rawEnd
+  const maxAllowedDays = storeId.toLowerCase() === 'all' ? 35 : 65
+
+  const handleDateRangeChange = (nextPeriod: SalesDatePeriod | string, nextStart: string, nextEnd: string) => {
+    if (!nextStart || !nextEnd || nextStart > nextEnd) return
+    const clampedEnd = nextEnd > rawClosedYesterday ? rawClosedYesterday : nextEnd
+    const clampedStart = nextStart > clampedEnd ? clampedEnd : nextStart
+    const sMs = new Date(`${clampedStart}T12:00:00Z`).getTime()
+    const eMs = new Date(`${clampedEnd}T12:00:00Z`).getTime()
+    const spanDays = Math.round((eMs - sMs) / 86_400_000) + 1
+    if (spanDays > maxAllowedDays) {
+      setErrorMsg(t('food_cost.max_range_exceeded').replace('{max}', String(maxAllowedDays)))
+      return
+    }
+    setErrorMsg(null)
+    setPeriod(nextPeriod as SalesDatePeriod)
+    setStartDate(clampedStart)
+    setEndDate(clampedEnd)
+  }
+
+  const handleShiftDateWindow = (direction: -1 | 1) => {
+    const sMs = new Date(`${startDate}T12:00:00Z`).getTime()
+    const eMs = new Date(`${endDate}T12:00:00Z`).getTime()
+    const spanDays = Math.max(1, Math.round((eMs - sMs) / 86_400_000) + 1)
+    const step = spanDays === 1 ? direction : direction * spanDays
+    let nextStart = shiftIsoDate(startDate, step)
+    let nextEnd = shiftIsoDate(endDate, step)
+    if (nextEnd > rawClosedYesterday) {
+      nextEnd = rawClosedYesterday
+      nextStart = shiftIsoDate(nextEnd, -(spanDays - 1))
+    }
+    if (nextStart === startDate && nextEnd === endDate) return
+    setErrorMsg(null)
+    setPeriod(nextStart === rawClosedYesterday && nextEnd === rawClosedYesterday ? 'yesterday' : 'custom')
+    setStartDate(nextStart)
+    setEndDate(nextEnd)
+  }
+
+  const isAtLatestClosedDay = endDate >= rawClosedYesterday
+
+  const activeQuickPreset: '1d' | '7d' | '14d' | '30d' | null =
+    endDate === defaultEnd && startDate === defaultEnd
+      ? '1d'
+      : endDate === defaultEnd && startDate === shiftIsoDate(defaultEnd, -6)
+        ? '7d'
+        : endDate === defaultEnd && startDate === shiftIsoDate(defaultEnd, -13)
+          ? '14d'
+          : endDate === defaultEnd && startDate === shiftIsoDate(defaultEnd, -29)
+            ? '30d'
+            : null
+
+  const applyQuickPreset = (preset: '1d' | '7d' | '14d' | '30d') => {
+    const end = defaultEnd
     const delta = preset === '1d' ? 0 : preset === '7d' ? -6 : preset === '14d' ? -13 : -29
     const start = shiftIsoDate(end, delta)
-    setActivePreset(preset)
-    setDraftStartDate(start)
-    setDraftEndDate(end)
+    setErrorMsg(null)
     setStartDate(start)
     setEndDate(end)
+    setPeriod(
+      preset === '1d' && end === rawClosedYesterday
+        ? 'yesterday'
+        : preset === '7d' && end === rawClosedYesterday
+          ? 'last_7'
+          : 'custom'
+    )
   }
 
   const handleStoreChange = (nextStoreId: string) => {
@@ -370,25 +490,9 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
       if (spanDays > 35) {
         const clampedStart = shiftIsoDate(endDate, -34)
         setStartDate(clampedStart)
-        setDraftStartDate(clampedStart)
+        setPeriod('custom')
       }
     }
-  }
-
-  const handleApplyCustomDates = () => {
-    if (!draftStartDate || !draftEndDate || draftStartDate > draftEndDate) return
-    const sMs = new Date(`${draftStartDate}T12:00:00Z`).getTime()
-    const eMs = new Date(`${draftEndDate}T12:00:00Z`).getTime()
-    const spanDays = Math.round((eMs - sMs) / 86_400_000) + 1
-    const maxDays = storeId.toLowerCase() === 'all' ? 35 : 65
-    if (spanDays > maxDays) {
-      setErrorMsg(t('food_cost.max_range_exceeded').replace('{max}', String(maxDays)))
-      return
-    }
-    setErrorMsg(null)
-    setActivePreset('custom')
-    setStartDate(draftStartDate)
-    setEndDate(draftEndDate)
   }
 
   const toggleExpandProduct = (itemId: string) => {
@@ -511,8 +615,8 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
       const translatedStatus = t(`tvf.status_${r.status}`)
       const row = [
         report.meta.storeName,
-        report.meta.startDate,
-        report.meta.endDate,
+        formatIsoToUsDate(report.meta.startDate),
+        formatIsoToUsDate(report.meta.endDate),
         r.sku,
         r.name,
         translatedCategory,
@@ -557,6 +661,11 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
   const primaryPhysCost = kpis ? (costMode === 'store' ? kpis.physicalCostStoreUsd : kpis.physicalCostBodegaUsd) : 0
   const primaryDiffCost = kpis ? (costMode === 'store' ? kpis.varianceCostStoreUsd : kpis.varianceCostBodegaUsd) : 0
   const secondaryDiffCost = kpis ? (costMode === 'store' ? kpis.varianceCostBodegaUsd : kpis.varianceCostStoreUsd) : 0
+  const primaryTheoPctOfSales = kpis ? (costMode === 'store' ? kpis.theoPctOfSales : kpis.theoPctOfSalesBodega) : 0
+  const primaryPhysPctOfSales = kpis ? (costMode === 'store' ? kpis.physicalPctOfSales : kpis.physicalPctOfSalesBodega) : 0
+  const primaryOverallEfficiencyPct = kpis
+    ? (costMode === 'store' ? kpis.overallEfficiencyPct : kpis.overallEfficiencyPctBodega)
+    : null
   const primaryDiffPct = kpis ? computeSafeDiffPct(primaryTheoCost, primaryPhysCost) : null
   const meatsDiffPct = kpis
     ? computeSafeDiffPct(kpis.meatsSummary.theoRawLbs, kpis.meatsSummary.physicalRawLbs)
@@ -575,7 +684,11 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
     activeThresholds
   )
   const meatsDiffStatus = evaluateTvfStatusByPct(
-    { hasMeasuredSpan: meatsDiffPct !== null, diffPct: meatsDiffPct },
+    {
+      hasMeasuredSpan: meatsDiffPct !== null,
+      diffPct: meatsDiffPct,
+      diffUnits: kpis?.meatsSummary.diffBags ?? null,
+    },
     activeThresholds
   )
   const filteredTotalStatus = evaluateTvfStatusByPct(
@@ -584,6 +697,17 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
   )
   const isEndSundaySingleDay =
     startDate === endDate && new Date(`${endDate}T12:00:00Z`).getUTCDay() === 0
+
+  const accessScope: 'chain' | 'zone' | 'store' =
+    report?.meta?.accessScope ??
+    (isAuthManager ? 'store' : isAuthSupervisor ? 'zone' : 'chain')
+  const scopedStoresCount = report?.storesCatalog?.length ?? report?.meta?.allowedStoreCount ?? 0
+  const isSingleStoreLocked =
+    accessScope === 'store' || (report !== null && report.storesCatalog.length <= 1)
+  const allStoresOptionLabel =
+    accessScope === 'zone'
+      ? t('tvf.my_n_stores').replace('{n}', String(scopedStoresCount || ''))
+      : t('tvf.all_15_stores')
 
   const categoryTabs: Array<{ id: 'all' | ExecutiveProductCategory; labelKey: string }> = [
     { id: 'all', labelKey: 'tvf.cat_all' },
@@ -596,41 +720,42 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
   ]
 
   return (
-    <div className="max-w-[1600px] mx-auto px-3 sm:px-6 py-5 print:px-0 print:py-0">
+    <div className="max-w-[1600px] mx-auto px-2.5 sm:px-6 py-4 sm:py-5 print:px-0 print:py-0">
       <div className="print:hidden">
         <FoodCostNavigationTabs
           preserveParams={{
             startDate,
             endDate,
+            period,
             storeId,
           }}
         />
       </div>
 
       {/* CABECERA EJECUTIVA — Estilo nativo limpio SM TEG */}
-      <header className="mb-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-          <div className="flex items-start gap-3">
-            <span className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shrink-0 mt-0.5 print:hidden">
+      <header className="mb-4 sm:mb-5 space-y-3.5 sm:space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5 sm:gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
+            <span className="p-2 sm:p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shrink-0 mt-0.5 print:hidden">
               <Scale className="w-5 h-5" />
             </span>
-            <div>
-              <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-snug">
                 {t('tvf.title')}
               </h1>
-              <p className="text-xs md:text-sm text-slate-500 dark:text-slate-400 mt-0.5 max-w-4xl">
+              <p className="text-xs md:text-sm text-slate-500 dark:text-slate-400 mt-0.5 max-w-4xl leading-relaxed">
                 {t('tvf.subtitle')}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0 print:hidden">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 print:hidden">
             {/* Selector Costo Tienda vs Bodega */}
-            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700">
+            <div className="col-span-2 sm:col-span-1 inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700">
               <button
                 type="button"
                 onClick={() => setCostMode('store')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                   costMode === 'store'
                     ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-2xs border border-slate-200 dark:border-slate-700'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -641,7 +766,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               <button
                 type="button"
                 onClick={() => setCostMode('bodega')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                   costMode === 'bodega'
                     ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-2xs border border-slate-200 dark:border-slate-700'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -654,58 +779,79 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
             <button
               type="button"
               onClick={() => setShowTransferModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
             >
-              <ArrowRightLeft className="w-4 h-4 text-red-600 dark:text-red-400" />
-              <span>{t('food_cost.store_transfers.quick_tvf_btn')}</span>
+              <ArrowRightLeft className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+              <span className="truncate">{t('food_cost.store_transfers.quick_tvf_btn')}</span>
             </button>
 
             <button
               type="button"
               onClick={handleExportCsv}
               disabled={!report || loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>{t('tvf.export_csv_btn')}</span>
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">{t('tvf.export_csv_btn')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => window.print()}
               disabled={!report || loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
             >
-              <Printer className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-              <span>{t('tvf.print_pdf_btn')}</span>
+              <Printer className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+              <span className="truncate">{t('tvf.print_pdf_btn')}</span>
             </button>
           </div>
         </div>
 
-        {/* BARRA DE FILTROS CLARA Y LEGIBLE */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs flex flex-wrap items-end gap-3 print:hidden">
-          <div className="min-w-[240px] flex-1 sm:flex-initial">
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
-              {t('tvf.store_label')}
-            </label>
+        {/* BARRA DE FILTROS CLARA CON FILTROS RÁPIDOS + CALENDARIO AVANZADO DE VENTAS */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 shadow-2xs flex flex-col lg:flex-row lg:flex-wrap lg:items-end gap-3 print:hidden">
+          <div className="w-full lg:w-auto lg:min-w-[260px]">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                {t('tvf.store_label')}
+              </label>
+              {accessScope === 'store' && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                  {t('tvf.assigned_store_only_badge')}
+                </span>
+              )}
+              {accessScope === 'zone' && scopedStoresCount > 0 && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                  {t('tvf.assigned_zone_badge').replace('{n}', String(scopedStoresCount))}
+                </span>
+              )}
+            </div>
             <div className="relative">
               <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <select
-                value={storeId}
-                onChange={(e) => handleStoreChange(e.target.value)}
-                className="w-full pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                value={isSingleStoreLocked && report?.storesCatalog?.[0] ? String(report.storesCatalog[0].id) : storeId}
+                disabled={isSingleStoreLocked}
+                onChange={(e) => {
+                  if (!isSingleStoreLocked) handleStoreChange(e.target.value)
+                }}
+                className={`w-full pl-9 pr-8 py-2.5 lg:py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base lg:text-xs font-bold focus:outline-none focus:ring-2 focus:ring-red-500 ${
+                  isSingleStoreLocked ? 'opacity-90 cursor-default' : 'cursor-pointer'
+                }`}
               >
-                <option value="all">{t('tvf.all_15_stores')}</option>
+                {!isSingleStoreLocked && <option value="all">{allStoresOptionLabel}</option>}
                 {(report?.storesCatalog || []).map((st) => (
                   <option key={st.id} value={String(st.id)}>
                     {st.name}
                   </option>
                 ))}
+                {isSingleStoreLocked && (!report?.storesCatalog || report.storesCatalog.length === 0) && (
+                  <option value={storeId}>{report?.meta?.storeName || t('tvf.assigned_store_only_badge')}</option>
+                )}
               </select>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          {/* Filtros rápidos 1 clic (Ayer 1D / 7 Días / 14 Días / 30 Días) */}
+          <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
             {(['1d', '7d', '14d', '30d'] as const).map((preset) => {
               const labelKey =
                 preset === '1d'
@@ -719,9 +865,9 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                 <button
                   key={preset}
                   type="button"
-                  onClick={() => applyPreset(preset)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                    activePreset === preset
+                  onClick={() => applyQuickPreset(preset)}
+                  className={`px-1.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap text-center cursor-pointer ${
+                    activeQuickPreset === preset
                       ? 'bg-red-600 text-white shadow-2xs'
                       : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
                   }`}
@@ -732,39 +878,54 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
             })}
           </div>
 
-          <div className="flex flex-wrap items-end gap-2">
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
-                {t('tvf.from_label')}
-              </label>
-              <input
-                type="date"
-                value={draftStartDate}
-                max={rawClosedYesterday}
-                onChange={(e) => setDraftStartDate(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-red-500"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
-                {t('tvf.to_label')}
-              </label>
-              <input
-                type="date"
-                value={draftEndDate}
-                max={rawClosedYesterday}
-                onChange={(e) => setDraftEndDate(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-red-500"
-              />
-            </div>
+          {/* Calendario Avanzado (mismo componente de /ventas) + flechas día anterior / siguiente + Analizar */}
+          <div className="flex items-center gap-1.5 w-full lg:w-auto">
             <button
               type="button"
-              onClick={handleApplyCustomDates}
+              onClick={() => handleShiftDateWindow(-1)}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+              title={t('sales.prev_day')}
+              aria-label={t('sales.prev_day')}
+              className="p-2.5 lg:p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{t('tvf.analyze_btn')}</span>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="flex-1 lg:flex-initial min-w-0">
+              <DateRangeFilter
+                period={period}
+                startDate={startDate}
+                endDate={endDate}
+                maxDate={rawClosedYesterday}
+                maxDays={maxAllowedDays}
+                hiddenPresets={['today', 'quarter']}
+                align="right"
+                fullWidthMobile
+                onChange={handleDateRangeChange}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleShiftDateWindow(1)}
+              disabled={loading || isAtLatestClosedDay}
+              title={t('sales.next_day')}
+              aria-label={t('sales.next_day')}
+              className="p-2.5 lg:p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-35 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => loadReport(storeId, startDate, endDate)}
+              disabled={loading}
+              title={t('tvf.analyze_btn')}
+              aria-label={t('tvf.analyze_btn')}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-4 py-2.5 lg:py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold shadow-2xs transition-colors shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 shrink-0 ${loading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{t('tvf.analyze_btn')}</span>
             </button>
           </div>
         </div>
@@ -819,55 +980,55 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
       {report && kpis && (
         <>
           {/* 6 TARJETAS EJECUTIVAS KPI */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3.5 mb-6">
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 sm:gap-3.5 mb-5 sm:mb-6">
             {/* KPI 1: Venta Neta y Platillos */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
-              <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 shadow-sm min-w-0">
+              <div className="text-[10px] sm:text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400 truncate">
                 {t('tvf.kpi_sales_title')}
               </div>
-              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+              <div className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
                 {fmtUsd(report.meta.netSalesUsd, 0)}
               </div>
-              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-1">
+              <div className="text-[10px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-1 leading-snug">
                 {report.meta.orderCount.toLocaleString('en-US')} {t('tvf.orders_count_fmt')} ·{' '}
                 <strong>{kpis.totalFoodUnitsSold.toLocaleString('en-US')}</strong> {t('tvf.units_served_word')}
               </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 truncate">
                 🌮 {kpis.tacosTotalSold.toLocaleString('en-US')} · 🌯 {kpis.burritosTotalSold.toLocaleString('en-US')} · 🥖 {kpis.tortasTotalSold.toLocaleString('en-US')}
               </div>
             </div>
 
             {/* KPI 2: Gasto Teórico */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
-              <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 shadow-sm min-w-0">
+              <div className="text-[10px] sm:text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400 truncate">
                 {t('tvf.kpi_theo_title')}
               </div>
-              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
+              <div className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
                 {fmtUsd(primaryTheoCost, 0)}
               </div>
-              <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mt-1">
-                {Number.isFinite(kpis.theoPctOfSales) ? kpis.theoPctOfSales.toFixed(1) : '0.0'}% {t('tvf.of_net_sales')}
+              <div className="text-[10px] sm:text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mt-1">
+                {Number.isFinite(primaryTheoPctOfSales) ? primaryTheoPctOfSales.toFixed(1) : '0.0'}% {t('tvf.of_net_sales')}
               </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{t('tvf.kpi_theo_sub')}</div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">{t('tvf.kpi_theo_sub')}</div>
             </div>
 
             {/* KPI 3: Gasto Físico Real */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
-              <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 shadow-sm min-w-0">
+              <div className="text-[10px] sm:text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400 truncate">
                 {t('tvf.kpi_phys_title')}
               </div>
-              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
+              <div className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
                 {fmtUsd(primaryPhysCost, 0)}
               </div>
-              <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mt-1">
-                {Number.isFinite(kpis.physicalPctOfSales) ? kpis.physicalPctOfSales.toFixed(1) : '0.0'}% {t('tvf.of_net_sales')}
+              <div className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 mt-1">
+                {Number.isFinite(primaryPhysPctOfSales) ? primaryPhysPctOfSales.toFixed(1) : '0.0'}% {t('tvf.of_net_sales')}
               </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{t('tvf.kpi_phys_sub')}</div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">{t('tvf.kpi_phys_sub')}</div>
             </div>
 
             {/* KPI 4: Diferencia en Dinero */}
             <div
-              className={`rounded-2xl border p-4 shadow-sm ${
+              className={`rounded-2xl border p-3 sm:p-4 shadow-sm min-w-0 ${
                 primaryDiffStatus === 'critical'
                   ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-300 dark:border-rose-800'
                   : primaryDiffStatus === 'warning'
@@ -877,12 +1038,12 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                       : 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800'
               }`}
             >
-              <div className="text-[11px] font-extrabold uppercase text-slate-700 dark:text-slate-200">
+              <div className="text-[10px] sm:text-[11px] font-extrabold uppercase text-slate-700 dark:text-slate-200 truncate">
                 {t('tvf.kpi_diff_cost_title')}
               </div>
-              <div className="flex items-center justify-between gap-2 flex-wrap mt-1">
+              <div className="flex items-center justify-between gap-1.5 flex-wrap mt-1">
                 <div
-                  className={`text-2xl font-black tabular-nums ${
+                  className={`text-lg sm:text-2xl font-black tabular-nums ${
                     primaryDiffStatus === 'critical'
                       ? 'text-rose-700 dark:text-rose-400'
                       : primaryDiffStatus === 'warning'
@@ -899,28 +1060,28 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                   status={primaryDiffStatus}
                   thresholds={activeThresholds}
                   titleNoBaseline={t('tvf.pct_no_baseline_tooltip')}
-                  size="md"
+                  size="sm"
                 />
               </div>
-              <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mt-1 tabular-nums">
+              <div className="text-[10px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-300 mt-1 tabular-nums truncate">
                 {costMode === 'store' ? t('tvf.bodega_cost_prefix') : t('tvf.store_cost_prefix')}{' '}
                 {fmtSignedUsd(secondaryDiffCost, 0)}
               </div>
-              <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 mt-1">
+              <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300 mt-1 truncate">
                 {t('tvf.kpi_efficiency_label')}:{' '}
-                {kpis.overallEfficiencyPct !== null && Number.isFinite(kpis.overallEfficiencyPct)
-                  ? `${kpis.overallEfficiencyPct.toFixed(1)}%`
+                {primaryOverallEfficiencyPct !== null && Number.isFinite(primaryOverallEfficiencyPct)
+                  ? `${primaryOverallEfficiencyPct.toFixed(1)}%`
                   : '—'}
               </div>
             </div>
 
             {/* KPI 5: Balance de las 8 Carnes */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
-              <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 shadow-sm min-w-0">
+              <div className="text-[10px] sm:text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400 truncate">
                 {t('tvf.kpi_meats_title')}
               </div>
-              <div className="flex items-center justify-between gap-2 flex-wrap mt-1">
-                <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums">
+              <div className="flex items-center justify-between gap-1.5 flex-wrap mt-1">
+                <div className="text-sm sm:text-lg font-black text-slate-900 dark:text-white tabular-nums leading-tight">
                   {fmtSignedNum(kpis.meatsSummary.diffRawLbs, 0)} {t('tvf.lbs_short')} (
                   {fmtSignedNum(kpis.meatsSummary.diffBags, 1)} {t('tvf.bags_short')})
                 </div>
@@ -932,7 +1093,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                   size="sm"
                 />
               </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 tabular-nums">
+              <div className="text-[10px] sm:text-[11px] text-slate-600 dark:text-slate-300 mt-1 tabular-nums leading-snug">
                 {t('tvf.card_pos_short')}{' '}
                 <strong>
                   {Math.round(kpis.meatsSummary.theoRawLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
@@ -943,7 +1104,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                 </strong>
               </div>
               <div
-                className={`text-[10px] font-bold mt-1 tabular-nums ${
+                className={`text-[10px] font-bold mt-1 tabular-nums leading-snug ${
                   meatsDiffStatus === 'critical'
                     ? 'text-rose-700 dark:text-rose-300'
                     : meatsDiffStatus === 'warning'
@@ -964,17 +1125,17 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
             </div>
 
             {/* KPI 6: Cobertura Física Auditada */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
-              <div className="text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 shadow-sm min-w-0">
+              <div className="text-[10px] sm:text-[11px] font-extrabold uppercase text-slate-500 dark:text-slate-400 truncate">
                 {t('tvf.kpi_coverage_title')}
               </div>
-              <div className="flex items-center justify-between gap-2 mt-1">
-                <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+              <div className="flex items-center justify-between gap-1.5 mt-1">
+                <div className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white tabular-nums">
                   {report.meta.measuredStoresCount} / {report.meta.totalActiveStoresCount}
                 </div>
                 {coveragePct !== null && (
                   <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-black border tabular-nums ${
+                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] sm:text-xs font-black border tabular-nums ${
                       coveragePct >= 90
                         ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/75 dark:text-emerald-300 dark:border-emerald-800'
                         : coveragePct >= 60
@@ -986,7 +1147,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                   </span>
                 )}
               </div>
-              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-1">
+              <div className="text-[10px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-1">
                 {t('tvf.kpi_coverage_stores')}
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
@@ -999,12 +1160,12 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
           <ExecutiveDishesPanel dishFamilies={report.dishFamilies} />
 
           {/* SECCIÓN 2: MATRIZ MAESTRA DE PRODUCTOS E INSUMOS (TEÓRICO VS FÍSICO) */}
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden mb-6 print:shadow-none print:border-slate-300">
-            <div className="p-5 border-b border-slate-200 dark:border-slate-800">
+          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden mb-5 sm:mb-6 print:shadow-none print:border-slate-300">
+            <div className="p-3.5 sm:p-5 border-b border-slate-200 dark:border-slate-800">
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                 <div>
-                  <h2 className="text-base md:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
-                    <Scale className="w-5 h-5 text-red-600" />
+                  <h2 className="text-sm sm:text-base md:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
+                    <Scale className="w-4 h-4 sm:w-5 sm:h-5 text-red-600 shrink-0" />
                     <span>{t('tvf.sec_products_title')}</span>
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -1013,18 +1174,18 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                 </div>
 
                 {/* Buscador + filtro de solo variaciones relevantes */}
-                <div className="flex flex-wrap items-center gap-2.5 print:hidden">
-                  <div className="relative min-w-[240px]">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5 print:hidden">
+                  <div className="relative w-full sm:w-auto sm:min-w-[240px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder={t('tvf.search_placeholder')}
-                      className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500"
+                      className="w-full pl-9 pr-3 py-2 sm:py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500"
                     />
                   </div>
-                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <label className="inline-flex items-center gap-2 px-3 py-2 sm:py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={onlySignificantVariances}
@@ -1037,7 +1198,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               </div>
 
               {/* Leyenda transparente del margen de estatus activo */}
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-bold text-slate-600 dark:text-slate-300">
                 <span className="text-slate-500 dark:text-slate-400">{t('tvf.thresholds_label')}</span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800 tabular-nums">
                   {t('tvf.status_ok')}:{' '}
@@ -1057,19 +1218,19 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                   {t('tvf.status_critical')}:{' '}
                   {t('tvf.threshold_critical_range').replaceAll('{crit}', activeThresholds.criticalExcessPct.toFixed(1))}
                 </span>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-300 dark:bg-purple-950/70 dark:text-purple-200 dark:border-purple-700 tabular-nums">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl sm:rounded-full bg-purple-100 text-purple-900 border border-purple-300 dark:bg-purple-950/70 dark:text-purple-200 dark:border-purple-700 tabular-nums">
                   {t('tvf.status_negative_consumption')}: {t('tvf.threshold_negative_range')}
                 </span>
               </div>
 
-              {/* Pestañas de Categoría */}
-              <div className="flex flex-wrap items-center gap-1.5 mt-3 print:hidden">
+              {/* Pestañas de Categoría (deslizables en móvil) */}
+              <div className="flex items-center gap-1.5 mt-3 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0 print:hidden">
                 {categoryTabs.map((ct) => (
                   <button
                     key={ct.id}
                     type="button"
                     onClick={() => setCategoryFilter(ct.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       categoryFilter === ct.id
                         ? 'bg-red-600 text-white shadow'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -1081,7 +1242,36 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            {/* VISTA MÓVIL NATIVA EN TARJETAS (CERO SCROLL HORIZONTAL) */}
+            <ExecutiveMobileProductCards
+              products={filteredProducts}
+              costMode={costMode}
+              windowDays={report.meta.windowDays}
+              storeNumericId={report.meta.storeNumericId}
+              storeName={report.meta.storeName}
+              accessScope={accessScope}
+              isSingleStoreLocked={isSingleStoreLocked}
+              activeThresholds={activeThresholds}
+              expandedProductIds={expandedProductIds}
+              onToggleExpand={toggleExpandProduct}
+              onSelectStore={(id) => {
+                handleStoreChange(id)
+                if (typeof window !== 'undefined') {
+                  window.scrollTo({ top: 0, behavior: 'smooth' })
+                }
+              }}
+              totals={{
+                measuredCount: filteredTotals.measuredCount,
+                theo: filteredTotalTheo,
+                phys: filteredTotalPhys,
+                diff: filteredTotalDiff,
+                diffSecondary: costMode === 'store' ? filteredTotals.diffBodega : filteredTotals.diffStore,
+                diffPct: filteredTotalDiffPct,
+                status: filteredTotalStatus,
+              }}
+            />
+
+            <div className="hidden md:block print:block overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-[11px] font-extrabold uppercase text-slate-600 dark:text-slate-300">
@@ -1130,8 +1320,8 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                     const spanTooltip =
                       hasSpanMismatch && r.anchorStart && r.anchorEnd
                         ? t('tvf.span_mismatch_tooltip')
-                            .replace('{t0}', r.anchorStart)
-                            .replace('{t1}', r.anchorEnd)
+                            .replace('{t0}', formatIsoToUsDate(r.anchorStart))
+                            .replace('{t1}', formatIsoToUsDate(r.anchorEnd))
                             .replace('{span}', spanDaysLabel)
                             .replace('{window}', String(report.meta.windowDays))
                         : undefined
@@ -1173,7 +1363,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                                   · {spanDaysLabel}
                                   {t('tvf.days_span_short')}
                                   {r.anchorStart && r.anchorEnd
-                                    ? ` (${r.anchorStart.slice(5)} → ${r.anchorEnd.slice(5)})`
+                                    ? ` (${formatIsoToUsShort(r.anchorStart)} → ${formatIsoToUsShort(r.anchorEnd)})`
                                     : ''}
                                 </span>
                               )}
@@ -1296,11 +1486,13 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                               <>
                                 <div
                                   className={`font-black ${
-                                    r.diffUnits > 0.5
+                                    r.status === 'critical'
                                       ? 'text-rose-600 dark:text-rose-400'
-                                      : r.diffUnits < -0.5
-                                        ? 'text-sky-600 dark:text-sky-400'
-                                        : 'text-emerald-600 dark:text-emerald-400'
+                                      : r.status === 'warning'
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : r.status === 'saving'
+                                          ? 'text-sky-600 dark:text-sky-400'
+                                          : 'text-emerald-600 dark:text-emerald-400'
                                   }`}
                                 >
                                   {fmtSignedNum(r.diffUnits, 1)}
@@ -1374,7 +1566,10 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                                 <div className="mb-3 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-300">
                                   <span className="inline-flex items-center gap-1.5">
                                     <Building2 className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                                    {t('tvf.chain_comparison_banner')
+                                    {(accessScope === 'zone'
+                                      ? t('tvf.zone_comparison_banner')
+                                      : t('tvf.chain_comparison_banner')
+                                    )
                                       .replace('{n}', String(r.perStoreBreakdown.length))
                                       .replace('{store}', report.meta.storeName)}
                                   </span>
@@ -1411,12 +1606,13 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                                     <div
                                       key={cell.storeId}
                                       onClick={() => {
+                                        if (isSingleStoreLocked) return
                                         handleStoreChange(String(cell.storeId))
                                         if (typeof window !== 'undefined') {
                                           window.scrollTo({ top: 0, behavior: 'smooth' })
                                         }
                                       }}
-                                      className={`cursor-pointer rounded-xl bg-white dark:bg-slate-900 border ${cardBorderAccent} p-3 transition-colors`}
+                                      className={`${isSingleStoreLocked ? '' : 'cursor-pointer '}rounded-xl bg-white dark:bg-slate-900 border ${cardBorderAccent} p-3 transition-colors`}
                                     >
                                       <div className="flex items-center justify-between gap-2">
                                         <div className="flex items-center gap-1.5 min-w-0">
@@ -1452,7 +1648,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                                             className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums"
                                             title={
                                               cell.t0 && cell.t1
-                                                ? `${cell.t0} → ${cell.t1} (${cell.spanDays}${t('tvf.days_span_short')})`
+                                                ? `${formatIsoToUsDate(cell.t0)} → ${formatIsoToUsDate(cell.t1)} (${cell.spanDays}${t('tvf.days_span_short')})`
                                                 : undefined
                                             }
                                           >
@@ -1500,7 +1696,7 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
                                             className="text-[10px] font-extrabold text-purple-800 dark:text-purple-300"
                                             title={
                                               cell.t0 && cell.t1
-                                                ? `${cell.t0} → ${cell.t1} (${cell.spanDays}${t('tvf.days_span_short')})`
+                                                ? `${formatIsoToUsDate(cell.t0)} → ${formatIsoToUsDate(cell.t1)} (${cell.spanDays}${t('tvf.days_span_short')})`
                                                 : undefined
                                             }
                                           >
@@ -1585,13 +1781,15 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
             </div>
           </section>
 
-          {/* SECCIÓN 3: COMPARATIVA EJECUTIVA DE LAS 15 SUCURSALES */}
+          {/* SECCIÓN 3: COMPARATIVA EJECUTIVA DE SUCURSALES (ACOTADA POR ALCANCE DEL USUARIO) */}
           <ExecutiveStoresRankingPanel
             storeRows={report.storeRows}
             costMode={costMode}
             selectedStoreId={storeId}
             statusThresholds={activeThresholds}
+            accessScope={accessScope}
             onSelectStore={(id) => {
+              if (isSingleStoreLocked) return
               handleStoreChange(id)
               if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' })
             }}
@@ -1602,9 +1800,19 @@ export default function ExecutiveTheoreticalVsPhysicalPage() {
       <StoreTransferModal
         isOpen={showTransferModal}
         onClose={() => setShowTransferModal(false)}
-        defaultStoreId={storeId !== 'all' ? Number(storeId) : null}
+        defaultStoreId={
+          report?.meta?.storeNumericId ?? (storeId !== 'all' && Number.isFinite(Number(storeId)) ? Number(storeId) : null)
+        }
         onTransfersUpdated={() => loadReport(storeId, startDate, endDate)}
       />
     </div>
+  )
+}
+
+export default function ExecutiveTheoreticalVsPhysicalPage() {
+  return (
+    <ProtectedRoute allowedRoles={TVF_ALLOWED_PAGE_ROLES}>
+      <ExecutiveTheoreticalVsPhysicalContent />
+    </ProtectedRoute>
   )
 }

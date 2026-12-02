@@ -56,6 +56,7 @@
  * - Gemini Tool Calls -> executeTool() -> Database Select/Upsert / Local Forecasting Engine / AI Breaks Engine -> Formatted Markdown String Response.
  * @notes Combines multi-year lookups and weather APIs dynamically to generate instant predictive insights inside the support chat. La recuperación histórica de tickets Toast 2026 se archiva localmente y comprimida por defecto, sin PII; los snapshots no representan por sí solos consumo real ni autorizan pedidos automáticos.
  *   Party Tray guidance: selected water flavor consumes the listed gallons plus one Galón Vacío each; absent water flavor in Party Trays and Gallon Agua/Agua Fresca uses same-store history (eight matching weekdays, then 28 recent days, then equal split); 20 oz salsa without color uses 10 oz Roja + 10 oz Verde, and with explicit color uses 20 oz of that color. 20 oz salsa also consumes RC478, 709DO, and currently ELTSBALA pending channel-specific bag validation; official Party Tray Guidelines unified across kitchen, recipes, website, AI Phone Receptionist, and POS (15-20: 6 lb meat, 3 lb rice/beans, 3 gal agua, 10/5 dz corn/flour [2/5 pk]; 20-25: 7.5 lb meat, 4 lb rice/beans, 4 gal agua, 15/7 dz [3/7 pk]; 25-30: 10 lb meat, 6 lb rice/beans, 5 gal agua, 20/9 dz [4/9 pk]; 30-40: 12 lb meat, 10 lb rice/beans, 6 gal agua, 25/12 dz [5/12 pk], using 358_9604BT 8-in flour tortillas); corn/flour split 50/50 when both are selected; 60 tortillas consume one RC478 + 709DO pair; Party Tray jalapeños are bulk; every tray uses three food-pan/lid pairs sized 1/3 (15-20), 1/2 (20-30), or full (30-40), 12PR cups, one EL1CS2G to group white cutlery, and DX900GE napkin packs of 250 each. Ticket packaging reads preserved Toast channel metadata (dining option, source and delivery service) rather than guessing from API labels.
+ * - [2026-12-02] P&L (`queryPnlConsolidatedTool`) y `storePerformanceAudit`: paginación `.range()` / keyset determinista (cero truncamiento a 1,000 filas y cero `SELECT *` en `store_operating_expenses`/`shared_brand_expenses`), salario mínimo CA `$20.00/hr`, guarda de cobertura de días en `food_cost_daily_cache` para Comida y Empaques (nunca dividir `N` días entre `M > N`), y Modo Corporativo Diferenciado (Decisión #4: carnes `~0.833×` / resto Bodega `0.90×` / empaque externo `1.00×`).
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -99,6 +100,8 @@ import {
   FOOD_COST_HEALTHY_MAX_PCT,
   FOOD_COST_WARNING_MAX_PCT,
   isInvalidFoodCostCacheRow,
+  isValidIsoDate,
+  resolveCachedFoodCostDollars,
 } from '@/lib/inventory/food-cost-sales-resolver'
 
 const clean = (name: string) => (name || '').replace(/^Tacos Gavilan\s+/i, '').trim()
@@ -527,13 +530,13 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'query_pnl_consolidated',
-    description: 'Query Comparative Store-by-Store Profit & Loss (P&L) and Consolidated Chain EBITDA with Bodega markup elimination toggle (store vs corporate mode: 0.90x applied strictly to Food Cost, never external Packaging). Shows Net Sales, Food Cost, Direct Labor, Prime Cost (Food + Direct Labor), Packaging & Disposables, Payroll Taxes & Benefits (12% est.), Operating Expenses, Shared Marketing, and EBITDA.',
+    description: 'Query Comparative Store-by-Store Profit & Loss (P&L) and Consolidated Chain EBITDA with differentiated Bodega markup elimination toggle (store vs corporate mode: ~0.833x on meats [50/60], 0.90x on other Bodega food, 1.00x on external Packaging — never discounting external packaging). Includes day-coverage projection guards on food_cost_daily_cache and $20.00/hr CA Fast Food min-wage fallback. Shows Net Sales, Food Cost, Direct Labor, Prime Cost (Food + Direct Labor), Packaging & Disposables, Payroll Taxes & Benefits (12% est.), Operating Expenses, Shared Marketing, and EBITDA.',
     parameters: {
       type: 'OBJECT',
       properties: {
         start_date: { type: 'STRING', description: 'Start date YYYY-MM-DD' },
         end_date: { type: 'STRING', description: 'End date YYYY-MM-DD' },
-        bodega_mode: { type: 'STRING', description: 'Mode: "corporate" (eliminates ~10% internal bodega markup on Food Cost only, default) or "store" (shows store cost as billed by Bodega)' },
+        bodega_mode: { type: 'STRING', description: 'Mode: "corporate" (eliminates differentiated internal Bodega markup: ~0.833x meats / 0.90x other Bodega food / 1.00x external packaging, default) or "store" (shows store transfer cost as billed by Bodega)' },
         store_name: { type: 'STRING', description: 'Optional store name filter (e.g. "Lynwood", "Central"). Omit for chain-wide P&L.' }
       },
       required: ['start_date', 'end_date']
@@ -2351,33 +2354,63 @@ async function analyzePerformance(args: any): Promise<string> {
   const { start_date, end_date } = args
   
   try {
-    const { data: salesData } = await supabaseAdmin
-      .from('sales_daily_cache')
-      .select('business_date, net_sales, labor_cost, order_count')
-      .eq('store_id', storeExtId)
-      .gte('business_date', start_date)
-      .lte('business_date', end_date)
-      .order('business_date', { ascending: true })
-      .limit(5000)
+    const AUDIT_PAGE_SIZE = 1000
+    const AUDIT_MAX_PAGES = 15
 
-    const { data: foodData } = await supabaseAdmin
-      .from('food_cost_daily_cache')
-      .select('business_date, food_cost, total_cost, packaging_cost, asada_raw_lbs, asada_cost, net_sales, cost_percentage')
-      .eq('store_id', storeExtId)
-      .gte('business_date', start_date)
-      .lte('business_date', end_date)
-      .order('business_date', { ascending: true })
-      .limit(5000)
+    const salesData: any[] = []
+    for (let page = 0; page < AUDIT_MAX_PAGES; page++) {
+      const from = page * AUDIT_PAGE_SIZE
+      const { data: batch, error } = await supabaseAdmin
+        .from('sales_daily_cache')
+        .select('id, business_date, net_sales, labor_cost, order_count')
+        .eq('store_id', storeExtId)
+        .gte('business_date', start_date)
+        .lte('business_date', end_date)
+        .order('business_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + AUDIT_PAGE_SIZE - 1)
+      if (error) throw error
+      if (!batch || batch.length === 0) break
+      salesData.push(...batch)
+      if (batch.length < AUDIT_PAGE_SIZE) break
+    }
 
-    const { data: violations } = await supabaseAdmin
-      .from('punch_violations')
-      .select('violation_type, business_date')
-      .eq('store_id', storeExtId)
-      .gte('business_date', start_date)
-      .lte('business_date', end_date)
-      .limit(5000)
+    const foodData: any[] = []
+    for (let page = 0; page < AUDIT_MAX_PAGES; page++) {
+      const from = page * AUDIT_PAGE_SIZE
+      const { data: batch, error } = await supabaseAdmin
+        .from('food_cost_daily_cache')
+        .select('id, business_date, food_cost, total_cost, packaging_cost, asada_raw_lbs, asada_cost, net_sales, cost_percentage')
+        .eq('store_id', storeExtId)
+        .gte('business_date', start_date)
+        .lte('business_date', end_date)
+        .order('business_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + AUDIT_PAGE_SIZE - 1)
+      if (error) throw error
+      if (!batch || batch.length === 0) break
+      foodData.push(...batch)
+      if (batch.length < AUDIT_PAGE_SIZE) break
+    }
 
-    if (!salesData?.length) {
+    const violations: any[] = []
+    for (let page = 0; page < AUDIT_MAX_PAGES; page++) {
+      const from = page * AUDIT_PAGE_SIZE
+      const { data: batch, error } = await supabaseAdmin
+        .from('punch_violations')
+        .select('id, violation_type, business_date')
+        .eq('store_id', storeExtId)
+        .gte('business_date', start_date)
+        .lte('business_date', end_date)
+        .order('id', { ascending: true })
+        .range(from, from + AUDIT_PAGE_SIZE - 1)
+      if (error) throw error
+      if (!batch || batch.length === 0) break
+      violations.push(...batch)
+      if (batch.length < AUDIT_PAGE_SIZE) break
+    }
+
+    if (!salesData.length) {
       return `No actual sales data found for ${storeName} from ${start_date} to ${end_date} to perform audit.`
     }
 
@@ -2397,21 +2430,27 @@ async function analyzePerformance(args: any): Promise<string> {
     let totalAsadaLbs = 0
     let totalAsadaCost = 0
     let fcSalesSum = 0
-    foodData?.forEach(f => {
-      const fc = Number(f.food_cost ?? f.total_cost) || 0
+    let pkgSalesSum = 0
+    foodData.forEach(f => {
+      const fc = resolveCachedFoodCostDollars(f)
       const fs = Number(f.net_sales) || 0
       if (isInvalidFoodCostCacheRow(fc, fs) || fc <= 0 || fs <= 0) return
       totalFoodCost += fc
-      totalPkgCost += Number(f.packaging_cost) || 0
+      const pkg = Math.max(0, Number(f.packaging_cost) || 0)
+      if (pkg >= fs * 0.005) {
+        totalPkgCost += pkg
+        pkgSalesSum += fs
+      }
       totalAsadaLbs += Number(f.asada_raw_lbs) || 0
       totalAsadaCost += Number(f.asada_cost) || ((Number(f.asada_raw_lbs) || 0) * 6.0)
       fcSalesSum += fs
     })
 
     const fcDenom = fcSalesSum > 0 ? fcSalesSum : totalSales
+    const pkgDenom = pkgSalesSum > 0 ? pkgSalesSum : fcDenom
     const actualLaborPct = totalSales > 0 ? (totalLabor / totalSales) * 100 : 0
     const actualFoodPct = fcDenom > 0 && totalFoodCost > 0 ? (totalFoodCost / fcDenom) * 100 : 0
-    const actualPkgPct = fcDenom > 0 && totalPkgCost > 0 ? (totalPkgCost / fcDenom) * 100 : 0
+    const actualPkgPct = pkgDenom > 0 && totalPkgCost > 0 ? (totalPkgCost / pkgDenom) * 100 : 0
     const primeCostPct = actualLaborPct + actualFoodPct
 
     const laborTarget = 21.5
@@ -3412,88 +3451,135 @@ async function checkSystemHealthTool(args: any): Promise<string> {
  */
 async function queryPnlConsolidatedTool(args: any): Promise<string> {
   try {
-    const startDate = args.start_date
-    const endDate = args.end_date
-    const bodegaMode = args.bodega_mode === 'store' ? 'store' : 'corporate'
+    const startDate = String(args.start_date || '').trim()
+    const endDate = String(args.end_date || startDate).trim()
+    const rawMode = String(args.bodega_mode || 'corporate').toLowerCase().trim()
+    const bodegaMode = rawMode === 'store' ? 'store' : 'corporate'
     const storeFilter = args.store_name?.trim()?.toLowerCase()
 
+    const MAX_PNL_DAYS = 366
+    const MAX_PUNCHES_DETAIL_DAYS = 65
+    const CA_FAST_FOOD_MIN_WAGE = 20.0
+    const MEAT_BODEGA_COST_RATIO = 1 / 1.2 // 50/60 ≈ 0.8333 (aligned with variance-avt & TVF)
+    const OTHER_BODEGA_FOOD_RATIO = 0.90
+    const EXTERNAL_PACKAGING_RATIO = 1.0
+    const EMPIRICAL_MEAT_SHARE_OF_FOOD = 0.635
+    const FALLBACK_BLENDED_CORP_RATIO =
+      EMPIRICAL_MEAT_SHARE_OF_FOOD * MEAT_BODEGA_COST_RATIO +
+      (1 - EMPIRICAL_MEAT_SHARE_OF_FOOD) * OTHER_BODEGA_FOOD_RATIO
+    const BENCHMARK_FOOD_COST_PCT = 0.315
+    const BENCHMARK_PACKAGING_PCT = 0.0175
+    const MIN_VALID_PACKAGING_PCT = 0.005
+
+    const computeDiffCorpFood = (rowFood: number, rowMeat: number, fallbackShare: number): number => {
+      if (!Number.isFinite(rowFood) || rowFood <= 0) return 0
+      if (Number.isFinite(rowMeat) && rowMeat > 0) {
+        const meatPart = Math.min(rowFood, rowMeat)
+        const otherPart = Math.max(0, rowFood - meatPart)
+        return meatPart * MEAT_BODEGA_COST_RATIO + otherPart * OTHER_BODEGA_FOOD_RATIO
+      }
+      const safeShare = Math.min(1, Math.max(0, Number.isFinite(fallbackShare) ? fallbackShare : EMPIRICAL_MEAT_SHARE_OF_FOOD))
+      return rowFood * (safeShare * MEAT_BODEGA_COST_RATIO + (1 - safeShare) * OTHER_BODEGA_FOOD_RATIO)
+    }
+
+    const rangeCheck = validateDateRangeWithinMaxDays(startDate, endDate, MAX_PNL_DAYS)
+    if (!rangeCheck.ok) {
+      return `Rango de fechas inválido para P&L (${startDate}..${endDate}): ${rangeCheck.error}`
+    }
+    const days = rangeCheck.days
+
     // 1. Fetch active stores
-    const { data: stores } = await supabaseAdmin
+    const { data: stores, error: storesErr } = await supabaseAdmin
       .from('stores')
       .select('id, name, external_id')
       .eq('is_active', true)
       .order('id')
-
+    if (storesErr) throw storesErr
     if (!stores || stores.length === 0) return 'No se encontraron sucursales activas en el sistema.'
 
     const PAGE_SIZE = 1000
-    const MAX_PAGES = 60
+    const MAX_CACHE_PAGES = 15
+    const MAX_PUNCH_PAGES = 25
 
-    // 2. Paginate sales_daily_cache
+    // 2. Keyset-paginate sales_daily_cache (zero OFFSET)
     const salesData: any[] = []
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const offset = page * PAGE_SIZE
-      const { data: batch, error } = await supabaseAdmin
+    let lastSalesId: string | number | null = null
+    for (let page = 0; page < MAX_CACHE_PAGES; page++) {
+      let sQuery = supabaseAdmin
         .from('sales_daily_cache')
         .select('id, store_id, store_name, net_sales, labor_cost, business_date')
         .gte('business_date', startDate)
         .lte('business_date', endDate)
         .order('id', { ascending: true })
-        .range(offset, offset + PAGE_SIZE - 1)
-      if (error || !batch || batch.length === 0) break
+        .limit(PAGE_SIZE)
+      if (lastSalesId !== null) sQuery = sQuery.gt('id', lastSalesId)
+      const { data: batch, error } = await sQuery
+      if (error) throw error
+      if (!batch || batch.length === 0) break
       salesData.push(...batch)
+      lastSalesId = batch[batch.length - 1].id
       if (batch.length < PAGE_SIZE) break
     }
 
-    // 3. Paginate punches on PK toast_id for exact direct wages
+    // 3. Keyset-paginate punches on PK toast_id ONLY for <= 65d windows (uses sales_daily_cache.labor_cost on longer ranges)
     const punchData: any[] = []
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const offset = page * PAGE_SIZE
-      const { data: batch, error } = await supabaseAdmin
-        .from('punches')
-        .select('toast_id, store_id, regular_hours, overtime_hours, hourly_wage, business_date')
-        .gte('business_date', startDate)
-        .lte('business_date', endDate)
-        .order('toast_id', { ascending: true })
-        .range(offset, offset + PAGE_SIZE - 1)
-      if (error || !batch || batch.length === 0) break
-      punchData.push(...batch)
-      if (batch.length < PAGE_SIZE) break
+    if (days <= MAX_PUNCHES_DETAIL_DAYS) {
+      let lastToastId: string | null = null
+      for (let page = 0; page < MAX_PUNCH_PAGES; page++) {
+        let pQuery = supabaseAdmin
+          .from('punches')
+          .select('toast_id, store_id, regular_hours, overtime_hours, hourly_wage, business_date')
+          .gte('business_date', startDate)
+          .lte('business_date', endDate)
+          .order('toast_id', { ascending: true })
+          .limit(PAGE_SIZE)
+        if (lastToastId !== null) pQuery = pQuery.gt('toast_id', lastToastId)
+        const { data: batch, error } = await pQuery
+        if (error) throw error
+        if (!batch || batch.length === 0) break
+        punchData.push(...batch)
+        lastToastId = String(batch[batch.length - 1].toast_id)
+        if (batch.length < PAGE_SIZE) break
+      }
     }
 
-    // 4. Paginate food_cost_daily_cache (separated food_cost & packaging_cost)
+    // 4. Keyset-paginate food_cost_daily_cache (food_cost, meat_cost & packaging_cost)
     const foodCostData: any[] = []
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const offset = page * PAGE_SIZE
-      const { data: batch, error } = await supabaseAdmin
+    let lastFcId: string | number | null = null
+    for (let page = 0; page < MAX_CACHE_PAGES; page++) {
+      let fcQuery = supabaseAdmin
         .from('food_cost_daily_cache')
-        .select('id, store_id, store_name, food_cost, total_cost, packaging_cost, net_sales, business_date')
+        .select('id, store_id, store_name, food_cost, total_cost, packaging_cost, meat_cost, asada_cost, net_sales, business_date')
         .gte('business_date', startDate)
         .lte('business_date', endDate)
         .order('id', { ascending: true })
-        .range(offset, offset + PAGE_SIZE - 1)
-      if (error || !batch || batch.length === 0) break
+        .limit(PAGE_SIZE)
+      if (lastFcId !== null) fcQuery = fcQuery.gt('id', lastFcId)
+      const { data: batch, error } = await fcQuery
+      if (error) throw error
+      if (!batch || batch.length === 0) break
       foodCostData.push(...batch)
+      lastFcId = batch[batch.length - 1].id
       if (batch.length < PAGE_SIZE) break
     }
 
-    // 5. Fetch store operating expenses & overlapping shared brand expenses
-    const { data: opExData } = await supabaseAdmin
+    // 5. Fetch store operating expenses & overlapping shared brand expenses (explicit scalar columns — zero SELECT *)
+    const { data: opExData, error: opExErr } = await supabaseAdmin
       .from('store_operating_expenses')
-      .select('*')
+      .select(
+        'id, store_id, store_name, month_year, rent_monthly, cam_charges, utilities_monthly, repairs_maintenance_monthly, supplies_misc_monthly, insurance_monthly'
+      )
+    if (opExErr) throw opExErr
 
-    const { data: sharedExpenses } = await supabaseAdmin
+    const { data: sharedExpenses, error: sharedErr } = await supabaseAdmin
       .from('shared_brand_expenses')
-      .select('*')
+      .select('id, expense_name, category, amount, period_start, period_end, allocation_method, notes')
       .lte('period_start', endDate)
       .gte('period_end', startDate)
+    if (sharedErr) throw sharedErr
 
-    // DST-safe UTC calendar days & monthly proration ratio (matching /api/pnl/consolidated)
-    const startD = new Date(startDate + 'T12:00:00Z')
-    const endD = new Date(endDate + 'T12:00:00Z')
-    const days = Math.max(1, diffCalendarDays(startDate, endDate) + 1)
+    // Monthly proration ratio (matching /api/pnl/consolidated)
     const monthRatio = days / 30.416
-    const BODEGA_ELIMINATION_FACTOR = 0.90
 
     interface StorePnl {
       storeId: string
@@ -3502,11 +3588,22 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
       cachedLaborCost: number
       punchWages: number
       foodCost: number
+      rawFoodStore: number
+      rawFoodCorp: number
       packagingCost: number
       operatingExpenses: number
       sharedExpenses: number
+      salesDaysCount: number
+      foodCoveredDays: number
+      pkgCoveredDays: number
+      foodPartial: boolean
       foodEstimated: boolean
+      pkgPartial: boolean
+      pkgEstimated: boolean
       laborEstimated: boolean
+      salesByDate: Map<string, { net: number; cachedLabor: number }>
+      punchByDate: Map<string, number>
+      fcByDate: Map<string, { foodStore: number; meatStore: number; pkg: number; rowSales: number }>
     }
 
     const map = new Map<string, StorePnl>()
@@ -3520,11 +3617,22 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
         cachedLaborCost: 0,
         punchWages: 0,
         foodCost: 0,
+        rawFoodStore: 0,
+        rawFoodCorp: 0,
         packagingCost: 0,
         operatingExpenses: 0,
         sharedExpenses: 0,
+        salesDaysCount: 0,
+        foodCoveredDays: 0,
+        pkgCoveredDays: 0,
+        foodPartial: false,
         foodEstimated: false,
+        pkgPartial: false,
+        pkgEstimated: false,
         laborEstimated: false,
+        salesByDate: new Map(),
+        punchByDate: new Map(),
+        fcByDate: new Map(),
       }
       map.set(sId, entry)
       extOrNameMap.set(sId, entry)
@@ -3541,8 +3649,17 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
     salesData.forEach(r => {
       const target = findTarget(r.store_id, r.store_name)
       if (target) {
-        target.netSales += Number(r.net_sales) || 0
-        target.cachedLaborCost += Number(r.labor_cost) || 0
+        const net = Number(r.net_sales) || 0
+        const cLabor = Number(r.labor_cost) || 0
+        target.netSales += net
+        target.cachedLaborCost += cLabor
+        const bDate = String(r.business_date || '').slice(0, 10)
+        if (bDate) {
+          const prev = target.salesByDate.get(bDate) || { net: 0, cachedLabor: 0 }
+          prev.net += net
+          prev.cachedLabor += cLabor
+          target.salesByDate.set(bDate, prev)
+        }
       }
     })
 
@@ -3551,21 +3668,29 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
       if (target) {
         const reg = Number(p.regular_hours) || 0
         const ot = Number(p.overtime_hours) || 0
-        const wage = Number(p.hourly_wage) || 17.50
-        target.punchWages += (reg * wage) + (ot * wage * 1.5)
+        const wage = Number(p.hourly_wage) > 0 ? Number(p.hourly_wage) : CA_FAST_FOOD_MIN_WAGE
+        const w = (reg * wage) + (ot * wage * 1.5)
+        target.punchWages += w
+        const bDate = String(p.business_date || '').slice(0, 10) || '__nodate__'
+        target.punchByDate.set(bDate, (target.punchByDate.get(bDate) || 0) + w)
       }
     })
 
     foodCostData.forEach(r => {
-      const rowFood = Number(r.food_cost ?? r.total_cost) || 0
-      const rowPkg = Number(r.packaging_cost) || 0
+      const rowFood = resolveCachedFoodCostDollars(r)
+      const rowPkg = Math.max(0, Number(r.packaging_cost) || 0)
+      const rowMeat = Math.max(0, Number(r.meat_cost) || 0)
       const rowSales = Number(r.net_sales) || 0
       if (isInvalidFoodCostCacheRow(rowFood, rowSales)) return
       const target = findTarget(r.store_id, r.store_name)
-      if (target) {
-        // 0.90x Bodega markup elimination applies ONLY to food_cost, NEVER to external packaging
-        target.foodCost += bodegaMode === 'corporate' ? rowFood * BODEGA_ELIMINATION_FACTOR : rowFood
-        target.packagingCost += rowPkg
+      const bDate = String(r.business_date || '').slice(0, 10)
+      if (target && bDate) {
+        const prev = target.fcByDate.get(bDate) || { foodStore: 0, meatStore: 0, pkg: 0, rowSales: 0 }
+        prev.foodStore += rowFood
+        prev.meatStore += rowMeat
+        prev.pkg += rowPkg
+        prev.rowSales = Math.max(prev.rowSales, rowSales)
+        target.fcByDate.set(bDate, prev)
       }
     })
 
@@ -3588,34 +3713,30 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
     bestOpExByStore.forEach((o, sId) => {
       const target = map.get(sId)
       if (!target) return
-      const monthlySum = (Number(o.rent_monthly ?? o.rent) || 0) +
-        (Number(o.cam_charges ?? o.cam) || 0) +
-        (Number(o.utilities_monthly ?? o.utilities) || 0) +
-        (Number(o.repairs_maintenance_monthly ?? o.repairs_maintenance) || 0) +
-        (Number(o.supplies_misc_monthly ?? o.supplies) || 0) +
-        (Number(o.insurance_monthly ?? o.insurance) || 0) +
-        (Number(o.other) || 0)
+      const monthlySum = (Number(o.rent_monthly) || 0) +
+        (Number(o.cam_charges) || 0) +
+        (Number(o.utilities_monthly) || 0) +
+        (Number(o.repairs_maintenance_monthly) || 0) +
+        (Number(o.supplies_misc_monthly) || 0) +
+        (Number(o.insurance_monthly) || 0)
       target.operatingExpenses = monthlySum * monthRatio
     })
 
-    // Prorate shared_brand_expenses by exact overlapping calendar days
+    // Prorate shared_brand_expenses by exact overlapping UTC calendar days
     const totalChainSales = Array.from(map.values()).reduce((sum, s) => sum + s.netSales, 0)
     const storeCount = map.size
 
     ;(sharedExpenses || []).forEach((exp: any) => {
-      const amount = Number(exp.amount ?? exp.total_amount) || 0
+      const amount = Number(exp.amount) || 0
       let proratedAmount = amount * monthRatio
-      if (exp.period_start && exp.period_end) {
-        const expStart = new Date(exp.period_start + 'T12:00:00Z')
-        const expEnd = new Date(exp.period_end + 'T12:00:00Z')
-        const maxStart = new Date(Math.max(startD.getTime(), expStart.getTime()))
-        const minEnd = new Date(Math.min(endD.getTime(), expEnd.getTime()))
-        let overlapDays = 0
-        if (minEnd >= maxStart) {
-          overlapDays = Math.max(1, Math.ceil((minEnd.getTime() - maxStart.getTime()) / (1000 * 60 * 60 * 24)) + 1)
-        }
-        const expTotalDays = Math.max(1, Math.ceil((expEnd.getTime() - expStart.getTime()) / (1000 * 60 * 60 * 24)) + 1)
-        proratedAmount = amount * (expTotalDays > 0 ? overlapDays / expTotalDays : 0)
+      const expStartStr = String(exp.period_start || '').slice(0, 10)
+      const expEndStr = String(exp.period_end || '').slice(0, 10)
+      if (isValidIsoDate(expStartStr) && isValidIsoDate(expEndStr) && expStartStr <= expEndStr) {
+        const maxStartStr = startDate > expStartStr ? startDate : expStartStr
+        const minEndStr = endDate < expEndStr ? endDate : expEndStr
+        const overlapDays = minEndStr >= maxStartStr ? diffCalendarDays(maxStartStr, minEndStr) + 1 : 0
+        const expTotalDays = Math.max(1, diffCalendarDays(expStartStr, expEndStr) + 1)
+        proratedAmount = amount * (overlapDays > 0 ? overlapDays / expTotalDays : 0)
       }
       map.forEach(store => {
         const storeShare = (exp.allocation_method === 'even_split' || totalChainSales === 0)
@@ -3625,13 +3746,125 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
       })
     })
 
-    // Finalize fallback estimates per store (matching /api/pnl/consolidated)
+    // Finalize Food Cost & Packaging with day-coverage guard + Differentiated Corporate Mode (Decision #4)
     map.forEach(store => {
-      if (store.foodCost === 0 && store.netSales > 0) {
-        store.foodCost = store.netSales * 0.315 * (bodegaMode === 'corporate' ? BODEGA_ELIMINATION_FACTOR : 1)
-        store.foodEstimated = true
+      const positiveSalesDates = new Map<string, number>()
+      store.salesByDate.forEach((dVal, bDate) => {
+        if (dVal.net > 0) positiveSalesDates.set(bDate, dVal.net)
+      })
+      store.salesDaysCount = positiveSalesDates.size
+
+      let obsMeat = 0
+      let obsFoodOnMeat = 0
+      store.fcByDate.forEach(entry => {
+        if (entry.meatStore > 0 && entry.foodStore > 0) {
+          obsMeat += Math.min(entry.foodStore, entry.meatStore)
+          obsFoodOnMeat += entry.foodStore
+        }
+      })
+      const fallbackShare = obsFoodOnMeat > 0 ? obsMeat / obsFoodOnMeat : EMPIRICAL_MEAT_SHARE_OF_FOOD
+
+      let fcMatchedDays = 0, fcMatchedSales = 0, fcMatchedStore = 0, fcMatchedCorp = 0
+      let fcAllStore = 0, fcAllCorp = 0, fcAllSales = 0
+      let pkgMatchedDays = 0, pkgMatchedSales = 0, pkgMatchedUsd = 0
+      let pkgAllUsd = 0, pkgAllSales = 0
+
+      store.fcByDate.forEach((entry, bDate) => {
+        if (entry.foodStore > 0) {
+          const corpFood = computeDiffCorpFood(entry.foodStore, entry.meatStore, fallbackShare)
+          fcAllStore += entry.foodStore
+          fcAllCorp += corpFood
+          fcAllSales += entry.rowSales
+          if (positiveSalesDates.has(bDate)) {
+            fcMatchedDays += 1
+            fcMatchedSales += positiveSalesDates.get(bDate)!
+            fcMatchedStore += entry.foodStore
+            fcMatchedCorp += corpFood
+          }
+        }
+        if (entry.pkg > 0) {
+          const refSales = positiveSalesDates.get(bDate) ?? entry.rowSales
+          if (refSales > 0 && entry.pkg >= refSales * MIN_VALID_PACKAGING_PCT) {
+            pkgAllUsd += entry.pkg
+            pkgAllSales += entry.rowSales
+            if (positiveSalesDates.has(bDate)) {
+              pkgMatchedDays += 1
+              pkgMatchedSales += positiveSalesDates.get(bDate)!
+              pkgMatchedUsd += entry.pkg
+            }
+          }
+        }
+      })
+
+      if (store.netSales > 0) {
+        if (store.salesDaysCount > 0 && fcMatchedDays >= store.salesDaysCount) {
+          store.rawFoodStore = fcMatchedStore
+          store.rawFoodCorp = fcMatchedCorp
+          store.foodCoveredDays = store.salesDaysCount
+        } else if (fcMatchedDays > 0 && fcMatchedSales > 0) {
+          const uncovered = Math.max(0, store.netSales - fcMatchedSales)
+          store.rawFoodStore = fcMatchedStore + (fcMatchedStore / fcMatchedSales) * uncovered
+          store.rawFoodCorp = fcMatchedCorp + (fcMatchedCorp / fcMatchedSales) * uncovered
+          store.foodCoveredDays = fcMatchedDays
+          store.foodPartial = true
+          store.foodEstimated = true
+        } else if (fcAllStore > 0 && fcAllSales > 0) {
+          store.rawFoodStore = (fcAllStore / fcAllSales) * store.netSales
+          store.rawFoodCorp = (fcAllCorp / fcAllSales) * store.netSales
+          store.foodCoveredDays = 0
+          store.foodPartial = true
+          store.foodEstimated = true
+        } else {
+          store.rawFoodStore = store.netSales * BENCHMARK_FOOD_COST_PCT
+          store.rawFoodCorp = computeDiffCorpFood(store.rawFoodStore, 0, fallbackShare)
+          store.foodCoveredDays = 0
+          store.foodPartial = true
+          store.foodEstimated = true
+        }
+
+        store.foodCost = bodegaMode === 'corporate' ? store.rawFoodCorp : store.rawFoodStore
+
+        if (store.salesDaysCount > 0 && pkgMatchedDays >= store.salesDaysCount) {
+          store.packagingCost = pkgMatchedUsd * EXTERNAL_PACKAGING_RATIO
+          store.pkgCoveredDays = store.salesDaysCount
+        } else if (pkgMatchedDays > 0 && pkgMatchedSales > 0) {
+          const uncoveredPkg = Math.max(0, store.netSales - pkgMatchedSales)
+          store.packagingCost = (pkgMatchedUsd + (pkgMatchedUsd / pkgMatchedSales) * uncoveredPkg) * EXTERNAL_PACKAGING_RATIO
+          store.pkgCoveredDays = pkgMatchedDays
+          store.pkgPartial = true
+          store.pkgEstimated = true
+        } else if (pkgAllUsd > 0 && pkgAllSales > 0) {
+          store.packagingCost = (pkgAllUsd / pkgAllSales) * store.netSales * EXTERNAL_PACKAGING_RATIO
+          store.pkgCoveredDays = 0
+          store.pkgPartial = true
+          store.pkgEstimated = true
+        } else {
+          store.packagingCost = store.netSales * BENCHMARK_PACKAGING_PCT * EXTERNAL_PACKAGING_RATIO
+          store.pkgCoveredDays = 0
+          store.pkgPartial = true
+          store.pkgEstimated = true
+        }
       }
-      if (store.punchWages === 0 && store.cachedLaborCost === 0 && store.netSales > 0) {
+
+      // Resolve labor: exact punches + per-day cached fallback on <= 65d, cached labor on > 65d, else 26% benchmark
+      if (days <= MAX_PUNCHES_DETAIL_DAYS && store.punchByDate.size > 0) {
+        let combinedLabor = 0
+        const coveredPunchDates = new Set<string>()
+        store.punchByDate.forEach((w, bDate) => {
+          combinedLabor += w
+          if (w > 0) coveredPunchDates.add(bDate)
+        })
+        store.salesByDate.forEach((dVal, bDate) => {
+          if (!coveredPunchDates.has(bDate) && dVal.cachedLabor > 0) {
+            combinedLabor += dVal.cachedLabor
+          }
+        })
+        store.punchWages = combinedLabor
+      } else if (store.cachedLaborCost > 0) {
+        store.punchWages = store.cachedLaborCost
+      }
+
+      if (store.punchWages === 0 && store.netSales > 0) {
         store.punchWages = store.netSales * 0.26
         store.laborEstimated = true
       }
@@ -3646,33 +3879,50 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
     const safePct = (part: number, whole: number) => whole > 0 ? ((part / whole) * 100).toFixed(1) : '0.0'
 
     let totSales = 0, totFood = 0, totPkg = 0, totLabor = 0, totBenefits = 0, totOpEx = 0, totShared = 0
-    let anyFoodEst = false, anyLaborEst = false
+    let totRawFoodStore = 0, totRawFoodCorp = 0
+    let anyFoodEst = false, anyPkgEst = false, anyLaborEst = false
+    let anyFoodPartial = false, anyPkgPartial = false
     filteredList.forEach(s => {
       const directLabor = s.punchWages > 0 ? s.punchWages : s.cachedLaborCost
       const benefits = directLabor * 0.12
       totSales += s.netSales
       totFood += s.foodCost
+      totRawFoodStore += s.rawFoodStore
+      totRawFoodCorp += s.rawFoodCorp
       totPkg += s.packagingCost
       totLabor += directLabor
       totBenefits += benefits
       totOpEx += s.operatingExpenses
       totShared += s.sharedExpenses
       if (s.foodEstimated) anyFoodEst = true
+      if (s.foodPartial) anyFoodPartial = true
+      if (s.pkgEstimated) anyPkgEst = true
+      if (s.pkgPartial) anyPkgPartial = true
       if (s.laborEstimated) anyLaborEst = true
     })
+
+    const effectiveCorpRatio = totRawFoodStore > 0 ? (totRawFoodCorp / totRawFoodStore) : FALLBACK_BLENDED_CORP_RATIO
+    const storesWithSales = filteredList.filter(s => s.netSales > 0)
+    const maxSalesDays = storesWithSales.length > 0 ? Math.max(...storesWithSales.map(s => s.salesDaysCount)) : days
+    const minFoodCovered = storesWithSales.length > 0 ? Math.min(...storesWithSales.map(s => s.foodCoveredDays)) : 0
+    const minPkgCovered = storesWithSales.length > 0 ? Math.min(...storesWithSales.map(s => s.pkgCoveredDays)) : 0
 
     // Prime Cost = Pure Food Cost + Direct Labor (100% parity with /ventas & /admin/pnl)
     const totPrime = totFood + totLabor
     const totEbitda = totSales - totPrime - totPkg - totBenefits - totOpEx - totShared
 
     const modeLabel = bodegaMode === 'corporate'
-      ? '🏢 **Modo Corporativo (Eliminación Margen Bodega 0.90x solo en Comida)**'
+      ? `🏢 **Modo Corporativo Diferenciado (Carnes ~0.833× / Resto Bodega 0.90× / Empaque Externo 1.00× — ratio efectivo ${effectiveCorpRatio.toFixed(3)}×)**`
       : '🏪 **Modo Tienda (Costo Facturado por Bodega a Sucursal)**'
 
     let out = `### 📊 Estado de Resultados P&L — Tacos Gavilan\n`
     out += `* **Periodo:** ${startDate} al ${endDate} (${days} días)\n`
     out += `* **Perspectiva:** ${modeLabel}\n`
-    out += `* **Regla Prime Cost:** Comida Pura + Salarios Directos (Empaques y Cargas Patronales 12% est. desglosados por separado)\n\n`
+    out += `* **Regla Prime Cost:** Comida Pura + Salarios Directos (Empaques y Cargas Patronales 12% est. desglosados por separado)\n`
+    if (anyFoodPartial || anyPkgPartial) {
+      out += `* ⚠️ **Cobertura Parcial de Caché:** Comida ${minFoodCovered}/${maxSalesDays} días, Empaques ${minPkgCovered}/${maxSalesDays} días (días faltantes proyectados con la tasa real observada de los días cubiertos para evitar distorsiones).\n`
+    }
+    out += `\n`
     out += '| Sucursal | Ventas Netas | Comida Pura | Labor Directo | Prime Cost | Empaques | Cargas 12% | Gastos Op. + Mkt | EBITDA | Margen % |\n'
     out += '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n'
 
@@ -3685,15 +3935,17 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
       const pct = safePct(ebitda, s.netSales)
       const emoji = Number(pct) >= 20 ? '🟢' : Number(pct) >= 15 ? '🟡' : '🔴'
       const fEst = s.foodEstimated ? ' [Est.]' : ''
+      const pEst = s.pkgEstimated ? ' [Est.]' : ''
       const lEst = s.laborEstimated ? ' [Est.]' : ''
-      out += `| ${s.storeName} | ${fmt$(s.netSales)} | ${fmt$(s.foodCost)} (${safePct(s.foodCost, s.netSales)}%)${fEst} | ${fmt$(directLabor)} (${safePct(directLabor, s.netSales)}%)${lEst} | ${fmt$(prime)} (${safePct(prime, s.netSales)}%) | ${fmt$(s.packagingCost)} (${safePct(s.packagingCost, s.netSales)}%) | ${fmt$(benefits)} | ${fmt$(opex)} | ${fmt$(ebitda)} | ${emoji} ${pct}% |\n`
+      out += `| ${s.storeName} | ${fmt$(s.netSales)} | ${fmt$(s.foodCost)} (${safePct(s.foodCost, s.netSales)}%)${fEst} | ${fmt$(directLabor)} (${safePct(directLabor, s.netSales)}%)${lEst} | ${fmt$(prime)} (${safePct(prime, s.netSales)}%) | ${fmt$(s.packagingCost)} (${safePct(s.packagingCost, s.netSales)}%)${pEst} | ${fmt$(benefits)} | ${fmt$(opex)} | ${fmt$(ebitda)} | ${emoji} ${pct}% |\n`
     })
 
     if (!storeFilter || filteredList.length > 1) {
       const totPct = safePct(totEbitda, totSales)
       const fEst = anyFoodEst ? ' [Est.]' : ''
+      const pEst = anyPkgEst ? ' [Est.]' : ''
       const lEst = anyLaborEst ? ' [Est.]' : ''
-      out += `| **TOTAL CADENA** | **${fmt$(totSales)}** | **${fmt$(totFood)} (${safePct(totFood, totSales)}%)${fEst}** | **${fmt$(totLabor)} (${safePct(totLabor, totSales)}%)${lEst}** | **${fmt$(totPrime)} (${safePct(totPrime, totSales)}%)** | **${fmt$(totPkg)} (${safePct(totPkg, totSales)}%)** | **${fmt$(totBenefits)}** | **${fmt$(totOpEx + totShared)}** | **${fmt$(totEbitda)}** | **${totPct}%** |\n`
+      out += `| **TOTAL CADENA** | **${fmt$(totSales)}** | **${fmt$(totFood)} (${safePct(totFood, totSales)}%)${fEst}** | **${fmt$(totLabor)} (${safePct(totLabor, totSales)}%)${lEst}** | **${fmt$(totPrime)} (${safePct(totPrime, totSales)}%)** | **${fmt$(totPkg)} (${safePct(totPkg, totSales)}%)${pEst}** | **${fmt$(totBenefits)}** | **${fmt$(totOpEx + totShared)}** | **${fmt$(totEbitda)}** | **${totPct}%** |\n`
     }
 
     return out

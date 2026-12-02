@@ -30,10 +30,14 @@
  *   `DELETE`+`INSERT` fuera de transacción y elimina la triple purga de caché), agregado `'gerente'` y
  *   `'regional_manager'` a `RECIPE_WRITE_ROLES`, habilitadas deducciones negativas en modificadores,
  *   y endurecida CAPA C con `normalizeMeasureUnit` + `detectMeasureFromUnitType` y chunks `.in() <= 150`.
+ * - [2026-12-02] Oleada 0 Seguridad RBAC: agregado `allowedRoles` explícito en `GET` (`RECIPE_READ_ROLES`) y alineado
+ *   `RECIPE_WRITE_ROLES` con `ALLOWED_FOOD_COST_ROLES` + `'regional_manager'` para proteger `purchase_unit_cost`
+ *   confidencial de proveedores (consumido únicamente por `RecipeModal` en `/inventory/menu`).
  */
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
+import { ALLOWED_FOOD_COST_ROLES } from '@/lib/inventory/tvf-access-scope'
 import {
     calculateIngredientCost,
     detectMeasureFromUnitType,
@@ -43,17 +47,14 @@ import {
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-const RECIPE_WRITE_ROLES = [
-    'admin',
-    'supervisor',
+const RECIPE_READ_ROLES = [
+    ...ALLOWED_FOOD_COST_ROLES,
     'regional_manager',
-    'manager',
-    'gerente',
-    'general_manager',
-    'asistente',
-    'assistant',
-    'accounting',
-    'contador',
+]
+
+const RECIPE_WRITE_ROLES = [
+    ...ALLOWED_FOOD_COST_ROLES,
+    'regional_manager',
 ]
 
 const VALID_RECIPE_TYPES = new Set([
@@ -72,7 +73,7 @@ const VOLUME_UNITS = new Set(['gal', 'qt', 'l', 'ml', 'fl oz', 'oz'])
 const IN_CHUNK_SIZE = 150
 
 export async function GET(request: Request) {
-    const auth = await verifyStaffAuth(request, { allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowedRoles: RECIPE_READ_ROLES, allowCron: true })
     if (!auth.authorized) return auth.response!
 
     const { searchParams } = new URL(request.url)

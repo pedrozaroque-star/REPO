@@ -13,25 +13,26 @@
  * - [2026-11-30] Agregado `force-dynamic` + `maxDuration = 60`, paginación determinista `.order('id').range()`,
  *   `'gerente'` y `'regional_manager'` en `INVENTORY_WRITE_ROLES`, proyección explícita en POST/PUT,
  *   `PUT` no destructivo y manejo de `400`/`404` en JSON/UUID.
+ * - [2026-12-02] Oleada 0 Seguridad RBAC: agregado `allowedRoles` explícito en `GET` (`INVENTORY_READ_ROLES`) y alineado
+ *   `INVENTORY_WRITE_ROLES` con `ALLOWED_FOOD_COST_ROLES` + `'regional_manager'` para impedir que roles operativos no autorizados
+ *   (`asistente`, `shift_leader`, etc.) lean o alteren `purchase_unit_cost` confidencial (sin afectar Orden Diaria, Traslados ni Cocina).
  */
 import { NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { verifyStaffAuth } from '@/lib/auth-server'
+import { ALLOWED_FOOD_COST_ROLES } from '@/lib/inventory/tvf-access-scope'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-const INVENTORY_WRITE_ROLES = [
-    'admin',
-    'supervisor',
+const INVENTORY_READ_ROLES = [
+    ...ALLOWED_FOOD_COST_ROLES,
     'regional_manager',
-    'manager',
-    'gerente',
-    'general_manager',
-    'asistente',
-    'assistant',
-    'accounting',
-    'contador',
+]
+
+const INVENTORY_WRITE_ROLES = [
+    ...ALLOWED_FOOD_COST_ROLES,
+    'regional_manager',
 ]
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -209,7 +210,7 @@ function parseUpdateItemPayload(body: Record<string, any>) {
 }
 
 export async function GET(request: Request) {
-    const auth = await verifyStaffAuth(request, { allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowedRoles: INVENTORY_READ_ROLES, allowCron: true })
     if (!auth.authorized) return auth.response!
 
     const supabase = await getSupabaseAdminClient()

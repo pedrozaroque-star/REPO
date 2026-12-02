@@ -11,14 +11,79 @@
  * @notes
  *   - Se ejecutan lotes por minuto LA para balancear consumo de API Toast sin timeouts.
  *   - 2026-11-19 (Paquete 2A): Salto en horas muertas (`4:15–5:59 AM` y `6:30–6:59 AM LA`), pasada única `[dateStrYest]` en `6:00–6:29 AM LA`, proyecciones slim en `inventory_items`/`recipes`, y reemplazo de `DELETE+INSERT` ciego por `UPSERT` por diferencias + `DELETE` selectivo de cubetas anuladas (Caveat A: maneja órdenes anuladas en Toast con 0% drift eliminando >95% de dead tuples).
+ *   - 2026-12-02 (Oleada 1 — FIX CRÍTICO): (1) Eliminada inflación cuadrática `qty²` en modificadores hijos (Toast `ordersBulk` ya pre-escala `m.quantity` por la cantidad del padre, igual que `lib/toast-pmix.ts:363-366`); (2) Corregido doble conteo `150%` en `Half <Proteína>`: resta `50%` de la proteína base antes de sumar `50%` de la proteína sustituta con pesos calibrados de `lib/inventory/scoop-weights.ts`; (3) Acumulación de modificadores negativos (ej. `Poco Arroz`, `No Frijol`) con clamp final `>= 0` por cubeta en lugar de descartarlos con `rawLbs > 0`.
  *   - Blindaje Fail-Closed (`verifyStaffAuth`): exige `CRON_SECRET` o sesión `admin`/`supervisor`.
  */
 import { NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { verifyStaffAuth } from '@/lib/auth-server'
+import {
+    CALIBRATED_PROTEIN_SPECS,
+    getProteinScoopSpec,
+    resolveProteinKeyFromAny,
+} from '@/lib/inventory/scoop-weights'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300 // 5 minutes max on Vercel Pro
+
+const PRIMARY_MEAT_TYPES = new Set([
+    'ASADA',
+    'PASTOR',
+    'POLLO',
+    'CARNITAS',
+    'CABEZA',
+    'LENGUA',
+    'BUCHE',
+    'CHORIZO',
+])
+
+const HALF_MEAT_MOD_TO_PROTEIN: Record<string, string> = {
+    'ed889228-98e7-4c49-bc46-8e0718ec1fcf': 'ASADA',    // Half Asada (In Store)
+    'b52ffce5-cc66-4930-bb96-70891c41643e': 'BUCHE',    // Half Buche (In Store)
+    'ac491d8e-07a9-4d1d-b8dc-9b4bbe2c0ed3': 'CABEZA',   // Half Cabeza (In Store)
+    '443938bb-ec20-4a64-9fa3-91d4f89de0a5': 'CARNITAS', // Half Carnitas (In Store)
+    '6d1bfd79-8c97-4c81-8e03-729fa08ecc75': 'CHORIZO',  // Half Chorizo (In Store)
+    'fbe42d67-a0f8-481f-bb28-e1717075c290': 'LENGUA',   // Half Lengua (In Store)
+    '8717b04b-62c0-4276-96e9-d86430b32b64': 'PASTOR',   // Half Pastor (In Store)
+    '37c0cb59-fa76-4b81-b327-cd96784d9f78': 'POLLO',    // Half Pollo (In Store)
+}
+
+function resolveHalfMeatModifierType(mod: any): string | null {
+    const guid = typeof mod?.item?.guid === 'string' ? mod.item.guid.trim().toLowerCase() : ''
+    if (guid && guid in HALF_MEAT_MOD_TO_PROTEIN) {
+        return HALF_MEAT_MOD_TO_PROTEIN[guid]
+    }
+    const displayName = typeof mod?.displayName === 'string' ? mod.displayName.trim() : ''
+    if (displayName && /^(?:half|mitad(?:\s+de)?)\s+/i.test(displayName)) {
+        const key = resolveProteinKeyFromAny(displayName)
+        if (key) return key.toUpperCase()
+    }
+    return null
+}
+
+function recipeRowToRawLbs(
+    portionQty: number,
+    unit: string,
+    yieldPctRaw: number,
+    recipeType: string,
+    meatType: string,
+    soldQty: number
+): number {
+    if (!Number.isFinite(portionQty) || !Number.isFinite(soldQty) || portionQty === 0 || soldQty === 0) {
+        return 0
+    }
+    const normalizedUnit = String(unit || '').trim().toLowerCase()
+    const total = soldQty * portionQty
+    let lbs = 0
+    if (normalizedUnit === 'oz') lbs = total / 16
+    else if (normalizedUnit === 'lb' || normalizedUnit === 'lbs') lbs = total
+    else if (normalizedUnit === 'g') lbs = total * 0.00220462
+    else if (normalizedUnit === 'kg') lbs = total * 2.20462
+    else if (meatType === 'CAFE' || meatType === 'CHAMPURRADO') lbs = total
+
+    const safeYield = Number.isFinite(yieldPctRaw) && yieldPctRaw > 0 ? yieldPctRaw / 100 : 1
+    return recipeType === 'raw' ? lbs : lbs / safeYield
+}
 
 const TOAST_API_HOST = process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
 const CLIENT_ID = process.env.TOAST_CLIENT_ID
@@ -179,6 +244,17 @@ export async function GET(request: Request) {
         const itemLookup = new Map<string, any>()
         
         meatItems.forEach(i => itemLookup.set(i.id, i))
+
+        // Mapa de rendimiento vivo (DB -> fallback calibrado) por proteína para sustituciones Half Meat
+        const yieldByMeatType = new Map<string, number>()
+        for (const [key, spec] of Object.entries(CALIBRATED_PROTEIN_SPECS)) {
+            const dbItem = itemLookup.get(spec.inventoryItemId)
+            const dbYield = Number(dbItem?.yield_percent)
+            yieldByMeatType.set(
+                key.toUpperCase(),
+                Number.isFinite(dbYield) && dbYield > 0 ? dbYield : spec.yieldPct
+            )
+        }
         
         recipesData.forEach(r => {
             if (itemLookup.has(r.inventory_item_id)) {
@@ -342,49 +418,127 @@ export async function GET(request: Request) {
                     
                     const openedIso = order.openedDate
                     const bucketTime = get30MinBucket(openedIso)
+
+                    const addToBucket = (meatType: string, rawLbsDelta: number) => {
+                        if (!Number.isFinite(rawLbsDelta) || rawLbsDelta === 0) return
+                        const bKey = `${bucketTime}|${meatType}`
+                        buckets.set(bKey, (buckets.get(bKey) || 0) + rawLbsDelta)
+                    }
                     
                     if (order.checks) {
                         order.checks.forEach((check: any) => {
                             if (check.voided || !check.selections) return
                             
-                            const processSel = (sel: any, parentQty: number = 1) => {
-                                if (sel.voided) return
-                                const currentQty = Number(sel.quantity || 1)
-                                const effectiveQty = currentQty * parentQty
+                            const processSel = (sel: any) => {
+                                if (!sel || sel.voided) return
+                                // Toast YA pre-escala `m.quantity` en modificadores hijos por la cantidad del padre
+                                // (ver lib/toast-pmix.ts:363-366). NO multiplicar por parentQty para evitar inflación qty².
+                                const currentQty = sel.quantity !== undefined && sel.quantity !== null ? Number(sel.quantity) : 1
+                                if (!Number.isFinite(currentQty) || currentQty <= 0) return
+                                const effectiveQty = currentQty
                                 
                                 const guid = sel.item?.guid
-                                if (guid && recipeLookup.has(guid)) {
-                                    const rDataList = recipeLookup.get(guid)!
-                                    const soldQty = effectiveQty
-                                    
+                                const rDataList = guid ? (recipeLookup.get(guid) || []) : []
+                                if (rDataList.length > 0) {
                                     for (const rData of rDataList) {
-                                        const portionQty = Number(rData.quantity || 0)
-                                        const unit = rData.unit
-                                        const yieldPct = (Number(rData.yield_percent) || 100) / 100
-                                        
-                                        let lbs = 0
-                                        let total = soldQty * portionQty
-                                        if (unit === 'oz') lbs = total / 16
-                                        else if (unit === 'lb') lbs = total
-                                        else if (unit === 'g') lbs = total * 0.00220462
-                                        else if (unit === 'kg') lbs = total * 2.20462
-                                        else if (rData.meat_type === 'CAFE' || rData.meat_type === 'CHAMPURRADO') lbs = total
-                                        
-                                        const rawLbs = rData.type === 'raw' ? lbs : (lbs / yieldPct)
-                                        
-                                        if (rawLbs > 0) {
-                                            const bKey = `${bucketTime}|${rData.meat_type}`
-                                            buckets.set(bKey, (buckets.get(bKey) || 0) + rawLbs)
-                                        }
+                                        const rawLbs = recipeRowToRawLbs(
+                                            Number(rData.quantity || 0),
+                                            rData.unit,
+                                            Number(rData.yield_percent || 100),
+                                            String(rData.type || ''),
+                                            rData.meat_type,
+                                            effectiveQty
+                                        )
+                                        // Permitir modificadores negativos (ej. Poco Arroz, No Frijol); el clamp >= 0 se aplica al final por cubeta
+                                        addToBucket(rData.meat_type, rawLbs)
                                     }
                                 }
                                 
-                                if (sel.modifiers && Array.isArray(sel.modifiers)) {
-                                    sel.modifiers.forEach((m: any) => processSel(m, effectiveQty))
+                                if (sel.modifiers && Array.isArray(sel.modifiers) && sel.modifiers.length > 0) {
+                                    const primaryMeatRecipe = rDataList.find((r) => PRIMARY_MEAT_TYPES.has(r.meat_type))
+                                    const handledHalfMods = new Set<any>()
+
+                                    if (primaryMeatRecipe) {
+                                        const halfMods: Array<{ mod: any; subMeatType: string; modQty: number }> = []
+                                        for (const m of sel.modifiers) {
+                                            if (!m || m.voided) continue
+                                            const subMeatType = resolveHalfMeatModifierType(m)
+                                            if (!subMeatType) continue
+                                            const mQty = m.quantity !== undefined && m.quantity !== null ? Number(m.quantity) : 1
+                                            if (!Number.isFinite(mQty) || mQty <= 0) continue
+                                            halfMods.push({ mod: m, subMeatType, modQty: mQty })
+                                            handledHalfMods.add(m)
+                                        }
+
+                                        if (halfMods.length > 0) {
+                                            const totalHalfModQty = halfMods.reduce((sum, h) => sum + h.modQty, 0)
+                                            // Restar 50% de la proteína base por cada Half Meat (acotado al 100% del platillo padre)
+                                            const portionsToRemove = Math.min(effectiveQty, totalHalfModQty * 0.5)
+                                            const removeBaseRawLbs = recipeRowToRawLbs(
+                                                Number(primaryMeatRecipe.quantity || 0),
+                                                primaryMeatRecipe.unit,
+                                                Number(primaryMeatRecipe.yield_percent || 100),
+                                                String(primaryMeatRecipe.type || ''),
+                                                primaryMeatRecipe.meat_type,
+                                                portionsToRemove
+                                            )
+                                            addToBucket(primaryMeatRecipe.meat_type, -removeBaseRawLbs)
+
+                                            // Escala calibrada de la segunda proteína idéntica a app/api/inventory/food-cost/route.ts
+                                            const primarySpec = getProteinScoopSpec(primaryMeatRecipe.inventory_item_id || primaryMeatRecipe.meat_type)
+                                            const primaryUnit = String(primaryMeatRecipe.unit || '').trim().toLowerCase()
+                                            const isPrimaryLb = primaryUnit === 'lb' || primaryUnit === 'lbs'
+                                            const primaryQtyOz = isPrimaryLb
+                                                ? Number(primaryMeatRecipe.quantity || 0) * 16
+                                                : Number(primaryMeatRecipe.quantity || 0)
+                                            const isWeighedLbDish = primaryQtyOz > primarySpec.meatOnlyOz * 1.25
+                                            const isSmallScoopDish = primaryQtyOz <= Math.max(primarySpec.tacoOz * 1.4, 2.0)
+                                            const isDoubleLargeDish = !isWeighedLbDish && primaryQtyOz >= primarySpec.burritoOz * 1.75
+                                            const addScale = totalHalfModQty * 0.5 > effectiveQty ? effectiveQty / (totalHalfModQty * 0.5) : 1
+
+                                            for (const { subMeatType, modQty } of halfMods) {
+                                                const subKey = subMeatType.toLowerCase() as keyof typeof CALIBRATED_PROTEIN_SPECS
+                                                const subSpec = CALIBRATED_PROTEIN_SPECS[subKey] || getProteinScoopSpec(subMeatType)
+                                                const subHalfQty = isWeighedLbDish
+                                                    ? Number(primaryMeatRecipe.quantity || 0) * 0.5
+                                                    : (() => {
+                                                        const subBaseOz = isSmallScoopDish
+                                                            ? subSpec.tacoOz
+                                                            : isDoubleLargeDish
+                                                                ? subSpec.meatOnlyOz
+                                                                : subSpec.burritoOz
+                                                        return isPrimaryLb ? (subBaseOz * 0.5) / 16 : subBaseOz * 0.5
+                                                    })()
+                                                const subYieldPct = yieldByMeatType.get(subMeatType) || subSpec.yieldPct || 100
+                                                // `subSpec` (tacoOz/burritoOz/meatOnlyOz) siempre representa onzas COCIDAS;
+                                                // solo hereda `primaryMeatRecipe.type` en platillos pesados por libra (`isWeighedLbDish`).
+                                                const subRecipeType = isWeighedLbDish ? String(primaryMeatRecipe.type || '') : 'cooked'
+                                                const addSubRawLbs = recipeRowToRawLbs(
+                                                    subHalfQty,
+                                                    primaryMeatRecipe.unit,
+                                                    subYieldPct,
+                                                    subRecipeType,
+                                                    subMeatType,
+                                                    modQty * addScale
+                                                )
+                                                addToBucket(subMeatType, addSubRawLbs)
+                                            }
+                                        }
+                                    }
+
+                                    sel.modifiers.forEach((m: any) => {
+                                        if (handledHalfMods.has(m)) {
+                                            if (m?.modifiers && Array.isArray(m.modifiers)) {
+                                                m.modifiers.forEach((sub: any) => processSel(sub))
+                                            }
+                                            return
+                                        }
+                                        processSel(m)
+                                    })
                                 }
                             }
                             
-                            check.selections.forEach((sel: any) => processSel(sel, 1))
+                            check.selections.forEach((sel: any) => processSel(sel))
                         })
                     }
                 })
@@ -396,6 +550,13 @@ export async function GET(request: Request) {
             if (fetchIncomplete) {
                 console.warn(`⚠️ [CRON MEAT] Paginación incompleta en ${store.name} (${targetDateStr}); se omiten mutaciones para evitar borrar cubetas válidas.`)
                 continue
+            }
+
+            // Clamp final >= 0 por cubeta tras acumular modificadores negativos (nunca persistir negativos ni ceros)
+            for (const [bKey, val] of Array.from(buckets.entries())) {
+                if (!Number.isFinite(val) || val <= 1e-6) {
+                    buckets.delete(bKey)
+                }
             }
 
             // Diff-based UPSERT + selective DELETE (Caveat A: maneja órdenes anuladas en Toast sin dead-tuple bloat)
@@ -459,13 +620,18 @@ export async function GET(request: Request) {
             }
 
             if (idsToDelete.length > 0) {
-                const { error: delErr } = await supabase
-                    .from('meat_consumption_history')
-                    .delete()
-                    .in('id', idsToDelete)
-                if (delErr) {
-                    writeFailed = true
-                    console.error(`Error deleting vanished meat_consumption_history rows (${store.name}):`, delErr.message)
+                const DELETE_CHUNK_SIZE = 150
+                for (let i = 0; i < idsToDelete.length; i += DELETE_CHUNK_SIZE) {
+                    const chunk = idsToDelete.slice(i, i + DELETE_CHUNK_SIZE)
+                    const { error: delErr } = await supabase
+                        .from('meat_consumption_history')
+                        .delete()
+                        .in('id', chunk)
+                    if (delErr) {
+                        writeFailed = true
+                        console.error(`Error deleting vanished meat_consumption_history rows (${store.name}):`, delErr.message)
+                        break
+                    }
                 }
             }
 

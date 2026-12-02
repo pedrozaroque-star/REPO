@@ -19,6 +19,7 @@
  *   Props `{ storeId, startDate, endDate }` → `GET / POST / PATCH /api/food-cost/portion-alerts` → UI reactiva.
  *
  * @notes
+ *   - [2026-12-02] Reemplazado `<input type="date">` nativo del modal de corte 5:00 PM por `UsDateInput` (`MM/DD/YYYY`).
  *   - [2026-12-01] Calibración real en báscula digital por proteína (`getProteinScoopSpec`): eliminados `1.5`, `6.0`, `* 4` y umbrales fijos `1.55 / 6.15` en favor de `spec.tacoOz + spec.tacoToleranceOz` y `spec.burritoOz + spec.burritoToleranceOz`.
  *   - 100% libre de imports de servidor (`nodemailer` / `supabaseAdmin`) para mantener limpio el bundle cliente de Next.js.
  *   - Protegido contra divisiones por cero (`0/0`) y valores nulos en `am_staff` / `pm_staff`.
@@ -51,6 +52,7 @@ import {
 } from '@/lib/inventory/food-cost-sales-resolver'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
+import UsDateInput from '@/components/ui/UsDateInput'
 
 export interface PortionControlAlertsPanelProps {
   storeId?: string
@@ -1950,12 +1952,13 @@ export default function PortionControlAlertsPanel({
                   <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
                     {t('portion_alerts.date_label')}
                   </label>
-                  <input
-                    type="date"
+                  <UsDateInput
                     value={handoverDate}
-                    onChange={(e) => setHandoverDate(e.target.value)}
+                    onChange={(iso) => setHandoverDate(iso)}
+                    maxDate={getBusinessDateLA()}
                     required
-                    className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-white/15 bg-white dark:bg-black/30 text-sm text-gray-900 dark:text-white"
+                    ariaLabel={t('portion_alerts.date_label')}
+                    inputClassName="w-full pl-3 pr-9 py-2 rounded-lg border border-gray-300 dark:border-white/15 bg-white dark:bg-black/30 text-sm text-gray-900 dark:text-white"
                   />
                 </div>
               </div>

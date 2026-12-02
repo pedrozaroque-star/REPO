@@ -38,11 +38,37 @@
  *   `store_order_template`) + QuickBooks Online REST v3 (`Invoice`) ->
  *   `reconcileStoreOrdersWithQbInvoices()` -> actualiza/crea `inventory_orders` (`status = 'received'`)
  *   y `inventory_order_lines.final_qty`.
+ *
+ * @notes
+ *   - [2026-12-02] Corrección `P0-5`: reemplazado `todayIso` en UTC por `getBusinessDateLA()` (regla 6 AM PT)
+ *     y paginación determinista `.order('id').range()` en `store_order_template` (1,896+ filas),
+ *     `inventory_orders` (evitando truncamiento silencioso de PostgREST en 1,000 filas) y `quickbooks_mappings`,
+ *     con concurrencia acotada `<= 2` según `.agents/rules/server-db-protection.md`.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { getQuickBooksClient } from '@/lib/quickbooks'
 import { EXTERNAL_TRACK_ONLY_DESSERT_IDS } from './automation-pilot'
+import { getBusinessDateLA } from './food-cost-sales-resolver'
+
+const QB_DB_PAGE_SIZE = 1000
+const QB_DB_MAX_PAGES = 20
+
+async function fetchAllQbRows<T = any>(
+  buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message?: string } | null }>
+): Promise<{ data: T[]; error: { message?: string } | null }> {
+  const out: T[] = []
+  for (let page = 0; page < QB_DB_MAX_PAGES; page++) {
+    const from = page * QB_DB_PAGE_SIZE
+    const to = from + QB_DB_PAGE_SIZE - 1
+    const { data, error } = await buildQuery(from, to)
+    if (error) return { data: [], error }
+    if (!data || data.length === 0) break
+    out.push(...data)
+    if (data.length < QB_DB_PAGE_SIZE) break
+  }
+  return { data: out, error: null }
+}
 
 export interface QbOrderLineDiff {
   orderId: string
@@ -229,7 +255,7 @@ async function runReconcileStoreOrdersWithQbInvoices(
   }
 ): Promise<QbShippedReconciliationResult> {
   const lookbackDays = Math.max(1, Math.min(60, options?.lookbackDays ?? 14))
-  const todayIso = new Date().toISOString().split('T')[0]
+  const todayIso = getBusinessDateLA()
   const minOrderDate = options?.orderDate || shiftIsoDate(todayIso, -lookbackDays)
   const maxOrderDate = options?.orderDate || todayIso
   const targetStoreIdNum =
@@ -241,6 +267,7 @@ async function runReconcileStoreOrdersWithQbInvoices(
     const db = await getSupabaseAdminClient()
 
     // 1. Cargar tiendas (con qb_customer_id), mapeos QB, plantillas de tipo de orden y órdenes existentes
+    //    con paginación determinista `.order('id').range()` y concurrencia <= 2 (server-db-protection.md)
     let storesQuery = db
       .from('stores')
       .select('id, name, qb_customer_id')
@@ -249,34 +276,47 @@ async function runReconcileStoreOrdersWithQbInvoices(
       storesQuery = storesQuery.eq('id', targetStoreIdNum)
     }
 
-    // Leer un margen de -2 días hacia atrás en inventory_orders para poder enlazar facturas
-    // de líquidos cuyo TxnDate cayó 2 días después del order_date (ej. pedido domingo -> factura martes)
+    // Leer un margen de -3 días hacia atrás en inventory_orders para poder enlazar facturas
+    // de líquidos cuyo TxnDate cayó 2–3 días después del order_date (ej. pedido domingo -> factura martes)
     const ordersQueryMinDate = shiftIsoDate(minOrderDate, -3)
-    let ordersQuery = db
-      .from('inventory_orders')
-      .select(
-        'id, store_id, order_date, status, qb_estimate_id, qb_estimate_number, qb_invoice_id, qb_invoice_number, order_type'
-      )
-      .in('order_type', ['daily', 'liquids', 'uniforms'])
-      .in('status', ['draft', 'pending', 'sent', 'received'])
-      .gte('order_date', ordersQueryMinDate)
-      .lte('order_date', shiftIsoDate(maxOrderDate, 1))
-      .limit(2500)
+    const ordersQueryMaxDate = shiftIsoDate(maxOrderDate, 1)
 
-    if (targetStoreIdNum && Number.isFinite(targetStoreIdNum)) {
-      ordersQuery = ordersQuery.eq('store_id', targetStoreIdNum)
-    }
-
-    const [
-      { data: storesData, error: storesErr },
-      { data: mappingsData, error: mapErr },
-      { data: templateData, error: tmplErr },
-      { data: existingOrdersData, error: ordersErr },
-    ] = await Promise.all([
+    const [{ data: storesData, error: storesErr }, { data: mappingsData, error: mapErr }] = await Promise.all([
       storesQuery,
-      db.from('quickbooks_mappings').select('qb_item_id, inventory_item_id'),
-      db.from('store_order_template').select('inventory_item_id, order_type'),
-      ordersQuery,
+      fetchAllQbRows<any>((from, to) =>
+        db
+          .from('quickbooks_mappings')
+          .select('id, qb_item_id, inventory_item_id')
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
+    ])
+
+    const [{ data: templateData, error: tmplErr }, { data: existingOrdersData, error: ordersErr }] = await Promise.all([
+      fetchAllQbRows<any>((from, to) =>
+        db
+          .from('store_order_template')
+          .select('id, inventory_item_id, order_type')
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllQbRows<any>((from, to) => {
+        let q = db
+          .from('inventory_orders')
+          .select(
+            'id, store_id, order_date, status, qb_estimate_id, qb_estimate_number, qb_invoice_id, qb_invoice_number, order_type'
+          )
+          .in('order_type', ['daily', 'liquids', 'uniforms'])
+          .in('status', ['draft', 'pending', 'sent', 'received'])
+          .gte('order_date', ordersQueryMinDate)
+          .lte('order_date', ordersQueryMaxDate)
+          .order('id', { ascending: true })
+          .range(from, to)
+        if (targetStoreIdNum && Number.isFinite(targetStoreIdNum)) {
+          q = q.eq('store_id', targetStoreIdNum)
+        }
+        return q
+      }),
     ])
 
     if (storesErr || mapErr || tmplErr || ordersErr) {

@@ -21,6 +21,10 @@
  *
  * @notes
  *   - Creado 2026-11-30 para reflejar en tiempo real en COGS las cajas catering usadas en órdenes grandes de Delivery Armor.
+ *   - [2026-12-02] Blindaje `P0-4` + ventana ampliada de Catering: coerción defensiva fail-closed de `storeNumericId`
+ *     (evita fuga 15× si un llamador pasa string o ID inválido) y ampliación de ventana de `packed_at` (`+5 días` / `+3d`
+ *     adicionales sobre el corte laboral) combinada con filtro por `order_opened_at` para no perder órdenes de catering
+ *     abiertas 2–3 días antes de empacarse.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -122,10 +126,15 @@ export async function fetchExtraDeliveryCateringBoxesByStore(params: {
   }
 
   const byNumericId = new Map<number, { id: number; name: string; external_id: string }>()
+  const hasExplicitStoreNumericId =
+    storeNumericId !== undefined && storeNumericId !== null && String(storeNumericId).trim() !== ''
+  const parsedNumericStoreId = hasExplicitStoreNumericId ? Number(storeNumericId) : NaN
   let filterNumericStoreId: number | null =
-    typeof storeNumericId === 'number' && Number.isInteger(storeNumericId) && storeNumericId > 0
-      ? storeNumericId
-      : null
+    Number.isInteger(parsedNumericStoreId) && parsedNumericStoreId > 0 ? parsedNumericStoreId : null
+
+  if (hasExplicitStoreNumericId && !filterNumericStoreId) {
+    return result
+  }
 
   for (const s of storesRows || []) {
     if (!s?.id || !s?.external_id) continue
@@ -140,12 +149,16 @@ export async function fetchExtraDeliveryCateringBoxesByStore(params: {
     return result
   }
 
-  // 2. Ventana UTC segura que cubre [startDate 06:00 LA - 4h, endDate+1 06:00 LA + 4h]
-  //    (posteriormente se valida el business_date exacto en America/Los_Angeles por fila)
+  // 2. Ventana UTC ampliada: cubre órdenes empacadas hasta +3 días después del cierre laboral (+5d calendario
+  //    desde `endDate`) Y órdenes cuya `order_opened_at` caiga en `[startDate - 1d 20:00 LA, endDate + 2d 10:00 LA]`
+  //    para capturar banquetes/catering abiertos 2–3+ días antes de empacarse sin perderlos entre fechas.
+  //    (Posteriormente se valida `bizDate = getBusinessDateLA(refDate)` exacto por fila.)
   const prevDay = addDaysIso(startDate, -1)
-  const nextDayPlus = addDaysIso(endDate, 2)
+  const openedEndDay = addDaysIso(endDate, 2)
+  const packedEndDay = addDaysIso(endDate, 5)
   const windowStartIso = buildLAInstant(prevDay, 20, 0).toISOString()
-  const windowEndIso = buildLAInstant(nextDayPlus, 10, 0).toISOString()
+  const openedWindowEndIso = buildLAInstant(openedEndDay, 10, 0).toISOString()
+  const packedWindowEndIso = buildLAInstant(packedEndDay, 10, 0).toISOString()
 
   const auditRows: Array<{
     id: string
@@ -166,8 +179,9 @@ export async function fetchExtraDeliveryCateringBoxesByStore(params: {
       .select('id, store_id, status, catering_box_count, order_opened_at, packed_at, created_at, items_json')
       .gt('catering_box_count', 0)
       .in('status', [...VALID_PACKED_STATUSES])
-      .gte('packed_at', windowStartIso)
-      .lte('packed_at', windowEndIso)
+      .or(
+        `and(packed_at.gte.${windowStartIso},packed_at.lte.${packedWindowEndIso}),and(order_opened_at.gte.${windowStartIso},order_opened_at.lte.${openedWindowEndIso})`
+      )
       .order('id', { ascending: true })
       .range(from, to)
 

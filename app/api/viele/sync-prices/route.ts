@@ -17,6 +17,9 @@
  * @notes
  * - [2026-11-30] Hardening Wave 2: filtra glitches `casePrice <= 0` / no finitos antes de sincronizar,
  *   invalida `food_cost_daily_cache` también cuando `totalNew > 0` y verifica explícitamente `{ error }` en el delete.
+ * - [2026-12-02] FIX CRÍTICO (Oleada 1): Acotada la invalidación de `food_cost_daily_cache` exclusivamente a
+ *   `business_date >= getLANowParts().calendarDate` (jamás borrar 7 días cerrados pasados; los días cerrados
+ *   resuelven costos históricos vía `inventory_price_history`).
  */
 
 import { NextResponse } from 'next/server';
@@ -75,18 +78,20 @@ export async function POST(req: Request) {
       }, { status: 500 });
     }
 
-    // Invalidar caché de food cost de los últimos 7 días LA si hubo cambios de precio o artículos nuevos
+    // Invalidar únicamente caché de food cost del día calendario LA en curso (`business_date >= todayLA`)
+    // si hubo cambios de precio o artículos nuevos (jamás borrar días cerrados pasados).
     let cacheInvalidated = false;
     let cacheInvalidationError: string | null = null;
     if (syncSummary.totalUpdated > 0 || syncSummary.totalNew > 0) {
       try {
         const { getSupabaseAdminClient } = await import('@/lib/supabase');
-        const { addDaysIso, getBusinessDateLA } = await import('@/lib/inventory/food-cost-sales-resolver');
+        const { getLANowParts } = await import('@/lib/inventory/food-cost-sales-resolver');
+        const todayLA = getLANowParts().calendarDate;
         const sb = await getSupabaseAdminClient();
         const { error: delErr } = await sb
           .from('food_cost_daily_cache')
           .delete()
-          .gte('business_date', addDaysIso(getBusinessDateLA(), -7));
+          .gte('business_date', todayLA);
         if (delErr) {
           cacheInvalidationError = delErr.message;
           console.error('[Api:VieleSyncPrices] ❌ Error invalidando food_cost_daily_cache:', delErr.message);

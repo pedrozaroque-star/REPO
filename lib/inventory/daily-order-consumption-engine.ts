@@ -190,9 +190,24 @@
  *     sustituidos pesos fijos 1.5/6.0/12.0 oz de carnes y 4.0/1.5/6.0/8.0 oz de Arroz/Frijol Molido (incl. Burrito Beans & Cheese
  *     10.0 oz frijol + 6.0 oz queso, Burrito Bean & Rice 10.0 oz frijol + 4.6 oz arroz, Tortas/Sopes 2.5 oz frijol, Side Rice 4.6 oz,
  *     Poco Arroz/Frijol 2.3/2.5 oz) y lectura prioritaria de `inventory_items.yield_percent` vivo de DB.
+ *   - [2026-12-02] Corrección `P0-7` en Paso 18 (`cogs_drive_thru` filtrado estrictamente a `pkgChannel === 'drive_thru'` y
+ *     fallback `cogs_takeout` solo cuando la receta carece de `cogs_drive_thru`, eliminando fuga >= $356.20/día y doble conteo),
+ *     integración completa de `254W Galones Vacios` + empaques oficiales de Party Trays (`party-tray-guidelines.ts`), y
+ *     exposición de `coreHandledItemIds` + `step18ProcessedKeys` para integración exacta sin drops ni doble conteo con Stage B.
  */
 
-import { PARTY_TRAY_GUIDELINES, resolvePartyTraySize } from './party-tray-guidelines'
+import {
+  getPartyTrayFoodTrayAllocation,
+  getPartyTrayTortillaAllocation,
+  isPartyTrayMenuItem,
+  PARTY_TRAY_CATERING_BOX_ITEM_ID,
+  PARTY_TRAY_GUIDELINES,
+  PARTY_TRAY_KNOWN_TOAST_GUIDS,
+  PARTY_TRAY_NAPKIN_ITEM_ID,
+  PARTY_TRAY_NAPKINS_PER_PACK,
+  PARTY_TRAY_SERVING_SPOON_ITEM_ID,
+  resolvePartyTraySizeWithChannel,
+} from './party-tray-guidelines'
 import {
   ACTIVE_PROTEIN_IDS,
   detectNonGrillSideProteinKind,
@@ -281,6 +296,10 @@ export interface DailyOrderCalculationOutput {
   packagingChannels: Record<string, number>
   itemConsumption: Map<string, DailyItemConsumptionResult>
   uncoveredProducts: UncoveredProductReport[]
+  /** Insumos de alimento/bodega (`Steps 1-17` + líneas no-`cogs_*` de `Step 18`) cubiertos holísticamente por CODEX. */
+  coreHandledItemIds?: Set<string>
+  /** Claves `${guid}::${pkgChannel}` cuyas recetas DB (incluyendo `cogs_*`) ya fueron aplicadas por `Step 18`. */
+  step18ProcessedKeys?: Set<string>
 }
 
 const normalize = (val: string | null | undefined): string =>
@@ -529,7 +548,19 @@ export function calculateDailyOrderConsumption(
   }
 
   const generalItemUsage = new Map<string, number>()
+  const partyTrayPkgUsage = new Map<string, number>()
+  const step18NonCogsItemIds = new Set<string>()
+  const step18ProcessedKeys = new Set<string>()
   const uncoveredMap = new Map<string, { guid: string; name: string; qty: number }>()
+
+  const addPartyTrayPkgPieces = (itemId: string, pieces: number) => {
+    if (!itemId || !Number.isFinite(pieces) || pieces <= 0) return
+    const targetItem = invMap.get(itemId)
+    if (!targetItem) return
+    const converted = convertRecipeAmountToCatalogMeasure(pieces, 'pza', targetItem)
+    const totalUnits = Number.isFinite(converted) ? converted : pieces
+    partyTrayPkgUsage.set(itemId, (partyTrayPkgUsage.get(itemId) || 0) + totalUnits)
+  }
 
   const channels: Record<string, number> = {}
   const packagingChannels: Record<string, number> = {}
@@ -1053,12 +1084,14 @@ export function calculateDailyOrderConsumption(
         continue
       }
 
-      // 1. PARTY TRAYS / FIESTA PLATTERS (Regla dinámica oficial)
-      if (/party\s*tray|fiesta\s*platter|\d+\s*-\s*\d+\s*people/.test(normName)) {
+      // 1. PARTY TRAYS / FIESTA PLATTERS (Regla dinámica oficial: comida + 254W Galones Vacios + empaques completos)
+      if (isPartyTrayMenuItem(sName, sel.guid) || /party\s*tray|fiesta\s*platter|\d+\s*-\s*\d+\s*people/.test(normName)) {
+        const cleanGuid = String(sel.guid || '').trim().toLowerCase()
+        const hasKnownGuid = Boolean(cleanGuid && cleanGuid in PARTY_TRAY_KNOWN_TOAST_GUIDS)
         const hasExplicitSize = /\d+\s*-\s*\d+\s*people/.test(normName)
         const unitPrice = Number(sel.price)
         const isFixedFiesta15To20 = pkgChannel === 'delivery' && /^fiesta\s+platters?$/.test(normName)
-        if (!isFixedFiesta15To20 && !hasExplicitSize && (!Number.isFinite(unitPrice) || unitPrice <= 0)) {
+        if (!hasKnownGuid && !isFixedFiesta15To20 && !hasExplicitSize && (!Number.isFinite(unitPrice) || unitPrice <= 0)) {
           // Otros Party Trays sin tamaño ni precio siguen siendo ambiguos.
           const key = selectionKey
           const prior = uncoveredMap.get(key) || { guid: sel.guid || 'NO_GUID', name: `${sName} (tamaño no registrado)`, qty: 0 }
@@ -1066,17 +1099,18 @@ export function calculateDailyOrderConsumption(
           uncoveredMap.set(key, prior)
           continue
         }
-        const size = isFixedFiesta15To20 ? '15-20' : resolvePartyTraySize(sName, unitPrice)
+        const size = resolvePartyTraySizeWithChannel({
+          itemName: sName,
+          unitPrice,
+          toastGuid: sel.guid,
+          isDeliveryChannel: pkgChannel === 'delivery',
+        })
         const pt = PARTY_TRAY_GUIDELINES[size]
 
-        const hasCorn = mods.some(m => /maiz|corn/.test(m.norm)) || normName.includes('maiz')
-        const hasFlour = mods.some(m => /harina|flour/.test(m.norm)) || normName.includes('harina')
-        const split = hasCorn && hasFlour
-
-        const cornP = (hasCorn ? pt.cornPacks * (split ? 0.5 : 1) : (!hasFlour ? pt.cornPacks : 0)) * sQty
-        const flourP = (hasFlour ? pt.flourPacks * (split ? 0.5 : 1) : 0) * sQty
-        cornTortillaCount += cornP * 60
-        regular8TortillaCount += flourP * 12
+        const combinedTortillaText = [sName, ...mods.map(m => m.name)].join(' ')
+        const tortillas = getPartyTrayTortillaAllocation(combinedTortillaText, pt)
+        cornTortillaCount += tortillas.cornTortillas * sQty
+        regular8TortillaCount += tortillas.flourTortillas * sQty
 
         arrozOz += pt.riceLbs * 16 * sQty
         frijolMolidoOz += pt.beansLbs * 16 * sQty
@@ -1085,6 +1119,24 @@ export function calculateDailyOrderConsumption(
         mixtaPackets += pt.mixtaBags * sQty
         limaPackets += pt.limeBags * sQty
         jalapenoBulkOz += pt.jalapenoOz * sQty
+        galonesVaciosCount += pt.aguaGallons * sQty
+
+        // Empaques y desechables oficiales del Party Tray (misma fuente única que `party-tray-guidelines.ts`)
+        addPartyTrayPkgPieces('85533c59-b2df-4af3-bf2b-e684d3d6c125', tortillas.containerPairs * sQty) // RC478
+        addPartyTrayPkgPieces('eba87715-ea18-4f9c-8f22-44c745e86572', tortillas.containerPairs * sQty) // 709DO
+        const trayAllocation = getPartyTrayFoodTrayAllocation(pt)
+        for (const trayLine of trayAllocation.lines) {
+          addPartyTrayPkgPieces(trayLine.containerId, trayLine.quantity * sQty)
+          addPartyTrayPkgPieces(trayLine.lidId, trayLine.quantity * sQty)
+        }
+        addPartyTrayPkgPieces('ca959b14-fcef-4900-ae71-2388e4ac023c', pt.plates * sQty) // EP9PR Platos 9"
+        addPartyTrayPkgPieces('d920800f-e0ca-4799-8434-fea7712f7e98', pt.forks * sQty) // HEFO Tenedores
+        addPartyTrayPkgPieces('d11c55da-7bd1-4133-883c-f28eb9a31936', pt.spoons * sQty) // HESP Cucharas
+        addPartyTrayPkgPieces('e48fbf27-ba61-414b-8bab-2a299e02f61a', pt.cups * sQty) // 12PR Vasos 12 oz
+        addPartyTrayPkgPieces('44272ca2-4891-43ec-abd8-2bf917363edb', 1 * sQty) // EL1CS2G Bolsa cubiertos
+        addPartyTrayPkgPieces(PARTY_TRAY_NAPKIN_ITEM_ID, pt.napkinPacks * PARTY_TRAY_NAPKINS_PER_PACK * sQty) // DX900GE
+        addPartyTrayPkgPieces(PARTY_TRAY_CATERING_BOX_ITEM_ID, (size === '15-20' || size === '20-25' ? 1 : 2) * sQty) // 231880
+        addPartyTrayPkgPieces(PARTY_TRAY_SERVING_SPOON_ITEM_ID, 3 * sQty) // 10SPOON
 
         const meatWeights = new Map<string, number>()
         const addMeatWeight = (k: string, w: number) => meatWeights.set(k, (meatWeights.get(k) || 0) + w)
@@ -1596,18 +1648,33 @@ export function calculateDailyOrderConsumption(
       // 18. RECETAS GENERALES DE BASE DE DATOS
       const dbRecLines = sel.guid ? recipesByGuid.get(sel.guid) : undefined
       if (dbRecLines && dbRecLines.length > 0) {
+        if (sel.guid) {
+          step18ProcessedKeys.add(`${sel.guid}::${pkgChannel}`)
+        }
+        const recipeHasExplicitDriveThru = dbRecLines.some(
+          (x) => String(x.type || '').trim().toLowerCase() === 'cogs_drive_thru' && invMap.has(x.inventory_item_id)
+        )
         for (const r of dbRecLines) {
           // El extra independiente no pasó por el conteo de papelito del platillo.
           if (r.inventory_item_id === itemPapelitoTorta?.id && normName !== 'papelito') continue
-          if (r.type === 'cogs_dine_in' && pkgChannel !== 'for_here') continue
-          if (r.type === 'cogs_takeout' && pkgChannel !== 'to_go' && pkgChannel !== 'drive_thru') continue
-          if (r.type === 'cogs_delivery' && pkgChannel !== 'delivery') continue
+          const rType = String(r.type || '').trim().toLowerCase()
+          if (rType === 'cogs_dine_in' && pkgChannel !== 'for_here') continue
+          if (rType === 'cogs_drive_thru' && pkgChannel !== 'drive_thru') continue
+          if (rType === 'cogs_takeout') {
+            const allowTakeout =
+              pkgChannel === 'to_go' || (pkgChannel === 'drive_thru' && !recipeHasExplicitDriveThru)
+            if (!allowTakeout) continue
+          }
+          if (rType === 'cogs_delivery' && pkgChannel !== 'delivery') continue
 
           const rawAmount = (Number(r.quantity) || 0) * sQty
           const targetItem = invMap.get(r.inventory_item_id)
           const converted = convertRecipeAmountToCatalogMeasure(rawAmount, r.unit, targetItem)
           const totalUnits = Number.isFinite(converted) ? converted : rawAmount
           generalItemUsage.set(r.inventory_item_id, (generalItemUsage.get(r.inventory_item_id) || 0) + totalUnits)
+          if (!rType.startsWith('cogs_')) {
+            step18NonCogsItemIds.add(r.inventory_item_id)
+          }
         }
       } else {
         // Reportar producto vendido sin receta
@@ -1621,8 +1688,14 @@ export function calculateDailyOrderConsumption(
 
   // Conversión a unidades de compra/orden de Bodega
   const itemConsumption = new Map<string, DailyItemConsumptionResult>()
+  const coreHandledItemIds = new Set<string>(step18NonCogsItemIds)
 
-  const registerUsage = (item: InventoryItemCatalogEntry | undefined, rawQty: number, reason: string) => {
+  const registerUsage = (
+    item: InventoryItemCatalogEntry | undefined,
+    rawQty: number,
+    reason: string,
+    markCoreHandled = true
+  ) => {
     if (!Number.isFinite(rawQty) || rawQty < 0) throw new Error(`Consumo inválido en ${reason}: ${rawQty}`)
     if (!item) {
       if (rawQty > 0) {
@@ -1632,6 +1705,9 @@ export function calculateDailyOrderConsumption(
         uncoveredMap.set(key, prior)
       }
       return
+    }
+    if (markCoreHandled && rawQty > 0) {
+      coreHandledItemIds.add(item.id)
     }
     const current = itemConsumption.get(item.id) || {
       inventoryItemId: item.id,
@@ -1743,7 +1819,16 @@ export function calculateDailyOrderConsumption(
       item.id === itemMeats.lengua?.id ? (meatBagSizes.lengua || 2.5) :
       Number(item.quantity_per_unit || 1)
     const normalizedQty = perUnit > 0 ? qty / perUnit : qty
-    registerUsage(item, normalizedQty, 'receta_directa_supabase')
+    registerUsage(item, normalizedQty, 'receta_directa_supabase', step18NonCogsItemIds.has(item.id))
+  }
+
+  // Empaques y desechables de Party Trays (no bloquean Stage B para platillos regulares)
+  for (const [itemId, qty] of partyTrayPkgUsage.entries()) {
+    const item = invMap.get(itemId)
+    if (!item) continue
+    const perUnit = Number(item.quantity_per_unit || 1)
+    const normalizedQty = perUnit > 0 ? qty / perUnit : qty
+    registerUsage(item, normalizedQty, 'party_tray_packaging', false)
   }
 
   return {
@@ -1758,6 +1843,8 @@ export function calculateDailyOrderConsumption(
       guid: u.guid,
       name: u.name,
       quantitySold: u.qty
-    }))
+    })),
+    coreHandledItemIds,
+    step18ProcessedKeys,
   }
 }

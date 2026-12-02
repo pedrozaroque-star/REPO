@@ -19,23 +19,36 @@
  *
  * @dataFlow
  * - `GET/POST/PATCH/DELETE /api/inventory/transfers` -> `StoreTransferModal` -> `onTransfersUpdated`.
+ *
+ * @notes
+ * - [2026-12-02] Renderizado vía `createPortal(..., document.body)` con `z-[9990]` y optimización móvil
+ *   (`max-h-[94dvh]`, `text-base sm:text-xs` anti-zoom iOS, píldoras deslizables y footer `safe-area-inset-bottom`)
+ *   para evitar que `BottomTabBar` (`z-50`) o el botón flotante cubran el pie del modal en teléfonos.
+ * - [2026-12-02] Reemplazado selector `<select>` largo por buscador instantáneo sin acentos, píldoras de categoría
+ *   (Más Usados, 8 Carnes oficiales, Orden Diaria, Bebidas, Desechables, Limpieza, Uniformes, Todos), cuadrícula
+ *   visual de 1 toque y carrito con botones `−`/`+` para encontrar cualquier producto en 1–2 segundos.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import {
   ArrowLeftRight,
   ArrowRightLeft,
   Check,
   ExternalLink,
+  Minus,
   Plus,
   RefreshCw,
+  Search,
   Trash2,
   Truck,
   X,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
+import { formatIsoToUsDate } from '@/lib/us-date-format'
+import UsDateInput from '@/components/ui/UsDateInput'
 
 export interface StoreTransferLineRow {
   id: string
@@ -106,6 +119,8 @@ interface ItemOption {
   categoryName: string
   catalogGroup: string
   inDailyOrder: boolean
+  isActiveMeat?: boolean
+  priorityRank?: number
 }
 
 interface DraftLine {
@@ -147,6 +162,51 @@ function formatUsd(val: number): string {
   return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
+function normalizeSearchText(raw: string | null | undefined): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9.\s-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const BILINGUAL_SEARCH_SYNONYMS: Array<[RegExp, string]> = [
+  [/\bcorn\b|\b1100\b/, 'maiz tacos'],
+  [/\bflour\b|\b043w\b|\b358\b/, 'harina'],
+  [/\b13\b.*\bflour\b|\b358-9673bt\b/, 'burrito burritos harina grande'],
+  [/\b8\s*in\b|\b043w\b/, 'harina quesadilla regular'],
+  [/\barroz\b/, 'rice'],
+  [/\bfrijol\b/, 'beans bean'],
+  [/\baguacate\b/, 'avocado guacamole'],
+  [/\bcrema\b/, 'sour cream'],
+  [/\bmayonesa\b/, 'mayo mayonnaise'],
+  [/\bqueso\b/, 'cheese'],
+  [/\bpollo\b/, 'chicken'],
+  [/\basada\b/, 'beef steak carne'],
+  [/\blettuce\b|\blechuga\b/, 'lechuga lettuce'],
+  [/\blima\b|\blimon\b/, 'lime lemon limon lima'],
+  [/\bcup\b|\bvaso\b/, 'vaso cup'],
+  [/\blid\b|\btapa\b/, 'tapa lid'],
+  [/\bbag\b|\bbolsa\b/, 'bolsa bag'],
+  [/\bnapkin\b|\bservilleta\b/, 'servilleta napkin'],
+  [/\bcontainer\b/, 'contenedor vaso envase'],
+  [/\bfork\b|\bspoon\b|\bcutlery\b/, 'tenedor cuchara cubierto'],
+  [/\bstraw\b|\bpopote\b/, 'popote straw'],
+  [/\bchamarra\b|\bjacket\b/, 'chamarra jacket'],
+  [/\bcamisa\b|\bpolo\b|\bshirt\b/, 'camisa polo shirt uniforme'],
+]
+
+function buildItemSearchHaystack(it: ItemOption): string {
+  const base = normalizeSearchText(`${it.name} ${it.sku || ''} ${it.unitDesc || ''} ${it.categoryName || ''}`)
+  const extras: string[] = []
+  for (const [rx, syn] of BILINGUAL_SEARCH_SYNONYMS) {
+    if (rx.test(base)) extras.push(syn)
+  }
+  return extras.length > 0 ? `${base} ${extras.join(' ')}` : base
+}
+
 export default function StoreTransferModal({
   isOpen,
   onClose,
@@ -175,11 +235,9 @@ export default function StoreTransferModal({
   const [carrierName, setCarrierName] = useState<string>('')
   const [notes, setNotes] = useState<string>('')
 
-  const [categoryFilter, setCategoryFilter] = useState<string>('all')
+  const [categoryFilter, setCategoryFilter] = useState<string>('popular')
   const [itemSearch, setItemSearch] = useState<string>('')
-  const [draftLines, setDraftLines] = useState<DraftLine[]>([
-    { key: 'line-0', inventoryItemId: '', quantity: '1' },
-  ])
+  const [draftLines, setDraftLines] = useState<DraftLine[]>([])
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -223,9 +281,10 @@ export default function StoreTransferModal({
       }
       if (defaultIngredientId) {
         setDraftLines((prev) => {
-          if (prev.length === 1 && !prev[0].inventoryItemId) {
-            return [{ ...prev[0], inventoryItemId: defaultIngredientId }]
+          if (prev.length === 0) {
+            return [{ key: `line-init-${defaultIngredientId}`, inventoryItemId: defaultIngredientId, quantity: '1' }]
           }
+          if (prev.some((l) => l.inventoryItemId === defaultIngredientId)) return prev
           return prev
         })
       }
@@ -239,6 +298,7 @@ export default function StoreTransferModal({
   useEffect(() => {
     if (isOpen) {
       setFeedback(null)
+      setItemSearch('')
       loadData()
     }
   }, [isOpen, loadData])
@@ -249,18 +309,60 @@ export default function StoreTransferModal({
     return m
   }, [itemsCatalog])
 
+  const draftLinesByItemId = useMemo(() => {
+    const m = new Map<string, DraftLine>()
+    for (const ln of draftLines) {
+      if (ln.inventoryItemId) m.set(ln.inventoryItemId, ln)
+    }
+    return m
+  }, [draftLines])
+
+  const isSearchingCatalog = itemSearch.trim().length > 0
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      popular: 0,
+      meats: 0,
+      daily: 0,
+      beverages: 0,
+      disposables: 0,
+      cleaning: 0,
+      uniforms: 0,
+      all: itemsCatalog.length,
+    }
+    for (const it of itemsCatalog) {
+      const rank = it.priorityRank ?? 90
+      if (rank <= 35 || it.isActiveMeat) counts.popular += 1
+      if (it.catalogGroup in counts) {
+        counts[it.catalogGroup] += 1
+      }
+    }
+    return counts
+  }, [itemsCatalog])
+
+  const itemSearchHaystackById = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const it of itemsCatalog) {
+      m.set(it.id, buildItemSearchHaystack(it))
+    }
+    return m
+  }, [itemsCatalog])
+
   const filteredItems = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase()
-    return itemsCatalog.filter((it) => {
-      if (categoryFilter !== 'all' && it.catalogGroup !== categoryFilter) return false
-      if (!q) return true
-      return (
-        it.name.toLowerCase().includes(q) ||
-        (it.sku && it.sku.toLowerCase().includes(q)) ||
-        (it.categoryName && it.categoryName.toLowerCase().includes(q))
-      )
-    })
-  }, [itemsCatalog, itemSearch, categoryFilter])
+    const qNorm = normalizeSearchText(itemSearch)
+    if (qNorm) {
+      const tokens = qNorm.split(' ').filter(Boolean)
+      return itemsCatalog.filter((it) => {
+        const hay = itemSearchHaystackById.get(it.id) || ''
+        return tokens.every((tok) => hay.includes(tok))
+      })
+    }
+    if (categoryFilter === 'all') return itemsCatalog
+    if (categoryFilter === 'popular') {
+      return itemsCatalog.filter((it) => (it.priorityRank ?? 90) <= 35 || it.isActiveMeat)
+    }
+    return itemsCatalog.filter((it) => it.catalogGroup === categoryFilter)
+  }, [itemsCatalog, itemSearchHaystackById, itemSearch, categoryFilter])
 
   const draftEstimatedTotalUsd = useMemo(() => {
     let sum = 0
@@ -287,16 +389,50 @@ export default function StoreTransferModal({
     [draftLines]
   )
 
-  const handleAddLine = () => {
-    if (draftLines.length >= 30) return
-    setDraftLines((prev) => [
-      ...prev,
-      { key: `line-${Date.now()}-${prev.length}`, inventoryItemId: '', quantity: '1' },
-    ])
+  const handleSelectOrIncrementItem = (itemId: string) => {
+    setDraftLines((prev) => {
+      const existing = prev.find((l) => l.inventoryItemId === itemId)
+      if (existing) {
+        const curQty = Number(existing.quantity) || 0
+        const nextQty = Math.min(500, Math.round((curQty + 1) * 100) / 100)
+        return prev.map((l) =>
+          l.inventoryItemId === itemId ? { ...l, quantity: String(nextQty) } : l
+        )
+      }
+      if (prev.length >= 30) return prev
+      return [
+        ...prev,
+        { key: `line-${Date.now()}-${itemId}`, inventoryItemId: itemId, quantity: '1' },
+      ]
+    })
+  }
+
+  const handleStepLineQty = (itemId: string, delta: number) => {
+    setDraftLines((prev) => {
+      const target = prev.find((l) => l.inventoryItemId === itemId)
+      if (!target) {
+        if (delta > 0 && prev.length < 30) {
+          return [
+            ...prev,
+            { key: `line-${Date.now()}-${itemId}`, inventoryItemId: itemId, quantity: '1' },
+          ]
+        }
+        return prev
+      }
+      const cur = Number(target.quantity) || 0
+      const next = Math.round((cur + delta) * 100) / 100
+      if (next <= 0) {
+        return prev.filter((l) => l.inventoryItemId !== itemId)
+      }
+      const clamped = Math.min(500, Math.max(0.25, next))
+      return prev.map((l) =>
+        l.inventoryItemId === itemId ? { ...l, quantity: String(clamped) } : l
+      )
+    })
   }
 
   const handleRemoveLine = (key: string) => {
-    setDraftLines((prev) => (prev.length <= 1 ? prev : prev.filter((l) => l.key !== key)))
+    setDraftLines((prev) => prev.filter((l) => l.key !== key))
   }
 
   const handleUpdateLine = (key: string, field: 'inventoryItemId' | 'quantity', value: string) => {
@@ -346,7 +482,8 @@ export default function StoreTransferModal({
           ? ` ${t('food_cost.store_transfers.email_notified_ok')}`
           : ''
       setFeedback({ ok: true, text: `${baseMsg}${folioTag}${notifyExtra}` })
-      setDraftLines([{ key: `line-${Date.now()}`, inventoryItemId: '', quantity: '1' }])
+      setDraftLines([])
+      setItemSearch('')
       setCarrierName('')
       setNotes('')
       await loadData()
@@ -411,7 +548,7 @@ export default function StoreTransferModal({
     }
   }
 
-  if (!isOpen) return null
+  if (!isOpen || typeof document === 'undefined') return null
 
   const isAccountingReadOnly =
     userCtx?.role === 'accounting' || userCtx?.role === 'contador'
@@ -438,35 +575,35 @@ export default function StoreTransferModal({
     )
   }
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+  return createPortal(
+    <div className="fixed inset-0 z-[9990] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 max-w-4xl w-full max-h-[94dvh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 bg-slate-50/90 dark:bg-slate-900">
-          <div>
-            <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <ArrowRightLeft className="w-5 h-5 text-red-600 dark:text-red-400" />
-              {t('food_cost.store_transfers.modal_title')}
+        <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2.5 sm:gap-3 bg-slate-50/90 dark:bg-slate-900">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <ArrowRightLeft className="w-4 h-4 sm:w-5 sm:h-5 text-red-600 dark:text-red-400 shrink-0" />
+              <span className="truncate">{t('food_cost.store_transfers.modal_title')}</span>
             </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+            <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
               {t('food_cost.store_transfers.modal_subtitle')}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {showOpenFullModuleLink && (
               <Link
                 href="/inventory/transfers"
                 onClick={onClose}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-extrabold transition-colors"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] sm:text-xs font-extrabold transition-colors"
               >
-                <span>{t('food_cost.store_transfers.open_full_module_btn')}</span>
+                <span className="hidden sm:inline">{t('food_cost.store_transfers.open_full_module_btn')}</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </Link>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+              className="p-2 sm:p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -474,7 +611,7 @@ export default function StoreTransferModal({
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-5 flex-1">
+        <div className="p-3.5 sm:p-5 overflow-y-auto overscroll-contain space-y-4 sm:space-y-5 flex-1">
           {feedback && (
             <div
               className={`rounded-xl px-4 py-3 text-xs font-bold border ${
@@ -507,7 +644,7 @@ export default function StoreTransferModal({
                         <span className="font-black text-slate-900 dark:text-white">
                           {pv.fromStoreName} → {pv.toStoreName}
                         </span>
-                        <span className="text-slate-500">({pv.transferDate})</span>
+                        <span className="text-slate-500">({formatIsoToUsDate(pv.transferDate)})</span>
                         <span className="font-black text-emerald-700 dark:text-emerald-400">
                           {formatUsd(pv.totalCostUsd)}
                         </span>
@@ -570,7 +707,7 @@ export default function StoreTransferModal({
                     required
                     value={fromStoreId}
                     onChange={(e) => setFromStoreId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 sm:py-2 text-base sm:text-xs font-semibold text-slate-800 dark:text-slate-100"
                   >
                     <option value="">{t('food_cost.store_transfers.select_store')}</option>
                     {storesCatalog.map((s) => (
@@ -584,8 +721,9 @@ export default function StoreTransferModal({
                 <button
                   type="button"
                   onClick={handleSwapStores}
-                  title="Intercambiar"
-                  className="self-end mb-0.5 p-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 hover:text-indigo-600 cursor-pointer"
+                  title={t('food_cost.store_transfers.swap_stores_tooltip')}
+                  aria-label={t('food_cost.store_transfers.swap_stores_tooltip')}
+                  className="justify-self-center md:self-end mb-0.5 p-2.5 md:p-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 hover:text-indigo-600 cursor-pointer"
                 >
                   <ArrowLeftRight className="w-4 h-4" />
                 </button>
@@ -598,7 +736,7 @@ export default function StoreTransferModal({
                     required
                     value={toStoreId}
                     onChange={(e) => setToStoreId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 sm:py-2 text-base sm:text-xs font-semibold text-slate-800 dark:text-slate-100"
                   >
                     <option value="">{t('food_cost.store_transfers.select_store')}</option>
                     {storesCatalog
@@ -618,13 +756,12 @@ export default function StoreTransferModal({
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                     {t('food_cost.store_transfers.date_label')}
                   </label>
-                  <input
+                  <UsDateInput
                     required
-                    type="date"
                     value={transferDate}
-                    max={userCtx?.todayLA || undefined}
-                    onChange={(e) => setTransferDate(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                    maxDate={userCtx?.todayLA || undefined}
+                    onChange={setTransferDate}
+                    ariaLabel={t('food_cost.store_transfers.date_label')}
                   />
                 </div>
                 <div>
@@ -634,7 +771,7 @@ export default function StoreTransferModal({
                   <select
                     value={reason}
                     onChange={(e) => setReason(e.target.value as any)}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 sm:py-2 text-base sm:text-xs font-semibold text-slate-800 dark:text-slate-100"
                   >
                     <option value="loan">{t('food_cost.store_transfers.reason_loan')}</option>
                     <option value="emergency">{t('food_cost.store_transfers.reason_emergency')}</option>
@@ -652,112 +789,296 @@ export default function StoreTransferModal({
                     value={carrierName}
                     onChange={(e) => setCarrierName(e.target.value)}
                     placeholder={t('food_cost.store_transfers.carrier_placeholder')}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-100"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 sm:py-2 text-base sm:text-xs text-slate-800 dark:text-slate-100"
                   />
                 </div>
               </div>
 
-              {/* Filter & Multi-Item Lines */}
-              <div className="space-y-2.5 pt-1 border-t border-slate-200 dark:border-slate-700/70">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-black text-slate-700 dark:text-slate-200">
-                    {t('food_cost.store_transfers.voucher_items_label')} ({draftLines.length})
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={categoryFilter}
-                      onChange={(e) => setCategoryFilter(e.target.value)}
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200"
+              {/* Visual Search, Category Pills, 1-Tap Catalog Grid & Selected Voucher Cart */}
+              <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-700/70">
+                {/* Prominent Search Input */}
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={itemSearch}
+                    onChange={(e) => setItemSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        if (filteredItems.length > 0) {
+                          handleSelectOrIncrementItem(filteredItems[0].id)
+                          setItemSearch('')
+                        }
+                      }
+                    }}
+                    placeholder={t('food_cost.store_transfers.picker_search_placeholder')}
+                    className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-xs font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-red-500"
+                  />
+                  {itemSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setItemSearch('')}
+                      aria-label={t('food_cost.store_transfers.picker_clear_search')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                     >
-                      <option value="all">{t('food_cost.store_transfers.category_filter_all')}</option>
-                      <option value="daily">{t('food_cost.store_transfers.cat_daily')}</option>
-                      <option value="disposables">{t('food_cost.store_transfers.cat_disposables')}</option>
-                      <option value="cleaning">{t('food_cost.store_transfers.cat_cleaning')}</option>
-                      <option value="beverages">{t('food_cost.store_transfers.cat_beverages')}</option>
-                      <option value="food">{t('food_cost.store_transfers.cat_food')}</option>
-                      <option value="other">{t('food_cost.store_transfers.cat_other')}</option>
-                    </select>
-                    <input
-                      type="text"
-                      value={itemSearch}
-                      onChange={(e) => setItemSearch(e.target.value)}
-                      placeholder={t('food_cost.store_transfers.item_search_placeholder')}
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] text-slate-800 dark:text-slate-100 w-52"
-                    />
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Category Pills (or Live Global Search Indicator) */}
+                {isSearchingCatalog ? (
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300 px-1">
+                    <span>
+                      {t('food_cost.store_transfers.picker_searching_all_hint')} ·{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        {t('food_cost.store_transfers.picker_results_count').replace(
+                          '{n}',
+                          String(filteredItems.length)
+                        )}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setItemSearch('')}
+                      className="text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                    >
+                      {t('food_cost.store_transfers.picker_clear_search')}
+                    </button>
                   </div>
-                </div>
-
-                <div className="space-y-2">
-                  {draftLines.map((ln) => {
-                    const selectedMeta = itemById.get(ln.inventoryItemId)
-                    const lineQty = Number(ln.quantity) || 0
-                    const lineSubtotal = selectedMeta
-                      ? Math.round(lineQty * selectedMeta.unitCostUsd * 100) / 100
-                      : 0
-                    // Keep currently selected item visible even if filtered out
-                    const optionsForRow =
-                      selectedMeta && !filteredItems.some((fi) => fi.id === selectedMeta.id)
-                        ? [selectedMeta, ...filteredItems]
-                        : filteredItems
-
-                    return (
-                      <div
-                        key={ln.key}
-                        className="grid grid-cols-1 sm:grid-cols-[1fr_110px_96px_auto] gap-2 items-center bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200 dark:border-slate-700"
-                      >
-                        <select
-                          required
-                          value={ln.inventoryItemId}
-                          onChange={(e) => handleUpdateLine(ln.key, 'inventoryItemId', e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100"
-                        >
-                          <option value="">{t('food_cost.store_transfers.select_item')}</option>
-                          {optionsForRow.map((it) => (
-                            <option key={it.id} value={it.id}>
-                              {it.name} {it.unitDesc ? `${it.unitDesc}` : ''} {it.sku ? `[${it.sku}]` : ''} — {formatUsd(it.unitCostUsd)}
-                            </option>
-                          ))}
-                        </select>
-
-                        <input
-                          required
-                          type="number"
-                          min="0.25"
-                          max="500"
-                          step="0.25"
-                          value={ln.quantity}
-                          onChange={(e) => handleUpdateLine(ln.key, 'quantity', e.target.value)}
-                          aria-label={t('food_cost.store_transfers.qty_label')}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-black text-right text-slate-900 dark:text-white"
-                        />
-
-                        <div className="text-right text-xs font-black text-emerald-700 dark:text-emerald-400 px-1 whitespace-nowrap">
-                          {formatUsd(lineSubtotal)}
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={draftLines.length <= 1}
-                          onClick={() => handleRemoveLine(ln.key)}
-                          title={t('food_cost.store_transfers.remove_item_btn')}
-                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-30 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+                    {(
+                      [
+                        { id: 'popular', label: t('food_cost.store_transfers.cat_popular'), count: categoryCounts.popular },
+                        { id: 'meats', label: t('food_cost.store_transfers.cat_meats'), count: categoryCounts.meats },
+                        { id: 'daily', label: t('food_cost.store_transfers.cat_daily'), count: categoryCounts.daily },
+                        { id: 'beverages', label: t('food_cost.store_transfers.cat_beverages'), count: categoryCounts.beverages },
+                        { id: 'disposables', label: t('food_cost.store_transfers.cat_disposables'), count: categoryCounts.disposables },
+                        { id: 'cleaning', label: t('food_cost.store_transfers.cat_cleaning'), count: categoryCounts.cleaning },
+                        { id: 'uniforms', label: t('food_cost.store_transfers.cat_uniforms'), count: categoryCounts.uniforms },
+                        { id: 'all', label: t('food_cost.store_transfers.category_filter_all'), count: categoryCounts.all },
+                      ] as const
                     )
-                  })}
+                      .filter((pill) => pill.id === 'all' || pill.id === 'popular' || pill.count > 0)
+                      .map((pill) => {
+                        const isActive = categoryFilter === pill.id
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setCategoryFilter(pill.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              isActive
+                                ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span>{pill.label}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums ${
+                                isActive
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {pill.count}
+                            </span>
+                          </button>
+                        )
+                      })}
+                  </div>
+                )}
+
+                {/* 1-Tap Scrollable Product Grid */}
+                <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/60 p-2">
+                  {filteredItems.length === 0 ? (
+                    <div className="py-6 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      {t('food_cost.store_transfers.picker_empty_search')}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {filteredItems.map((it) => {
+                        const inCartLine = draftLinesByItemId.get(it.id)
+                        const cartQty = inCartLine ? Number(inCartLine.quantity) || 0 : 0
+                        const isAdded = Boolean(inCartLine)
+                        return (
+                          <div
+                            key={it.id}
+                            onClick={() => {
+                              if (!isAdded) handleSelectOrIncrementItem(it.id)
+                            }}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-colors ${
+                              isAdded
+                                ? 'bg-red-50/60 dark:bg-red-950/25 border-red-300 dark:border-red-800'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-red-300 dark:hover:border-red-700 hover:bg-slate-50/80 dark:hover:bg-slate-800/60 cursor-pointer'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-bold text-slate-900 dark:text-white leading-tight truncate">
+                                  {it.name}
+                                </span>
+                                {it.isActiveMeat && (
+                                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-[9px] font-extrabold uppercase">
+                                    {t('food_cost.store_transfers.picker_official_meat_badge')}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                {it.unitDesc && <span className="truncate">{it.unitDesc}</span>}
+                                {it.sku && (
+                                  <span className="font-mono px-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                                    {it.sku}
+                                  </span>
+                                )}
+                                <span className="font-bold text-slate-700 dark:text-slate-300 shrink-0 tabular-nums">
+                                  · {formatUsd(it.unitCostUsd)}
+                                </span>
+                              </div>
+                            </div>
+
+                            {isAdded ? (
+                              <div
+                                className="flex items-center gap-1 shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleStepLineQty(it.id, -1)}
+                                  className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="min-w-[28px] text-center text-xs font-black text-red-700 dark:text-red-300 tabular-nums">
+                                  {cartQty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStepLineQty(it.id, 1)}
+                                  className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-red-600 hover:bg-red-700 text-white cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={draftLines.length >= 30}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleSelectOrIncrementItem(it.id)
+                                }}
+                                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-red-600 text-slate-800 hover:text-white dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-red-600 text-[11px] font-bold transition-colors disabled:opacity-40 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>{t('food_cost.store_transfers.picker_add_btn')}</span>
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleAddLine}
-                  disabled={draftLines.length >= 30}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-indigo-400 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-extrabold cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{t('food_cost.store_transfers.add_item_btn')}</span>
-                </button>
+                {/* Selected Voucher Cart */}
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-slate-700 dark:text-slate-200">
+                      {t('food_cost.store_transfers.voucher_items_label')} ({validDraftLines.length})
+                    </span>
+                    {draftLines.length > 0 && (
+                      <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                        {formatUsd(draftEstimatedTotalUsd)}
+                      </span>
+                    )}
+                  </div>
+
+                  {draftLines.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/50 px-4 py-4 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      {t('food_cost.store_transfers.picker_empty_cart')}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {draftLines.map((ln) => {
+                        const selectedMeta = itemById.get(ln.inventoryItemId)
+                        const lineQty = Number(ln.quantity) || 0
+                        const lineSubtotal = selectedMeta
+                          ? Math.round(lineQty * selectedMeta.unitCostUsd * 100) / 100
+                          : 0
+
+                        return (
+                          <div
+                            key={ln.key}
+                            className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {selectedMeta?.name || ln.inventoryItemId}
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                                {selectedMeta?.unitDesc && <span>{selectedMeta.unitDesc}</span>}
+                                {selectedMeta?.sku && (
+                                  <span className="font-mono text-slate-600 dark:text-slate-300">
+                                    [{selectedMeta.sku}]
+                                  </span>
+                                )}
+                                {selectedMeta && (
+                                  <span className="tabular-nums">
+                                    · {formatUsd(selectedMeta.unitCostUsd)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleStepLineQty(ln.inventoryItemId, -1)}
+                                className="w-8 h-8 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <input
+                                required
+                                type="number"
+                                min="0.25"
+                                max="500"
+                                step="0.25"
+                                value={ln.quantity}
+                                onChange={(e) => handleUpdateLine(ln.key, 'quantity', e.target.value)}
+                                aria-label={t('food_cost.store_transfers.qty_label')}
+                                className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-base sm:text-xs font-black text-center text-slate-900 dark:text-white tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleStepLineQty(ln.inventoryItemId, 1)}
+                                className="w-8 h-8 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+
+                              <div className="w-16 sm:w-20 text-right text-xs font-black text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                                {formatUsd(lineSubtotal)}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveLine(ln.key)}
+                                title={t('food_cost.store_transfers.remove_item_btn')}
+                                className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Notes + Submit */}
@@ -771,7 +1092,7 @@ export default function StoreTransferModal({
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder={t('food_cost.store_transfers.notes_placeholder')}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-100"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 sm:py-2 text-base sm:text-xs text-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <button
@@ -783,7 +1104,7 @@ export default function StoreTransferModal({
                     fromStoreId === toStoreId ||
                     validDraftLines.length === 0
                   }
-                  className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm disabled:opacity-50 cursor-pointer transition-all whitespace-nowrap"
+                  className="px-5 py-3 sm:py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm sm:text-xs font-bold shadow-sm disabled:opacity-50 cursor-pointer transition-all whitespace-nowrap"
                 >
                   {submitting
                     ? t('food_cost.store_transfers.saving_btn')
@@ -839,7 +1160,7 @@ export default function StoreTransferModal({
                               {v.folioCode}
                             </td>
                             <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                              {v.transferDate}
+                              {formatIsoToUsDate(v.transferDate)}
                             </td>
                             <td className="px-3 py-2 font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                               {v.fromStoreName} → {v.toStoreName}
@@ -883,16 +1204,17 @@ export default function StoreTransferModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex justify-end">
+        <div className="px-3.5 sm:px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold cursor-pointer"
+            className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold cursor-pointer"
           >
             {t('food_cost.store_transfers.close_btn')}
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

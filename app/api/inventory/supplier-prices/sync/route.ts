@@ -18,6 +18,8 @@
  *   - Tiempo promedio de ejecución: 1.2 a 1.8 segundos.
  *   - No requiere copiar ni pegar ningún texto o archivo.
  *   - Protegido con `verifyStaffAuth` (`allowedRoles: ['admin', 'supervisor']`, `allowCron: true`).
+ *   - [2026-12-02] FIX (Oleada 3): Agregado `maxDuration = 60` y rechazo/filtrado estricto de glitches de precio `<= $0`
+ *     o no finitos antes de construir la comparativa del Radar de Precios (devuelve HTTP 400 si 0 artículos son válidos).
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -27,6 +29,7 @@ import { ESTIMATED_ANNUAL_VOLUMES, DEFAULT_ANNUAL_VOLUME } from '@/lib/constants
 import { verifyStaffAuth } from '@/lib/auth-server'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 export async function POST(request: NextRequest) {
   try {
@@ -91,8 +94,9 @@ export async function POST(request: NextRequest) {
       mappingMap.set(m.supplier_sku.toUpperCase(), m)
     })
 
-    // 4. Comparar cada artículo y calcular variaciones e impacto anual
+    // 4. Comparar cada artículo y calcular variaciones e impacto anual (filtrando precios <= $0 / no finitos)
     const comparisons: ItemComparisonResult[] = []
+    const skippedInvalidPriceSkus: string[] = []
     let totalIncreases = 0
     let totalDecreases = 0
     let totalUnchanged = 0
@@ -100,12 +104,18 @@ export async function POST(request: NextRequest) {
     let netAnnualImpactUsd = 0
 
     for (const parsed of scrapeResult.items) {
+      const newCasePrice = Number(parsed.casePrice)
+      if (!Number.isFinite(newCasePrice) || newCasePrice <= 0) {
+        skippedInvalidPriceSkus.push(parsed.supplierSku)
+        console.warn(`[SupplierPricesSyncAPI] ⚠️ Omitiendo SKU ${parsed.supplierSku} por precio inválido <= $0 (${parsed.casePrice})`)
+        continue
+      }
+
       const mapping = mappingMap.get(parsed.supplierSku)
       const masterItem = mapping?.inventory_items
 
       const packQty = mapping?.pack_quantity || parsed.packQuantity || 1
       const packUnit = mapping?.pack_unit || parsed.packUnit || 'CS'
-      const newCasePrice = parsed.casePrice
       const newUnitCost = Number((newCasePrice / packQty).toFixed(4))
 
       let currentCasePrice = 0
@@ -129,7 +139,7 @@ export async function POST(request: NextRequest) {
       if (!mapping || !masterItem) {
         status = mapping ? 'unmapped' : 'new_sku'
         totalNew++
-      } else if (currentCasePrice <= 0 || newCasePrice <= 0) {
+      } else if (currentCasePrice <= 0) {
         status = 'new_sku'
         totalNew++
       } else {
@@ -173,11 +183,21 @@ export async function POST(request: NextRequest) {
       })
     }
 
+    if (comparisons.length === 0) {
+      return NextResponse.json({
+        success: false,
+        error: 'El portal del proveedor devolvió 0 artículos con precio válido (> $0).',
+        skippedInvalidPricesCount: skippedInvalidPriceSkus.length,
+      }, { status: 400 })
+    }
+
     return NextResponse.json({
       success: true,
       supplierCode: 'VIELE',
       supplierName: supplier?.name || 'Viele & Sons',
       totalParsed: scrapeResult.totalItems,
+      skippedInvalidPricesCount: skippedInvalidPriceSkus.length,
+      ...(skippedInvalidPriceSkus.length > 0 ? { skippedInvalidPriceSkus } : {}),
       durationMs: scrapeResult.durationMs,
       syncedAt: new Date().toISOString(),
       summary: {

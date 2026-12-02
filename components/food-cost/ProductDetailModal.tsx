@@ -12,19 +12,24 @@
  * @dataFlow
  * - `/api/inventory/recipe-detail` + `/api/inventory/item-tickets` + `/api/toast-order-detail` -> Modal interactivo.
  * @notes
+ * - [2026-12-02] Corregida coherencia matemática de empaque en KPIs, `Margen Neto %`, `Ganancia Neta / u` y barra gráfica
+ *   (Comida + Empaque + Ganancia Neta = 100% del precio neto, nunca excede 100%); separados costos históricos de PMIX
+ *   vs referencia teórica de receta (enviando `startDate`/`endDate` a `/api/inventory/recipe-detail`); añadido `AbortController`
+ *   y validación `res.ok` al descargar recibos Toast, e i18n bilingüe 100% sin strings hardcodeados.
  * - [2026-11-23] Corregida separación estricta Food vs Packaging por `type`, añadido `&price=`, corregida etiqueta `% rendimiento`
  *   (en vez de `merma`), reseteo de pestaña al cambiar platillo y paso de `storeName` real al recibo de Toast.
  */
 
 'use client'
 
-import React, { useEffect, useState } from 'react'
-import { X, ChefHat, DollarSign, TrendingDown, Sparkles, AlertTriangle, Package, Receipt, FileText, ShoppingBag, Utensils, Info, ChevronRight, Search } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
+import { X, ChefHat, DollarSign, TrendingDown, PlusCircle, AlertTriangle, Package, Receipt, FileText, ShoppingBag, Utensils, Info, ChevronRight, Search } from 'lucide-react'
 import {
     FOOD_COST_MAX_RANGE_ALL_STORES_DAYS,
     getFoodCostStatus,
     validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
+import { formatIsoToUsDate } from '@/lib/us-date-format'
 import { useLanguage } from '@/lib/i18n'
 
 interface RecipeBreakdownItem {
@@ -70,8 +75,8 @@ interface ProductDetailModalProps {
 }
 
 export default function ProductDetailModal({ item, storeId, storeName, startDate, endDate, onClose }: ProductDetailModalProps) {
-    const { language, t } = useLanguage()
-    const isEn = language === 'en'
+    const { t } = useLanguage()
+    const ticketDetailAbortRef = useRef<AbortController | null>(null)
 
     const [recipeData, setRecipeData] = useState<{
         has_recipe: boolean
@@ -102,6 +107,12 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
     } | null>(null)
 
     useEffect(() => {
+        return () => {
+            if (ticketDetailAbortRef.current) ticketDetailAbortRef.current.abort()
+        }
+    }, [])
+
+    useEffect(() => {
         if (!item) return
         const controller = new AbortController()
         setLoading(true)
@@ -124,6 +135,12 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
         if (item.group_name) {
             params.append('dining_option', item.group_name)
         }
+        if (startDate) {
+            params.append('startDate', startDate)
+        }
+        if (endDate) {
+            params.append('endDate', endDate)
+        }
 
         fetch(`/api/inventory/recipe-detail?${params.toString()}`, { signal: controller.signal })
             .then(async r => {
@@ -142,7 +159,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
             })
 
         return () => controller.abort()
-    }, [item])
+    }, [item, startDate, endDate])
 
     // Fetch tickets on demand
     useEffect(() => {
@@ -196,49 +213,88 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
     const foodBreakdown = recipeData?.breakdown.filter(ing => !isPackagingIngredient(ing)) || []
     const packagingBreakdown = recipeData?.breakdown.filter(ing => isPackagingIngredient(ing)) || []
 
-    const foodCostSum = foodBreakdown.reduce((acc, ing) => acc + ing.cost, 0)
-    const packagingCostSum = packagingBreakdown.reduce((acc, ing) => acc + ing.cost, 0)
+    // Theoretical recipe reference (separate from historical PMIX period averages)
+    const recipeFoodCostSum = foodBreakdown.reduce((acc, ing) => acc + ing.cost, 0)
+    const recipePkgCostSum = packagingBreakdown.reduce((acc, ing) => acc + ing.cost, 0)
+    const recipeTotalCogsPerUnit = recipeFoodCostSum + recipePkgCostSum
 
-    // Revenue & Cost breakdown (per unit)
+    // Historical PMIX period aggregates & per-unit breakdown (100% mutually consistent: Food + Packaging + Net Profit = Net Sales)
     const pricePerUnit = item.unit_price
     const discountPerUnit = item.quantity > 0 ? item.discounts / item.quantity : 0
     const extrasPerUnit = item.total_modifier_cost
     const netPerUnit = item.quantity > 0 ? item.net_sales / item.quantity : 0
-    const pureFoodCostPerUnit = recipeData?.has_recipe ? foodCostSum : item.unit_cost
-    const pkgCostPerUnit = recipeData?.has_recipe
-        ? packagingCostSum
-        : (item.quantity > 0 && (item.packaging_cost ?? 0) > 0 ? (item.packaging_cost! / item.quantity) : 0)
-    const totalCogsPerUnit = pureFoodCostPerUnit + pkgCostPerUnit
-    const profitPerUnit = netPerUnit - pureFoodCostPerUnit
 
-    // Totals
-    const totalProfit = item.net_sales - item.total_cost
+    const histFoodTotal = Number(item.food_cost ?? item.total_cost ?? 0)
+    const histPkgTotal = Number(item.packaging_cost ?? 0)
+    const histTotalCogs = histFoodTotal + histPkgTotal
+    const totalProfit = item.net_sales - histTotalCogs
+
+    const histFoodPerUnit = item.quantity > 0 ? histFoodTotal / item.quantity : item.unit_cost
+    const histPkgPerUnit = item.quantity > 0 ? histPkgTotal / item.quantity : 0
+    const profitPerUnit = netPerUnit - histFoodPerUnit - histPkgPerUnit
+
+    // Percentages strictly on the same denominator (`item.net_sales`) so `costPercent + pkgPercent + profitMargin === 100%`
+    const costPercent = item.net_sales > 0 ? (histFoodTotal / item.net_sales) * 100 : item.food_cost_percent
+    const pkgPercent = item.net_sales > 0 ? (histPkgTotal / item.net_sales) * 100 : (item.packaging_cost_percent ?? 0)
     const profitMargin = item.net_sales > 0 ? (totalProfit / item.net_sales) * 100 : 0
-    const costPercent = item.food_cost_percent
-    const pkgPercent = netPerUnit > 0 && pkgCostPerUnit > 0 ? (pkgCostPerUnit / netPerUnit) * 100 : (item.packaging_cost_percent ?? 0)
     const fcStatus = getFoodCostStatus(costPercent)
+
+    // Visual stacked bar widths strictly capped at 100% total
+    const barFoodWidth = Math.min(100, Math.max(0, costPercent))
+    const barPkgWidth = Math.min(Math.max(0, 100 - barFoodWidth), Math.max(0, pkgPercent))
+    const barProfitWidth = Math.max(0, Math.min(100 - barFoodWidth - barPkgWidth, profitMargin))
+
+    const hasRecipeVsPmixDiff = Boolean(
+        recipeData?.has_recipe && Math.abs(recipeFoodCostSum - histFoodPerUnit) > 0.02
+    )
+    const periodRangeLabel =
+        startDate && endDate
+            ? startDate === endDate
+                ? formatIsoToUsDate(startDate)
+                : `${formatIsoToUsDate(startDate)} – ${formatIsoToUsDate(endDate)}`
+            : ''
 
     const resolvedStoreLabel = (storeName || item.store_name || '').replace(/^Tacos Gavilan\s+/i, '').trim() || 'Tacos Gavilan'
 
     const handleOpenTicket = (orderId: string, checkId: string) => {
         if (!orderId || orderId === 'N/A' || orderId === item.guid || orderId.length < 20) {
-            alert(isEn ? 'This ticket does not have an active order ID in Toast POS.' : 'Este ticket no cuenta con un ID de orden activo en Toast POS.')
+            alert(t('food_cost.modal_no_toast_order_id'))
             return
         }
+        if (ticketDetailAbortRef.current) ticketDetailAbortRef.current.abort()
+        const controller = new AbortController()
+        ticketDetailAbortRef.current = controller
+
         setOrderDetailData({
             loading: true,
             checkId: checkId || orderId.slice(0, 8),
             storeName: resolvedStoreLabel
         })
 
-        const fetchUrl = `/api/toast-order-detail?guid=${orderId}${storeId ? `&storeId=${storeId}` : ''}`
-        fetch(fetchUrl)
-            .then(res => res.json())
-            .then(data => {
-                if (data.error) setOrderDetailData(prev => prev ? { ...prev, loading: false, error: data.error } : null)
-                else setOrderDetailData(prev => prev ? { ...prev, loading: false, data: data.order } : null)
+        const fetchUrl = `/api/toast-order-detail?guid=${encodeURIComponent(orderId)}${storeId ? `&storeId=${encodeURIComponent(storeId)}` : ''}`
+        fetch(fetchUrl, { signal: controller.signal })
+            .then(async res => {
+                const raw = await res.text()
+                let parsed: any = null
+                try {
+                    parsed = raw ? JSON.parse(raw) : null
+                } catch {
+                    parsed = null
+                }
+                if (!res.ok) {
+                    throw new Error(parsed?.error || `HTTP ${res.status}`)
+                }
+                return parsed
             })
-            .catch(err => setOrderDetailData(prev => prev ? { ...prev, loading: false, error: err.message } : null))
+            .then(data => {
+                if (controller.signal.aborted) return
+                if (data?.error) setOrderDetailData(prev => prev ? { ...prev, loading: false, error: data.error } : null)
+                else setOrderDetailData(prev => prev ? { ...prev, loading: false, data: data?.order } : null)
+            })
+            .catch(err => {
+                if (err?.name === 'AbortError') return
+                setOrderDetailData(prev => prev ? { ...prev, loading: false, error: err?.message || 'Error' } : null)
+            })
     }
 
     const fcBarColor = fcStatus === 'critical' ? 'bg-rose-500' : fcStatus === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'
@@ -264,9 +320,12 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                         <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 mb-1.5 flex-wrap">
                                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-full border border-slate-200 dark:border-slate-700">
-                                    {item.group_name || (isEn ? 'General Channel' : 'Canal General')}
+                                    {item.group_name || t('food_cost.modal_general_channel')}
                                 </span>
                                 <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">GUID: {item.guid.slice(0, 8)}</span>
+                                {periodRangeLabel && (
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">{periodRangeLabel}</span>
+                                )}
                             </div>
                             <h2 className="font-bold text-slate-900 dark:text-white text-lg md:text-xl leading-tight truncate tracking-tight">{item.name}</h2>
                         </div>
@@ -278,33 +337,41 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                         </button>
                     </div>
 
-                    {/* ═══ HIGHLIGHTED KPI CARDS ═══ */}
+                    {/* ═══ HIGHLIGHTED KPI CARDS (HISTORICAL PMIX PERIOD) ═══ */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 mb-2">
                         {/* Venta Neta */}
                         <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 border border-slate-200 dark:border-slate-700 text-center">
                             <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                                {isEn ? 'Net Sales' : 'Venta Neta'}
+                                {t('food_cost.modal_net_sales')}
                             </span>
                             <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 text-sm md:text-base block mt-0.5">
                                 ${item.net_sales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </span>
                         </div>
-                        {/* Food Cost $ */}
+                        {/* Food Cost $ (+ Empaque $) */}
                         <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 border border-slate-200 dark:border-slate-700 text-center">
                             <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                                {isEn ? 'Food Cost ($)' : 'Costo Comida'}
+                                {t('food_cost.modal_food_cost_label')}
                             </span>
                             <span className="font-mono font-black text-rose-700 dark:text-rose-400 text-sm md:text-base block mt-0.5">
-                                ${item.total_cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                ${histFoodTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </span>
+                            {histPkgTotal > 0 && (
+                                <span className="font-mono text-[10px] text-indigo-700 dark:text-indigo-400 block">
+                                    +${histPkgTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {t('food_cost.modal_pkg_short')}
+                                </span>
+                            )}
                         </div>
-                        {/* Ganancia */}
+                        {/* Ganancia Neta (Post Comida + Empaque) */}
                         <div className="bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 border border-slate-200 dark:border-slate-700 text-center">
                             <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                                {isEn ? 'Food Margin' : 'Ganancia'}
+                                {t('food_cost.modal_net_profit_label')}
                             </span>
                             <span className={`font-mono font-black text-sm md:text-base block mt-0.5 ${totalProfit >= 0 ? 'text-sky-700 dark:text-sky-400' : 'text-rose-700 dark:text-rose-400'}`}>
                                 ${totalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 block">
+                                {t('food_cost.modal_post_cogs_sub')}
                             </span>
                         </div>
                         {/* Food Cost % */}
@@ -314,8 +381,8 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 {item.net_sales > 0 ? `${costPercent.toFixed(1)}%` : 'N/A'}
                             </span>
                             {pkgPercent > 0 && (
-                                <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400 block">
-                                    +{pkgPercent.toFixed(1)}% {isEn ? 'Pkg' : 'Empaque'}
+                                <span className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300 block">
+                                    +{pkgPercent.toFixed(1)}% {t('food_cost.modal_pkg_short')}
                                 </span>
                             )}
                         </div>
@@ -331,7 +398,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                     : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                         >
-                            <FileText size={15} /> {isEn ? 'Food & Packaging Breakdown' : 'Desglose de Food Cost y Empaque'}
+                            <FileText size={15} /> {t('food_cost.modal_tab_summary')}
                         </button>
                         <button
                             onClick={() => setActiveTab('tickets')}
@@ -341,7 +408,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                     : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                         >
-                            <Receipt size={15} /> {isEn ? 'Toast Receipts & Tickets' : 'Recibos & Tickets Toast'} ({tickets ? tickets.length : item.quantity})
+                            <Receipt size={15} /> {t('food_cost.modal_tab_tickets')} ({tickets ? tickets.length : item.quantity})
                         </button>
                     </div>
                 </div>
@@ -350,53 +417,61 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                 <div className="overflow-y-auto flex-1 styled-scrollbar p-6 space-y-6 bg-slate-50/50 dark:bg-slate-900/50">
                     {activeTab === 'summary' ? (
                         <>
-                            {/* ═══ 1. VISUAL COST BAR & MARGIN RATIO ═══ */}
+                            {/* ═══ 1. VISUAL COST BAR & NET MARGIN RATIO (100% HISTORICAL PMIX PERIOD) ═══ */}
                             <div className="bg-white dark:bg-slate-800 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 shadow-sm">
-                                <div className="flex justify-between items-center mb-2 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                    <span>{isEn ? `Unit Price Distribution ($${netPerUnit.toFixed(2)} / unit)` : `Distribución del Precio de Venta ($${netPerUnit.toFixed(2)} / unidad)`}</span>
-                                    <span className="font-mono text-slate-700 dark:text-slate-200">{isEn ? 'Margin' : 'Margen'}: {profitMargin.toFixed(1)}%</span>
+                                <div className="flex flex-wrap justify-between items-center gap-2 mb-2 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    <span>{t('food_cost.modal_unit_dist_title', { net: netPerUnit.toFixed(2) })}</span>
+                                    <span className={`font-mono ${profitMargin >= 0 ? 'text-slate-700 dark:text-slate-200' : 'text-rose-600 dark:text-rose-400'}`}>
+                                        {t('food_cost.modal_net_margin')}: {profitMargin.toFixed(1)}%
+                                    </span>
                                 </div>
 
-                                {/* Progress Bar */}
+                                {/* Stacked Progress Bar (strictly capped at 100%: Food + Packaging + Net Profit) */}
                                 <div className="h-4 w-full bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden flex shadow-inner">
                                     <div
-                                        style={{ width: `${Math.min(100, Math.max(0, costPercent))}%` }}
+                                        style={{ width: `${barFoodWidth}%` }}
                                         className={`h-full transition-all ${fcBarColor}`}
-                                        title={`Food Cost: ${costPercent.toFixed(1)}%`}
+                                        title={`${t('food_cost.modal_food_short')}: ${costPercent.toFixed(1)}%`}
                                     />
-                                    {pkgPercent > 0 && (
+                                    {barPkgWidth > 0 && (
                                         <div
-                                            style={{ width: `${Math.min(100 - Math.min(100, Math.max(0, costPercent)), Math.max(0, pkgPercent))}%` }}
+                                            style={{ width: `${barPkgWidth}%` }}
                                             className="h-full bg-indigo-500 transition-all"
-                                            title={`${isEn ? 'Packaging' : 'Empaque'}: ${pkgPercent.toFixed(1)}%`}
+                                            title={`${t('food_cost.modal_packaging_label')}: ${pkgPercent.toFixed(1)}%`}
                                         />
                                     )}
-                                    <div
-                                        style={{ width: `${Math.min(100, Math.max(0, profitMargin - pkgPercent))}%` }}
-                                        className="h-full bg-sky-500 transition-all"
-                                        title={`${isEn ? 'Gross Profit' : 'Ganancia Bruta'}: ${Math.max(0, profitMargin - pkgPercent).toFixed(1)}%`}
-                                    />
+                                    {barProfitWidth > 0 && (
+                                        <div
+                                            style={{ width: `${barProfitWidth}%` }}
+                                            className="h-full bg-sky-500 transition-all"
+                                            title={`${t('food_cost.modal_net_margin')}: ${profitMargin.toFixed(1)}%`}
+                                        />
+                                    )}
                                 </div>
 
                                 <div className="flex flex-wrap justify-between items-center gap-2 mt-3.5 text-xs font-mono">
                                     <div className="flex items-center gap-2">
                                         <span className={`w-3 h-3 rounded-full ${fcBarColor}`} />
                                         <span className="text-slate-600 dark:text-slate-400">
-                                            {isEn ? 'Food Cost' : 'Comida'}: <strong className="text-slate-900 dark:text-white">${pureFoodCostPerUnit.toFixed(2)}</strong>
+                                            {t('food_cost.modal_food_short')}: <strong className="text-slate-900 dark:text-white">${histFoodPerUnit.toFixed(2)}</strong> ({costPercent.toFixed(1)}%)
                                         </span>
                                     </div>
-                                    {pkgCostPerUnit > 0 && (
+                                    {histPkgPerUnit > 0 && (
                                         <div className="flex items-center gap-2">
                                             <span className="w-3 h-3 rounded-full bg-indigo-500" />
                                             <span className="text-slate-600 dark:text-slate-400">
-                                                {isEn ? 'Packaging' : 'Empaque'}: <strong className="text-slate-900 dark:text-white">${pkgCostPerUnit.toFixed(2)}</strong>
+                                                {t('food_cost.modal_packaging_label')}: <strong className="text-slate-900 dark:text-white">${histPkgPerUnit.toFixed(2)}</strong> ({pkgPercent.toFixed(1)}%)
                                             </span>
                                         </div>
                                     )}
                                     <div className="flex items-center gap-2">
                                         <span className="w-3 h-3 rounded-full bg-sky-500" />
                                         <span className="text-slate-600 dark:text-slate-400">
-                                            {isEn ? 'Unit Profit' : 'Ganancia Neta'}: <strong className="text-slate-900 dark:text-white">${profitPerUnit.toFixed(2)}</strong>
+                                            {t('food_cost.modal_unit_net_profit')}:{' '}
+                                            <strong className={profitPerUnit >= 0 ? 'text-slate-900 dark:text-white' : 'text-rose-600 dark:text-rose-400'}>
+                                                ${profitPerUnit.toFixed(2)}
+                                            </strong>{' '}
+                                            ({profitMargin.toFixed(1)}%)
                                         </span>
                                     </div>
                                 </div>
@@ -405,42 +480,47 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                             {/* ═══ 2. UNIT REVENUE & PRICING METRICS ═══ */}
                             <div className="bg-white dark:bg-slate-800 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 shadow-sm">
                                 <h3 className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-400 mb-3 flex items-center gap-2">
-                                    <DollarSign size={14} className="text-emerald-500" /> {isEn ? 'Unit Revenue Breakdown' : 'Desglose de Ingreso Unitario (Revenue)'}
+                                    <DollarSign size={14} className="text-emerald-500" /> {t('food_cost.modal_revenue_title')}
                                 </h3>
 
                                 <div className="space-y-2 font-mono text-xs">
                                     <div className="flex justify-between items-center py-1">
-                                        <span className="text-slate-600 dark:text-slate-400">{isEn ? 'Base Menu Price' : 'Precio Base en Menú'}</span>
+                                        <span className="text-slate-600 dark:text-slate-400">{t('food_cost.modal_base_price')}</span>
                                         <span className="font-bold text-slate-900 dark:text-white">${pricePerUnit.toFixed(2)}</span>
                                     </div>
                                     {discountPerUnit > 0 && (
                                         <div className="flex justify-between items-center py-1 text-rose-500">
-                                            <span className="flex items-center gap-1.5"><TrendingDown size={13} /> {isEn ? 'Applied Discounts' : 'Descuentos Aplicados'}</span>
+                                            <span className="flex items-center gap-1.5"><TrendingDown size={13} /> {t('food_cost.modal_discounts')}</span>
                                             <span className="font-bold">-${discountPerUnit.toFixed(2)}</span>
                                         </div>
                                     )}
                                     {extrasPerUnit > 0 && (
                                         <div className="flex justify-between items-center py-1 text-sky-500">
-                                            <span className="flex items-center gap-1.5"><Sparkles size={13} /> {isEn ? 'Modifiers / Extras' : 'Modificadores / Extras'}</span>
+                                            <span className="flex items-center gap-1.5"><PlusCircle size={13} /> {t('food_cost.modal_modifiers')}</span>
                                             <span className="font-bold">+${extrasPerUnit.toFixed(2)}</span>
                                         </div>
                                     )}
                                     <div className="flex justify-between items-center pt-2.5 mt-1 border-t border-dashed border-slate-200 dark:border-slate-700 font-sans">
-                                        <span className="font-bold text-emerald-600 dark:text-emerald-400 text-sm">{isEn ? '= Net Sales per Unit' : '= Venta Neta por Unidad'}</span>
+                                        <span className="font-bold text-emerald-600 dark:text-emerald-400 text-sm">{t('food_cost.modal_net_per_unit')}</span>
                                         <span className="font-mono font-black text-emerald-600 dark:text-emerald-400 text-sm">${netPerUnit.toFixed(2)}</span>
                                     </div>
                                 </div>
                             </div>
 
-                            {/* ═══ 3. RECIPE BREAKDOWN (FOOD VS PACKAGING BY STRICT `ing.type`) ═══ */}
+                            {/* ═══ 3. RECIPE BREAKDOWN (FOOD VS PACKAGING BY STRICT `ing.type` — SEPARATE REFERENCE) ═══ */}
                             <div className="bg-white dark:bg-slate-800 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 shadow-sm space-y-4">
-                                <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-700 pb-3">
-                                    <h3 className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-400 flex items-center gap-2">
-                                        <ChefHat size={14} className="text-sky-500" /> {isEn ? 'Recipe — Theoretical Portion per Unit' : 'Receta — Porción Teórica por Unidad'}
-                                    </h3>
+                                <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 dark:border-slate-700 pb-3">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <h3 className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-400 flex items-center gap-2">
+                                            <ChefHat size={14} className="text-sky-500" /> {t('food_cost.modal_recipe_title')}
+                                        </h3>
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                                            {startDate && endDate ? t('food_cost.modal_recipe_period_badge') : t('food_cost.modal_recipe_current_badge')}
+                                        </span>
+                                    </div>
                                     {recipeData?.has_recipe && (
                                         <span className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-700 px-2 py-0.5 rounded">
-                                            {recipeData.breakdown.length} {isEn ? 'Inputs' : 'Insumos'}
+                                            {recipeData.breakdown.length} {t('food_cost.modal_inputs_word')}
                                         </span>
                                     )}
                                 </div>
@@ -448,18 +528,30 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 {loading ? (
                                     <div className="flex items-center gap-3 py-6 text-slate-400 justify-center">
                                         <div className="w-5 h-5 border-2 border-slate-300 border-t-sky-500 rounded-full animate-spin"></div>
-                                        <span className="text-sm font-medium">{isEn ? 'Loading recipe breakdown...' : 'Consultando receta en bodega...'}</span>
+                                        <span className="text-sm font-medium">{t('food_cost.modal_loading_recipe')}</span>
                                     </div>
                                 ) : recipeData?.has_recipe ? (
                                     <div className="space-y-4">
+                                        {hasRecipeVsPmixDiff && (
+                                            <div className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
+                                                <Info size={14} className="text-sky-500 shrink-0 mt-0.5" />
+                                                <span>
+                                                    {t('food_cost.modal_recipe_vs_pmix_note', {
+                                                        recipe: recipeFoodCostSum.toFixed(2),
+                                                        pmix: histFoodPerUnit.toFixed(2),
+                                                    })}
+                                                </span>
+                                            </div>
+                                        )}
+
                                         {/* Food Ingredients */}
                                         {foodBreakdown.length > 0 && (
                                             <div>
                                                 <div className="flex justify-between items-center mb-2">
                                                     <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                                                        <Utensils size={12} className="text-amber-500" /> {isEn ? 'Food Ingredients (Food Cost)' : 'Ingredientes (Comida / Food Cost)'}
+                                                        <Utensils size={12} className="text-amber-500" /> {t('food_cost.modal_food_ingredients')}
                                                     </span>
-                                                    <span className="font-mono text-xs font-bold text-slate-700 dark:text-slate-200">${foodCostSum.toFixed(4)}</span>
+                                                    <span className="font-mono text-xs font-bold text-slate-700 dark:text-slate-200">${recipeFoodCostSum.toFixed(4)}</span>
                                                 </div>
                                                 <div className="divide-y divide-slate-100 dark:divide-slate-700/50 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl px-3 border border-slate-100 dark:border-slate-700">
                                                     {foodBreakdown.map((ing, i) => (
@@ -472,7 +564,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                                                     </span>
                                                                     <span className="text-[10px] text-slate-400 font-mono">
                                                                         {ing.quantity.toFixed(2)} {ing.unit}
-                                                                        {ing.yieldPercent < 100 && ` (${ing.yieldPercent}% ${isEn ? 'yield' : 'rendimiento'})`}
+                                                                        {ing.yieldPercent < 100 && ` (${ing.yieldPercent}% ${t('food_cost.modal_yield_word')})`}
                                                                     </span>
                                                                 </div>
                                                             </div>
@@ -490,9 +582,9 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                             <div>
                                                 <div className="flex justify-between items-center mb-2">
                                                     <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                                                        <ShoppingBag size={12} className="text-sky-500" /> {isEn ? 'Packaging & Disposables (Separate)' : 'Empaques & Desechables (Separado)'}
+                                                        <ShoppingBag size={12} className="text-sky-500" /> {t('food_cost.modal_packaging_section')}
                                                     </span>
-                                                    <span className="font-mono text-xs font-bold text-sky-600 dark:text-sky-400">${packagingCostSum.toFixed(4)}</span>
+                                                    <span className="font-mono text-xs font-bold text-sky-600 dark:text-sky-400">${recipePkgCostSum.toFixed(4)}</span>
                                                 </div>
                                                 <div className="divide-y divide-slate-100 dark:divide-slate-700/50 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl px-3 border border-slate-100 dark:border-slate-700">
                                                     {packagingBreakdown.map((ing, i) => (
@@ -520,14 +612,14 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                         <div className="space-y-1.5 pt-3 border-t border-slate-200 dark:border-slate-700 font-sans">
                                             <div className="flex justify-between items-center">
                                                 <span className="font-bold text-slate-800 dark:text-slate-200 text-sm">
-                                                    {isEn ? '= Food Cost per Unit' : '= Food Cost por Unidad (Comida)'}
+                                                    {t('food_cost.modal_recipe_food_unit')}
                                                 </span>
-                                                <span className="font-mono font-black text-slate-900 dark:text-white text-base">${pureFoodCostPerUnit.toFixed(2)}</span>
+                                                <span className="font-mono font-black text-slate-900 dark:text-white text-base">${recipeFoodCostSum.toFixed(2)}</span>
                                             </div>
-                                            {packagingCostSum > 0 && (
+                                            {recipePkgCostSum > 0 && (
                                                 <div className="flex justify-between items-center text-xs text-slate-500 dark:text-slate-400">
-                                                    <span>{isEn ? '+ Packaging Cost per Unit (Channel)' : '+ Empaque por Unidad (Canal)'}</span>
-                                                    <span className="font-mono font-bold text-sky-600 dark:text-sky-400">+${packagingCostSum.toFixed(2)} (Total COGS: ${totalCogsPerUnit.toFixed(2)})</span>
+                                                    <span>{t('food_cost.modal_recipe_pkg_unit')}</span>
+                                                    <span className="font-mono font-bold text-sky-600 dark:text-sky-400">+${recipePkgCostSum.toFixed(2)} (Total COGS: ${recipeTotalCogsPerUnit.toFixed(2)})</span>
                                                 </div>
                                             )}
                                         </div>
@@ -535,16 +627,14 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                         {recipeData.missing_prices > 0 && (
                                             <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 text-xs font-bold bg-amber-50 dark:bg-amber-950/30 p-2.5 rounded-xl border border-amber-200 dark:border-amber-800/50">
                                                 <AlertTriangle size={14} className="shrink-0" />
-                                                {isEn
-                                                    ? `Attention: ${recipeData.missing_prices} ingredient(s) have no price registered in QuickBooks.`
-                                                    : `Atención: ${recipeData.missing_prices} ingrediente(s) no tienen precio registrado en QuickBooks.`}
+                                                {t('food_cost.modal_missing_prices_warn', { count: recipeData.missing_prices })}
                                             </div>
                                         )}
                                     </div>
                                 ) : (
                                     <div className="py-6 text-center">
                                         <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-500 bg-slate-100 dark:bg-slate-800 px-4 py-2 rounded-xl">
-                                            <AlertTriangle size={14} className="text-amber-500" /> {isEn ? 'No recipe assigned in system' : 'Sin receta asignada en sistema'}
+                                            <AlertTriangle size={14} className="text-amber-500" /> {t('food_cost.modal_no_recipe_assigned')}
                                         </span>
                                     </div>
                                 )}
@@ -559,18 +649,16 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                     <Info size={18} className="text-sky-500 shrink-0 mt-0.5" />
                                     <div className="text-xs leading-relaxed">
                                         <strong className="block text-sky-950 dark:text-sky-100 font-bold mb-0.5">
-                                            {isEn ? 'Real-Time Receipt Audit:' : 'Auditoría de Recibos en Tiempo Real:'}
+                                            {t('food_cost.modal_tickets_audit_title')}
                                         </strong>
-                                        {isEn ? 'Click the ticket number ' : 'Haz clic en el número de ticket '}
-                                        <span className="font-mono font-bold bg-sky-100 dark:bg-sky-900/60 px-1.5 py-0.5 rounded text-sky-700 dark:text-sky-300">#Ticket</span>
-                                        {isEn ? ' to open the official receipt.' : ' para abrir el recibo oficial.'}
+                                        {t('food_cost.modal_tickets_audit_desc')}
                                     </div>
                                 </div>
                                 <div className="relative shrink-0 min-w-[200px]">
                                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                                     <input
                                         type="text"
-                                        placeholder={isEn ? 'Search # ticket (e.g. 940)...' : 'Buscar por # ticket (ej: 940)...'}
+                                        placeholder={t('food_cost.modal_ticket_search_placeholder')}
                                         value={ticketSearch}
                                         onChange={e => setTicketSearch(e.target.value)}
                                         className="w-full pl-9 pr-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500 font-mono text-slate-800 dark:text-slate-100"
@@ -581,17 +669,17 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                             {/* Orders Table Container */}
                             <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
                                 <div className="grid grid-cols-4 gap-2 px-4 py-3 bg-slate-100/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 font-black text-[10px] tracking-wider uppercase text-slate-500">
-                                    <div className="col-span-2">{isEn ? 'Local Date / Time' : 'Fecha / Hora Local'}</div>
+                                    <div className="col-span-2">{t('food_cost.modal_ticket_col_date')}</div>
                                     <div># Ticket Toast</div>
-                                    <div className="text-right">{isEn ? 'Quantity' : 'Cantidad'}</div>
+                                    <div className="text-right">{t('food_cost.modal_ticket_col_qty')}</div>
                                 </div>
 
                                 <div className="divide-y divide-slate-100 dark:divide-slate-700/60 max-h-[50vh] overflow-y-auto styled-scrollbar">
                                     {loadingTickets ? (
                                         <div className="flex flex-col items-center justify-center py-12 text-slate-400">
                                             <div className="w-6 h-6 border-2 border-slate-300 border-t-sky-500 rounded-full animate-spin mb-3"></div>
-                                            <span className="text-xs font-bold text-slate-600 dark:text-slate-300">{isEn ? 'Searching Toast POS orders...' : 'Buscando órdenes en el TPV de Toast...'}</span>
-                                            <span className="text-[10px] opacity-70 mt-1">{isEn ? 'Connecting to store...' : 'Conectando con la sucursal...'}</span>
+                                            <span className="text-xs font-bold text-slate-600 dark:text-slate-300">{t('food_cost.modal_tickets_searching')}</span>
+                                            <span className="text-[10px] opacity-70 mt-1">{t('food_cost.modal_tickets_connecting')}</span>
                                         </div>
                                     ) : ticketsRangeBlocked ? (
                                         <div className="py-10 px-6 text-center text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30">
@@ -599,39 +687,42 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                         </div>
                                     ) : !tickets || tickets.length === 0 ? (
                                         <div className="py-12 text-center text-xs font-medium text-slate-500">
-                                            {isEn ? 'No tickets found for this period.' : 'No se encontraron tickets registrados para este periodo.'}
+                                            {t('food_cost.modal_tickets_empty')}
                                         </div>
                                     ) : (
                                         <>
                                             {tickets
-                                                .filter(t => {
+                                                .filter(tk => {
                                                     if (!ticketSearch.trim()) return true
                                                     const query = ticketSearch.trim().toLowerCase().replace('#', '')
-                                                    return (t.checkId && t.checkId.toLowerCase().includes(query)) ||
-                                                        (t.orderNumber && t.orderNumber.toLowerCase().includes(query)) ||
-                                                        (t.date && t.date.toLowerCase().includes(query)) ||
-                                                        (t.orderId && t.orderId.toLowerCase().includes(query))
+                                                    return (tk.checkId && tk.checkId.toLowerCase().includes(query)) ||
+                                                        (tk.orderNumber && tk.orderNumber.toLowerCase().includes(query)) ||
+                                                        (tk.date && tk.date.toLowerCase().includes(query)) ||
+                                                        (tk.orderId && tk.orderId.toLowerCase().includes(query))
                                                 })
                                                 .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-                                                .map((t, i) => {
-                                                    const hasOrderGuid = Boolean(t.orderId && t.orderId.length > 20)
-                                                    const rawNum = (t.orderNumber && !t.orderNumber.includes('N/A') && !t.orderNumber.includes('TICKET'))
-                                                        ? t.orderNumber
-                                                        : (t.checkId && !t.checkId.includes('N/A') && !t.checkId.includes('TICKET') ? `#${t.checkId}` : (hasOrderGuid ? `#${t.orderId!.slice(0, 8)}` : '#TICKET'))
+                                                .map((tk, i) => {
+                                                    const hasOrderGuid = Boolean(tk.orderId && tk.orderId.length > 20)
+                                                    const rawNum = (tk.orderNumber && !tk.orderNumber.includes('N/A') && !tk.orderNumber.includes('TICKET'))
+                                                        ? tk.orderNumber
+                                                        : (tk.checkId && !tk.checkId.includes('N/A') && !tk.checkId.includes('TICKET') ? `#${tk.checkId}` : (hasOrderGuid ? `#${tk.orderId!.slice(0, 8)}` : '#TICKET'))
 
                                                     const cleanCheckId = rawNum.replace('#', '')
+                                                    const displayDate = /^\d{4}-\d{2}-\d{2}$/.test(tk.date)
+                                                        ? formatIsoToUsDate(tk.date)
+                                                        : tk.date
 
                                                     return (
                                                         <div
                                                             key={i}
                                                             onClick={() => {
-                                                                if (hasOrderGuid) handleOpenTicket(t.orderId!, cleanCheckId)
-                                                                else alert(isEn ? 'This order has no active Toast POS ID.' : 'Esta orden no cuenta con un ID activo en Toast POS para descargar el ticket completo.')
+                                                                if (hasOrderGuid) handleOpenTicket(tk.orderId!, cleanCheckId)
+                                                                else alert(t('food_cost.modal_no_toast_order_id'))
                                                             }}
                                                             className="grid grid-cols-4 gap-2 px-4 py-3 text-xs hover:bg-slate-50 dark:hover:bg-slate-700/40 transition-colors items-center cursor-pointer group"
                                                         >
                                                             <div className="col-span-2 text-slate-600 dark:text-slate-300 font-mono text-[11px]">
-                                                                {t.date}
+                                                                {displayDate}
                                                             </div>
                                                             <div>
                                                                 <span className={`inline-flex items-center gap-1 font-mono text-xs font-bold px-2.5 py-1 rounded-lg border transition-all shadow-sm ${
@@ -643,14 +734,14 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                                                 </span>
                                                             </div>
                                                             <div className="text-right font-mono font-bold text-slate-800 dark:text-slate-100">
-                                                                {t.quantity} pza
+                                                                {tk.quantity}
                                                             </div>
                                                         </div>
                                                     )
                                                 })}
                                             {tickets.length === 250 && (
                                                 <div className="px-4 py-3 text-center text-[10px] font-bold text-amber-600 bg-amber-50 dark:bg-amber-950/20 dark:text-amber-400">
-                                                    {isEn ? 'Showing first 250 results for optimal performance.' : 'Mostrando los primeros 250 resultados para óptimo rendimiento.'}
+                                                    {t('food_cost.modal_tickets_cap_notice')}
                                                 </div>
                                             )}
                                         </>
@@ -678,7 +769,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                         {/* Ticket Header Bar */}
                         <div className="p-4 border-b-2 border-dashed border-slate-300 dark:border-slate-700 font-bold text-center bg-slate-50 dark:bg-slate-800 shrink-0 flex items-center justify-between">
                             <span className="text-sm tracking-wider uppercase font-mono font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                                🧾 {isEn ? 'RECEIPT TICKET' : 'RECIBO TICKET'} #{orderDetailData.checkId}
+                                🧾 {t('food_cost.modal_receipt_title')} #{orderDetailData.checkId}
                             </span>
                             <button
                                 onClick={() => setOrderDetailData(null)}
@@ -693,7 +784,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                             {orderDetailData.loading && (
                                 <div className="flex flex-col items-center justify-center py-12 text-sky-500 animate-pulse">
                                     <div className="w-7 h-7 border-2 border-sky-500 border-t-transparent rounded-full animate-spin mb-3"></div>
-                                    <p className="text-xs font-bold">{isEn ? 'Downloading receipt from Toast POS...' : 'Descargando recibo desde Toast POS...'}</p>
+                                    <p className="text-xs font-bold">{t('food_cost.modal_receipt_downloading')}</p>
                                 </div>
                             )}
 
@@ -708,7 +799,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                     {/* Store Info & Metadata */}
                                     <div className="text-xs text-center border-b border-slate-200 dark:border-slate-800 pb-3">
                                         <div className="font-black text-sm uppercase tracking-wider mb-1 text-slate-900 dark:text-white">
-                                            TACOS GAVILAN — {orderDetailData.storeName || 'SUCURSAL'}
+                                            TACOS GAVILAN — {orderDetailData.storeName || 'STORE'}
                                         </div>
                                         <div className="font-semibold text-slate-600 dark:text-slate-400">
                                             {orderDetailData.data.diningOption?.name || 'To Go / Dine In'}
@@ -717,7 +808,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                             {new Date(orderDetailData.data.openedDate).toLocaleString('en-US', { timeZone: 'America/Los_Angeles' })}
                                         </div>
                                         <div className="mt-1 text-slate-600 dark:text-slate-400">
-                                            {isEn ? 'Cashier' : 'Cajero/a'}: <span className="font-bold text-slate-900 dark:text-slate-100">{orderDetailData.cajeraName || orderDetailData.data.server?.name || 'Automático'}</span>
+                                            {t('food_cost.modal_receipt_cashier')}: <span className="font-bold text-slate-900 dark:text-slate-100">{orderDetailData.cajeraName || orderDetailData.data.server?.name || t('food_cost.modal_receipt_auto')}</span>
                                         </div>
                                     </div>
 
@@ -743,12 +834,12 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                                                 <span className="font-bold text-slate-900 dark:text-white">{qty}x</span> {sel.displayName || sel.item?.name}
                                                                 {validDiscounts.map((d: any, j: number) => (
                                                                     <div key={`expl-${j}`} className="text-amber-600 dark:text-amber-400 text-[10px] ml-4 font-bold border-l-2 border-amber-300 pl-1 mt-0.5">
-                                                                        ↳ DESC: {d.name} (-${Number(d.discountAmount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                                                                        ↳ {t('food_cost.modal_receipt_disc_prefix')}: {d.name} (-${Number(d.discountAmount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                                                                     </div>
                                                                 ))}
                                                                 {validDiscounts.length === 0 && inferredDiscount > 0.009 && (
                                                                     <div className="text-amber-600 dark:text-amber-400 text-[10px] ml-4 font-bold border-l-2 border-amber-300 pl-1 mt-0.5">
-                                                                        ↳ DESC. AL PLATILLO (-${inferredDiscount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                                                                        ↳ {t('food_cost.modal_receipt_item_disc')} (-${inferredDiscount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                                                                     </div>
                                                                 )}
                                                             </span>
@@ -760,7 +851,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                                 })}
                                                 {check.appliedDiscounts?.filter((d: any) => !d.deleted && !d.voided && d.state !== 'VOIDED' && d.state !== 'REMOVED' && d.applied !== false).map((d: any, j: number) => (
                                                     <div key={`chk-${j}`} className="flex justify-between items-start text-[11px] text-amber-600 dark:text-amber-400 font-bold bg-amber-50 dark:bg-amber-500/10 p-1 rounded font-mono">
-                                                        <span>REFERENCIA TICKET: {d.name}</span>
+                                                        <span>{t('food_cost.modal_receipt_ticket_ref')}: {d.name}</span>
                                                         <span>(-${Number(d.discountAmount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})</span>
                                                     </div>
                                                 ))}
@@ -787,21 +878,21 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                             return (
                                                 <>
                                                     <div className="flex justify-between text-slate-500">
-                                                        <span>Subtotal bruto:</span>
+                                                        <span>{t('food_cost.modal_receipt_gross_subtotal')}</span>
                                                         <span>${subtotalBruto.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                     </div>
                                                     {totalDiscounts > 0.009 && (
                                                         <div className="flex justify-between font-bold text-amber-600 dark:text-amber-400">
-                                                            <span>Descuentos aplicados:</span>
+                                                            <span>{t('food_cost.modal_receipt_discounts_applied')}</span>
                                                             <span>-${totalDiscounts.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                         </div>
                                                     )}
                                                     <div className="flex justify-between text-slate-700 dark:text-slate-300 font-semibold mt-1">
-                                                        <span>Subtotal neto:</span>
+                                                        <span>{t('food_cost.modal_receipt_net_subtotal')}</span>
                                                         <span>${subtotalNeto.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                     </div>
                                                     <div className="flex justify-between text-slate-500">
-                                                        <span>Tax:</span>
+                                                        <span>{t('food_cost.modal_receipt_tax')}</span>
                                                         <span>${Number(check.taxAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                     </div>
                                                     <div className="flex justify-between font-bold text-base mt-2 text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-800 pt-2">
@@ -816,10 +907,10 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                     {/* Payments Section */}
                                     {orderDetailData.data.checks?.[0]?.payments?.length > 0 && (
                                         <div className="text-xs pt-3 border-t-2 border-dashed border-slate-300 dark:border-slate-700 font-mono">
-                                            <div className="font-bold text-slate-400 mb-1.5 uppercase text-[10px]">PAGOS APLICADOS:</div>
+                                            <div className="font-bold text-slate-400 mb-1.5 uppercase text-[10px]">{t('food_cost.modal_receipt_payments')}</div>
                                             {orderDetailData.data.checks?.[0]?.payments.map((p: any, pIdx: number) => (
                                                 <div key={pIdx} className="flex justify-between text-slate-600 dark:text-slate-400 py-0.5">
-                                                    <span>{p.type || 'Pago'} {p.originalPaymentStatus && p.originalPaymentStatus !== 'NONE' ? '(Original)' : ''} {p.refundStatus && p.refundStatus !== 'NONE' ? '(Reembolsado)' : ''}</span>
+                                                    <span>{p.type || t('food_cost.modal_receipt_payment')} {p.originalPaymentStatus && p.originalPaymentStatus !== 'NONE' ? '(Original)' : ''} {p.refundStatus && p.refundStatus !== 'NONE' ? t('food_cost.modal_receipt_refunded') : ''}</span>
                                                     <span className="font-bold text-slate-800 dark:text-slate-200">${Number(p.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                 </div>
                                             ))}
@@ -835,7 +926,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 onClick={() => setOrderDetailData(null)}
                                 className="text-xs uppercase tracking-widest font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-700 px-6 py-2 rounded-xl transition-colors w-full border border-slate-300 dark:border-slate-700 cursor-pointer"
                             >
-                                {isEn ? 'Close Receipt' : 'Cerrar Recibo'}
+                                {t('food_cost.modal_receipt_close')}
                             </button>
                         </div>
                     </div>

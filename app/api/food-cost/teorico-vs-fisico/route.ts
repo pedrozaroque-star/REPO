@@ -5,21 +5,24 @@
  *   de Tacos Gavilan.
  *
  * @businessRules
- *   - Protegido mediante `verifyStaffAuth` (`allowedRoles: ['admin', 'accounting', 'supervisor', 'manager', 'asistente']`).
- *   - Usuarios con rol local (`manager` / `asistente`) quedan estrictamente acotados a sus sucursales autorizadas
- *     (`userStoreId` / `store_scope` en `public.users`): si piden `'all'` se redirige a su sucursal, y si solicitan
- *     cualquier sucursal ajena se rechaza con `HTTP 403`.
- *   - Aplica deduplicación `single-flight`, semáforo global de concurrencia (`MAX_CONCURRENT_COMPUTES = 2`)
- *     y caché en memoria de 3 minutos para ventanas cerradas (`endDate < todayLA`) y 15 segundos para intradía.
- *   - Valida rango máximo de fechas (`35` días consolidado 15 tiendas / `65` días tienda individual).
+ *   - Protegido mediante `verifyStaffAuth` (`ALLOWED_TVF_ROLES = ['admin', 'administrador', 'accounting', 'contador', 'supervisor', 'manager', 'gerente']`).
+ *   - Control estricto de alcance por sucursal vía `lib/inventory/tvf-access-scope.ts`:
+ *     * `admin` / `accounting` / `cron`: alcance `'chain'` (las 15 sucursales activas).
+ *     * `supervisor`: alcance `'zone'` estrictamente acotado a sus sucursales asignadas (`stores.supervisor_id = user.id` ∪ `users.store_scope`);
+ *       `storeId=all` consolida únicamente sus sucursales y cualquier tienda ajena retorna `HTTP 403`.
+ *     * `manager`: alcance `'store'` estrictamente acotado a su sucursal (`users.store_id` ∪ `users.store_scope`);
+ *       `storeId=all` redirige a su sucursal y cualquier tienda ajena retorna `HTTP 403`.
+ *     * `asistente`, `basecamp`, `planificador` o cuentas inactivas reciben `HTTP 403`.
+ *   - Aplica deduplicación `single-flight`, caché en memoria aislada por `cacheScopeKey`, semáforo global de concurrencia
+ *     (`MAX_CONCURRENT_COMPUTES = 2`) y rango máximo (`35` días multi-tienda / `65` días tienda individual).
  *
  * @dataFlow
  *   `GET /api/food-cost/teorico-vs-fisico?storeId=all&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD`
- *   -> `computeExecutiveTheoreticalVsPhysicalReport()` -> JSON.
+ *   -> `loadTvfUserAccessFromDb()` -> `computeExecutiveTheoreticalVsPhysicalReport({ allowedStoreIds })` -> JSON.
  *
  * @notes
- *   - [2026-11-25] Reforzado control RBAC de alcance por tienda (`allowedRoles` explícito y validación contra
- *     `public.users.store_id` / `store_scope` para impedir lectura cruzada `?storeId=X` entre gerentes locales).
+ *   - [2026-12-01] Aislamiento estricto por zona para Supervisores y por tienda para Gerentes (`lib/inventory/tvf-access-scope.ts`),
+ *     remoción de `asistente` de `ALLOWED_TVF_ROLES` y aislamiento de `cacheKey` por `cacheScopeKey` para impedir fugas entre usuarios.
  *   - [2026-11-30] Ventana por defecto ajustada a 1 día laboral cerrado (omitiendo sábado aislado cuando hoy es domingo)
  *     para agilidad operativa y menor carga de consulta por petición.
  */
@@ -37,6 +40,11 @@ import {
   computeExecutiveTheoreticalVsPhysicalReport,
   type ExecutiveTheoreticalVsPhysicalReport,
 } from '@/lib/inventory/executive-theoretical-vs-physical'
+import {
+  ALLOWED_TVF_ROLES,
+  loadTvfUserAccessFromDb,
+  resolveRequestedTvfStoreParam,
+} from '@/lib/inventory/tvf-access-scope'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -78,84 +86,9 @@ function setBoundedCache(key: string, data: ExecutiveTheoreticalVsPhysicalReport
   responseWindowCache.set(key, { expiresAt: Date.now() + ttlMs, data })
 }
 
-const ALLOWED_TVF_ROLES = [
-  'admin',
-  'administrador',
-  'accounting',
-  'contador',
-  'supervisor',
-  'manager',
-  'asistente',
-  'assistant',
-]
-
-let cachedStoresDirectory: {
-  expiresAt: number
-  byAnyKey: Map<string, number>
-} | null = null
-
-async function getStoresDirectoryMap(): Promise<Map<string, number>> {
-  if (cachedStoresDirectory && cachedStoresDirectory.expiresAt > Date.now()) {
-    return cachedStoresDirectory.byAnyKey
-  }
-  const supabase = await getSupabaseAdminClient()
-  const { data, error } = await supabase
-    .from('stores')
-    .select('id, name, code, external_id, is_active')
-    .eq('is_active', true)
-  if (error) throw new Error(error.message)
-  const byAnyKey = new Map<string, number>()
-  for (const s of data || []) {
-    const idNum = Number(s.id)
-    byAnyKey.set(String(idNum), idNum)
-    if (s.external_id) byAnyKey.set(String(s.external_id).trim().toLowerCase(), idNum)
-    if (s.code) byAnyKey.set(String(s.code).trim().toLowerCase(), idNum)
-    if (s.name) byAnyKey.set(String(s.name).trim().toLowerCase(), idNum)
-  }
-  cachedStoresDirectory = { expiresAt: Date.now() + 5 * 60 * 1000, byAnyKey }
-  return byAnyKey
-}
-
-async function resolveManagerAllowedStores(
-  user: any,
-  storeByAnyKey: Map<string, number>
-): Promise<number[]> {
-  const allowed = new Set<number>()
-  const parsedUid = Number(user?.id ?? user?.sub)
-  const uid = Number.isFinite(parsedUid) && parsedUid > 0 ? parsedUid : null
-
-  let dbStoreId: unknown = user?.storeId ?? user?.store_id ?? user?.user_metadata?.store_id ?? null
-  let dbStoreScope: unknown = user?.storeScope ?? user?.store_scope ?? user?.user_metadata?.store_scope ?? null
-
-  if (uid !== null) {
-    const supabase = await getSupabaseAdminClient()
-    const { data: uRow } = await supabase
-      .from('users')
-      .select('store_id, store_scope')
-      .eq('id', uid)
-      .maybeSingle()
-    if (uRow) {
-      if (uRow.store_id !== null && uRow.store_id !== undefined) dbStoreId = uRow.store_id
-      if (uRow.store_scope !== null && uRow.store_scope !== undefined) dbStoreScope = uRow.store_scope
-    }
-  }
-
-  if (dbStoreId !== null && dbStoreId !== undefined && String(dbStoreId).trim() !== '') {
-    const mapped = storeByAnyKey.get(String(dbStoreId).trim().toLowerCase())
-    if (mapped) allowed.add(mapped)
-  }
-  if (Array.isArray(dbStoreScope)) {
-    for (const raw of dbStoreScope) {
-      const mapped = storeByAnyKey.get(String(raw ?? '').trim().toLowerCase())
-      if (mapped) allowed.add(mapped)
-    }
-  }
-  return Array.from(allowed)
-}
-
 export async function GET(request: NextRequest) {
   try {
-    const auth = await verifyStaffAuth(request, { allowedRoles: ALLOWED_TVF_ROLES, allowCron: true })
+    const auth = await verifyStaffAuth(request, { allowedRoles: [...ALLOWED_TVF_ROLES], allowCron: true })
     if (!auth.authorized) {
       return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
     }
@@ -167,41 +100,23 @@ export async function GET(request: NextRequest) {
     const defaultEnd = isYesterdaySaturday ? addDaysIso(rawYesterday, -1) : rawYesterday
     const defaultStart = defaultEnd
 
-    let rawStoreId = (sp.get('storeId') || sp.get('store') || 'all').trim()
-    const role = auth.user ? String(auth.user.role || '').toLowerCase().trim() : 'cron'
-    const hasChainAccess =
-      !auth.user ||
-      role === 'admin' ||
-      role === 'administrador' ||
-      role === 'accounting' ||
-      role === 'contador' ||
-      role === 'supervisor'
-
-    if (!hasChainAccess) {
-      const storeByAnyKey = await getStoresDirectoryMap()
-      const allowedStoreIds = await resolveManagerAllowedStores(auth.user, storeByAnyKey)
-      if (allowedStoreIds.length === 0) {
-        return NextResponse.json(
-          { error: 'Acceso denegado: Usuario sin sucursal asignada.' },
-          { status: 403 }
-        )
-      }
-      if (!rawStoreId || rawStoreId.toLowerCase() === 'all') {
-        rawStoreId = String(allowedStoreIds[0])
-      } else {
-        const requestedNum = storeByAnyKey.get(rawStoreId.toLowerCase())
-        if (!requestedNum) {
-          return NextResponse.json({ error: `Store not found: ${rawStoreId}` }, { status: 404 })
-        }
-        if (!allowedStoreIds.includes(requestedNum)) {
-          return NextResponse.json(
-            { error: 'Acceso denegado: No tienes permisos sobre la sucursal solicitada.' },
-            { status: 403 }
-          )
-        }
-        rawStoreId = String(requestedNum)
-      }
+    const supabase = await getSupabaseAdminClient()
+    const { access, activeStores } = await loadTvfUserAccessFromDb(supabase, auth.user ?? null)
+    if (!access.authorized) {
+      return NextResponse.json({ error: access.error }, { status: access.status })
     }
+
+    const requestedStoreParam = (sp.get('storeId') || sp.get('store') || 'all').trim()
+    const storeCheck = resolveRequestedTvfStoreParam({
+      rawStoreId: requestedStoreParam,
+      accessScope: access.accessScope,
+      allowedStoreIds: access.allowedStoreIds,
+      activeStores,
+    })
+    if (!storeCheck.ok) {
+      return NextResponse.json({ error: storeCheck.error }, { status: storeCheck.status })
+    }
+    const rawStoreId = storeCheck.resolvedRawStoreId
 
     const startDate = (sp.get('startDate') || defaultStart).trim()
     const endDate = (sp.get('endDate') || defaultEnd).trim()
@@ -220,8 +135,10 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const includeChainBenchmark = hasChainAccess
-    const cacheKey = `${rawStoreId.toLowerCase()}|${startDate}|${endDate}|${includeChainBenchmark ? 'chain' : 'local'}`
+    // Para `chain` (admin) y `zone` (supervisor) se incluye comparativa dentro de SU alcance autorizado;
+    // para `store` (manager de 1 tienda) se omite benchmark externo para máxima velocidad y aislamiento.
+    const includeChainBenchmark = access.accessScope !== 'store'
+    const cacheKey = `${access.cacheScopeKey}|${rawStoreId.toLowerCase()}|${startDate}|${endDate}|${includeChainBenchmark ? 'bench' : 'local'}|qb${reconcileQb ? '1' : '0'}`
     const isClosedWindow = endDate < todayLA
 
     const hit = responseWindowCache.get(cacheKey)
@@ -242,6 +159,7 @@ export async function GET(request: NextRequest) {
           endDate,
           reconcileQb,
           includeChainBenchmark,
+          allowedStoreIds: access.allowedStoreIds,
         })
       ).finally(() => {
         inFlightRequests.delete(cacheKey)
@@ -260,7 +178,13 @@ export async function GET(request: NextRequest) {
   } catch (error: any) {
     console.error('[GET /api/food-cost/teorico-vs-fisico]', error)
     const msg = String(error?.message || 'Internal Server Error')
-    const status = /Store not found/i.test(msg) ? 404 : /Server busy/i.test(msg) ? 503 : 500
+    const status = /Acceso denegado/i.test(msg)
+      ? 403
+      : /Store not found/i.test(msg)
+        ? 404
+        : /Server busy/i.test(msg)
+          ? 503
+          : 500
     return NextResponse.json({ error: msg }, { status })
   }
 }

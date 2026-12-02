@@ -17,6 +17,7 @@
  *   para sembrar o sincronizar el catálogo maestro de proveedores.
  *
  * @notes
+ *   - [2026-12-02] Corrección de multiplicadores por caja: `CRCOMA` (`50` -> `1000`) y `PCSUIN500` (`1200` -> `500`).
  *   - Precios base corresponden a los valores vigentes del Tech Pack Diciembre 2025.
  */
 
@@ -340,9 +341,9 @@ export const VIELE_CATALOG_87: VieleCatalogItem[] = [
     "description": "Nestle - Coffee-Mate Original Creamer",
     "categoryName": "Secos y Especias",
     "packUnit": "CS",
-    "packQuantity": 50,
+    "packQuantity": 1000,
     "unitMeasure": "pza",
-    "unitType": "Case",
+    "unitType": "1000 count",
     "recentPrice": 43.93,
     "classification": "food"
   },
@@ -748,9 +749,9 @@ export const VIELE_CATALOG_87: VieleCatalogItem[] = [
     "description": "Sugar in the Raw Packets",
     "categoryName": "Secos y Especias",
     "packUnit": "CS",
-    "packQuantity": 1200,
+    "packQuantity": 500,
     "unitMeasure": "pza",
-    "unitType": "Case",
+    "unitType": "500 count",
     "recentPrice": 12.87,
     "classification": "food"
   },

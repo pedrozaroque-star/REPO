@@ -53,6 +53,8 @@ import StoreTransferModal, {
   type StoreTransferVoucher,
 } from '@/components/inventory/StoreTransferModal'
 import { useLanguage } from '@/lib/i18n'
+import UsDateInput from '@/components/ui/UsDateInput'
+import { formatIsoToUsDate } from '@/lib/us-date-format'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 
 interface StoreOption {
@@ -524,7 +526,7 @@ function InventoryTransfersContent() {
       lines.push(
         [
           tr.folioCode,
-          tr.transferDate,
+          formatIsoToUsDate(tr.transferDate),
           tr.fromStoreName,
           tr.toStoreName,
           tr.itemSku || '',
@@ -594,7 +596,7 @@ function InventoryTransfersContent() {
               </p>
             )}
             <p className="hidden print:block text-[11px] text-slate-500 mt-1.5">
-              {t('food_cost.store_transfers.print_generated_at')}: {startDate} → {endDate}
+              {t('food_cost.store_transfers.print_generated_at')}: {formatIsoToUsDate(startDate)} → {formatIsoToUsDate(endDate)}
             </p>
           </div>
         </div>
@@ -663,12 +665,12 @@ function InventoryTransfersContent() {
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
               {t('food_cost.store_transfers.filter_start')}
             </label>
-            <input
-              type="date"
+            <UsDateInput
               value={startDate}
-              max={endDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+              maxDate={endDate}
+              onChange={setStartDate}
+              ariaLabel={t('food_cost.store_transfers.filter_start')}
+              inputClassName="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
             />
           </div>
 
@@ -676,13 +678,14 @@ function InventoryTransfersContent() {
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
               {t('food_cost.store_transfers.filter_end')}
             </label>
-            <input
-              type="date"
+            <UsDateInput
               value={endDate}
-              min={startDate}
-              max={userCtx?.todayLA || undefined}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+              minDate={startDate}
+              maxDate={userCtx?.todayLA || undefined}
+              onChange={setEndDate}
+              popoverAlign="right"
+              ariaLabel={t('food_cost.store_transfers.filter_end')}
+              inputClassName="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
             />
           </div>
 
@@ -991,7 +994,7 @@ function InventoryTransfersContent() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                            <span>📅 {v.transferDate}</span>
+                            <span>📅 {formatIsoToUsDate(v.transferDate)}</span>
                             {v.carrierName && (
                               <span className="inline-flex items-center gap-1">
                                 <Truck className="w-3.5 h-3.5" />
@@ -1198,7 +1201,7 @@ function InventoryTransfersContent() {
                                 {v.folioCode}
                               </td>
                               <td className="px-3 py-2.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                                {v.transferDate}
+                                {formatIsoToUsDate(v.transferDate)}
                               </td>
                               <td className="px-3 py-2.5 font-bold whitespace-nowrap">
                                 <span className="text-rose-700 dark:text-rose-400">{v.fromStoreName}</span>

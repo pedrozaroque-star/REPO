@@ -27,10 +27,15 @@
  * @notes
  *   - [2026-11-28] Creado para cubrir los 51+ productos de Food Cost dentro del correo semanal `#1`
  *     sin generar fatiga de alertas (0 correos adicionales).
+ *   - [2026-12-02] Guarda de cobertura de días en `inventory_usage_log` (con fallback determinista en memoria
+ *     vía `calculateDailyOrderConsumption` sobre `ctx.pmixByStoreDate` sin lecturas extra de DB, y exclusión
+ *     fail-closed si falta cobertura real en un día abierto para evitar falsas alarmas `>= $150` por días
+ *     tratados como `0` teórico), y lookback de traslados ampliado a `-35 días` alineado al ritmo salsabar.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { ACTIVE_PROTEIN_IDS, type ActiveProteinKey } from '@/lib/inventory/meat-allocation'
+import { calculateDailyOrderConsumption, type RawToastTicket } from '@/lib/inventory/daily-order-consumption-engine'
 import {
   addDaysIso,
   diffCalendarDays,
@@ -263,7 +268,7 @@ export async function computeOtherMajorWeeklyShortages(params: {
     fetchConfirmedStoreTransfers({
       supabase,
       storeIds: targetStoreIds,
-      minDate: addDaysIso(anchorLookbackStart, 1),
+      minDate: histLookbackStart,
       maxDate: endDate,
     }).catch(() => []),
   ])
@@ -353,21 +358,29 @@ export async function computeOtherMajorWeeklyShortages(params: {
   }
 
   const usageTheoByStoreItemDate = new Map<string, Map<string, number>>()
+  const usageDayItemSetByStoreDate = new Map<string, Set<string>>()
   for (const u of usageLogRows) {
     const rawS = String(u.store_id || '').trim()
     const sId = /^\d+$/.test(rawS) ? Number(rawS) : storeGuidToId.get(rawS) ?? null
     if (sId === null || !targetStoreIdSet.has(sId)) continue
     const itemId = String(u.inventory_item_id || '')
-    if (!itemById.has(itemId)) continue
     const theo = Number(u.theoretical_usage || 0)
     if (!Number.isFinite(theo) || theo <= 0) continue
+    const dStr = String(u.business_date)
+    const sdKey = `${sId}::${dStr}`
+    let seenSet = usageDayItemSetByStoreDate.get(sdKey)
+    if (!seenSet) {
+      seenSet = new Set<string>()
+      usageDayItemSetByStoreDate.set(sdKey, seenSet)
+    }
+    seenSet.add(itemId)
+    if (!itemById.has(itemId)) continue
     const k = `${sId}::${itemId}`
     let dMap = usageTheoByStoreItemDate.get(k)
     if (!dMap) {
       dMap = new Map()
       usageTheoByStoreItemDate.set(k, dMap)
     }
-    const dStr = String(u.business_date)
     dMap.set(dStr, (dMap.get(dStr) || 0) + theo)
   }
 
@@ -441,12 +454,23 @@ export async function computeOtherMajorWeeklyShortages(params: {
     const sSales = (histSalesByStore.get(sId) || []).filter((s) => s.businessDate < startDate)
     if (sCounts.length === 0 || sSales.length === 0) continue
 
+    const sNetTransfers: Array<{ inventoryItemId: string; transferDate: string; netQty: number }> = []
+    for (const [tKey, tVal] of transferNetMap.entries()) {
+      const [tStoreStr, tItemId, tDate] = tKey.split('::')
+      if (Number(tStoreStr) !== sId || !tDate || tDate >= startDate) continue
+      if (!massBalanceIdSet.has(tItemId)) continue
+      if (Number.isFinite(tVal.netQty) && tVal.netQty !== 0) {
+        sNetTransfers.push({ inventoryItemId: tItemId, transferDate: tDate, netQty: tVal.netQty })
+      }
+    }
+
     const wdRes = calculateCausalMassBalanceFromSeries({
       businessDate: weekdayRef,
       items: mbCatalog,
       counts: sCounts,
       arrivals: sArrivals,
       sales: [...sSales, { businessDate: weekdayRef, netSales: 1000, orderCount: 50 }],
+      netTransfers: sNetTransfers,
     })
     const weRes = calculateCausalMassBalanceFromSeries({
       businessDate: weekendRef,
@@ -458,6 +482,7 @@ export async function computeOtherMajorWeeklyShortages(params: {
         { businessDate: addDaysIso(weekendRef, -1), netSales: 1000, orderCount: 50 },
         { businessDate: weekendRef, netSales: 1000, orderCount: 50 },
       ],
+      netTransfers: sNetTransfers,
     })
     const wdMap = new Map<string, number>()
     const weMap = new Map<string, number>()
@@ -468,6 +493,125 @@ export async function computeOtherMajorWeeklyShortages(params: {
       if (det.sampleCount >= 2 && det.ratePer1kNetSales > 0) weMap.set(iid, det.ratePer1kNetSales)
     }
     storeMbRates.set(sId, { weekday: wdMap, weekend: weMap })
+  }
+
+  // Fallback seguro en memoria (0 consultas extra a DB) cuando falta un día cerrado en `inventory_usage_log`
+  const allCtxInventoryItems = Array.from(ctx.inventoryById.values())
+  const fallbackCodexByStoreDate = new Map<string, Map<string, number> | null>()
+  const normModFallback = (txt: string) =>
+    String(txt || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim()
+
+  const getFallbackTheoForStoreDate = (
+    sId: number,
+    externalId: string,
+    dBiz: string
+  ): Map<string, number> | null => {
+    const cacheKey = `${sId}::${dBiz}`
+    if (fallbackCodexByStoreDate.has(cacheKey)) {
+      return fallbackCodexByStoreDate.get(cacheKey) ?? null
+    }
+    const pmixItems = ctx.pmixByStoreDate.get(`${externalId}::${dBiz}`)
+    if (!pmixItems || pmixItems.length === 0) {
+      fallbackCodexByStoreDate.set(cacheKey, null)
+      return null
+    }
+    try {
+      const channelGroups = new Map<string, typeof pmixItems>()
+      for (const p of pmixItems) {
+        if ((Number(p.quantity) || 0) <= 0) continue
+        const ch = p.group_name && p.group_name !== 'Uncategorized' ? p.group_name : 'To Go'
+        const list = channelGroups.get(ch) || []
+        list.push(p)
+        channelGroups.set(ch, list)
+      }
+      const synthesizedTickets: RawToastTicket[] = []
+      let channelIdx = 0
+      for (const [diningOptionName, channelItems] of channelGroups.entries()) {
+        channelIdx++
+        synthesizedTickets.push({
+          orderGuid: `pmix-sobr-${dBiz}-${channelIdx}`,
+          businessDate: dBiz,
+          diningOptionName,
+          deliveryService: /uber|doordash|grubhub|postmates/i.test(diningOptionName)
+            ? diningOptionName
+            : undefined,
+          selections: channelItems.map((p) => {
+            const sQty = Number(p.quantity) || 1
+            const modGuidCounts = new Map<string, number>()
+            for (const g of p.modifier_guids || []) {
+              if (g) modGuidCounts.set(g, (modGuidCounts.get(g) || 0) + 1)
+            }
+            const resolvedMods: { guid?: string; name: string; quantity: number }[] = []
+            const resolvedNormSet = new Set<string>()
+            const baseMenuName = ctx.toastNameByGuid.get(p.guid)
+            const baseNorm = baseMenuName ? normModFallback(baseMenuName) : ''
+            const parenTokenCounts = new Map<string, { raw: string; count: number }>()
+            const cleanForParen = String(p.name || '').replace(/\(\s*in\s+store\s*\)/gi, '')
+            for (const m of cleanForParen.matchAll(/\(([^)]+)\)/g)) {
+              const groupContent = m[1].trim()
+              if (baseNorm && baseNorm.includes(normModFallback(`(${groupContent})`))) continue
+              for (const rawTok of groupContent.split(',')) {
+                const tok = rawTok.trim()
+                const tokNorm = normModFallback(tok)
+                if (!tok || !tokNorm || tokNorm === 'in store' || /^\d+\s*-\s*\d+\s*people$/.test(tokNorm)) continue
+                const prev = parenTokenCounts.get(tokNorm) || { raw: tok, count: 0 }
+                prev.count += 1
+                parenTokenCounts.set(tokNorm, prev)
+              }
+            }
+            for (const [tokNorm, { raw, count }] of parenTokenCounts.entries()) {
+              resolvedMods.push({ name: raw, quantity: count * sQty })
+              resolvedNormSet.add(tokNorm)
+            }
+            for (const [guid, count] of modGuidCounts.entries()) {
+              const modName = ctx.toastNameByGuid.get(guid)
+              if (modName) {
+                const cleanMod = normModFallback(modName.replace(/\(\s*in\s+store\s*\)/gi, ''))
+                if (resolvedNormSet.has(cleanMod) || resolvedNormSet.has(normModFallback(modName))) continue
+                resolvedMods.push({ guid, name: modName, quantity: count })
+                resolvedNormSet.add(cleanMod)
+              }
+            }
+            const unitPrice =
+              Number(p.unit_price) > 0
+                ? Number(p.unit_price)
+                : sQty > 0
+                  ? Number(p.gross_sales ?? p.net_sales ?? 0) / sQty
+                  : 0
+            return {
+              guid: p.guid,
+              name: baseMenuName || p.name,
+              price: unitPrice,
+              quantity: sQty,
+              modifiers: resolvedMods,
+            }
+          }),
+        })
+      }
+      const out = calculateDailyOrderConsumption(
+        sId,
+        dBiz,
+        synthesizedTickets,
+        ctx.recipesData as any,
+        allCtxInventoryItems as any
+      )
+      const map = new Map<string, number>()
+      for (const [, res] of out.itemConsumption.entries()) {
+        if (res.totalCalculatedUsage > 0) {
+          map.set(res.inventoryItemId, res.totalCalculatedUsage)
+        }
+      }
+      fallbackCodexByStoreDate.set(cacheKey, map)
+      return map
+    } catch {
+      fallbackCodexByStoreDate.set(cacheKey, null)
+      return null
+    }
   }
 
   interface NonMeatCandidate {
@@ -536,9 +680,33 @@ export async function computeOtherMajorWeeklyShortages(params: {
     } else {
       const uMap = usageTheoByStoreItemDate.get(compKey)
       let rawTheo = 0
+      let hasIncompleteUsageCoverage = false
       for (let step = 1; step <= anchor.spanDays; step++) {
-        rawTheo += uMap?.get(addDaysIso(anchor.t0, step)) || 0
+        const dBiz = addDaysIso(anchor.t0, step)
+        const sdKey = `${sId}::${dBiz}`
+        const loggedItemsCount = usageDayItemSetByStoreDate.get(sdKey)?.size || 0
+        if (loggedItemsCount >= 5) {
+          rawTheo += uMap?.get(dBiz) || 0
+          continue
+        }
+        // Día faltante en `inventory_usage_log`: intentar fallback determinista desde PMIX ya cargado en `ctx`
+        const fallbackMap = store.external_id
+          ? getFallbackTheoForStoreDate(sId, store.external_id, dBiz)
+          : null
+        if (fallbackMap !== null) {
+          rawTheo += fallbackMap.get(itemId) || 0
+          continue
+        }
+        // Solo aceptar 0 teórico si el día estuvo legítimamente cerrado (venta neta explícitamente $0 en caché)
+        const knownSales = salesByStoreDate.get(sdKey)
+        if (knownSales !== undefined && knownSales <= 0) {
+          continue
+        }
+        // Cobertura incompleta: JAMÁS tratar un día abierto faltante como 0 teórico (evita falsas alarmas >= $150)
+        hasIncompleteUsageCoverage = true
+        break
       }
+      if (hasIncompleteUsageCoverage) continue
       expectedNorm = rawTheo / divisor
     }
 

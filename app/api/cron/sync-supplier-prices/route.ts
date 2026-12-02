@@ -13,18 +13,19 @@
  *   - Autentica con credenciales corporativas (VIELE_PORTAL_USER / VIELE_PORTAL_PASS).
  *   - Si diffAmount != 0, registra historial inmutable (source_type 'cron_sync') y auto-aprueba.
  *   - El correo es informativo, no requiere acción manual para aprobar precios.
- *   - Invalida caché de food_cost_daily_cache de los últimos 7 días tras auto-aprobación.
+ *   - Invalida caché de food_cost_daily_cache únicamente para `business_date >= calendarDateLA` (nunca borra días cerrados pasados porque los días cerrados usan `inventory_price_history`).
  *
  * @dataFlow
  *   Vercel Cron -> GET/POST -> syncVielePortalDirect -> Comparación -> supplier_price_history
- *   -> Auto-aprueba inventory_items -> Invalida food_cost_daily_cache -> Email informativo.
+ *   -> Auto-aprueba inventory_items -> Invalida food_cost_daily_cache (>= todayLA) -> Email informativo.
  *
  * @notes
  *   - Fallos de catálogo o de Order Guides generan respuesta de error y auditoría failed, no éxito parcial.
  *   - Seguro para ejecución desatendida en Vercel Serverless con Vercel Cron.
  *   - QuickBooks sync tiene blindaje is_bodega para NO pisar estos precios externos.
  *   - Blindaje Fail-Closed (`verifyStaffAuth`): exige `CRON_SECRET` o sesión `admin`/`supervisor`.
- *   - [2026-11-23] Guard contra glitches de portal `$0` (`newCasePrice <= 0`) para nunca registrar caídas falsas `-100%`, deduplicación con trigger `trigger_log_inventory_price`, e invalidación consistente de 7 días laborales LA (`getBusinessDateLA`).
+ *   - [2026-11-23] Guard contra glitches de portal `$0` (`newCasePrice <= 0`) para nunca registrar caídas falsas `-100%`, deduplicación con trigger `trigger_log_inventory_price`.
+ *   - [2026-12-02] FIX CRÍTICO (Oleada 1): Eliminado el apagón diario de `05:44 PST` limitando la invalidación de `food_cost_daily_cache` a `business_date >= calendarDateLA` (jamás borrar 7-8 días cerrados). Corregido el desfase `-1/-2 días` antes del corte de las 6:00 AM usando `getLANowParts().calendarDate` para `effective_date` en `supplier_price_history`. Convención canónica confirmada: `previous_unit_cost` almacena el precio anterior por CAJA (`previous_case_price`) para compararse 1:1 con `case_price` en Radar de Precios.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -33,7 +34,7 @@ import { ESTIMATED_ANNUAL_VOLUMES, DEFAULT_ANNUAL_VOLUME } from '@/lib/constants
 import { sendSupplierPriceAlertEmail, PriceIncreaseItem } from '@/lib/supplier-price-email'
 import { syncVielePurchasesCatalog, syncVieleOrderGuides } from '@/lib/viele-price-sync'
 import { verifyStaffAuth } from '@/lib/auth-server'
-import { addDaysIso, getBusinessDateLA } from '@/lib/inventory/food-cost-sales-resolver'
+import { addDaysIso, getLANowParts } from '@/lib/inventory/food-cost-sales-resolver'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -98,20 +99,24 @@ async function handleSync(request: NextRequest) {
       })
     }
 
-    // 4. Obtener historial reciente del cron para evitar duplicados (idempotencia en horario laboral LA)
-    const todayStr = getBusinessDateLA()
-    const sevenDaysAgo = addDaysIso(todayStr, -7)
+    // 4. Obtener historial reciente del cron para evitar duplicados (idempotencia en fecha calendario LA;
+    //    evita el desfase -1/-2 días cuando el cron corre a las 05:44 AM PST antes del corte de las 6:00 AM)
+    const todayLA = getLANowParts().calendarDate
+    const dedupeLookbackDate = addDaysIso(todayLA, -7)
     const { data: recentCronHistory } = await supabase
       .from('supplier_price_history')
       .select('supplier_sku, case_price')
       .eq('supplier_id', supplierId)
-      .eq('source_type', 'cron_sync')
-      .gte('effective_date', sevenDaysAgo)
+      .gte('effective_date', dedupeLookbackDate)
 
     const recentCronSet = new Set<string>()
     if (recentCronHistory) {
       recentCronHistory.forEach((h: any) => {
-        recentCronSet.add(`${h.supplier_sku}|${Number(h.case_price).toFixed(2)}`)
+        const skuKey = String(h.supplier_sku || '').trim().toUpperCase()
+        const priceNum = Number(h.case_price)
+        if (skuKey && Number.isFinite(priceNum) && priceNum > 0) {
+          recentCronSet.add(`${skuKey}|${priceNum.toFixed(2)}`)
+        }
       })
     }
 
@@ -194,13 +199,15 @@ async function handleSync(request: NextRequest) {
             master_item_id: masterItemId,
             case_price: newCasePrice,
             unit_cost: newUnitCost,
+            // Convención canónica Radar de Precios: previous_unit_cost almacena el precio anterior por CAJA
             previous_unit_cost: currentCasePrice,
             change_percent: changePercent,
-            effective_date: todayStr,
+            effective_date: todayLA,
             source_type: 'cron_sync',
             notes: `Detectado aumento de $${diffAmount.toFixed(2)} (+${changePercent}%) en cron diario.`,
             created_by: 'Cron System'
           })
+          recentCronSet.add(dedupeKey)
         }
       } else if (diffAmount < -0.009) {
         totalDecreases++
@@ -232,13 +239,15 @@ async function handleSync(request: NextRequest) {
             master_item_id: masterItemId,
             case_price: newCasePrice,
             unit_cost: newUnitCost,
+            // Convención canónica Radar de Precios: previous_unit_cost almacena el precio anterior por CAJA
             previous_unit_cost: currentCasePrice,
             change_percent: changePercent,
-            effective_date: todayStr,
+            effective_date: todayLA,
             source_type: 'cron_sync',
             notes: `Detectada reducción de $${Math.abs(diffAmount).toFixed(2)} (${changePercent}%) en cron diario.`,
             created_by: 'Cron System'
           })
+          recentCronSet.add(dedupeKey)
         }
       } else {
         totalUnchanged++
@@ -312,9 +321,18 @@ async function handleSync(request: NextRequest) {
     if (autoApprovedCount > 0) {
       console.log(`[Cron:SyncSupplierPrices] ✅ Auto-aprobados ${autoApprovedCount} precios en inventory_items (reflejan costo real del proveedor).`)
 
-      // Invalidar caché de Food Cost de los últimos 7 días laborales LA (6:00 AM rollover)
-      await supabase.from('food_cost_daily_cache').delete().gte('business_date', sevenDaysAgo)
-      console.log(`[Cron:SyncSupplierPrices] 🗑️ Caché de Food Cost invalidado desde ${sevenDaysAgo} (LA 7d) para recálculo.`)
+      // Invalidar únicamente caché de Food Cost del día calendario LA en curso (`business_date >= todayLA`).
+      // NUNCA borrar días cerrados pasados: el motor ya resuelve precios históricos vía `inventory_price_history`.
+      const { error: cacheDelErr } = await supabase
+        .from('food_cost_daily_cache')
+        .delete()
+        .gte('business_date', todayLA)
+
+      if (cacheDelErr) {
+        console.error(`[Cron:SyncSupplierPrices] ⚠️ Error invalidando food_cost_daily_cache (>= ${todayLA}):`, cacheDelErr.message)
+      } else {
+        console.log(`[Cron:SyncSupplierPrices] 🗑️ Caché de Food Cost invalidado únicamente para business_date >= ${todayLA} (días cerrados intactos).`)
+      }
     }
 
     // 6.6. SINCRONIZACIÓN DEL MÓDULO DE COMPRAS (viele_items)

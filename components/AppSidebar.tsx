@@ -19,6 +19,7 @@
  * - Ancho expandido de `276px` (y `64px` colapsado) sincronizado con `components/ClientLayout.tsx`, donde `/app` y `/gavilan-pos` están registrados en `publicRoutes` para renderizarse a pantalla completa sin el sidebar administrativo.
  * - Optimización 2026-11-19 (Paquete 1B): deshabilita `<NotificationBell />` en rutas kiosko/cocina (`/order-ready-board`, `/inventory/preparador`, `/inventory/preparador/*`) y pasa `enableEntranceEffects={false}` a la instancia móvil mientras `NotificationBell` comparte un único store singleton de polling (180s) por pestaña.
  * - En `/inicio` bajo `homeViewMode === 'os'`, oculta únicamente el `<header>` superior web móvil (`lg:hidden`) para pantalla completa tipo iOS Home Screen manteniendo 100% operativo el Mobile Drawer `<aside>` (`mobileDrawerOpen`).
+ * - [2026-12-02] Oleada 0 Seguridad RBAC: habilitado acceso de `accounting`/`contador` (y alias `administrador`, `gerente`, `general_manager`) en los módulos de Food Cost e Insumos donde ya cuentan con autorización en el backend (`/admin/food-cost`, `/admin/food-cost/teorico-vs-fisico`, `/inventory/items`, `/inventory/costs`).
  */
 
 'use client'
@@ -521,7 +522,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     plainName: 'Food Cost & Márgenes',
                     path: '/admin/food-cost',
                     icon: <TrendingUp size={20} />,
-                    roles: ['admin', 'manager', 'supervisor'],
+                    roles: ['admin', 'administrador', 'accounting', 'contador', 'manager', 'gerente', 'general_manager', 'supervisor'],
                     tooltip: language === 'en'
                         ? 'Comprehensive food cost analysis, meat yields, and menu margins (Análisis general, carnes y márgenes)'
                         : 'Análisis integral de Food Cost por sucursal, rendimiento de carnes y margen por platillo'
@@ -532,8 +533,8 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     path: '/admin/food-cost/teorico-vs-fisico',
                     icon: <BarChart3 size={20} />,
                     badgeText: 'new',
-                    roles: ['admin', 'manager', 'supervisor'],
-                    tooltip: t('descriptions.theoretical_vs_physical')
+                    roles: ['admin', 'administrador', 'accounting', 'contador', 'manager', 'gerente', 'general_manager', 'supervisor'],
+                    tooltip: t('home_hub.desc.theoretical_vs_physical')
                 },
                 {
                     name: t('items.supplier_prices') || 'Radar de Precios',
@@ -550,7 +551,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     plainName: 'Insumos de Bodega',
                     path: '/inventory/items',
                     icon: <Store size={20} />,
-                    roles: ['admin', 'manager', 'supervisor'],
+                    roles: ['admin', 'administrador', 'accounting', 'contador', 'manager', 'gerente', 'general_manager', 'supervisor', 'regional_manager'],
                     tooltip: language === 'en'
                         ? 'Master raw ingredients catalog with purchase costs (Catálogo maestro de insumos y costos)'
                         : 'Catálogo maestro de ingredientes e insumos con sus costos y empaques'
@@ -560,7 +561,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     plainName: 'Recetas (Menú)',
                     path: '/inventory/menu',
                     icon: <ClipboardList size={20} />,
-                    roles: ['admin', 'manager', 'supervisor'],
+                    roles: ['admin', 'administrador', 'manager', 'gerente', 'general_manager', 'supervisor', 'regional_manager'],
                     tooltip: language === 'en'
                         ? 'Recipe engineering and ingredient portioning per menu item (Fichas técnicas y recetas teóricas)'
                         : 'Fichas técnicas y recetas con la porción exacta de cada ingrediente por platillo'
@@ -570,7 +571,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     plainName: 'Costos (Legacy)',
                     path: '/inventory/costs',
                     icon: <TrendingUp size={20} />,
-                    roles: ['admin', 'manager'],
+                    roles: ['admin', 'administrador', 'accounting', 'contador', 'manager', 'gerente', 'general_manager', 'supervisor'],
                     tooltip: language === 'en'
                         ? 'Legacy dish cost analysis (Márgenes por platillo)'
                         : 'Análisis de costos y margen de ganancia por platillo del menú'
@@ -874,7 +875,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                 if (isBasecampOnly) return item.path === '/basecamp'
                 if (isVikesh && (item.path === '/ventas' || item.path === '/ventas/reportes')) return false
                 if (!item.roles || item.roles.length === 0) return true
-                const userRole = (user?.role || user?.user_type || '').toLowerCase()
+                const userRole = (user?.role || user?.user_type || '').trim().toLowerCase()
                 if (!userRole) return false
                 return item.roles.includes(userRole)
             })

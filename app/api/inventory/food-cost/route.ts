@@ -55,6 +55,16 @@
  *     usando el helper compartido en `lib/inventory/recipe-channels.ts`, sin doble cobro ni doble conteo de WAX.
  *   - [2026-12-01] Calibración de cucharas reales en báscula (`lib/inventory/scoop-weights.ts`): Half Meat legacy y
  *     `Taco Plate` (`Double Meat` / `Carne Dorada`) resuelven el peso cocido calibrado por proteína vía `getProteinScoopSpec`.
+ *   - [2026-12-02] Seguridad RBAC + Exactitud de Empaques/Modificadores:
+ *     1) RBAC estricto y aislamiento por zona/tienda vía `loadTvfUserAccessFromDb` / `resolveRequestedTvfStoreParam`
+ *        (manteniendo `allowCron: true`), aislando `responseCacheKey`, `sales_daily_cache`, `extraBoxesByStore` y
+ *        restringiendo write-through cache exclusivamente a consultas `chain` completas.
+ *     2) `?bypassCache=1` restringido a `admin`/`administrador` o cron autenticado con `CRON_SECRET` (sin confiar en
+ *        header `x-vercel-cron`); cuando está autorizado también invalida `foodCostCatalogCache`.
+ *     3) `isSelfServeCupChannel` e `isDeliveryGroup` (Party Trays) unificados vía `resolveCogsTypeForDiningOption`.
+ *     4) Tope de `halfModsFound.length` contra `item.quantity`, fix `type: 'raw'` en proteínas sustitutas/extra sobre
+ *        desayunos de Chorizo, y deducciones completas `"No ..."` (Aguacate, Arroz, Crema, Frijol, Cheese/Cotija/Amarillo,
+ *        Mayo y Queso Fresco) en paridad 100% con el motor TVF.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getProductMix } from '@/lib/toast-pmix'
@@ -89,6 +99,14 @@ import {
     resolveFoodCostNetSales,
     validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
+import { ACTIVE_DAILY_ORDER_ITEM_IDS } from '@/lib/inventory/daily-order-consumption-engine'
+import {
+    ALLOWED_FOOD_COST_ROLES,
+    loadTvfUserAccessFromDb,
+    resolveRequestedTvfStoreParam,
+    type TvfAccessScope,
+    type TvfDirectoryStoreRow,
+} from '@/lib/inventory/tvf-access-scope'
 import { Recipe, InventoryItem } from '@/types/inventory'
 import { verifyStaffAuth } from '@/lib/auth-server'
 
@@ -96,8 +114,51 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 const ASADA_ITEM_ID = ACTIVE_PROTEIN_IDS.asada
-const QUESO_FRESCO_ITEM_ID = '34720160-015c-4623-bb1e-98da0e7b4e51' // 029W Queso Tortas/platos/Desayuno
+const QUESO_FRESCO_ITEM_ID = ACTIVE_DAILY_ORDER_ITEM_IDS.quesoFresco // 029W Queso Tortas/platos/Desayuno
 const NO_QUESO_FRESCO_MOD_GUID = '88c87efd-953c-417b-9c04-b3bc18849be2' // No Queso Fresco (In Store)
+const NO_MODIFIER_DEDUCTION_RULES: ReadonlyArray<{
+    itemIds: readonly string[]
+    explicitGuids?: ReadonlySet<string>
+    pattern: RegExp
+}> = [
+    {
+        itemIds: [QUESO_FRESCO_ITEM_ID],
+        explicitGuids: new Set([NO_QUESO_FRESCO_MOD_GUID]),
+        pattern: /^(?:no|sin)\s+queso\s+fresco\b/,
+    },
+    {
+        itemIds: [ACTIVE_DAILY_ORDER_ITEM_IDS.aguacate],
+        pattern: /^(?:no|sin)\s+(?:guacamole|guac|aguacate|avocado)\b/,
+    },
+    {
+        itemIds: [ACTIVE_DAILY_ORDER_ITEM_IDS.arroz],
+        pattern: /^(?:no|sin)\s+(?:rice|arroz)\b|^solo\s+frijol(?:es)?\b|^meat\s*only\b/,
+    },
+    {
+        itemIds: [ACTIVE_DAILY_ORDER_ITEM_IDS.crema],
+        pattern: /^(?:no|sin)\s+(?:sour\s*cream|crema)\b/,
+    },
+    {
+        itemIds: [ACTIVE_DAILY_ORDER_ITEM_IDS.frijolMolido, ACTIVE_DAILY_ORDER_ITEM_IDS.frijolEntero],
+        pattern: /^(?:no|sin)\s+(?:(?:refried\s+)?beans?|frijol(?:es)?)\b|^solo\s+arroz\b|^meat\s*only\b/,
+    },
+    {
+        itemIds: [ACTIVE_DAILY_ORDER_ITEM_IDS.quesoRayado],
+        pattern: /^(?:no|sin)\s+(?:jack(?:\s+cheese)?|cheese|queso(?!\s+fresco|\s+amarillo|\s+cotija))\b/,
+    },
+    {
+        itemIds: [ACTIVE_DAILY_ORDER_ITEM_IDS.quesoCotija],
+        pattern: /^(?:no|sin)\s+(?:cotija(?:\s+cheese)?|cheese|queso(?!\s+fresco|\s+amarillo|\s+jack))\b/,
+    },
+    {
+        itemIds: [ACTIVE_DAILY_ORDER_ITEM_IDS.amarilloCheese],
+        pattern: /^(?:no|sin)\s+(?:nacho\s+cheese|queso\s+amarillo|amarillo\s+cheese|cheese|queso(?!\s+fresco|\s+cotija|\s+jack))\b/,
+    },
+    {
+        itemIds: [ACTIVE_DAILY_ORDER_ITEM_IDS.mayonesa],
+        pattern: /^(?:no|sin)\s+(?:mayo(?:nnaise)?|mayonesa)\b/,
+    },
+]
 const AGUA_FRESCA_EMPIRICAL_MIX: ReadonlyArray<{ id: string; share: number }> = [
     { id: '085ecb0d-c711-4134-ae1a-f7630a22759c', share: 0.516 }, // 001W Horchata (51.6%)
     { id: '6051e960-7564-41f6-9a52-ff79ed7c6353', share: 0.233 }, // 003W Jamaica (23.3%)
@@ -221,21 +282,62 @@ async function getFoodCostStaticCatalog(supabase: any): Promise<FoodCostStaticCa
 }
 
 export async function GET(request: NextRequest) {
-    const auth = await verifyStaffAuth(request, { allowCron: true })
-    if (!auth.authorized) return auth.response!
+    const auth = await verifyStaffAuth(request, {
+        allowedRoles: [...ALLOWED_FOOD_COST_ROLES],
+        allowCron: true,
+    })
+    if (!auth.authorized) {
+        return auth.response || NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: auth.status || 401 })
+    }
 
     try {
         const searchParams = request.nextUrl.searchParams
-        const storeId = (searchParams.get('storeId') || '').trim()
+        const requestedStoreId = (searchParams.get('storeId') || '').trim()
         const startDate = (searchParams.get('startDate') || '').trim()
         const endDate = (searchParams.get('endDate') || '').trim()
 
-        if (!storeId || !startDate || !endDate) {
+        if (!requestedStoreId || !startDate || !endDate) {
             return NextResponse.json({ error: 'Missing params' }, { status: 400 })
         }
 
+        const supabase = await getSupabaseAdminClient()
+        const { access, activeStores } = await loadTvfUserAccessFromDb(supabase, auth.user ?? null, {
+            allowedRoles: ALLOWED_FOOD_COST_ROLES,
+            resourceLabel: 'el reporte de Food Cost',
+        })
+        if (!access.authorized) {
+            return NextResponse.json({ error: access.error }, { status: access.status })
+        }
+
+        const storeCheck = resolveRequestedTvfStoreParam({
+            rawStoreId: requestedStoreId,
+            accessScope: access.accessScope,
+            allowedStoreIds: access.allowedStoreIds,
+            activeStores,
+        })
+        if (!storeCheck.ok) {
+            return NextResponse.json({ error: storeCheck.error }, { status: storeCheck.status })
+        }
+        const effectiveStoreId = storeCheck.resolvedRawStoreId
+
+        const isAuthorizedCronOrAdmin =
+            access.role === 'cron' || access.role === 'admin' || access.role === 'administrador'
+        const wantsBypassCache =
+            searchParams.get('bypassCache') === '1' || searchParams.get('bypassCache') === 'true'
+        if (wantsBypassCache && !isAuthorizedCronOrAdmin) {
+            return NextResponse.json(
+                { error: 'Acceso denegado: Solo Administradores o cron autorizado pueden usar bypassCache.' },
+                { status: 403 }
+            )
+        }
+        // Nunca confiar en header falsificable `x-vercel-cron`; solo cron autenticado (CRON_SECRET) o admin con ?bypassCache=1
+        const isCronBypass = wantsBypassCache && isAuthorizedCronOrAdmin
+        if (isCronBypass) {
+            foodCostCatalogCache = null
+        }
+
         const maxAllowedDays =
-            storeId === 'all' ? FOOD_COST_MAX_RANGE_ALL_STORES_DAYS : FOOD_COST_MAX_RANGE_FOOD_COST_SINGLE_DAYS
+            effectiveStoreId === 'all' ? FOOD_COST_MAX_RANGE_ALL_STORES_DAYS : FOOD_COST_MAX_RANGE_FOOD_COST_SINGLE_DAYS
         const rangeCheck = validateDateRangeWithinMaxDays(startDate, endDate, maxAllowedDays)
         if (!rangeCheck.ok) {
             return NextResponse.json(
@@ -248,10 +350,7 @@ export async function GET(request: NextRequest) {
 
         const todayBusinessDateLA = getBusinessDateLA()
         const isLiveRange = endDate >= todayBusinessDateLA
-        const isCronBypass =
-            Boolean(request.headers.get('x-vercel-cron')) ||
-            searchParams.get('bypassCache') === '1'
-        const responseCacheKey = `${storeId}|${startDate}|${endDate}`
+        const responseCacheKey = `${access.cacheScopeKey}|${effectiveStoreId}|${startDate}|${endDate}`
 
         if (!isCronBypass) {
             const cachedResp = foodCostResponseCache.get(responseCacheKey)
@@ -274,11 +373,14 @@ export async function GET(request: NextRequest) {
         }
 
         const computePromise = computeFoodCostReport({
-            storeId,
+            storeId: effectiveStoreId,
             startDate,
             endDate,
             todayBusinessDateLA,
             isLiveRange,
+            accessScope: access.accessScope,
+            allowedStoreIds: access.allowedStoreIds,
+            activeStores,
         })
         if (!isCronBypass) {
             foodCostInFlight.set(responseCacheKey, computePromise)
@@ -317,9 +419,16 @@ async function computeFoodCostReport(params: {
     endDate: string
     todayBusinessDateLA: string
     isLiveRange: boolean
+    accessScope: TvfAccessScope
+    allowedStoreIds?: number[]
+    activeStores: TvfDirectoryStoreRow[]
 }): Promise<{ data: any[]; salesNetSales: Record<string, number> }> {
-        const { storeId, startDate, endDate, todayBusinessDateLA, isLiveRange } = params
+        const { storeId, startDate, endDate, todayBusinessDateLA, isLiveRange, accessScope, allowedStoreIds, activeStores } = params
         const supabase = await getSupabaseAdminClient()
+        const allowedStoreIdSet = allowedStoreIds ? new Set<number>(allowedStoreIds) : null
+        const scopedStores = allowedStoreIdSet
+            ? activeStores.filter((s) => allowedStoreIdSet.has(s.id))
+            : activeStores
 
         // 1. Fetch Product Mix (Sales) from Toast
         // This gives us: guid, name, quantity, net_sales
@@ -327,16 +436,11 @@ async function computeFoodCostReport(params: {
         const failedStoreIds = new Set<string>()
         const succeededStoreIds = new Set<string>()
 
-        console.log(`[FoodCostAPI] Request storeId=${storeId}, start=${startDate}, end=${endDate}`)
+        console.log(`[FoodCostAPI] Request storeId=${storeId}, scope=${accessScope}, start=${startDate}, end=${endDate}`)
 
         if (storeId === 'all') {
-            const { data: storesData } = await supabase
-                .from('stores')
-                .select('name, external_id')
-                .eq('is_active', true)
-
-            // Filter valid stores
-            const validStores = storesData?.filter(s => s.external_id) || []
+            // Filter valid stores strictly within caller scope (chain=15 stores, zone=supervisor stores)
+            const validStores = scopedStores.filter((s) => Boolean(s.external_id))
 
             if (validStores.length === 0) {
                 console.error("[FoodCostAPI] No valid stores found with external_id")
@@ -411,16 +515,22 @@ async function computeFoodCostReport(params: {
             }))
 
         } else {
-            // Single store fetch (acepta tanto UUID external_id como ID numérico de stores)
-            let resolvedStoreGuid = storeId
-            let resolvedStoreName = 'Unknown'
-            if (/^\d+$/.test(storeId)) {
-                const currentStore = await supabase.from('stores').select('name, external_id').eq('id', Number(storeId)).maybeSingle()
-                if (currentStore.data?.external_id) resolvedStoreGuid = currentStore.data.external_id
-                if (currentStore.data?.name) resolvedStoreName = currentStore.data.name
-            } else {
-                const currentStore = await supabase.from('stores').select('name').eq('external_id', storeId).maybeSingle()
-                if (currentStore.data?.name) resolvedStoreName = currentStore.data.name
+            // Single store fetch (ya validado contra alcance en resolveRequestedTvfStoreParam)
+            const matchedStore =
+                scopedStores.find((s) => String(s.id) === storeId) ||
+                scopedStores.find((s) => s.external_id.toLowerCase() === storeId.toLowerCase()) ||
+                null
+            let resolvedStoreGuid = matchedStore?.external_id || storeId
+            let resolvedStoreName = matchedStore?.name || 'Unknown'
+            if (!matchedStore) {
+                if (/^\d+$/.test(storeId)) {
+                    const currentStore = await supabase.from('stores').select('name, external_id').eq('id', Number(storeId)).maybeSingle()
+                    if (currentStore.data?.external_id) resolvedStoreGuid = currentStore.data.external_id
+                    if (currentStore.data?.name) resolvedStoreName = currentStore.data.name
+                } else {
+                    const currentStore = await supabase.from('stores').select('name').eq('external_id', storeId).maybeSingle()
+                    if (currentStore.data?.name) resolvedStoreName = currentStore.data.name
+                }
             }
             pmixItems = await getProductMix({ storeId: resolvedStoreGuid, startDate, endDate, bundleModifiers: true })
             succeededStoreIds.add(resolvedStoreGuid)
@@ -563,7 +673,9 @@ async function computeFoodCostReport(params: {
                         ? item.price
                         : ((item.quantity && item.quantity > 0) ? (item.net_sales / item.quantity) : 0));
                 const groupLower = String(item.group_name || '').toLowerCase()
-                const isDeliveryGroup = groupLower.includes('uber') || groupLower.includes('door') || groupLower.includes('grub') || groupLower.includes('delivery') || groupLower.includes('3rd party')
+                const isDeliveryGroup =
+                    resolveCogsTypeForDiningOption(item.group_name) === 'cogs_delivery' ||
+                    /\bonline\b/.test(groupLower)
                 const ptModTexts = Array.isArray(item.modifier_guids)
                     ? item.modifier_guids
                           .map((mg: string) => menuItemNameByGuid.get(mg) || '')
@@ -614,15 +726,22 @@ async function computeFoodCostReport(params: {
                         : nonGrillSideKind === 'jamon'
                             ? [{ inventory_item_id: '5a962d06-d162-425e-a942-c7ad6dab663d', quantity: 4.2, unit: 'oz', type: 'food' }]
                             : []
-            const primaryProteinIngredient = recipe?.ingredients.find(ingredient => activeProteinIds.has(ingredient.inventory_item_id))
             let recipeForCost: Recipe | undefined = (proteinAllocation && recipe
                 ? {
                     ...recipe,
                     ingredients: [
                         ...recipe.ingredients.filter(ingredient => !activeProteinIds.has(ingredient.inventory_item_id)),
-                        ...Array.from(proteinAllocation.portionsOz.entries()).map(([inventory_item_id, quantity]) => ({
-                            inventory_item_id, quantity, unit: 'oz' as const, type: primaryProteinIngredient?.type || 'cooked'
-                        })),
+                        ...Array.from(proteinAllocation.portionsOz.entries()).map(([inventory_item_id, quantity]) => {
+                            const existingSameProtein = recipe.ingredients.find(
+                                ingredient => ingredient.inventory_item_id === inventory_item_id
+                            )
+                            return {
+                                inventory_item_id,
+                                quantity,
+                                unit: 'oz' as const,
+                                type: existingSameProtein?.type || 'cooked',
+                            }
+                        }),
                         ...nonGrillSideExtraIngredients,
                     ]
                 }
@@ -635,16 +754,9 @@ async function computeFoodCostReport(params: {
             //    si trae sabor explícito en el nombre asignar 128 oz de ese sabor; si no, asignar 128 oz con la mezcla empírica.
             if (!isPartyTray && recipeForCost) {
                 const normItemNameForAgua = normalizeMenuLookupKey(item.name)
-                const chLower = String(channelName || '').toLowerCase()
+                const resolvedChannelCogs = resolveCogsTypeForDiningOption(channelName)
                 const isSelfServeCupChannel =
-                    !chLower.includes('drive') &&
-                    !chLower.includes('uber') &&
-                    !chLower.includes('door') &&
-                    !chLower.includes('grub') &&
-                    !chLower.includes('delivery') &&
-                    !chLower.includes('3rd party') &&
-                    !chLower.includes('online') &&
-                    !chLower.includes('takeout')
+                    resolvedChannelCogs === 'cogs_dine_in' || resolvedChannelCogs === 'cogs_takeout'
                 const isGenericHorchataCup =
                     isSelfServeCupChannel &&
                     (GENERIC_HORCHATA_SELF_SERVE_GUIDS.has(item.guid) || /^(?:medium|large)\s+horchata\b/.test(normItemNameForAgua))
@@ -789,13 +901,16 @@ async function computeFoodCostReport(params: {
                     '37c0cb59-fa76-4b81-b327-cd96784d9f78': ACTIVE_PROTEIN_IDS.pollo,    // Half Pollo (In Store)
                 }
                 const halfModsFound = item.modifier_guids.filter((g: string) => g in halfMapping)
+                const maxHalfMods = Math.max(0, Number(item.quantity) || 0)
+                const cappedHalfCount = Math.min(halfModsFound.length, maxHalfMods)
 
-                if (halfModsFound.length > 0) {
+                if (cappedHalfCount > 0) {
                     const primaryMeatIng = recipe.ingredients.find((i: any) => mainMeatIds.includes(i.inventory_item_id))
 
                     if (primaryMeatIng) {
                         const deltaRecipe = { ingredients: [] as any[] }
-                        const portionsToRemove = halfModsFound.length * 0.5
+                        const halfScale = cappedHalfCount / halfModsFound.length
+                        const portionsToRemove = cappedHalfCount * 0.5
                         const primarySpec = getProteinScoopSpec(primaryMeatIng.inventory_item_id)
                         const isPrimaryLb = String(primaryMeatIng.unit || '').trim().toLowerCase() === 'lb'
                         const primaryQtyOz = isPrimaryLb
@@ -813,7 +928,7 @@ async function computeFoodCostReport(params: {
                         halfModsFound.forEach((modGuid: string) => {
                             const subProteinId = halfMapping[modGuid]
                             const subSpec = getProteinScoopSpec(subProteinId)
-                            const subHalfQty = isWeighedLbDish
+                            const subHalfQty = (isWeighedLbDish
                                 ? primaryMeatIng.quantity * 0.5
                                 : (() => {
                                     const subBaseOz = isSmallScoopDish
@@ -822,12 +937,15 @@ async function computeFoodCostReport(params: {
                                             ? subSpec.meatOnlyOz
                                             : subSpec.burritoOz
                                     return isPrimaryLb ? (subBaseOz * 0.5) / 16 : subBaseOz * 0.5
-                                })()
+                                })()) * halfScale
+                            const existingSubProtein = recipe.ingredients.find(
+                                (ing: any) => ing.inventory_item_id === subProteinId
+                            )
                             deltaRecipe.ingredients.push({
                                 inventory_item_id: subProteinId,
                                 quantity: subHalfQty,
                                 unit: primaryMeatIng.unit,
-                                type: primaryMeatIng.type
+                                type: isWeighedLbDish ? (existingSubProtein?.type || 'cooked') : 'cooked'
                             })
                         })
 
@@ -1050,35 +1168,67 @@ async function computeFoodCostReport(params: {
                 })
             }
 
-            // 3c. Soporte "No Queso Fresco" (-1 pza de 029W) en Tortas y platillos que incluyen 029W en su receta base
-            if (
-                !skipModCostCalculation &&
-                recipeForCost &&
-                item.quantity > 0 &&
-                recipeForCost.ingredients.some((ing) => ing.inventory_item_id === QUESO_FRESCO_ITEM_ID)
-            ) {
+            // 3c. Deducciones de modificadores "No ..." (No Queso Fresco, No Aguacate, No Arroz, No Crema,
+            //     No Frijol, No Cheese/Cotija/Nacho Cheese, No Mayo) en paridad 100% con el motor TVF.
+            if (!skipModCostCalculation && recipeForCost && item.quantity > 0) {
                 const rawModGuids: string[] = Array.isArray(item.modifier_guids) ? item.modifier_guids : []
-                let noQfCount = rawModGuids.reduce((acc, g) => {
-                    if (g === NO_QUESO_FRESCO_MOD_GUID) return acc + 1
-                    const mn = normalizeMenuLookupKey(menuItemNameByGuid.get(g) || '')
-                    return /^(?:no|sin)\s+queso\s+fresco\b/.test(mn) ? acc + 1 : acc
-                }, 0)
-                if (noQfCount === 0 && /\b(?:no|sin)\s+queso\s+fresco\b/.test(normItemNameForMods)) {
-                    noQfCount = item.quantity
+                const nameWithoutInStore = item.name.replace(/\(\s*in\s+store\s*\)/gi, '')
+                const parenNormTokens: string[] = []
+                for (const m of nameWithoutInStore.matchAll(/\(([^)]+)\)/g)) {
+                    for (const rawTok of m[1].split(',')) {
+                        const cleanTok = normalizeMenuLookupKey(rawTok)
+                        if (cleanTok) parenNormTokens.push(cleanTok)
+                    }
                 }
-                const cappedNoQf = Math.min(item.quantity, noQfCount)
-                if (cappedNoQf > 0) {
-                    const qfUnitRes = calculateRecipeCost(
-                        {
-                            id: 'no-queso-fresco-deduction',
-                            toast_menu_item_guid: item.guid,
-                            ingredients: [{ inventory_item_id: QUESO_FRESCO_ITEM_ID, quantity: 1, unit: 'pza', type: 'food' }],
-                        },
-                        inventoryData as InventoryItem[],
-                        channelName,
-                        inventoryItemMap
-                    )
-                    totalModFoodCost -= qfUnitRes.foodCost * cappedNoQf
+
+                const deductedItemIds = new Set<string>()
+                for (const rule of NO_MODIFIER_DEDUCTION_RULES) {
+                    const matchingBaseIngs = recipeForCost.ingredients.filter((ing) => {
+                        if (!rule.itemIds.includes(ing.inventory_item_id)) return false
+                        if (deductedItemIds.has(ing.inventory_item_id)) return false
+                        const t = String(ing.type || 'cooked').trim().toLowerCase()
+                        return (t === 'food' || t === 'raw' || t === 'cooked') && Number(ing.quantity) > 0
+                    })
+                    if (matchingBaseIngs.length === 0) continue
+
+                    let hasDbNegativeModForRule = false
+                    let removedCount = rawModGuids.reduce((acc, g) => {
+                        const mn = normalizeMenuLookupKey(menuItemNameByGuid.get(g) || '')
+                        const matchesRule = Boolean(rule.explicitGuids?.has(g) || (mn && rule.pattern.test(mn)))
+                        if (!matchesRule) return acc
+                        // Evitar doble deducción si el modifier GUID ya cuenta con línea negativa en `recipes`
+                        const existingModRec = recipeMap.get(g)
+                        if (
+                            existingModRec &&
+                            existingModRec.ingredients.some(
+                                (ing) => rule.itemIds.includes(ing.inventory_item_id) && Number(ing.quantity) < 0
+                            )
+                        ) {
+                            hasDbNegativeModForRule = true
+                            return acc
+                        }
+                        return acc + 1
+                    }, 0)
+
+                    if (!hasDbNegativeModForRule && removedCount === 0 && parenNormTokens.some((tok) => rule.pattern.test(tok))) {
+                        removedCount = item.quantity
+                    }
+
+                    const cappedRemoved = Math.min(item.quantity, removedCount)
+                    if (cappedRemoved > 0) {
+                        const deductUnitRes = calculateRecipeCost(
+                            {
+                                id: 'no-modifier-deduction',
+                                toast_menu_item_guid: item.guid,
+                                ingredients: matchingBaseIngs,
+                            },
+                            inventoryData as InventoryItem[],
+                            channelName,
+                            inventoryItemMap
+                        )
+                        totalModFoodCost -= deductUnitRes.foodCost * cappedRemoved
+                        matchingBaseIngs.forEach((ing) => deductedItemIds.add(ing.inventory_item_id))
+                    }
                 }
             }
 
@@ -1156,6 +1306,12 @@ async function computeFoodCostReport(params: {
         })
 
         // ═══ CAJAS CATERING EXTRAS DE ENTREGA BLINDADA (SKU 231880 → COGS PACKAGING, CERO DOBLE CONTEO) ═══
+        const targetExternalIds =
+            storeId === 'all'
+                ? scopedStores.map((s) => s.external_id).filter(Boolean)
+                : Array.from(succeededStoreIds)
+        const targetExternalIdSet = new Set<string>(targetExternalIds)
+
         try {
             const singleTargetGuid =
                 storeId !== 'all' && succeededStoreIds.size === 1 ? Array.from(succeededStoreIds)[0] : null
@@ -1178,6 +1334,7 @@ async function computeFoodCostReport(params: {
                 extraBoxesByStore.forEach((boxSummary) => {
                     if (boxSummary.extraBoxesForCogs <= 0) return
                     if (failedStoreIds.has(boxSummary.storeExternalId)) return
+                    if (!targetExternalIdSet.has(boxSummary.storeExternalId)) return
                     if (succeededStoreIds.size > 0 && !succeededStoreIds.has(boxSummary.storeExternalId)) return
 
                     const boxTotalCost = Number((boxSummary.extraBoxesForCogs * boxUnitCost).toFixed(4))
@@ -1239,11 +1396,12 @@ async function computeFoodCostReport(params: {
         // ═══ WRITE-THROUGH CACHE & AUTHORITATIVE SALES ═══
         // Fetch authoritative net_sales from sales_daily_cache for CLOSED days (exact parity with Ventas).
         // Omitimos consultar sales_daily_cache cuando `isLiveRange && startDate !== endDate` porque no se usa.
-        const shouldWriteSingleDayCache = startDate === endDate && (!storeId || storeId === 'all')
+        const isFullChainRequest = accessScope === 'chain' && !allowedStoreIds && (!storeId || storeId === 'all')
+        const shouldWriteSingleDayCache = startDate === endDate && isFullChainRequest
         const shouldFetchSalesCache = !isLiveRange || shouldWriteSingleDayCache
         let salesNetSalesMap: Map<string, number> | null = null
         try {
-            if (shouldFetchSalesCache) {
+            if (shouldFetchSalesCache && (isFullChainRequest || targetExternalIds.length > 0)) {
                 const salesRows = await fetchAllRows<{ store_id: string; net_sales: number }>((from, to) => {
                     let q = supabase
                         .from('sales_daily_cache')
@@ -1253,9 +1411,8 @@ async function computeFoodCostReport(params: {
                         .order('business_date', { ascending: true })
                         .order('store_id', { ascending: true })
                         .range(from, to)
-                    if (storeId && storeId !== 'all' && succeededStoreIds.size === 1) {
-                        const [singleGuid] = Array.from(succeededStoreIds)
-                        q = q.eq('store_id', singleGuid)
+                    if (!isFullChainRequest && targetExternalIds.length > 0) {
+                        q = q.in('store_id', targetExternalIds)
                     }
                     return q
                 })

@@ -31,6 +31,12 @@
  *   `lib/inventory/store-transfers.ts`.
  *
  * @notes
+ * - [2026-12-02] Paginación preventiva con `.range()` y orden determinista `id` en `inventory_items` y
+ *   `store_order_template` (evita truncamiento silencioso de PostgREST en 1,000 filas) + añadido
+ *   `cover\s*para\s*taco` a `DISPOSABLE_NAME_RX`.
+ * - [2026-12-02] Catálogo `itemsCatalog` migrado de `inventory_weekly_bases` (truncado en 1,000 filas) a
+ *   `store_order_template` (`daily`, `liquids`, `uniforms`) + clasificación inteligente con `isActiveMeat`
+ *   (8 carnes oficiales en prioridad 1–8), `priorityRank` y grupo `uniforms` separado de cocina.
  * - [2026-11-30] Corregido bug previo donde `includeCatalog=1` consultaba la tabla inexistente
  *   `store_daily_order_bases` (ahora usa `inventory_weekly_bases` + `inventory_items` + `inventory_categories`).
  * - [2026-11-30] Agregado fallback a `public.users` para resolver `store_id` y `full_name` cuando el JWT
@@ -49,6 +55,7 @@ import {
   type StoreTransferReason,
 } from '@/lib/inventory/store-transfers'
 import { dispatchStoreTransferNotifications } from '@/lib/inventory/store-transfer-notifications'
+import { ACTIVE_PROTEIN_IDS } from '@/lib/inventory/meat-allocation'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -118,17 +125,86 @@ async function resolveActorContext(supabase: any, authUser: any): Promise<{
   }
 }
 
-function classifyCatalogGroup(categoryName: string, inDailyOrder: boolean): string {
-  const norm = String(categoryName || '')
+const ACTIVE_MEAT_PRIORITY_BY_ID: ReadonlyMap<string, number> = new Map([
+  [ACTIVE_PROTEIN_IDS.asada, 1],
+  [ACTIVE_PROTEIN_IDS.pollo, 2],
+  [ACTIVE_PROTEIN_IDS.pastor, 3],
+  [ACTIVE_PROTEIN_IDS.cabeza, 4],
+  [ACTIVE_PROTEIN_IDS.lengua, 5],
+  [ACTIVE_PROTEIN_IDS.carnitas, 6],
+  [ACTIVE_PROTEIN_IDS.buche, 7],
+  [ACTIVE_PROTEIN_IDS.chorizo, 8],
+])
+
+// SKUs históricos de 5 lb / 2.5 lb reemplazados por porciones activas (6 oz / 8 oz)
+const LEGACY_MEAT_ITEM_IDS = new Set<string>([
+  'e6e17223-64b6-4760-b9fd-5b4f9058b555', // Buche 013W legacy
+  '7472b83d-77a7-411e-912f-33b08f9e4af5', // Carnitas 014W legacy
+  'ff6c179f-1eb1-4f2a-b927-8c72e8e60a31', // Chorizo 018W legacy
+])
+
+const UNIFORM_NAME_RX = /\b(polo|camisa|chamarra|gorra|hat|shirt|jacket|uniform|uniforme|mandil|delantal|apron)\b/i
+const CLEANING_NAME_RX =
+  /\b(mop|wetmop|trash\s*bag|bottle\s*spray|bleach|cloro|soap|jabon|detergent|sanitizer|limpiador|escoba|glove|guante|degreaser|windex|sponge|fibra)\b/i
+const DISPOSABLE_NAME_RX =
+  /\b(container|cup|vaso|lid|tapa|tray|charola|mil\s*bag|bolsa\s*agua\s*uber|foil|napkin|servilleta|fork|spoon|straw|popote|c-kdp|c48499|to-?go|box|caja\s*catering|utensil|cutlery|cover\s*para\s*taco)\b/i
+const BEVERAGE_NAME_RX =
+  /\b(horchata|jamaica|tamarindo|pina|agua\s*gavilan|agua\s*para|champurrado|cafe\s*de\s*olla|cafe\s*regular|cafe\s*descafeinado|soda|coke|sprite|fanta|jarrito|coca|limonada|pepsi)\b/i
+const CORE_KITCHEN_STAPLE_RX =
+  /\b(arroz|frijol|tortilla|aguacate|crema|mayonesa|queso|salsa|rajas|lima|limon|lettuce|lechuga|cebolla|cilantro|tomate|pan\s*torta|telera|bolillo|papelito\s*para\s*torta|cheesecake|flan|milanesa|milaneza|jamon|huevo|chips|totopo|amarillo\s*cheese)\b/i
+
+function classifyTransferCatalogItem(params: {
+  itemId: string
+  name: string
+  categoryName: string
+  inDailyOrder: boolean
+  inLiquidsTemplate: boolean
+  inUniformsTemplate: boolean
+}): { catalogGroup: string; isActiveMeat: boolean; priorityRank: number } {
+  const { itemId, name, categoryName, inDailyOrder, inLiquidsTemplate, inUniformsTemplate } = params
+  const meatRank = ACTIVE_MEAT_PRIORITY_BY_ID.get(itemId)
+  if (meatRank !== undefined) {
+    return { catalogGroup: 'meats', isActiveMeat: true, priorityRank: meatRank }
+  }
+
+  const nameNorm = String(name || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-  if (norm.includes('bebida')) return 'beverages'
-  if (norm.includes('desechable')) return 'disposables'
-  if (norm.includes('limpieza')) return 'cleaning'
-  if (inDailyOrder) return 'daily'
-  if (norm.includes('edible') || norm.includes('secos') || norm.includes('cooler')) return 'food'
-  return 'other'
+  const catNorm = String(categoryName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+
+  if (LEGACY_MEAT_ITEM_IDS.has(itemId)) {
+    return { catalogGroup: 'other', isActiveMeat: false, priorityRank: 95 }
+  }
+  if (inUniformsTemplate || UNIFORM_NAME_RX.test(nameNorm)) {
+    return { catalogGroup: 'uniforms', isActiveMeat: false, priorityRank: 100 }
+  }
+  if (catNorm.includes('limpieza') || CLEANING_NAME_RX.test(nameNorm)) {
+    return { catalogGroup: 'cleaning', isActiveMeat: false, priorityRank: 85 }
+  }
+  if (catNorm.includes('bebida') || BEVERAGE_NAME_RX.test(nameNorm)) {
+    return { catalogGroup: 'beverages', isActiveMeat: false, priorityRank: inDailyOrder || inLiquidsTemplate ? 32 : 65 }
+  }
+  if (
+    (catNorm.includes('desechable') || DISPOSABLE_NAME_RX.test(nameNorm)) &&
+    !nameNorm.includes('papelito para torta')
+  ) {
+    return { catalogGroup: 'disposables', isActiveMeat: false, priorityRank: 75 }
+  }
+  if (inDailyOrder) {
+    const isCoreStaple = CORE_KITCHEN_STAPLE_RX.test(nameNorm)
+    return { catalogGroup: 'daily', isActiveMeat: false, priorityRank: isCoreStaple ? 20 : 45 }
+  }
+  if (inLiquidsTemplate) {
+    return { catalogGroup: 'food', isActiveMeat: false, priorityRank: 55 }
+  }
+  if (catNorm.includes('edible') || catNorm.includes('secos') || catNorm.includes('cooler')) {
+    return { catalogGroup: 'food', isActiveMeat: false, priorityRank: 60 }
+  }
+  return { catalogGroup: 'other', isActiveMeat: false, priorityRank: 90 }
 }
 
 export async function GET(request: NextRequest) {
@@ -442,23 +518,61 @@ export async function GET(request: NextRequest) {
       categoryName: string
       catalogGroup: string
       inDailyOrder: boolean
+      isActiveMeat: boolean
+      priorityRank: number
     }> = []
 
     if (includeCatalog) {
-      const [{ data: storesData }, { data: itemsData }, { data: categoriesData }, { data: weeklyBasesData }] =
+      const CATALOG_PAGE_SIZE = 500
+      const CATALOG_MAX_PAGES = 10
+
+      const fetchAllCatalogPages = async <T,>(
+        buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
+      ): Promise<T[]> => {
+        const allRows: T[] = []
+        for (let page = 0; page < CATALOG_MAX_PAGES; page++) {
+          const from = page * CATALOG_PAGE_SIZE
+          const to = from + CATALOG_PAGE_SIZE - 1
+          const { data, error: pageErr } = await buildQuery(from, to)
+          if (pageErr) {
+            throw new Error(pageErr.message || 'Catalog pagination query failed')
+          }
+          const batch = data || []
+          allRows.push(...batch)
+          if (batch.length < CATALOG_PAGE_SIZE) break
+        }
+        return allRows
+      }
+
+      const [{ data: storesData, error: storesErr }, { data: categoriesData, error: catsErr }] =
         await Promise.all([
           supabase
             .from('stores')
             .select('id, name, external_id')
             .not('external_id', 'is', null)
             .order('id', { ascending: true }),
+          supabase.from('inventory_categories').select('id, name').order('id', { ascending: true }),
+        ])
+      if (storesErr) return NextResponse.json({ error: storesErr.message }, { status: 500 })
+      if (catsErr) return NextResponse.json({ error: catsErr.message }, { status: 500 })
+
+      const [itemsData, templateRows] = await Promise.all([
+        fetchAllCatalogPages<any>((from, to) =>
           supabase
             .from('inventory_items')
             .select('id, name, sku, order_unit_description, purchase_unit_cost, quantity_per_unit, is_bodega, category_id')
-            .order('name', { ascending: true }),
-          supabase.from('inventory_categories').select('id, name'),
-          supabase.from('inventory_weekly_bases').select('inventory_item_id').limit(3000),
-        ])
+            .order('id', { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllCatalogPages<{ id: string; order_type: string; inventory_item_id: string }>((from, to) =>
+          supabase
+            .from('store_order_template')
+            .select('id, order_type, inventory_item_id')
+            .in('order_type', ['daily', 'liquids', 'uniforms'])
+            .order('id', { ascending: true })
+            .range(from, to)
+        ),
+      ])
 
       storesCatalog = (storesData || []).map((s: any) => ({
         id: Number(s.id),
@@ -469,16 +583,42 @@ export async function GET(request: NextRequest) {
       for (const c of categoriesData || []) {
         catNameById.set(String(c.id), String(c.name || ''))
       }
-      const dailyItemIds = new Set<string>(
-        (weeklyBasesData || []).map((r: any) => String(r.inventory_item_id || '')).filter(Boolean)
-      )
+      const dailyItemIds = new Set<string>()
+      const liquidsItemIds = new Set<string>()
+      const uniformsItemIds = new Set<string>()
+      for (const r of templateRows) {
+        const itemId = String(r.inventory_item_id || '')
+        if (!itemId) continue
+        if (r.order_type === 'daily') dailyItemIds.add(itemId)
+        else if (r.order_type === 'liquids') liquidsItemIds.add(itemId)
+        else if (r.order_type === 'uniforms') uniformsItemIds.add(itemId)
+      }
 
       itemsCatalog = (itemsData || [])
-        .filter((it: any) => !it.is_bodega || dailyItemIds.has(String(it.id)))
+        .filter((it: any) => {
+          const idStr = String(it.id)
+          return (
+            !it.is_bodega ||
+            dailyItemIds.has(idStr) ||
+            liquidsItemIds.has(idStr) ||
+            uniformsItemIds.has(idStr) ||
+            ACTIVE_MEAT_PRIORITY_BY_ID.has(idStr)
+          )
+        })
         .map((it: any) => {
           const itemId = String(it.id)
-          const inDailyOrder = dailyItemIds.has(itemId)
+          const inDailyOrder = dailyItemIds.has(itemId) || ACTIVE_MEAT_PRIORITY_BY_ID.has(itemId)
+          const inLiquidsTemplate = liquidsItemIds.has(itemId)
+          const inUniformsTemplate = uniformsItemIds.has(itemId)
           const categoryName = (it.category_id && catNameById.get(String(it.category_id))) || 'General'
+          const { catalogGroup, isActiveMeat, priorityRank } = classifyTransferCatalogItem({
+            itemId,
+            name: String(it.name),
+            categoryName,
+            inDailyOrder,
+            inLiquidsTemplate,
+            inUniformsTemplate,
+          })
           return {
             id: itemId,
             name: String(it.name),
@@ -490,9 +630,15 @@ export async function GET(request: NextRequest) {
               quantityPerUnit: it.quantity_per_unit,
             }),
             categoryName,
-            catalogGroup: classifyCatalogGroup(categoryName, inDailyOrder),
+            catalogGroup,
             inDailyOrder,
+            isActiveMeat,
+            priorityRank,
           }
+        })
+        .sort((a, b) => {
+          if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank
+          return a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
         })
     }
 

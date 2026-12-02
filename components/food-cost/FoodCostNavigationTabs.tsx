@@ -4,17 +4,24 @@
  * @module components/food-cost/FoodCostNavigationTabs
  * @description Pestañas superiores unificadas para el ecosistema Food Cost de Tacos Gavilan.
  *   Conecta Visión General (`/admin/food-cost`), Rendimiento de Carnes (`/admin/food-cost/meats`),
- *   Márgenes por Platillo (`/inventory/costs`) y Varianza AvT (`/admin/food-cost/varianza`).
+ *   Márgenes por Platillo (`/inventory/costs`), Varianza AvT (`/admin/food-cost/varianza`)
+ *   y Reporte Teórico vs. Físico (`/admin/food-cost/teorico-vs-fisico`).
  *
  * @businessRules
  * - 100% bilingüe (`ES` / `EN`) mediante `useLanguage()` (`lib/i18n.tsx`).
- * - Preserva los parámetros de contexto (`startDate`, `endDate`, `period`, `store`, `storeId`) al cambiar de pestaña.
+ * - Oculta la pestaña `Reporte Teórico vs. Físico` a roles fuera de `ALLOWED_TVF_ROLES` (ej. `asistente`,
+ *   `assistant`, `shift_leader`) para impedir rebotes a `/inicio` y mantener coherencia con el RBAC del backend.
+ * - Preserva de forma limpia y canónica los parámetros de contexto (`storeId`, `startDate`, `endDate`, `period`)
+ *   entre las 5 pestañas sin duplicar `store`/`storeId` ni arrastrar valores `'all'` o fechas inválidas.
  *
  * @dataFlow
- * - `usePathname()` + parámetros opcionales / `window.location.search` -> `<Link>` con query string preservado.
+ * - `usePathname()` + `useAuth()` + `preserveParams` / `window.location.search` -> `<Link>` con query string canónico.
  *
  * @notes
  * - [2026-11-23] Migrado a `t('food_cost.nav_*')` y preservación segura de filtros sin requerir `<Suspense>` forzado.
+ * - [2026-12-02] Oleada 0 Seguridad RBAC & UX: oculta la pestaña TVF a roles no autorizados (`asistente`, etc.)
+ *   usando `ALLOWED_TVF_ROLES` (`lib/inventory/tvf-access-scope.ts`) y normaliza `store`/`store_id`/`storeId`
+ *   al parámetro canónico `storeId` junto con `startDate`/`endDate`/`period` vía `buildFoodCostNavQuery`.
  */
 
 import React, { useEffect, useState } from 'react'
@@ -22,8 +29,10 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { TrendingUp, Scale, UtensilsCrossed } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import { useAuth } from '@/components/ProtectedRoute'
+import { ALLOWED_TVF_ROLES } from '@/lib/inventory/tvf-access-scope'
 
-interface FoodCostNavigationTabsProps {
+export interface FoodCostNavigationTabsProps {
     preserveParams?: {
         startDate?: string
         endDate?: string
@@ -33,36 +42,88 @@ interface FoodCostNavigationTabsProps {
     }
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+function normalizeNavStoreParam(raw?: string | null): string {
+    const clean = String(raw ?? '').trim()
+    if (!clean || clean.toLowerCase() === 'all') return ''
+    return clean
+}
+
+export function canRoleAccessTvfTab(role?: string | null): boolean {
+    const norm = String(role || '').trim().toLowerCase()
+    if (!norm) return false
+    return ALLOWED_TVF_ROLES.includes(norm)
+}
+
+export function buildFoodCostNavQuery(
+    preserveParams?: FoodCostNavigationTabsProps['preserveParams'],
+    currentSearch?: string
+): string {
+    const existing = new URLSearchParams(currentSearch || '')
+    const out = new URLSearchParams()
+
+    const hasExplicitStore =
+        preserveParams !== undefined &&
+        ('storeId' in preserveParams || 'store' in preserveParams)
+    const rawStore = hasExplicitStore
+        ? (preserveParams?.storeId ?? preserveParams?.store)
+        : (existing.get('storeId') || existing.get('store') || existing.get('store_id'))
+    const canonicalStoreId = normalizeNavStoreParam(rawStore)
+    if (canonicalStoreId) {
+        out.set('storeId', canonicalStoreId)
+    }
+
+    const hasExplicitStart = preserveParams !== undefined && 'startDate' in preserveParams
+    const rawStart = String(
+        hasExplicitStart
+            ? (preserveParams?.startDate ?? '')
+            : (existing.get('startDate') || existing.get('start_date') || '')
+    ).trim()
+    if (ISO_DATE_RE.test(rawStart)) {
+        out.set('startDate', rawStart)
+    }
+
+    const hasExplicitEnd = preserveParams !== undefined && 'endDate' in preserveParams
+    const rawEnd = String(
+        hasExplicitEnd
+            ? (preserveParams?.endDate ?? '')
+            : (existing.get('endDate') || existing.get('end_date') || '')
+    ).trim()
+    if (ISO_DATE_RE.test(rawEnd)) {
+        out.set('endDate', rawEnd)
+    }
+
+    const hasExplicitPeriod = preserveParams !== undefined && 'period' in preserveParams
+    const rawPeriod = String(
+        hasExplicitPeriod ? (preserveParams?.period ?? '') : (existing.get('period') || '')
+    ).trim()
+    if (rawPeriod) {
+        out.set('period', rawPeriod)
+    }
+
+    const qs = out.toString()
+    return qs ? `?${qs}` : ''
+}
+
 export default function FoodCostNavigationTabs({ preserveParams }: FoodCostNavigationTabsProps = {}) {
     const pathname = usePathname()
     const { t } = useLanguage()
-    const [browserQuery, setBrowserQuery] = useState('')
+    const { user } = useAuth()
+    const [browserSearch, setBrowserSearch] = useState('')
 
     useEffect(() => {
         if (typeof window === 'undefined') return
-        const sp = new URLSearchParams(window.location.search)
-        const forward = new URLSearchParams()
-        for (const key of ['startDate', 'endDate', 'period', 'store', 'storeId']) {
-            const val = sp.get(key)
-            if (val) forward.set(key, val)
-        }
-        const qs = forward.toString()
-        setBrowserQuery(qs ? `?${qs}` : '')
+        const syncSearch = () => setBrowserSearch(window.location.search || '')
+        syncSearch()
+        window.addEventListener('popstate', syncSearch)
+        return () => window.removeEventListener('popstate', syncSearch)
     }, [pathname])
 
-    let suffix = browserQuery
-    if (preserveParams) {
-        const sp = new URLSearchParams()
-        if (preserveParams.startDate) sp.set('startDate', preserveParams.startDate)
-        if (preserveParams.endDate) sp.set('endDate', preserveParams.endDate)
-        if (preserveParams.period) sp.set('period', preserveParams.period)
-        if (preserveParams.store && preserveParams.store !== 'all') sp.set('store', preserveParams.store)
-        if (preserveParams.storeId && preserveParams.storeId !== 'all') sp.set('storeId', preserveParams.storeId)
-        const qs = sp.toString()
-        suffix = qs ? `?${qs}` : ''
-    }
+    const suffix = buildFoodCostNavQuery(preserveParams, browserSearch)
+    const showTvfTab = canRoleAccessTvfTab(user?.role)
 
-    const tabs = [
+    const allTabs = [
         {
             id: 'overview',
             label: t('food_cost.nav_overview'),
@@ -99,6 +160,8 @@ export default function FoodCostNavigationTabs({ preserveParams }: FoodCostNavig
             exactMatch: false
         }
     ]
+
+    const tabs = showTvfTab ? allTabs : allTabs.filter((tab) => tab.id !== 'tvf')
 
     return (
         <div className="flex items-center gap-1.5 p-1.5 bg-slate-100 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700/60 mb-6 shadow-sm overflow-x-auto">

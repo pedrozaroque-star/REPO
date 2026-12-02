@@ -8,6 +8,8 @@
  * @dataFlow
  * - Props (period, startDate, endDate, onChange) -> Local State / Date Picker -> onChange(period, startStr, endStr).
  * @notes
+ * - [2026-12-02] Formato estricto de fechas de EE. UU. (`MM/DD/YYYY`, ej. `12/01/2026`) tanto en el botón disparador como en los campos de fecha inicio/fin (móvil y escritorio), reemplazando `<input type="date">` para evitar el formato `DD/MM/YYYY` que impone Chrome/Windows en español.
+ * - [2026-12-02] Soporte opcional `maxDate` (bloquea días posteriores y ajusta presets/aplicar al límite cerrado, ej. ayer en TVF), `fullWidthMobile` (botón adaptable con truncado seguro en 360px+), grid responsivo en fechas móviles y `max-w-[calc(100vw-1.5rem)]` en popover desktop para evitar recortes en tablets `md`.
  * - [2026-11-23] FIX CRÍTICO: (1) Regla de las 6:00 AM calculada estrictamente en `America/Los_Angeles` normalizada a medianoche local (`00:00:00`) para que `isWithinInterval` y todos los presets sean inmunes al timezone del navegador; (2) El botón principal lee las props aplicadas `startDate`/`endDate` y Cancelar/Cerrar revierte `tempStart`/`tempEnd`; (3) Validación estricta en `parseDate` previniendo crash de `date-fns`; (4) Vista dual desktop muestra mes anterior + mes actual y `viewDate` sincroniza al abrir; (5) `type="button"` en todos los botones.
  */
 'use client'
@@ -34,6 +36,7 @@ import { es, enUS } from 'date-fns/locale'
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { getBusinessDateLA, isValidIsoDate, validateDateRangeWithinMaxDays } from '@/lib/inventory/food-cost-sales-resolver'
+import { formatDateObjToUs, formatUsDateTypingMask, parseUsDateToLocalDate } from '@/lib/us-date-format'
 
 export type Period = 'today' | 'yesterday' | 'week' | 'last_week' | 'last_7' | 'month' | 'last_month' | 'quarter' | 'custom'
 
@@ -46,8 +49,12 @@ interface DateRangeFilterProps {
     align?: 'left' | 'right'
     /** Optional inclusive day cap (e.g. 35 for all-stores Food Cost) to prevent heavy multi-month scans. */
     maxDays?: number
+    /** Optional inclusive upper bound ISO date (YYYY-MM-DD), e.g. yesterday for closed-day reports like TVF. */
+    maxDate?: string
     /** Optional list of preset IDs to hide (e.g. ['quarter'] when maxDays < 90). */
     hiddenPresets?: Period[]
+    /** Optional full-width trigger button on mobile viewports. */
+    fullWidthMobile?: boolean
 }
 
 const parseDateSafe = (str: string): Date | null => {
@@ -69,13 +76,27 @@ const getBusinessTodayDate = (): Date => {
     return parseDateSafe(bizIso) || new Date()
 }
 
-export default function DateRangeFilter({ period, startDate, endDate, onChange, className, align = 'right', maxDays, hiddenPresets }: DateRangeFilterProps) {
+export default function DateRangeFilter({
+    period,
+    startDate,
+    endDate,
+    onChange,
+    className,
+    align = 'right',
+    maxDays,
+    maxDate,
+    hiddenPresets,
+    fullWidthMobile = false,
+}: DateRangeFilterProps) {
     const { t, language } = useLanguage()
     const localeObj = language === 'es' ? es : enUS
+    const maxDateObj = maxDate ? parseDateSafe(maxDate) : null
     const [isOpen, setIsOpen] = useState(false)
-    const [viewDate, setViewDate] = useState<Date>(() => parseDateSafe(endDate) || parseDateSafe(startDate) || getBusinessTodayDate())
+    const [viewDate, setViewDate] = useState<Date>(() => parseDateSafe(endDate) || parseDateSafe(startDate) || maxDateObj || getBusinessTodayDate())
     const [tempStart, setTempStart] = useState<Date | null>(() => parseDateSafe(startDate))
     const [tempEnd, setTempEnd] = useState<Date | null>(() => parseDateSafe(endDate))
+    const [startInputText, setStartInputText] = useState<string>(() => formatDateObjToUs(parseDateSafe(startDate)))
+    const [endInputText, setEndInputText] = useState<string>(() => formatDateObjToUs(parseDateSafe(endDate)))
     const [hoverDate, setHoverDate] = useState<Date | null>(null)
     const [rangeError, setRangeError] = useState<string | null>(null)
     const containerRef = useRef<HTMLDivElement>(null)
@@ -83,10 +104,62 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
     const hiddenPresetSet = new Set<string>(hiddenPresets || [])
 
     const resetTempFromProps = () => {
-        setTempStart(parseDateSafe(startDate))
-        setTempEnd(parseDateSafe(endDate))
+        const ps = parseDateSafe(startDate)
+        const pe = parseDateSafe(endDate)
+        setTempStart(ps)
+        setTempEnd(pe)
+        setStartInputText(formatDateObjToUs(ps))
+        setEndInputText(formatDateObjToUs(pe))
         setHoverDate(null)
         setRangeError(null)
+    }
+
+    const clampToMaxDate = (dt: Date): Date => {
+        if (maxDateObj && dt.getTime() > maxDateObj.getTime()) return maxDateObj
+        return dt
+    }
+
+    const handleUsDateInputChange = (which: 'start' | 'end', rawVal: string) => {
+        const masked = formatUsDateTypingMask(rawVal)
+        setRangeError(null)
+        if (which === 'start') setStartInputText(masked)
+        else setEndInputText(masked)
+
+        if (masked.length === 10) {
+            const parsed = parseUsDateToLocalDate(masked)
+            if (parsed) {
+                const clamped = clampToMaxDate(parsed)
+                if (which === 'start') {
+                    setTempStart(clamped)
+                    setStartInputText(formatDateObjToUs(clamped))
+                } else {
+                    setTempEnd(clamped)
+                    setEndInputText(formatDateObjToUs(clamped))
+                }
+                setViewDate(clamped)
+            }
+        }
+    }
+
+    const handleUsDateInputBlur = (which: 'start' | 'end') => {
+        const currentText = which === 'start' ? startInputText : endInputText
+        const fallbackDate = which === 'start' ? tempStart : tempEnd
+        const parsed = parseUsDateToLocalDate(currentText)
+        if (parsed) {
+            const clamped = clampToMaxDate(parsed)
+            if (which === 'start') {
+                setTempStart(clamped)
+                setStartInputText(formatDateObjToUs(clamped))
+            } else {
+                setTempEnd(clamped)
+                setEndInputText(formatDateObjToUs(clamped))
+            }
+            setViewDate(clamped)
+        } else {
+            const reverted = formatDateObjToUs(fallbackDate)
+            if (which === 'start') setStartInputText(reverted)
+            else setEndInputText(reverted)
+        }
     }
 
     const closeDropdown = () => {
@@ -99,16 +172,29 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
             closeDropdown()
         } else {
             resetTempFromProps()
-            setViewDate(parseDateSafe(endDate) || parseDateSafe(startDate) || getBusinessTodayDate())
+            setViewDate(parseDateSafe(endDate) || parseDateSafe(startDate) || maxDateObj || getBusinessTodayDate())
             setIsOpen(true)
         }
     }
 
     // Sync external props into internal temp state whenever props change
     useEffect(() => {
-        setTempStart(parseDateSafe(startDate))
-        setTempEnd(parseDateSafe(endDate))
+        const ps = parseDateSafe(startDate)
+        const pe = parseDateSafe(endDate)
+        setTempStart(ps)
+        setTempEnd(pe)
+        setStartInputText(formatDateObjToUs(ps))
+        setEndInputText(formatDateObjToUs(pe))
     }, [startDate, endDate])
+
+    // Sync calendar clicks into US text inputs
+    useEffect(() => {
+        setStartInputText(formatDateObjToUs(tempStart))
+    }, [tempStart])
+
+    useEffect(() => {
+        setEndInputText(formatDateObjToUs(tempEnd))
+    }, [tempEnd])
 
     useEffect(() => {
         function handleClickOutside(event: MouseEvent) {
@@ -130,9 +216,10 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
     const handlePreset = (p: Period) => {
         // Business Day in America/Los_Angeles (6:00 AM Rule), normalized to 00:00:00 local midnight
         const today = getBusinessTodayDate()
+        const anchorEnd = maxDateObj && maxDateObj.getTime() < today.getTime() ? maxDateObj : today
 
-        let s = today
-        let e = today
+        let s = anchorEnd
+        let e = anchorEnd
 
         if (p === 'today') {
             s = today
@@ -141,27 +228,34 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
             s = subDays(today, 1)
             e = subDays(today, 1)
         } else if (p === 'week') {
-            s = startOfWeek(today, { weekStartsOn: 1 })
-            e = today
+            s = startOfWeek(anchorEnd, { weekStartsOn: 1 })
+            e = anchorEnd
         } else if (p === 'last_week') {
             const lastWeek = subWeeks(today, 1)
             s = startOfWeek(lastWeek, { weekStartsOn: 1 })
             e = endOfWeek(lastWeek, { weekStartsOn: 1 })
         } else if (p === 'last_7') {
-            s = subDays(today, 6)
-            e = today
+            s = subDays(anchorEnd, 6)
+            e = anchorEnd
         } else if (p === 'month') {
-            s = startOfMonth(today)
-            e = today
+            s = startOfMonth(anchorEnd)
+            e = anchorEnd
         } else if (p === 'last_month') {
             const lastMonth = subMonths(today, 1)
             s = startOfMonth(lastMonth)
             e = endOfMonth(lastMonth)
         } else if (p === 'quarter') {
-            const currentMonth = today.getMonth()
+            const currentMonth = anchorEnd.getMonth()
             const startMonth = Math.floor(currentMonth / 3) * 3
-            s = new Date(today.getFullYear(), startMonth, 1, 0, 0, 0, 0)
-            e = today
+            s = new Date(anchorEnd.getFullYear(), startMonth, 1, 0, 0, 0, 0)
+            e = anchorEnd
+        }
+
+        if (maxDateObj && e.getTime() > maxDateObj.getTime()) {
+            e = maxDateObj
+        }
+        if (s.getTime() > e.getTime()) {
+            s = e
         }
 
         const sIso = formatDateISO(s)
@@ -182,9 +276,17 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
     }
 
     const handleApply = () => {
-        if (tempStart) {
-            const finalEnd = tempEnd || tempStart
-            const [s, e] = isBefore(finalEnd, tempStart) ? [finalEnd, tempStart] : [tempStart, finalEnd]
+        const effectiveStart = parseUsDateToLocalDate(startInputText) || tempStart
+        const effectiveEnd = parseUsDateToLocalDate(endInputText) || tempEnd || effectiveStart
+        if (effectiveStart) {
+            const finalEnd = effectiveEnd || effectiveStart
+            let [s, e] = isBefore(finalEnd, effectiveStart) ? [finalEnd, effectiveStart] : [effectiveStart, finalEnd]
+            if (maxDateObj && e.getTime() > maxDateObj.getTime()) {
+                e = maxDateObj
+            }
+            if (maxDateObj && s.getTime() > maxDateObj.getTime()) {
+                s = maxDateObj
+            }
             const sIso = formatDateISO(s)
             const eIso = formatDateISO(e)
             if (maxDays && maxDays > 0) {
@@ -201,6 +303,7 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
     }
 
     const handleDateClick = (day: Date) => {
+        if (maxDateObj && day.getTime() > maxDateObj.getTime()) return
         setRangeError(null)
         if (!tempStart || (tempStart && tempEnd)) {
             setTempStart(day)
@@ -237,13 +340,14 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
             <div className="grid grid-cols-7 gap-1">
                 {days.map((day, idx) => {
                     const isCurrentMonth = isSameMonth(day, monthDate)
+                    const isAfterMax = Boolean(maxDateObj && day.getTime() > maxDateObj.getTime())
                     const isStart = tempStart && isSameDay(day, tempStart)
                     const isEnd = tempEnd && isSameDay(day, tempEnd)
                     const [rangeS, rangeE] = tempStart && tempEnd
                         ? (isBefore(tempEnd, tempStart) ? [tempEnd, tempStart] : [tempStart, tempEnd])
                         : [null, null]
                     const isInRange = rangeS && rangeE && isWithinInterval(day, { start: rangeS, end: rangeE })
-                    const isHovered = tempStart && !tempEnd && hoverDate && isWithinInterval(day, {
+                    const isHovered = !isAfterMax && tempStart && !tempEnd && hoverDate && isWithinInterval(day, {
                         start: tempStart < hoverDate ? tempStart : hoverDate,
                         end: tempStart < hoverDate ? hoverDate : tempStart
                     })
@@ -252,9 +356,10 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
                         <button
                             key={idx}
                             type="button"
+                            disabled={!isCurrentMonth || isAfterMax}
                             onClick={() => handleDateClick(day)}
-                            onMouseEnter={() => setHoverDate(day)}
-                            className={`h-9 w-full rounded-md text-xs font-semibold flex items-center justify-center transition-all ${!isCurrentMonth ? 'opacity-20 text-slate-400 pointer-events-none' : ''
+                            onMouseEnter={() => { if (!isAfterMax) setHoverDate(day) }}
+                            className={`h-9 w-full rounded-md text-xs font-semibold flex items-center justify-center transition-all ${!isCurrentMonth || isAfterMax ? 'opacity-25 text-slate-400 pointer-events-none' : 'cursor-pointer'
                                 } ${isStart || isEnd
                                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-bold z-10 shadow-sm'
                                     : isInRange || isHovered
@@ -270,14 +375,14 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
         )
     }
 
-    // Header label reads APPLIED props (startDate/endDate), never draft tempStart/tempEnd
+    // Header label reads APPLIED props (startDate/endDate), strictly in US format MM/DD/YYYY
     const getButtonLabel = () => {
         const appliedStart = parseDateSafe(startDate)
         const appliedEnd = parseDateSafe(endDate)
         if (!appliedStart || !appliedEnd) return t('sales.select_dates')
 
-        const startStr = format(appliedStart, 'MMM d, yyyy', { locale: localeObj })
-        const endStr = format(appliedEnd, 'MMM d, yyyy', { locale: localeObj })
+        const startStr = formatDateObjToUs(appliedStart)
+        const endStr = formatDateObjToUs(appliedEnd)
         const isSingleDay = isSameDay(appliedStart, appliedEnd)
 
         const periodLabels: Record<string, string> = {
@@ -293,9 +398,9 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
 
         const pLabel = periodLabels[period] || t('sales.custom_date')
         return (
-            <div className="flex flex-col items-start leading-tight">
-                <span className="font-semibold text-sm">{pLabel}</span>
-                <span className="text-[10px] opacity-70 font-normal">
+            <div className="flex flex-col items-start leading-tight min-w-0 text-left">
+                <span className="font-semibold text-xs sm:text-sm truncate max-w-full">{pLabel}</span>
+                <span className="text-[10px] opacity-70 font-normal truncate max-w-full">
                     {isSingleDay ? startStr : `${startStr} - ${endStr}`}
                 </span>
             </div>
@@ -311,13 +416,15 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
             <button
                 type="button"
                 onClick={toggleDropdown}
-                className="flex items-center gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                className={`flex items-center ${fullWidthMobile ? 'w-full md:w-auto justify-between' : ''} gap-2 sm:gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 sm:px-3 py-1.5 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer`}
             >
-                <div className="p-1.5 bg-slate-100 dark:bg-slate-800 rounded-md">
-                    <CalendarIcon size={16} className="text-slate-600 dark:text-slate-400" />
+                <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+                    <div className="p-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0">
+                        <CalendarIcon size={16} className="text-slate-600 dark:text-slate-400" />
+                    </div>
+                    {getButtonLabel()}
                 </div>
-                {getButtonLabel()}
-                <ChevronDown size={16} className={`ml-2 text-slate-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                <ChevronDown size={16} className="ml-1 sm:ml-2 text-slate-400 shrink-0 transition-transform" style={{ transform: isOpen ? 'rotate(180deg)' : undefined }} />
             </button>
 
             {/* Dropdown Content */}
@@ -383,14 +490,40 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
                                     {renderMonth(viewDate)}
                                 </div>
 
-                                <div className="flex items-center gap-3 mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-                                    <div className="flex flex-col gap-1.5 flex-1">
+                                <div className="grid grid-cols-1 min-[390px]:grid-cols-2 gap-3 mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                                    <div className="flex flex-col gap-1.5 min-w-0">
                                         <label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">{t('sales.start_date')}</label>
-                                        <input type="date" value={tempStart ? formatDateISO(tempStart) : ''} onChange={(e) => { setRangeError(null); setTempStart(parseDateSafe(e.target.value)) }} className="border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-3 text-base bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-full font-semibold" />
+                                        <div className="relative">
+                                            <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                maxLength={10}
+                                                placeholder="MM/DD/YYYY"
+                                                value={startInputText}
+                                                onChange={(e) => handleUsDateInputChange('start', e.target.value)}
+                                                onBlur={() => handleUsDateInputBlur('start')}
+                                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleUsDateInputBlur('start'); handleApply() } }}
+                                                className="border border-slate-200 dark:border-slate-700 rounded-xl pl-3 pr-9 py-3 text-base bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-full min-w-0 font-semibold tabular-nums"
+                                            />
+                                            <CalendarIcon size={16} className="text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                        </div>
                                     </div>
-                                    <div className="flex flex-col gap-1.5 flex-1">
+                                    <div className="flex flex-col gap-1.5 min-w-0">
                                         <label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">{t('sales.end_date')}</label>
-                                        <input type="date" value={tempEnd ? formatDateISO(tempEnd) : ''} onChange={(e) => { setRangeError(null); setTempEnd(parseDateSafe(e.target.value)) }} className="border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-3 text-base bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-full font-semibold" />
+                                        <div className="relative">
+                                            <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                maxLength={10}
+                                                placeholder="MM/DD/YYYY"
+                                                value={endInputText}
+                                                onChange={(e) => handleUsDateInputChange('end', e.target.value)}
+                                                onBlur={() => handleUsDateInputBlur('end')}
+                                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleUsDateInputBlur('end'); handleApply() } }}
+                                                className="border border-slate-200 dark:border-slate-700 rounded-xl pl-3 pr-9 py-3 text-base bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-full min-w-0 font-semibold tabular-nums"
+                                            />
+                                            <CalendarIcon size={16} className="text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                        </div>
                                     </div>
                                 </div>
                                 {rangeError && (
@@ -413,8 +546,8 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
                     )}
 
                     {/* Desktop Dropdown: Previous Month + Current View Month */}
-                    <div className={`hidden md:flex absolute top-full ${align === 'left' ? 'left-0 origin-top-left' : 'right-0 origin-top-right'} mt-2 z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex-col md:flex-row overflow-hidden animate-in fade-in zoom-in-95 duration-200`}>
-                        <div className="w-40 border-r border-slate-100 dark:border-slate-800 p-2 flex flex-col gap-1 bg-slate-50/50 dark:bg-slate-900/50">
+                    <div className={`hidden md:flex absolute top-full ${align === 'left' ? 'left-0 origin-top-left' : 'right-0 origin-top-right'} mt-2 z-50 max-w-[calc(100vw-1.5rem)] overflow-x-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex-col md:flex-row animate-in fade-in zoom-in-95 duration-200`}>
+                        <div className="w-36 lg:w-40 shrink-0 border-r border-slate-100 dark:border-slate-800 p-2 flex flex-col gap-1 bg-slate-50/50 dark:bg-slate-900/50">
                             {[
                                 { id: 'today', label: t('sales.today') },
                                 { id: 'yesterday', label: t('sales.yesterday') },
@@ -450,7 +583,7 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
                         </div>
 
                         <div className="p-4 flex flex-col gap-4">
-                            <div className="flex gap-4 sm:gap-8">
+                            <div className="flex gap-4 lg:gap-8">
                                 <div>
                                     <div className="flex items-center justify-between mb-2 px-2">
                                         <button type="button" onClick={() => setViewDate(subMonths(viewDate, 1))} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full"><ChevronLeft size={16} /></button>
@@ -483,11 +616,37 @@ export default function DateRangeFilter({ period, startDate, endDate, onChange, 
                                 <div className="flex items-center gap-2">
                                     <div className="flex flex-col gap-1">
                                         <label className="text-[10px] uppercase font-bold text-slate-400">{t('sales.start_date')}</label>
-                                        <input type="date" value={tempStart ? formatDateISO(tempStart) : ''} onChange={(e) => { setRangeError(null); setTempStart(parseDateSafe(e.target.value)) }} className="border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
+                                        <div className="relative">
+                                            <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                maxLength={10}
+                                                placeholder="MM/DD/YYYY"
+                                                value={startInputText}
+                                                onChange={(e) => handleUsDateInputChange('start', e.target.value)}
+                                                onBlur={() => handleUsDateInputBlur('start')}
+                                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleUsDateInputBlur('start'); handleApply() } }}
+                                                className="w-[122px] border border-slate-200 dark:border-slate-700 rounded-md pl-2 pr-7 py-1 text-xs font-semibold tabular-nums bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                                            />
+                                            <CalendarIcon size={13} className="text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                        </div>
                                     </div>
                                     <div className="flex flex-col gap-1">
                                         <label className="text-[10px] uppercase font-bold text-slate-400">{t('sales.end_date')}</label>
-                                        <input type="date" value={tempEnd ? formatDateISO(tempEnd) : ''} onChange={(e) => { setRangeError(null); setTempEnd(parseDateSafe(e.target.value)) }} className="border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
+                                        <div className="relative">
+                                            <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                maxLength={10}
+                                                placeholder="MM/DD/YYYY"
+                                                value={endInputText}
+                                                onChange={(e) => handleUsDateInputChange('end', e.target.value)}
+                                                onBlur={() => handleUsDateInputBlur('end')}
+                                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleUsDateInputBlur('end'); handleApply() } }}
+                                                className="w-[122px] border border-slate-200 dark:border-slate-700 rounded-md pl-2 pr-7 py-1 text-xs font-semibold tabular-nums bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                                            />
+                                            <CalendarIcon size={13} className="text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                        </div>
                                     </div>
                                 </div>
                                 <div className="flex gap-2 self-end">

@@ -5,45 +5,85 @@
  * Replicates the exact enterprise reporting layout of Restaurant365 (R365).
  * 
  * @businessRules
- * - Work day starts at 6:00 AM PST and ends at 5:59 AM PST the following day.
- * - Stores: All 15 active stores in `stores` table are included in parallel columns.
- * - Sales: Net sales, gross sales, and discounts are sourced from `sales_daily_cache`.
- * - Labor: Regular wages and overtime wages are calculated from `punches` (hourly_wage * hours)
+ * - Work day starts at 6:00 AM PST/PDT (`America/Los_Angeles`) and ends at 5:59 AM the following day.
+ * - Stores: Active stores (`is_active = true`) scoped strictly via `tvf-access-scope.ts`:
+ *   * `admin` / `administrador` / `accounting` / `contador`: `'chain'` (all 15 active stores).
+ *   * `supervisor`: `'zone'` (strictly their 3–4 assigned stores via `stores.supervisor_id` ∪ `users.store_scope`).
+ *   * `manager` / `gerente` / `general_manager`: `'store'` (strictly their assigned store).
+ * - Sales: Net sales, gross sales, discounts, and pre-aggregated daily labor are sourced from `sales_daily_cache`.
+ * - Labor: Direct wages from `punches` (keyset-paginated on `toast_id` for windows `<= 65` days, fallback `$20.00/hr` CA Fast Food min wage)
+ *   and `sales_daily_cache.labor_cost` (for missing punch days or multi-quarter windows `66..366` days to protect Supabase `ci_small`),
  *   plus employer payroll taxes and benefits (calibrated at 12%).
- * - Food Cost (COGS): Sourced from `food_cost_daily_cache` (Toast PMIX * recipes * purchase prices).
- * - Intercompany Elimination (Bodega Mode):
- *   * In 'store' mode: Reflects store transfer pricing with commissary markup.
- *   * In 'corporate' mode: Eliminates internal Bodega markup (~10% on meat and prepared items)
- *     so corporate reports reflect true external supplier purchase costs.
- * - Operating Expenses (OpEx): Monthly store expenses (rent, utilities, CAM, insurance, repairs)
- *   from `store_operating_expenses` prorated to the exact days in the selected date range.
- * - Shared Brand Expenses: Corporate overhead (Meta Ads, general brand marketing, supervision)
- *   from `shared_brand_expenses` allocated across stores (even split or sales weighted).
+ * - Food Cost & Packaging Day-Coverage Guard: Never divides `N` cached days of `food_cost_daily_cache`
+ *   by `M > N` days of `sales_daily_cache`. If cache days are missing for food or packaging, projects
+ *   uncovered sales using each store's observed rate on covered days (or chain benchmark 31.5% food / 1.75% packaging
+ *   when 0 days are covered) and explicitly flags `foodCostPartial`, `foodCostCoveredDays`, `totalDays`, `foodCostEstimated`,
+ *   `packagingCostPartial`, `packagingCostCoveredDays`, `packagingCostEstimated`.
+ * - Intercompany Elimination (Corporate / Bodega Mode — Decision #4):
+ *   * In 'store' mode: Reflects store transfer pricing with commissary markup (`1.00×`).
+ *   * In 'corporate' mode: Applies the real differentiated Bodega cost ratio consistent with `variance-avt` and TVF:
+ *     - Meats (`meat_cost`, 8 proteins e.g. Asada `$50/$60`): `1 / 1.2` (`~0.8333×`)
+ *     - Other Bodega food (`food_cost - meat_cost`): `0.90×`
+ *     - External Packaging (`packaging_cost`, Viele & Sons / external direct): `1.00×` (NEVER discounted)
+ * - Operating Expenses (OpEx): Monthly store expenses from `store_operating_expenses` prorated to exact calendar days.
+ * - Shared Brand Expenses: Corporate overhead from `shared_brand_expenses` prorated with UTC calendar math (`T12:00:00Z`).
  * - Safe Math: All percentages are calculated relative to Net Sales with 0/0 division guards.
  * 
  * @dataFlow
  * Toast APIs / Supabase Caches ->
- *   - sales_daily_cache (Sales)
- *   - punches (Labor)
- *   - food_cost_daily_cache (Food Cost)
- *   - store_operating_expenses (Fixed OpEx)
- *   - shared_brand_expenses (Brand Overhead)
+ *   - sales_daily_cache (Sales & aggregated daily labor)
+ *   - punches (Direct labor detail for <= 65d windows, keyset paginated)
+ *   - food_cost_daily_cache (Food Cost, Meat Cost & Packaging Cost with coverage guard)
+ *   - store_operating_expenses (Fixed OpEx — explicit scalar columns)
+ *   - shared_brand_expenses (Brand Overhead — explicit scalar columns)
  * -> Aggregated Side-by-Side Matrix -> /admin/pnl
  * 
  * @notes
- * - Solves the QuickBooks delay and multi-store visibility gap identified by Erick Velazquez.
- * - Saves ~$60,000+ USD/year by replacing Restaurant365's accounting and reporting module.
- * - Uses deterministic pagination (`toast_id` / `id` + `.range()`) to prevent PostgREST 1,000-row silent truncation on monthly `punches` (~7,700+ rows/month) and multi-month caches.
- * - Enforces store-level RBAC scoping: `admin` and `supervisor` view all 15 stores, while single-store `manager`/`asistente` is strictly scoped to their assigned `store_id`.
+ * - [2026-12-02] Hardening & Decision #4: replaced per-request `createClient()` with `supabaseAdmin` singleton,
+ *   added `maxDuration = 60` and `maxDays <= 366` guard, bounded `punches` via keyset pagination (`<= 65d`) +
+ *   `sales_daily_cache.labor_cost` (`> 65d`), removed `SELECT *`, normalized shared expense dates to UTC `'Z'`,
+ *   added Food Cost & Packaging day-coverage guard (anti-23/30 distortion), upgraded Corporate Mode from flat `0.90×`
+ *   to differentiated Bodega ratio (`1/1.2` meats / `0.90×` rest Bodega / `1.00×` external packaging), and unified
+ *   RBAC with ES aliases + supervisor zone isolation via `lib/inventory/tvf-access-scope.ts`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { verifyStaffAuth, resolveCachedStore } from '@/lib/auth-server'
-import { getCaliforniaBusinessDate } from '@/lib/business-date'
-import { diffCalendarDays, isInvalidFoodCostCacheRow, resolveCachedFoodCostDollars } from '@/lib/inventory/food-cost-sales-resolver'
-import { createClient } from '@supabase/supabase-js'
+import { verifyStaffAuth } from '@/lib/auth-server'
+import { supabaseAdmin } from '@/lib/supabase'
+import {
+  ALLOWED_TVF_ROLES,
+  resolveFoodCostAccess,
+} from '@/lib/inventory/tvf-access-scope'
+import {
+  diffCalendarDays,
+  getBusinessDateLA,
+  isInvalidFoodCostCacheRow,
+  isValidIsoDate,
+  resolveCachedFoodCostDollars,
+  validateDateRangeWithinMaxDays,
+} from '@/lib/inventory/food-cost-sales-resolver'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
+
+const MAX_PNL_DAYS = 366
+const MAX_PUNCHES_DETAIL_DAYS = 65
+const CA_FAST_FOOD_MIN_WAGE = 20.0
+
+/**
+ * Differentiated Corporate / Bodega elimination ratios aligned 1:1 with
+ * `app/api/food-cost/variance-avt/route.ts:1925` and `executive-theoretical-vs-physical.ts:1654-1658`.
+ */
+const MEAT_BODEGA_COST_RATIO = 1 / 1.2 // 50/60 ≈ 0.833333 (8 proteins commissary ratio)
+const OTHER_BODEGA_FOOD_RATIO = 0.90   // Rest of Bodega food items
+const EXTERNAL_PACKAGING_RATIO = 1.0   // External suppliers / Viele & Sons packaging (never discounted)
+const EMPIRICAL_MEAT_SHARE_OF_FOOD = 0.635 // Verified live chain share (63.82% Nov 23, 62.84% Dec 1)
+const FALLBACK_BLENDED_CORPORATE_FOOD_RATIO =
+  EMPIRICAL_MEAT_SHARE_OF_FOOD * MEAT_BODEGA_COST_RATIO +
+  (1 - EMPIRICAL_MEAT_SHARE_OF_FOOD) * OTHER_BODEGA_FOOD_RATIO // ≈ 0.857667
+const BENCHMARK_FOOD_COST_PCT = 0.315
+const BENCHMARK_PACKAGING_PCT = 0.0175 // 1.75% verified live across 15 stores (2026-12-01)
+const MIN_VALID_PACKAGING_PCT = 0.005  // Filter out pre-rollout legacy cache rows (<0.5% of sales, e.g. $3-$17)
 
 interface StoreSummary {
   id: string
@@ -89,8 +129,15 @@ interface StoreSummary {
   ebitda_pct: number
   net_profit: number
   net_profit_pct: number
-  // Estimation flags
+  // Estimation & Coverage flags
   food_cost_estimated?: boolean
+  food_cost_partial?: boolean
+  food_cost_covered_days?: number
+  sales_days_count?: number
+  packaging_cost_estimated?: boolean
+  packaging_cost_partial?: boolean
+  packaging_cost_covered_days?: number
+  corporate_food_ratio?: number
   labor_estimated?: boolean
 }
 
@@ -99,7 +146,16 @@ interface ConsolidatedPnLResponse {
   startDate: string
   endDate: string
   daysCount: number
+  totalDays: number
   bodegaMode: 'store' | 'corporate'
+  accessScope: 'chain' | 'zone' | 'store'
+  foodCostPartial: boolean
+  foodCostEstimated: boolean
+  foodCostCoveredDays: number
+  packagingCostPartial: boolean
+  packagingCostEstimated: boolean
+  packagingCostCoveredDays: number
+  corporateFoodRatio: number
   stores: StoreSummary[]
   consolidated: StoreSummary
   sharedExpenses: any[]
@@ -114,267 +170,308 @@ function round2(val: number): number {
   return parseFloat((val || 0).toFixed(2))
 }
 
+function round4(val: number): number {
+  return parseFloat((val || 0).toFixed(4))
+}
+
+function computeDifferentiatedCorporateFoodCost(
+  rowFood: number,
+  rowMeat: number,
+  fallbackMeatShare: number = EMPIRICAL_MEAT_SHARE_OF_FOOD
+): number {
+  if (!Number.isFinite(rowFood) || rowFood <= 0) return 0
+  if (Number.isFinite(rowMeat) && rowMeat > 0) {
+    const meatPart = Math.min(rowFood, rowMeat)
+    const otherBodegaPart = Math.max(0, rowFood - meatPart)
+    return meatPart * MEAT_BODEGA_COST_RATIO + otherBodegaPart * OTHER_BODEGA_FOOD_RATIO
+  }
+  const safeShare = Math.min(
+    1,
+    Math.max(0, Number.isFinite(fallbackMeatShare) ? fallbackMeatShare : EMPIRICAL_MEAT_SHARE_OF_FOOD)
+  )
+  const meatPart = rowFood * safeShare
+  const otherBodegaPart = rowFood - meatPart
+  return meatPart * MEAT_BODEGA_COST_RATIO + otherBodegaPart * OTHER_BODEGA_FOOD_RATIO
+}
+
 export async function GET(request: NextRequest) {
   const auth = await verifyStaffAuth(request, {
-    allowedRoles: ['admin', 'supervisor', 'manager', 'asistente', 'assistant']
+    allowedRoles: [...ALLOWED_TVF_ROLES],
   })
   if (!auth.authorized) return auth.response!
 
   try {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    )
-
     const { searchParams } = new URL(request.url)
-    const startDate = searchParams.get('startDate') || getCaliforniaBusinessDate()
-    const endDate = searchParams.get('endDate') || startDate
+    const startDate = (searchParams.get('startDate') || getBusinessDateLA()).trim()
+    const endDate = (searchParams.get('endDate') || startDate).trim()
     const period = searchParams.get('period') || 'custom'
-    const bodegaMode = (searchParams.get('bodegaMode') === 'corporate' ? 'corporate' : 'store') as 'store' | 'corporate'
+    const rawMode = (searchParams.get('bodegaMode') || searchParams.get('costMode') || 'store')
+      .toLowerCase()
+      .trim()
+    const bodegaMode = (rawMode === 'corporate' || rawMode === 'bodega' ? 'corporate' : 'store') as
+      | 'store'
+      | 'corporate'
     const requestedStoreParam = (searchParams.get('store_id') || searchParams.get('storeId') || '').trim()
 
-    if (startDate > endDate) {
-      return NextResponse.json({ error: 'startDate must be before or equal to endDate' }, { status: 400 })
+    const rangeCheck = validateDateRangeWithinMaxDays(startDate, endDate, MAX_PNL_DAYS)
+    if (!rangeCheck.ok) {
+      return NextResponse.json({ error: rangeCheck.error }, { status: 400 })
     }
-
-    // Calculate days in period using DST-safe UTC calendar math
-    const startD = new Date(startDate + 'T12:00:00Z')
-    const endD = new Date(endDate + 'T12:00:00Z')
-    const daysCount = Math.max(1, diffCalendarDays(startDate, endDate) + 1)
+    const daysCount = rangeCheck.days
     const monthProportion = daysCount / 30.416 // average days per month for proration
 
-    // 1. Fetch active stores
-    const { data: stores, error: storesErr } = await supabase
-      .from('stores')
-      .select('id, name, external_id')
-      .order('name')
+    // 1. Unified RBAC + active stores (`is_active = true`) + supervisor zone / manager store isolation
+    const accessRes = await resolveFoodCostAccess({
+      supabase: supabaseAdmin,
+      authUser: auth.user,
+      rawStoreId: requestedStoreParam || 'all',
+      allowedRoles: ALLOWED_TVF_ROLES,
+      resourceLabel: 'Estado de Resultados (P&L)',
+    })
+    if (!accessRes.ok) {
+      return NextResponse.json({ error: accessRes.error }, { status: accessRes.status })
+    }
 
-    if (storesErr) throw storesErr
+    const stores = accessRes.activeStores
     if (!stores || stores.length === 0) {
       return NextResponse.json({ error: 'No active stores found' }, { status: 404 })
     }
 
-    // Enforce store-level RBAC scoping: admin/supervisor/cron see all 15 stores; manager/asistente strictly scoped to assigned store_id
-    const userRole = String(auth.user?.role || auth.user?.user_role || '').toLowerCase().trim()
-    let isGlobalScope = !auth.user || userRole === 'admin' || userRole === 'administrador' || userRole === 'supervisor'
-    let scopedStoreKeys: string[] = []
-    let targetStores = stores
+    const isGlobalScope = accessRes.accessScope === 'chain'
+    const targetStores = (
+      accessRes.resolvedStore ? [accessRes.resolvedStore] : [...accessRes.scopedStores]
+    ).sort((a, b) => a.name.localeCompare(b.name))
 
-    if (!isGlobalScope && auth.user) {
-      let rawStoreId: string | number | null =
-        auth.user.user_metadata?.store_id ?? (auth.user as any)?.store_id ?? null
-      let rawScope = String(auth.user.user_metadata?.store_scope || '').toLowerCase().trim()
-
-      const numericUid = Number(auth.user.id)
-      if (Number.isFinite(numericUid) && numericUid > 0) {
-        const { data: dbUser } = await supabase
-          .from('users')
-          .select('store_id, store_scope, is_active')
-          .eq('id', numericUid)
-          .maybeSingle()
-        if (dbUser) {
-          if (dbUser.is_active === false) {
-            return NextResponse.json({ error: 'Acceso denegado: Usuario inactivo.' }, { status: 403 })
-          }
-          if (dbUser.store_id !== null && dbUser.store_id !== undefined) {
-            rawStoreId = dbUser.store_id
-          }
-          if (dbUser.store_scope) {
-            rawScope = String(dbUser.store_scope).toLowerCase().trim()
-          }
-        }
-      }
-
-      if (rawScope === 'all' && userRole === 'general_manager') {
-        isGlobalScope = true
-      } else {
-        const cachedAssigned = await resolveCachedStore(rawStoreId, supabase)
-        const cleanRaw = rawStoreId !== null && rawStoreId !== undefined ? String(rawStoreId).trim() : ''
-        const assignedStore = stores.find(
-          (s) =>
-            (cachedAssigned && String(s.id) === String(cachedAssigned.id)) ||
-            (cleanRaw && (String(s.id) === cleanRaw || s.external_id === cleanRaw))
-        )
-
-        if (!assignedStore) {
-          return NextResponse.json(
-            { error: 'Acceso denegado: Tu cuenta no tiene una sucursal asignada para consultar el P&L.' },
-            { status: 403 }
-          )
-        }
-
-        if (
-          requestedStoreParam &&
-          requestedStoreParam.toUpperCase() !== 'ALL' &&
-          requestedStoreParam !== String(assignedStore.id) &&
-          requestedStoreParam !== assignedStore.external_id
-        ) {
-          return NextResponse.json(
-            { error: 'Acceso denegado: No tienes autorización para consultar el P&L de otra sucursal.' },
-            { status: 403 }
-          )
-        }
-
-        targetStores = [assignedStore]
-        scopedStoreKeys = [String(assignedStore.id), assignedStore.external_id].filter(Boolean) as string[]
-      }
-    } else if (requestedStoreParam && requestedStoreParam.toUpperCase() !== 'ALL') {
-      const requestedMatch = stores.find(
-        (s) => String(s.id) === requestedStoreParam || s.external_id === requestedStoreParam
+    const scopedStoreKeys = Array.from(
+      new Set(
+        accessRes.scopedStores.flatMap((s) => [String(s.id), s.external_id]).filter(Boolean)
       )
-      if (requestedMatch) {
-        targetStores = [requestedMatch]
-      }
-    }
+    )
+    const targetStoreKeys = Array.from(
+      new Set(
+        targetStores.flatMap((s) => [String(s.id), s.external_id]).filter(Boolean)
+      )
+    )
+    const shouldFilterTargetStoresInDb = !isGlobalScope || targetStores.length < stores.length
 
     const PAGE_SIZE = 1000
-    const MAX_PAGES = 60
+    const MAX_CACHE_PAGES = 15
+    const MAX_PUNCH_PAGES = 25
 
-    // 2. Fetch sales from sales_daily_cache (paginated by id)
+    // 2. Fetch sales & daily aggregated labor from sales_daily_cache (keyset paginated by id — zero OFFSET)
     const salesRows: any[] = []
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const offset = page * PAGE_SIZE
-      let sQuery = supabase
+    let lastSalesId: string | number | null = null
+    for (let page = 0; page < MAX_CACHE_PAGES; page++) {
+      let sQuery = supabaseAdmin
         .from('sales_daily_cache')
-        .select('id, store_id, net_sales, gross_sales, discounts, business_date')
+        .select('id, store_id, net_sales, gross_sales, discounts, labor_cost, business_date')
         .gte('business_date', startDate)
         .lte('business_date', endDate)
         .order('id', { ascending: true })
-        .range(offset, offset + PAGE_SIZE - 1)
+        .limit(PAGE_SIZE)
+      if (lastSalesId !== null) {
+        sQuery = sQuery.gt('id', lastSalesId)
+      }
       if (!isGlobalScope && scopedStoreKeys.length > 0) {
         sQuery = sQuery.in('store_id', scopedStoreKeys)
       }
       const { data: batch, error: salesErr } = await sQuery
-      if (salesErr) {
-        console.warn('Warning: sales_daily_cache query error:', salesErr)
-        break
-      }
+      if (salesErr) throw salesErr
       if (!batch || batch.length === 0) break
       salesRows.push(...batch)
+      lastSalesId = batch[batch.length - 1].id
       if (batch.length < PAGE_SIZE) break
     }
 
-    // 3. Fetch 100% of labor from punches using deterministic pagination on primary key toast_id
+    // 3. Fetch detailed labor from punches ONLY for <= 65d windows via keyset pagination on PK toast_id.
+    // For longer windows (66..366d), use pre-aggregated `sales_daily_cache.labor_cost` (penny-exact parity with punches)
+    // to protect Supabase `ci_small` (2 GB RAM) from scanning 90k+ rows of the 371 MB `punches` table.
     const punchRows: any[] = []
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const offset = page * PAGE_SIZE
-      let pQuery = supabase
-        .from('punches')
-        .select('toast_id, store_id, regular_hours, overtime_hours, hourly_wage, business_date')
-        .gte('business_date', startDate)
-        .lte('business_date', endDate)
-        .order('toast_id', { ascending: true })
-        .range(offset, offset + PAGE_SIZE - 1)
-      if (!isGlobalScope && scopedStoreKeys.length > 0) {
-        pQuery = pQuery.in('store_id', scopedStoreKeys)
+    if (daysCount <= MAX_PUNCHES_DETAIL_DAYS) {
+      let lastToastId: string | null = null
+      for (let page = 0; page < MAX_PUNCH_PAGES; page++) {
+        let pQuery = supabaseAdmin
+          .from('punches')
+          .select('toast_id, store_id, regular_hours, overtime_hours, hourly_wage, business_date')
+          .gte('business_date', startDate)
+          .lte('business_date', endDate)
+          .order('toast_id', { ascending: true })
+          .limit(PAGE_SIZE)
+        if (lastToastId !== null) {
+          pQuery = pQuery.gt('toast_id', lastToastId)
+        }
+        if (shouldFilterTargetStoresInDb && targetStoreKeys.length > 0) {
+          pQuery = pQuery.in('store_id', targetStoreKeys)
+        }
+        const { data: batch, error: punchErr } = await pQuery
+        if (punchErr) throw punchErr
+        if (!batch || batch.length === 0) break
+        punchRows.push(...batch)
+        lastToastId = String(batch[batch.length - 1].toast_id)
+        if (batch.length < PAGE_SIZE) break
       }
-      const { data: batch, error: punchErr } = await pQuery
-      if (punchErr) {
-        console.warn('Warning: punches query error:', punchErr)
-        break
-      }
-      if (!batch || batch.length === 0) break
-      punchRows.push(...batch)
-      if (batch.length < PAGE_SIZE) break
     }
 
-    // 4. Fetch food cost from food_cost_daily_cache (paginated by id)
+    // 4. Fetch food cost, meat cost & packaging cost from food_cost_daily_cache (keyset paginated by id)
     const foodCostRows: any[] = []
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const offset = page * PAGE_SIZE
-      let fcQuery = supabase
+    let lastFcId: string | number | null = null
+    for (let page = 0; page < MAX_CACHE_PAGES; page++) {
+      let fcQuery = supabaseAdmin
         .from('food_cost_daily_cache')
-        .select('id, store_id, store_name, food_cost, total_cost, packaging_cost, net_sales, business_date')
+        .select('id, store_id, store_name, food_cost, total_cost, packaging_cost, meat_cost, asada_cost, net_sales, business_date')
         .gte('business_date', startDate)
         .lte('business_date', endDate)
         .order('id', { ascending: true })
-        .range(offset, offset + PAGE_SIZE - 1)
-      if (!isGlobalScope && scopedStoreKeys.length > 0) {
-        fcQuery = fcQuery.in('store_id', scopedStoreKeys)
+        .limit(PAGE_SIZE)
+      if (lastFcId !== null) {
+        fcQuery = fcQuery.gt('id', lastFcId)
+      }
+      if (shouldFilterTargetStoresInDb && targetStoreKeys.length > 0) {
+        fcQuery = fcQuery.in('store_id', targetStoreKeys)
       }
       const { data: batch, error: fcErr } = await fcQuery
-      if (fcErr) {
-        console.warn('Warning: food_cost_daily_cache query error:', fcErr)
-        break
-      }
+      if (fcErr) throw fcErr
       if (!batch || batch.length === 0) break
       foodCostRows.push(...batch)
+      lastFcId = batch[batch.length - 1].id
       if (batch.length < PAGE_SIZE) break
     }
 
-    // 5. Fetch store operating expenses
-    let opExpQuery = supabase.from('store_operating_expenses').select('*')
-    if (!isGlobalScope && scopedStoreKeys.length > 0) {
-      opExpQuery = opExpQuery.in('store_id', scopedStoreKeys)
+    // 5. Fetch store operating expenses (explicit scalar columns — zero SELECT *)
+    let opExpQuery = supabaseAdmin
+      .from('store_operating_expenses')
+      .select(
+        'id, store_id, store_name, month_year, rent_monthly, cam_charges, utilities_monthly, repairs_maintenance_monthly, supplies_misc_monthly, insurance_monthly'
+      )
+    if (shouldFilterTargetStoresInDb && targetStoreKeys.length > 0) {
+      opExpQuery = opExpQuery.in('store_id', targetStoreKeys)
     }
     const { data: opExpenses, error: opErr } = await opExpQuery
+    if (opErr) throw opErr
 
-    if (opErr) console.warn('Warning: store_operating_expenses query error:', opErr)
-
-    // 6. Fetch shared brand expenses
-    const { data: sharedExpenses, error: sharedErr } = await supabase
+    // 6. Fetch shared brand expenses (explicit scalar columns — zero SELECT *)
+    const { data: sharedExpenses, error: sharedErr } = await supabaseAdmin
       .from('shared_brand_expenses')
-      .select('*')
+      .select('id, expense_name, category, amount, period_start, period_end, allocation_method, notes')
       .lte('period_start', endDate)
       .gte('period_end', startDate)
-
-    if (sharedErr) console.warn('Warning: shared_brand_expenses query error:', sharedErr)
-
-    // Index data by storeKey (external_id or store_id)
-    const salesMap = new Map<string, { net: number; gross: number; discounts: number }>()
-    for (const r of salesRows || []) {
-      const k = r.store_id
-      const cur = salesMap.get(k) || { net: 0, gross: 0, discounts: 0 }
-      cur.net += Number(r.net_sales || 0)
-      cur.gross += Number(r.gross_sales || 0)
-      cur.discounts += Number(r.discounts || 0)
-      salesMap.set(k, cur)
-    }
-
-    const laborMap = new Map<string, { regularPay: number; otPay: number; totalWages: number }>()
-    for (const p of punchRows || []) {
-      const k = p.store_id
-      const cur = laborMap.get(k) || { regularPay: 0, otPay: 0, totalWages: 0 }
-      const wage = Number(p.hourly_wage || 0) > 0 ? Number(p.hourly_wage) : 20.00 // fallback California Fast Food min wage
-      const reg = Number(p.regular_hours || 0) * wage
-      const ot = Number(p.overtime_hours || 0) * wage * 1.5
-      cur.regularPay += reg
-      cur.otPay += ot
-      cur.totalWages += (reg + ot)
-      laborMap.set(k, cur)
-    }
+    if (sharedErr) throw sharedErr
 
     const normStoreName = (raw: unknown) =>
       String(raw || '').replace(/^Tacos Gavilan\s+/i, '').trim().toLowerCase()
 
-    const foodCostMap = new Map<string, number>()
-    const packagingCostMap = new Map<string, number>()
-    const foodCostByNameMap = new Map<string, number>()
-    const packagingByNameMap = new Map<string, number>()
+    // Canonical lookup mapping any store token (external_id, numeric id, normalized name) -> canonical key (`external_id || String(id)`)
+    const storeKeyLookup = new Map<string, string>()
+    for (const s of stores) {
+      const canonical = s.external_id || String(s.id)
+      storeKeyLookup.set(canonical, canonical)
+      storeKeyLookup.set(String(s.id), canonical)
+      if (s.external_id) storeKeyLookup.set(s.external_id, canonical)
+      const nk = normStoreName(s.name)
+      if (nk) storeKeyLookup.set(nk, canonical)
+    }
+    const resolveCanonicalKey = (rawStoreId: unknown, rawStoreName?: unknown): string | null => {
+      const sid = String(rawStoreId ?? '').trim()
+      if (sid && storeKeyLookup.has(sid)) return storeKeyLookup.get(sid)!
+      const nk = normStoreName(rawStoreName)
+      if (nk && storeKeyLookup.has(nk)) return storeKeyLookup.get(nk)!
+      return null
+    }
 
+    // Index sales & daily cached labor by canonical store key and business_date
+    const salesMap = new Map<
+      string,
+      {
+        net: number
+        gross: number
+        discounts: number
+        cachedLabor: number
+        byDate: Map<string, { net: number; cachedLabor: number }>
+      }
+    >()
+    for (const r of salesRows || []) {
+      const k = resolveCanonicalKey(r.store_id) || String(r.store_id || '')
+      if (!k) continue
+      const cur = salesMap.get(k) || {
+        net: 0,
+        gross: 0,
+        discounts: 0,
+        cachedLabor: 0,
+        byDate: new Map<string, { net: number; cachedLabor: number }>(),
+      }
+      const net = Number(r.net_sales || 0)
+      const gross = Number(r.gross_sales || 0)
+      const disc = Number(r.discounts || 0)
+      const cachedLabor = Number(r.labor_cost || 0)
+      cur.net += net
+      cur.gross += gross
+      cur.discounts += disc
+      cur.cachedLabor += cachedLabor
+      const bDate = String(r.business_date || '').slice(0, 10)
+      if (bDate) {
+        const dCur = cur.byDate.get(bDate) || { net: 0, cachedLabor: 0 }
+        dCur.net += net
+        dCur.cachedLabor += cachedLabor
+        cur.byDate.set(bDate, dCur)
+      }
+      salesMap.set(k, cur)
+    }
+
+    // Index punch wages by canonical store key and business_date (fallback $20.00/hr CA Fast Food min wage)
+    const punchLaborByStoreDate = new Map<string, Map<string, number>>()
+    for (const p of punchRows || []) {
+      const k = resolveCanonicalKey(p.store_id) || String(p.store_id || '')
+      if (!k) continue
+      const bDate = String(p.business_date || '').slice(0, 10) || '__nodate__'
+      const wage = Number(p.hourly_wage || 0) > 0 ? Number(p.hourly_wage) : CA_FAST_FOOD_MIN_WAGE
+      const reg = Number(p.regular_hours || 0) * wage
+      const ot = Number(p.overtime_hours || 0) * wage * 1.5
+      let dateMap = punchLaborByStoreDate.get(k)
+      if (!dateMap) {
+        dateMap = new Map<string, number>()
+        punchLaborByStoreDate.set(k, dateMap)
+      }
+      dateMap.set(bDate, (dateMap.get(bDate) || 0) + reg + ot)
+    }
+
+    // Index valid food_cost_daily_cache rows per canonical store key & business_date
+    interface DailyFoodCacheEntry {
+      foodStore: number
+      meatStore: number
+      pkg: number
+      rowSales: number
+    }
+    const fcByStoreDate = new Map<string, Map<string, DailyFoodCacheEntry>>()
     for (const fc of foodCostRows || []) {
       const rowFood = resolveCachedFoodCostDollars(fc)
-      const rowPkg = Number(fc.packaging_cost ?? 0)
-      const rowSales = Number(fc.net_sales ?? 0)
+      const rowPkg = Math.max(0, Number(fc.packaging_cost ?? 0) || 0)
+      const rowMeat = Math.max(0, Number(fc.meat_cost ?? 0) || 0)
+      const rowSales = Number(fc.net_sales ?? 0) || 0
       if (isInvalidFoodCostCacheRow(rowFood, rowSales)) {
         continue
       }
-      const k = String(fc.store_id || '')
-      if (k) {
-        foodCostMap.set(k, (foodCostMap.get(k) || 0) + rowFood)
-        packagingCostMap.set(k, (packagingCostMap.get(k) || 0) + rowPkg)
+      const k = resolveCanonicalKey(fc.store_id, fc.store_name)
+      if (!k) continue
+      const bDate = String(fc.business_date || '').slice(0, 10)
+      if (!bDate) continue
+      let dateMap = fcByStoreDate.get(k)
+      if (!dateMap) {
+        dateMap = new Map<string, DailyFoodCacheEntry>()
+        fcByStoreDate.set(k, dateMap)
       }
-      const nk = normStoreName(fc.store_name)
-      if (nk) {
-        foodCostByNameMap.set(nk, (foodCostByNameMap.get(nk) || 0) + rowFood)
-        packagingByNameMap.set(nk, (packagingByNameMap.get(nk) || 0) + rowPkg)
-      }
+      const prev = dateMap.get(bDate) || { foodStore: 0, meatStore: 0, pkg: 0, rowSales: 0 }
+      prev.foodStore += rowFood
+      prev.meatStore += rowMeat
+      prev.pkg += rowPkg
+      prev.rowSales = Math.max(prev.rowSales, rowSales)
+      dateMap.set(bDate, prev)
     }
 
     const opExpMap = new Map<string, any>()
     const targetMonth = startDate.substring(0, 7)
     for (const exp of opExpenses || []) {
-      const k = exp.store_id
+      const k = resolveCanonicalKey(exp.store_id, exp.store_name) || String(exp.store_id || '')
+      if (!k) continue
       const existing = opExpMap.get(k)
       if (
         exp.month_year === targetMonth ||
@@ -393,67 +490,221 @@ export async function GET(request: NextRequest) {
       chainTotalNetSales += sales
     }
 
-    // Calculate total corporate overhead to distribute
+    // Calculate total corporate overhead to distribute using DST-safe UTC calendar math ('T12:00:00Z')
     const corporateOverheadMap = new Map<string, number>()
-    
+
     for (const sh of sharedExpenses || []) {
       const amount = Number(sh.amount || 0)
-      const expStart = new Date(sh.period_start + 'T12:00:00')
-      const expEnd = new Date(sh.period_end + 'T12:00:00')
-      const maxStart = new Date(Math.max(startD.getTime(), expStart.getTime()))
-      const minEnd = new Date(Math.min(endD.getTime(), expEnd.getTime()))
-      
-      let overlapDays = 0
-      if (minEnd >= maxStart) {
-        overlapDays = Math.max(1, Math.ceil((minEnd.getTime() - maxStart.getTime()) / (1000 * 60 * 60 * 24)) + 1)
+      const expStartStr = String(sh.period_start || '').slice(0, 10)
+      const expEndStr = String(sh.period_end || '').slice(0, 10)
+      if (!isValidIsoDate(expStartStr) || !isValidIsoDate(expEndStr) || expStartStr > expEndStr) {
+        continue
       }
-      const expTotalDays = Math.max(1, Math.ceil((expEnd.getTime() - expStart.getTime()) / (1000 * 60 * 60 * 24)) + 1)
-      const expenseProportion = expTotalDays > 0 ? (overlapDays / expTotalDays) : 0
+      const expStart = new Date(expStartStr + 'T12:00:00Z')
+      const expEnd = new Date(expEndStr + 'T12:00:00Z')
+      if (Number.isNaN(expStart.getTime()) || Number.isNaN(expEnd.getTime())) continue
+
+      const maxStartStr = startDate > expStartStr ? startDate : expStartStr
+      const minEndStr = endDate < expEndStr ? endDate : expEndStr
+      const overlapDays = minEndStr >= maxStartStr ? diffCalendarDays(maxStartStr, minEndStr) + 1 : 0
+      const expTotalDays = Math.max(1, diffCalendarDays(expStartStr, expEndStr) + 1)
+      const expenseProportion = overlapDays > 0 ? overlapDays / expTotalDays : 0
       const proratedAmount = amount * expenseProportion
 
       for (const s of targetStores) {
         const key = s.external_id || String(s.id)
         const sales = salesMap.get(key)?.net || 0
         let storeShare = 0
-        
+
         if (sh.allocation_method === 'even_split' || !isGlobalScope) {
           storeShare = proratedAmount / stores.length
         } else {
-          // default to sales_weighted across all 15 stores
-          const salesRatio = chainTotalNetSales > 0 ? (sales / chainTotalNetSales) : (1 / stores.length)
+          // default to sales_weighted across all 15 active stores
+          const salesRatio = chainTotalNetSales > 0 ? sales / chainTotalNetSales : 1 / stores.length
           storeShare = proratedAmount * salesRatio
         }
-        
+
         corporateOverheadMap.set(key, (corporateOverheadMap.get(key) || 0) + storeShare)
       }
     }
 
     // Build per-store summaries
     const storeSummaries: StoreSummary[] = []
+    let totalStoreRawFoodUsd = 0
+    let totalStoreCorpFoodUsd = 0
 
     for (const s of targetStores) {
       const key = s.external_id || String(s.id)
-      const sales = salesMap.get(key) || { net: 0, gross: 0, discounts: 0 }
-      const labor = laborMap.get(key) || { regularPay: 0, otPay: 0, totalWages: 0 }
-      
-      // Food Cost & External Packaging Cost (separated!)
-      const nk = normStoreName(s.name)
-      let rawFoodCost = foodCostMap.get(key) ?? foodCostMap.get(String(s.id)) ?? foodCostByNameMap.get(nk) ?? 0
-      const rawPackagingCost = packagingCostMap.get(key) ?? packagingCostMap.get(String(s.id)) ?? packagingByNameMap.get(nk) ?? 0
-      let food_cost_estimated = false
-      // Fallback: If cache is empty for date range, estimate based on benchmark 31.5% (transparently flagged in UI)
-      if (rawFoodCost === 0 && sales.net > 0) {
-        rawFoodCost = sales.net * 0.315
-        food_cost_estimated = true
+      const sales = salesMap.get(key) || {
+        net: 0,
+        gross: 0,
+        discounts: 0,
+        cachedLabor: 0,
+        byDate: new Map<string, { net: number; cachedLabor: number }>(),
       }
 
-      // Intercompany Elimination: apply 0.90x ONLY to Bodega food_cost — NEVER to external packaging!
-      const foodCost = bodegaMode === 'corporate' ? rawFoodCost * 0.90 : rawFoodCost
-      const packagingCost = rawPackagingCost
+      // Count distinct sales days with positive net_sales
+      const positiveSalesDates = new Map<string, number>()
+      for (const [bDate, dVal] of sales.byDate.entries()) {
+        if (dVal.net > 0) positiveSalesDates.set(bDate, dVal.net)
+      }
+      const salesDaysCount = positiveSalesDates.size
 
-      // Direct Labor Wages & Transparent Separate Payroll Taxes/Benefits (12% est.)
+      // Food Cost & External Packaging Cost with Day-Coverage Guard + Differentiated Corporate Mode
+      const fcDateMap = fcByStoreDate.get(key) || new Map<string, DailyFoodCacheEntry>()
+      let observedMeatSum = 0
+      let observedFoodOnMeatRows = 0
+      for (const entry of fcDateMap.values()) {
+        if (entry.meatStore > 0 && entry.foodStore > 0) {
+          observedMeatSum += Math.min(entry.foodStore, entry.meatStore)
+          observedFoodOnMeatRows += entry.foodStore
+        }
+      }
+      const storeFallbackMeatShare =
+        observedFoodOnMeatRows > 0
+          ? observedMeatSum / observedFoodOnMeatRows
+          : EMPIRICAL_MEAT_SHARE_OF_FOOD
+
+      let fcMatchedSalesDays = 0
+      let fcMatchedSalesUsd = 0
+      let fcMatchedStoreUsd = 0
+      let fcMatchedCorpUsd = 0
+      let fcAllRowsStoreUsd = 0
+      let fcAllRowsCorpUsd = 0
+      let fcAllRowsSalesUsd = 0
+
+      let pkgMatchedSalesDays = 0
+      let pkgMatchedSalesUsd = 0
+      let pkgMatchedUsd = 0
+      let pkgAllRowsUsd = 0
+      let pkgAllRowsSalesUsd = 0
+
+      for (const [bDate, entry] of fcDateMap.entries()) {
+        if (entry.foodStore > 0) {
+          const corpFood = computeDifferentiatedCorporateFoodCost(
+            entry.foodStore,
+            entry.meatStore,
+            storeFallbackMeatShare
+          )
+          fcAllRowsStoreUsd += entry.foodStore
+          fcAllRowsCorpUsd += corpFood
+          fcAllRowsSalesUsd += entry.rowSales
+          if (positiveSalesDates.has(bDate)) {
+            fcMatchedSalesDays += 1
+            fcMatchedSalesUsd += positiveSalesDates.get(bDate)!
+            fcMatchedStoreUsd += entry.foodStore
+            fcMatchedCorpUsd += corpFood
+          }
+        }
+        if (entry.pkg > 0) {
+          const refSales = positiveSalesDates.get(bDate) ?? entry.rowSales
+          const isValidPkgRow = refSales > 0 && entry.pkg >= refSales * MIN_VALID_PACKAGING_PCT
+          if (isValidPkgRow) {
+            pkgAllRowsUsd += entry.pkg
+            pkgAllRowsSalesUsd += entry.rowSales
+            if (positiveSalesDates.has(bDate)) {
+              pkgMatchedSalesDays += 1
+              pkgMatchedSalesUsd += positiveSalesDates.get(bDate)!
+              pkgMatchedUsd += entry.pkg
+            }
+          }
+        }
+      }
+
+      // Resolve Food Cost (NEVER divide N cached days by M > N sales days!)
+      let rawFoodStore = 0
+      let rawFoodCorp = 0
+      let food_cost_estimated = false
+      let food_cost_partial = false
+      let food_cost_covered_days = fcMatchedSalesDays
+
+      if (sales.net > 0) {
+        if (salesDaysCount > 0 && fcMatchedSalesDays >= salesDaysCount) {
+          rawFoodStore = fcMatchedStoreUsd
+          rawFoodCorp = fcMatchedCorpUsd
+          food_cost_covered_days = salesDaysCount
+        } else if (fcMatchedSalesDays > 0 && fcMatchedSalesUsd > 0) {
+          const uncoveredSales = Math.max(0, sales.net - fcMatchedSalesUsd)
+          const observedStoreRate = fcMatchedStoreUsd / fcMatchedSalesUsd
+          const observedCorpRate = fcMatchedCorpUsd / fcMatchedSalesUsd
+          rawFoodStore = fcMatchedStoreUsd + observedStoreRate * uncoveredSales
+          rawFoodCorp = fcMatchedCorpUsd + observedCorpRate * uncoveredSales
+          food_cost_partial = true
+          food_cost_estimated = true
+        } else if (fcAllRowsStoreUsd > 0 && fcAllRowsSalesUsd > 0) {
+          rawFoodStore = (fcAllRowsStoreUsd / fcAllRowsSalesUsd) * sales.net
+          rawFoodCorp = (fcAllRowsCorpUsd / fcAllRowsSalesUsd) * sales.net
+          food_cost_partial = true
+          food_cost_estimated = true
+          food_cost_covered_days = 0
+        } else {
+          rawFoodStore = sales.net * BENCHMARK_FOOD_COST_PCT
+          rawFoodCorp = computeDifferentiatedCorporateFoodCost(rawFoodStore, 0, storeFallbackMeatShare)
+          food_cost_partial = true
+          food_cost_estimated = true
+          food_cost_covered_days = 0
+        }
+      }
+
+      totalStoreRawFoodUsd += rawFoodStore
+      totalStoreCorpFoodUsd += rawFoodCorp
+      const corporate_food_ratio =
+        rawFoodStore > 0
+          ? round4(rawFoodCorp / rawFoodStore)
+          : round4(FALLBACK_BLENDED_CORPORATE_FOOD_RATIO)
+
+      // Decision #4: Differentiated Bodega elimination in Corporate Mode (meats ~0.833x, other Bodega 0.90x); Store Mode = 1.00x
+      const foodCost = bodegaMode === 'corporate' ? rawFoodCorp : rawFoodStore
+
+      // Resolve External Packaging Cost (NEVER leave silently at $0 when cache days are missing, and NEVER discount in Corporate Mode!)
+      let packagingCost = 0
+      let packaging_cost_estimated = false
+      let packaging_cost_partial = false
+      let packaging_cost_covered_days = pkgMatchedSalesDays
+
+      if (sales.net > 0) {
+        if (salesDaysCount > 0 && pkgMatchedSalesDays >= salesDaysCount) {
+          packagingCost = pkgMatchedUsd * EXTERNAL_PACKAGING_RATIO
+          packaging_cost_covered_days = salesDaysCount
+        } else if (pkgMatchedSalesDays > 0 && pkgMatchedSalesUsd > 0) {
+          const uncoveredPkgSales = Math.max(0, sales.net - pkgMatchedSalesUsd)
+          const observedPkgRate = pkgMatchedUsd / pkgMatchedSalesUsd
+          packagingCost = (pkgMatchedUsd + observedPkgRate * uncoveredPkgSales) * EXTERNAL_PACKAGING_RATIO
+          packaging_cost_partial = true
+          packaging_cost_estimated = true
+        } else if (pkgAllRowsUsd > 0 && pkgAllRowsSalesUsd > 0) {
+          packagingCost = (pkgAllRowsUsd / pkgAllRowsSalesUsd) * sales.net * EXTERNAL_PACKAGING_RATIO
+          packaging_cost_partial = true
+          packaging_cost_estimated = true
+          packaging_cost_covered_days = 0
+        } else {
+          packagingCost = sales.net * BENCHMARK_PACKAGING_PCT * EXTERNAL_PACKAGING_RATIO
+          packaging_cost_partial = true
+          packaging_cost_estimated = true
+          packaging_cost_covered_days = 0
+        }
+      }
+
+      // Direct Labor Wages: prefer exact punches for <=65d windows (with per-day cached fallback), or sales_daily_cache.labor_cost for >65d
       let labor_estimated = false
-      let laborWages = labor.totalWages
+      let laborWages = 0
+      const storePunchDates = punchLaborByStoreDate.get(key)
+      if (daysCount <= MAX_PUNCHES_DETAIL_DAYS && storePunchDates && storePunchDates.size > 0) {
+        const coveredPunchDates = new Set<string>()
+        for (const [bDate, pWage] of storePunchDates.entries()) {
+          laborWages += pWage
+          if (pWage > 0) coveredPunchDates.add(bDate)
+        }
+        // Fill any sales day where punches weren't synced yet using sales_daily_cache.labor_cost
+        for (const [bDate, dVal] of sales.byDate.entries()) {
+          if (!coveredPunchDates.has(bDate) && dVal.cachedLabor > 0) {
+            laborWages += dVal.cachedLabor
+          }
+        }
+      } else if (sales.cachedLabor > 0) {
+        laborWages = sales.cachedLabor
+      }
+
       if (laborWages === 0 && sales.net > 0) {
         laborWages = sales.net * 0.26
         labor_estimated = true
@@ -530,11 +781,40 @@ export async function GET(request: NextRequest) {
         net_profit: netProfit,
         net_profit_pct: safePct(netProfit, sales.net),
         food_cost_estimated,
+        food_cost_partial,
+        food_cost_covered_days,
+        sales_days_count: salesDaysCount,
+        packaging_cost_estimated,
+        packaging_cost_partial,
+        packaging_cost_covered_days,
+        corporate_food_ratio,
         labor_estimated,
       })
     }
 
-    // Calculate Consolidated Total across all stores
+    const storesWithSales = storeSummaries.filter((s) => s.net_sales > 0)
+    const totalDays =
+      storesWithSales.length > 0
+        ? Math.max(...storesWithSales.map((s) => s.sales_days_count ?? 0))
+        : daysCount
+    const foodCostCoveredDays =
+      storesWithSales.length > 0
+        ? Math.min(...storesWithSales.map((s) => s.food_cost_covered_days ?? 0))
+        : 0
+    const packagingCostCoveredDays =
+      storesWithSales.length > 0
+        ? Math.min(...storesWithSales.map((s) => s.packaging_cost_covered_days ?? 0))
+        : 0
+    const foodCostPartial = storeSummaries.some((s) => s.food_cost_partial)
+    const foodCostEstimated = storeSummaries.some((s) => s.food_cost_estimated)
+    const packagingCostPartial = storeSummaries.some((s) => s.packaging_cost_partial)
+    const packagingCostEstimated = storeSummaries.some((s) => s.packaging_cost_estimated)
+    const corporateFoodRatio =
+      totalStoreRawFoodUsd > 0
+        ? round4(totalStoreCorpFoodUsd / totalStoreRawFoodUsd)
+        : round4(FALLBACK_BLENDED_CORPORATE_FOOD_RATIO)
+
+    // Calculate Consolidated Total across scoped stores
     const consolidated: StoreSummary = {
       id: 'consolidated',
       external_id: 'consolidated',
@@ -571,8 +851,15 @@ export async function GET(request: NextRequest) {
       ebitda_pct: 0,
       net_profit: round2(storeSummaries.reduce((sum, s) => sum + s.net_profit, 0)),
       net_profit_pct: 0,
-      food_cost_estimated: storeSummaries.some(s => s.food_cost_estimated),
-      labor_estimated: storeSummaries.some(s => s.labor_estimated),
+      food_cost_estimated: foodCostEstimated,
+      food_cost_partial: foodCostPartial,
+      food_cost_covered_days: foodCostCoveredDays,
+      sales_days_count: totalDays,
+      packaging_cost_estimated: packagingCostEstimated,
+      packaging_cost_partial: packagingCostPartial,
+      packaging_cost_covered_days: packagingCostCoveredDays,
+      corporate_food_ratio: corporateFoodRatio,
+      labor_estimated: storeSummaries.some((s) => s.labor_estimated),
     }
 
     // Compute consolidated percentages
@@ -593,10 +880,19 @@ export async function GET(request: NextRequest) {
       startDate,
       endDate,
       daysCount,
+      totalDays,
       bodegaMode,
+      accessScope: accessRes.accessScope,
+      foodCostPartial,
+      foodCostEstimated,
+      foodCostCoveredDays,
+      packagingCostPartial,
+      packagingCostEstimated,
+      packagingCostCoveredDays,
+      corporateFoodRatio,
       stores: storeSummaries,
       consolidated,
-      sharedExpenses: isGlobalScope ? (sharedExpenses || []) : []
+      sharedExpenses: isGlobalScope ? (sharedExpenses || []) : [],
     }
 
     return NextResponse.json(responsePayload)

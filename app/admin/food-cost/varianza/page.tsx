@@ -14,6 +14,7 @@
  * - `GET /api/stores` + `GET /api/food-cost/variance-avt?storeId=...&startDate=...&endDate=...&category=...`
  *
  * @notes
+ * - [2026-12-02] Envuelto en `<ProtectedRoute allowedRoles>` + `<Suspense>` con aislamiento de tiendas por rol/zona (`tvf-access-scope`); reemplazados `<input type="date">` por `UsDateInput` (`MM/DD/YYYY`); actualizado Puente COGS Viele con 8 SKUs duales (`Empaque Cliente Total = Directo + 8 SKUs Duales`), deltas y tabla `topSkus`; añadido toggle Precio Tienda / Costo Bodega en Puente QBO; eliminados precios Asada hardcodeados, refetch por idioma (`tRef`) y agregada vista móvil nativa en tarjetas (`md:hidden`).
  * - [2026-11-23] Agregado Spotlight Banner de Carne Asada (`$60/bolsa 10 lb = $6/lb` Tienda, `$50/bolsa = $5/lb` Bodega),
  *   selector `1D/7D/14D/30D`, categoría `Packaging`, manejo explícito de `'unmeasured'` y protección CSV con `escapeCsvCell`.
  * - [2026-11-28] Agregada categoría `Salsabar` (Aguas Frescas, Salsabar y Granel evaluados con `Ritmo Histórico` causal),
@@ -23,8 +24,9 @@
 
 'use client'
 
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import React, { Suspense, useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import {
   Scale,
   RefreshCw,
@@ -36,12 +38,25 @@ import {
   Flame,
   ArrowRight,
   Clock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react'
 import FoodCostNavigationTabs from '@/components/food-cost/FoodCostNavigationTabs'
+import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import UsDateInput from '@/components/ui/UsDateInput'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { CALIBRATED_PROTEIN_SPECS } from '@/lib/inventory/scoop-weights'
+import type { CogsReconciliationBridge } from '@/lib/inventory/cogs-reconciliation-bridge'
+import {
+  ALLOWED_FOOD_COST_ROLES,
+  buildTvfStoreLookupMap,
+  lookupStoreIdInDirectory,
+  resolveTvfUserStoreAccess,
+  type TvfAccessScope,
+  type TvfDirectoryStoreRow,
+} from '@/lib/inventory/tvf-access-scope'
 import {
   addDaysIso,
   escapeCsvCell,
@@ -49,8 +64,17 @@ import {
   FOOD_COST_MAX_RANGE_SINGLE_STORE_DAYS,
   formatSignedUSD,
   getBusinessDateLA,
+  isValidIsoDate,
   validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
+
+const VARIANZA_ALLOWED_PAGE_ROLES = [...ALLOWED_FOOD_COST_ROLES]
+
+function buildAuthHeaders(): Record<string, string> {
+  if (typeof window === 'undefined') return {}
+  const token = window.localStorage.getItem('teg_token')
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
 
 type SpanPreset = '1d' | '7d' | '14d' | '30d' | 'custom'
 
@@ -146,28 +170,7 @@ interface AvTResponse {
   unmeasuredItemsCount?: number
   asadaSpotlight?: AvTItem | null
   qboFoodCostBridge?: QboFoodCostBridge | null
-  cogsBridge?: {
-    netSalesUsd: number
-    theoreticalPosPackagingUsd: number
-    theoreticalPosPackagingPct: number
-    vieleDirectPackagingUsd: number
-    liquidsDirectPackagingUsd: number
-    totalDirectPackagingRealUsd: number
-    totalDirectPackagingRealPct: number
-    salsabarSelfServeUsd: number
-    salsabarSelfServePct: number
-    totalCustomerPackagingRealUsd: number
-    totalCustomerPackagingRealPct: number
-    operatingCleaningSuppliesUsd: number
-    operatingCleaningSuppliesPct: number
-    totalNonFoodCogsUsd: number
-    totalNonFoodCogsPct: number
-    sodaBibSyrupsUsd: number
-    sodaBibSyrupsPct: number
-    telescopedCoveragePct: number
-    vieleOrdersCount: number
-    liquidsOrdersCount: number
-  } | null
+  cogsBridge?: CogsReconciliationBridge | null
   items: AvTItem[]
   dataQuality?: 'real' | 'mixed' | 'unmeasured'
   message?: string
@@ -188,45 +191,113 @@ function getPresetDates(preset: Exclude<SpanPreset, 'custom'>): { start: string;
   return { start: addDaysIso(yesterdayLA, -6), end: yesterdayLA }
 }
 
-export default function AvTVariancePage() {
+function AvTVariancePageContent() {
   const { t, language } = useLanguage()
+  const tRef = useRef(t)
+  tRef.current = t
   const isEn = language === 'en'
+  const searchParams = useSearchParams()
+  const { user: authUser, loading: authLoading } = useAuth()
 
   const [storeId, setStoreId] = useState<string>('all')
-  const [stores, setStores] = useState<{ id: string; name: string; external_id: string }[]>([])
+  const [stores, setStores] = useState<{ id: string; name: string; code?: string; external_id: string; supervisor_id?: number | null }[]>([])
+  const [accessScope, setAccessScope] = useState<TvfAccessScope>('chain')
+  const [scopeReady, setScopeReady] = useState<boolean>(false)
   const [categoryFilter, setCategoryFilter] = useState<string>('all')
   const [spanPreset, setSpanPreset] = useState<SpanPreset>('7d')
+  const [qboCostMode, setQboCostMode] = useState<'store' | 'bodega'>('store')
+  const [showTopSkus, setShowTopSkus] = useState<boolean>(false)
 
-  const [startDate, setStartDate] = useState<string>(() => getPresetDates('7d').start)
-  const [endDate, setEndDate] = useState<string>(() => getPresetDates('7d').end)
-  const [draftStartDate, setDraftStartDate] = useState<string>(() => getPresetDates('7d').start)
-  const [draftEndDate, setDraftEndDate] = useState<string>(() => getPresetDates('7d').end)
+  const [startDate, setStartDate] = useState<string>(() => {
+    const qS = (searchParams.get('startDate') || '').trim()
+    const qE = (searchParams.get('endDate') || '').trim()
+    if (qS && isValidIsoDate(qS) && qE && isValidIsoDate(qE) && qS <= qE) return qS
+    return getPresetDates('7d').start
+  })
+  const [endDate, setEndDate] = useState<string>(() => {
+    const qS = (searchParams.get('startDate') || '').trim()
+    const qE = (searchParams.get('endDate') || '').trim()
+    if (qS && isValidIsoDate(qS) && qE && isValidIsoDate(qE) && qS <= qE) return qE
+    return getPresetDates('7d').end
+  })
+  const [draftStartDate, setDraftStartDate] = useState<string>(() => startDate)
+  const [draftEndDate, setDraftEndDate] = useState<string>(() => endDate)
 
   const [loading, setLoading] = useState(true)
   const [data, setData] = useState<AvTResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const scopeInitRef = useRef<boolean>(false)
   const maxAllowedDays = storeId === 'all' ? FOOD_COST_MAX_RANGE_ALL_STORES_DAYS : FOOD_COST_MAX_RANGE_SINGLE_STORE_DAYS
 
   useEffect(() => {
+    if (authLoading || scopeInitRef.current) return
+    scopeInitRef.current = true
     const controller = new AbortController()
-    fetch('/api/stores', { signal: controller.signal })
-      .then((res) => res.json())
+    fetch('/api/stores', {
+      credentials: 'include',
+      headers: buildAuthHeaders(),
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : []))
       .then((json) => {
+        if (controller.signal.aborted) return
         if (Array.isArray(json)) {
-          setStores(
-            sortStoresAlphabetically(
-              json.map((s: any) => ({ ...s, name: formatStoreDisplayName({ id: s.id, name: s.name }) || s.name })),
-              (s) => s.name
-            )
+          const activeDirRows: TvfDirectoryStoreRow[] = json
+            .filter((s: any) => Boolean(s?.external_id))
+            .map((s: any) => ({
+              id: Number(s.id),
+              name: String(s.name || ''),
+              code: String(s.code || ''),
+              external_id: String(s.external_id || ''),
+              supervisor_id:
+                s.supervisor_id !== null && s.supervisor_id !== undefined && Number.isFinite(Number(s.supervisor_id))
+                  ? Number(s.supervisor_id)
+                  : null,
+            }))
+          const access = resolveTvfUserStoreAccess({ user: authUser, activeStores: activeDirRows })
+          const resolvedScope: TvfAccessScope = access.authorized ? access.accessScope : 'chain'
+          setAccessScope(resolvedScope)
+
+          const allowedSet = access.authorized && access.allowedStoreIds ? new Set(access.allowedStoreIds) : null
+          const filteredRaw = allowedSet ? json.filter((s: any) => allowedSet.has(Number(s.id))) : json
+          const normalizedStores = sortStoresAlphabetically(
+            filteredRaw.map((s: any) => ({
+              ...s,
+              id: String(s.id),
+              name: formatStoreDisplayName({ id: s.id, name: s.name }) || s.name,
+            })),
+            (s) => s.name
           )
+          setStores(normalizedStores)
+
+          const urlStoreRaw = (searchParams.get('storeId') || searchParams.get('store_id') || searchParams.get('store') || '').trim()
+          if (resolvedScope === 'store' && normalizedStores.length > 0) {
+            setStoreId(normalizedStores[0].external_id || String(normalizedStores[0].id))
+          } else if (urlStoreRaw && urlStoreRaw.toLowerCase() !== 'all') {
+            const visibleDir = normalizedStores.map((s: any) => ({
+              id: Number(s.id),
+              name: String(s.name || ''),
+              code: String(s.code || ''),
+              external_id: String(s.external_id || ''),
+              supervisor_id: s.supervisor_id ?? null,
+            }))
+            const matchedId = lookupStoreIdInDirectory(urlStoreRaw, buildTvfStoreLookupMap(visibleDir))
+            const matched = matchedId ? normalizedStores.find((s: any) => Number(s.id) === matchedId) : null
+            setStoreId(matched ? matched.external_id || String(matched.id) : 'all')
+          } else {
+            setStoreId('all')
+          }
         }
       })
       .catch((err) => {
         if (err?.name !== 'AbortError') console.error('Failed to load stores:', err)
       })
+      .finally(() => {
+        if (!controller.signal.aborted) setScopeReady(true)
+      })
     return () => controller.abort()
-  }, [])
+  }, [authLoading, authUser, searchParams])
 
   const applyPreset = (preset: Exclude<SpanPreset, 'custom'>) => {
     const range = getPresetDates(preset)
@@ -251,9 +322,10 @@ export default function AvTVariancePage() {
   }
 
   const fetchData = useCallback(async () => {
+    if (!scopeReady) return
     const check = validateDateRangeWithinMaxDays(startDate, endDate, maxAllowedDays)
     if (!check.ok) {
-      setError(t('food_cost.max_range_exceeded', { max: maxAllowedDays }))
+      setError(tRef.current('food_cost.max_range_exceeded', { max: maxAllowedDays }))
       setLoading(false)
       return
     }
@@ -271,7 +343,11 @@ export default function AvTVariancePage() {
         endDate,
         category: 'all',
       })
-      const res = await fetch(`/api/food-cost/variance-avt?${params.toString()}`, { signal: controller.signal })
+      const res = await fetch(`/api/food-cost/variance-avt?${params.toString()}`, {
+        credentials: 'include',
+        headers: buildAuthHeaders(),
+        signal: controller.signal,
+      })
       const rawText = await res.text()
       let json: any = null
       try {
@@ -284,13 +360,13 @@ export default function AvTVariancePage() {
     } catch (err: any) {
       if (err?.name === 'AbortError') return
       console.error('Failed to load AvT:', err)
-      setError(err.message || t('food_cost.load_error'))
+      setError(err.message || tRef.current('food_cost.load_error'))
     } finally {
       if (abortRef.current === controller) {
         setLoading(false)
       }
     }
-  }, [storeId, startDate, endDate, maxAllowedDays, t])
+  }, [scopeReady, storeId, startDate, endDate, maxAllowedDays])
 
   useEffect(() => {
     fetchData()
@@ -333,7 +409,7 @@ export default function AvTVariancePage() {
         if ((Number(item.bodega_dollar_loss) || 0) > 0) totalBodegaLoss += Number(item.bodega_dollar_loss) || 0
       }
     }
-    const eff = totalActl > 0 ? Math.min(200, Math.round((totalTheo / totalActl) * 1000) / 10) : 0
+    const eff = totalActl > 0 ? Math.round((totalTheo / totalActl) * 10000) / 100 : 0
     return {
       items: visibleItems,
       itemsCount: visibleItems.length,
@@ -406,7 +482,7 @@ export default function AvTVariancePage() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 p-4 md:p-8 transition-colors">
-      <FoodCostNavigationTabs />
+      <FoodCostNavigationTabs preserveParams={{ startDate, endDate, storeId }} />
 
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 border-b border-slate-200 dark:border-slate-800 pb-5">
@@ -455,11 +531,13 @@ export default function AvTVariancePage() {
       {/* Filter Controls Bar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 mb-6 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          {/* Store Selector */}
+          {/* Store Selector (strictly filtered by role/zone) */}
           <div className="flex items-center gap-1.5">
             <Store className="w-4 h-4 text-slate-400" />
             <select
               value={storeId}
+              disabled={accessScope === 'store'}
+              title={accessScope === 'store' ? t('food_cost.single_store_locked') : undefined}
               onChange={(e) => {
                 const nextStore = e.target.value
                 setStoreId(nextStore)
@@ -474,9 +552,14 @@ export default function AvTVariancePage() {
                   }
                 }
               }}
-              className="px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none"
+              className="px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none disabled:opacity-75 disabled:cursor-not-allowed"
             >
-              <option value="all">{t('avt.all_stores') || (isEn ? 'All 15 Stores (Consolidated)' : 'Todas las Sucursales (Consolidado)')}</option>
+              {accessScope === 'chain' && (
+                <option value="all">{t('avt.all_stores') || (isEn ? 'All 15 Stores (Consolidated)' : 'Todas las Sucursales (Consolidado)')}</option>
+              )}
+              {accessScope === 'zone' && (
+                <option value="all">{t('avt.all_zone_stores', { count: stores.length })}</option>
+              )}
               {stores.map((s) => (
                 <option key={s.id} value={s.external_id || s.id}>
                   {formatStoreDisplayName({ id: s.id, name: s.name })}
@@ -510,26 +593,34 @@ export default function AvTVariancePage() {
             ))}
           </div>
 
-          {/* Date range inputs (explicit Apply prevents firing DB queries on every keystroke/calendar step) */}
-          <div className="flex items-center gap-1.5">
-            <input
-              type="date"
-              value={draftStartDate}
-              onChange={(e) => setDraftStartDate(e.target.value)}
-              className="px-2.5 py-1 text-xs border rounded-lg bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-mono"
-            />
+          {/* Date range inputs (strict US MM/DD/YYYY via UsDateInput, responsive flex-wrap for mobile) */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="w-[138px]">
+              <UsDateInput
+                value={draftStartDate}
+                onChange={(iso) => setDraftStartDate(iso)}
+                maxDate={getBusinessDateLA()}
+                ariaLabel={t('avt.date_start_aria')}
+                inputClassName="w-full pl-2.5 pr-8 py-1.5 text-xs border rounded-lg bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono"
+              />
+            </div>
             <span className="text-slate-400 text-xs">→</span>
-            <input
-              type="date"
-              value={draftEndDate}
-              onChange={(e) => setDraftEndDate(e.target.value)}
-              className="px-2.5 py-1 text-xs border rounded-lg bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-mono"
-            />
+            <div className="w-[138px]">
+              <UsDateInput
+                value={draftEndDate}
+                onChange={(iso) => setDraftEndDate(iso)}
+                maxDate={getBusinessDateLA()}
+                minDate={draftStartDate || undefined}
+                ariaLabel={t('avt.date_end_aria')}
+                popoverAlign="right"
+                inputClassName="w-full pl-2.5 pr-8 py-1.5 text-xs border rounded-lg bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono"
+              />
+            </div>
             <button
               type="button"
               onClick={handleApplyDraftDates}
               disabled={loading || (draftStartDate === startDate && draftEndDate === endDate)}
-              className="px-2.5 py-1 text-xs font-bold rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+              className="px-3 py-1.5 text-xs font-bold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-40 transition-colors cursor-pointer"
             >
               {t('food_cost.apply_dates')}
             </button>
@@ -574,8 +665,9 @@ export default function AvTVariancePage() {
                   {isEn ? '#1 Cost Priority · Carne Asada' : 'Prioridad #1 de Costo · Carne Asada'}
                 </span>
                 <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">
-                  $60.00 / {isEn ? '10 lb bag' : 'bolsa 10 lb'} ($6.00/lb {isEn ? 'Store' : 'Tienda'} · $5.00/lb Bodega ·{' '}
-                  {CALIBRATED_PROTEIN_SPECS.asada.yieldPct.toFixed(1)}% Yield · {CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(1)}/{CALIBRATED_PROTEIN_SPECS.asada.burritoOz.toFixed(1)} oz)
+                  {asada.bag_cost ? `${formatSignedUSD(asada.bag_cost)} / ${asada.bag_weight_lbs ?? 10} lb ${isEn ? 'bag' : 'bolsa'} · ` : ''}
+                  {formatSignedUSD(asada.unit_cost)}/lb {isEn ? 'Store' : 'Tienda'} · {formatSignedUSD(asada.bodega_unit_cost ?? asada.unit_cost)}/lb Bodega ·{' '}
+                  {CALIBRATED_PROTEIN_SPECS.asada.yieldPct.toFixed(1)}% Yield · {CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(1)}/{CALIBRATED_PROTEIN_SPECS.asada.burritoOz.toFixed(1)} oz
                 </span>
               </div>
               <h2 className="text-lg md:text-xl font-black text-slate-900 dark:text-white">
@@ -686,13 +778,39 @@ export default function AvTVariancePage() {
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{t('avt.bridge_subtitle')}</p>
             </div>
-            <div className="text-right text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              <span>
-                {t('avt.bridge_qbo_invoiced')}:{' '}
-                <strong className="text-slate-900 dark:text-white">
-                  {data.qboFoodCostBridge.qbInvoicedDailyOrdersCount}/{data.qboFoodCostBridge.dailyOrdersCount} ({data.qboFoodCostBridge.qbInvoicedPct}%)
-                </strong>
-              </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setQboCostMode('store')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    qboCostMode === 'store'
+                      ? 'bg-red-600 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {t('avt.qbo_mode_store')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQboCostMode('bodega')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    qboCostMode === 'bodega'
+                      ? 'bg-red-600 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {t('avt.qbo_mode_bodega')}
+                </button>
+              </div>
+              <div className="text-right text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                <span>
+                  {t('avt.bridge_qbo_invoiced')}:{' '}
+                  <strong className="text-slate-900 dark:text-white">
+                    {data.qboFoodCostBridge.qbInvoicedDailyOrdersCount}/{data.qboFoodCostBridge.dailyOrdersCount} ({data.qboFoodCostBridge.qbInvoicedPct}%)
+                  </strong>
+                </span>
+              </div>
             </div>
           </div>
 
@@ -722,29 +840,47 @@ export default function AvTVariancePage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 p-3">
-              <div className="text-[10px] font-black uppercase text-rose-700 dark:text-rose-400 tracking-wider">{t('avt.bridge_step3_title')}</div>
-              <div className={`text-lg font-black font-mono mt-0.5 ${data.qboFoodCostBridge.measuredVarianceNetStoreUsd > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                {formatSignedUSD(data.qboFoodCostBridge.measuredVarianceNetStoreUsd, { decimals: 0, showPlus: true })}
-                <span className="text-xs font-bold ml-1.5">
-                  ({data.qboFoodCostBridge.measuredVarianceNetPct > 0 ? '+' : ''}{data.qboFoodCostBridge.measuredVarianceNetPct}%)
-                </span>
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
-                {t('avt.bridge_gross_shortages')}: <strong className="text-rose-600 dark:text-rose-400">{formatSignedUSD(data.qboFoodCostBridge.measuredVarianceGrossLossStoreUsd, { decimals: 0, showPlus: true })}</strong>
-              </div>
-            </div>
+            {(() => {
+              const b = data.qboFoodCostBridge!
+              const varUsd = qboCostMode === 'store' ? b.measuredVarianceNetStoreUsd : b.measuredVarianceNetBodegaUsd
+              const varPct =
+                qboCostMode === 'store'
+                  ? b.measuredVarianceNetPct
+                  : b.netSalesUsd > 0
+                    ? Math.round((b.measuredVarianceNetBodegaUsd / b.netSalesUsd) * 10000) / 100
+                    : 0
+              const billedUsd = qboCostMode === 'store' ? b.bodegaFoodBilledStoreUsd : b.bodegaFoodBilledCostUsd
+              const billedPct = qboCostMode === 'store' ? b.bodegaFoodBilledPct : b.bodegaFoodBilledCostPct
+              return (
+                <>
+                  <div className="rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 p-3">
+                    <div className="text-[10px] font-black uppercase text-rose-700 dark:text-rose-400 tracking-wider">{t('avt.bridge_step3_title')}</div>
+                    <div className={`text-lg font-black font-mono mt-0.5 ${varUsd > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      {formatSignedUSD(varUsd, { decimals: 0, showPlus: true })}
+                      <span className="text-xs font-bold ml-1.5">
+                        ({varPct > 0 ? '+' : ''}{varPct}%)
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                      {t('avt.bridge_gross_shortages')}: <strong className="text-rose-600 dark:text-rose-400">{formatSignedUSD(b.measuredVarianceGrossLossStoreUsd, { decimals: 0, showPlus: true })}</strong>
+                    </div>
+                  </div>
 
-            <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/25 p-3">
-              <div className="text-[10px] font-black uppercase text-indigo-700 dark:text-indigo-400 tracking-wider">{t('avt.bridge_step4_title')}</div>
-              <div className="text-lg font-black font-mono text-indigo-950 dark:text-indigo-200 mt-0.5">
-                {formatSignedUSD(data.qboFoodCostBridge.bodegaFoodBilledStoreUsd, { decimals: 0 })}
-                <span className="text-xs font-bold text-indigo-700 dark:text-indigo-400 ml-1.5">({data.qboFoodCostBridge.bodegaFoodBilledPct}%)</span>
-              </div>
-              <div className="text-[10px] text-indigo-900/80 dark:text-indigo-300/80 mt-0.5 font-mono">
-                {t('avt.bridge_step4_sub')} ({data.qboFoodCostBridge.dailyOrdersCount} + {data.qboFoodCostBridge.foodLiquidsOrdersCount})
-              </div>
-            </div>
+                  <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/25 p-3">
+                    <div className="text-[10px] font-black uppercase text-indigo-700 dark:text-indigo-400 tracking-wider">
+                      {t('avt.bridge_step4_title')} · {qboCostMode === 'store' ? t('avt.qbo_mode_store') : t('avt.qbo_mode_bodega')}
+                    </div>
+                    <div className="text-lg font-black font-mono text-indigo-950 dark:text-indigo-200 mt-0.5">
+                      {formatSignedUSD(billedUsd, { decimals: 0 })}
+                      <span className="text-xs font-bold text-indigo-700 dark:text-indigo-400 ml-1.5">({billedPct}%)</span>
+                    </div>
+                    <div className="text-[10px] text-indigo-900/80 dark:text-indigo-300/80 mt-0.5 font-mono">
+                      {t('avt.bridge_step4_sub')} ({b.dailyOrdersCount} + {b.foodLiquidsOrdersCount})
+                    </div>
+                  </div>
+                </>
+              )
+            })()}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 rounded-lg px-3 py-2 text-slate-600 dark:text-slate-300">
@@ -783,66 +919,190 @@ export default function AvTVariancePage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
-              <div className="text-[10px] font-black uppercase text-slate-500 tracking-wider">{t('avt.cogs_bridge_step1')}</div>
-              <div className="text-lg font-black font-mono text-slate-900 dark:text-white mt-0.5">
-                {formatSignedUSD(data.cogsBridge.theoreticalPosPackagingUsd, { decimals: 0 })}
-                <span className="text-xs font-bold text-slate-500 ml-1.5">({data.cogsBridge.theoreticalPosPackagingPct}%)</span>
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">{t('avt.cogs_bridge_step1_sub')}</div>
-            </div>
+          {(() => {
+            const cb = data.cogsBridge!
+            const dualUsd = cb.dualRecipeAndSalsabarUsd ?? 0
+            const dualPct = cb.dualRecipeAndSalsabarPct ?? 0
+            const pureSalsabarUsd = cb.pureSalsabarSelfServeUsd ?? cb.salsabarSelfServeUsd
+            const pureSalsabarPct = cb.pureSalsabarSelfServePct ?? cb.salsabarSelfServePct
+            const customerTotalRealUsd = cb.customerPackagingTotalRealUsd ?? (cb.totalDirectPackagingRealUsd + dualUsd)
+            const customerTotalRealPct = cb.customerPackagingTotalRealPct ?? (cb.totalDirectPackagingRealPct + dualPct)
+            const deltaDirectUsd = cb.deltaDirectVsPosUsd ?? (cb.totalDirectPackagingRealUsd - cb.theoreticalPosPackagingUsd)
+            const deltaDirectPct = cb.deltaDirectVsPosPct ?? (cb.totalDirectPackagingRealPct - cb.theoreticalPosPackagingPct)
+            const deltaCustUsd = cb.deltaCustomerPackagingVsPosUsd ?? (customerTotalRealUsd - cb.theoreticalPosPackagingUsd)
+            const deltaCustPct = cb.deltaCustomerPackagingVsPosPct ?? (customerTotalRealPct - cb.theoreticalPosPackagingPct)
+            const topSkus = Array.isArray(cb.topSkus) ? cb.topSkus : []
 
-            <div className="rounded-xl border border-sky-200 dark:border-sky-900/50 bg-sky-50/60 dark:bg-sky-950/25 p-3">
-              <div className="text-[10px] font-black uppercase text-sky-700 dark:text-sky-400 tracking-wider">{t('avt.cogs_bridge_step2')}</div>
-              <div className="text-lg font-black font-mono text-sky-950 dark:text-sky-200 mt-0.5">
-                {formatSignedUSD(data.cogsBridge.totalDirectPackagingRealUsd, { decimals: 0 })}
-                <span className="text-xs font-bold text-sky-700 dark:text-sky-400 ml-1.5">({data.cogsBridge.totalDirectPackagingRealPct}%)</span>
-              </div>
-              <div className="text-[10px] text-sky-900/80 dark:text-sky-300/80 mt-0.5 font-mono">
-                V&amp;S {formatSignedUSD(data.cogsBridge.vieleDirectPackagingUsd, { decimals: 0 })} + {isEn ? 'Liq.' : 'Líq.'} {formatSignedUSD(data.cogsBridge.liquidsDirectPackagingUsd, { decimals: 0 })}
-              </div>
-            </div>
+            return (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                    <div className="text-[10px] font-black uppercase text-slate-500 tracking-wider">{t('avt.cogs_bridge_step1')}</div>
+                    <div className="text-lg font-black font-mono text-slate-900 dark:text-white mt-0.5">
+                      {formatSignedUSD(cb.theoreticalPosPackagingUsd, { decimals: 0 })}
+                      <span className="text-xs font-bold text-slate-500 ml-1.5">({cb.theoreticalPosPackagingPct}%)</span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">{t('avt.cogs_bridge_step1_sub')}</div>
+                  </div>
 
-            <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/25 p-3">
-              <div className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-400 tracking-wider">{t('avt.cogs_bridge_step3')}</div>
-              <div className="text-lg font-black font-mono text-amber-950 dark:text-amber-200 mt-0.5">
-                {formatSignedUSD(data.cogsBridge.salsabarSelfServeUsd, { decimals: 0 })}
-                <span className="text-xs font-bold text-amber-700 dark:text-amber-400 ml-1.5">({data.cogsBridge.salsabarSelfServePct}%)</span>
-              </div>
-              <div className="text-[10px] text-amber-900/80 dark:text-amber-300/80 mt-0.5">{t('avt.cogs_bridge_step3_sub')}</div>
-            </div>
+                  <div className="rounded-xl border border-sky-200 dark:border-sky-900/50 bg-sky-50/60 dark:bg-sky-950/25 p-3">
+                    <div className="text-[10px] font-black uppercase text-sky-700 dark:text-sky-400 tracking-wider">{t('avt.cogs_bridge_step2')}</div>
+                    <div className="text-lg font-black font-mono text-sky-950 dark:text-sky-200 mt-0.5">
+                      {formatSignedUSD(cb.totalDirectPackagingRealUsd, { decimals: 0 })}
+                      <span className="text-xs font-bold text-sky-700 dark:text-sky-400 ml-1.5">({cb.totalDirectPackagingRealPct}%)</span>
+                    </div>
+                    <div className="text-[10px] text-sky-900/80 dark:text-sky-300/80 mt-0.5 font-mono">
+                      V&amp;S {formatSignedUSD(cb.vieleDirectPackagingUsd, { decimals: 0 })} + {isEn ? 'Liq.' : 'Líq.'} {formatSignedUSD(cb.liquidsDirectPackagingUsd, { decimals: 0 })}
+                    </div>
+                    <div className="text-[10px] font-mono font-bold mt-1 text-slate-700 dark:text-slate-300">
+                      {t('avt.cogs_bridge_delta_direct')}:{' '}
+                      <span className={deltaDirectUsd > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                        {formatSignedUSD(deltaDirectUsd, { decimals: 0, showPlus: true })} ({deltaDirectPct > 0 ? '+' : ''}{deltaDirectPct.toFixed(2)}%)
+                      </span>
+                    </div>
+                  </div>
 
-            <div className="rounded-xl border border-violet-200 dark:border-violet-900/50 bg-violet-50/60 dark:bg-violet-950/25 p-3">
-              <div className="text-[10px] font-black uppercase text-violet-700 dark:text-violet-400 tracking-wider">{t('avt.cogs_bridge_step4')}</div>
-              <div className="text-lg font-black font-mono text-violet-950 dark:text-violet-200 mt-0.5">
-                {formatSignedUSD(data.cogsBridge.operatingCleaningSuppliesUsd, { decimals: 0 })}
-                <span className="text-xs font-bold text-violet-700 dark:text-violet-400 ml-1.5">({data.cogsBridge.operatingCleaningSuppliesPct}%)</span>
-              </div>
-              <div className="text-[10px] text-violet-900/80 dark:text-violet-300/80 mt-0.5">{t('avt.cogs_bridge_step4_sub')}</div>
-            </div>
-          </div>
+                  <div className="rounded-xl border border-teal-200 dark:border-teal-900/50 bg-teal-50/60 dark:bg-teal-950/25 p-3">
+                    <div className="text-[10px] font-black uppercase text-teal-700 dark:text-teal-400 tracking-wider">{t('avt.cogs_bridge_dual_title')}</div>
+                    <div className="text-lg font-black font-mono text-teal-950 dark:text-teal-200 mt-0.5">
+                      {formatSignedUSD(dualUsd, { decimals: 0 })}
+                      <span className="text-xs font-bold text-teal-700 dark:text-teal-400 ml-1.5">({dualPct}%)</span>
+                    </div>
+                    <div className="text-[10px] text-teal-900/80 dark:text-teal-300/80 mt-0.5">{t('avt.cogs_bridge_dual_sub')}</div>
+                  </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 rounded-lg px-3 py-2 text-slate-600 dark:text-slate-300">
-            <span>
-              {t('avt.cogs_bridge_total_customer')}:{' '}
-              <strong className="text-slate-900 dark:text-white">
-                {formatSignedUSD(data.cogsBridge.totalCustomerPackagingRealUsd, { decimals: 0 })} ({data.cogsBridge.totalCustomerPackagingRealPct}%)
-              </strong>
-            </span>
-            <span>
-              {t('avt.cogs_bridge_total_nonfood')}:{' '}
-              <strong className="text-slate-900 dark:text-white">
-                {formatSignedUSD(data.cogsBridge.totalNonFoodCogsUsd, { decimals: 0 })} ({data.cogsBridge.totalNonFoodCogsPct}%)
-              </strong>
-            </span>
-            <span>
-              {t('avt.cogs_bridge_bib_ref')}:{' '}
-              <strong className="text-slate-900 dark:text-white">
-                {formatSignedUSD(data.cogsBridge.sodaBibSyrupsUsd, { decimals: 0 })} ({data.cogsBridge.sodaBibSyrupsPct}%)
-              </strong>
-            </span>
-          </div>
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/25 p-3">
+                    <div className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-400 tracking-wider">{t('avt.cogs_bridge_salsabar_pure')}</div>
+                    <div className="text-lg font-black font-mono text-amber-950 dark:text-amber-200 mt-0.5">
+                      {formatSignedUSD(pureSalsabarUsd, { decimals: 0 })}
+                      <span className="text-xs font-bold text-amber-700 dark:text-amber-400 ml-1.5">({pureSalsabarPct}%)</span>
+                    </div>
+                    <div className="text-[10px] text-amber-900/80 dark:text-amber-300/80 mt-0.5">{t('avt.cogs_bridge_salsabar_pure_sub')}</div>
+                  </div>
+
+                  <div className="rounded-xl border border-violet-200 dark:border-violet-900/50 bg-violet-50/60 dark:bg-violet-950/25 p-3">
+                    <div className="text-[10px] font-black uppercase text-violet-700 dark:text-violet-400 tracking-wider">{t('avt.cogs_bridge_step4')}</div>
+                    <div className="text-lg font-black font-mono text-violet-950 dark:text-violet-200 mt-0.5">
+                      {formatSignedUSD(cb.operatingCleaningSuppliesUsd, { decimals: 0 })}
+                      <span className="text-xs font-bold text-violet-700 dark:text-violet-400 ml-1.5">({cb.operatingCleaningSuppliesPct}%)</span>
+                    </div>
+                    <div className="text-[10px] text-violet-900/80 dark:text-violet-300/80 mt-0.5">{t('avt.cogs_bridge_step4_sub')}</div>
+                  </div>
+                </div>
+
+                {/* Highlighted Decision #2 Reconciliation Bar: Empaque Cliente Total (Directo + 8 SKUs Duales) vs POS */}
+                <div className="rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="font-bold text-sky-950 dark:text-sky-100">
+                    {t('avt.cogs_bridge_customer_formula')}:{' '}
+                    <span className="font-mono font-black">
+                      {formatSignedUSD(customerTotalRealUsd, { decimals: 0 })} ({customerTotalRealPct.toFixed(2)}%)
+                    </span>
+                  </div>
+                  <div className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                    {t('avt.cogs_bridge_delta_customer')}:{' '}
+                    <span className={deltaCustUsd > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                      {formatSignedUSD(deltaCustUsd, { decimals: 0, showPlus: true })} ({deltaCustPct > 0 ? '+' : ''}{deltaCustPct.toFixed(2)}%)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 rounded-lg px-3 py-2 text-slate-600 dark:text-slate-300">
+                  <span>
+                    {t('avt.cogs_bridge_total_customer')}:{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {formatSignedUSD(cb.totalCustomerPackagingRealUsd, { decimals: 0 })} ({cb.totalCustomerPackagingRealPct}%)
+                    </strong>
+                  </span>
+                  <span>
+                    {t('avt.cogs_bridge_total_nonfood')}:{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {formatSignedUSD(cb.totalNonFoodCogsUsd, { decimals: 0 })} ({cb.totalNonFoodCogsPct}%)
+                    </strong>
+                  </span>
+                  <span>
+                    {t('avt.cogs_bridge_bib_ref')}:{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {formatSignedUSD(cb.sodaBibSyrupsUsd, { decimals: 0 })} ({cb.sodaBibSyrupsPct}%)
+                    </strong>
+                  </span>
+                </div>
+
+                {/* Top SKUs Viele & Sons Toggle + Clean Table */}
+                {topSkus.length > 0 && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowTopSkus((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {showTopSkus ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      <span>
+                        {showTopSkus
+                          ? t('avt.cogs_bridge_top_skus_hide')
+                          : t('avt.cogs_bridge_top_skus_toggle', { count: topSkus.length })}
+                      </span>
+                    </button>
+
+                    {showTopSkus && (
+                      <div className="mt-2.5 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-[10px] uppercase font-black text-slate-500">
+                              <tr>
+                                <th className="py-2 px-3">{t('avt.cogs_bridge_top_skus_col_sku')}</th>
+                                <th className="py-2 px-3">{t('avt.cogs_bridge_top_skus_col_bucket')}</th>
+                                <th className="py-2 px-3 text-right">{t('avt.cogs_bridge_top_skus_col_qty')}</th>
+                                <th className="py-2 px-3 text-right">{t('avt.cogs_bridge_top_skus_col_usd')}</th>
+                                <th className="py-2 px-3 text-right">{t('avt.cogs_bridge_top_skus_col_pct')}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {topSkus.map((sk) => (
+                                <tr key={sk.sku} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                                  <td className="py-2 px-3">
+                                    <span className="font-mono font-bold text-slate-900 dark:text-white mr-1.5">{sk.sku}</span>
+                                    <span className="text-slate-600 dark:text-slate-300">{sk.description}</span>
+                                  </td>
+                                  <td className="py-2 px-3">
+                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                      sk.bucket === 'direct_packaging'
+                                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
+                                        : sk.bucket === 'dual_recipe_salsabar'
+                                          ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                                          : sk.bucket === 'salsabar_self_serve'
+                                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                            : 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300'
+                                    }`}>
+                                      {sk.bucket === 'direct_packaging'
+                                        ? (isEn ? 'Direct Pkg' : 'Empaque Directo')
+                                        : sk.bucket === 'dual_recipe_salsabar'
+                                          ? (isEn ? 'Dual (Recipe+Self)' : 'Dual (Receta+Auto)')
+                                          : sk.bucket === 'salsabar_self_serve'
+                                            ? (isEn ? 'Pure Salsabar' : 'Salsabar Puro')
+                                            : (isEn ? 'Supplies' : 'Suministros')}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                                    {sk.physicalCases.toLocaleString('en-US', { maximumFractionDigits: 1 })} cs
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 dark:text-white">
+                                    {formatSignedUSD(sk.usd, { decimals: 0 })}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono text-slate-500">
+                                    {sk.pctOfSales.toFixed(2)}%
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )
+          })()}
         </div>
       )}
 
@@ -932,7 +1192,85 @@ export default function AvTVariancePage() {
         </div>
       ) : scopedView ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-md overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* MOBILE: Native Card Layout (md:hidden, zero horizontal overflow) */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+            {scopedView.items.map((item, idx) => {
+              const isUnmeasured = !item.hasRealInventoryData || item.status === 'unmeasured'
+              const isAsada = item.meat_key === 'asada'
+              return (
+                <div
+                  key={`mob-${item.id || idx}`}
+                  className={`p-3.5 space-y-2.5 ${
+                    isAsada
+                      ? 'bg-red-50/40 dark:bg-red-950/15'
+                      : item.status === 'critical'
+                        ? 'bg-rose-50/30 dark:bg-rose-950/10'
+                        : isUnmeasured
+                          ? 'opacity-75'
+                          : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                        <span>{item.name}</span>
+                        {isAsada && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-red-600 text-white uppercase">#1</span>
+                        )}
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                          {item.category}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                        {formatSignedUSD(item.unit_cost)} / {item.unit_measure}
+                        {item.is_meat && item.bag_cost ? ` · ${formatSignedUSD(item.bag_cost)}/${isEn ? 'bag' : 'bolsa'}` : ''}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      {isUnmeasured ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                          {isEn ? 'Unmeasured' : 'Sin Conteo'}
+                        </span>
+                      ) : (
+                        <>
+                          <div className={`font-mono font-black text-sm ${item.dollar_loss > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                            {formatSignedUSD(item.dollar_loss, { showPlus: item.dollar_loss > 0 })}
+                          </div>
+                          <div className="text-[10px] font-mono font-bold text-slate-500">
+                            {t('avt.th_efficiency')}: {item.efficiency_pct}%
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 text-[11px] font-mono bg-slate-50 dark:bg-slate-800/50 rounded-xl p-2.5 border border-slate-100 dark:border-slate-800">
+                    <div>
+                      <span className="text-[10px] font-sans text-slate-400 block">{t('avt.th_theo_qty')}</span>
+                      <strong className="text-slate-700 dark:text-slate-200">
+                        {item.theoretical_qty.toLocaleString()} {item.unit_measure}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-sans text-slate-400 block">{t('avt.th_actl_qty')}</span>
+                      <strong className="text-slate-900 dark:text-white">
+                        {isUnmeasured ? '—' : `${item.actual_qty.toLocaleString()} ${item.unit_measure}`}
+                      </strong>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] font-sans text-slate-400 block">{isEn ? 'Variance' : 'Varianza'}</span>
+                      <strong className={isUnmeasured ? 'text-slate-400' : item.variance_qty > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                        {isUnmeasured ? '—' : `${item.variance_qty > 0 ? '+' : ''}${item.variance_qty.toLocaleString()} ${item.unit_measure}`}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          {/* DESKTOP: Full 10-column Table */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-100 dark:bg-slate-800/90 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 uppercase font-black">
@@ -1172,5 +1510,23 @@ export default function AvTVariancePage() {
         </div>
       ) : null}
     </div>
+  )
+}
+
+function AvTVarianceFallback() {
+  return (
+    <div className="min-h-screen flex items-center justify-center p-8">
+      <SurpriseLoader />
+    </div>
+  )
+}
+
+export default function AvTVariancePage() {
+  return (
+    <ProtectedRoute allowedRoles={VARIANZA_ALLOWED_PAGE_ROLES}>
+      <Suspense fallback={<AvTVarianceFallback />}>
+        <AvTVariancePageContent />
+      </Suspense>
+    </ProtectedRoute>
   )
 }

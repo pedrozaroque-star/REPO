@@ -5,10 +5,11 @@
  * Replicates the executive financial grid of Restaurant365 (R365).
  * 
  * @businessRules
- * - Shows all 15 active stores in parallel columns with a Consolidated Total column.
+ * - Shows active stores within the user's RBAC scope (`chain`, supervisor `zone`, or `store`) plus Consolidated Total.
  * - Allows switching between:
  *   * Store View: Shows food cost with La Bodega transfer price/markup to evaluate store discipline.
- *   * Corporate View: Eliminates internal Bodega markup (~10%) to reflect true corporate profit without double-counting.
+ *   * Corporate View (Decision #4): Applies the real differentiated Bodega ratio (`~0.833×` meats / `0.90×` other Bodega food / `1.00×` external packaging) to reflect true corporate profit without double-counting.
+ * - Uses strict US date inputs (`MM/DD/YYYY`) via `UsDateInput` and surfaces a discrete banner whenever Food Cost or Packaging cache coverage is partial/estimated.
  * - Tab 1: Interactive Side-by-Side P&L Matrix with collapsible financial categories.
  * - Tab 2: Fixed OpEx and Shared Brand Expense (Meta Ads) manager with automatic store proration.
  * - Exports report to CSV and supports publication-grade printing.
@@ -19,19 +20,22 @@
  * 
  * @notes
  * - Built to satisfy the exact requirements expressed by Erick Velazquez in the R365 meeting.
+ * - [2026-12-02] Replaced native `<input type="date">` with `UsDateInput` (`MM/DD/YYYY`), added discrete partial-cache coverage warning banner, updated Corporate View labels for differentiated Bodega ratio (Decision #4), and aligned footer/icons with native light SM TEG design.
  */
 
 'use client'
 
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useState, useEffect } from 'react'
 import {
-  BarChart3, RefreshCw, Download, Printer, Settings, Eye, CheckCircle2,
+  BarChart3, RefreshCw, Download, Printer, Settings, Eye,
   AlertTriangle, ChevronDown, ChevronRight, Store, DollarSign, TrendingUp,
-  Percent, ArrowUpDown, Shield, Building, Trash2, Plus, Info, Sparkles
+  Building, Trash2, Plus, Info
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import UsDateInput from '@/components/ui/UsDateInput'
+import { formatIsoToUsDate } from '@/lib/us-date-format'
 import {
   getBusinessDateLA,
   getMondayIso,
@@ -59,6 +63,13 @@ interface StoreSummary {
   employee_benefits: number
   employee_benefits_pct: number
   food_cost_estimated?: boolean
+  food_cost_partial?: boolean
+  food_cost_covered_days?: number
+  sales_days_count?: number
+  packaging_cost_estimated?: boolean
+  packaging_cost_partial?: boolean
+  packaging_cost_covered_days?: number
+  corporate_food_ratio?: number
   labor_estimated?: boolean
   gross_profit: number
   gross_profit_pct: number
@@ -85,7 +96,16 @@ interface ConsolidatedData {
   startDate: string
   endDate: string
   daysCount: number
+  totalDays?: number
   bodegaMode: 'store' | 'corporate'
+  accessScope?: 'chain' | 'zone' | 'store'
+  foodCostPartial?: boolean
+  foodCostEstimated?: boolean
+  foodCostCoveredDays?: number
+  packagingCostPartial?: boolean
+  packagingCostEstimated?: boolean
+  packagingCostCoveredDays?: number
+  corporateFoodRatio?: number
   stores: StoreSummary[]
   consolidated: StoreSummary
   sharedExpenses: any[]
@@ -427,21 +447,39 @@ export default function PnLPage() {
                 </button>
               ))}
 
-              {/* Date pickers for custom */}
+              {/* Date pickers for custom (strict US MM/DD/YYYY via UsDateInput) */}
               <div className="flex items-center gap-1.5 ml-2">
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={e => { setPeriod('custom'); setStartDate(e.target.value); }}
-                  className="px-2 py-1 text-xs border rounded bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-mono"
-                />
+                <div className="w-[138px]">
+                  <UsDateInput
+                    value={startDate}
+                    maxDate={endDate || getBusinessDateLA()}
+                    onChange={(iso) => {
+                      if (!iso) return
+                      setPeriod('custom')
+                      setStartDate(iso)
+                      if (endDate && iso > endDate) setEndDate(iso)
+                    }}
+                    ariaLabel={t('pnl.date_start_aria')}
+                    inputClassName="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-2.5 pr-8 py-1.5 text-base sm:text-xs font-semibold text-slate-800 dark:text-slate-100"
+                  />
+                </div>
                 <span className="text-slate-400 text-xs">→</span>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={e => { setPeriod('custom'); setEndDate(e.target.value); }}
-                  className="px-2 py-1 text-xs border rounded bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-700 font-mono"
-                />
+                <div className="w-[138px]">
+                  <UsDateInput
+                    value={endDate}
+                    minDate={startDate}
+                    maxDate={getBusinessDateLA()}
+                    onChange={(iso) => {
+                      if (!iso) return
+                      setPeriod('custom')
+                      setEndDate(iso)
+                      if (startDate && iso < startDate) setStartDate(iso)
+                    }}
+                    ariaLabel={t('pnl.date_end_aria')}
+                    popoverAlign="right"
+                    inputClassName="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-2.5 pr-8 py-1.5 text-base sm:text-xs font-semibold text-slate-800 dark:text-slate-100"
+                  />
+                </div>
               </div>
             </div>
 
@@ -457,7 +495,7 @@ export default function PnLPage() {
                 }`}
               >
                 <Store className="w-3.5 h-3.5" />
-                <span>{t('pnl.store_view') || '🏪 Vista Tiendas'}</span>
+                <span>{t('pnl.store_view')}</span>
               </button>
               <button
                 type="button"
@@ -469,34 +507,61 @@ export default function PnLPage() {
                 }`}
               >
                 <Building className="w-3.5 h-3.5" />
-                <span>{t('pnl.corp_view') || '🏢 Vista Corporativa'}</span>
+                <span>{t('pnl.corp_view')}</span>
               </button>
             </div>
           </div>
 
           {/* Mode explanation banner */}
-          <div className={`mb-6 p-3 rounded-xl border text-xs flex items-center gap-2.5 ${
+          <div className={`mb-4 p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
             bodegaMode === 'corporate'
               ? 'bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/50 text-amber-900 dark:text-amber-200'
               : 'bg-blue-50 dark:bg-blue-950/20 border-blue-200 dark:border-blue-800/50 text-blue-900 dark:text-blue-200'
           }`}>
-            <Info className="w-4 h-4 flex-shrink-0" />
-            <span>
-              {bodegaMode === 'corporate'
-                ? (t('pnl.corp_view_desc') || 'Vista Corporativa activa: Se eliminó el margen interno (~10%) de La Bodega para reflejar la utilidad consolidada real de Roberto Velázquez sin duplicidad de ingresos.')
-                : (t('pnl.store_view_desc') || 'Vista Tiendas activa: Los insumos de carne y salsas se muestran al precio de transferencia que cobra La Bodega para evaluar con rigor la disciplina operativa de cada gerente.')}
-            </span>
+            <Info className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div>{bodegaMode === 'corporate' ? t('pnl.corp_view_desc') : t('pnl.store_view_desc')}</div>
+              {bodegaMode === 'corporate' && (
+                <div className="text-[11px] font-semibold opacity-90">
+                  {t('pnl.corp_ratio_detail')}
+                  {data?.corporateFoodRatio ? ` · ${(data.corporateFoodRatio * 100).toFixed(1)}% (${data.corporateFoodRatio.toFixed(3)}×)` : ''}
+                </div>
+              )}
+            </div>
           </div>
+
+          {/* Discrete partial cache / estimation coverage notice */}
+          {data && (data.foodCostPartial || data.foodCostEstimated || data.packagingCostPartial || data.packagingCostEstimated) && (
+            <div className="mb-6 px-3.5 py-2.5 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/25 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div>
+                <span className="font-bold">{t('pnl.partial_cache_notice_title')}: </span>
+                <span>
+                  {t('pnl.partial_cache_notice_desc')
+                    .replace(
+                      '{covered}',
+                      String(
+                        Math.min(
+                          data.foodCostCoveredDays ?? 0,
+                          data.packagingCostCoveredDays ?? (data.totalDays ?? data.daysCount)
+                        )
+                      )
+                    )
+                    .replace('{total}', String(data.totalDays ?? data.daysCount))}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Top KPI Cards */}
           {data && (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-xl shadow-sm">
-                <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">{t('pnl.kpi_net_sales') || 'Ventas Netas Cadena'}</span>
+                <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">{t('pnl.kpi_net_sales')}</span>
                 <span className="text-xl md:text-2xl font-black text-slate-900 dark:text-white font-mono">
                   {formatCurrency(data.consolidated.net_sales)}
                 </span>
-                <span className="text-[10px] text-slate-400 block mt-0.5">15 Tiendas ({data.daysCount} días)</span>
+                <span className="text-[10px] text-slate-400 block mt-0.5">{data.stores.length} {language === 'en' ? 'Stores' : 'Tiendas'} ({data.daysCount} {language === 'en' ? 'days' : 'días'})</span>
               </div>
 
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-xl shadow-sm">
@@ -784,12 +849,32 @@ export default function PnLPage() {
                           </td>
                           {data.stores.map(s => (
                             <td key={s.id} className="p-2.5 text-right font-mono tabular-nums text-sky-700 dark:text-sky-300 border-r border-slate-200 dark:border-slate-700/60">
-                              <div>{formatCurrency(s.packaging_cost ?? 0)}</div>
+                              <div className="flex items-center justify-end gap-1">
+                                {s.packaging_cost_estimated && (
+                                  <span
+                                    title={t('pnl.estimated_tooltip')}
+                                    className="px-1 py-0.2 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 border border-amber-300 dark:border-amber-700"
+                                  >
+                                    {t('pnl.estimated_badge')}
+                                  </span>
+                                )}
+                                <span>{formatCurrency(s.packaging_cost ?? 0)}</span>
+                              </div>
                               <div className="text-[10px] opacity-80">{formatPct(s.packaging_cost_pct ?? 0)}</div>
                             </td>
                           ))}
                           <td className="p-2.5 text-right font-mono tabular-nums font-bold text-sky-700 dark:text-sky-300 bg-amber-500/5 border-l-2 border-amber-500">
-                            <div>{formatCurrency(data.consolidated.packaging_cost ?? 0)}</div>
+                            <div className="flex items-center justify-end gap-1">
+                              {data.consolidated.packaging_cost_estimated && (
+                                <span
+                                  title={t('pnl.estimated_tooltip')}
+                                  className="px-1 py-0.2 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 border border-amber-300 dark:border-amber-700"
+                                >
+                                  {t('pnl.estimated_badge')}
+                                </span>
+                              )}
+                              <span>{formatCurrency(data.consolidated.packaging_cost ?? 0)}</span>
+                            </div>
                             <div className="text-[10px] opacity-80">{formatPct(data.consolidated.packaging_cost_pct ?? 0)}</div>
                           </td>
                         </tr>
@@ -948,16 +1033,16 @@ export default function PnLPage() {
                     {/* SECTION 6: CORPORATE OVERHEAD (META ADS) */}
                     <tr className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50/50 dark:hover:bg-slate-800/20">
                       <td className="p-2.5 sticky left-0 z-10 bg-white dark:bg-slate-900 font-medium text-slate-600 dark:text-slate-400 border-r border-slate-200 dark:border-slate-700 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-purple-500" />
+                        <TrendingUp className="w-3.5 h-3.5 text-slate-500" />
                         <span>{t('pnl.corporate_overhead') || 'Corporate Overhead (Meta Ads)'}</span>
                       </td>
                       {data.stores.map(s => (
-                        <td key={s.id} className="p-2.5 text-right font-mono tabular-nums border-r border-slate-200 dark:border-slate-700/60 text-purple-700 dark:text-purple-300">
+                        <td key={s.id} className="p-2.5 text-right font-mono tabular-nums border-r border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-300">
                           <div>{formatCurrency(s.corporate_overhead)}</div>
                           <div className="text-[10px] opacity-70">{formatPct(s.corporate_overhead_pct)}</div>
                         </td>
                       ))}
-                      <td className="p-2.5 text-right font-mono tabular-nums font-bold bg-amber-500/5 border-l-2 border-amber-500 text-purple-700 dark:text-purple-300">
+                      <td className="p-2.5 text-right font-mono tabular-nums font-bold bg-amber-500/5 border-l-2 border-amber-500 text-slate-700 dark:text-slate-300">
                         <div>{formatCurrency(data.consolidated.corporate_overhead)}</div>
                         <div className="text-[10px] opacity-70">{formatPct(data.consolidated.corporate_overhead_pct)}</div>
                       </td>
@@ -983,19 +1068,19 @@ export default function PnLPage() {
                     </tr>
 
                     {/* SECTION 8: FINAL NET PROFIT */}
-                    <tr className="bg-slate-900 text-white font-black border-t-2 border-slate-700">
-                      <td className="p-3 sticky left-0 z-10 bg-slate-900 text-white uppercase tracking-wider border-r border-slate-700">
+                    <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white font-black border-t-2 border-slate-300 dark:border-slate-700">
+                      <td className="p-3 sticky left-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white uppercase tracking-wider border-r border-slate-300 dark:border-slate-700">
                         {t('pnl.net_profit') || 'Utilidad Neta Final'}
                       </td>
                       {data.stores.map(s => (
-                        <td key={s.id} className="p-3 text-right font-mono tabular-nums border-r border-slate-800">
-                          <div className={`text-sm ${s.net_profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        <td key={s.id} className="p-3 text-right font-mono tabular-nums border-r border-slate-200 dark:border-slate-700/80">
+                          <div className={`text-sm ${s.net_profit >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                             {formatCurrency(s.net_profit)}
                           </div>
-                          <div className="text-xs font-normal opacity-80">{formatPct(s.net_profit_pct)}</div>
+                          <div className="text-xs font-normal text-slate-500 dark:text-slate-400">{formatPct(s.net_profit_pct)}</div>
                         </td>
                       ))}
-                      <td className="p-3 text-right font-mono tabular-nums font-black bg-amber-500 text-slate-950 border-l-2 border-amber-600">
+                      <td className="p-3 text-right font-mono tabular-nums font-black bg-amber-100 dark:bg-amber-900/40 text-slate-900 dark:text-amber-100 border-l-2 border-amber-500">
                         <div className="text-base">{formatCurrency(data.consolidated.net_profit)}</div>
                         <div className="text-xs font-black">{formatPct(data.consolidated.net_profit_pct)}</div>
                       </td>
@@ -1014,7 +1099,7 @@ export default function PnLPage() {
           {/* Card 1: Add Shared Brand Expense (Meta Ads) */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
             <h2 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-2 mb-2">
-              <Sparkles className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+              <DollarSign className="w-5 h-5 text-red-600 dark:text-red-400" />
               <span>{t('pnl.add_shared_expense') || 'Agregar Gasto Compartido (Meta Ads / Corporativo)'}</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mb-6">
@@ -1114,7 +1199,9 @@ export default function PnLPage() {
                           </td>
                           <td className="p-3 text-right font-mono font-black">{formatCurrency(sh.amount)}</td>
                           <td className="p-3">{sh.allocation_method === 'sales_weighted' ? 'Proporcional Ventas' : 'Partes Iguales'}</td>
-                          <td className="p-3 text-slate-400">{sh.period_start} a {sh.period_end}</td>
+                          <td className="p-3 text-slate-400 tabular-nums">
+                            {formatIsoToUsDate(sh.period_start) || sh.period_start} – {formatIsoToUsDate(sh.period_end) || sh.period_end}
+                          </td>
                           <td className="p-3 text-center">
                             <button
                               onClick={() => handleDeleteSharedExpense(sh.id)}
@@ -1214,12 +1301,14 @@ export default function PnLPage() {
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
                 <span className="text-slate-500">
-                  {t('pnl.food_cost')} ({bodegaMode === 'corporate' ? '0.90x Corp' : 'Store'}){selectedStoreDetail.food_cost_estimated ? ' [Est.]' : ''}:
+                  {t('pnl.food_cost')} ({bodegaMode === 'corporate'
+                    ? `${(selectedStoreDetail.corporate_food_ratio ?? data?.corporateFoodRatio ?? 0.858).toFixed(3)}× ${t('pnl.corp_label_short')}`
+                    : t('pnl.store_label_short')}){selectedStoreDetail.food_cost_estimated ? ` [${t('pnl.estimated_badge')}]` : ''}:
                 </span>
                 <span className="font-mono font-bold text-amber-600">{formatCurrency(selectedStoreDetail.food_cost)} ({formatPct(selectedStoreDetail.food_cost_pct)})</span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                <span className="text-slate-500">{t('pnl.labor_wages')}{selectedStoreDetail.labor_estimated ? ' [Est.]' : ''}:</span>
+                <span className="text-slate-500">{t('pnl.labor_wages')}{selectedStoreDetail.labor_estimated ? ` [${t('pnl.estimated_badge')}]` : ''}:</span>
                 <span className="font-mono font-bold">{formatCurrency(selectedStoreDetail.labor_wages)} ({formatPct(selectedStoreDetail.labor_wages_pct)})</span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800 bg-amber-500/10 p-2 rounded">
@@ -1227,7 +1316,7 @@ export default function PnLPage() {
                 <span className="font-mono font-black text-amber-900 dark:text-amber-200">{formatCurrency(selectedStoreDetail.total_prime_cost)} ({formatPct(selectedStoreDetail.prime_cost_pct)})</span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                <span className="text-sky-600 dark:text-sky-400">{t('pnl.packaging_cost')}:</span>
+                <span className="text-sky-600 dark:text-sky-400">{t('pnl.packaging_cost')}{selectedStoreDetail.packaging_cost_estimated ? ` [${t('pnl.estimated_badge')}]` : ''}:</span>
                 <span className="font-mono font-bold text-sky-600 dark:text-sky-400">{formatCurrency(selectedStoreDetail.packaging_cost ?? 0)} ({formatPct(selectedStoreDetail.packaging_cost_pct ?? 0)})</span>
               </div>
               <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">

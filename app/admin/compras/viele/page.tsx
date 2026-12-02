@@ -45,6 +45,7 @@
  *   4. Manejo de éxito parcial (HTTP 207): descuento inmediato de sodas confirmadas para reintentos seguros.
  * - [2026-09-27] ADAPTACIÓN RESPONSIVA: Refactorización de modales de confirmación y éxito con max-h-[92vh], flex flex-col, sticky footer y scroll interno para pantallas de computadoras compactas (1366x768).
  * - [2026-09-27] CAPTURA LIMPIA DE SOBRANTES: En nueva captura, sobrante inicia en blanco (sin placeholder '0'), sugerido en 0 y pedido final en 0. Evita resta automática contra PAR y mantiene totales en 0 hasta que el usuario capture sobrantes, eliminando ruido visual.
+ * - [2026-12-02] CONSERVACIÓN DE SOBRANTES CON PEDIDO 0 & FECHA US: `handleSaveDraft` y `handleConfirmLiveSubmit` ahora incluyen líneas con sobrante capturado aunque `finalOrder === 0` (`leftoverCaptured: true`) para trazabilidad telescópica en `viele_order_items`; selector nativo de fecha de entrega migrado a `UsDateInput` (`MM/DD/YYYY`).
  * - [2026-09-28] CUSTOMER PO EN BLANCO: Representante de Viele & Sons informó que 'AFV' en Customer PO causa conflicto. Se eliminó el fallback 'AFV' de: estado inicial UI, handler del servidor, y formulario de checkout del portal. El campo ahora se envía vacío por defecto.
  */
 
@@ -58,6 +59,7 @@ import { useLanguage } from '@/lib/i18n';
 import { VIELE_PUBLIC_STORES, matchStoreIdWithScope, formatUsDate, formatUsFullDate, formatCurrency, formatNumber } from '@/lib/viele-stores-public';
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
 import { isVieleSoda } from '@/lib/viele-catalog-data';
+import UsDateInput from '@/components/ui/UsDateInput';
 import { 
   Printer, 
   Save, 
@@ -639,20 +641,24 @@ function VieleOrderContent() {
     try {
       const activeCatalogCodes = new Set(catalog.map(c => c.item_code));
       const itemsToSubmit = Object.values(orderRows)
-        .filter(r => r.finalOrder > 0 && activeCatalogCodes.has(r.item.item_code))
-        .map(r => ({
-          itemCode: r.item.item_code,
-          description: r.item.description,
-          uom: r.item.uom,
-          unitPrice: r.item.unit_price,
-          parQuantity: r.par,
-          leftoverQuantity: parseFloat(r.leftover) || 0,
-          orderQuantity: Math.round(r.finalOrder),
-          isSoda: r.item.is_soda || isVieleSoda(r.item.item_code)
-        }));
+        .filter(r => activeCatalogCodes.has(r.item.item_code) && (r.finalOrder > 0 || r.leftover.trim() !== ''))
+        .map(r => {
+          const hasLeftover = r.leftover.trim() !== '';
+          return {
+            itemCode: r.item.item_code,
+            description: r.item.description,
+            uom: r.item.uom,
+            unitPrice: r.item.unit_price,
+            parQuantity: r.par,
+            leftoverQuantity: hasLeftover ? Math.max(0, parseFloat(r.leftover) || 0) : 0,
+            leftoverCaptured: hasLeftover,
+            orderQuantity: Math.round(r.finalOrder),
+            isSoda: r.item.is_soda || isVieleSoda(r.item.item_code)
+          };
+        });
 
       if (itemsToSubmit.length === 0) {
-        throw new Error('Debe ordenar al menos un producto válido de la sucursal actual.');
+        throw new Error('Debe capturar al menos un sobrante o un pedido válido de la sucursal actual.');
       }
 
       const res = await fetch('/api/viele/orders', {
@@ -694,19 +700,23 @@ function VieleOrderContent() {
     try {
       const activeCatalogCodes = new Set(catalog.map(c => c.item_code));
       const itemsToSubmit = Object.values(orderRows)
-        .filter(r => r.finalOrder > 0 && activeCatalogCodes.has(r.item.item_code))
-        .map(r => ({
-          itemCode: r.item.item_code,
-          description: r.item.description,
-          uom: r.item.uom,
-          unitPrice: r.item.unit_price,
-          parQuantity: r.par,
-          leftoverQuantity: parseFloat(r.leftover) || 0,
-          orderQuantity: Math.round(r.finalOrder),
-          isSoda: r.item.is_soda || isVieleSoda(r.item.item_code)
-        }));
+        .filter(r => activeCatalogCodes.has(r.item.item_code) && (r.finalOrder > 0 || r.leftover.trim() !== ''))
+        .map(r => {
+          const hasLeftover = r.leftover.trim() !== '';
+          return {
+            itemCode: r.item.item_code,
+            description: r.item.description,
+            uom: r.item.uom,
+            unitPrice: r.item.unit_price,
+            parQuantity: r.par,
+            leftoverQuantity: hasLeftover ? Math.max(0, parseFloat(r.leftover) || 0) : 0,
+            leftoverCaptured: hasLeftover,
+            orderQuantity: Math.round(r.finalOrder),
+            isSoda: r.item.is_soda || isVieleSoda(r.item.item_code)
+          };
+        });
 
-      if (itemsToSubmit.length === 0) {
+      if (!itemsToSubmit.some(i => i.orderQuantity > 0)) {
         throw new Error('Debe ordenar al menos un producto válido de la sucursal actual.');
       }
 
@@ -860,11 +870,12 @@ function VieleOrderContent() {
                 </button>
               )}
             </div>
-            <input
-              type="date"
+            <UsDateInput
               value={shipDate}
-              onChange={(e) => setShipDate(e.target.value)}
-              className={`w-full bg-white border rounded-xl px-3.5 py-2 text-slate-900 font-semibold text-sm focus:outline-none focus:ring-2 shadow-sm ${
+              onChange={(iso) => setShipDate(iso)}
+              required
+              ariaLabel={t('viele.delivery_date')}
+              inputClassName={`w-full bg-white border rounded-xl pl-3.5 pr-9 py-2 text-slate-900 font-semibold text-sm focus:outline-none focus:ring-2 shadow-sm ${
                 isTuesday(shipDate)
                   ? 'border-slate-300 focus:ring-emerald-500'
                   : 'border-amber-400 focus:ring-amber-500 bg-amber-50/20'

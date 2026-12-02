@@ -23,12 +23,16 @@
  *     para mantener consistencia con el cron semanal.
  *   - [2026-11-23] Endurecido `allowCron: false`, `approvedBy` derivado exclusivamente de `auth.user`
  *     (nunca del body del cliente), sincronización en cascada a `viele_items.unit_price` cuando
- *     coincide el SKU, deduplicación contra `trigger_log_inventory_price`, e invalidación LA 7 días (`getBusinessDateLA`).
+ *     coincide el SKU, deduplicación contra `trigger_log_inventory_price`.
+ *   - [2026-12-02] FIX (Oleada 1 + 3): (1) Rechaza con HTTP 400 cuando TODOS los artículos enviados tienen precio `<= $0`
+ *     (sin tocar caché); (2) Usa fecha calendario LA (`getLANowParts().calendarDate`) en `effective_date` para eliminar
+ *     desfase `-1/-2d` antes de las 6:00 AM; (3) Limita invalidación de `food_cost_daily_cache` a `business_date >= todayLA`
+ *     solo cuando hubo actualizaciones reales (nunca borra 7 días cerrados).
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
-import { addDaysIso, getBusinessDateLA } from '@/lib/inventory/food-cost-sales-resolver'
+import { getLANowParts } from '@/lib/inventory/food-cost-sales-resolver'
 
 export const dynamic = 'force-dynamic'
 
@@ -54,7 +58,7 @@ export async function POST(request: NextRequest) {
     const now = new Date()
     const nowIso = now.toISOString()
     const tenSecAgoIso = new Date(now.getTime() - 10_000).toISOString()
-    const todayStr = getBusinessDateLA(now)
+    const todayLA = getLANowParts(now).calendarDate
 
     let updatedCount = 0
     let updatedVieleCount = 0
@@ -216,9 +220,10 @@ export async function POST(request: NextRequest) {
             master_item_id: targetMasterId || null,
             case_price: casePriceNum,
             unit_cost: unitCostNum,
+            // Convención canónica Radar de Precios: previous_unit_cost almacena el precio anterior por CAJA
             previous_unit_cost: realCurrentCasePrice,
             change_percent: changePct,
-            effective_date: todayStr,
+            effective_date: todayLA,
             source_type: sourceType,
             notes: `Aprobado por ${approvedBy} desde Radar de Precios`,
             created_by: approvedBy
@@ -228,19 +233,35 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 4. Invalidar caché de Food Cost de los últimos 7 días laborales LA (6:00 AM rollover)
-    const sevenDaysAgo = addDaysIso(todayStr, -7)
-    await supabase
-      .from('food_cost_daily_cache')
-      .delete()
-      .gte('business_date', sevenDaysAgo)
+    if (updatedCount === 0 && updatedVieleCount === 0 && historyCount === 0 && errors.length > 0) {
+      return NextResponse.json({
+        success: false,
+        error: 'Ningún artículo tenía un precio válido (> $0) para aprobar.',
+        errors,
+      }, { status: 400 })
+    }
+
+    // 4. Invalidar caché de Food Cost únicamente para `business_date >= todayLA` (nunca borrar días cerrados pasados)
+    let cachePurgedFrom: string | null = null
+    if (updatedCount > 0 || updatedVieleCount > 0) {
+      const { error: cacheDelErr } = await supabase
+        .from('food_cost_daily_cache')
+        .delete()
+        .gte('business_date', todayLA)
+
+      if (cacheDelErr) {
+        console.error('[SupplierPricesApproveAPI] ⚠️ Error invalidando food_cost_daily_cache:', cacheDelErr.message)
+      } else {
+        cachePurgedFrom = todayLA
+      }
+    }
 
     return NextResponse.json({
       success: true,
       updatedInventoryItems: updatedCount,
       updatedVieleItems: updatedVieleCount,
       historyRecordsCreated: historyCount,
-      cachePurgedFrom: sevenDaysAgo,
+      cachePurgedFrom,
       errors: errors.length > 0 ? errors : undefined
     })
   } catch (error: any) {

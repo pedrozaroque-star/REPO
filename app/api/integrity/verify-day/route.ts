@@ -10,20 +10,26 @@
  * @dataFlow
  * - Client -> POST /api/integrity/verify-day -> Validate Closed Date -> Read Supabase `sales_daily_cache` -> Toast API (`skipCache: true, readOnly: true`) -> Compare -> Guarded Upsert -> Response.
  * @notes
- * - [2026-11-23] FIX CRÍTICO (5 bugs): (1) Corregido orden invertido pasando `readOnly: true` a `fetchToastData` y leyendo `sales_daily_cache` antes de curar; (2) Bloqueo estricto de hoy, fechas futuras y ayer <6:00 AM LA; (3) Filtro `hasError` + `shouldAllowSalesCacheUpsert` para nunca sobrescribir ventas reales con `$0`; (4) Preservación de `labor_cost`/`labor_hours`/`hourly_labor` válidos ante fallo/timeout de Toast Labor API y de `hourly_tickets` si llega vacío; (5) Validación estricta de `healError`, invalidación en cascada de `food_cost_daily_cache` para `business_date` curado y auth fail-closed `admin`/`supervisor`/`CRON_SECRET`.
+ * - [2026-11-23] FIX CRÍTICO (5 bugs): (1) Corregido orden invertido pasando `readOnly: true` a `fetchToastData` y leyendo `sales_daily_cache` antes de curar; (2) Bloqueo estricto de hoy, fechas futuras y ayer <6:00 AM LA; (3) Filtro `hasError` + `shouldAllowSalesCacheUpsert` para nunca sobrescribir ventas reales con `$0`; (4) Preservación de `labor_cost`/`labor_hours`/`hourly_labor` válidos ante fallo/timeout de Toast Labor API y de `hourly_tickets` si llega vacío; (5) Validación estricta de `healError`, y auth fail-closed `admin`/`supervisor`/`CRON_SECRET`.
+ * - [2026-12-02] FIX CRÍTICO (Oleada 1 + Protección DB): (1) Reemplazado `SELECT *` en `sales_daily_cache` por proyección escalar estricta (`hourly_tickets`/`hourly_labor` JSONB solo se consultan puntualmente si alguna sucursal a curar requiere preservar curvas cacheadas); (2) Eliminado el `DELETE` destructivo sobre `food_cost_daily_cache` que dejaba 0 filas huérfanas (incluyendo curaciones exclusivas de labor): ahora solo actúa cuando `net_sales` cambió realmente (`> $0.50` o faltaba), actualizando `net_sales`/`cost_percentage`/`packaging_percentage` atómicamente in-place primero y disparando recálculo no destructivo vía `foodCostGet` (UPSERT).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { fetchToastData } from '@/lib/toast-api'
-import { getServerUser, getCronSecret, safeTimingEqual } from '@/lib/auth-server'
+import { buildInternalCronAuthHeaders, getServerUser, getCronSecret, safeTimingEqual } from '@/lib/auth-server'
 import {
+    calculateSafeFoodCostPct,
+    calculateSafePackagingCostPct,
     getBusinessDateLA,
     isValidIsoDate,
+    resolveCachedFoodCostDollars,
     shouldAllowSalesCacheUpsert,
 } from '@/lib/inventory/food-cost-sales-resolver'
+import { GET as foodCostGet } from '@/app/api/inventory/food-cost/route'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 120
 
 const VERIFY_ALLOWED_ROLES = ['admin', 'administrador', 'supervisor']
 
@@ -76,11 +82,11 @@ export async function POST(req: NextRequest) {
 
         console.log(`🕵️ [INTEGRITY] Verifying integrity for closed date ${date} (Stores: ${storeIds})...`)
 
-        // 2. Fetch CACHED Data FIRST (before calling Toast, preventing inverted-order race)
+        // 2. Fetch CACHED Data FIRST using scalar projection ONLY (no JSONB hourly_data/hourly_tickets/hourly_labor)
         const supabase = await getSupabaseAdminClient()
         let cacheQuery = supabase
             .from('sales_daily_cache')
-            .select('*')
+            .select('store_id, store_name, net_sales, gross_sales, labor_cost, labor_hours, order_count')
             .eq('business_date', date)
 
         if (storeIds !== 'all') {
@@ -122,7 +128,15 @@ export async function POST(req: NextRequest) {
 
         // 4. Compare & Build Guarded Heal Payloads
         const fixedStores: string[] = []
-        const toHealPayloads: any[] = []
+        const salesChangedByStore = new Map<string, number>()
+        const pendingHeals: Array<{
+            liveRow: any
+            cached: any
+            preserveCachedLabor: boolean
+            effectiveLaborCost: number
+            effectiveLaborHours: number
+            needsJsonbFallback: boolean
+        }> = []
 
         for (const liveRow of healthyLiveRows) {
             const cached = cacheMap.get(liveRow.storeId)
@@ -142,47 +156,94 @@ export async function POST(req: NextRequest) {
 
             const effectiveLaborCost = preserveCachedLabor ? cachedLaborCost : Number(liveRow.laborCost || 0)
             const effectiveLaborHours = preserveCachedLabor ? Number(cached?.labor_hours || 0) : Number(liveRow.totalHours || 0)
-            const effectiveHourlyLabor = preserveCachedLabor
-                ? (cached?.hourly_labor || {})
-                : (liveRow.hourlyLabor && Object.keys(liveRow.hourlyLabor).length > 0 ? liveRow.hourlyLabor : (cached?.hourly_labor || {}))
-            const effectiveHourlyTickets =
-                liveRow.hourlyTickets && Object.keys(liveRow.hourlyTickets).length > 0
-                    ? liveRow.hourlyTickets
-                    : (cached?.hourly_tickets || {})
 
             const salesDiff = Math.abs((liveRow.netSales || 0) - Number(cached?.net_sales || 0))
             const laborDiff = Math.abs(effectiveLaborCost - cachedLaborCost)
 
             if (!cached || salesDiff > 5.00 || laborDiff > 5.00) {
                 console.warn(`⚠️ [INTEGRITY] Discrepancy found for ${liveRow.storeName}: Sales diff $${salesDiff.toFixed(2)}, Labor diff $${laborDiff.toFixed(2)}`)
+                const hasLiveHourlyLabor = Boolean(liveRow.hourlyLabor && Object.keys(liveRow.hourlyLabor).length > 0)
+                const hasLiveHourlyTickets = Boolean(liveRow.hourlyTickets && Object.keys(liveRow.hourlyTickets).length > 0)
+                const needsJsonbFallback = Boolean(cached) && (preserveCachedLabor || !hasLiveHourlyLabor || !hasLiveHourlyTickets)
 
-                toHealPayloads.push({
-                    business_date: date,
-                    store_id: liveRow.storeId,
-                    store_name: liveRow.storeName,
-                    net_sales: liveRow.netSales,
-                    gross_sales: liveRow.grossSales,
-                    discounts: liveRow.discounts,
-                    tips: liveRow.tips,
-                    taxes: liveRow.taxes,
-                    service_charges: liveRow.serviceCharges,
-                    order_count: liveRow.orderCount,
-                    guest_count: liveRow.guestCount,
-                    labor_hours: effectiveLaborHours,
-                    labor_cost: effectiveLaborCost,
-                    uber_sales: liveRow.uberSales || 0,
-                    doordash_sales: liveRow.doordashSales || 0,
-                    grubhub_sales: liveRow.grubhubSales || 0,
-                    ebt_count: liveRow.ebtCount || 0,
-                    ebt_amount: liveRow.ebtAmount || 0,
-                    hourly_data: liveRow.hourlySales || {},
-                    hourly_tickets: effectiveHourlyTickets,
-                    hourly_labor: effectiveHourlyLabor,
-                    updated_at: new Date().toISOString(),
+                pendingHeals.push({
+                    liveRow,
+                    cached,
+                    preserveCachedLabor,
+                    effectiveLaborCost,
+                    effectiveLaborHours,
+                    needsJsonbFallback,
                 })
                 fixedStores.push(liveRow.storeName)
+
+                // Track ONLY stores where net_sales genuinely changed (> $0.50) or was missing
+                if (!cached || salesDiff > 0.50) {
+                    salesChangedByStore.set(liveRow.storeId, Number(liveRow.netSales || 0))
+                }
             }
         }
+
+        // Targeted JSONB fallback ONLY for healed stores missing live hourly curves (never on healthy path)
+        const jsonbFallbackMap = new Map<string, { hourly_tickets?: any; hourly_labor?: any }>()
+        const storesNeedingJsonbFallback = pendingHeals
+            .filter((item) => item.needsJsonbFallback)
+            .map((item) => item.liveRow.storeId)
+
+        if (storesNeedingJsonbFallback.length > 0) {
+            const { data: fallbackRows, error: fallbackErr } = await supabase
+                .from('sales_daily_cache')
+                .select('store_id, hourly_tickets, hourly_labor')
+                .eq('business_date', date)
+                .in('store_id', storesNeedingJsonbFallback)
+
+            if (fallbackErr) {
+                console.warn('[INTEGRITY] Failed to load fallback hourly curves:', fallbackErr.message)
+            } else {
+                for (const r of fallbackRows || []) {
+                    jsonbFallbackMap.set(r.store_id, {
+                        hourly_tickets: r.hourly_tickets,
+                        hourly_labor: r.hourly_labor,
+                    })
+                }
+            }
+        }
+
+        const nowIso = new Date().toISOString()
+        const toHealPayloads = pendingHeals.map(({ liveRow, preserveCachedLabor, effectiveLaborCost, effectiveLaborHours }) => {
+            const cachedJsonb = jsonbFallbackMap.get(liveRow.storeId)
+            const effectiveHourlyLabor = preserveCachedLabor
+                ? (cachedJsonb?.hourly_labor || {})
+                : (liveRow.hourlyLabor && Object.keys(liveRow.hourlyLabor).length > 0 ? liveRow.hourlyLabor : (cachedJsonb?.hourly_labor || {}))
+            const effectiveHourlyTickets =
+                liveRow.hourlyTickets && Object.keys(liveRow.hourlyTickets).length > 0
+                    ? liveRow.hourlyTickets
+                    : (cachedJsonb?.hourly_tickets || {})
+
+            return {
+                business_date: date,
+                store_id: liveRow.storeId,
+                store_name: liveRow.storeName,
+                net_sales: liveRow.netSales,
+                gross_sales: liveRow.grossSales,
+                discounts: liveRow.discounts,
+                tips: liveRow.tips,
+                taxes: liveRow.taxes,
+                service_charges: liveRow.serviceCharges,
+                order_count: liveRow.orderCount,
+                guest_count: liveRow.guestCount,
+                labor_hours: effectiveLaborHours,
+                labor_cost: effectiveLaborCost,
+                uber_sales: liveRow.uberSales || 0,
+                doordash_sales: liveRow.doordashSales || 0,
+                grubhub_sales: liveRow.grubhubSales || 0,
+                ebt_count: liveRow.ebtCount || 0,
+                ebt_amount: liveRow.ebtAmount || 0,
+                hourly_data: liveRow.hourlySales || {},
+                hourly_tickets: effectiveHourlyTickets,
+                hourly_labor: effectiveHourlyLabor,
+                updated_at: nowIso,
+            }
+        })
 
         if (toHealPayloads.length > 0) {
             const { error: healError } = await supabase
@@ -197,16 +258,60 @@ export async function POST(req: NextRequest) {
                 )
             }
 
-            // Invalidate food_cost_daily_cache for this date so Food Cost % & Packaging % recompute against healed Net Sales
-            const { error: fcInvalidateError } = await supabase
-                .from('food_cost_daily_cache')
-                .delete()
-                .eq('business_date', date)
+            // NEVER wipe food_cost_daily_cache to 0 orphan rows!
+            // Only act if net_sales actually changed (> $0.50); labor-only heals leave food_cost_daily_cache untouched.
+            if (salesChangedByStore.size > 0) {
+                const changedStoreIds = Array.from(salesChangedByStore.keys())
+                try {
+                    // Phase 1: Atomic in-place net_sales / % update so food_cost_daily_cache is never left empty
+                    const { data: existingFcRows, error: fcReadErr } = await supabase
+                        .from('food_cost_daily_cache')
+                        .select('store_id, total_cost, food_cost, packaging_cost, net_sales')
+                        .eq('business_date', date)
+                        .in('store_id', changedStoreIds)
 
-            if (fcInvalidateError) {
-                console.warn(`⚠️ [INTEGRITY] Failed to invalidate food_cost_daily_cache for ${date}:`, fcInvalidateError.message)
+                    if (fcReadErr) {
+                        console.warn(`⚠️ [INTEGRITY] Failed to read food_cost_daily_cache for ${date}:`, fcReadErr.message)
+                    } else if (existingFcRows && existingFcRows.length > 0) {
+                        for (const fcRow of existingFcRows) {
+                            const healedSales = salesChangedByStore.get(fcRow.store_id)
+                            if (healedSales === undefined || healedSales <= 0) continue
+                            const effectiveFoodCost = resolveCachedFoodCostDollars(fcRow)
+                            const packagingCost = Number(fcRow.packaging_cost || 0)
+                            const { error: fcUpdErr } = await supabase
+                                .from('food_cost_daily_cache')
+                                .update({
+                                    net_sales: Number(healedSales.toFixed(2)),
+                                    cost_percentage: calculateSafeFoodCostPct(effectiveFoodCost, healedSales),
+                                    packaging_percentage: calculateSafePackagingCostPct(packagingCost, healedSales),
+                                    updated_at: nowIso,
+                                })
+                                .eq('business_date', date)
+                                .eq('store_id', fcRow.store_id)
+                            if (fcUpdErr) {
+                                console.warn(`⚠️ [INTEGRITY] Atomic net_sales update failed for ${fcRow.store_id} (${date}):`, fcUpdErr.message)
+                            }
+                        }
+                        console.log(`🔄 [INTEGRITY] Updated food_cost_daily_cache net_sales in-place for ${existingFcRows.length} store(s) on ${date}`)
+                    }
+
+                    // Phase 2: Trigger non-destructive in-process recalculation (UPSERT) so food_cost & packaging_cost also refresh cleanly
+                    const recalcReq = new NextRequest(
+                        `http://localhost:3000/api/inventory/food-cost?storeId=all&startDate=${date}&endDate=${date}&bypassCache=1`,
+                        { headers: buildInternalCronAuthHeaders(req) }
+                    )
+                    const recalcRes = await foodCostGet(recalcReq)
+                    if (!recalcRes.ok) {
+                        const errSnippet = await recalcRes.text().catch(() => '')
+                        console.warn(`⚠️ [INTEGRITY] In-process food-cost refresh returned ${recalcRes.status} for ${date}: ${errSnippet.slice(0, 160)}`)
+                    } else {
+                        console.log(`✅ [INTEGRITY] Recalculated and upserted food_cost_daily_cache for ${date} after net_sales heal`)
+                    }
+                } catch (fcSyncErr: any) {
+                    console.warn(`⚠️ [INTEGRITY] Non-fatal food_cost_daily_cache refresh error for ${date}:`, fcSyncErr?.message || fcSyncErr)
+                }
             } else {
-                console.log(`🧹 [INTEGRITY] Invalidated food_cost_daily_cache for healed date ${date}`)
+                console.log(`ℹ️ [INTEGRITY] Labor-only heal for ${date} (net_sales delta <= $0.50); food_cost_daily_cache preserved untouched.`)
             }
         }
 

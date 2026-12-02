@@ -66,6 +66,16 @@
  *   - [2026-12-01] Calibración en báscula digital vía `calcProteinPortionMetrics` / `getProteinScoopSpec`
  *     (`lib/inventory/scoop-weights.ts`): porciones reales, equivalencias en tacos/burritos, `tacoTargetOz`,
  *     `burritoTargetOz` y `comparisonNoteEs/En` usan los pesos objetivos exactos de cada proteína.
+ *   - [2026-12-01] Soporte nativo de aislamiento estricto por zona/tienda (`allowedStoreIds`): cuando se recibe
+ *     un subconjunto autorizado (Supervisores con 3–4 tiendas o Gerentes con 1 tienda), `storesCatalog`,
+ *     `queriedStores`, `selectedStores`, `perStoreBreakdown` y `storeRows` quedan 100% acotados a ese alcance
+ *     sin exponer ni consultar sucursales ajenas (`meta.accessScope: 'chain' | 'zone' | 'store'`).
+ *   - [2026-12-02] Blindaje `ci_small` y paridad de modo Costo Bodega:
+ *     1) Reemplazado `SELECT *` en `inventory_items` y `recipes` por columnas escalares explícitas.
+ *     2) Lookback de `fetchConfirmedStoreTransfers` ampliado a `startDate - 35d` para cubrir el ritmo salsabar (`-28d`).
+ *     3) Expuestos en `kpis` y `storeRows` los porcentajes y eficiencias en modo Bodega (`theoPctOfSalesBodega`,
+ *        `physicalPctOfSalesBodega`, `variancePctOfSalesBodega`, `overallEfficiencyPctBodega`, `allTheoCostBodegaUsd`,
+ *        `allPhysicalCostBodegaUsd`, `allDiffPctBodega`, `allEfficiencyPctBodega`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -282,7 +292,9 @@ export interface ExecutiveStoreComparisonRow {
   meatsDiffRawLbs: number
   meatsDiffPct: number | null
   meatsTheoCostStoreUsd: number
+  meatsTheoCostBodegaUsd: number
   meatsPhysicalCostStoreUsd: number
+  meatsPhysicalCostBodegaUsd: number
   meatsDiffCostStoreUsd: number
   meatsDiffCostBodegaUsd: number
   meatsEquivTacosDiff: number
@@ -290,11 +302,15 @@ export interface ExecutiveStoreComparisonRow {
   allMeasuredItemsCount: number
   negativeItemsCount?: number
   allTheoCostStoreUsd: number
+  allTheoCostBodegaUsd: number
   allPhysicalCostStoreUsd: number
+  allPhysicalCostBodegaUsd: number
   allDiffCostStoreUsd: number
   allDiffCostBodegaUsd: number
   allDiffPct: number | null
+  allDiffPctBodega: number | null
   allEfficiencyPct: number | null
+  allEfficiencyPctBodega: number | null
   status: VarianceHealthStatus
 }
 
@@ -313,6 +329,8 @@ export interface ExecutiveTheoreticalVsPhysicalReport {
     measuredStoresCount: number
     totalActiveStoresCount: number
     statusThresholds: TvfStatusThresholds
+    accessScope?: 'chain' | 'zone' | 'store'
+    allowedStoreCount?: number
   }
   storesCatalog: Array<{ id: number; name: string; code: string }>
   kpis: {
@@ -330,13 +348,17 @@ export interface ExecutiveTheoreticalVsPhysicalReport {
     theoCostStoreUsd: number
     theoCostBodegaUsd: number
     theoPctOfSales: number
+    theoPctOfSalesBodega: number
     physicalCostStoreUsd: number
     physicalCostBodegaUsd: number
     physicalPctOfSales: number
+    physicalPctOfSalesBodega: number
     varianceCostStoreUsd: number
     varianceCostBodegaUsd: number
     variancePctOfSales: number
+    variancePctOfSalesBodega: number
     overallEfficiencyPct: number | null
+    overallEfficiencyPctBodega: number | null
     meatsSummary: {
       theoBags: number
       physicalBags: number
@@ -347,7 +369,9 @@ export interface ExecutiveTheoreticalVsPhysicalReport {
       theoCookedLbs: number
       physicalCookedLbsEquiv: number
       theoCostStoreUsd: number
+      theoCostBodegaUsd: number
       physicalCostStoreUsd: number
+      physicalCostBodegaUsd: number
       diffCostStoreUsd: number
       diffCostBodegaUsd: number
       equivTacos15Oz: number
@@ -577,6 +601,7 @@ function buildUnitLabels(inv: any, isPapelito: boolean, proteinKey: ActiveProtei
 function evaluateHealthStatus(params: {
   hasMeasuredSpan: boolean
   diffPct: number | null
+  diffUnits?: number | null
   isZeroExactMatch?: boolean
   isNegativeConsumption?: boolean
 }): VarianceHealthStatus {
@@ -584,6 +609,7 @@ function evaluateHealthStatus(params: {
     {
       hasMeasuredSpan: params.hasMeasuredSpan,
       diffPct: params.diffPct,
+      diffUnits: params.diffUnits,
       isZeroExactMatch: params.isZeroExactMatch,
       isNegativeConsumption: params.isNegativeConsumption,
     },
@@ -604,10 +630,20 @@ async function getStaticCatalog() {
   if (storesRes.error) throw new Error(storesRes.error.message)
 
   const invItems = await fetchAllPaginated<any>((f, t) =>
-    supabase.from('inventory_items').select('*').order('id').range(f, t)
+    supabase
+      .from('inventory_items')
+      .select(
+        'id, sku, name, unit_type, unit_measure, quantity_per_unit, yield_percent, purchase_unit_cost, is_bodega, order_rounding_rule, excel_reference'
+      )
+      .order('id')
+      .range(f, t)
   )
   const recipes = await fetchAllPaginated<any>((f, t) =>
-    supabase.from('recipes').select('*').order('id').range(f, t)
+    supabase
+      .from('recipes')
+      .select('id, toast_menu_item_guid, inventory_item_id, quantity, unit, type')
+      .order('id')
+      .range(f, t)
   )
   const menuItems = await fetchAllPaginated<any>((f, t) =>
     supabase.from('toast_menu_items').select('guid, name').order('guid').range(f, t)
@@ -678,6 +714,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   endDate: string
   reconcileQb?: boolean
   includeChainBenchmark?: boolean
+  allowedStoreIds?: number[]
 }): Promise<ExecutiveTheoreticalVsPhysicalReport> {
   const supabase = await getSupabaseAdminClient()
   const todayLA = getBusinessDateLA()
@@ -695,12 +732,44 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     { pinSpecialFirst: false }
   )
 
+  const allowedStoreSet = Array.isArray(params.allowedStoreIds)
+    ? new Set<number>(params.allowedStoreIds.map(Number).filter((n) => Number.isFinite(n) && n > 0))
+    : null
+
+  const scopedStores = allowedStoreSet
+    ? allStoresSorted.filter((s) => allowedStoreSet.has(s.id))
+    : allStoresSorted
+
+  if (scopedStores.length === 0) {
+    throw new Error('Acceso denegado: Usuario sin sucursales activas autorizadas.')
+  }
+
+  const accessScope: 'chain' | 'zone' | 'store' = !allowedStoreSet
+    ? 'chain'
+    : scopedStores.length === 1
+      ? 'store'
+      : 'zone'
+
   const cleanStoreParam = (params.rawStoreId || 'all').trim()
-  let selectedStores = allStoresSorted
+  let selectedStores = scopedStores
   let singleStore: (typeof allStoresSorted)[number] | null = null
 
-  if (cleanStoreParam.toLowerCase() !== 'all') {
-    const found = allStoresSorted.find(
+  if (scopedStores.length === 1) {
+    const onlyStore = scopedStores[0]
+    if (cleanStoreParam && cleanStoreParam.toLowerCase() !== 'all') {
+      const matchesOnly =
+        String(onlyStore.id) === cleanStoreParam ||
+        onlyStore.external_id.toLowerCase() === cleanStoreParam.toLowerCase() ||
+        normalize(onlyStore.name) === normalize(cleanStoreParam) ||
+        normalize(onlyStore.rawName) === normalize(cleanStoreParam)
+      if (!matchesOnly) {
+        throw new Error(`Acceso denegado: Sucursal fuera de tu alcance (${cleanStoreParam})`)
+      }
+    }
+    singleStore = onlyStore
+    selectedStores = [onlyStore]
+  } else if (cleanStoreParam.toLowerCase() !== 'all') {
+    const found = scopedStores.find(
       (s) =>
         String(s.id) === cleanStoreParam ||
         s.external_id.toLowerCase() === cleanStoreParam.toLowerCase() ||
@@ -708,7 +777,11 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         normalize(s.rawName) === normalize(cleanStoreParam)
     )
     if (!found) {
-      throw new Error(`Store not found: ${cleanStoreParam}`)
+      throw new Error(
+        allowedStoreSet
+          ? `Acceso denegado: Sucursal fuera de tu alcance (${cleanStoreParam})`
+          : `Store not found: ${cleanStoreParam}`
+      )
     }
     singleStore = found
     selectedStores = [found]
@@ -718,12 +791,13 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const endDate = params.endDate
   const windowDays = Math.max(1, diffCalendarDays(startDate, endDate) + 1)
 
-  // Cuando se consulta una sola tienda por más de 35 días (hasta 65 días) o sin benchmark corporativo,
-  // acotar la consulta exclusivamente a esa tienda para reducir 15× el volumen leído en PostgreSQL.
+  // Cuando se consulta una sola tienda por más de 35 días (hasta 65 días) o sin benchmark comparativo,
+  // acotar la consulta exclusivamente a esa tienda para reducir el volumen leído en PostgreSQL.
+  // Para supervisores (`zone`) y gerentes (`store`), `queriedStores` JAMÁS excede `scopedStores`.
   const queriedStores =
     singleStore && (windowDays > 35 || params.includeChainBenchmark === false)
       ? [singleStore]
-      : allStoresSorted
+      : scopedStores
 
   // Reconciliar facturas QBO con UNA sola llamada global/por-tienda (cero fan-out de 15× en paralelo)
   if (params.reconcileQb !== false && queriedStores.length > 0 && endDate >= addDaysIso(todayLA, -45)) {
@@ -871,7 +945,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const transfers = await fetchConfirmedStoreTransfers({
     supabase,
     storeIds: queriedStoreNumericIds,
-    minDate: anchorLookbackStart,
+    minDate: addDaysIso(startDate, -35),
     maxDate: endDate,
   })
   const transferNetMap = buildStoreItemDateNetTransferMap(transfers, new Set(queriedStoreNumericIds))
@@ -1405,7 +1479,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       meatsTheoRawLbs: number
       meatsPhysicalRawLbs: number
       meatsTheoCostStoreUsd: number
+      meatsTheoCostBodegaUsd: number
       meatsPhysicalCostStoreUsd: number
+      meatsPhysicalCostBodegaUsd: number
       meatsDiffCostStoreUsd: number
       meatsDiffCostBodegaUsd: number
       meatsEquivTacosDiff: number
@@ -1413,7 +1489,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       allMeasuredItemsCount: number
       negativeItemsCount: number
       allTheoCostStoreUsd: number
+      allTheoCostBodegaUsd: number
       allPhysicalCostStoreUsd: number
+      allPhysicalCostBodegaUsd: number
       allDiffCostStoreUsd: number
       allDiffCostBodegaUsd: number
     }
@@ -1438,7 +1516,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       meatsTheoRawLbs: 0,
       meatsPhysicalRawLbs: 0,
       meatsTheoCostStoreUsd: 0,
+      meatsTheoCostBodegaUsd: 0,
       meatsPhysicalCostStoreUsd: 0,
+      meatsPhysicalCostBodegaUsd: 0,
       meatsDiffCostStoreUsd: 0,
       meatsDiffCostBodegaUsd: 0,
       meatsEquivTacosDiff: 0,
@@ -1446,7 +1526,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       allMeasuredItemsCount: 0,
       negativeItemsCount: 0,
       allTheoCostStoreUsd: 0,
+      allTheoCostBodegaUsd: 0,
       allPhysicalCostStoreUsd: 0,
+      allPhysicalCostBodegaUsd: 0,
       allDiffCostStoreUsd: 0,
       allDiffCostBodegaUsd: 0,
     })
@@ -1859,7 +1941,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       const stDiffUnits = physUsed - stSpanTheoUnits
       const stDiffPct = stSpanTheoUnits > 0.05 ? (stDiffUnits / stSpanTheoUnits) * 100 : null
       const stTheoCostStore = stSpanTheoUnits * unitCostStoreUsd
+      const stTheoCostBodega = stSpanTheoUnits * unitCostBodegaUsd
       const stPhysCostStore = physUsed * unitCostStoreUsd
+      const stPhysCostBodega = physUsed * unitCostBodegaUsd
       const stDiffCostStore = stDiffUnits * unitCostStoreUsd
       const stDiffCostBodega = stDiffUnits * unitCostBodegaUsd
 
@@ -1883,6 +1967,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       const stStatus = evaluateHealthStatus({
         hasMeasuredSpan: true,
         diffPct: stDiffPct,
+        diffUnits: stDiffUnits,
         isZeroExactMatch: stSpanTheoUnits <= 0.05 && physUsed <= 0.05,
       })
 
@@ -1916,7 +2001,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       const stMet = storeMetricsMap.get(st.id)!
       stMet.allMeasuredItemsCount += 1
       stMet.allTheoCostStoreUsd += stTheoCostStore
+      stMet.allTheoCostBodegaUsd += stTheoCostBodega
       stMet.allPhysicalCostStoreUsd += stPhysCostStore
+      stMet.allPhysicalCostBodegaUsd += stPhysCostBodega
       stMet.allDiffCostStoreUsd += stDiffCostStore
       stMet.allDiffCostBodegaUsd += stDiffCostBodega
 
@@ -1928,7 +2015,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         stMet.meatsTheoRawLbs += stSpanTheoUnits * bagLbs
         stMet.meatsPhysicalRawLbs += physUsed * bagLbs
         stMet.meatsTheoCostStoreUsd += stTheoCostStore
+        stMet.meatsTheoCostBodegaUsd += stTheoCostBodega
         stMet.meatsPhysicalCostStoreUsd += stPhysCostStore
+        stMet.meatsPhysicalCostBodegaUsd += stPhysCostBodega
         stMet.meatsDiffCostStoreUsd += stDiffCostStore
         stMet.meatsDiffCostBodegaUsd += stDiffCostBodega
         stMet.meatsEquivTacosDiff += stEquivTacosDiff || 0
@@ -2049,6 +2138,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     const rowStatus = evaluateHealthStatus({
       hasMeasuredSpan: hasMeasured,
       diffPct,
+      diffUnits: hasMeasured ? diffUnits : null,
       isZeroExactMatch: selTheoSpanUnits <= 0.05 && selPhysSpanUnits <= 0.05,
       isNegativeConsumption: isRowNegativeOnly,
     })
@@ -2209,6 +2299,13 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         : null
     const allDiffPct = allDiffPctRaw !== null ? round1(allDiffPctRaw) : null
     const allEff = m.allPhysicalCostStoreUsd > 1 ? (m.allTheoCostStoreUsd / m.allPhysicalCostStoreUsd) * 100 : null
+    const allDiffPctBodegaRaw =
+      m.allTheoCostBodegaUsd > 1
+        ? ((m.allPhysicalCostBodegaUsd - m.allTheoCostBodegaUsd) / m.allTheoCostBodegaUsd) * 100
+        : null
+    const allDiffPctBodega = allDiffPctBodegaRaw !== null ? round1(allDiffPctBodegaRaw) : null
+    const allEffBodega =
+      m.allPhysicalCostBodegaUsd > 1 ? (m.allTheoCostBodegaUsd / m.allPhysicalCostBodegaUsd) * 100 : null
 
     const stStatus = evaluateHealthStatus({
       hasMeasuredSpan: hasMeas,
@@ -2236,7 +2333,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       meatsDiffRawLbs: round1(meatsDiffLbs),
       meatsDiffPct: meatsDiffPct !== null ? round1(meatsDiffPct) : null,
       meatsTheoCostStoreUsd: round2(m.meatsTheoCostStoreUsd),
+      meatsTheoCostBodegaUsd: round2(m.meatsTheoCostBodegaUsd),
       meatsPhysicalCostStoreUsd: round2(m.meatsPhysicalCostStoreUsd),
+      meatsPhysicalCostBodegaUsd: round2(m.meatsPhysicalCostBodegaUsd),
       meatsDiffCostStoreUsd: round2(m.meatsDiffCostStoreUsd),
       meatsDiffCostBodegaUsd: round2(m.meatsDiffCostBodegaUsd),
       meatsEquivTacosDiff: Math.round(m.meatsEquivTacosDiff),
@@ -2244,11 +2343,15 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       allMeasuredItemsCount: m.allMeasuredItemsCount,
       negativeItemsCount: m.negativeItemsCount,
       allTheoCostStoreUsd: round2(m.allTheoCostStoreUsd),
+      allTheoCostBodegaUsd: round2(m.allTheoCostBodegaUsd),
       allPhysicalCostStoreUsd: round2(m.allPhysicalCostStoreUsd),
+      allPhysicalCostBodegaUsd: round2(m.allPhysicalCostBodegaUsd),
       allDiffCostStoreUsd: round2(m.allDiffCostStoreUsd),
       allDiffCostBodegaUsd: round2(m.allDiffCostBodegaUsd),
       allDiffPct,
+      allDiffPctBodega,
       allEfficiencyPct: allEff !== null ? round1(allEff) : null,
+      allEfficiencyPctBodega: allEffBodega !== null ? round1(allEffBodega) : null,
       status: stStatus,
     }
   })
@@ -2262,6 +2365,8 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   let matchedSpanSalesUsd = 0
   let matchedTheoCostStoreUsd = 0
   let matchedPhysCostStoreUsd = 0
+  let matchedTheoCostBodegaUsd = 0
+  let matchedPhysCostBodegaUsd = 0
   for (const s of selectedStores) {
     const sm = storeMetricsMap.get(s.id)
     const pSpan = storePrimaryMeatSpan.get(s.id)
@@ -2271,8 +2376,11 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     }
     matchedTheoCostStoreUsd += sm.allTheoCostStoreUsd
     matchedPhysCostStoreUsd += sm.allPhysicalCostStoreUsd
+    matchedTheoCostBodegaUsd += sm.allTheoCostBodegaUsd
+    matchedPhysCostBodegaUsd += sm.allPhysicalCostBodegaUsd
   }
   const matchedVarCostStoreUsd = matchedPhysCostStoreUsd - matchedTheoCostStoreUsd
+  const matchedVarCostBodegaUsd = matchedPhysCostBodegaUsd - matchedTheoCostBodegaUsd
 
   const famGetUnits = (fk: ExecutiveDishFamilyKey) =>
     Math.round(familyAcc.get(fk)?.exactUnitsServed || 0)
@@ -2295,7 +2403,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const meatsTheoCookedLbs = round1(measuredMeats.reduce((a, r) => a + (r.theoCookedLbs || 0), 0))
   const meatsPhysCookedLbs = round1(measuredMeats.reduce((a, r) => a + (r.physicalCookedLbsEquiv || 0), 0))
   const meatsTheoCostStore = round2(measuredMeats.reduce((a, r) => a + r.theoCostStoreUsd, 0))
+  const meatsTheoCostBodega = round2(measuredMeats.reduce((a, r) => a + r.theoCostBodegaUsd, 0))
   const meatsPhysCostStore = round2(measuredMeats.reduce((a, r) => a + r.physicalCostStoreUsd, 0))
+  const meatsPhysCostBodega = round2(measuredMeats.reduce((a, r) => a + r.physicalCostBodegaUsd, 0))
   const meatsDiffCostStore = round2(meatsPhysCostStore - meatsTheoCostStore)
   const meatsDiffCostBodega = round2(measuredMeats.reduce((a, r) => a + r.diffCostBodegaUsd, 0))
   const meatsEquivTacos = Math.round(measuredMeats.reduce((a, r) => a + (r.equivTacos15Oz || 0), 0))
@@ -2305,7 +2415,11 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     meta: {
       storeId: singleStore ? String(singleStore.id) : 'all',
       storeNumericId: singleStore ? singleStore.id : null,
-      storeName: singleStore ? singleStore.name : '15 Sucursales (Consolidado Cadena)',
+      storeName: singleStore
+        ? singleStore.name
+        : accessScope === 'zone'
+          ? `${scopedStores.length} Sucursales (Mi Zona)`
+          : `${allStoresSorted.length} Sucursales (Consolidado Cadena)`,
       startDate,
       endDate,
       rangeLabelEs: `${formatShortDateLabelEs(startDate)} al ${formatShortDateLabelEs(endDate)}`,
@@ -2316,8 +2430,10 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       measuredStoresCount,
       totalActiveStoresCount: selectedStores.length,
       statusThresholds: TVF_STATUS_THRESHOLDS,
+      accessScope,
+      allowedStoreCount: scopedStores.length,
     },
-    storesCatalog: allStoresSorted.map((s) => ({ id: s.id, name: s.name, code: s.code })),
+    storesCatalog: scopedStores.map((s) => ({ id: s.id, name: s.name, code: s.code })),
     kpis: {
       totalFoodUnitsSold,
       tacosTotalSold: famGetUnits('tacos'),
@@ -2334,16 +2450,24 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       theoCostBodegaUsd: totalTheoCostBodega,
       theoPctOfSales:
         matchedSpanSalesUsd > 0 ? round2((matchedTheoCostStoreUsd / matchedSpanSalesUsd) * 100) : 0,
+      theoPctOfSalesBodega:
+        matchedSpanSalesUsd > 0 ? round2((matchedTheoCostBodegaUsd / matchedSpanSalesUsd) * 100) : 0,
       physicalCostStoreUsd: totalPhysCostStore,
       physicalCostBodegaUsd: totalPhysCostBodega,
       physicalPctOfSales:
         matchedSpanSalesUsd > 0 ? round2((matchedPhysCostStoreUsd / matchedSpanSalesUsd) * 100) : 0,
+      physicalPctOfSalesBodega:
+        matchedSpanSalesUsd > 0 ? round2((matchedPhysCostBodegaUsd / matchedSpanSalesUsd) * 100) : 0,
       varianceCostStoreUsd: totalVarCostStore,
       varianceCostBodegaUsd: totalVarCostBodega,
       variancePctOfSales:
         matchedSpanSalesUsd > 0 ? round2((matchedVarCostStoreUsd / matchedSpanSalesUsd) * 100) : 0,
+      variancePctOfSalesBodega:
+        matchedSpanSalesUsd > 0 ? round2((matchedVarCostBodegaUsd / matchedSpanSalesUsd) * 100) : 0,
       overallEfficiencyPct:
         totalPhysCostStore > 1 ? round1((totalTheoCostStore / totalPhysCostStore) * 100) : null,
+      overallEfficiencyPctBodega:
+        totalPhysCostBodega > 1 ? round1((totalTheoCostBodega / totalPhysCostBodega) * 100) : null,
       meatsSummary: {
         theoBags: meatsTheoBags,
         physicalBags: meatsPhysBags,
@@ -2354,7 +2478,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         theoCookedLbs: meatsTheoCookedLbs,
         physicalCookedLbsEquiv: meatsPhysCookedLbs,
         theoCostStoreUsd: meatsTheoCostStore,
+        theoCostBodegaUsd: meatsTheoCostBodega,
         physicalCostStoreUsd: meatsPhysCostStore,
+        physicalCostBodegaUsd: meatsPhysCostBodega,
         diffCostStoreUsd: meatsDiffCostStore,
         diffCostBodegaUsd: meatsDiffCostBodega,
         equivTacos15Oz: meatsEquivTacos,

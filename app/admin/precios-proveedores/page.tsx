@@ -23,6 +23,7 @@
  *   -> Clic en 'Aprobar Precios' -> POST /api/inventory/supplier-prices/approve -> Cascada a Recetas y Food Cost.
  *
  * @notes
+ *   - [2026-12-02] Corregido desfase de fechas (`-2 días` por parseo UTC→PST de `new Date(effective_date).toLocaleDateString()`) usando `formatIsoToUsDate` de `lib/us-date-format.ts` (`MM/DD/YYYY` estricto sin conversión de zona horaria) y zona `America/Los_Angeles` en sello de cron.
  *   - Protocolo bilingüe 100% (useLanguage) y reglas estrictas de marca (Tacos Gavilan).
  */
 
@@ -38,6 +39,31 @@ import {
 import { useLanguage } from '@/lib/i18n'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ESTIMATED_ANNUAL_VOLUMES, DEFAULT_ANNUAL_VOLUME } from '@/lib/constants/supplier-volumes'
+import { formatIsoToUsDate } from '@/lib/us-date-format'
+
+function formatEffectiveDateUs(raw: string | null | undefined): string {
+  const s = String(raw || '').trim()
+  if (!s) return '—'
+  const datePrefix = s.length >= 10 ? s.slice(0, 10) : s
+  if (/^\d{4}-\d{2}-\d{2}$/.test(datePrefix)) {
+    return formatIsoToUsDate(datePrefix)
+  }
+  return formatIsoToUsDate(s) || '—'
+}
+
+function formatCronTimestampLA(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return ''
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    month: '2-digit',
+    day: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(dt)
+}
 
 interface Supplier {
   id: string
@@ -604,9 +630,7 @@ export default function SupplierPricesPage() {
                     <strong className="font-bold text-slate-800 dark:text-slate-200">
                       {language === 'en' ? 'Auto-Audit:' : 'Auditoría Automática:'}
                     </strong>{' '}
-                    {lastCronRun.executedAt ? new Date(lastCronRun.executedAt).toLocaleString(language === 'en' ? 'en-US' : 'es-MX', {
-                      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-                    }) : ''}
+                    {formatCronTimestampLA(lastCronRun.executedAt)}
                     {lastCronRun.status === 'failed' ? (
                       <span className="text-red-600 dark:text-red-400 font-bold">
                         {' · '}{lastCronRun.error_message || (language === 'en' ? 'Connection error' : 'Error de conexión')}
@@ -1299,7 +1323,7 @@ export default function SupplierPricesPage() {
                       historyList.map((h) => (
                         <tr key={h.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                           <td className="py-3 px-4 text-slate-500 font-mono">
-                            {new Date(h.effective_date).toLocaleDateString()}
+                            {formatEffectiveDateUs(h.effective_date)}
                           </td>
                           <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-white">
                             {h.supplier_sku}

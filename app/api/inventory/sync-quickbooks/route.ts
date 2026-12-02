@@ -23,6 +23,7 @@
  * - [2026-11-10] Added QBO Invoice return reconciliation (`reconcileStoreOrdersWithQbInvoices`).
  * - [2026-11-23] Enforced `allowedRoles: ['admin', 'supervisor', 'manager']` with `allowCron: true`, paginated `qbo.findItems` beyond 100 items, added `MAXRESULTS 1000` to PASO 0 `RecurringTransaction` pre-scan, `.limit(5000)` on `inventory_items`, blocked `$0` (`rate <= 0`) price overwrites, unfroze QB-mapped restaurant items/meats (`is_bodega = false`) by skipping only `supplier_item_mappings` external SKUs on mapped items, removed duplicate manual `inventory_price_history` inserts, and aligned cache invalidation to 7 LA business days.
  * - [2026-11-30] Hardening Wave 2: `export const dynamic = 'force-dynamic'`, blindaje `271W Papelito Para Torta` (`fb83420e-8c32-4e85-a29d-e74de2055807`, qty 60) en `LOCKED_PACKAGING_OVERRIDES`, paginación real `.order('id').range()` (`MAX_PAGES = 20`) + columnas escalares explícitas + throw en `{ error }` para `inventory_items`, `quickbooks_mappings` y `supplier_item_mappings`, verificación directa de `externalSupplierItemIds.has(...)` sin gatear por `targetItem`/`currentItem` + exclusión en Case B y `autoResolveQbItem` (sanitizando `.or()`), `AbortSignal.timeout(25_000)` en llamadas REST a QBO, y sincronización segura upsert-then-prune en `store_order_template` (cero `DELETE` destructivo previo a insert).
+ * - [2026-12-02] FIX CRÍTICO (Oleada 1): Limitada la invalidación de `food_cost_daily_cache` a `business_date >= todayLA` (`getLANowParts().calendarDate`) en lugar de borrar 7-8 días cerrados antes del corte de las 6:00 AM LA (los días cerrados ya resuelven costos históricos vía `inventory_price_history`).
  * - Blindaje Fail-Closed (`verifyStaffAuth`): exige `CRON_SECRET` o sesión `admin`/`supervisor`/`manager` en GET y POST (rechaza tokens de `employee` y llamadas anónimas).
  */
 import { NextResponse } from 'next/server';
@@ -31,7 +32,7 @@ import { authClient } from '@/lib/quickbooks';
 import QuickBooks from 'node-quickbooks';
 import { verifyStaffAuth } from '@/lib/auth-server';
 import { reconcileStoreOrdersWithQbInvoices } from '@/lib/inventory/qb-shipped-reconciliation';
-import { addDaysIso, getBusinessDateLA } from '@/lib/inventory/food-cost-sales-resolver';
+import { getLANowParts } from '@/lib/inventory/food-cost-sales-resolver';
 
 // ── Packaging Parser ──────────────────────────────────────────────────
 // Extrae cantidad y unidad de medida del campo Description de QB
@@ -626,14 +627,15 @@ export async function POST(request: Request) {
                 }
             }
 
-            // 2d. Invalidate food cost cache across the last 7 LA business days if any packaging, price, or new item changes occurred
+            // 2d. Invalidate food cost cache ONLY for `business_date >= todayLA` (LA calendar date) if any packaging, price, or new item changes occurred.
+            // Closed past days resolve historical unit costs & packaging via `inventory_price_history`, so they must NEVER be wiped.
             if (packagingChanges > 0 || priceChanges > 0 || createdCount > 0) {
-                const cutoffStr = addDaysIso(getBusinessDateLA(), -7);
-                const { error: cacheDelErr } = await supabase.from('food_cost_daily_cache').delete().gte('business_date', cutoffStr);
+                const todayLA = getLANowParts().calendarDate;
+                const { error: cacheDelErr } = await supabase.from('food_cost_daily_cache').delete().gte('business_date', todayLA);
                 if (cacheDelErr) {
                     console.error('[QB-Sync] ❌ Error invalidando food_cost_daily_cache:', cacheDelErr.message);
                 } else {
-                    console.log(`[QB-Sync] 🗑️ Caché de food cost invalidada (últimos 7 días LA desde ${cutoffStr}) por ${packagingChanges} cambios de empaque + ${priceChanges} cambios de precio.`);
+                    console.log(`[QB-Sync] 🗑️ Caché de food cost invalidada únicamente para business_date >= ${todayLA} (días cerrados intactos) por ${packagingChanges} cambios de empaque + ${priceChanges} cambios de precio.`);
                 }
             }
         } catch (cascadeErr: any) {

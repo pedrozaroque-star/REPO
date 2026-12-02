@@ -18,6 +18,8 @@
  * @notes
  *   - Protocolo bilingüe (ES/EN) para descripciones y metadatos.
  *   - Protegido con `verifyStaffAuth` restringido a `admin` y `supervisor`.
+ *   - [2026-12-02] FIX (Oleada 3): Proyección escalar explícita en `suppliers` (cero `SELECT *`) y filtrado estricto
+ *     de precios `<= $0` / no finitos en `POST` (devuelve HTTP 400 si ningún artículo tiene precio válido `> $0`).
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -55,10 +57,10 @@ export async function GET(request: NextRequest) {
 
     const supabase = await getSupabaseAdminClient()
 
-    // 1. Obtener lista de proveedores
+    // 1. Obtener lista de proveedores (proyección escalar explícita)
     const { data: suppliers, error: supErr } = await supabase
       .from('suppliers')
-      .select('*')
+      .select('id, name, supplier_code, category, contact_name, contact_email, contact_phone, portal_url, notes, is_active, created_at, updated_at')
       .order('name', { ascending: true })
 
     if (supErr) throw supErr
@@ -205,8 +207,9 @@ export async function POST(request: NextRequest) {
       })
     }
 
-    // 4. Comparar cada item y calcular variaciones e impacto anual
+    // 4. Comparar cada item y calcular variaciones e impacto anual (filtrando precios <= $0 / no finitos)
     const comparisons: ItemComparisonResult[] = []
+    const skippedInvalidPriceSkus: string[] = []
     let totalIncreases = 0
     let totalDecreases = 0
     let totalUnchanged = 0
@@ -214,12 +217,18 @@ export async function POST(request: NextRequest) {
     let netAnnualImpactUsd = 0
 
     for (const parsed of parseResult.items) {
+      const newCasePrice = Number(parsed.casePrice)
+      if (!Number.isFinite(newCasePrice) || newCasePrice <= 0) {
+        skippedInvalidPriceSkus.push(parsed.supplierSku)
+        console.warn(`[SupplierPricesAPI] ⚠️ Omitiendo SKU ${parsed.supplierSku} por precio inválido <= $0 (${parsed.casePrice})`)
+        continue
+      }
+
       const mapping = mappingMap.get(parsed.supplierSku)
       const masterItem = mapping?.inventory_items
 
       const packQty = mapping?.pack_quantity || parsed.packQuantity || 1
       const packUnit = mapping?.pack_unit || parsed.packUnit || 'CS'
-      const newCasePrice = parsed.casePrice
       const newUnitCost = Number((newCasePrice / packQty).toFixed(4))
 
       let currentCasePrice = 0
@@ -243,7 +252,7 @@ export async function POST(request: NextRequest) {
       if (!mapping || !masterItem) {
         status = mapping ? 'unmapped' : 'new_sku'
         totalNew++
-      } else if (currentCasePrice <= 0 || newCasePrice <= 0) {
+      } else if (currentCasePrice <= 0) {
         status = 'new_sku'
         totalNew++
       } else {
@@ -288,9 +297,19 @@ export async function POST(request: NextRequest) {
       })
     }
 
+    if (comparisons.length === 0) {
+      return NextResponse.json({
+        success: false,
+        error: 'Todos los artículos analizados tienen precio inválido (<= $0). Verifica la lista de precios.',
+        skippedInvalidPricesCount: skippedInvalidPriceSkus.length,
+      }, { status: 400 })
+    }
+
     return NextResponse.json({
       success: true,
       totalParsed: parseResult.totalParsed,
+      skippedInvalidPricesCount: skippedInvalidPriceSkus.length,
+      ...(skippedInvalidPriceSkus.length > 0 ? { skippedInvalidPriceSkus } : {}),
       detectedFormat: parseResult.detectedFormat,
       fileName: fileName || null,
       summary: {
