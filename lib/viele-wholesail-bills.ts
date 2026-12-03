@@ -33,6 +33,24 @@
  * - [2026-10-22] Validado contra 65 facturas históricas de LA Broadway en QBO con 100% de exactitud en cuentas GL y centavos.
  * - [2026-11-23] Remediación de seguridad: eliminado el JWT RS256 hardcodeado en código fuente; las credenciales de Wholesail
  *   se leen desde `public.integrations` en Supabase (con siembra opcional solo cuando `WHOLESAIL_API_TOKEN` o `WHOLESAIL_BROADWAY_TOKEN` está presente en entorno).
+ * - [2026-12-02] Auditoría de 8 facturas 50xxxxx omitidas en Nov 2026:
+ *   1) Separación honesta en `storeStatuses` entre conexión directa a Wholesail API (`wholesailConnected`) vs respaldo ClearNine (`CLEARNINE_FALLBACK`).
+ *   2) Soporte multi-enlace en `registerWholesailLinkOrToken` para pegar 1 o hasta 15 links `_wsrt` a la vez.
+ *   3) Rediseño del escáner de respaldo ClearNine para `50xxxxx`: elimina el bloqueo `hasNearDate` (permite 2+ facturas `50xxxxx` por semana),
+ *      amplía ventana core a `[anchor - 150, anchor + 260]`, añade barrido incremental inter-semanal con watermarks persistidos (`viele_50x_scan_watermarks`),
+ *      consulta `invoice_doc` primero antes de `invoiceDetail_dt` (50% menos peticiones), protege retención móvil de 65 días, aplica `AbortSignal.timeout(15s)`
+ *      y limita concurrencia a <= 3 tiendas simultáneas.
+ * - [2026-12-02] Hardening integral P0/P1:
+ *   1) Anti-envenenamiento de watermarks ClearNine: `loginClearNineStore` exige HTTP 302 sin redirección a `/login`,
+ *      `fetchClearNineRecord` usa `redirect: 'manual'`, valida `content-type: application/json` y falla cerrado (`ok: false`) en errores de Fase 1 o Fase 2.
+ *   2) Cero silenciamiento de errores Supabase: propagación explícita en SELECT/UPDATE/INSERT, sin env-seed INSERT en GET,
+ *      sin `.maybeSingle()` vulnerable a duplicados, y `registerWholesailLinkOrToken` lee solo `wholesail_viele`.
+ *   3) Escáner 50xxxxx: orden descendente persistente de `weeklyAnchors`, `maxClosed50xNum` exclusivo para `txnDate <= threeDaysAgoIso`,
+ *      proyección centro-afuera escalada por calendario (`+900..+2600`), pruneFloor `18_000`, `minDate` móvil 65 días, concurrencia acotada (`2x3`),
+ *      preservación de caché en fallos de login/timeout y exclusión estricta de `PROFORMA`/no-`INVOICE`.
+ *   4) Clasificador e idempotencia: neteo de devoluciones `3BLEA`, `bleachAmount >= totalAmount -> 79`, soporte de CMs negativos,
+ *      recálculo fresco de flags de catálogo en caché, chequeo de duplicados `docNumber` + `docNumber-IN`, igualdad estricta al centavo,
+ *      allowlist de cuentas GL (`103/22/79`), lock single-flight anti doble-clic y etiqueta `source: 'QBO'` en respaldos QBO.
  */
 
 import { getQuickBooksClient } from '@/lib/quickbooks';
@@ -61,7 +79,168 @@ import {
 
 const WHOLESAIL_API_BASE = 'https://app.paywholesail.com/api/v1';
 const WHOLESAIL_SERVICE_NAME = 'wholesail_viele';
+const VIELE_CACHE_SERVICE_NAME = 'viele_store_invoices_cache';
+const VIELE_SCAN_WATERMARKS_SERVICE = 'viele_50x_scan_watermarks';
 const CLEARNINE_BASE = 'https://shop.vieleandsons.com';
+const EXTERNAL_FETCH_TIMEOUT_MS = 15_000;
+const QBO_CALL_TIMEOUT_MS = 25_000;
+const CACHE_RETENTION_DAYS = 65;
+const WATERMARK_PRUNE_SPAN = 18_000;
+const ANCHOR_LOOKBACK_NUMS = 150;
+const ANCHOR_LOOKAHEAD_NUMS = 260;
+
+const inFlightVieleBills = new Set<string>();
+const ALLOWED_VIELE_ACCOUNT_IDS = new Set<string>(
+    Object.values(VIELE_GL_ACCOUNTS).map((a) => a.id)
+);
+const VIELE_ACCOUNT_NAME_BY_ID: Record<string, string> = Object.values(VIELE_GL_ACCOUNTS).reduce(
+    (acc, a) => {
+        acc[a.id] = a.name;
+        return acc;
+    },
+    {} as Record<string, string>
+);
+
+function isValidIsoCalendarDate(value: unknown): value is string {
+    if (typeof value !== 'string') return false;
+    const trimmed = value.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+    const [y, m, d] = trimmed.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
+function diffDaysIso(olderIso: string, newerIso: string): number {
+    if (!isValidIsoCalendarDate(olderIso) || !isValidIsoCalendarDate(newerIso)) return 0;
+    const [y1, m1, d1] = olderIso.split('-').map(Number);
+    const [y2, m2, d2] = newerIso.split('-').map(Number);
+    const ms = Date.UTC(y2, m2 - 1, d2, 12, 0, 0) - Date.UTC(y1, m1 - 1, d1, 12, 0, 0);
+    return Math.max(0, Math.round(ms / 86_400_000));
+}
+
+function extractQboErrorMessage(err: any): string {
+    const faultErr = err?.Fault?.Error?.[0] || err?.fault?.error?.[0];
+    if (faultErr) {
+        const detail = faultErr.Detail || faultErr.detail;
+        const message = faultErr.Message || faultErr.message;
+        const code = faultErr.code || faultErr.Code;
+        const text = detail || message;
+        if (text) return code ? `${String(text).trim()} (QBO ${code})` : String(text).trim();
+    }
+    if (typeof err?.message === 'string' && err.message.trim()) {
+        return err.message.trim();
+    }
+    if (typeof err === 'string' && err.trim()) {
+        return err.trim();
+    }
+    return 'Error inesperado al comunicarse con QuickBooks Online';
+}
+
+async function withQboTimeout<T>(promise: Promise<T>, label: string, timeoutMs = QBO_CALL_TIMEOUT_MS): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`QuickBooks API timeout (${label})`)), timeoutMs);
+            })
+        ]);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
+function refreshLineItemCatalogFlags(lineItems: VieleProductLineItem[]): VieleProductLineItem[] {
+    return (lineItems || []).map((li) => {
+        const productUpper = String(li.productId || '').trim().toUpperCase();
+        return {
+            ...li,
+            isSoda: isVieleSoda(productUpper),
+            isChemical: isVieleChemical(productUpper),
+            isBleach: productUpper === '3BLEA'
+        };
+    });
+}
+
+type ScannedNumericRange = [number, number];
+interface StoreScanWatermark {
+    scannedRanges: ScannedNumericRange[];
+    updatedAt: string;
+}
+
+function mergeNumericRanges(ranges: ScannedNumericRange[]): ScannedNumericRange[] {
+    const valid = ranges
+        .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && a <= b)
+        .sort((x, y) => x[0] - y[0]);
+    if (valid.length === 0) return [];
+    const merged: ScannedNumericRange[] = [[valid[0][0], valid[0][1]]];
+    for (let i = 1; i < valid.length; i++) {
+        const [start, end] = valid[i];
+        const last = merged[merged.length - 1];
+        if (start <= last[1] + 1) {
+            last[1] = Math.max(last[1], end);
+        } else {
+            merged.push([start, end]);
+        }
+    }
+    return merged;
+}
+
+function numbersToRanges(nums: number[]): ScannedNumericRange[] {
+    if (nums.length === 0) return [];
+    const sorted = Array.from(new Set(nums.filter((n) => Number.isFinite(n)))).sort((a, b) => a - b);
+    if (sorted.length === 0) return [];
+    const out: ScannedNumericRange[] = [];
+    let start = sorted[0];
+    let prev = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] === prev + 1) {
+            prev = sorted[i];
+        } else {
+            out.push([start, prev]);
+            start = sorted[i];
+            prev = sorted[i];
+        }
+    }
+    out.push([start, prev]);
+    return out;
+}
+
+function getUnscannedNumbersInInterval(
+    min: number,
+    max: number,
+    scannedRanges: ScannedNumericRange[]
+): number[] {
+    if (min > max) return [];
+    const merged = mergeNumericRanges(scannedRanges);
+    const result: number[] = [];
+    let cursor = min;
+    for (const [rStart, rEnd] of merged) {
+        if (rEnd < cursor) continue;
+        if (rStart > max) break;
+        if (rStart > cursor) {
+            for (let n = cursor; n < rStart; n++) result.push(n);
+        }
+        cursor = Math.max(cursor, rEnd + 1);
+        if (cursor > max) break;
+    }
+    for (let n = cursor; n <= max; n++) {
+        result.push(n);
+    }
+    return result;
+}
+
+function getTodayIsoLosAngeles(): string {
+    const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Los_Angeles',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(new Date());
+    const map: Record<string, string> = {};
+    for (const p of parts) map[p.type] = p.value;
+    return `${map.year || '2026'}-${map.month || '01'}-${map.day || '01'}`;
+}
 
 /**
  * Mapa completo de facturas 50xxxxx (PO: CHEMICAL / órdenes manuales Imperial Chemical)
@@ -156,41 +335,86 @@ export function decodeWholesailJwtMeta(token: string): { expiresAt: string; toke
 }
 
 /**
- * Extrae el token `_wsrt` de una URL completa de Wholesail o devuelve el token limpio si se pegó directamente.
+ * Extrae UNO O MÚLTIPLES tokens `_wsrt` (o JWTs crudos) de texto que contenga uno o varios enlaces de Wholesail
+ * separados por saltos de línea, espacios o comas.
  */
-export function extractWholesailTokenFromInput(input: string): { token: string; urlBuyerId?: string } {
-    const trimmed = String(input || '').trim();
-    if (!trimmed) {
+export function extractWholesailTokensFromInput(
+    input: string
+): { entries: Array<{ token: string; urlBuyerId?: string }>; urlsWithoutTokenCount: number } {
+    const raw = String(input || '').trim();
+    if (!raw) {
         throw new Error('El enlace o token de Wholesail está vacío.');
     }
 
-    let urlBuyerId: string | undefined;
-    const companyMatch = trimmed.match(/\/companies\/([0-9a-fA-F-]{36})/i);
-    if (companyMatch?.[1]) {
-        urlBuyerId = companyMatch[1].toLowerCase();
-    }
+    const segments = raw
+        .split(/[\r\n,;\s]+/)
+        .map((s) => s.trim().replace(/^[<("'[]+|[>)"'\].]+$/g, ''))
+        .filter(Boolean);
 
-    if (trimmed.includes('_wsrt=')) {
-        try {
-            const url = new URL(trimmed);
-            const wsrt = url.searchParams.get('_wsrt');
-            if (wsrt) {
-                return { token: wsrt.trim(), urlBuyerId };
+    const seenTokens = new Set<string>();
+    const entries: Array<{ token: string; urlBuyerId?: string }> = [];
+    let urlsWithoutTokenCount = 0;
+
+    for (const seg of segments) {
+        let urlBuyerId: string | undefined;
+        const companyMatch = seg.match(/\/companies\/([0-9a-fA-F-]{36})/i);
+        if (companyMatch?.[1]) {
+            urlBuyerId = companyMatch[1].toLowerCase();
+        }
+
+        if (seg.includes('_wsrt=')) {
+            let extracted: string | null = null;
+            try {
+                const url = new URL(seg);
+                extracted = url.searchParams.get('_wsrt');
+            } catch {
+                const match = seg.match(/[?&]_wsrt=([^&#\s]+)/i);
+                if (match?.[1]) extracted = decodeURIComponent(match[1].trim());
             }
-        } catch {
-            const match = trimmed.match(/[?&]_wsrt=([^&#\s]+)/i);
-            if (match?.[1]) {
-                return { token: decodeURIComponent(match[1].trim()), urlBuyerId };
+            if (extracted && extracted.trim()) {
+                const cleanTok = extracted.trim();
+                if (!seenTokens.has(cleanTok)) {
+                    seenTokens.add(cleanTok);
+                    entries.push({ token: cleanTok, urlBuyerId });
+                }
+                continue;
             }
+        }
+
+        // Check if raw JWT
+        if (/^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$/.test(seg)) {
+            if (!seenTokens.has(seg)) {
+                seenTokens.add(seg);
+                entries.push({ token: seg, urlBuyerId });
+            }
+            continue;
+        }
+
+        if (seg.toLowerCase().includes('paywholesail.com')) {
+            urlsWithoutTokenCount++;
         }
     }
 
-    // Check if raw JWT
-    if (/^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$/.test(trimmed)) {
-        return { token: trimmed, urlBuyerId };
+    if (entries.length === 0) {
+        if (urlsWithoutTokenCount > 0) {
+            throw new Error(
+                'El enlace pegado de paywholesail.com NO contiene el token de acceso (?_wsrt=...). Copia el enlace completo directamente desde el botón del correo de Wholesail ("View Statement" / "Pay") o usa la Opción 2 (código de 6 dígitos por correo).'
+            );
+        }
+        throw new Error(
+            'No se encontró ningún token válido (_wsrt) en el texto proporcionado. Asegúrate de copiar el enlace completo desde el correo de Wholesail.'
+        );
     }
 
-    throw new Error('No se encontró un token válido (_wsrt) en el enlace proporcionado. Asegúrate de copiar el enlace completo desde el correo de Wholesail.');
+    return { entries, urlsWithoutTokenCount };
+}
+
+/**
+ * Extrae el primer token `_wsrt` de una URL completa de Wholesail o devuelve el token limpio si se pegó directamente.
+ */
+export function extractWholesailTokenFromInput(input: string): { token: string; urlBuyerId?: string } {
+    const { entries } = extractWholesailTokensFromInput(input);
+    return entries[0];
 }
 
 /**
@@ -199,8 +423,10 @@ export function extractWholesailTokenFromInput(input: string): { token: string; 
  */
 export function matchWholesailCompanyToStoreId(customerId?: string, companyName?: string, buyerId?: string): number | null {
     if (buyerId) {
-        const byUuid = WHOLESAIL_BUYER_ID_TO_STORE_ID[String(buyerId).trim().toLowerCase()];
-        if (byUuid) return byUuid;
+        const cleanBuyerId = String(buyerId).trim().toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(WHOLESAIL_BUYER_ID_TO_STORE_ID, cleanBuyerId)) {
+            return WHOLESAIL_BUYER_ID_TO_STORE_ID[cleanBuyerId];
+        }
     }
 
     if (customerId) {
@@ -235,112 +461,129 @@ export function matchWholesailCompanyToStoreId(customerId?: string, companyName?
     return null;
 }
 
+function seedEnvWholesailConnectionInMemory(targetMap: Map<number, StoredWholesailConnection>): void {
+    const envSeedToken = (process.env.WHOLESAIL_API_TOKEN || process.env.WHOLESAIL_BROADWAY_TOKEN || '').trim();
+    if (!envSeedToken) return;
+    const seedMeta = envSeedToken.includes('.') ? decodeWholesailJwtMeta(envSeedToken) : null;
+    targetMap.set(5, {
+        storeId: 5,
+        buyerId: BROADWAY_WHOLESAIL_BUYER_ID,
+        token: envSeedToken,
+        tokenType: seedMeta?.tokenType || 'RESTRICTED',
+        expiresAt: seedMeta?.expiresAt || DEFAULT_WHOLESAIL_EXPIRES_AT
+    });
+}
+
+function parseWholesailIntegrationRow(
+    row: any,
+    connectionsByStoreId: Map<number, StoredWholesailConnection>
+): void {
+    if (!row?.access_token) return;
+    const rawToken = String(row.access_token).trim();
+    if (rawToken.startsWith('{')) {
+        try {
+            const mapObj = JSON.parse(rawToken);
+            for (const [k, val] of Object.entries(mapObj)) {
+                const sid = Number(k);
+                const v = val as any;
+                if (!isNaN(sid) && sid > 0 && v?.token && v?.buyerId) {
+                    connectionsByStoreId.set(sid, {
+                        storeId: sid,
+                        buyerId: String(v.buyerId),
+                        token: String(v.token),
+                        tokenType: String(v.tokenType || 'RESTRICTED'),
+                        expiresAt: v.expiresAt || DEFAULT_WHOLESAIL_EXPIRES_AT
+                    });
+                }
+            }
+        } catch {
+            // Ignore malformed JSON
+        }
+    } else {
+        const storeId = Number(row.realm_id);
+        if (!isNaN(storeId) && storeId > 0 && row.refresh_token) {
+            connectionsByStoreId.set(storeId, {
+                storeId,
+                buyerId: String(row.refresh_token).trim(),
+                token: rawToken,
+                tokenType: String(row.token_type || 'RESTRICTED'),
+                expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : DEFAULT_WHOLESAIL_EXPIRES_AT
+            });
+        }
+    }
+}
+
 /**
- * Obtiene todas las conexiones de Wholesail almacenadas en Supabase (`integrations`),
- * sembrando automáticamente la conexión por defecto de LA Broadway (#5) si aún no existe.
+ * Obtiene todas las conexiones de Wholesail, caché de facturas y watermarks almacenados en Supabase (`integrations`).
+ * Mantiene la siembra opcional por variable de entorno únicamente en memoria (cero escrituras en lecturas GET)
+ * y propaga explícitamente cualquier error de base de datos para evitar sobrescrituras o vaciados de caché.
  */
 export async function getWholesailStoreConnections(): Promise<{
     connectionsByStoreId: Map<number, StoredWholesailConnection>;
     cachedInvoicesByStoreId: Map<number, VieleWholesailInvoiceRecord[]>;
+    scanWatermarksByStoreId: Map<number, StoreScanWatermark>;
     storeStatuses: WholesailStoreConnectionStatus[];
 }> {
     const connectionsByStoreId = new Map<number, StoredWholesailConnection>();
     const cachedInvoicesByStoreId = new Map<number, VieleWholesailInvoiceRecord[]>();
+    const scanWatermarksByStoreId = new Map<number, StoreScanWatermark>();
 
-    // Optional environment seed for Broadway (#5) only when explicitly configured via env var
-    const envSeedToken = (process.env.WHOLESAIL_API_TOKEN || process.env.WHOLESAIL_BROADWAY_TOKEN || '').trim();
-    if (envSeedToken) {
-        const seedMeta = envSeedToken.includes('.') ? decodeWholesailJwtMeta(envSeedToken) : null;
-        connectionsByStoreId.set(5, {
-            storeId: 5,
-            buyerId: BROADWAY_WHOLESAIL_BUYER_ID,
-            token: envSeedToken,
-            tokenType: seedMeta?.tokenType || 'RESTRICTED',
-            expiresAt: seedMeta?.expiresAt || DEFAULT_WHOLESAIL_EXPIRES_AT
-        });
+    // Optional environment seed for Broadway (#5) kept strictly in-memory (no write-in-GET)
+    seedEnvWholesailConnectionInMemory(connectionsByStoreId);
+
+    const { data: rows, error } = await supabaseAdmin
+        .from('integrations')
+        .select('id, service_name, realm_id, access_token, refresh_token, token_type, expires_at, updated_at')
+        .in('service_name', [WHOLESAIL_SERVICE_NAME, VIELE_CACHE_SERVICE_NAME, VIELE_SCAN_WATERMARKS_SERVICE])
+        .order('updated_at', { ascending: true });
+
+    if (error) {
+        throw new Error(`Error leyendo tabla integrations en Supabase: ${error.message}`);
     }
 
-    try {
-        const { data: rows, error } = await supabaseAdmin
-            .from('integrations')
-            .select('*')
-            .in('service_name', [WHOLESAIL_SERVICE_NAME, 'viele_store_invoices_cache']);
-
-        if (!error && Array.isArray(rows)) {
-            let hasBroadwayInDb = false;
-            for (const row of rows) {
-                if (row.service_name === WHOLESAIL_SERVICE_NAME && row.access_token) {
-                    const rawToken = String(row.access_token).trim();
-                    if (rawToken.startsWith('{')) {
-                        try {
-                            const mapObj = JSON.parse(rawToken);
-                            for (const [k, val] of Object.entries(mapObj)) {
-                                const sid = Number(k);
-                                const v = val as any;
-                                if (!isNaN(sid) && sid > 0 && v?.token && v?.buyerId) {
-                                    if (sid === 5) hasBroadwayInDb = true;
-                                    connectionsByStoreId.set(sid, {
-                                        storeId: sid,
-                                        buyerId: String(v.buyerId),
-                                        token: String(v.token),
-                                        tokenType: String(v.tokenType || 'RESTRICTED'),
-                                        expiresAt: v.expiresAt || DEFAULT_WHOLESAIL_EXPIRES_AT
-                                    });
-                                }
-                            }
-                        } catch {
-                            // Ignore malformed JSON
+    if (Array.isArray(rows)) {
+        for (const row of rows) {
+            if (row.service_name === WHOLESAIL_SERVICE_NAME && row.access_token) {
+                parseWholesailIntegrationRow(row, connectionsByStoreId);
+            } else if (row.service_name === VIELE_CACHE_SERVICE_NAME && row.access_token) {
+                try {
+                    const parsed = JSON.parse(String(row.access_token));
+                    if (Array.isArray(parsed)) {
+                        const sid = Number(row.realm_id);
+                        if (!isNaN(sid) && sid > 0) {
+                            cachedInvoicesByStoreId.set(sid, parsed);
                         }
-                    } else {
-                        const storeId = Number(row.realm_id);
-                        if (!isNaN(storeId) && storeId > 0 && row.refresh_token) {
-                            if (storeId === 5) hasBroadwayInDb = true;
-                            connectionsByStoreId.set(storeId, {
-                                storeId,
-                                buyerId: String(row.refresh_token).trim(),
-                                token: rawToken,
-                                tokenType: String(row.token_type || 'RESTRICTED'),
-                                expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : DEFAULT_WHOLESAIL_EXPIRES_AT
-                            });
+                    } else if (parsed && typeof parsed === 'object') {
+                        for (const [k, arr] of Object.entries(parsed)) {
+                            const sid = Number(k);
+                            if (!isNaN(sid) && sid > 0 && Array.isArray(arr)) {
+                                cachedInvoicesByStoreId.set(sid, arr as VieleWholesailInvoiceRecord[]);
+                            }
                         }
                     }
-                } else if (row.service_name === 'viele_store_invoices_cache' && row.access_token) {
-                    try {
-                        const parsed = JSON.parse(String(row.access_token));
-                        if (Array.isArray(parsed)) {
-                            const sid = Number(row.realm_id);
-                            if (!isNaN(sid) && sid > 0) {
-                                cachedInvoicesByStoreId.set(sid, parsed);
-                            }
-                        } else if (parsed && typeof parsed === 'object') {
-                            for (const [k, arr] of Object.entries(parsed)) {
-                                const sid = Number(k);
-                                if (!isNaN(sid) && sid > 0 && Array.isArray(arr)) {
-                                    cachedInvoicesByStoreId.set(sid, arr as VieleWholesailInvoiceRecord[]);
-                                }
+                } catch {
+                    // Ignore malformed cache JSON
+                }
+            } else if (row.service_name === VIELE_SCAN_WATERMARKS_SERVICE && row.access_token) {
+                try {
+                    const parsed = JSON.parse(String(row.access_token));
+                    if (parsed && typeof parsed === 'object') {
+                        for (const [k, wm] of Object.entries(parsed)) {
+                            const sid = Number(k);
+                            const rawRanges = (wm as any)?.scannedRanges;
+                            if (!isNaN(sid) && sid > 0 && Array.isArray(rawRanges)) {
+                                scanWatermarksByStoreId.set(sid, {
+                                    scannedRanges: mergeNumericRanges(rawRanges),
+                                    updatedAt: String((wm as any)?.updatedAt || row.updated_at || '')
+                                });
                             }
                         }
-                    } catch {
-                        // Ignore malformed cache JSON
                     }
+                } catch {
+                    // Ignore malformed watermarks JSON
                 }
             }
-
-            if (!hasBroadwayInDb && envSeedToken) {
-                const seedConn = connectionsByStoreId.get(5);
-                await supabaseAdmin.from('integrations').insert({
-                    service_name: WHOLESAIL_SERVICE_NAME,
-                    realm_id: '5',
-                    access_token: envSeedToken,
-                    refresh_token: BROADWAY_WHOLESAIL_BUYER_ID,
-                    token_type: seedConn?.tokenType || 'RESTRICTED',
-                    expires_at: seedConn?.expiresAt || DEFAULT_WHOLESAIL_EXPIRES_AT,
-                    updated_at: new Date().toISOString()
-                });
-            }
         }
-    } catch (e) {
-        console.warn('[VieleWholesail] Warning reading integrations table:', e);
     }
 
     const storeStatuses: WholesailStoreConnectionStatus[] = Object.values(VIELE_PUBLIC_STORES)
@@ -349,18 +592,27 @@ export async function getWholesailStoreConnections(): Promise<{
             const conn = connectionsByStoreId.get(store.storeId);
             const hasCache = cachedInvoicesByStoreId.has(store.storeId);
             const isExpired = conn?.expiresAt ? new Date(conn.expiresAt) <= new Date() : false;
+            const hasValidWholesail = Boolean(conn && !isExpired);
+            const syncSource = hasValidWholesail
+                ? 'WHOLESAIL'
+                : hasCache
+                  ? 'CLEARNINE_FALLBACK'
+                  : 'DISCONNECTED';
             return {
                 storeId: store.storeId,
                 storeName: store.storeName,
                 sageCustomerCode: store.sageCustomerCode,
-                connected: Boolean((conn && !isExpired) || hasCache),
+                connected: hasValidWholesail,
+                wholesailConnected: hasValidWholesail,
+                clearNineConnected: hasCache,
+                syncSource,
                 buyerId: conn?.buyerId || WHOLESAIL_STORE_BUYER_IDS[store.storeId]?.buyerId,
-                tokenType: conn?.tokenType || (hasCache ? 'CLEARNINE_SYNC' : undefined),
+                tokenType: hasValidWholesail ? conn?.tokenType : hasCache ? 'CLEARNINE_FALLBACK' : undefined,
                 expiresAt: conn?.expiresAt
             };
         });
 
-    return { connectionsByStoreId, cachedInvoicesByStoreId, storeStatuses };
+    return { connectionsByStoreId, cachedInvoicesByStoreId, scanWatermarksByStoreId, storeStatuses };
 }
 
 /**
@@ -372,99 +624,176 @@ export async function registerWholesailLinkOrToken(
     explicitStoreId?: number
 ): Promise<{
     connectedStores: Array<{ storeId: number; storeName: string; buyerId: string; customerId?: string }>;
+    urlsWithoutTokenCount: number;
+    rejectedTokensCount: number;
 }> {
-    const { token, urlBuyerId } = extractWholesailTokenFromInput(inputUrlOrToken);
-    const { expiresAt, tokenType } = decodeWholesailJwtMeta(token);
+    const { entries, urlsWithoutTokenCount } = extractWholesailTokensFromInput(inputUrlOrToken);
 
-    const res = await fetch(`${WHOLESAIL_API_BASE}/company/available`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `ws ${token}`
-        },
-        body: JSON.stringify({})
-    });
+    // Cargar ÚNICAMENTE service_name = 'wholesail_viele' (evita descargar el blob ~930 KB de caché de facturas)
+    const connectionsByStoreId = new Map<number, StoredWholesailConnection>();
+    seedEnvWholesailConnectionInMemory(connectionsByStoreId);
 
-    if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(`Wholesail rechazó el token (HTTP ${res.status}): ${errText || 'Token inválido o expirado'}`);
+    const { data: wsRows, error: wsReadErr } = await supabaseAdmin
+        .from('integrations')
+        .select('id, realm_id, access_token, refresh_token, token_type, expires_at, updated_at')
+        .eq('service_name', WHOLESAIL_SERVICE_NAME)
+        .order('updated_at', { ascending: true });
+
+    if (wsReadErr) {
+        throw new Error(`Error leyendo conexiones de Wholesail en Supabase: ${wsReadErr.message}`);
     }
-
-    const data = await res.json();
-    const companiesObj = data?.companies || {};
-    const connectedStores: Array<{ storeId: number; storeName: string; buyerId: string; customerId?: string }> = [];
-
-    const { connectionsByStoreId } = await getWholesailStoreConnections();
-
-    for (const [compId, compVal] of Object.entries(companiesObj)) {
-        const comp = compVal as any;
-        if (!comp || compId === WHOLESAIL_VIELE_SELLER_ID) continue;
-
-        let matchedStoreId = matchWholesailCompanyToStoreId(comp.customerId, comp.name, compId);
-        if (!matchedStoreId && explicitStoreId && urlBuyerId && compId.toLowerCase() === urlBuyerId) {
-            matchedStoreId = explicitStoreId;
-        }
-
-        if (matchedStoreId && VIELE_PUBLIC_STORES[matchedStoreId]) {
-            const storeInfo = VIELE_PUBLIC_STORES[matchedStoreId];
-            connectedStores.push({
-                storeId: matchedStoreId,
-                storeName: storeInfo.storeName,
-                buyerId: compId,
-                customerId: comp.customerId
-            });
-
-            connectionsByStoreId.set(matchedStoreId, {
-                storeId: matchedStoreId,
-                buyerId: compId,
-                token,
-                tokenType,
-                expiresAt
-            });
+    if (Array.isArray(wsRows)) {
+        for (const row of wsRows) {
+            parseWholesailIntegrationRow(row, connectionsByStoreId);
         }
     }
+
+    const connectedMap = new Map<
+        number,
+        { storeId: number; storeName: string; buyerId: string; customerId?: string }
+    >();
+    let rejectedTokensCount = 0;
+    let lastErrorMsg = '';
+    let latestExpiresAt = DEFAULT_WHOLESAIL_EXPIRES_AT;
+    let latestTokenType = 'RESTRICTED';
+
+    // Procesar tokens en lotes de máximo 3 en paralelo; aislar errores/timeouts por token para no abortar tokens válidos
+    for (let i = 0; i < entries.length; i += 3) {
+        const chunk = entries.slice(i, i + 3);
+        await Promise.all(
+            chunk.map(async ({ token, urlBuyerId }) => {
+                try {
+                    const { expiresAt, tokenType } = decodeWholesailJwtMeta(token);
+                    const res = await fetch(`${WHOLESAIL_API_BASE}/company/available`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `ws ${token}`
+                        },
+                        body: JSON.stringify({}),
+                        signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS)
+                    });
+
+                    if (!res.ok) {
+                        rejectedTokensCount++;
+                        lastErrorMsg = `Wholesail rechazó el token (HTTP ${res.status}): Token inválido o expirado.`;
+                        return;
+                    }
+
+                    const data = await res.json().catch(() => null);
+                    if (!data || typeof data !== 'object') {
+                        rejectedTokensCount++;
+                        lastErrorMsg = 'Wholesail devolvió una respuesta inválida al validar el token.';
+                        return;
+                    }
+
+                    const companiesObj = data.companies || {};
+                    latestExpiresAt = expiresAt;
+                    latestTokenType = tokenType;
+
+                    for (const [compId, compVal] of Object.entries(companiesObj)) {
+                        const comp = compVal as any;
+                        if (!comp || compId === WHOLESAIL_VIELE_SELLER_ID) continue;
+
+                        let matchedStoreId = matchWholesailCompanyToStoreId(comp.customerId, comp.name, compId);
+                        if (!matchedStoreId && explicitStoreId && urlBuyerId && compId.toLowerCase() === urlBuyerId) {
+                            matchedStoreId = explicitStoreId;
+                        }
+
+                        if (
+                            matchedStoreId &&
+                            Object.prototype.hasOwnProperty.call(VIELE_PUBLIC_STORES, matchedStoreId)
+                        ) {
+                            const storeInfo = VIELE_PUBLIC_STORES[matchedStoreId];
+                            connectedMap.set(matchedStoreId, {
+                                storeId: matchedStoreId,
+                                storeName: storeInfo.storeName,
+                                buyerId: compId,
+                                customerId: comp.customerId
+                            });
+
+                            connectionsByStoreId.set(matchedStoreId, {
+                                storeId: matchedStoreId,
+                                buyerId: compId,
+                                token,
+                                tokenType,
+                                expiresAt
+                            });
+                        }
+                    }
+                } catch (err: any) {
+                    rejectedTokensCount++;
+                    lastErrorMsg =
+                        err?.name === 'TimeoutError'
+                            ? 'Tiempo de espera agotado al validar uno de los tokens con Wholesail.'
+                            : 'Error de red al validar uno de los tokens con Wholesail.';
+                }
+            })
+        );
+    }
+
+    const connectedStores = Array.from(connectedMap.values()).sort((a, b) =>
+        a.storeName.localeCompare(b.storeName)
+    );
 
     if (connectedStores.length === 0) {
-        throw new Error('El token de Wholesail es válido pero no se pudo asociar a ninguna sucursal de Tacos Gavilan.');
+        throw new Error(
+            lastErrorMsg ||
+                'El token de Wholesail es válido pero no se pudo asociar a ninguna sucursal de Tacos Gavilan.'
+        );
     }
 
-    // Persist map of all connected stores in the single WHOLESAIL_SERVICE_NAME row
+    // Persist map of all connected stores in the latest WHOLESAIL_SERVICE_NAME row
     const serializedMap: Record<string, StoredWholesailConnection> = {};
     for (const [sid, conn] of connectionsByStoreId.entries()) {
         serializedMap[String(sid)] = conn;
     }
 
-    const { data: existing } = await supabaseAdmin
+    const { data: existingRows, error: selectErr } = await supabaseAdmin
         .from('integrations')
         .select('id')
         .eq('service_name', WHOLESAIL_SERVICE_NAME)
-        .maybeSingle();
+        .order('updated_at', { ascending: false })
+        .limit(1);
 
-    if (existing?.id) {
-        await supabaseAdmin
+    if (selectErr) {
+        throw new Error(`Error consultando registro Wholesail en Supabase: ${selectErr.message}`);
+    }
+
+    const existingId = existingRows?.[0]?.id;
+    const nowIso = new Date().toISOString();
+
+    if (existingId) {
+        const { error: updateErr } = await supabaseAdmin
             .from('integrations')
             .update({
                 realm_id: 'all_wholesail_stores',
                 access_token: JSON.stringify(serializedMap),
                 refresh_token: 'MULTI_STORE_MAP',
-                token_type: tokenType,
-                expires_at: expiresAt,
-                updated_at: new Date().toISOString()
+                token_type: latestTokenType,
+                expires_at: latestExpiresAt,
+                updated_at: nowIso
             })
-            .eq('id', existing.id);
+            .eq('id', existingId);
+        if (updateErr) {
+            throw new Error(`Error actualizando conexiones Wholesail en Supabase: ${updateErr.message}`);
+        }
     } else {
-        await supabaseAdmin.from('integrations').insert({
+        const { error: insertErr } = await supabaseAdmin.from('integrations').insert({
             service_name: WHOLESAIL_SERVICE_NAME,
             realm_id: 'all_wholesail_stores',
             access_token: JSON.stringify(serializedMap),
             refresh_token: 'MULTI_STORE_MAP',
-            token_type: tokenType,
-            expires_at: expiresAt,
-            updated_at: new Date().toISOString()
+            token_type: latestTokenType,
+            expires_at: latestExpiresAt,
+            updated_at: nowIso
         });
+        if (insertErr) {
+            throw new Error(`Error guardando conexiones Wholesail en Supabase: ${insertErr.message}`);
+        }
     }
 
-    return { connectedStores };
+    return { connectedStores, urlsWithoutTokenCount, rejectedTokensCount };
 }
 
 /**
@@ -478,12 +807,12 @@ export async function requestWholesailPasscode(emailAddress = 'ap@tacosgavilan.c
         body: JSON.stringify({
             emailAddress: cleanEmail,
             platform: 'WEB'
-        })
+        }),
+        signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS)
     });
 
     if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`Error al solicitar código a Wholesail (HTTP ${res.status}): ${text}`);
+        throw new Error(`Error al solicitar código a Wholesail (HTTP ${res.status}). Verifica el correo corporativo e intenta nuevamente.`);
     }
 
     return { emailAddress: cleanEmail };
@@ -511,12 +840,12 @@ export async function verifyWholesailPasscode(
             emailAddress: cleanEmail,
             password: cleanCode,
             platform: 'WEB'
-        })
+        }),
+        signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS)
     });
 
     if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`Código de verificación inválido o expirado (HTTP ${res.status}): ${text}`);
+        throw new Error(`Código de verificación inválido o expirado (HTTP ${res.status}).`);
     }
 
     const data = await res.json();
@@ -547,11 +876,15 @@ export function classifyVieleInvoiceLines(params: {
 } {
     const totalAmount = Number(Number(params.totalAmount || 0).toFixed(2));
     const poUpper = String(params.poNumber || '').trim().toUpperCase();
-    const activeLines = (params.lineItems || []).filter((l) => Number(l.totalAmount || 0) > 0);
+    const allLines = params.lineItems || [];
+    const activeLines =
+        totalAmount < 0
+            ? allLines.filter((l) => Math.abs(Number(l.totalAmount || 0)) > 0)
+            : allLines.filter((l) => Number(l.totalAmount || 0) > 0);
     // Excluir renglones de cargos administrativos/combustible (ej. '/FUEL') al evaluar si todos los artículos son Sodas o Químicos
     const productLines = activeLines.filter((l) => !String(l.productId || '').trim().startsWith('/'));
 
-    // 1. ¿Todas las líneas de producto positivas son Sodas (BIB 5 Gal)? -> 50001 COGS Purchases:Beverages (ID: '103')
+    // 1. ¿Todas las líneas de producto son Sodas (BIB 5 Gal)? -> 50001 COGS Purchases:Beverages (ID: '103')
     const allSodas = productLines.length > 0 && productLines.every((l) => l.isSoda);
     if (allSodas) {
         return {
@@ -581,13 +914,26 @@ export function classifyVieleInvoiceLines(params: {
         };
     }
 
-    // 3. Factura de Insumos Generales (Wxxxxxx): revisar si contiene Cloro ('3BLEA')
-    const bleachAmountRaw = activeLines
+    // 3. Factura de Insumos Generales (Wxxxxxx): netear Cloro ('3BLEA') sobre TODAS las líneas (incluyendo devoluciones negativas)
+    const bleachAmountRaw = allLines
         .filter((l) => l.isBleach)
         .reduce((sum, l) => sum + Number(l.totalAmount || 0), 0);
     const bleachAmount = Number(bleachAmountRaw.toFixed(2));
 
-    if (bleachAmount > 0 && bleachAmount < totalAmount) {
+    if (bleachAmount > 0 && totalAmount > 0) {
+        if (bleachAmount >= totalAmount) {
+            return {
+                category: 'CHEMICALS',
+                expenseSplits: [
+                    {
+                        accountId: VIELE_GL_ACCOUNTS.JANITORIAL_SUPPLIES.id,
+                        accountName: VIELE_GL_ACCOUNTS.JANITORIAL_SUPPLIES.name,
+                        amount: totalAmount
+                    }
+                ]
+            };
+        }
+
         const suppliesAmount = Number((totalAmount - bleachAmount).toFixed(2));
         return {
             category: 'SUPPLIES_SPLIT',
@@ -626,8 +972,16 @@ async function fetchStoreInvoicesFromWholesail(
     startDate?: string,
     endDate?: string
 ): Promise<VieleWholesailInvoiceRecord[]> {
-    const storeInfo = VIELE_PUBLIC_STORES[conn.storeId];
-    const qbMapping: StoreQBMappings | undefined = STORE_QB_MAPPINGS_BY_STORE_ID[String(conn.storeId)];
+    const storeKey = String(conn.storeId);
+    const storeInfo = Object.prototype.hasOwnProperty.call(VIELE_PUBLIC_STORES, conn.storeId)
+        ? VIELE_PUBLIC_STORES[conn.storeId]
+        : undefined;
+    const qbMapping: StoreQBMappings | undefined = Object.prototype.hasOwnProperty.call(
+        STORE_QB_MAPPINGS_BY_STORE_ID,
+        storeKey
+    )
+        ? STORE_QB_MAPPINGS_BY_STORE_ID[storeKey]
+        : undefined;
     if (!storeInfo || !qbMapping) return [];
 
     const allRawInvoices: any[] = [];
@@ -647,8 +1001,9 @@ async function fetchStoreInvoicesFromWholesail(
                 sortBy: 'INVOICE_EPOCH_DESC',
                 sellerIds: [WHOLESAIL_VIELE_SELLER_ID],
                 buyerIds: [conn.buyerId],
-                type: ['INVOICE', 'CREDIT', 'PROFORMA']
-            })
+                type: ['INVOICE']
+            }),
+            signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS)
         });
 
         if (!res.ok) {
@@ -681,6 +1036,7 @@ async function fetchStoreInvoicesFromWholesail(
     const records: VieleWholesailInvoiceRecord[] = [];
 
     for (const inv of allRawInvoices) {
+        if (String(inv.type || '').trim().toUpperCase() !== 'INVOICE') continue;
         const totalCents = Number(inv.totalCents || 0);
         // Ignorar facturas en $0.00 (ej. órdenes canceladas o ajustes internos sin saldo)
         if (totalCents <= 0) continue;
@@ -795,12 +1151,16 @@ async function loginClearNineStore(email: string, password: string): Promise<{ s
             Referer: `${CLEARNINE_BASE}/login/`
         },
         body: params.toString(),
-        redirect: 'manual'
+        redirect: 'manual',
+        signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS)
     });
 
+    const location = (res.headers.get('location') || '').toLowerCase();
+    const redirectedBackToLogin = location.includes('/login');
     const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
-    const cookieHeader = setCookies.map((c) => c.split(';')[0]).join('; ');
-    return { success: res.status === 302 || res.status === 200, cookieHeader };
+    const cookieHeader = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+    const success = res.status === 302 && !redirectedBackToLogin && cookieHeader.length > 0;
+    return { success, cookieHeader: success ? cookieHeader : '' };
 }
 
 /**
@@ -809,63 +1169,170 @@ async function loginClearNineStore(email: string, password: string): Promise<{ s
  * reutilizando detalles en caché para facturas históricas ya descargadas y descubriendo automáticamente
  * nuevas facturas 50xxxxx semanales. Actualiza `viele_store_invoices_cache` en Supabase (`integrations`).
  */
+export interface VieleSyncOptions {
+    /** Presupuesto máximo de tiempo en ms antes de detener sondas nuevas y persistir avance parcial */
+    maxBudgetMs?: number;
+    /** Límite máximo de sondas ClearNine 50xxxxx por sucursal en esta ejecución */
+    maxProbesPerStore?: number;
+    /** Habilita barrido incremental inter-semanal (para add-ons de miércoles-lunes) */
+    deepGapScan?: boolean;
+}
+
 export async function syncAllVieleStoresFromClearNine(
-    minDate = '2026-07-01',
+    minDate?: string,
     targetStoreId?: number,
-    forceFullResync = false
+    forceFullResync = false,
+    options?: VieleSyncOptions
 ): Promise<Record<string, VieleWholesailInvoiceRecord[]>> {
+    const syncStartMs = Date.now();
+    const maxBudgetMs = options?.maxBudgetMs ?? 195_000;
+    const maxProbesPerStore = options?.maxProbesPerStore ?? 450;
+    const deepGapScan = options?.deepGapScan ?? true;
+
     const rawSecrets = process.env.VIELE_STORE_ACCOUNTS_JSON;
     if (!rawSecrets) {
         throw new Error('VIELE_STORE_ACCOUNTS_JSON no está configurado en el servidor.');
     }
     const secrets: Record<string, { email: string; password: string }> = JSON.parse(rawSecrets);
 
-    // 1. Leer conexiones de Wholesail y caché actual
-    const { connectionsByStoreId, cachedInvoicesByStoreId } = await getWholesailStoreConnections();
+    // Preservar siempre al menos 65 días de caché histórica aunque el usuario filtre un rango corto al refrescar
+    const todayIsoLA = getTodayIsoLosAngeles();
+    const rollingRetentionDate = addDaysToDateString(todayIsoLA, -CACHE_RETENTION_DAYS);
+    const effectiveMinDate =
+        minDate && isValidIsoCalendarDate(minDate.trim()) ? minDate.trim() : rollingRetentionDate;
+    const preserveMinDate = effectiveMinDate < rollingRetentionDate ? effectiveMinDate : rollingRetentionDate;
+    // Frontera segura: nunca marcar permanentemente vacío un número reciente que Sage 100 podría emitir hoy/mañana
+    const threeDaysAgoIso = addDaysToDateString(todayIsoLA, -3);
+
+    // 1. Leer conexiones de Wholesail, caché actual y watermarks de escaneo 50xxxxx (falla explícitamente ante error DB)
+    const { connectionsByStoreId, cachedInvoicesByStoreId, scanWatermarksByStoreId } =
+        await getWholesailStoreConnections();
+
     const allStoresCache: Record<string, VieleWholesailInvoiceRecord[]> = {};
     for (const [sid, list] of cachedInvoicesByStoreId.entries()) {
         allStoresCache[String(sid)] = list;
     }
 
-    const storeIds = targetStoreId
-        ? [targetStoreId]
-        : Object.keys(VIELE_PUBLIC_STORES).map(Number);
+    const updatedWatermarks: Record<string, StoreScanWatermark> = {};
+    for (const [sid, wm] of scanWatermarksByStoreId.entries()) {
+        updatedWatermarks[String(sid)] = {
+            scannedRanges: mergeNumericRanges(wm.scannedRanges),
+            updatedAt: wm.updatedAt
+        };
+    }
 
-    // 2. Consultar en paralelo las facturas vivas de Wholesail para las tiendas conectadas
+    const storeIds = targetStoreId ? [targetStoreId] : Object.keys(VIELE_PUBLIC_STORES).map(Number);
+
+    // 2. Consultar facturas vivas de Wholesail (concurrencia <= 3) para TODAS las tiendas con token vigente
     const wholesailByStore = new Map<number, VieleWholesailInvoiceRecord[]>();
-    const new50xAnchors: Array<{ docNum: number; txnDate: string }> = [];
-
-    await Promise.all(
-        storeIds.map(async (sid) => {
+    const connectedIdsToQuery = Object.keys(VIELE_PUBLIC_STORES)
+        .map(Number)
+        .filter((sid) => {
             const conn = connectionsByStoreId.get(sid);
-            if (!conn) return;
-            try {
-                const wsList = await fetchStoreInvoicesFromWholesail(conn, minDate);
-                wholesailByStore.set(sid, wsList);
-                for (const rec of wsList) {
-                    if (/^50\d{5}$/.test(rec.docNumber) && rec.txnDate > '2026-10-21') {
-                        const num = Number(rec.docNumber);
-                        if (!isNaN(num)) {
-                            new50xAnchors.push({ docNum: num, txnDate: rec.txnDate });
+            if (!conn) return false;
+            return !conn.expiresAt || new Date(conn.expiresAt) > new Date();
+        });
+
+    const anchorMap = new Map<number, { docNum: number; txnDate: string }>();
+    let maxKnown50xNum = 0;
+    let maxClosed50xNum = 0;
+    let latestAnchorDate = '';
+
+    for (let i = 0; i < connectedIdsToQuery.length; i += 3) {
+        const batchIds = connectedIdsToQuery.slice(i, i + 3);
+        await Promise.all(
+            batchIds.map(async (sid) => {
+                const conn = connectionsByStoreId.get(sid);
+                if (!conn) return;
+                try {
+                    const wsList = await fetchStoreInvoicesFromWholesail(conn, preserveMinDate);
+                    wholesailByStore.set(sid, wsList);
+                    for (const rec of wsList) {
+                        if (/^50\d{5}$/.test(rec.docNumber)) {
+                            const num = Number(rec.docNumber);
+                            if (!isNaN(num)) {
+                                if (num > maxKnown50xNum) maxKnown50xNum = num;
+                                if (rec.txnDate && rec.txnDate > latestAnchorDate) latestAnchorDate = rec.txnDate;
+                                if (rec.txnDate && rec.txnDate <= threeDaysAgoIso && num > maxClosed50xNum) {
+                                    maxClosed50xNum = num;
+                                }
+                                if (rec.txnDate && rec.txnDate >= effectiveMinDate) {
+                                    anchorMap.set(num, { docNum: num, txnDate: rec.txnDate });
+                                }
+                            }
                         }
                     }
+                } catch (err) {
+                    console.warn(`[VieleSync] Warning fetching Wholesail for store ${sid}:`, err);
                 }
-            } catch (err) {
-                console.warn(`[VieleSync] Warning fetching Wholesail for store ${sid}:`, err);
-            }
-        })
-    );
+            })
+        );
+    }
 
-    // 3. Sincronizar las 15 tiendas en lotes paralelos de 5 con ClearNine + fusionar con Wholesail y caché existente
-    const storeBatchSize = 5;
+    // Incorporar también los 50xxxxx ya conocidos en caché reciente (>= effectiveMinDate) como referencia y anclas de respaldo
+    for (const list of cachedInvoicesByStoreId.values()) {
+        for (const rec of list) {
+            if (/^50\d{5}$/.test(rec.docNumber)) {
+                const num = Number(rec.docNumber);
+                if (!isNaN(num)) {
+                    if (num > maxKnown50xNum) maxKnown50xNum = num;
+                    if (rec.txnDate && rec.txnDate > latestAnchorDate) latestAnchorDate = rec.txnDate;
+                    if (rec.txnDate && rec.txnDate <= threeDaysAgoIso && num > maxClosed50xNum) {
+                        maxClosed50xNum = num;
+                    }
+                    if (rec.txnDate && rec.txnDate >= effectiveMinDate && !anchorMap.has(num)) {
+                        anchorMap.set(num, { docNum: num, txnDate: rec.txnDate });
+                    }
+                }
+            }
+        }
+    }
+    for (const a of anchorMap.values()) {
+        if (a.docNum > maxKnown50xNum) maxKnown50xNum = a.docNum;
+        if (a.txnDate > latestAnchorDate) latestAnchorDate = a.txnDate;
+        if (a.txnDate && a.txnDate <= threeDaysAgoIso && a.docNum > maxClosed50xNum) {
+            maxClosed50xNum = a.docNum;
+        }
+    }
+
+    // Fijar el máximo inicial para proyección de semanas sin ancla (evita desplazar la banda proyectada a mitad del barrido)
+    const baseMax50xForProjection = maxKnown50xNum;
+    const baseLatestAnchorDate = latestAnchorDate;
+
+    // Reducir anclas a 1 representante por semana (ordenado estrictamente descendente por docNum)
+    const anchorsSortedDesc = Array.from(anchorMap.values()).sort((a, b) => b.docNum - a.docNum);
+    const weeklyAnchors: Array<{ docNum: number; txnDate: string }> = [];
+    for (const a of anchorsSortedDesc) {
+        const sameCluster = weeklyAnchors.some((w) => Math.abs(w.docNum - a.docNum) <= 220);
+        if (!sameCluster) weeklyAnchors.push(a);
+    }
+
+    // 3. Sincronizar las sucursales en lotes paralelos de máximo 2 (máximo 2x3=6 sondas ligeras simultáneas)
+    const storeBatchSize = 2;
+    const dayOfMonth = Number(todayIsoLA.slice(8, 10)) || 1;
     for (let sIdx = 0; sIdx < storeIds.length; sIdx += storeBatchSize) {
+        if (Date.now() - syncStartMs > maxBudgetMs) {
+            console.warn(`[VieleSync] ⏱️ Time budget reached (${maxBudgetMs}ms); persisting partial progress.`);
+            break;
+        }
         const storeChunk = storeIds.slice(sIdx, sIdx + storeBatchSize);
         await Promise.all(
-            storeChunk.map(async (storeId) => {
-                const storeInfo = VIELE_PUBLIC_STORES[storeId];
-                const acc = secrets[String(storeId)];
-                const qbMapping = STORE_QB_MAPPINGS_BY_STORE_ID[String(storeId)];
+            storeChunk.map(async (storeId, chunkOffset) => {
+                const storeRunIndex = sIdx + chunkOffset;
+                const storeKey = String(storeId);
+                const storeInfo = Object.prototype.hasOwnProperty.call(VIELE_PUBLIC_STORES, storeId)
+                    ? VIELE_PUBLIC_STORES[storeId]
+                    : undefined;
+                const acc = Object.prototype.hasOwnProperty.call(secrets, storeKey) ? secrets[storeKey] : undefined;
+                const qbMapping = Object.prototype.hasOwnProperty.call(STORE_QB_MAPPINGS_BY_STORE_ID, storeKey)
+                    ? STORE_QB_MAPPINGS_BY_STORE_ID[storeKey]
+                    : undefined;
                 if (!storeInfo || !acc || !qbMapping) return;
+
+                const conn = connectionsByStoreId.get(storeId);
+                const hasLiveWholesail = Boolean(
+                    conn && (!conn.expiresAt || new Date(conn.expiresAt) > new Date())
+                );
 
                 const existingList = cachedInvoicesByStoreId.get(storeId) || [];
                 const existingByDoc = new Map<string, VieleWholesailInvoiceRecord>();
@@ -875,208 +1342,482 @@ export async function syncAllVieleStoresFromClearNine(
                     }
                 }
 
+                const storeRecordsMap = new Map<string, VieleWholesailInvoiceRecord>();
+
+                // Si la tienda ya tiene Wholesail Directo vigente, Wholesail es la fuente autoritativa (100% Wxxxxxx + 50xxxxx)
+                if (hasLiveWholesail) {
+                    for (const [docNo, oldRec] of existingByDoc.entries()) {
+                        if (!oldRec.txnDate || oldRec.txnDate >= preserveMinDate) {
+                            storeRecordsMap.set(docNo, oldRec);
+                        }
+                    }
+                    const wsRecords = wholesailByStore.get(storeId) || [];
+                    for (const wsRec of wsRecords) {
+                        storeRecordsMap.set(wsRec.docNumber, wsRec);
+                    }
+                    allStoresCache[String(storeId)] = Array.from(storeRecordsMap.values()).sort((a, b) => {
+                        const cmp = b.txnDate.localeCompare(a.txnDate);
+                        return cmp !== 0 ? cmp : b.docNumber.localeCompare(a.docNumber);
+                    });
+                    return;
+                }
+
+                // Tienda en modo respaldo ClearNine (sin token Wholesail todavía)
                 const invoiceTargets = new Map<string, string>();
 
-                // Preservar todos los docNumbers ya conocidos en caché (>= minDate)
+                // Preservar todos los docNumbers ya conocidos en caché (>= preserveMinDate)
                 for (const [docNo, oldRec] of existingByDoc.entries()) {
-                    if (!oldRec.txnDate || oldRec.txnDate >= minDate) {
+                    if (!oldRec.txnDate || oldRec.txnDate >= preserveMinDate) {
                         invoiceTargets.set(docNo, oldRec.txnDate || '');
                     }
                 }
 
-                // Agregar facturas 50xxxxx históricas conocidas de Septiembre y Octubre
-                const known50x = KNOWN_SEP_OCT_50X_BY_STORE[storeId] || [];
-                for (const inv50 of known50x) {
-                    if (!invoiceTargets.has(inv50)) {
-                        invoiceTargets.set(inv50, '');
+                // Agregar facturas 50xxxxx históricas conocidas si el rango solicitado cubre Sep/Oct
+                if (preserveMinDate <= '2026-10-31') {
+                    const known50x = KNOWN_SEP_OCT_50X_BY_STORE[storeId] || [];
+                    for (const inv50 of known50x) {
+                        if (!invoiceTargets.has(inv50)) {
+                            invoiceTargets.set(inv50, '');
+                        }
                     }
                 }
+
+                const existingWatermarks = forceFullResync
+                    ? []
+                    : updatedWatermarks[String(storeId)]?.scannedRanges || [];
 
                 const login = await loginClearNineStore(acc.email, acc.password).catch(() => ({
                     success: false,
                     cookieHeader: ''
                 }));
-                if (login.cookieHeader) {
-                    // Obtener historial de órdenes web (Wxxxxxx) desde salesOrderList_dt
+
+                const probesToRun: number[] = [];
+                const probeSeen = new Set<number>();
+                const pushProbe = (n: number) => {
+                    if (probesToRun.length >= maxProbesPerStore) return;
+                    if (probeSeen.has(n)) return;
+                    const s = String(n);
+                    if (existingByDoc.has(s) && !forceFullResync) return;
+                    probeSeen.add(n);
+                    probesToRun.push(n);
+                };
+
+                const canQueryClearNine = Boolean(login.success && login.cookieHeader);
+
+                if (canQueryClearNine) {
+                    // 3a. Obtener historial de órdenes web (Wxxxxxx) desde salesOrderList_dt
                     const histRes = await fetch(
                         `${CLEARNINE_BASE}/api/salesOrderList_dt?sEcho=1&iDisplayStart=0&iDisplayLength=1000&iSortCol_0=0&sSortDir_0=desc`,
-                        { headers: { Cookie: login.cookieHeader } }
+                        {
+                            headers: { Cookie: login.cookieHeader },
+                            redirect: 'manual',
+                            signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS)
+                        }
                     ).catch(() => null);
-                    const histData = histRes ? await histRes.json().catch(() => ({ aaData: [] })) : { aaData: [] };
-                    const rows: any[] = histData?.aaData || [];
+                    const histContentType = (histRes?.headers.get('content-type') || '').toLowerCase();
+                    const histData =
+                        histRes && histRes.ok && histContentType.includes('application/json')
+                            ? await histRes.json().catch(() => ({ aaData: [] }))
+                            : { aaData: [] };
+                    const rows: any[] = Array.isArray(histData?.aaData) ? histData.aaData : [];
 
                     for (const r of rows) {
                         const invNo = cleanClearNineHtml(r[0]);
                         const orderDateIso = mmddyyyyToIso(r[1]);
-                        if (!invNo || orderDateIso < minDate) continue;
+                        if (!invNo || orderDateIso < preserveMinDate) continue;
                         invoiceTargets.set(invNo, orderDateIso);
                     }
 
-                    // Si hay nuevas facturas 50xxxxx en Wholesail (> 2026-10-21) y esta tienda no tiene Wholesail conectado,
-                    // explorar ventana cercana de 50xxxxx en ClearNine si aún no tiene factura química para esa semana
-                    if (!connectionsByStoreId.has(storeId) && new50xAnchors.length > 0) {
-                        const existing50xDates = Array.from(existingByDoc.values())
-                            .filter((r) => /^50\d{5}$/.test(r.docNumber))
-                            .map((r) => r.txnDate);
+                    // 3b. Escaneo inteligente de facturas 50xxxxx SIN bloqueo hasNearDate (permite 2+ por semana):
+                    //     Prioridad 1: Ventana core [anchor - 150, anchor + 260] para cada ancla semanal reciente
+                    for (const anchor of weeklyAnchors) {
+                        const winMin = anchor.docNum - ANCHOR_LOOKBACK_NUMS;
+                        const winMax = anchor.docNum + ANCHOR_LOOKAHEAD_NUMS;
+                        const unscanned = getUnscannedNumbersInInterval(winMin, winMax, existingWatermarks);
+                        for (const n of unscanned) {
+                            pushProbe(n);
+                            if (probesToRun.length >= maxProbesPerStore) break;
+                        }
+                        if (probesToRun.length >= maxProbesPerStore) break;
+                    }
 
-                        const candidateNums = new Set<string>();
-                        for (const anchor of new50xAnchors) {
-                            const hasNearDate = existing50xDates.some(
-                                (d) =>
-                                    Math.abs(new Date(d).getTime() - new Date(anchor.txnDate).getTime()) <=
-                                    5 * 86400 * 1000
-                            );
-                            if (!hasNearDate) {
-                                for (let n = anchor.docNum - 15; n <= anchor.docNum + 70; n++) {
-                                    candidateNums.add(String(n));
+                    //     Prioridad 2: Proyección escalada por calendario centro-afuera cuando no hay ancla nueva descubierta aún
+                    //                  (cubre semanas cortas/festivas desde +900 hasta semanas largas +2,400/+2,600 sin atascarse)
+                    const daysElapsed = baseLatestAnchorDate ? diffDaysIso(baseLatestAnchorDate, todayIsoLA) : 0;
+                    const hasDiscoveredNewerWeekAnchor =
+                        baseMax50xForProjection > 0 &&
+                        weeklyAnchors.some((w) => w.docNum > baseMax50xForProjection + 500);
+
+                    if (
+                        probesToRun.length < maxProbesPerStore &&
+                        baseMax50xForProjection > 0 &&
+                        baseLatestAnchorDate &&
+                        daysElapsed >= 5 &&
+                        !hasDiscoveredNewerWeekAnchor
+                    ) {
+                        const projMin = baseMax50xForProjection + 900;
+                        const projMax =
+                            baseMax50xForProjection + Math.min(2600, Math.max(2400, daysElapsed * 270));
+                        const baseCenterOffset = Math.min(2400, Math.max(1100, Math.round(daysElapsed * 220)));
+                        // En barridos multi-tienda sin ancla nueva, alternar alas (-300 / 0 / +300) para cubrir semanas cortas y largas en 1 pasada
+                        const wingMode = storeIds.length > 1 ? (storeRunIndex + dayOfMonth) % 3 : 0;
+                        const wingShift = wingMode === 1 ? -300 : wingMode === 2 ? 300 : 0;
+                        const effectiveCenter = Math.min(
+                            projMax,
+                            Math.max(projMin, baseMax50xForProjection + baseCenterOffset + wingShift)
+                        );
+                        const unscannedProj = getUnscannedNumbersInInterval(projMin, projMax, existingWatermarks);
+                        unscannedProj.sort((a, b) => {
+                            const da = Math.abs(a - effectiveCenter);
+                            const db = Math.abs(b - effectiveCenter);
+                            return da !== db ? da - db : a - b;
+                        });
+                        for (const n of unscannedProj) {
+                            pushProbe(n);
+                            if (probesToRun.length >= maxProbesPerStore) break;
+                        }
+                    }
+
+                    //     Prioridad 3 (deepGapScan): Barrido incremental de brechas inter-semanales (ej. add-ons de miércoles/jueves como +707)
+                    if (deepGapScan && probesToRun.length < maxProbesPerStore && weeklyAnchors.length >= 2) {
+                        for (let aIdx = 0; aIdx < weeklyAnchors.length - 1; aIdx++) {
+                            const newer = weeklyAnchors[aIdx];
+                            const older = weeklyAnchors[aIdx + 1];
+                            const gapMin = older.docNum + ANCHOR_LOOKAHEAD_NUMS + 1;
+                            const gapMax = newer.docNum - ANCHOR_LOOKBACK_NUMS - 1;
+                            if (gapMin <= gapMax && gapMax - gapMin <= 2200) {
+                                const unscannedGap = getUnscannedNumbersInInterval(
+                                    gapMin,
+                                    gapMax,
+                                    existingWatermarks
+                                );
+                                for (const n of unscannedGap) {
+                                    pushProbe(n);
+                                    if (probesToRun.length >= maxProbesPerStore) break;
                                 }
                             }
-                        }
-                        for (const cand of candidateNums) {
-                            if (!invoiceTargets.has(cand)) {
-                                invoiceTargets.set(cand, '');
-                            }
+                            if (probesToRun.length >= maxProbesPerStore) break;
                         }
                     }
                 }
 
-                const storeRecordsMap = new Map<string, VieleWholesailInvoiceRecord>();
-                const toFetchFromClearNine: Array<[string, string]> = [];
-
+                // Reutilizar facturas ya en caché (recalculando flags de catálogo + reglas frescas) y separar las que requieren descarga
+                const knownDocsToFetch: Array<[string, string]> = [];
                 for (const [invNo, fallbackDate] of invoiceTargets.entries()) {
                     const cached = existingByDoc.get(invNo);
-                    if (
-                        !forceFullResync &&
+                    const isValidCached = Boolean(
                         cached &&
-                        Array.isArray(cached.lineItems) &&
-                        cached.lineItems.length > 0 &&
-                        cached.totalAmount > 0 &&
-                        cached.txnDate >= minDate
-                    ) {
+                            cached.totalAmount > 0 &&
+                            (!cached.txnDate || cached.txnDate >= preserveMinDate)
+                    );
+                    const hasCachedLines = Boolean(
+                        isValidCached && Array.isArray(cached?.lineItems) && cached!.lineItems.length > 0
+                    );
+
+                    if (!canQueryClearNine) {
+                        // Sin sesión ClearNine válida: preservar caché existente (incluyendo registros sin lineItems y forceFullResync)
+                        if (isValidCached && cached) {
+                            if (hasCachedLines) {
+                                const freshLines = refreshLineItemCatalogFlags(cached.lineItems);
+                                const { category, expenseSplits } = classifyVieleInvoiceLines({
+                                    totalAmount: cached.totalAmount,
+                                    poNumber: cached.poNumber,
+                                    lineItems: freshLines
+                                });
+                                storeRecordsMap.set(invNo, {
+                                    ...cached,
+                                    lineItems: freshLines,
+                                    category,
+                                    expenseSplits
+                                });
+                            } else {
+                                storeRecordsMap.set(invNo, cached);
+                            }
+                        }
+                    } else if (!forceFullResync && hasCachedLines && cached) {
+                        const freshLines = refreshLineItemCatalogFlags(cached.lineItems);
                         const { category, expenseSplits } = classifyVieleInvoiceLines({
                             totalAmount: cached.totalAmount,
                             poNumber: cached.poNumber,
-                            lineItems: cached.lineItems
+                            lineItems: freshLines
                         });
                         storeRecordsMap.set(invNo, {
                             ...cached,
+                            lineItems: freshLines,
                             category,
                             expenseSplits
                         });
-                    } else if (login.cookieHeader) {
-                        toFetchFromClearNine.push([invNo, fallbackDate]);
+                    } else {
+                        knownDocsToFetch.push([invNo, fallbackDate]);
                     }
                 }
 
-                const batchSize = 8;
-                for (let i = 0; i < toFetchFromClearNine.length; i += batchSize) {
-                    const batch = toFetchFromClearNine.slice(i, i + batchSize);
+                const fetchClearNineRecord = async (
+                    invNo: string,
+                    fallbackDate: string
+                ): Promise<{ ok: boolean; record: VieleWholesailInvoiceRecord | null }> => {
+                    try {
+                        // FASE 1: Consultar ÚNICAMENTE el header (invoice_doc). Rechazar 3xx y respuestas no-JSON para jamás envenenar watermarks.
+                        const docRes = await fetch(
+                            `${CLEARNINE_BASE}/api/invoice_doc?invoiceNo=${encodeURIComponent(invNo)}&headerSeqNo=000000`,
+                            {
+                                headers: { Cookie: login.cookieHeader },
+                                redirect: 'manual',
+                                signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS)
+                            }
+                        );
+
+                        if (docRes.status >= 300 && docRes.status < 400) {
+                            return { ok: false, record: null };
+                        }
+
+                        const docContentType = (docRes.headers.get('content-type') || '').toLowerCase();
+                        const isDocJson = docContentType.includes('application/json');
+
+                        if (!docRes.ok) {
+                            // ClearNine responde HTTP 400 {"error":{"text":"Record not found"}} (o 404 con "record not found") cuando no pertenece a la sucursal
+                            if (docRes.status === 400 || docRes.status === 404) {
+                                if (isDocJson) {
+                                    const errBody = await docRes.json().catch(() => null);
+                                    const errText = String(errBody?.error?.text || errBody?.error || '').toLowerCase();
+                                    if (errText.includes('record not found')) {
+                                        return { ok: true, record: null };
+                                    }
+                                }
+                            }
+                            return { ok: false, record: null };
+                        }
+
+                        if (!isDocJson) {
+                            return { ok: false, record: null };
+                        }
+
+                        const docData = await docRes.json().catch(() => null);
+                        if (!docData || typeof docData !== 'object') {
+                            return { ok: false, record: null };
+                        }
+
+                        if (docData.error) {
+                            const errText = String(docData.error?.text || docData.error || '').toLowerCase();
+                            if (errText.includes('record not found')) {
+                                return { ok: true, record: null };
+                            }
+                            return { ok: false, record: null };
+                        }
+
+                        const header = docData.header;
+                        if (header === false || header === null) {
+                            return { ok: true, record: null };
+                        }
+                        if (!header || typeof header !== 'object' || !header.InvoiceNo) {
+                            return { ok: false, record: null };
+                        }
+
+                        const txnDate = header.InvoiceDate ? mmddyyyyToIso(header.InvoiceDate) : fallbackDate;
+                        if (!txnDate || txnDate < preserveMinDate) {
+                            return { ok: true, record: null };
+                        }
+
+                        const subtotalAmount = parseClearNineMoney(
+                            header.NetInvoice ||
+                                Number(header.TaxableSalesAmt || 0) + Number(header.NonTaxableSalesAmt || 0)
+                        );
+                        const taxAmount = parseClearNineMoney(header.SalesTaxAmt);
+                        const totalAmount =
+                            parseClearNineMoney(header.InvoiceTotal) ||
+                            Number((subtotalAmount + taxAmount).toFixed(2));
+                        if (!totalAmount || isNaN(totalAmount) || totalAmount <= 0) {
+                            return { ok: true, record: null };
+                        }
+
+                        // FASE 2: Solo en aciertos reales, descargar el detalle de partidas (invoiceDetail_dt); fallar cerrado si no hay JSON 200 válido
+                        const detRes = await fetch(
+                            `${CLEARNINE_BASE}/api/invoiceDetail_dt?invoiceNo=${encodeURIComponent(invNo)}&headerSeqNo=000000&sEcho=1&iDisplayStart=0&iDisplayLength=200`,
+                            {
+                                headers: { Cookie: login.cookieHeader },
+                                redirect: 'manual',
+                                signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS)
+                            }
+                        );
+                        if (detRes.status >= 300 && detRes.status < 400) {
+                            return { ok: false, record: null };
+                        }
+                        const detContentType = (detRes.headers.get('content-type') || '').toLowerCase();
+                        if (!detRes.ok || !detContentType.includes('application/json')) {
+                            return { ok: false, record: null };
+                        }
+                        const detData = await detRes.json().catch(() => null);
+                        if (!detData || typeof detData !== 'object' || !Array.isArray(detData.aaData)) {
+                            return { ok: false, record: null };
+                        }
+
+                        const poNumber = String(header.CustomerPONo || '').trim();
+                        const dueDate = addDaysToDateString(txnDate, VIELE_DUE_DAYS);
+
+                        const rawLines: any[] = detData.aaData;
+                        const lineItems: VieleProductLineItem[] = rawLines
+                            .map((lr: any) => {
+                                const productId = cleanClearNineHtml(lr[9] || lr[0]);
+                                const productUpper = productId.toUpperCase();
+                                const productName = cleanClearNineHtml(lr[1]);
+                                const quantity = Number(cleanClearNineHtml(lr[2])) || 0;
+                                const unitPrice = parseClearNineMoney(lr[4]);
+                                const lineTotal = parseClearNineMoney(lr[5]);
+                                return {
+                                    productId,
+                                    productName,
+                                    quantity,
+                                    unitPrice,
+                                    totalAmount: lineTotal,
+                                    isSoda: isVieleSoda(productUpper),
+                                    isChemical: isVieleChemical(productUpper),
+                                    isBleach: productUpper === '3BLEA'
+                                };
+                            })
+                            .filter((li) => li.totalAmount !== 0 || li.quantity !== 0);
+
+                        const { category, expenseSplits } = classifyVieleInvoiceLines({
+                            totalAmount,
+                            poNumber,
+                            lineItems
+                        });
+
+                        const rec: VieleWholesailInvoiceRecord = {
+                            wholesailUuid: `clearnine_${storeId}_${invNo}`,
+                            documentId: `${invNo}-IN`,
+                            docNumber: invNo,
+                            poNumber,
+                            txnDate,
+                            dueDate,
+                            subtotalAmount: Number(subtotalAmount.toFixed(2)),
+                            taxAmount: Number(taxAmount.toFixed(2)),
+                            totalAmount,
+                            outstandingAmount: totalAmount,
+                            wholesailStatus: 'UNPAID',
+                            overdue: false,
+                            source: 'CLEARNINE',
+                            storeId: qbMapping.storeId,
+                            storeName: qbMapping.storeName,
+                            sageCustomerCode: storeInfo.sageCustomerCode,
+                            departmentId: qbMapping.qbDepartmentId,
+                            departmentName: qbMapping.qbDepartmentName,
+                            classId: qbMapping.qbClassId,
+                            className: qbMapping.qbClassName,
+                            category,
+                            expenseSplits,
+                            lineItems,
+                            hasBill: false
+                        };
+                        return { ok: true, record: rec };
+                    } catch {
+                        return { ok: false, record: null };
+                    }
+                };
+
+                // Descargar documentos conocidos faltantes en caché (concurrencia estricta <= 3 por tienda)
+                const knownBatchSize = 3;
+                const confirmedAbsentKnownDocs = new Set<string>();
+                for (let i = 0; i < knownDocsToFetch.length; i += knownBatchSize) {
+                    if (Date.now() - syncStartMs > maxBudgetMs) break;
+                    const batch = knownDocsToFetch.slice(i, i + knownBatchSize);
                     const batchResults = await Promise.all(
                         batch.map(async ([invNo, fallbackDate]) => {
-                            try {
-                                const [docRes, detRes] = await Promise.all([
-                                    fetch(`${CLEARNINE_BASE}/api/invoice_doc?invoiceNo=${invNo}&headerSeqNo=000000`, {
-                                        headers: { Cookie: login.cookieHeader }
-                                    }),
-                                    fetch(
-                                        `${CLEARNINE_BASE}/api/invoiceDetail_dt?invoiceNo=${invNo}&headerSeqNo=000000&sEcho=1&iDisplayStart=0&iDisplayLength=200`,
-                                        { headers: { Cookie: login.cookieHeader } }
-                                    )
-                                ]);
-
-                                const docData = await docRes.json().catch(() => null);
-                                const detData = await detRes.json().catch(() => null);
-                                const header = docData?.header;
-                                if (!header || !header.InvoiceNo) return null;
-
-                                const txnDate = header.InvoiceDate
-                                    ? mmddyyyyToIso(header.InvoiceDate)
-                                    : fallbackDate;
-                                if (!txnDate || txnDate < minDate) return null;
-
-                                const subtotalAmount = parseClearNineMoney(
-                                    header.NetInvoice ||
-                                        Number(header.TaxableSalesAmt || 0) + Number(header.NonTaxableSalesAmt || 0)
-                                );
-                                const taxAmount = parseClearNineMoney(header.SalesTaxAmt);
-                                const totalAmount =
-                                    parseClearNineMoney(header.InvoiceTotal) ||
-                                    Number((subtotalAmount + taxAmount).toFixed(2));
-                                if (!totalAmount || isNaN(totalAmount) || totalAmount <= 0) return null;
-
-                                const poNumber = String(header.CustomerPONo || '').trim();
-                                const dueDate = addDaysToDateString(txnDate, VIELE_DUE_DAYS);
-
-                                const rawLines: any[] = detData?.aaData || [];
-                                const lineItems: VieleProductLineItem[] = rawLines
-                                    .map((lr: any) => {
-                                        const productId = cleanClearNineHtml(lr[9] || lr[0]);
-                                        const productUpper = productId.toUpperCase();
-                                        const productName = cleanClearNineHtml(lr[1]);
-                                        const quantity = Number(cleanClearNineHtml(lr[2])) || 0;
-                                        const unitPrice = parseClearNineMoney(lr[4]);
-                                        const lineTotal = parseClearNineMoney(lr[5]);
-                                        return {
-                                            productId,
-                                            productName,
-                                            quantity,
-                                            unitPrice,
-                                            totalAmount: lineTotal,
-                                            isSoda: isVieleSoda(productUpper),
-                                            isChemical: isVieleChemical(productUpper),
-                                            isBleach: productUpper === '3BLEA'
-                                        };
-                                    })
-                                    .filter((li) => li.totalAmount > 0 || li.quantity > 0);
-
-                                const { category, expenseSplits } = classifyVieleInvoiceLines({
-                                    totalAmount,
-                                    poNumber,
-                                    lineItems
-                                });
-
-                                const rec: VieleWholesailInvoiceRecord = {
-                                    wholesailUuid: `clearnine_${storeId}_${invNo}`,
-                                    documentId: `${invNo}-IN`,
-                                    docNumber: invNo,
-                                    poNumber,
-                                    txnDate,
-                                    dueDate,
-                                    subtotalAmount: Number(subtotalAmount.toFixed(2)),
-                                    taxAmount: Number(taxAmount.toFixed(2)),
-                                    totalAmount,
-                                    outstandingAmount: totalAmount,
-                                    wholesailStatus: 'UNPAID',
-                                    overdue: false,
-                                    source: 'WHOLESAIL',
-                                    storeId: qbMapping.storeId,
-                                    storeName: qbMapping.storeName,
-                                    sageCustomerCode: storeInfo.sageCustomerCode,
-                                    departmentId: qbMapping.qbDepartmentId,
-                                    departmentName: qbMapping.qbDepartmentName,
-                                    classId: qbMapping.qbClassId,
-                                    className: qbMapping.qbClassName,
-                                    category,
-                                    expenseSplits,
-                                    lineItems,
-                                    hasBill: false
-                                };
-                                return rec;
-                            } catch {
-                                return null;
-                            }
+                            const res = await fetchClearNineRecord(invNo, fallbackDate);
+                            return { invNo, ...res };
                         })
                     );
-
                     for (const r of batchResults) {
-                        if (r) storeRecordsMap.set(r.docNumber, r);
+                        if (r.record) {
+                            storeRecordsMap.set(r.record.docNumber, r.record);
+                        } else if (r.ok) {
+                            confirmedAbsentKnownDocs.add(r.invNo);
+                        }
                     }
                 }
 
-                // Fusionar con las facturas vivas de Wholesail (actualizando estado PAID/UNPAID y agregando nuevas facturas)
-                const wsRecords = wholesailByStore.get(storeId) || [];
-                for (const wsRec of wsRecords) {
-                    storeRecordsMap.set(wsRec.docNumber, wsRec);
+                // Preservar cualquier registro existente en caché cuya descarga falló (ok: false) o quedó pendiente por presupuesto de tiempo
+                for (const [invNo] of knownDocsToFetch) {
+                    if (storeRecordsMap.has(invNo) || confirmedAbsentKnownDocs.has(invNo)) continue;
+                    const prev = existingByDoc.get(invNo);
+                    if (prev && prev.totalAmount > 0 && (!prev.txnDate || prev.txnDate >= preserveMinDate)) {
+                        if (Array.isArray(prev.lineItems) && prev.lineItems.length > 0) {
+                            const freshLines = refreshLineItemCatalogFlags(prev.lineItems);
+                            const { category, expenseSplits } = classifyVieleInvoiceLines({
+                                totalAmount: prev.totalAmount,
+                                poNumber: prev.poNumber,
+                                lineItems: freshLines
+                            });
+                            storeRecordsMap.set(invNo, {
+                                ...prev,
+                                lineItems: freshLines,
+                                category,
+                                expenseSplits
+                            });
+                        } else {
+                            storeRecordsMap.set(invNo, prev);
+                        }
+                    }
+                }
+
+                // Ejecutar sondas 50xxxxx no escaneadas previamente y actualizar watermark seguro (concurrencia estricta <= 3 por tienda)
+                const newlyScannedConfirmedNums: number[] = [];
+                const probeBatchSize = 3;
+                for (let i = 0; i < probesToRun.length; i += probeBatchSize) {
+                    if (Date.now() - syncStartMs > maxBudgetMs) break;
+                    const batch = probesToRun.slice(i, i + probeBatchSize);
+                    const batchResults = await Promise.all(
+                        batch.map(async (num) => {
+                            const res = await fetchClearNineRecord(String(num), '');
+                            return { num, ...res };
+                        })
+                    );
+                    for (const item of batchResults) {
+                        if (item.record) {
+                            storeRecordsMap.set(item.record.docNumber, item.record);
+                            newlyScannedConfirmedNums.push(item.num);
+                            if (item.num > maxKnown50xNum) maxKnown50xNum = item.num;
+                            if (
+                                item.record.txnDate &&
+                                item.record.txnDate <= threeDaysAgoIso &&
+                                item.num > maxClosed50xNum
+                            ) {
+                                maxClosed50xNum = item.num;
+                            }
+                            // Si descubrimos un 50xxxxx de una semana nueva sin ancla, registrarlo manteniendo orden descendente estricto
+                            const alreadyHasCluster = weeklyAnchors.some((w) => Math.abs(w.docNum - item.num) <= 220);
+                            if (!alreadyHasCluster && item.record.txnDate >= effectiveMinDate) {
+                                weeklyAnchors.push({ docNum: item.num, txnDate: item.record.txnDate });
+                                weeklyAnchors.sort((a, b) => b.docNum - a.docNum);
+                            }
+                        } else if (item.ok) {
+                            // Solo cerrar en watermark números <= maxClosed50xNum (txnDate <= threeDaysAgoIso) o de anclas con >= 3 días
+                            const anchorForNum = weeklyAnchors.find(
+                                (a) =>
+                                    item.num >= a.docNum - ANCHOR_LOOKBACK_NUMS &&
+                                    item.num <= a.docNum + ANCHOR_LOOKAHEAD_NUMS
+                            );
+                            const isClosedPast =
+                                (maxClosed50xNum > 0 && item.num <= maxClosed50xNum) ||
+                                Boolean(anchorForNum && anchorForNum.txnDate <= threeDaysAgoIso);
+                            if (isClosedPast) {
+                                newlyScannedConfirmedNums.push(item.num);
+                            }
+                        }
+                    }
+                }
+
+                if (newlyScannedConfirmedNums.length > 0) {
+                    const mergedRanges = mergeNumericRanges([
+                        ...existingWatermarks,
+                        ...numbersToRanges(newlyScannedConfirmedNums)
+                    ]);
+                    // Recortar rangos muy antiguos (> 18,000 números atrás, >= 65 días) para mantener JSON liviano sin re-escanear ventana activa
+                    const pruneFloor = maxKnown50xNum > 0 ? maxKnown50xNum - WATERMARK_PRUNE_SPAN : 0;
+                    const compactRanges = mergedRanges.filter(([, end]) => end >= pruneFloor);
+                    updatedWatermarks[String(storeId)] = {
+                        scannedRanges: compactRanges,
+                        updatedAt: new Date().toISOString()
+                    };
                 }
 
                 const mergedList = Array.from(storeRecordsMap.values()).sort((a, b) => {
@@ -1090,32 +1831,83 @@ export async function syncAllVieleStoresFromClearNine(
         );
     }
 
-    const { data: existing } = await supabaseAdmin
-        .from('integrations')
-        .select('id')
-        .eq('service_name', 'viele_store_invoices_cache')
-        .maybeSingle();
+    const fallbackExpiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+    const nowIso = new Date().toISOString();
 
-    if (existing?.id) {
-        await supabaseAdmin
+    // Persistir caché de facturas y watermarks de escaneo 50xxxxx (verificando { error } en cada operación)
+    const { data: existingRows, error: existingRowsErr } = await supabaseAdmin
+        .from('integrations')
+        .select('id, service_name, expires_at, updated_at')
+        .in('service_name', [VIELE_CACHE_SERVICE_NAME, VIELE_SCAN_WATERMARKS_SERVICE])
+        .order('updated_at', { ascending: false });
+
+    if (existingRowsErr) {
+        throw new Error(`Error consultando filas de caché Viele en Supabase: ${existingRowsErr.message}`);
+    }
+
+    const existingCacheRow = existingRows?.find((r: any) => r.service_name === VIELE_CACHE_SERVICE_NAME);
+    const existingWmRow = existingRows?.find((r: any) => r.service_name === VIELE_SCAN_WATERMARKS_SERVICE);
+
+    if (existingCacheRow?.id) {
+        const { error: cacheUpdErr } = await supabaseAdmin
             .from('integrations')
             .update({
                 realm_id: 'all_15_stores',
                 access_token: JSON.stringify(allStoresCache),
                 refresh_token: 'CLEARNINE_BATCH_SYNC',
                 token_type: 'CLEARNINE_SYNC',
-                updated_at: new Date().toISOString()
+                expires_at: existingCacheRow.expires_at || fallbackExpiresAt,
+                updated_at: nowIso
             })
-            .eq('id', existing.id);
+            .eq('id', existingCacheRow.id);
+        if (cacheUpdErr) {
+            throw new Error(`Error actualizando caché de facturas Viele en Supabase: ${cacheUpdErr.message}`);
+        }
     } else {
-        await supabaseAdmin.from('integrations').insert({
-            service_name: 'viele_store_invoices_cache',
+        const { error: cacheInsErr } = await supabaseAdmin.from('integrations').insert({
+            service_name: VIELE_CACHE_SERVICE_NAME,
             realm_id: 'all_15_stores',
             access_token: JSON.stringify(allStoresCache),
             refresh_token: 'CLEARNINE_BATCH_SYNC',
             token_type: 'CLEARNINE_SYNC',
-            updated_at: new Date().toISOString()
+            expires_at: fallbackExpiresAt,
+            updated_at: nowIso
         });
+        if (cacheInsErr) {
+            throw new Error(`Error insertando caché de facturas Viele en Supabase: ${cacheInsErr.message}`);
+        }
+    }
+
+    if (Object.keys(updatedWatermarks).length > 0) {
+        if (existingWmRow?.id) {
+            const { error: wmUpdErr } = await supabaseAdmin
+                .from('integrations')
+                .update({
+                    realm_id: 'all_15_stores',
+                    access_token: JSON.stringify(updatedWatermarks),
+                    refresh_token: 'SCAN_WATERMARKS_V2',
+                    token_type: 'CLEARNINE_WATERMARKS',
+                    expires_at: existingWmRow.expires_at || fallbackExpiresAt,
+                    updated_at: nowIso
+                })
+                .eq('id', existingWmRow.id);
+            if (wmUpdErr) {
+                throw new Error(`Error actualizando watermarks Viele en Supabase: ${wmUpdErr.message}`);
+            }
+        } else {
+            const { error: wmInsErr } = await supabaseAdmin.from('integrations').insert({
+                service_name: VIELE_SCAN_WATERMARKS_SERVICE,
+                realm_id: 'all_15_stores',
+                access_token: JSON.stringify(updatedWatermarks),
+                refresh_token: 'SCAN_WATERMARKS_V2',
+                token_type: 'CLEARNINE_WATERMARKS',
+                expires_at: fallbackExpiresAt,
+                updated_at: nowIso
+            });
+            if (wmInsErr) {
+                throw new Error(`Error insertando watermarks Viele en Supabase: ${wmInsErr.message}`);
+            }
+        }
     }
 
     return allStoresCache;
@@ -1135,12 +1927,15 @@ export async function fetchExistingVieleQuickBooksBills(qbo: any, startDate?: st
         criteria.push({ field: 'TxnDate', value: safeStart, operator: '>=' });
     }
 
-    return new Promise<any[]>((resolve, reject) => {
-        qbo.findBills(criteria, (err: any, data: any) => {
-            if (err) return reject(err);
-            resolve(data?.QueryResponse?.Bill || []);
-        });
-    });
+    return withQboTimeout(
+        new Promise<any[]>((resolve, reject) => {
+            qbo.findBills(criteria, (err: any, data: any) => {
+                if (err) return reject(err);
+                resolve(data?.QueryResponse?.Bill || []);
+            });
+        }),
+        'findBills(Viele)'
+    );
 }
 
 /**
@@ -1156,28 +1951,40 @@ export async function fetchVieleWholesailInvoicesWithBillStatus(filters?: {
 }): Promise<{
     records: VieleWholesailInvoiceRecord[];
     storeStatuses: WholesailStoreConnectionStatus[];
+    syncWarning?: string;
 }> {
+    let syncWarning: string | undefined;
     if (filters?.refresh) {
         try {
             const targetSid =
                 filters?.storeId && filters.storeId !== 'all' ? Number(filters.storeId) : undefined;
-            await syncAllVieleStoresFromClearNine(filters?.startDate || '2026-07-01', targetSid);
-        } catch (err) {
-            console.warn('[VieleWholesail] Warning during live ClearNine refresh:', err);
+            const defaultMinDate = addDaysToDateString(getTodayIsoLosAngeles(), -CACHE_RETENTION_DAYS);
+            await syncAllVieleStoresFromClearNine(filters?.startDate || defaultMinDate, targetSid, false, {
+                maxBudgetMs: 42_000,
+                maxProbesPerStore: targetSid ? 450 : 120,
+                deepGapScan: Boolean(targetSid)
+            });
+        } catch (err: any) {
+            console.error('[VieleWholesail] Error during live ClearNine refresh:', err);
+            syncWarning = err instanceof Error ? err.message : 'No se pudo completar la sincronización con ClearNine.';
         }
     }
 
     const { connectionsByStoreId, cachedInvoicesByStoreId, storeStatuses } = await getWholesailStoreConnections();
 
-    // Determinar qué tiendas conectadas consultar en Wholesail
+    // Determinar qué tiendas conectadas (con token vigente, no expirado) consultar en Wholesail
+    const nowMs = Date.now();
+    const isConnActive = (conn: StoredWholesailConnection) =>
+        !conn.expiresAt || new Date(conn.expiresAt).getTime() > nowMs;
+
     const targetConnections: StoredWholesailConnection[] = [];
     if (filters?.storeId && filters.storeId !== 'all') {
         const sid = Number(filters.storeId);
         const conn = connectionsByStoreId.get(sid);
-        if (conn) targetConnections.push(conn);
+        if (conn && isConnActive(conn)) targetConnections.push(conn);
     } else {
         for (const conn of connectionsByStoreId.values()) {
-            targetConnections.push(conn);
+            if (isConnActive(conn)) targetConnections.push(conn);
         }
     }
 
@@ -1192,16 +1999,18 @@ export async function fetchVieleWholesailInvoicesWithBillStatus(filters?: {
                 return true;
             })
             .map((r) => {
-                const reclass =
-                    Array.isArray(r.lineItems) && r.lineItems.length > 0
-                        ? classifyVieleInvoiceLines({
-                              totalAmount: r.totalAmount,
-                              poNumber: r.poNumber,
-                              lineItems: r.lineItems
-                          })
-                        : { category: r.category, expenseSplits: r.expenseSplits };
+                const hasLines = Array.isArray(r.lineItems) && r.lineItems.length > 0;
+                const freshLines = hasLines ? refreshLineItemCatalogFlags(r.lineItems) : r.lineItems;
+                const reclass = hasLines
+                    ? classifyVieleInvoiceLines({
+                          totalAmount: r.totalAmount,
+                          poNumber: r.poNumber,
+                          lineItems: freshLines
+                      })
+                    : { category: r.category, expenseSplits: r.expenseSplits };
                 return {
                     ...r,
+                    lineItems: freshLines,
                     category: reclass.category,
                     expenseSplits: reclass.expenseSplits,
                     hasBill: false,
@@ -1211,13 +2020,21 @@ export async function fetchVieleWholesailInvoicesWithBillStatus(filters?: {
         cachedArrays.push(filteredCached);
     }
 
-    // Ejecutar en paralelo la consulta a Wholesail y la consulta a QuickBooks Online
+    // Ejecutar en paralelo la consulta a Wholesail (concurrencia <= 3) y la consulta a QuickBooks Online
+    const fetchWholesailBounded = async (): Promise<VieleWholesailInvoiceRecord[][]> => {
+        const out: VieleWholesailInvoiceRecord[][] = [];
+        for (let i = 0; i < targetConnections.length; i += 3) {
+            const batch = targetConnections.slice(i, i + 3);
+            const batchRes = await Promise.all(
+                batch.map((conn) => fetchStoreInvoicesFromWholesail(conn, filters?.startDate, filters?.endDate))
+            );
+            out.push(...batchRes);
+        }
+        return out;
+    };
+
     const [wholesailArrays, qbo] = await Promise.all([
-        Promise.all(
-            targetConnections.map((conn) =>
-                fetchStoreInvoicesFromWholesail(conn, filters?.startDate, filters?.endDate)
-            )
-        ),
+        fetchWholesailBounded(),
         getQuickBooksClient()
     ]);
 
@@ -1324,7 +2141,7 @@ export async function fetchVieleWholesailInvoicesWithBillStatus(filters?: {
             outstandingAmount: balance,
             wholesailStatus: balance <= 0 ? 'PAID' : 'UNPAID',
             overdue: false,
-            source: 'WHOLESAIL',
+            source: 'QBO',
             storeId: qbMapping.storeId,
             storeName: qbMapping.storeName,
             sageCustomerCode: storeInfo?.sageCustomerCode || '',
@@ -1373,7 +2190,7 @@ export async function fetchVieleWholesailInvoicesWithBillStatus(filters?: {
         return b.docNumber.localeCompare(a.docNumber);
     });
 
-    return { records: results, storeStatuses };
+    return syncWarning ? { records: results, storeStatuses, syncWarning } : { records: results, storeStatuses };
 }
 
 export interface CreateVieleBillInput {
@@ -1408,22 +2225,25 @@ export async function createQuickBooksBillForVieleInvoice(
     input: CreateVieleBillInput,
     qboClient?: any
 ): Promise<CreateVieleBillResult> {
-    const qbo = qboClient || (await getQuickBooksClient());
     const docNumber = normalizeVieleDocNumber(input.docNumber);
     const txnDate = String(input.txnDate || '').trim();
-    const totalAmount = Number(Number(input.totalAmount).toFixed(2));
+    const rawTotal = Number(input.totalAmount);
+    const totalAmount = Number(rawTotal.toFixed(2));
 
     if (!docNumber) {
         return { docNumber: '', success: false, error: 'Missing DocNumber' };
     }
-    if (!txnDate || !/^\d{4}-\d{2}-\d{2}$/.test(txnDate)) {
+    if (!isValidIsoCalendarDate(txnDate)) {
         return { docNumber, success: false, error: `Invalid TxnDate: ${txnDate}` };
     }
-    if (isNaN(totalAmount) || totalAmount <= 0) {
+    if (!Number.isFinite(rawTotal) || !Number.isFinite(totalAmount) || totalAmount <= 0) {
         return { docNumber, success: false, error: `Invalid TotalAmount: ${input.totalAmount}` };
     }
 
-    const mapping = STORE_QB_MAPPINGS_BY_STORE_ID[String(input.storeId)];
+    const cleanStoreId = String(input.storeId || '').trim();
+    const mapping = Object.prototype.hasOwnProperty.call(STORE_QB_MAPPINGS_BY_STORE_ID, cleanStoreId)
+        ? STORE_QB_MAPPINGS_BY_STORE_ID[cleanStoreId]
+        : undefined;
     if (!mapping) {
         return {
             docNumber,
@@ -1432,18 +2252,49 @@ export async function createQuickBooksBillForVieleInvoice(
         };
     }
 
-    const splits = Array.isArray(input.expenseSplits) && input.expenseSplits.length > 0
-        ? input.expenseSplits
-        : [
-            {
-                accountId: VIELE_GL_ACCOUNTS.RESTAURANT_SUPPLIES.id,
-                accountName: VIELE_GL_ACCOUNTS.RESTAURANT_SUPPLIES.name,
-                amount: totalAmount
-            }
-        ];
+    const rawSplits =
+        Array.isArray(input.expenseSplits) && input.expenseSplits.length > 0
+            ? input.expenseSplits
+            : [
+                  {
+                      accountId: VIELE_GL_ACCOUNTS.RESTAURANT_SUPPLIES.id,
+                      accountName: VIELE_GL_ACCOUNTS.RESTAURANT_SUPPLIES.name,
+                      amount: totalAmount
+                  }
+              ];
 
-    const splitsSum = Number(splits.reduce((acc, s) => acc + Number(s.amount || 0), 0).toFixed(2));
-    if (Math.abs(splitsSum - totalAmount) > 0.01) {
+    const splits: VieleExpenseLineSplit[] = [];
+    let splitsCents = 0;
+    for (const s of rawSplits) {
+        const accountId = String(s?.accountId || '').trim();
+        if (!ALLOWED_VIELE_ACCOUNT_IDS.has(accountId)) {
+            return {
+                docNumber,
+                success: false,
+                error: `Invalid GL accountId "${accountId}". Allowed Viele GL accounts: 103, 22, 79.`
+            };
+        }
+        const rawSplitAmt = Number(s?.amount);
+        const splitAmt = Number(rawSplitAmt.toFixed(2));
+        if (!Number.isFinite(rawSplitAmt) || !Number.isFinite(splitAmt) || splitAmt <= 0) {
+            return {
+                docNumber,
+                success: false,
+                error: `Invalid split amount "${s?.amount}" for account ${accountId}. Must be finite and > 0.`
+            };
+        }
+        splitsCents += Math.round(splitAmt * 100);
+        splits.push({
+            accountId,
+            accountName: VIELE_ACCOUNT_NAME_BY_ID[accountId] || String(s.accountName || ''),
+            amount: splitAmt,
+            description: s.description
+        });
+    }
+
+    const totalCents = Math.round(totalAmount * 100);
+    const splitsSum = Number((splitsCents / 100).toFixed(2));
+    if (splitsCents !== totalCents) {
         return {
             docNumber,
             success: false,
@@ -1451,103 +2302,125 @@ export async function createQuickBooksBillForVieleInvoice(
         };
     }
 
-    // 1. Verificar en QBO si ya existe un Bill con este DocNumber para Viele & Sons (VendorRef = '1')
-    const existingBills = await new Promise<any[]>((resolve, reject) => {
-        (qbo as any).findBills(
-            [
-                { field: 'VendorRef', value: VIELE_VENDOR_ID, operator: '=' },
-                { field: 'DocNumber', value: docNumber, operator: '=' }
-            ],
-            (err: any, data: any) => {
-                if (err) return reject(err);
-                resolve(data?.QueryResponse?.Bill || []);
-            }
-        );
-    });
-
-    if (existingBills.length > 0) {
-        const existing = existingBills[0];
+    if (inFlightVieleBills.has(docNumber)) {
         return {
             docNumber,
-            success: true,
-            alreadyExisted: true,
-            billId: String(existing.Id),
-            txnDate: existing.TxnDate,
-            dueDate: existing.DueDate,
-            totalAmount: Number(existing.TotalAmt || totalAmount),
-            storeName: mapping.storeName,
-            departmentName: existing.DepartmentRef?.name || mapping.qbDepartmentName,
-            className: mapping.qbClassName,
-            expenseSplits: splits
+            success: false,
+            error: `El Bill #${docNumber} ya se está creando en este momento. Espera unos segundos.`
         };
     }
 
-    // 2. Calcular DueDate = TxnDate + 60 días (Net 60)
-    const dueDate = addDaysToDateString(txnDate, VIELE_DUE_DAYS);
-    const poSuffix = input.poNumber ? ` (PO: ${input.poNumber})` : '';
+    inFlightVieleBills.add(docNumber);
+    try {
+        const qbo = qboClient || (await getQuickBooksClient());
 
-    // 3. Construir el payload exacto para QBO Bill
-    const billPayload = {
-        VendorRef: {
-            value: VIELE_VENDOR_ID,
-            name: VIELE_VENDOR_NAME
-        },
-        APAccountRef: {
-            value: AP_ACCOUNT_ID,
-            name: 'Accounts Payable'
-        },
-        SalesTermRef: {
-            value: VIELE_SALES_TERM_ID
-        },
-        DepartmentRef: {
-            value: mapping.qbDepartmentId,
-            name: mapping.qbDepartmentName
-        },
-        TxnDate: txnDate,
-        DueDate: dueDate,
-        DocNumber: docNumber,
-        PrivateNote: `Auto-generated from Viele & Sons Wholesail Invoice #${docNumber} (${mapping.storeName})${poSuffix}`,
-        Line: splits.map((split) => ({
-            Description: split.description || `Viele & Sons Invoice #${docNumber}${poSuffix} - ${mapping.storeName}`,
-            Amount: Number(Number(split.amount).toFixed(2)),
-            DetailType: 'AccountBasedExpenseLineDetail',
-            AccountBasedExpenseLineDetail: {
-                AccountRef: {
-                    value: split.accountId,
-                    name: split.accountName
-                },
-                ClassRef: {
-                    value: mapping.qbClassId,
-                    name: mapping.qbClassName
-                },
-                BillableStatus: 'NotBillable',
-                TaxCodeRef: {
-                    value: 'NON'
+        // 1. Verificar en QBO si ya existe un Bill con este DocNumber (o con sufijo '-IN') para Viele & Sons (VendorRef = '1')
+        const existingBills = await withQboTimeout(
+            new Promise<any[]>((resolve, reject) => {
+                (qbo as any).findBills(
+                    [
+                        { field: 'VendorRef', value: VIELE_VENDOR_ID, operator: '=' },
+                        { field: 'DocNumber', value: [docNumber, `${docNumber}-IN`], operator: 'IN' }
+                    ],
+                    (err: any, data: any) => {
+                        if (err) return reject(err);
+                        resolve(data?.QueryResponse?.Bill || []);
+                    }
+                );
+            }),
+            `findBills(${docNumber})`
+        );
+
+        if (existingBills.length > 0) {
+            const existing = existingBills[0];
+            return {
+                docNumber,
+                success: true,
+                alreadyExisted: true,
+                billId: String(existing.Id),
+                txnDate: existing.TxnDate,
+                dueDate: existing.DueDate,
+                totalAmount: Number(existing.TotalAmt || totalAmount),
+                storeName: mapping.storeName,
+                departmentName: existing.DepartmentRef?.name || mapping.qbDepartmentName,
+                className: mapping.qbClassName,
+                expenseSplits: splits
+            };
+        }
+
+        // 2. Calcular DueDate = TxnDate + 60 días (Net 60)
+        const dueDate = addDaysToDateString(txnDate, VIELE_DUE_DAYS);
+        const poSuffix = input.poNumber ? ` (PO: ${input.poNumber})` : '';
+
+        // 3. Construir el payload exacto para QBO Bill
+        const billPayload = {
+            VendorRef: {
+                value: VIELE_VENDOR_ID,
+                name: VIELE_VENDOR_NAME
+            },
+            APAccountRef: {
+                value: AP_ACCOUNT_ID,
+                name: 'Accounts Payable'
+            },
+            SalesTermRef: {
+                value: VIELE_SALES_TERM_ID
+            },
+            DepartmentRef: {
+                value: mapping.qbDepartmentId,
+                name: mapping.qbDepartmentName
+            },
+            TxnDate: txnDate,
+            DueDate: dueDate,
+            DocNumber: docNumber,
+            PrivateNote: `Auto-generated from Viele & Sons Wholesail Invoice #${docNumber} (${mapping.storeName})${poSuffix}`,
+            Line: splits.map((split) => ({
+                Description:
+                    split.description || `Viele & Sons Invoice #${docNumber}${poSuffix} - ${mapping.storeName}`,
+                Amount: Number(Number(split.amount).toFixed(2)),
+                DetailType: 'AccountBasedExpenseLineDetail',
+                AccountBasedExpenseLineDetail: {
+                    AccountRef: {
+                        value: split.accountId,
+                        name: split.accountName
+                    },
+                    ClassRef: {
+                        value: mapping.qbClassId,
+                        name: mapping.qbClassName
+                    },
+                    BillableStatus: 'NotBillable',
+                    TaxCodeRef: {
+                        value: 'NON'
+                    }
                 }
-            }
-        }))
-    };
+            }))
+        };
 
-    const createdBill = await new Promise<any>((resolve, reject) => {
-        (qbo as any).createBill(billPayload, (err: any, bill: any) => {
-            if (err) return reject(err);
-            resolve(bill);
-        });
-    });
+        const createdBill = await withQboTimeout(
+            new Promise<any>((resolve, reject) => {
+                (qbo as any).createBill(billPayload, (err: any, bill: any) => {
+                    if (err) return reject(err);
+                    resolve(bill);
+                });
+            }),
+            `createBill(${docNumber})`
+        );
 
-    return {
-        docNumber,
-        success: true,
-        alreadyExisted: false,
-        billId: String(createdBill.Id),
-        txnDate: createdBill.TxnDate,
-        dueDate: createdBill.DueDate,
-        totalAmount: Number(createdBill.TotalAmt || totalAmount),
-        storeName: mapping.storeName,
-        departmentName: mapping.qbDepartmentName,
-        className: mapping.qbClassName,
-        expenseSplits: splits
-    };
+        return {
+            docNumber,
+            success: true,
+            alreadyExisted: false,
+            billId: String(createdBill.Id),
+            txnDate: createdBill.TxnDate,
+            dueDate: createdBill.DueDate,
+            totalAmount: Number(createdBill.TotalAmt || totalAmount),
+            storeName: mapping.storeName,
+            departmentName: mapping.qbDepartmentName,
+            className: mapping.qbClassName,
+            expenseSplits: splits
+        };
+    } finally {
+        inFlightVieleBills.delete(docNumber);
+    }
 }
 
 /**
@@ -1564,15 +2437,10 @@ export async function createQuickBooksBillsForVieleBatch(
             const res = await createQuickBooksBillForVieleInvoice(inv, qbo);
             results.push(res);
         } catch (err: any) {
-            const errMsg =
-                err?.Fault?.Error?.[0]?.Detail ||
-                err?.Fault?.Error?.[0]?.Message ||
-                err?.message ||
-                JSON.stringify(err);
             results.push({
                 docNumber: inv.docNumber,
                 success: false,
-                error: errMsg
+                error: extractQboErrorMessage(err)
             });
         }
     }

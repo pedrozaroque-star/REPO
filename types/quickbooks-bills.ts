@@ -21,6 +21,8 @@
  *
  * @notes
  * - Seguro para importar tanto en Client Components ('use client') como en Server Components y API routes.
+ * - [2026-12-02] Hardening: `findMappingByCustomer` exige coincidencia exacta (sin `includes()` permisivo)
+ *   y `VieleWholesailInvoiceRecord['source']` incluye `'QBO'` para registros de respaldo originados solo en QuickBooks.
  */
 
 export interface StoreQBMappings {
@@ -204,21 +206,23 @@ export const STORE_QB_MAPPINGS_BY_STORE_ID: Record<string, StoreQBMappings> = Ob
     {} as Record<string, StoreQBMappings>
 );
 
-// Helper lookup by customerId or customerName (bidirectional, case-insensitive)
+// Helper lookup by customerId or exact customerName (strict, case-insensitive)
 export function findMappingByCustomer(customerRefId?: string, customerRefName?: string): StoreQBMappings | null {
-    if (customerRefId && STORE_QB_MAPPINGS[customerRefId]) {
-        return STORE_QB_MAPPINGS[customerRefId];
+    const cleanId = customerRefId ? String(customerRefId).trim() : '';
+    if (cleanId && Object.prototype.hasOwnProperty.call(STORE_QB_MAPPINGS, cleanId)) {
+        return STORE_QB_MAPPINGS[cleanId];
     }
     if (customerRefName && typeof customerRefName === 'string') {
         const nameLower = customerRefName.toLowerCase().trim();
+        if (!nameLower) return null;
+        const strippedName = nameLower.replace(/[-_ ]teg$/i, '').trim();
         for (const mapping of Object.values(STORE_QB_MAPPINGS)) {
             const storeLower = mapping.storeName.toLowerCase();
             const qbCustLower = mapping.qbCustomerName.toLowerCase();
             if (
                 nameLower === qbCustLower ||
-                nameLower.includes(storeLower) ||
-                storeLower.includes(nameLower) ||
-                nameLower.replace(/[-_ ]teg$/i, '') === storeLower
+                nameLower === storeLower ||
+                (strippedName !== '' && strippedName === storeLower)
             ) {
                 return mapping;
             }
@@ -422,7 +426,7 @@ export interface VieleWholesailInvoiceRecord {
     outstandingAmount: number;
     wholesailStatus: string; // "UNPAID" | "PAID" | "PARTIAL"
     overdue: boolean;
-    source: 'WHOLESAIL' | 'CLEARNINE';
+    source: 'WHOLESAIL' | 'CLEARNINE' | 'QBO';
     storeId: string;
     storeName: string;
     sageCustomerCode: string;
@@ -448,11 +452,20 @@ export interface VieleWholesailInvoiceRecord {
     };
 }
 
+export type VieleStoreSyncSource = 'WHOLESAIL' | 'CLEARNINE_FALLBACK' | 'DISCONNECTED';
+
 export interface WholesailStoreConnectionStatus {
     storeId: number;
     storeName: string;
     sageCustomerCode: string;
+    /** True únicamente cuando la sucursal tiene un token activo y vigente de Wholesail API */
     connected: boolean;
+    /** Alias explícito de conexión directa a Wholesail API */
+    wholesailConnected: boolean;
+    /** True cuando existe caché sincronizada desde el portal ClearNine */
+    clearNineConnected: boolean;
+    /** Origen real de sincronización para esta sucursal */
+    syncSource: VieleStoreSyncSource;
     buyerId?: string;
     tokenType?: string;
     expiresAt?: string;

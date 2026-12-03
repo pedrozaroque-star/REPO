@@ -1,29 +1,30 @@
 /**
  * @module app/api/cron/sync-viele-bills/route
- * @description Cron job diario automatizado que se ejecuta todos los días a las 4:00 PM (hora de Los Ángeles, CA - America/Los_Angeles)
+ * @description Cron job diario automatizado que se ejecuta todos los días a las 4:29 PM (hora de Los Ángeles, CA - America/Los_Angeles)
  *              para sincronizar de extremo a extremo todo el ecosistema del módulo "Crear Bills — QuickBooks Online":
- *              1) Las 15 sucursales de Tacos Gavilan en el portal de Viele & Sons (ClearNine: facturas Wxxxxxx de Sodas e Insumos + 50xxxxx de PO: CHEMICAL).
+ *              1) Las 15 sucursales de Tacos Gavilan en el portal de Viele & Sons (ClearNine: facturas Wxxxxxx de Sodas e Insumos + 50xxxxx de PO: CHEMICAL/PV).
  *              2) Las facturas vivas del portal Wholesail (app.paywholesail.com) para todas las sucursales conectadas.
  *              3) Los Bills existentes en QuickBooks Online para Viele & Sons (Vendor ID '1', incluyendo validación de splits 3BLEA).
  *              4) Los Invoices y Bills de La Bodega Central (Tacos El Gavilan - Warehouse, Vendor ID '116') en QuickBooks Online.
  *
  * @businessRules
- * - Horario Oficial: Se ejecuta diariamente a las 4:00 PM hora de Los Ángeles (`America/Los_Angeles`, 16:00 hrs).
- * - Manejo de Horario de Verano (DST): En `vercel.json` están registrados `29 23 * * *` (4:29 PM PDT) y `29 0 * * *` (4:29 PM PST).
+ * - Horario Oficial: Se ejecuta diariamente a las 4:29 PM hora de Los Ángeles (`America/Los_Angeles`, 16:29 hrs) mediante `29 0,23 * * *` en `vercel.json`.
+ * - Manejo de Horario de Verano (DST): En `vercel.json` está registrado `29 0,23 * * *` (23:29 UTC = 4:29 PM PDT; 00:29 UTC = 4:29 PM PST).
  *   Cuando la petición proviene del programador automático de Vercel (`vercel-cron`), el endpoint verifica que la hora actual
- *   en `America/Los_Angeles` sea las `16` hrs (4:00 PM) para evitar doble ejecución por cambio de horario estacional,
+ *   en `America/Los_Angeles` sea las `16` hrs (4:00 PM–4:59 PM LA) para evitar doble ejecución por cambio de horario estacional,
  *   salvo que se invoque manualmente o con `?force=true`.
- * - Ventana Móvil Acotada: Por defecto sincroniza los últimos 45 días (`addDaysIso(todayLA, -45)`) para impedir crecimiento ilimitado de payloads ClearNine/Wholesail/QBO; acepta override explícito con `?startDate=YYYY-MM-DD`.
+ * - Ventana Móvil Acotada: Por defecto sincroniza los últimos 45 días (`addDaysIso(todayLA, -45)`) para impedir crecimiento ilimitado de payloads ClearNine/Wholesail/QBO; acepta override explícito con `?startDate=YYYY-MM-DD` validado como fecha calendario real y acotado a `<= 95` días hacia atrás (nunca en el futuro).
  * - Persiste la caché unificada de las 15 sucursales en `integrations` (`service_name = 'viele_store_invoices_cache'`),
  *   el estado de última sincronización en `integrations` (`service_name = 'crear_bills_last_sync'`) y la auditoría en `activity_logs`.
  *
  * @dataFlow
- * - Vercel Cron (4:00 PM LA) -> `syncAllVieleStoresFromClearNine` -> `fetchVieleWholesailInvoicesWithBillStatus`
+ * - Vercel Cron (4:29 PM LA, `29 0,23 * * *`) -> `syncAllVieleStoresFromClearNine` -> `fetchVieleWholesailInvoicesWithBillStatus`
  *   -> `getWarehouseInvoicesWithBills` -> Supabase (`integrations` & `activity_logs`).
  *
  * @notes
- * - Soporta ejecución manual vía `GET` o `POST` con `?force=true` y `?startDate=YYYY-MM-DD`.
+ * - Soporta ejecución manual vía `GET` o `POST` con `?force=true` y `?startDate=YYYY-MM-DD` (`<= 95` días).
  * - HARDENING (2026-11-26): Se reemplazó el `startDate = '2026-07-01'` fijo por ventana móvil de 45 días (`DEFAULT_LOOKBACK_DAYS = 45`).
+ * - HARDENING (2026-12-02): Validación de fecha calendario (`isValidIsoCalendarDate`) + tope `MAX_CRON_LOOKBACK_DAYS = 95` (sin fechas futuras), verificación de `{ error }` en SELECT de `crear_bills_last_sync` con `.order('updated_at', { ascending: false }).limit(1)` para impedir filas duplicadas, límite Warehouse elevado a `1000`, sanitización de errores HTTP 500 y actualización de textos a `4:29 PM LA (29 0,23 * * *)`.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -39,6 +40,24 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 300; // 5 minutes max duration for Vercel Cron
 
 const DEFAULT_LOOKBACK_DAYS = 45;
+const MAX_CRON_LOOKBACK_DAYS = 95;
+
+function isValidIsoCalendarDate(value: unknown): value is string {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    const utc = new Date(Date.UTC(y, m - 1, d));
+    return (
+        utc.getUTCFullYear() === y &&
+        utc.getUTCMonth() === m - 1 &&
+        utc.getUTCDate() === d
+    );
+}
+
+function diffIsoDays(startIso: string, endIso: string): number {
+    const [sy, sm, sd] = startIso.split('-').map(Number);
+    const [ey, em, ed] = endIso.split('-').map(Number);
+    return Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86_400_000);
+}
 
 function addDaysIso(isoDate: string, deltaDays: number): string {
     const [year, month, day] = isoDate.split('-').map(Number);
@@ -99,34 +118,56 @@ async function handleCronSync(request: NextRequest) {
     const { laDateFormatted, laIsoDate, laHour, laTimeFormatted } = getLosAngelesDateTimeParts();
 
     const rawStartDate = (searchParams.get('startDate') || '').trim();
-    if (rawStartDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawStartDate)) {
-        return NextResponse.json(
-            { success: false, error: 'startDate inválido: usa formato YYYY-MM-DD' },
-            { status: 400 }
-        );
+    if (rawStartDate) {
+        if (!isValidIsoCalendarDate(rawStartDate)) {
+            return NextResponse.json(
+                { success: false, error: 'startDate inválido: usa una fecha calendario válida en formato YYYY-MM-DD' },
+                { status: 400 }
+            );
+        }
+        if (rawStartDate > laIsoDate) {
+            return NextResponse.json(
+                { success: false, error: `startDate no puede ser una fecha futura (hoy LA: ${laIsoDate})` },
+                { status: 400 }
+            );
+        }
+        if (diffIsoDays(rawStartDate, laIsoDate) > MAX_CRON_LOOKBACK_DAYS) {
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: `startDate excede el máximo permitido de ${MAX_CRON_LOOKBACK_DAYS} días hacia atrás`
+                },
+                { status: 400 }
+            );
+        }
     }
     const startDate = rawStartDate || addDaysIso(laIsoDate, -DEFAULT_LOOKBACK_DAYS);
 
-    // Si es disparado automáticamente por las dos reglas UTC de Vercel Cron (PDT vs PST),
-    // ejecutar únicamente cuando en Los Ángeles sean las 4:00 PM (16:00 hrs).
+    // Si es disparado automáticamente por la regla UTC de Vercel Cron (`29 0,23 * * *` PDT vs PST),
+    // ejecutar únicamente cuando en Los Ángeles sean las 16:xx hrs (4:29 PM LA).
     if (isVercelCron && !force && laHour !== 16) {
         return NextResponse.json({
             success: true,
             skipped: true,
-            reason: `Triggered at LA hour ${laHour}:00 (${laDateFormatted} ${laTimeFormatted} America/Los_Angeles). Scheduled execution is strictly at 16:00 (4:00 PM LA).`
+            reason: `Triggered at LA hour ${laHour}:00 (${laDateFormatted} ${laTimeFormatted} America/Los_Angeles). Scheduled execution is strictly at 4:29 PM LA (16:29, cron 29 0,23 * * *).`
         });
     }
 
     console.log(
-        `[Cron:SyncCrearBills 4PM LA] 🚀 Iniciando sincronización total (${laDateFormatted} ${laTimeFormatted} America/Los_Angeles)...`
+        `[Cron:SyncCrearBills 4:29PM LA] 🚀 Iniciando sincronización total (${laDateFormatted} ${laTimeFormatted} America/Los_Angeles)...`
     );
 
     try {
-        // 1. Sincronizar las 15 sucursales desde ClearNine (Wxxxxxx + 50xxxxx) + Wholesail vivo
+        // 1. Sincronizar las 15 sucursales desde ClearNine (Wxxxxxx + 50xxxxx con watermarks) + Wholesail vivo
         const clearNineCache = await syncAllVieleStoresFromClearNine(
             startDate,
             undefined,
-            forceFullClearNine
+            forceFullClearNine,
+            {
+                maxBudgetMs: 195_000,
+                maxProbesPerStore: 450,
+                deepGapScan: true
+            }
         );
         const storesCachedCount = Object.keys(clearNineCache).length;
 
@@ -156,12 +197,16 @@ async function handleCronSync(request: NextRequest) {
             (r) => r.category === 'SUPPLIES_SPLIT'
         ).length;
         const vieleChemicalsCount = vieleRecords.filter((r) => r.category === 'CHEMICALS').length;
-        const wholesailConnectedStores = storeStatuses.filter((s) => s.connected).length;
+        const wholesailDirectStores = storeStatuses.filter((s) => s.wholesailConnected).length;
+        const clearNineFallbackStores = storeStatuses.filter(
+            (s) => !s.wholesailConnected && s.clearNineConnected
+        ).length;
+        const wholesailConnectedStores = wholesailDirectStores;
 
         // 3. Sincronizar Invoices y Bills de La Bodega Central (Tacos El Gavilan - Warehouse, Vendor ID '116') en QuickBooks Online
         const warehouseRecords = await getWarehouseInvoicesWithBills({
             startDate,
-            limit: 300
+            limit: 1000
         });
 
         const warehouseTotal = warehouseRecords.length;
@@ -188,7 +233,7 @@ async function handleCronSync(request: NextRequest) {
 
         const syncSummary = {
             status: 'success',
-            schedule: 'Daily 4:00 PM America/Los_Angeles',
+            schedule: 'Daily 4:29 PM America/Los_Angeles (29 0,23 * * *)',
             startDate,
             laDateFormatted,
             laIsoDate,
@@ -198,6 +243,8 @@ async function handleCronSync(request: NextRequest) {
             vieleAndSons: {
                 storesSynced: storesCachedCount,
                 wholesailConnectedStores,
+                wholesailDirectStores,
+                clearNineFallbackStores,
                 totalInvoices: vieleTotal,
                 createdBills: vieleCreated,
                 pendingBills: vielePending,
@@ -222,43 +269,58 @@ async function handleCronSync(request: NextRequest) {
         // 4. Guardar instantánea de última sincronización en `integrations` (`crear_bills_last_sync`)
         try {
             const fallbackExpiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
-            const { data: existingSyncRow } = await supabaseAdmin
+            const { data: existingSyncRows, error: selectSyncErr } = await supabaseAdmin
                 .from('integrations')
                 .select('id, expires_at')
                 .eq('service_name', 'crear_bills_last_sync')
-                .maybeSingle();
+                .order('updated_at', { ascending: false })
+                .limit(1);
 
-            if (existingSyncRow?.id) {
-                const { error: updErr } = await supabaseAdmin
-                    .from('integrations')
-                    .update({
+            if (selectSyncErr) {
+                console.warn(
+                    '[Cron:SyncCrearBills 4:29PM LA] ⚠️ Error consultando crear_bills_last_sync (se omite escritura para evitar duplicados):',
+                    selectSyncErr.message
+                );
+            } else {
+                const existingSyncRow = Array.isArray(existingSyncRows) ? existingSyncRows[0] : null;
+                if (existingSyncRow?.id) {
+                    const { error: updErr } = await supabaseAdmin
+                        .from('integrations')
+                        .update({
+                            realm_id: 'daily_4pm_la_sync',
+                            access_token: JSON.stringify(syncSummary),
+                            refresh_token: laDateFormatted,
+                            token_type: 'CRON_4PM_LA',
+                            expires_at: existingSyncRow.expires_at || fallbackExpiresAt,
+                            updated_at: executedAtIso
+                        })
+                        .eq('id', existingSyncRow.id);
+                    if (updErr) {
+                        console.warn(
+                            '[Cron:SyncCrearBills 4:29PM LA] ⚠️ Error actualizando crear_bills_last_sync:',
+                            updErr.message
+                        );
+                    }
+                } else {
+                    const { error: insErr } = await supabaseAdmin.from('integrations').insert({
+                        service_name: 'crear_bills_last_sync',
                         realm_id: 'daily_4pm_la_sync',
                         access_token: JSON.stringify(syncSummary),
                         refresh_token: laDateFormatted,
                         token_type: 'CRON_4PM_LA',
-                        expires_at: existingSyncRow.expires_at || fallbackExpiresAt,
+                        expires_at: fallbackExpiresAt,
                         updated_at: executedAtIso
-                    })
-                    .eq('id', existingSyncRow.id);
-                if (updErr) {
-                    console.warn('[Cron:SyncCrearBills 4PM LA] ⚠️ Error actualizando crear_bills_last_sync:', updErr.message);
-                }
-            } else {
-                const { error: insErr } = await supabaseAdmin.from('integrations').insert({
-                    service_name: 'crear_bills_last_sync',
-                    realm_id: 'daily_4pm_la_sync',
-                    access_token: JSON.stringify(syncSummary),
-                    refresh_token: laDateFormatted,
-                    token_type: 'CRON_4PM_LA',
-                    expires_at: fallbackExpiresAt,
-                    updated_at: executedAtIso
-                });
-                if (insErr) {
-                    console.warn('[Cron:SyncCrearBills 4PM LA] ⚠️ Error insertando crear_bills_last_sync:', insErr.message);
+                    });
+                    if (insErr) {
+                        console.warn(
+                            '[Cron:SyncCrearBills 4:29PM LA] ⚠️ Error insertando crear_bills_last_sync:',
+                            insErr.message
+                        );
+                    }
                 }
             }
         } catch (cacheErr) {
-            console.warn('[Cron:SyncCrearBills 4PM LA] ⚠️ No se pudo actualizar crear_bills_last_sync:', cacheErr);
+            console.warn('[Cron:SyncCrearBills 4:29PM LA] ⚠️ No se pudo actualizar crear_bills_last_sync:', cacheErr);
         }
 
         // 5. Registrar auditoría en `activity_logs`
@@ -269,11 +331,11 @@ async function handleCronSync(request: NextRequest) {
                 new_values: syncSummary
             });
         } catch (logErr) {
-            console.warn('[Cron:SyncCrearBills 4PM LA] ⚠️ No se pudo registrar en activity_logs:', logErr);
+            console.warn('[Cron:SyncCrearBills 4:29PM LA] ⚠️ No se pudo registrar en activity_logs:', logErr);
         }
 
         console.log(
-            `[Cron:SyncCrearBills 4PM LA] ✅ Sincronización completada en ${durationMs}ms | Viele: ${vieleTotal} (${vieleCreated} creados, ${vielePending} pendientes) | Bodega: ${warehouseTotal} (${warehouseCreated} creados, ${warehousePending} pendientes)`
+            `[Cron:SyncCrearBills 4:29PM LA] ✅ Sincronización completada en ${durationMs}ms | Viele: ${vieleTotal} (${vieleCreated} creados, ${vielePending} pendientes) | Bodega: ${warehouseTotal} (${warehouseCreated} creados, ${warehousePending} pendientes)`
         );
 
         return NextResponse.json({
@@ -282,7 +344,7 @@ async function handleCronSync(request: NextRequest) {
         });
     } catch (error: any) {
         const durationMs = Date.now() - startTime;
-        console.error('[Cron:SyncCrearBills 4PM LA] ❌ Error:', error);
+        console.error('[Cron:SyncCrearBills 4:29PM LA] ❌ Error:', error);
 
         try {
             await supabaseAdmin.from('activity_logs').insert({
@@ -301,10 +363,22 @@ async function handleCronSync(request: NextRequest) {
             // Ignore logging error
         }
 
+        const rawErrMsg = typeof error?.message === 'string' ? error.message.trim() : '';
+        const looksRawDump =
+            !rawErrMsg ||
+            rawErrMsg.startsWith('{') ||
+            rawErrMsg.startsWith('[') ||
+            rawErrMsg.includes('{"') ||
+            /<(!doctype|html|body|head)\b/i.test(rawErrMsg) ||
+            rawErrMsg.includes('\n    at ') ||
+            rawErrMsg.length > 260;
+
         return NextResponse.json(
             {
                 success: false,
-                error: error?.message || 'Error en la sincronización diaria de Crear Bills (4:00 PM LA)'
+                error: looksRawDump
+                    ? 'Error en la sincronización diaria de Crear Bills (4:29 PM LA)'
+                    : rawErrMsg
             },
             { status: 500 }
         );

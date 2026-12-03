@@ -27,15 +27,18 @@
  * @notes
  * - Soporta filtrado por tienda, categoría, fechas, estado (Todos, Pendientes, Creados) y búsqueda por número o monto.
  * - Validación estricta anti-duplicados para evitar registrar dos veces el mismo gasto.
+ * - [2026-12-02] Carga diferida (lazy-load) de pestaña Bodega, banner QBO 401 compartido con Viele & Sons,
+ *   AbortController + secuencia anti-race, candado síncrono anti-doble-clic, popup OAuth endurecido (e.origin + cleanup),
+ *   feedback de fallos parciales con variante warning, validación de fechas y cumplimiento visual SM TEG + i18n 100%.
  */
 
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-    Receipt, RefreshCw, CheckCircle2, Clock, Search, Filter, Store,
-    Calendar, ArrowRight, ExternalLink, ShieldCheck, ChevronRight, X,
-    Sparkles, Building2, CheckSquare, Square, DollarSign, Eye, AlertCircle,
+    Receipt, RefreshCw, CheckCircle2, Clock, Search, Store,
+    Calendar, ExternalLink, ShieldCheck, X,
+    Building2, CheckSquare, Square, DollarSign, Eye, AlertCircle,
     Check, AlertTriangle, ChevronUp, ChevronDown, ArrowUpDown, Truck
 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
@@ -79,28 +82,24 @@ export function formatLaDate(dateStr: string | null | undefined): string {
     return clean;
 }
 
+/**
+ * Permite buscar fechas por formato ISO (YYYY-MM-DD), guiones LA (MM-DD-YYYY) o diagonales (MM/DD/YYYY).
+ */
+function matchesDateSearch(dateStr: string | null | undefined, term: string): boolean {
+    if (!dateStr || !term) return false;
+    const raw = String(dateStr).toLowerCase();
+    const laDash = formatLaDate(dateStr).toLowerCase();
+    const laSlash = laDash.replace(/-/g, '/');
+    return raw.includes(term) || laDash.includes(term) || laSlash.includes(term);
+}
+
 export default function CrearBillsPage() {
-    const { t, language } = useLanguage();
+    const { t } = useLanguage();
 
     const [activeProviderTab, setActiveProviderTab] = useState<'warehouse' | 'viele'>('viele');
     const [invoices, setInvoices] = useState<WarehouseInvoiceRecord[]>([]);
-    const [summary, setSummary] = useState<{
-        totalCount: number;
-        pendingCount: number;
-        createdCount: number;
-        pendingAmount: number;
-        createdAmount: number;
-        totalAmount: number;
-    }>({
-        totalCount: 0,
-        pendingCount: 0,
-        createdCount: 0,
-        pendingAmount: 0,
-        createdAmount: 0,
-        totalAmount: 0
-    });
 
-    const [isLoading, setIsLoading] = useState<boolean>(true);
+    const [isLoading, setIsLoading] = useState<boolean>(false);
     const [isSyncing, setIsSyncing] = useState<boolean>(false);
     const [selectedStore, setSelectedStore] = useState<string>('all');
     const [selectedStatus, setSelectedStatus] = useState<'all' | 'pending' | 'created'>('all');
@@ -132,19 +131,99 @@ export default function CrearBillsPage() {
 
     const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
     const [isAuthError, setIsAuthError] = useState<boolean>(false);
-    const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+    const [vieleReloadTrigger, setVieleReloadTrigger] = useState<number>(0);
+    const [toastMessage, setToastMessage] = useState<{
+        type: 'success' | 'warning' | 'error';
+        text: string;
+    } | null>(null);
 
-    // Auto-dismiss toast
+    // Request sequence / abort control, synchronous locks, lazy-load guard & OAuth listener cleanup
+    const reqSeqRef = useRef<number>(0);
+    const abortRef = useRef<AbortController | null>(null);
+    const submitLockRef = useRef<boolean>(false);
+    const hasLoadedWarehouseRef = useRef<boolean>(false);
+    const activeProviderTabRef = useRef<'warehouse' | 'viele'>(activeProviderTab);
+    const oauthCleanupRef = useRef<(() => void) | null>(null);
+
+    useEffect(() => {
+        activeProviderTabRef.current = activeProviderTab;
+    }, [activeProviderTab]);
+
+    // Auto-dismiss toast (longer window for warning/error feedback)
     useEffect(() => {
         if (toastMessage) {
-            const timer = setTimeout(() => setToastMessage(null), 5000);
+            const delayMs = toastMessage.type === 'success' ? 5000 : 8000;
+            const timer = setTimeout(() => setToastMessage(null), delayMs);
             return () => clearTimeout(timer);
         }
     }, [toastMessage]);
 
-    // Handle OAuth reconnect popup
+    // Cleanup abort controller and OAuth popup listener on unmount
+    useEffect(() => {
+        return () => {
+            abortRef.current?.abort();
+            oauthCleanupRef.current?.();
+        };
+    }, []);
+
+    // Fetch Warehouse invoices and bills from API with AbortController + sequence counter
+    const loadData = async (options: { isManualSync?: boolean; silentToast?: boolean } = {}) => {
+        const { isManualSync = false, silentToast = false } = options;
+
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const reqId = ++reqSeqRef.current;
+
+        try {
+            if (isManualSync) setIsSyncing(true);
+            else setIsLoading(true);
+
+            const res = await fetch('/api/quickbooks/bills?limit=150', {
+                signal: controller.signal
+            });
+            const data = await res.json().catch(() => null);
+            if (reqId !== reqSeqRef.current) return;
+
+            if (!res.ok || !data?.success) {
+                const errMsg = data?.error || `HTTP ${res.status}: ${t('create_bills.error_load_warehouse')}`;
+                if (data?.isAuthError || res.status === 401) {
+                    setIsAuthError(true);
+                }
+                throw new Error(errMsg);
+            }
+
+            setIsAuthError(false);
+            if (Array.isArray(data.invoices)) {
+                setInvoices(data.invoices);
+                if (isManualSync && !silentToast) {
+                    setToastMessage({
+                        type: 'success',
+                        text: t('create_bills.toast_synced')
+                    });
+                }
+            }
+        } catch (err: any) {
+            if (err?.name === 'AbortError' || reqId !== reqSeqRef.current) return;
+            console.error('Error loading bills data:', err);
+            setToastMessage({
+                type: 'error',
+                text: err?.message || t('create_bills.error_connection')
+            });
+        } finally {
+            if (reqId === reqSeqRef.current) {
+                setIsLoading(false);
+                setIsSyncing(false);
+            }
+        }
+    };
+
+    // Handle OAuth reconnect popup (strict origin check, blocked-popup warning & closed-window cleanup)
     const handleReconnectQuickBooks = () => {
-        const width = 600, height = 700;
+        oauthCleanupRef.current?.();
+
+        const width = 600;
+        const height = 700;
         const left = (window.screen.width - width) / 2;
         const top = (window.screen.height - height) / 2;
 
@@ -154,66 +233,63 @@ export default function CrearBillsPage() {
             `width=${width},height=${height},left=${left},top=${top}`
         );
 
-        if (popup) {
-            const handleMessage = (e: MessageEvent) => {
-                if (e.data === 'qb_authorized') {
-                    window.removeEventListener('message', handleMessage);
-                    setIsAuthError(false);
-                    loadData(true);
-                }
-            };
-            window.addEventListener('message', handleMessage);
-        }
-    };
-
-    // Fetch invoices and bills from API
-    const loadData = async (isManualSync: boolean = false) => {
-        try {
-            if (isManualSync) setIsSyncing(true);
-            else setIsLoading(true);
-
-            const res = await fetch('/api/quickbooks/bills?limit=150');
-            const data = await res.json().catch(() => null);
-
-            if (!res.ok || !data?.success) {
-                const errMsg = data?.error || `HTTP ${res.status}: Error al consultar facturas de QuickBooks`;
-                if (data?.isAuthError || res.status === 401) {
-                    setIsAuthError(true);
-                }
-                throw new Error(errMsg);
-            }
-
-            setIsAuthError(false);
-            if (data.invoices) {
-                setInvoices(data.invoices);
-                if (data.summary) setSummary(data.summary);
-                if (isManualSync) {
-                    setToastMessage({
-                        type: 'success',
-                        text: t('create_bills.toast_synced') || 'Datos actualizados con QuickBooks Online'
-                    });
-                }
-            }
-        } catch (err: any) {
-            console.error('Error loading bills data:', err);
+        if (!popup || popup.closed) {
             setToastMessage({
-                type: 'error',
-                text: err.message || 'Error de conexión'
+                type: 'warning',
+                text: t('create_bills.error_popup_blocked')
             });
-        } finally {
-            setIsLoading(false);
-            setIsSyncing(false);
+            return;
         }
+
+        let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+        const cleanup = () => {
+            window.removeEventListener('message', handleMessage);
+            if (pollTimer !== null) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+            }
+            if (oauthCleanupRef.current === cleanup) {
+                oauthCleanupRef.current = null;
+            }
+        };
+
+        const handleMessage = (e: MessageEvent) => {
+            if (e.origin !== window.location.origin) return;
+            if (e.data === 'qb_authorized') {
+                cleanup();
+                setIsAuthError(false);
+                if (activeProviderTabRef.current === 'warehouse') {
+                    hasLoadedWarehouseRef.current = true;
+                    loadData({ isManualSync: true });
+                } else {
+                    setVieleReloadTrigger((prev) => prev + 1);
+                }
+            }
+        };
+
+        window.addEventListener('message', handleMessage);
+        pollTimer = setInterval(() => {
+            if (popup.closed) {
+                cleanup();
+            }
+        }, 500);
+
+        oauthCleanupRef.current = cleanup;
     };
 
+    // Lazy-load Warehouse tab only when activated (avoids unnecessary QBO call on default 'viele' mount)
     useEffect(() => {
-        loadData();
-    }, []);
+        if (activeProviderTab === 'warehouse' && !hasLoadedWarehouseRef.current) {
+            hasLoadedWarehouseRef.current = true;
+            loadData({ isManualSync: false });
+        }
+    }, [activeProviderTab]);
 
-    // Clear batch selection when switching store to prevent accidental cross-store bill creation
+    // Clear batch selection when store, status, or search changes to prevent submitting hidden/stale rows
     useEffect(() => {
         setSelectedDocNumbers(new Set());
-    }, [selectedStore]);
+    }, [selectedStore, selectedStatus, searchTerm]);
 
     // Global Escape key listener to close modals
     useEffect(() => {
@@ -283,16 +359,14 @@ export default function CrearBillsPage() {
                 const term = searchTerm.toLowerCase().replace(/[#$,]/g, '').trim();
                 const docClean = (inv.docNumber || '').toLowerCase().replace(/#/g, '');
                 const matchDoc = docClean.includes(term);
-                const matchStore = (inv.storeName || '').toLowerCase().includes(term);
+                const matchStore =
+                    (inv.storeName || '').toLowerCase().includes(term) ||
+                    formatStoreDisplayName(inv.storeName).toLowerCase().includes(term);
                 const matchCustomer = (inv.customerName || '').toLowerCase().includes(term);
                 const rawAmt = (inv.totalAmount ?? 0).toString();
                 const formattedAmt = formatCurrency(inv.totalAmount ?? 0).toLowerCase().replace(/[$,]/g, '');
                 const matchAmount = rawAmt.includes(term) || formattedAmt.includes(term);
-                const matchDate =
-                    (inv.txnDate || '').toLowerCase().includes(term) ||
-                    (inv.dueDate || '').toLowerCase().includes(term) ||
-                    formatLaDate(inv.txnDate).includes(term) ||
-                    formatLaDate(inv.dueDate).includes(term);
+                const matchDate = matchesDateSearch(inv.txnDate, term) || matchesDateSearch(inv.dueDate, term);
                 const matchBill = inv.bill ? (
                     (inv.bill.billId || '').toLowerCase().includes(term) ||
                     (inv.bill.docNumber || '').toLowerCase().includes(term)
@@ -383,16 +457,33 @@ export default function CrearBillsPage() {
         });
     }, [filteredInvoices, sortConfig]);
 
-    // Total accumulated amount of currently selected batch
-    const selectedTotalAmount = useMemo(() => {
-        let sum = 0;
-        for (const inv of invoices) {
-            if (selectedDocNumbers.has(inv.docNumber)) {
-                sum += Number(inv.totalAmount) || 0;
-            }
-        }
-        return Math.round(sum * 100) / 100;
+    // Strictly pending selected invoices (re-verifies !hasBill after any refresh)
+    const selectedPendingInvoices = useMemo(() => {
+        return invoices.filter((inv) => !inv.hasBill && selectedDocNumbers.has(inv.docNumber));
     }, [invoices, selectedDocNumbers]);
+
+    // Total accumulated amount of currently selected pending batch
+    const selectedTotalAmount = useMemo(() => {
+        const sum = selectedPendingInvoices.reduce((acc, inv) => acc + (Number(inv.totalAmount) || 0), 0);
+        return Math.round(sum * 100) / 100;
+    }, [selectedPendingInvoices]);
+
+    const MAX_BATCH_SIZE = 50;
+
+    const visiblePendingInvoices = useMemo(() => {
+        return sortedInvoices.filter((inv) => !inv.hasBill);
+    }, [sortedInvoices]);
+
+    const selectableVisiblePending = useMemo(() => {
+        return visiblePendingInvoices.slice(0, MAX_BATCH_SIZE);
+    }, [visiblePendingInvoices]);
+
+    const allVisiblePendingSelected = useMemo(() => {
+        return (
+            selectableVisiblePending.length > 0 &&
+            selectableVisiblePending.every((inv) => selectedDocNumbers.has(inv.docNumber))
+        );
+    }, [selectableVisiblePending, selectedDocNumbers]);
 
     // List of unique stores from mapping
     const storeOptions = useMemo(() => {
@@ -407,16 +498,37 @@ export default function CrearBillsPage() {
 
     // Handle single bill creation
     const handleOpenConfirmSingle = (inv: WarehouseInvoiceRecord) => {
+        const safeBillDate = inv.txnDate || '';
+        const safeDueDate = inv.dueDate && safeBillDate && inv.dueDate >= safeBillDate ? inv.dueDate : safeBillDate;
         setConfirmModal({
             isOpen: true,
             invoice: inv,
-            billDate: inv.txnDate,
-            dueDate: inv.dueDate || inv.txnDate
+            billDate: safeBillDate,
+            dueDate: safeDueDate
         });
     };
 
     const handleConfirmSingleCreate = async () => {
-        if (!confirmModal.invoice) return;
+        if (!confirmModal.invoice || confirmModal.invoice.hasBill || submitLockRef.current) return;
+
+        const billDateVal = (confirmModal.billDate || '').trim();
+        const dueDateVal = (confirmModal.dueDate || '').trim();
+        if (!billDateVal || !dueDateVal) {
+            setToastMessage({
+                type: 'warning',
+                text: t('create_bills.error_date_required')
+            });
+            return;
+        }
+        if (dueDateVal < billDateVal) {
+            setToastMessage({
+                type: 'warning',
+                text: t('create_bills.error_invalid_dates')
+            });
+            return;
+        }
+
+        submitLockRef.current = true;
         setIsSubmitting(true);
         const docNumber = confirmModal.invoice.docNumber;
 
@@ -427,18 +539,23 @@ export default function CrearBillsPage() {
                 body: JSON.stringify({
                     invoiceDocNumbers: [docNumber],
                     customOptions: {
-                        billDate: confirmModal.billDate,
-                        dueDate: confirmModal.dueDate
+                        billDate: billDateVal,
+                        dueDate: dueDateVal
                     }
                 })
             });
 
-            const data = await res.json();
-            if (data.success && data.results?.[0]?.success) {
+            const data = await res.json().catch(() => null);
+            if (data?.isAuthError || res.status === 401) {
+                setIsAuthError(true);
+            }
+
+            if (res.ok && data?.success && data?.results?.[0]?.success) {
                 const createdBill = data.results[0].bill;
+                setIsAuthError(false);
                 setToastMessage({
                     type: 'success',
-                    text: (t('create_bills.success_single') || 'Bill creado exitosamente en QuickBooks Online (ID: {id})').replace('{id}', createdBill.Id)
+                    text: t('create_bills.success_single').replace('{id}', String(createdBill?.Id || docNumber))
                 });
                 setConfirmModal({ isOpen: false });
 
@@ -457,112 +574,149 @@ export default function CrearBillsPage() {
                                   ...item,
                                   hasBill: true,
                                   bill: {
-                                      billId: createdBill.Id,
-                                      docNumber: createdBill.DocNumber,
-                                      txnDate: createdBill.TxnDate,
-                                      dueDate: createdBill.DueDate,
-                                      totalAmount: Number(createdBill.TotalAmt) || item.totalAmount,
+                                      billId: String(createdBill?.Id || ''),
+                                      docNumber: createdBill?.DocNumber || item.docNumber,
+                                      txnDate: createdBill?.TxnDate || billDateVal,
+                                      dueDate: createdBill?.DueDate || dueDateVal,
+                                      totalAmount:
+                                          createdBill?.TotalAmt !== undefined && createdBill?.TotalAmt !== null
+                                              ? Number(createdBill.TotalAmt)
+                                              : item.totalAmount,
                                       createdAt: new Date().toISOString(),
-                                      vendorName: createdBill.VendorRef?.name || 'Tacos El Gavilan - Warehouse',
-                                      departmentName: createdBill.DepartmentRef?.name
+                                      vendorName: createdBill?.VendorRef?.name || 'Tacos El Gavilan - Warehouse',
+                                      departmentName: createdBill?.DepartmentRef?.name
                                   }
                               }
                             : item
                     )
                 );
-
-                // Update summary counters
-                setSummary((prev) => ({
-                    ...prev,
-                    pendingCount: Math.max(0, prev.pendingCount - 1),
-                    createdCount: prev.createdCount + 1,
-                    pendingAmount: Math.max(0, prev.pendingAmount - (confirmModal.invoice?.totalAmount || 0)),
-                    createdAmount: prev.createdAmount + (confirmModal.invoice?.totalAmount || 0)
-                }));
             } else {
                 setToastMessage({
                     type: 'error',
-                    text: data.results?.[0]?.error || data.error || 'Error al crear el Bill en QuickBooks'
+                    text: data?.results?.[0]?.error || data?.error || t('create_bills.error_create_single')
                 });
             }
         } catch (err: any) {
             setToastMessage({
                 type: 'error',
-                text: err.message || 'Error en la petición a QuickBooks'
+                text: err?.message || t('create_bills.error_request_qb')
             });
         } finally {
+            submitLockRef.current = false;
             setIsSubmitting(false);
         }
     };
 
-    // Handle batch selection
+    // Handle batch selection (capped at backend MAX_BATCH_SIZE = 50)
     const toggleSelectDocNumber = (doc: string) => {
         setSelectedDocNumbers((prev) => {
             const next = new Set(prev);
-            if (next.has(doc)) next.delete(doc);
-            else next.add(doc);
-            return next;
-        });
-    };
-
-    const handleSelectAllVisiblePending = () => {
-        const pendingVisible = sortedInvoices.filter((inv) => !inv.hasBill);
-        const allSelected = pendingVisible.every((inv) => selectedDocNumbers.has(inv.docNumber));
-
-        setSelectedDocNumbers((prev) => {
-            const next = new Set(prev);
-            if (allSelected) {
-                pendingVisible.forEach((inv) => next.delete(inv.docNumber));
-            } else {
-                pendingVisible.forEach((inv) => next.add(inv.docNumber));
+            if (next.has(doc)) {
+                next.delete(doc);
+            } else if (next.size < MAX_BATCH_SIZE) {
+                next.add(doc);
             }
             return next;
         });
     };
 
+    const handleSelectAllVisiblePending = () => {
+        if (visiblePendingInvoices.length === 0) return;
+
+        setSelectedDocNumbers((prev) => {
+            if (allVisiblePendingSelected) {
+                const next = new Set(prev);
+                visiblePendingInvoices.forEach((inv) => next.delete(inv.docNumber));
+                return next;
+            }
+            return new Set(selectableVisiblePending.map((inv) => inv.docNumber));
+        });
+    };
+
     const handleConfirmBatchCreate = async () => {
-        if (selectedDocNumbers.size === 0) return;
+        const pendingDocNumbers = selectedPendingInvoices.map((inv) => inv.docNumber);
+        if (pendingDocNumbers.length === 0 || submitLockRef.current) return;
+
+        submitLockRef.current = true;
         setIsSubmitting(true);
-        const docNumbers = Array.from(selectedDocNumbers);
 
         try {
             const res = await fetch('/api/quickbooks/bills', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    invoiceDocNumbers: docNumbers
+                    invoiceDocNumbers: pendingDocNumbers
                 })
             });
 
-            const data = await res.json();
-            if (data.results) {
-                const successfulDocs = new Set(
-                    data.results.filter((r: any) => r.success).map((r: any) => r.docNumber)
-                );
+            const data = await res.json().catch(() => null);
+            const authExpired = Boolean(data?.isAuthError || res.status === 401);
+            if (authExpired) {
+                setIsAuthError(true);
+            }
 
-                if (successfulDocs.size > 0) {
-                    setToastMessage({
-                        type: 'success',
-                        text: (t('create_bills.success_batch') || 'Se crearon {success} Bills exitosamente en QuickBooks').replace('{success}', String(successfulDocs.size))
-                    });
+            if (!Array.isArray(data?.results)) {
+                setToastMessage({
+                    type: 'error',
+                    text: data?.error || t('create_bills.error_batch_empty_response')
+                });
+                return;
+            }
 
-                    // Reload fresh data from QuickBooks
-                    loadData(true);
-                    setSelectedDocNumbers(new Set());
-                    setBatchModal({ isOpen: false });
-                } else {
-                    setToastMessage({
-                        type: 'error',
-                        text: t('create_bills.error_batch') || 'No se pudo crear ningún Bill en QuickBooks'
-                    });
+            const results = data.results as Array<{ docNumber?: string; success?: boolean; error?: string }>;
+            const successfulResults = results.filter((r) => r.success);
+            const failedResults = results.filter((r) => !r.success);
+            const successCount = successfulResults.length;
+            const failCount = failedResults.length;
+            const firstError = failedResults[0]?.error || data?.error || t('create_bills.error_batch');
+
+            if (!res.ok && successCount === 0) {
+                setToastMessage({
+                    type: 'error',
+                    text: firstError
+                });
+                return;
+            }
+
+            if (successCount > 0 && failCount > 0) {
+                setToastMessage({
+                    type: 'warning',
+                    text: t('create_bills.partial_batch_toast')
+                        .replace('{success}', String(successCount))
+                        .replace('{failed}', String(failCount))
+                        .replace('{detail}', firstError)
+                });
+                setSelectedDocNumbers(new Set());
+                setBatchModal({ isOpen: false });
+                if (!authExpired) {
+                    await loadData({ isManualSync: true, silentToast: true });
                 }
+            } else if (successCount > 0) {
+                if (!authExpired) {
+                    setIsAuthError(false);
+                }
+                setToastMessage({
+                    type: 'success',
+                    text: t('create_bills.success_batch').replace('{success}', String(successCount))
+                });
+                setSelectedDocNumbers(new Set());
+                setBatchModal({ isOpen: false });
+                if (!authExpired) {
+                    await loadData({ isManualSync: true, silentToast: true });
+                }
+            } else {
+                setToastMessage({
+                    type: 'error',
+                    text: firstError
+                });
             }
         } catch (err: any) {
             setToastMessage({
                 type: 'error',
-                text: err.message || 'Error en la creación en lote'
+                text: err?.message || t('create_bills.error_batch_request')
             });
         } finally {
+            submitLockRef.current = false;
             setIsSubmitting(false);
         }
     };
@@ -572,21 +726,27 @@ export default function CrearBillsPage() {
             {/* TOAST FEEDBACK */}
             {toastMessage && (
                 <div
-                    className={`fixed bottom-6 right-6 z-50 flex items-center gap-3 px-5 py-3.5 rounded-xl shadow-2xl border text-sm font-medium transition-all transform animate-in slide-in-from-bottom-5 ${
+                    role="status"
+                    className={`fixed bottom-6 right-6 z-50 flex items-center gap-3 px-5 py-3.5 rounded-xl shadow-2xl border text-sm font-medium max-w-lg transition-all transform animate-in slide-in-from-bottom-5 ${
                         toastMessage.type === 'success'
                             ? 'bg-emerald-600 text-white border-emerald-500 shadow-emerald-500/20'
-                            : 'bg-rose-600 text-white border-rose-500 shadow-rose-500/20'
+                            : toastMessage.type === 'warning'
+                              ? 'bg-amber-600 text-white border-amber-500 shadow-amber-500/20'
+                              : 'bg-rose-600 text-white border-rose-500 shadow-rose-500/20'
                     }`}
                 >
                     {toastMessage.type === 'success' ? (
                         <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
+                    ) : toastMessage.type === 'warning' ? (
+                        <AlertTriangle className="w-5 h-5 flex-shrink-0" />
                     ) : (
                         <AlertCircle className="w-5 h-5 flex-shrink-0" />
                     )}
                     <span>{toastMessage.text}</span>
                     <button
                         onClick={() => setToastMessage(null)}
-                        className="ml-2 hover:opacity-75"
+                        aria-label={t('create_bills.aria_close_toast')}
+                        className="ml-2 hover:opacity-75 cursor-pointer"
                     >
                         <X className="w-4 h-4" />
                     </button>
@@ -602,14 +762,14 @@ export default function CrearBillsPage() {
                         </div>
                         <div>
                             <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
-                                {t('create_bills.title') || 'Crear Bills'}
+                                {t('create_bills.title')}
                                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
                                     QuickBooks Online
                                 </span>
                             </h1>
                             <p className="text-sm text-slate-500 dark:text-slate-400">
-                                {t('create_bills.subtitle') || 'Sincronización y creación automática de Bills desde Invoices de Bodega en QuickBooks Online'}
+                                {t('create_bills.subtitle')}
                             </p>
                         </div>
                     </div>
@@ -618,12 +778,12 @@ export default function CrearBillsPage() {
                 <div className="flex items-center gap-3">
                     {activeProviderTab === 'warehouse' && (
                         <button
-                            onClick={() => loadData(true)}
+                            onClick={() => loadData({ isManualSync: true })}
                             disabled={isSyncing || isLoading}
-                            className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 text-sm font-semibold rounded-xl transition-all border border-slate-200 dark:border-slate-700 shadow-sm disabled:opacity-50"
+                            className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 text-sm font-semibold rounded-xl transition-all border border-slate-200 dark:border-slate-700 shadow-sm disabled:opacity-50 cursor-pointer"
                         >
                             <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-emerald-600' : ''}`} />
-                            <span>{isSyncing ? (t('create_bills.syncing') || 'Sincronizando...') : (t('create_bills.sync_btn') || 'Sincronizar QuickBooks')}</span>
+                            <span>{isSyncing ? t('create_bills.syncing') : t('create_bills.sync_btn')}</span>
                         </button>
                     )}
                 </div>
@@ -658,7 +818,7 @@ export default function CrearBillsPage() {
                                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                                 }`}
                             >
-                                Vendor #116
+                                {t('create_bills.tab_warehouse_badge')}
                             </span>
                         </div>
                         <p
@@ -700,7 +860,7 @@ export default function CrearBillsPage() {
                                         : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300'
                                 }`}
                             >
-                                Vendor #1 • 3/Semana
+                                {t('create_bills.tab_viele_badge')}
                             </span>
                         </div>
                         <p
@@ -716,12 +876,7 @@ export default function CrearBillsPage() {
                 </button>
             </div>
 
-            {activeProviderTab === 'viele' ? (
-                <VieleWholesailBillsTab onNotify={setToastMessage} />
-            ) : (
-                <>
-
-            {/* AUTH EXPIRATION WARNING BANNER */}
+            {/* SHARED QBO AUTH EXPIRATION WARNING BANNER (BOTH VIELE & WAREHOUSE TABS) */}
             {isAuthError && (
                 <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-sm animate-in fade-in duration-300">
                     <div className="flex items-center gap-3">
@@ -730,12 +885,10 @@ export default function CrearBillsPage() {
                         </div>
                         <div>
                             <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                                {t('create_bills.auth_expired_title') || (language === 'en' ? 'QuickBooks Session Expired' : 'Sesión de QuickBooks Expirada')}
+                                {t('create_bills.auth_expired_title')}
                             </h4>
                             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                                {t('create_bills.auth_expired_desc') || (language === 'en' 
-                                    ? 'The authorization token for QuickBooks Online has expired. Re-authenticate with 1 click to sync invoices.'
-                                    : 'El token de autorización con QuickBooks Online ha expirado. Reconecta la cuenta con 1 clic para sincronizar las facturas.')}
+                                {t('create_bills.auth_expired_desc')}
                             </p>
                         </div>
                     </div>
@@ -744,10 +897,19 @@ export default function CrearBillsPage() {
                         className="w-full sm:w-auto px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2 shrink-0 cursor-pointer"
                     >
                         <ExternalLink size={14} />
-                        <span>{t('create_bills.btn_reconnect') || (language === 'en' ? 'Reconnect QuickBooks' : 'Reconectar QuickBooks')}</span>
+                        <span>{t('create_bills.btn_reconnect')}</span>
                     </button>
                 </div>
             )}
+
+            {activeProviderTab === 'viele' ? (
+                <VieleWholesailBillsTab
+                    onNotify={setToastMessage}
+                    onAuthError={setIsAuthError}
+                    reloadTrigger={vieleReloadTrigger}
+                />
+            ) : (
+                <>
 
             {/* SUMMARY KPIS */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -755,7 +917,7 @@ export default function CrearBillsPage() {
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
                     <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 uppercase tracking-wider">
-                            {t('create_bills.kpi_pending') || 'Invoices Pendientes'}
+                            {t('create_bills.kpi_pending')}
                         </span>
                         <div className="p-2 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 rounded-lg">
                             <Clock className="w-4 h-4" />
@@ -770,7 +932,7 @@ export default function CrearBillsPage() {
                         </span>
                     </div>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {t('create_bills.kpi_pending_sub') || 'Sin Bill creado en QuickBooks'}
+                        {t('create_bills.kpi_pending_sub')}
                     </p>
                 </div>
 
@@ -778,7 +940,7 @@ export default function CrearBillsPage() {
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
                     <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">
-                            {t('create_bills.kpi_created') || 'Bills Creados'}
+                            {t('create_bills.kpi_created')}
                         </span>
                         <div className="p-2 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 rounded-lg">
                             <CheckCircle2 className="w-4 h-4" />
@@ -793,7 +955,7 @@ export default function CrearBillsPage() {
                         </span>
                     </div>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {t('create_bills.kpi_created_sub') || 'Registrados en QBO'}
+                        {t('create_bills.kpi_created_sub')}
                     </p>
                 </div>
 
@@ -801,7 +963,7 @@ export default function CrearBillsPage() {
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
                     <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 uppercase tracking-wider">
-                            {t('create_bills.kpi_total') || 'Total Facturado'}
+                            {t('create_bills.kpi_total')}
                         </span>
                         <div className="p-2 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 rounded-lg">
                             <DollarSign className="w-4 h-4" />
@@ -816,7 +978,7 @@ export default function CrearBillsPage() {
                         </span>
                     </div>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {t('create_bills.kpi_total_sub') || 'Invoices de Bodega'}
+                        {t('create_bills.kpi_total_sub')}
                     </p>
                 </div>
 
@@ -824,7 +986,7 @@ export default function CrearBillsPage() {
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
                     <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-purple-600 dark:text-purple-400 uppercase tracking-wider">
-                            {t('create_bills.kpi_connection') || 'Conexión QuickBooks'}
+                            {t('create_bills.kpi_connection')}
                         </span>
                         <div className="p-2 bg-purple-50 dark:bg-purple-950/50 text-purple-600 dark:text-purple-400 rounded-lg">
                             <ShieldCheck className="w-4 h-4" />
@@ -841,7 +1003,7 @@ export default function CrearBillsPage() {
                                 className="text-xs font-bold px-2.5 py-1 bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 rounded-full border border-amber-300 dark:border-amber-700 hover:bg-amber-200 transition-colors cursor-pointer flex items-center gap-1"
                             >
                                 <ExternalLink size={11} />
-                                <span>{language === 'en' ? 'Reconnect' : 'Reconectar'}</span>
+                                <span>{t('create_bills.btn_reconnect_short')}</span>
                             </button>
                         ) : (
                             <span className="text-xs font-bold px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 rounded-full border border-purple-200 dark:border-purple-800">
@@ -850,7 +1012,7 @@ export default function CrearBillsPage() {
                         )}
                     </div>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        Vendor ID: 116 (Warehouse) • Cat: 50010
+                        {t('create_bills.kpi_warehouse_vendor_meta')}
                     </p>
                 </div>
             </div>
@@ -863,10 +1025,10 @@ export default function CrearBillsPage() {
                         <select
                             value={selectedStore}
                             onChange={(e) => setSelectedStore(e.target.value)}
-                            aria-label={t('create_bills.filter_store') || 'Filtrar por Tienda'}
+                            aria-label={t('create_bills.filter_store')}
                             className="pl-9 pr-8 py-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 appearance-none cursor-pointer"
                         >
-                            <option value="all">{t('create_bills.all_stores') || 'Todas las Tiendas (15)'}</option>
+                            <option value="all">{t('create_bills.all_stores')}</option>
                             {storeOptions.map((store) => (
                                 <option key={store.id} value={store.id}>
                                     {store.name}
@@ -880,35 +1042,35 @@ export default function CrearBillsPage() {
                     <div className="inline-flex p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700">
                         <button
                             onClick={() => setSelectedStatus('all')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                                 selectedStatus === 'all'
                                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
                         >
-                            {t('create_bills.status_all') || 'Todos'} ({displaySummary.totalCount})
+                            {t('create_bills.status_all')} ({displaySummary.totalCount})
                         </button>
                         <button
                             onClick={() => setSelectedStatus('pending')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                                 selectedStatus === 'pending'
                                     ? 'bg-amber-500 text-white shadow-sm'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
                         >
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-200"></span>
-                            {t('create_bills.status_pending') || 'Pendientes'} ({displaySummary.pendingCount})
+                            {t('create_bills.status_pending')} ({displaySummary.pendingCount})
                         </button>
                         <button
                             onClick={() => setSelectedStatus('created')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                                 selectedStatus === 'created'
                                     ? 'bg-emerald-600 text-white shadow-sm'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
                         >
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-200"></span>
-                            {t('create_bills.status_created') || 'Creados'} ({displaySummary.createdCount})
+                            {t('create_bills.status_created')} ({displaySummary.createdCount})
                         </button>
                     </div>
                 </div>
@@ -920,14 +1082,14 @@ export default function CrearBillsPage() {
                         type="text"
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
-                        placeholder={t('create_bills.search_placeholder') || 'Buscar por # Factura, tienda o monto...'}
-                        className="w-full pl-9 pr-4 py-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                        placeholder={t('create_bills.search_placeholder')}
+                        className="w-full pl-9 pr-8 py-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
                     />
                     {searchTerm && (
                         <button
                             onClick={() => setSearchTerm('')}
-                            aria-label="Limpiar búsqueda"
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                            aria-label={t('create_bills.aria_clear_search')}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                         >
                             <X className="w-3.5 h-3.5" />
                         </button>
@@ -936,7 +1098,7 @@ export default function CrearBillsPage() {
             </div>
 
             {/* BATCH ACTION BAR (Shown when pending items are selected) */}
-            {selectedDocNumbers.size > 0 && (
+            {selectedPendingInvoices.length > 0 && (
                 <div className="sticky top-4 z-30 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800/80 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg backdrop-blur-sm animate-in fade-in slide-in-from-top-2">
                     <div className="flex items-center gap-3">
                         <div className="p-2 bg-emerald-600 text-white rounded-lg shrink-0">
@@ -945,14 +1107,14 @@ export default function CrearBillsPage() {
                         <div>
                             <div className="flex items-center gap-2 flex-wrap">
                                 <p className="text-sm font-bold text-emerald-950 dark:text-emerald-100">
-                                    {t('create_bills.batch_bar_count')?.replace('{count}', String(selectedDocNumbers.size)) || `${selectedDocNumbers.size} facturas seleccionadas`}
+                                    {t('create_bills.batch_bar_count').replace('{count}', String(selectedPendingInvoices.length))}
                                 </p>
                                 <span className="text-xs font-bold font-mono px-2 py-0.5 bg-emerald-200/80 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-200 rounded-md">
-                                    {t('create_bills.batch_bar_amount')?.replace('{amount}', formatCurrency(selectedTotalAmount)) || `Total: ${formatCurrency(selectedTotalAmount)}`}
+                                    {t('create_bills.batch_bar_amount').replace('{amount}', formatCurrency(selectedTotalAmount))}
                                 </span>
                             </div>
                             <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                                {t('create_bills.batch_bar_desc') || 'Se registrarán en lote bajo el proveedor "Tacos El Gavilan - Warehouse" y cuenta 50010 COGS Purchases:Prep Foods.'}
+                                {t('create_bills.batch_bar_desc')}
                             </p>
                         </div>
                     </div>
@@ -960,17 +1122,17 @@ export default function CrearBillsPage() {
                         <button
                             onClick={() => setSelectedDocNumbers(new Set())}
                             disabled={isSubmitting}
-                            className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white disabled:opacity-50"
+                            className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white disabled:opacity-50 cursor-pointer"
                         >
-                            {t('create_bills.btn_deselect') || 'Deseleccionar'}
+                            {t('create_bills.btn_deselect')}
                         </button>
                         <button
                             onClick={() => setBatchModal({ isOpen: true })}
                             disabled={isSubmitting}
-                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center gap-2 disabled:opacity-50"
+                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                         >
-                            <Sparkles className="w-4 h-4" />
-                            <span>{t('create_bills.batch_create_btn') || 'Crear Bills Seleccionados'} ({selectedDocNumbers.size})</span>
+                            <Receipt className="w-4 h-4" />
+                            <span>{t('create_bills.batch_create_btn')} ({selectedPendingInvoices.length})</span>
                         </button>
                     </div>
                 </div>
@@ -985,20 +1147,25 @@ export default function CrearBillsPage() {
                                 <th className="p-4 w-12 text-center">
                                     <button
                                         onClick={handleSelectAllVisiblePending}
-                                        title="Seleccionar pendientes visibles"
-                                        aria-label="Seleccionar o deseleccionar todas las facturas pendientes visibles"
-                                        className="text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                                        disabled={visiblePendingInvoices.length === 0 || isSubmitting}
+                                        title={t('create_bills.title_select_all_visible')}
+                                        aria-label={t('create_bills.aria_select_all_visible')}
+                                        className="text-slate-500 hover:text-slate-800 dark:hover:text-white disabled:opacity-40 cursor-pointer"
                                     >
-                                        <CheckSquare className="w-4 h-4" />
+                                        {allVisiblePendingSelected ? (
+                                            <CheckSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                        ) : (
+                                            <Square className="w-4 h-4" />
+                                        )}
                                     </button>
                                 </th>
                                 <th 
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('docNumber')}
-                                    title="Ordenar por número de factura"
+                                    title={t('create_bills.sort_by_invoice')}
                                 >
                                     <div className="flex items-center gap-1.5">
-                                        <span>{t('create_bills.th_invoice') || 'Factura / Invoice #'}</span>
+                                        <span>{t('create_bills.th_invoice')}</span>
                                         {sortConfig.key === 'docNumber' ? (
                                             sortConfig.direction === 'asc' ? (
                                                 <ChevronUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1013,10 +1180,10 @@ export default function CrearBillsPage() {
                                 <th 
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('txnDate')}
-                                    title="Ordenar por fecha de emisión"
+                                    title={t('create_bills.sort_by_date')}
                                 >
                                     <div className="flex items-center gap-1.5">
-                                        <span>{t('create_bills.th_date') || 'Fecha Emisión'}</span>
+                                        <span>{t('create_bills.th_date')}</span>
                                         {sortConfig.key === 'txnDate' ? (
                                             sortConfig.direction === 'asc' ? (
                                                 <ChevronUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1031,10 +1198,10 @@ export default function CrearBillsPage() {
                                 <th 
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('dueDate')}
-                                    title="Ordenar por fecha de vencimiento"
+                                    title={t('create_bills.sort_by_due_date')}
                                 >
                                     <div className="flex items-center gap-1.5">
-                                        <span>{t('create_bills.th_due_date') || 'Vencimiento'}</span>
+                                        <span>{t('create_bills.th_due_date')}</span>
                                         {sortConfig.key === 'dueDate' ? (
                                             sortConfig.direction === 'asc' ? (
                                                 <ChevronUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1049,10 +1216,10 @@ export default function CrearBillsPage() {
                                 <th 
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('storeName')}
-                                    title="Ordenar por sucursal / tienda"
+                                    title={t('create_bills.sort_by_store')}
                                 >
                                     <div className="flex items-center gap-1.5">
-                                        <span>{t('create_bills.th_store') || 'Sucursal (Tienda)'}</span>
+                                        <span>{t('create_bills.th_store')}</span>
                                         {sortConfig.key === 'storeName' ? (
                                             sortConfig.direction === 'asc' ? (
                                                 <ChevronUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1067,10 +1234,10 @@ export default function CrearBillsPage() {
                                 <th 
                                     className="p-4 text-right cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('totalAmount')}
-                                    title="Ordenar por monto total"
+                                    title={t('create_bills.sort_by_amount')}
                                 >
                                     <div className="flex items-center justify-end gap-1.5">
-                                        <span>{t('create_bills.th_amount') || 'Monto Total'}</span>
+                                        <span>{t('create_bills.th_amount')}</span>
                                         {sortConfig.key === 'totalAmount' ? (
                                             sortConfig.direction === 'asc' ? (
                                                 <ChevronUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1085,10 +1252,10 @@ export default function CrearBillsPage() {
                                 <th 
                                     className="p-4 text-center cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('hasBill')}
-                                    title="Ordenar por estado del Bill"
+                                    title={t('create_bills.sort_by_status')}
                                 >
                                     <div className="flex items-center justify-center gap-1.5">
-                                        <span>{t('create_bills.th_status') || 'Estado del Bill'}</span>
+                                        <span>{t('create_bills.th_status')}</span>
                                         {sortConfig.key === 'hasBill' ? (
                                             sortConfig.direction === 'asc' ? (
                                                 <ChevronUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1100,7 +1267,7 @@ export default function CrearBillsPage() {
                                         )}
                                     </div>
                                 </th>
-                                <th className="p-4 text-right">{t('create_bills.th_actions') || 'Acciones'}</th>
+                                <th className="p-4 text-right">{t('create_bills.th_actions')}</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
@@ -1110,7 +1277,7 @@ export default function CrearBillsPage() {
                                         <div className="flex flex-col items-center justify-center gap-3">
                                             <RefreshCw className="w-8 h-8 animate-spin text-emerald-600" />
                                             <p className="font-semibold text-slate-600 dark:text-slate-300">
-                                                {t('create_bills.loading_invoices') || 'Cargando facturas desde QuickBooks Online...'}
+                                                {t('create_bills.loading_invoices')}
                                             </p>
                                         </div>
                                     </td>
@@ -1121,7 +1288,7 @@ export default function CrearBillsPage() {
                                         <div className="flex flex-col items-center justify-center gap-2">
                                             <Receipt className="w-10 h-10 stroke-1 text-slate-300 dark:text-slate-600" />
                                             <p className="font-semibold text-slate-600 dark:text-slate-300">
-                                                {t('create_bills.no_invoices') || 'No se encontraron facturas con los filtros seleccionados'}
+                                                {t('create_bills.no_invoices')}
                                             </p>
                                         </div>
                                     </td>
@@ -1146,8 +1313,8 @@ export default function CrearBillsPage() {
                                                     <button
                                                         onClick={() => toggleSelectDocNumber(inv.docNumber)}
                                                         disabled={isSubmitting}
-                                                        aria-label={`Seleccionar factura ${inv.docNumber}`}
-                                                        className="text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-50"
+                                                        aria-label={t('create_bills.aria_select_invoice').replace('{doc}', inv.docNumber)}
+                                                        className="text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-50 cursor-pointer"
                                                     >
                                                         {isSelected ? (
                                                             <CheckSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -1199,12 +1366,12 @@ export default function CrearBillsPage() {
                                                 {inv.hasBill ? (
                                                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shadow-sm">
                                                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                                        {t('create_bills.badge_created') || 'Bill Creado'}
+                                                        {t('create_bills.badge_created')}
                                                     </span>
                                                 ) : (
                                                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shadow-sm">
                                                         <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                                        {t('create_bills.badge_pending') || 'Pendiente'}
+                                                        {t('create_bills.badge_pending')}
                                                     </span>
                                                 )}
                                             </td>
@@ -1215,19 +1382,19 @@ export default function CrearBillsPage() {
                                                     <button
                                                         onClick={() => setViewBillModal({ isOpen: true, invoice: inv })}
                                                         disabled={isSubmitting}
-                                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors border border-slate-200 dark:border-slate-700 disabled:opacity-50"
+                                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors border border-slate-200 dark:border-slate-700 disabled:opacity-50 cursor-pointer"
                                                     >
                                                         <Eye className="w-3.5 h-3.5" />
-                                                        <span>{t('create_bills.btn_view_bill') || 'Ver Bill'}</span>
+                                                        <span>{t('create_bills.btn_view_bill')}</span>
                                                     </button>
                                                 ) : (
                                                     <button
                                                         onClick={() => handleOpenConfirmSingle(inv)}
                                                         disabled={isSubmitting}
-                                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm hover:shadow transition-all disabled:opacity-50"
+                                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm hover:shadow transition-all disabled:opacity-50 cursor-pointer"
                                                     >
-                                                        <Sparkles className="w-3.5 h-3.5" />
-                                                        <span>{t('create_bills.btn_create_bill') || 'Crear Bill'}</span>
+                                                        <Receipt className="w-3.5 h-3.5" />
+                                                        <span>{t('create_bills.btn_create_bill')}</span>
                                                     </button>
                                                 )}
                                             </td>
@@ -1250,7 +1417,11 @@ export default function CrearBillsPage() {
                         }
                     }}
                 >
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95">
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95"
+                    >
                         <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl">
@@ -1258,17 +1429,18 @@ export default function CrearBillsPage() {
                                 </div>
                                 <div>
                                     <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                                        {t('create_bills.modal_title') || 'Confirmar Creación de Bill'}
+                                        {t('create_bills.modal_title')}
                                     </h3>
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.modal_subtitle') || 'Verifique los parámetros antes de enviar el registro a QuickBooks Online'}
+                                        {t('create_bills.modal_subtitle')}
                                     </p>
                                 </div>
                             </div>
                             <button
                                 onClick={() => setConfirmModal({ isOpen: false })}
-                                aria-label="Cerrar modal de confirmación"
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                                disabled={isSubmitting}
+                                aria-label={t('create_bills.aria_close_modal')}
+                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                                 <X className="w-5 h-5" />
                             </button>
@@ -1278,7 +1450,7 @@ export default function CrearBillsPage() {
                             <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl space-y-2.5 border border-slate-200/60 dark:border-slate-700/60">
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400 text-xs">
-                                        {t('create_bills.field_vendor') || 'Proveedor (Vendor)'}:
+                                        {t('create_bills.field_vendor')}:
                                     </span>
                                     <span className="font-bold text-slate-900 dark:text-white">
                                         Tacos El Gavilan - Warehouse
@@ -1286,7 +1458,7 @@ export default function CrearBillsPage() {
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400 text-xs">
-                                        {t('create_bills.field_doc_number') || 'No. de Bill'}:
+                                        {t('create_bills.field_doc_number')}:
                                     </span>
                                     <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
                                         #{confirmModal.invoice.docNumber}
@@ -1294,23 +1466,23 @@ export default function CrearBillsPage() {
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400 text-xs">
-                                        {t('create_bills.field_location') || 'Ubicación (Location)'}:
+                                        {t('create_bills.field_location')}:
                                     </span>
                                     <span className="font-bold text-slate-900 dark:text-white">
-                                        {confirmModal.invoice.departmentName || confirmModal.invoice.storeName}
+                                        {formatStoreDisplayName(confirmModal.invoice.departmentName || confirmModal.invoice.storeName)}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400 text-xs">
-                                        {t('create_bills.field_class') || 'Clase Contable (Class)'}:
+                                        {t('create_bills.field_class')}:
                                     </span>
                                     <span className="font-bold text-slate-900 dark:text-white">
-                                        {confirmModal.invoice.className || confirmModal.invoice.storeName}
+                                        {formatStoreDisplayName(confirmModal.invoice.className || confirmModal.invoice.storeName)}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400 text-xs">
-                                        {t('create_bills.field_account') || 'Cuenta (Account)'}:
+                                        {t('create_bills.field_account')}:
                                     </span>
                                     <span className="font-bold text-slate-900 dark:text-white">
                                         50010 COGS Purchases:Prep Foods
@@ -1318,15 +1490,15 @@ export default function CrearBillsPage() {
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400 text-xs">
-                                        {t('create_bills.field_terms') || 'Términos'}:
+                                        {t('create_bills.field_terms')}:
                                     </span>
                                     <span className="font-semibold text-slate-900 dark:text-white">
-                                        15 (Net 30 Days)
+                                        {t('create_bills.warehouse_terms_value')}
                                     </span>
                                 </div>
                                 <div className="border-t border-slate-200 dark:border-slate-700 pt-2 flex justify-between items-center">
                                     <span className="text-slate-700 dark:text-slate-300 font-bold text-xs uppercase">
-                                        {t('create_bills.field_amount') || 'Monto Total'}:
+                                        {t('create_bills.field_amount')}:
                                     </span>
                                     <span className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
                                         {formatCurrency(confirmModal.invoice.totalAmount)}
@@ -1338,34 +1510,58 @@ export default function CrearBillsPage() {
                             <div className="grid grid-cols-2 gap-3 pt-2">
                                 <div>
                                     <label htmlFor="input-bill-date" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                        {t('create_bills.field_bill_date') || 'Bill Date'} (MM-DD-YYYY)
+                                        {t('create_bills.field_bill_date')} (MM-DD-YYYY)
                                     </label>
-                                    <label className="relative flex items-center justify-between w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white cursor-pointer">
+                                    <label className="relative flex items-center justify-between w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white focus-within:ring-2 focus-within:ring-emerald-500/30 cursor-pointer">
                                         <span>{formatLaDate(confirmModal.billDate)}</span>
                                         <Calendar className="w-3.5 h-3.5 text-slate-400" />
                                         <input
                                             id="input-bill-date"
                                             type="date"
-                                            value={confirmModal.billDate}
-                                            onChange={(e) => setConfirmModal({ ...confirmModal, billDate: e.target.value })}
-                                            onClick={(e) => (e.currentTarget as any).showPicker?.()}
+                                            value={confirmModal.billDate || ''}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                if (!val) return;
+                                                setConfirmModal((prev) => ({
+                                                    ...prev,
+                                                    billDate: val,
+                                                    dueDate: prev.dueDate && prev.dueDate < val ? val : prev.dueDate
+                                                }));
+                                            }}
+                                            onClick={(e) => {
+                                                try {
+                                                    (e.currentTarget as any).showPicker?.();
+                                                } catch {}
+                                            }}
                                             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                                         />
                                     </label>
                                 </div>
                                 <div>
                                     <label htmlFor="input-due-date" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                        {t('create_bills.field_due_date') || 'Due Date'} (MM-DD-YYYY)
+                                        {t('create_bills.field_due_date')} (MM-DD-YYYY)
                                     </label>
-                                    <label className="relative flex items-center justify-between w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white cursor-pointer">
+                                    <label className="relative flex items-center justify-between w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white focus-within:ring-2 focus-within:ring-emerald-500/30 cursor-pointer">
                                         <span>{formatLaDate(confirmModal.dueDate)}</span>
                                         <Calendar className="w-3.5 h-3.5 text-slate-400" />
                                         <input
                                             id="input-due-date"
                                             type="date"
-                                            value={confirmModal.dueDate}
-                                            onChange={(e) => setConfirmModal({ ...confirmModal, dueDate: e.target.value })}
-                                            onClick={(e) => (e.currentTarget as any).showPicker?.()}
+                                            value={confirmModal.dueDate || ''}
+                                            min={confirmModal.billDate || undefined}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                if (!val) return;
+                                                setConfirmModal((prev) => ({
+                                                    ...prev,
+                                                    dueDate: prev.billDate && val < prev.billDate ? prev.billDate : val
+                                                }));
+                                            }}
+                                            onClick={(e) => {
+                                                try {
+                                                    (e.currentTarget as any).showPicker?.();
+                                                } catch {}
+                                            }}
                                             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                                         />
                                     </label>
@@ -1377,24 +1573,24 @@ export default function CrearBillsPage() {
                             <button
                                 onClick={() => setConfirmModal({ isOpen: false })}
                                 disabled={isSubmitting}
-                                className="px-4 py-2 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                                className="px-4 py-2 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                             >
-                                {t('create_bills.cancel') || 'Cancelar'}
+                                {t('create_bills.cancel')}
                             </button>
                             <button
                                 onClick={handleConfirmSingleCreate}
                                 disabled={isSubmitting}
-                                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center gap-2 disabled:opacity-50"
+                                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                             >
                                 {isSubmitting ? (
                                     <>
                                         <RefreshCw className="w-4 h-4 animate-spin" />
-                                        <span>{t('create_bills.creating') || 'Creando en QuickBooks...'}</span>
+                                        <span>{t('create_bills.creating')}</span>
                                     </>
                                 ) : (
                                     <>
-                                        <Sparkles className="w-4 h-4" />
-                                        <span>{t('create_bills.confirm_create') || 'Confirmar y Crear Bill'}</span>
+                                        <CheckCircle2 className="w-4 h-4" />
+                                        <span>{t('create_bills.confirm_create')}</span>
                                     </>
                                 )}
                             </button>
@@ -1413,25 +1609,30 @@ export default function CrearBillsPage() {
                         }
                     }}
                 >
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95">
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95"
+                    >
                         <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl">
-                                    <Sparkles className="w-6 h-6" />
+                                    <Receipt className="w-6 h-6" />
                                 </div>
                                 <div>
                                     <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                                        {t('create_bills.batch_create_confirm')?.replace('{count}', String(selectedDocNumbers.size)) || `¿Crear ${selectedDocNumbers.size} Bills en QuickBooks?`}
+                                        {t('create_bills.batch_create_confirm').replace('{count}', String(selectedPendingInvoices.length))}
                                     </h3>
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        Procesamiento en lote a QuickBooks Online
+                                        {t('create_bills.batch_modal_subtitle')}
                                     </p>
                                 </div>
                             </div>
                             <button
                                 onClick={() => setBatchModal({ isOpen: false })}
-                                aria-label="Cerrar modal de lote"
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                                disabled={isSubmitting}
+                                aria-label={t('create_bills.aria_close_modal')}
+                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                                 <X className="w-5 h-5" />
                             </button>
@@ -1439,28 +1640,24 @@ export default function CrearBillsPage() {
 
                         <div className="p-6 space-y-4 text-sm">
                             <p className="text-slate-600 dark:text-slate-300">
-                                {t('create_bills.batch_create_desc') ||
-                                    'Se enviarán las facturas seleccionadas a QuickBooks Online para generar sus respectivos Bills bajo el proveedor "Tacos El Gavilan - Warehouse" y la cuenta 50010 COGS Purchases:Prep Foods.'}
+                                {t('create_bills.batch_create_desc')}
                             </p>
 
                             <div className="max-h-48 overflow-y-auto bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-200 dark:divide-slate-700">
-                                {Array.from(selectedDocNumbers).map((doc) => {
-                                    const inv = invoices.find((i) => i.docNumber === doc);
-                                    return (
-                                        <div key={doc} className="py-2 flex items-center justify-between text-xs">
-                                            <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                                                #{doc} ({formatStoreDisplayName(inv?.storeName)})
-                                            </span>
-                                            <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                                {inv ? formatCurrency(inv.totalAmount) : ''}
-                                            </span>
-                                        </div>
-                                    );
-                                })}
+                                {selectedPendingInvoices.map((inv) => (
+                                    <div key={inv.docNumber} className="py-2 flex items-center justify-between text-xs">
+                                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                                            #{inv.docNumber} ({formatStoreDisplayName(inv.storeName)})
+                                        </span>
+                                        <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                            {formatCurrency(inv.totalAmount)}
+                                        </span>
+                                    </div>
+                                ))}
                             </div>
 
                             <div className="pt-2 px-1 flex justify-between items-center text-xs font-bold text-slate-700 dark:text-slate-300">
-                                <span>{t('create_bills.batch_modal_total') || 'Total del Lote'}:</span>
+                                <span>{t('create_bills.batch_modal_total')}:</span>
                                 <span className="font-mono text-emerald-600 dark:text-emerald-400 text-sm">
                                     {formatCurrency(selectedTotalAmount)}
                                 </span>
@@ -1471,24 +1668,24 @@ export default function CrearBillsPage() {
                             <button
                                 onClick={() => setBatchModal({ isOpen: false })}
                                 disabled={isSubmitting}
-                                className="px-4 py-2 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                                className="px-4 py-2 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                             >
-                                {t('create_bills.cancel') || 'Cancelar'}
+                                {t('create_bills.cancel')}
                             </button>
                             <button
                                 onClick={handleConfirmBatchCreate}
-                                disabled={isSubmitting}
-                                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center gap-2 disabled:opacity-50"
+                                disabled={isSubmitting || selectedPendingInvoices.length === 0}
+                                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                             >
                                 {isSubmitting ? (
                                     <>
                                         <RefreshCw className="w-4 h-4 animate-spin" />
-                                        <span>{t('create_bills.creating') || 'Creando en QuickBooks...'}</span>
+                                        <span>{t('create_bills.creating')}</span>
                                     </>
                                 ) : (
                                     <>
-                                        <Sparkles className="w-4 h-4" />
-                                        <span>{t('create_bills.batch_create_btn') || 'Crear Bills Seleccionados'} ({selectedDocNumbers.size})</span>
+                                        <CheckCircle2 className="w-4 h-4" />
+                                        <span>{t('create_bills.batch_create_btn')} ({selectedPendingInvoices.length})</span>
                                     </>
                                 )}
                             </button>
@@ -1507,7 +1704,11 @@ export default function CrearBillsPage() {
                         }
                     }}
                 >
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95">
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95"
+                    >
                         <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl">
@@ -1515,17 +1716,17 @@ export default function CrearBillsPage() {
                                 </div>
                                 <div>
                                     <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                                        {t('create_bills.modal_details_title') || 'Detalles del Bill en QuickBooks'}
+                                        {t('create_bills.modal_details_title')}
                                     </h3>
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.modal_details_subtitle') || 'Registro contable confirmado en QuickBooks Online'}
+                                        {t('create_bills.modal_details_subtitle')}
                                     </p>
                                 </div>
                             </div>
                             <button
                                 onClick={() => setViewBillModal({ isOpen: false })}
-                                aria-label="Cerrar modal de detalles"
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                                aria-label={t('create_bills.aria_close_modal')}
+                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg cursor-pointer"
                             >
                                 <X className="w-5 h-5" />
                             </button>
@@ -1535,58 +1736,62 @@ export default function CrearBillsPage() {
                             <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl space-y-2.5 border border-slate-200/60 dark:border-slate-700/60 text-xs">
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.field_bill_id') || 'ID de Bill en QBO'}:
+                                        {t('create_bills.field_bill_id')}:
                                     </span>
                                     <span className="font-mono font-bold text-slate-900 dark:text-white">
-                                        {viewBillModal.invoice.bill?.billId}
+                                        {viewBillModal.invoice.bill?.billId || '—'}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.field_doc_number') || 'No. de Bill'}:
+                                        {t('create_bills.field_doc_number')}:
                                     </span>
                                     <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                        #{viewBillModal.invoice.bill?.docNumber}
+                                        #{viewBillModal.invoice.bill?.docNumber || viewBillModal.invoice.docNumber}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.field_vendor') || 'Proveedor'}:
+                                        {t('create_bills.field_vendor')}:
                                     </span>
                                     <span className="font-bold text-slate-900 dark:text-white">
-                                        {viewBillModal.invoice.bill?.vendorName}
+                                        {viewBillModal.invoice.bill?.vendorName || 'Tacos El Gavilan - Warehouse'}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.field_location') || 'Ubicación'}:
+                                        {t('create_bills.field_location')}:
                                     </span>
                                     <span className="font-bold text-slate-900 dark:text-white">
-                                        {viewBillModal.invoice.bill?.departmentName || viewBillModal.invoice.storeName}
+                                        {formatStoreDisplayName(
+                                            viewBillModal.invoice.bill?.departmentName || viewBillModal.invoice.storeName
+                                        )}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.field_bill_date') || 'Fecha'}:
+                                        {t('create_bills.field_bill_date')}:
                                     </span>
                                     <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                                        {formatLaDate(viewBillModal.invoice.bill?.txnDate)}
+                                        {formatLaDate(viewBillModal.invoice.bill?.txnDate || viewBillModal.invoice.txnDate)}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
                                     <span className="text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.field_due_date') || 'Vencimiento'}:
+                                        {t('create_bills.field_due_date')}:
                                     </span>
                                     <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                                        {formatLaDate(viewBillModal.invoice.bill?.dueDate)}
+                                        {formatLaDate(viewBillModal.invoice.bill?.dueDate || viewBillModal.invoice.dueDate)}
                                     </span>
                                 </div>
                                 <div className="border-t border-slate-200 dark:border-slate-700 pt-2 flex justify-between items-center">
                                     <span className="text-slate-700 dark:text-slate-300 font-bold uppercase">
-                                        {t('create_bills.field_amount') || 'Monto'}:
+                                        {t('create_bills.field_amount')}:
                                     </span>
                                     <span className="text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">
-                                        {formatCurrency(viewBillModal.invoice.bill?.totalAmount || viewBillModal.invoice.totalAmount)}
+                                        {formatCurrency(
+                                            viewBillModal.invoice.bill?.totalAmount ?? viewBillModal.invoice.totalAmount
+                                        )}
                                     </span>
                                 </div>
                             </div>
@@ -1595,9 +1800,9 @@ export default function CrearBillsPage() {
                         <div className="p-6 bg-slate-50/50 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex justify-end">
                             <button
                                 onClick={() => setViewBillModal({ isOpen: false })}
-                                className="px-5 py-2 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-bold rounded-xl hover:opacity-90 transition-opacity"
+                                className="px-5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 text-sm font-bold rounded-xl transition-colors cursor-pointer"
                             >
-                                {t('create_bills.understood') || 'Entendido'}
+                                {t('create_bills.understood')}
                             </button>
                         </div>
                     </div>

@@ -619,14 +619,16 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'query_quickbooks_bills',
-    description: 'Consultar facturas (Invoices) de La Bodega Central a las tiendas y su estado de Bills en QuickBooks Online (/admin/crear-bills). Muestra facturas pendientes de bill o ya registradas, montos, sucursales y números de bill creados.',
+    description: 'EXCLUSIVO ADMIN: Consultar facturas (Invoices) de La Bodega Central o Viele & Sons (Wholesail/ClearNine) y su estado de Bills en QuickBooks Online (/admin/crear-bills). Muestra facturas pendientes de bill o ya registradas, montos, sucursales, splits GL, conexión Wholesail vs ClearNine y números de bill creados.',
     parameters: {
       type: 'OBJECT',
       properties: {
         provider: { type: 'STRING', description: 'Proveedor a consultar: "warehouse" (La Bodega Central) o "viele" (Viele & Sons / Wholesail). Por defecto "warehouse".' },
         store_name: { type: 'STRING', description: 'Nombre opcional de la sucursal (ej: "Azusa", "LA Broadway", "Lynwood", "South Gate")' },
         status: { type: 'STRING', description: 'Filtro de estado: "pending" (pendientes de bill), "created" (con bill ya creado), o "all" (todas)' },
-        limit: { type: 'NUMBER', description: 'Límite de resultados a consultar (por defecto 30)' }
+        start_date: { type: 'STRING', description: 'Fecha inicial opcional en formato YYYY-MM-DD (por defecto últimos 45 días LA; rango máximo 366 días).' },
+        end_date: { type: 'STRING', description: 'Fecha final opcional en formato YYYY-MM-DD (por defecto hoy LA).' },
+        limit: { type: 'NUMBER', description: 'Límite de resultados a consultar (por defecto 30, máximo 100)' }
       }
     }
   },
@@ -829,7 +831,7 @@ export async function executeTool(name: string, rawArgs: any, viewerUser?: any):
       case 'query_viele_procurement': return await queryVieleProcurement(args)
       case 'query_grubhub_audit': return await queryGrubhubAudit(args)
       case 'query_order_ready_board': return await queryOrderReadyBoardTool(args)
-      case 'query_quickbooks_bills': return await queryQuickbooksBillsTool(args)
+      case 'query_quickbooks_bills': return await queryQuickbooksBillsTool(args, viewerUser)
       case 'query_mobile_orders': return await queryMobileOrdersTool(args)
       case 'query_delivery_handoffs': return await queryDeliveryHandoffs(args)
       case 'query_delivery_reconciliation': return await queryDeliveryReconciliationTool(args)
@@ -4469,7 +4471,74 @@ async function queryOrderReadyBoardTool(args: { store_code?: string; minutes?: n
 }
 
 // ── 37. Query QuickBooks Bills ──
-async function queryQuickbooksBillsTool(args: { provider?: string; store_name?: string; status?: string; limit?: number }): Promise<string> {
+async function queryQuickbooksBillsTool(
+  args: {
+    provider?: string;
+    store_name?: string;
+    status?: string;
+    start_date?: string;
+    end_date?: string;
+    startDate?: string;
+    endDate?: string;
+    limit?: number;
+  },
+  viewerUser?: any
+): Promise<string> {
+  const viewerRole = String(viewerUser?.role || '').trim().toLowerCase();
+  if (viewerRole !== 'admin' && viewerRole !== 'administrador') {
+    return JSON.stringify({
+      error: 'PERMISSION_DENIED',
+      message_es: 'Acceso denegado: Solo los administradores autorizados de Tacos Gavilan (rol admin) tienen permiso para consultar facturas y Bills de QuickBooks Online (/admin/crear-bills).',
+      message_en: 'Access denied: Only authorized Tacos Gavilan administrators (admin role) have permission to query QuickBooks Online invoices and Bills (/admin/crear-bills).'
+    });
+  }
+
+  const isIsoCalDate = (v: string): boolean => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const [y, m, d] = v.split('-').map(Number);
+    const utc = new Date(Date.UTC(y, m - 1, d));
+    return utc.getUTCFullYear() === y && utc.getUTCMonth() === m - 1 && utc.getUTCDate() === d;
+  };
+  const diffDays = (a: string, b: string): number => {
+    const [ay, am, ad] = a.split('-').map(Number);
+    const [by, bm, bd] = b.split('-').map(Number);
+    return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86_400_000);
+  };
+
+  const todayLA = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+
+  const rawStart = String(args?.start_date || args?.startDate || '').trim();
+  const rawEnd = String(args?.end_date || args?.endDate || '').trim();
+  if (rawStart && !isIsoCalDate(rawStart)) {
+    return 'Fecha inicial inválida (usa YYYY-MM-DD real) / Invalid start_date (use valid YYYY-MM-DD).';
+  }
+  if (rawEnd && !isIsoCalDate(rawEnd)) {
+    return 'Fecha final inválida (usa YYYY-MM-DD real) / Invalid end_date (use valid YYYY-MM-DD).';
+  }
+
+  const anchorEnd = rawEnd && rawEnd < todayLA ? rawEnd : todayLA;
+  const startDate = rawStart || addDaysIso(anchorEnd, -45);
+  const endDate = rawEnd || undefined;
+
+  if (endDate && startDate > endDate) {
+    return 'start_date no puede ser posterior a end_date / start_date cannot be after end_date.';
+  }
+  const spanDays = endDate ? diffDays(startDate, endDate) : diffDays(startDate, todayLA);
+  if (spanDays > 366) {
+    return 'El rango de fechas no puede exceder 366 días / Date range cannot exceed 366 days.';
+  }
+
+  const rawStatus = String(args?.status || 'all').trim().toLowerCase();
+  const safeStatus: 'all' | 'pending' | 'created' =
+    rawStatus === 'pending' || rawStatus === 'created' ? rawStatus : 'all';
+  const parsedLimit = Number(args?.limit);
+  const safeLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(Math.round(parsedLimit), 100) : 20;
+
   if (String(args.provider || '').toLowerCase().includes('viele') || String(args.provider || '').toLowerCase().includes('wholesail')) {
     try {
       const { fetchVieleWholesailInvoicesWithBillStatus, STORE_QB_MAPPINGS } = await import('@/lib/viele-wholesail-bills');
@@ -4483,24 +4552,30 @@ async function queryQuickbooksBillsTool(args: { provider?: string; store_name?: 
           }
         }
       }
-      const { records } = await fetchVieleWholesailInvoicesWithBillStatus({
+      const { records, storeStatuses } = await fetchVieleWholesailInvoicesWithBillStatus({
         storeId: targetStoreId,
-        status: (args.status as any) || 'all',
-        startDate: '2026-07-01'
+        status: safeStatus,
+        startDate,
+        endDate,
+        refresh: false
       });
+      const wholesailDirectStores = storeStatuses.filter(s => s.wholesailConnected).length;
+      const clearNineFallbackStores = storeStatuses.filter(s => !s.wholesailConnected && s.clearNineConnected).length;
       if (!records || records.length === 0) {
-        return `No se encontraron facturas de Viele & Sons (Wholesail) en QuickBooks${args.store_name ? ` para ${args.store_name}` : ''}.`;
+        return `No se encontraron facturas de Viele & Sons (Wholesail/ClearNine) del ${startDate}${endDate ? ` al ${endDate}` : ` al ${todayLA}`}${args.store_name ? ` para ${args.store_name}` : ''}. (wholesailDirectStores: ${wholesailDirectStores}/15, clearNineFallbackStores: ${clearNineFallbackStores}/15)`;
       }
       const pendingCount = records.filter(r => !r.hasBill).length;
       const createdCount = records.filter(r => r.hasBill).length;
-      const totalPendingAmt = records.filter(r => !r.hasBill).reduce((acc, r) => acc + r.totalAmount, 0);
-      let out = `🧾 **QuickBooks Bills - Viele & Sons (Wholesail 3 Facturas/Semana)**\n`;
+      const totalPendingAmt = Number(records.filter(r => !r.hasBill).reduce((acc, r) => acc + r.totalAmount, 0).toFixed(2));
+      let out = `🧾 **QuickBooks Bills - Viele & Sons (Wholesail / ClearNine)**\n`;
+      out += `• **Rango consultado**: ${startDate} a ${endDate || todayLA}\n`;
+      out += `• **Conexión 15 Sucursales**: Wholesail Directo (\`wholesailDirectStores\`): ${wholesailDirectStores}/15 | Respaldo ClearNine (\`clearNineFallbackStores\`): ${clearNineFallbackStores}/15\n`;
       out += `• **Total Facturas auditadas**: ${records.length}\n`;
       out += `• **Pendientes de Bill**: ${pendingCount} ($${totalPendingAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})\n`;
       out += `• **Bills Creados en QBO (Vendor #1)**: ${createdCount}\n\n`;
       out += `| Factura # | Fecha | Vencimiento (Net 60) | Sucursal | Categoría / Split GL | Monto | Estado |\n`;
       out += `|-----------|-------|----------------------|----------|----------------------|-------|--------|\n`;
-      records.slice(0, args.limit || 20).forEach(r => {
+      records.slice(0, safeLimit).forEach(r => {
         const st = r.hasBill ? `🟢 CREADO (ID: ${r.bill?.billId})` : '🟡 PENDIENTE';
         const gl = r.expenseSplits.map(s => `${s.accountName.split(' ')[0]} ($${s.amount.toFixed(2)})`).join(' + ');
         out += `| #${r.docNumber} | ${r.txnDate} | ${r.dueDate} | ${r.storeName} | ${r.category} [${gl}] | $${r.totalAmount.toFixed(2)} | ${st} |\n`;
@@ -4512,7 +4587,6 @@ async function queryQuickbooksBillsTool(args: { provider?: string; store_name?: 
   }
   try {
     const { getWarehouseInvoicesWithBills, STORE_QB_MAPPINGS } = await import('@/lib/quickbooks-bills');
-    
     let targetStoreId: string | undefined = undefined;
     if (args.store_name) {
       const q = args.store_name.toLowerCase().trim();
@@ -4523,45 +4597,38 @@ async function queryQuickbooksBillsTool(args: { provider?: string; store_name?: 
         }
       }
     }
-
+    const warehouseLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(Math.round(parsedLimit), 100) : 30;
     const records = await getWarehouseInvoicesWithBills({
       storeId: targetStoreId,
-      limit: args.limit || 30
+      startDate,
+      endDate,
+      limit: warehouseLimit
     });
-
     if (!records || records.length === 0) {
-      return `No se encontraron facturas de Bodega en QuickBooks${args.store_name ? ` para ${args.store_name}` : ''}.`;
+      return `No se encontraron facturas de Bodega en QuickBooks (${startDate} a ${endDate || todayLA})${args.store_name ? ` para ${args.store_name}` : ''}.`;
     }
-
     let filtered = records;
-    if (args.status === 'pending') {
-      filtered = records.filter(r => !r.hasBill);
-    } else if (args.status === 'created') {
-      filtered = records.filter(r => r.hasBill);
-    }
+    if (safeStatus === 'pending') filtered = records.filter(r => !r.hasBill);
+    else if (safeStatus === 'created') filtered = records.filter(r => r.hasBill);
 
     const pendingCount = records.filter(r => !r.hasBill).length;
     const createdCount = records.filter(r => r.hasBill).length;
-    const totalPendingAmt = records.filter(r => !r.hasBill).reduce((acc, r) => acc + r.totalAmount, 0);
-
+    const totalPendingAmt = Number(records.filter(r => !r.hasBill).reduce((acc, r) => acc + r.totalAmount, 0).toFixed(2));
     let out = `🧾 **QuickBooks Bills - Facturas de Bodega a Tiendas**\n`;
+    out += `• **Rango consultado**: ${startDate} a ${endDate || todayLA}\n`;
     out += `• **Total Facturas auditadas**: ${records.length}\n`;
     out += `• **Pendientes de Bill**: ${pendingCount} ($${totalPendingAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})\n`;
     out += `• **Bills Creados en QBO**: ${createdCount}\n\n`;
-
     out += `| Factura # | Fecha | Sucursal | Monto | Estado | Bill QBO |\n`;
     out += `|-----------|-------|----------|-------|--------|----------|\n`;
-
     filtered.slice(0, 20).forEach(r => {
       const st = r.hasBill ? '🟢 CREADO' : '🟡 PENDIENTE';
       const billInfo = r.bill ? `#${r.bill.docNumber} (ID: ${r.bill.billId})` : '—';
       out += `| #${r.docNumber} | ${r.txnDate} | ${r.storeName} | $${r.totalAmount.toFixed(2)} | ${st} | ${billInfo} |\n`;
     });
-
     if (filtered.length > 20) {
       out += "\n*...mostrando 20 de " + filtered.length + " facturas. Accede a /admin/crear-bills para ver todas y crear bills en lote.*\n";
     }
-
     return out;
   } catch (e: any) {
     return `Error consultando bills de QuickBooks: ${e.message}`;

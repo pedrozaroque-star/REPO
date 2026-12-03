@@ -21,11 +21,14 @@
  *
  * @notes
  * - Soporta internacionalización completa (`es` / `en`) vía `useLanguage()`.
+ * - [2026-12-02] Sincronización manual vía POST `sync_now` + recarga GET completa de 15 tiendas con AbortController/secuencia,
+ *   fechas por defecto en zona horaria America/Los_Angeles (ventana móvil de 45 días), candados síncronos anti-doble-clic,
+ *   manejo de errores 401 QBO, retroalimentación de enlaces parciales/omitidos, Escape en 4 modales y cumplimiento visual SM TEG.
  */
 
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
     Receipt,
     RefreshCw,
@@ -34,10 +37,8 @@ import {
     Search,
     Building2,
     Calendar,
-    ExternalLink,
     ShieldCheck,
     X,
-    Sparkles,
     CheckSquare,
     Square,
     DollarSign,
@@ -53,7 +54,11 @@ import {
     Layers
 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
-import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
+import {
+    compareStoreNamesAlphabetically,
+    formatStoreDisplayName,
+    sortStoresAlphabetically
+} from '@/lib/store-display';
 import {
     STORE_QB_MAPPINGS,
     VieleInvoiceCategory,
@@ -97,12 +102,54 @@ function formatLaDate(dateStr: string | null | undefined): string {
     return clean;
 }
 
-interface VieleWholesailBillsTabProps {
-    onNotify: (toast: { type: 'success' | 'error'; text: string }) => void;
+/**
+ * Devuelve la fecha actual (YYYY-MM-DD) estrictamente en la zona horaria America/Los_Angeles.
+ */
+function getLosAngelesTodayIso(): string {
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Los_Angeles',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(new Date());
 }
 
-export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBillsTabProps) {
-    const { t, language } = useLanguage();
+/**
+ * Suma o resta días calendario a una fecha ISO (YYYY-MM-DD) sin derivas de zona horaria ni DST.
+ */
+function addDaysIso(isoDate: string, deltaDays: number): string {
+    const parts = isoDate.split('-').map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return isoDate;
+    const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Permite buscar fechas por formato ISO (YYYY-MM-DD), guiones LA (MM-DD-YYYY) o diagonales (MM/DD/YYYY).
+ */
+function matchesDateSearch(dateStr: string | null | undefined, term: string): boolean {
+    if (!dateStr || !term) return false;
+    const raw = String(dateStr).toLowerCase();
+    const laDash = formatLaDate(dateStr).toLowerCase();
+    const laSlash = laDash.replace(/-/g, '/');
+    return raw.includes(term) || laDash.includes(term) || laSlash.includes(term);
+}
+
+interface VieleWholesailBillsTabProps {
+    onNotify: (toast: { type: 'success' | 'warning' | 'error'; text: string }) => void;
+    onAuthError?: (isError: boolean) => void;
+    reloadTrigger?: number;
+}
+
+export default function VieleWholesailBillsTab({
+    onNotify,
+    onAuthError,
+    reloadTrigger = 0
+}: VieleWholesailBillsTabProps) {
+    const { t } = useLanguage();
 
     const [records, setRecords] = useState<VieleWholesailInvoiceRecord[]>([]);
     const [storeStatuses, setStoreStatuses] = useState<WholesailStoreConnectionStatus[]>([]);
@@ -110,12 +157,12 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
     const [isSyncing, setIsSyncing] = useState<boolean>(false);
     const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-    // Filters
+    // Filters (default rolling 45-day window in America/Los_Angeles time)
     const [selectedStore, setSelectedStore] = useState<string>('all'); // Default all 15 stores
     const [selectedStatus, setSelectedStatus] = useState<'all' | 'pending' | 'created'>('all');
     const [selectedCategory, setSelectedCategory] = useState<'all' | VieleInvoiceCategory>('all');
-    const [startDate, setStartDate] = useState<string>('2026-07-01');
-    const [endDate, setEndDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+    const [startDate, setStartDate] = useState<string>(() => addDaysIso(getLosAngelesTodayIso(), -45));
+    const [endDate, setEndDate] = useState<string>(() => getLosAngelesTodayIso());
     const [searchTerm, setSearchTerm] = useState<string>('');
 
     // Batch selection (keyed by `${storeId}_${docNumber}`)
@@ -145,76 +192,186 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
     const [passcodeEmail, setPasscodeEmail] = useState<string>('ap@tacosgavilan.com');
     const [passcodeInput, setPasscodeInput] = useState<string>('');
     const [passcodeSent, setPasscodeSent] = useState<boolean>(false);
-    const [isConnecting, setIsConnecting] = useState<boolean>(false);
+    const [connectAction, setConnectAction] = useState<'link' | 'send_code' | 'verify_code' | null>(null);
+    const isConnecting = connectAction !== null;
 
-    const loadVieleData = async (isManualSync = false) => {
+    // Request sequence / abort control & synchronous double-click locks
+    const reqSeqRef = useRef<number>(0);
+    const abortRef = useRef<AbortController | null>(null);
+    const submitLockRef = useRef<boolean>(false);
+    const connectLockRef = useRef<boolean>(false);
+
+    const loadVieleData = async (
+        options: { isManualSync?: boolean; silentToast?: boolean; syncAllStores?: boolean } = {}
+    ) => {
+        const { isManualSync = false, silentToast = false, syncAllStores = false } = options;
+
+        abortRef.current?.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const reqId = ++reqSeqRef.current;
+
         try {
             if (isManualSync) setIsSyncing(true);
             else setIsLoading(true);
 
+            // Step 1: When manually syncing, trigger POST sync_now first (scoped optionally to selected store)
+            if (isManualSync) {
+                const todayLA = getLosAngelesTodayIso();
+                const minSyncDate = addDaysIso(todayLA, -95);
+                const clampedSyncStartDate =
+                    !startDate || startDate > todayLA
+                        ? todayLA
+                        : startDate < minSyncDate
+                          ? minSyncDate
+                          : startDate;
+
+                const syncRes = await fetch('/api/quickbooks/viele-bills', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        action: 'sync_now',
+                        startDate: clampedSyncStartDate,
+                        storeId: !syncAllStores && selectedStore !== 'all' ? selectedStore : undefined
+                    })
+                });
+                const syncData = await syncRes.json().catch(() => null);
+                if (reqId !== reqSeqRef.current) return;
+
+                if (!syncRes.ok || !syncData?.success) {
+                    if (syncData?.isAuthError || syncRes.status === 401) {
+                        onAuthError?.(true);
+                    }
+                    // If a post-connect silent refresh hits the 20s cooldown (429), proceed to GET without clobbering toast
+                    if (!(silentToast && syncRes.status === 429)) {
+                        throw new Error(
+                            syncData?.error || `HTTP ${syncRes.status}: ${t('create_bills.viele_error_sync')}`
+                        );
+                    }
+                }
+            }
+
+            // Step 2: Always GET all 15 stores for the active date range so switching stores never wipes records
             const params = new URLSearchParams();
             if (startDate) params.set('startDate', startDate);
             if (endDate) params.set('endDate', endDate);
-            if (isManualSync) {
-                params.set('refresh', 'true');
-                if (selectedStore !== 'all') params.set('storeId', selectedStore);
-            }
 
-            const res = await fetch(`/api/quickbooks/viele-bills?${params.toString()}`);
+            const res = await fetch(`/api/quickbooks/viele-bills?${params.toString()}`, {
+                signal: controller.signal
+            });
             const data = await res.json().catch(() => null);
+            if (reqId !== reqSeqRef.current) return;
 
             if (!res.ok || !data?.success) {
-                throw new Error(data?.error || `HTTP ${res.status}: Error al sincronizar facturas de Viele & Sons`);
+                if (data?.isAuthError || res.status === 401) {
+                    onAuthError?.(true);
+                }
+                throw new Error(data?.error || `HTTP ${res.status}: ${t('create_bills.viele_error_sync')}`);
             }
 
+            onAuthError?.(false);
             setRecords(Array.isArray(data.records) ? data.records : []);
             setStoreStatuses(Array.isArray(data.storeStatuses) ? data.storeStatuses : []);
 
-            if (isManualSync) {
+            if (isManualSync && !silentToast) {
                 onNotify({
                     type: 'success',
                     text: t('create_bills.toast_synced')
                 });
             }
         } catch (err: any) {
+            if (err?.name === 'AbortError' || reqId !== reqSeqRef.current) return;
             console.error('[VieleWholesailBillsTab] Error loading data:', err);
             onNotify({
                 type: 'error',
-                text: err?.message || 'Error al cargar facturas de Viele & Sons'
+                text: err?.message || t('create_bills.viele_error_load')
             });
         } finally {
-            setIsLoading(false);
-            setIsSyncing(false);
+            if (reqId === reqSeqRef.current) {
+                setIsLoading(false);
+                setIsSyncing(false);
+            }
         }
     };
 
     useEffect(() => {
-        loadVieleData(false);
-    }, [startDate, endDate]);
+        loadVieleData({ isManualSync: false });
+    }, [startDate, endDate, reloadTrigger]);
 
     useEffect(() => {
+        return () => {
+            abortRef.current?.abort();
+        };
+    }, []);
+
+    // Clear batch selection whenever any filter or search changes to prevent submitting hidden/stale rows
+    useEffect(() => {
         setSelectedKeys(new Set());
-    }, [selectedStore, selectedCategory]);
+    }, [selectedStore, selectedCategory, selectedStatus, searchTerm, startDate, endDate]);
+
+    // Global Escape key listener for all 4 modals (blocked while submitting or connecting)
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape') return;
+            if (viewModal.isOpen) {
+                setViewModal({ isOpen: false });
+            }
+            if (!isSubmitting) {
+                if (confirmSingleModal.isOpen) setConfirmSingleModal({ isOpen: false });
+                if (batchModalOpen) setBatchModalOpen(false);
+            }
+            if (!isConnecting && connectModalOpen) {
+                setConnectModalOpen(false);
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [
+        viewModal.isOpen,
+        confirmSingleModal.isOpen,
+        batchModalOpen,
+        connectModalOpen,
+        isSubmitting,
+        isConnecting
+    ]);
 
     // Store options sorted A-Z
     const storeOptions = useMemo(() => {
-        const connectedMap = new Map<number, boolean>();
+        const statusMap = new Map<number, WholesailStoreConnectionStatus>();
         for (const s of storeStatuses) {
-            connectedMap.set(s.storeId, s.connected);
+            statusMap.set(s.storeId, s);
         }
         return sortStoresAlphabetically(
-            Object.values(STORE_QB_MAPPINGS).map((m) => ({
-                id: m.storeId,
-                name: formatStoreDisplayName(m.storeName),
-                connected: connectedMap.get(Number(m.storeId)) ?? m.storeId === '5'
-            })),
+            Object.values(STORE_QB_MAPPINGS).map((m) => {
+                const st = statusMap.get(Number(m.storeId));
+                const isWsDirect = Boolean(st && (st.wholesailConnected ?? st.connected));
+                return {
+                    id: m.storeId,
+                    name: formatStoreDisplayName(m.storeName),
+                    connected: isWsDirect,
+                    clearNineFallback: Boolean(st && !isWsDirect && st.clearNineConnected)
+                };
+            }),
             (s) => s.name
         );
     }, [storeStatuses]);
 
+    const sortedStoreStatuses = useMemo(() => {
+        return sortStoresAlphabetically(storeStatuses, (s) => s.storeName);
+    }, [storeStatuses]);
+
     const connectedStoresCount = useMemo(() => {
-        if (storeStatuses.length === 0) return 1;
-        return storeStatuses.filter((s) => s.connected).length;
+        if (storeStatuses.length === 0) return 0;
+        return storeStatuses.filter((s) => Boolean(s.wholesailConnected ?? s.connected)).length;
+    }, [storeStatuses]);
+
+    const clearNineFallbackCount = useMemo(() => {
+        return storeStatuses.filter((s) => !Boolean(s.wholesailConnected ?? s.connected) && s.clearNineConnected).length;
+    }, [storeStatuses]);
+
+    const disconnectedStoresCount = useMemo(() => {
+        return storeStatuses.filter((s) => !Boolean(s.wholesailConnected ?? s.connected) && !s.clearNineConnected).length;
     }, [storeStatuses]);
 
     // Scoped records by store + category for reactive KPIs
@@ -274,15 +431,14 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                 const term = searchTerm.toLowerCase().replace(/[#$,]/g, '').trim();
                 const matchDoc = r.docNumber.toLowerCase().includes(term) || r.documentId.toLowerCase().includes(term);
                 const matchPo = (r.poNumber || '').toLowerCase().includes(term);
-                const matchStore = r.storeName.toLowerCase().includes(term) || r.sageCustomerCode.toLowerCase().includes(term);
+                const matchStore =
+                    r.storeName.toLowerCase().includes(term) ||
+                    formatStoreDisplayName(r.storeName).toLowerCase().includes(term) ||
+                    r.sageCustomerCode.toLowerCase().includes(term);
                 const rawAmt = r.totalAmount.toString();
                 const fmtAmt = formatCurrency(r.totalAmount).toLowerCase().replace(/[$,]/g, '');
                 const matchAmt = rawAmt.includes(term) || fmtAmt.includes(term);
-                const matchDate =
-                    r.txnDate.includes(term) ||
-                    r.dueDate.includes(term) ||
-                    formatLaDate(r.txnDate).includes(term) ||
-                    formatLaDate(r.dueDate).includes(term);
+                const matchDate = matchesDateSearch(r.txnDate, term) || matchesDateSearch(r.dueDate, term);
                 const matchItems = r.lineItems.some(
                     (li) => li.productId.toLowerCase().includes(term) || li.productName.toLowerCase().includes(term)
                 );
@@ -316,7 +472,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                 return a.docNumber.localeCompare(b.docNumber) * dir;
             }
             if (sortConfig.key === 'storeName') {
-                const cmp = a.storeName.localeCompare(b.storeName);
+                const cmp = compareStoreNamesAlphabetically(a.storeName, b.storeName);
                 if (cmp !== 0) return cmp * dir;
                 return b.txnDate.localeCompare(a.txnDate);
             }
@@ -347,30 +503,48 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
         }));
     };
 
+    const MAX_BATCH_SIZE = 50;
+
     const getRecordKey = (r: VieleWholesailInvoiceRecord) => `${r.storeId}_${r.docNumber}`;
 
     const toggleSelectRecord = (r: VieleWholesailInvoiceRecord) => {
         const key = getRecordKey(r);
         setSelectedKeys((prev) => {
             const next = new Set(prev);
-            if (next.has(key)) next.delete(key);
-            else next.add(key);
+            if (next.has(key)) {
+                next.delete(key);
+            } else if (next.size < MAX_BATCH_SIZE) {
+                next.add(key);
+            }
             return next;
         });
     };
 
+    const visiblePendingRecords = useMemo(() => {
+        return sortedRecords.filter((r) => !r.hasBill);
+    }, [sortedRecords]);
+
+    const selectableVisiblePending = useMemo(() => {
+        return visiblePendingRecords.slice(0, MAX_BATCH_SIZE);
+    }, [visiblePendingRecords]);
+
+    const allVisiblePendingSelected = useMemo(() => {
+        return (
+            selectableVisiblePending.length > 0 &&
+            selectableVisiblePending.every((r) => selectedKeys.has(getRecordKey(r)))
+        );
+    }, [selectableVisiblePending, selectedKeys]);
+
     const handleSelectAllVisiblePending = () => {
-        const pendingVisible = sortedRecords.filter((r) => !r.hasBill);
-        const allSelected = pendingVisible.length > 0 && pendingVisible.every((r) => selectedKeys.has(getRecordKey(r)));
+        if (visiblePendingRecords.length === 0) return;
 
         setSelectedKeys((prev) => {
-            const next = new Set(prev);
-            if (allSelected) {
-                pendingVisible.forEach((r) => next.delete(getRecordKey(r)));
-            } else {
-                pendingVisible.forEach((r) => next.add(getRecordKey(r)));
+            if (allVisiblePendingSelected) {
+                const next = new Set(prev);
+                visiblePendingRecords.forEach((r) => next.delete(getRecordKey(r)));
+                return next;
             }
-            return next;
+            return new Set(selectableVisiblePending.map((r) => getRecordKey(r)));
         });
     };
 
@@ -385,7 +559,8 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
 
     const handleCreateSingleBill = async () => {
         const rec = confirmSingleModal.record;
-        if (!rec) return;
+        if (!rec || rec.hasBill || submitLockRef.current) return;
+        submitLockRef.current = true;
         setIsSubmitting(true);
 
         try {
@@ -407,16 +582,23 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                 })
             });
 
-            const data = await res.json();
+            const data = await res.json().catch(() => null);
+            if (data?.isAuthError || res.status === 401) {
+                onAuthError?.(true);
+            }
             const firstResult = data?.results?.[0];
 
             if (!res.ok || !firstResult?.success) {
-                throw new Error(firstResult?.error || data?.error || 'Error al crear el Bill en QuickBooks Online');
+                throw new Error(firstResult?.error || data?.error || t('create_bills.error_create_single'));
             }
 
+            onAuthError?.(false);
             onNotify({
                 type: 'success',
-                text: t('create_bills.success_single').replace('{id}', String(firstResult.billId || rec.docNumber))
+                text: (firstResult.alreadyExisted
+                    ? t('create_bills.success_single_already_existed')
+                    : t('create_bills.success_single')
+                ).replace('{id}', String(firstResult.billId || rec.docNumber))
             });
 
             setConfirmSingleModal({ isOpen: false });
@@ -426,23 +608,26 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                 return next;
             });
 
-            await loadVieleData(false);
+            await loadVieleData({ isManualSync: false, silentToast: true });
         } catch (err: any) {
             onNotify({
                 type: 'error',
-                text: err?.message || 'Error al crear el Bill'
+                text: err?.message || t('create_bills.error_create_single')
             });
         } finally {
+            submitLockRef.current = false;
             setIsSubmitting(false);
         }
     };
 
     const handleCreateBatchBills = async () => {
-        if (selectedRecordsList.length === 0) return;
+        const pendingBatch = selectedRecordsList.filter((rec) => !rec.hasBill);
+        if (pendingBatch.length === 0 || submitLockRef.current) return;
+        submitLockRef.current = true;
         setIsSubmitting(true);
 
         try {
-            const payload = selectedRecordsList.map((rec) => ({
+            const payload = pendingBatch.map((rec) => ({
                 docNumber: rec.docNumber,
                 txnDate: rec.txnDate,
                 totalAmount: rec.totalAmount,
@@ -460,19 +645,69 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                 })
             });
 
-            const data = await res.json();
-            const successCount = (data?.results || []).filter((r: any) => r.success).length;
+            const data = await res.json().catch(() => null);
+            const authExpired = Boolean(data?.isAuthError || res.status === 401);
+            if (authExpired) {
+                onAuthError?.(true);
+            }
+            if (!Array.isArray(data?.results)) {
+                throw new Error(data?.error || t('create_bills.error_batch_empty_response'));
+            }
 
-            if (successCount > 0) {
+            const results = data.results as Array<{
+                docNumber?: string;
+                success?: boolean;
+                alreadyExisted?: boolean;
+                error?: string;
+            }>;
+            const createdCount = results.filter((r) => r.success && !r.alreadyExisted).length;
+            const alreadyExistedCount = results.filter((r) => r.success && r.alreadyExisted).length;
+            const successCount = createdCount + alreadyExistedCount;
+            const failedResults = results.filter((r) => !r.success);
+            const failCount = failedResults.length;
+            const firstError = failedResults[0]?.error || data?.error || t('create_bills.error_batch');
+
+            if (successCount > 0 && failCount > 0) {
                 onNotify({
-                    type: 'success',
-                    text: t('create_bills.success_batch').replace('{success}', String(successCount))
+                    type: 'warning',
+                    text:
+                        alreadyExistedCount > 0
+                            ? t('create_bills.partial_batch_with_existing')
+                                  .replace('{created}', String(createdCount))
+                                  .replace('{existing}', String(alreadyExistedCount))
+                                  .replace('{failed}', String(failCount))
+                                  .replace('{detail}', firstError)
+                            : t('create_bills.partial_batch_toast')
+                                  .replace('{success}', String(successCount))
+                                  .replace('{failed}', String(failCount))
+                                  .replace('{detail}', firstError)
                 });
                 setBatchModalOpen(false);
                 setSelectedKeys(new Set());
-                await loadVieleData(false);
+                if (!authExpired) {
+                    await loadVieleData({ isManualSync: false, silentToast: true });
+                }
+            } else if (successCount > 0) {
+                if (!authExpired) {
+                    onAuthError?.(false);
+                }
+                onNotify({
+                    type: 'success',
+                    text:
+                        alreadyExistedCount > 0
+                            ? t('create_bills.success_batch_with_existing')
+                                  .replace('{success}', String(successCount))
+                                  .replace('{created}', String(createdCount))
+                                  .replace('{existing}', String(alreadyExistedCount))
+                            : t('create_bills.success_batch').replace('{success}', String(successCount))
+                });
+                setBatchModalOpen(false);
+                setSelectedKeys(new Set());
+                if (!authExpired) {
+                    await loadVieleData({ isManualSync: false, silentToast: true });
+                }
             } else {
-                throw new Error(data?.results?.[0]?.error || data?.error || t('create_bills.error_batch'));
+                throw new Error(firstError);
             }
         } catch (err: any) {
             onNotify({
@@ -480,93 +715,138 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                 text: err?.message || t('create_bills.error_batch')
             });
         } finally {
+            submitLockRef.current = false;
             setIsSubmitting(false);
         }
     };
 
     const handleConnectWholesailLink = async () => {
-        if (!wholesailUrlInput.trim()) return;
-        setIsConnecting(true);
+        if (!wholesailUrlInput.trim() || connectLockRef.current) return;
+        connectLockRef.current = true;
+        setConnectAction('link');
+        let shouldReload = false;
         try {
+            // Do NOT send background table store filter here — let the API parse each pasted URL's company UUID directly
             const res = await fetch('/api/quickbooks/viele-bills', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     action: 'connect_wholesail_link',
-                    urlOrToken: wholesailUrlInput.trim(),
-                    storeId: selectedStore !== 'all' ? Number(selectedStore) : undefined
+                    urlOrToken: wholesailUrlInput.trim()
                 })
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => null);
             if (!res.ok || !data?.success) {
-                throw new Error(data?.error || 'No se pudo vincular el enlace de Wholesail');
+                throw new Error(data?.error || t('create_bills.viele_error_link'));
             }
-            onNotify({
-                type: 'success',
-                text: t('create_bills.viele_link_saved_toast').replace(
-                    '{count}',
-                    String(data.connectedStores?.length || 1)
-                )
-            });
+
+            const connectedCount = Array.isArray(data.connectedStores) ? data.connectedStores.length : 1;
+            const urlsWithoutTokenCount = Number(data.urlsWithoutTokenCount) || 0;
+            const rejectedTokensCount = Number(data.rejectedTokensCount) || 0;
+
+            if (urlsWithoutTokenCount > 0 || rejectedTokensCount > 0) {
+                const detailParts: string[] = [];
+                if (urlsWithoutTokenCount > 0) {
+                    detailParts.push(
+                        t('create_bills.viele_link_missing_token_detail').replace(
+                            '{count}',
+                            String(urlsWithoutTokenCount)
+                        )
+                    );
+                }
+                if (rejectedTokensCount > 0) {
+                    detailParts.push(
+                        t('create_bills.viele_link_rejected_token_detail').replace(
+                            '{count}',
+                            String(rejectedTokensCount)
+                        )
+                    );
+                }
+                onNotify({
+                    type: 'warning',
+                    text: t('create_bills.viele_link_saved_warning_toast')
+                        .replace('{count}', String(connectedCount))
+                        .replace('{details}', detailParts.join(', '))
+                });
+            } else {
+                onNotify({
+                    type: 'success',
+                    text: t('create_bills.viele_link_saved_toast').replace('{count}', String(connectedCount))
+                });
+            }
+
             setWholesailUrlInput('');
             setConnectModalOpen(false);
-            await loadVieleData(true);
+            shouldReload = true;
         } catch (err: any) {
             onNotify({
                 type: 'error',
-                text: err?.message || 'Error al vincular enlace de Wholesail'
+                text: err?.message || t('create_bills.viele_error_link')
             });
         } finally {
-            setIsConnecting(false);
+            connectLockRef.current = false;
+            setConnectAction(null);
+        }
+
+        if (shouldReload) {
+            await loadVieleData({ isManualSync: true, silentToast: true, syncAllStores: true });
         }
     };
 
     const handleSendPasscode = async () => {
-        setIsConnecting(true);
+        const cleanEmail = passcodeEmail.trim();
+        if (!cleanEmail || connectLockRef.current) return;
+        connectLockRef.current = true;
+        setConnectAction('send_code');
         try {
             const res = await fetch('/api/quickbooks/viele-bills', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     action: 'request_wholesail_passcode',
-                    emailAddress: passcodeEmail
+                    emailAddress: cleanEmail
                 })
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => null);
             if (!res.ok || !data?.success) {
-                throw new Error(data?.error || 'Error al enviar código de verificación');
+                throw new Error(data?.error || t('create_bills.viele_error_send_code'));
             }
             setPasscodeSent(true);
             onNotify({
                 type: 'success',
-                text: t('create_bills.viele_code_sent_toast').replace('{email}', data.emailAddress || passcodeEmail)
+                text: t('create_bills.viele_code_sent_toast').replace('{email}', data.emailAddress || cleanEmail)
             });
         } catch (err: any) {
             onNotify({
                 type: 'error',
-                text: err?.message || 'Error al solicitar código'
+                text: err?.message || t('create_bills.viele_error_send_code')
             });
         } finally {
-            setIsConnecting(false);
+            connectLockRef.current = false;
+            setConnectAction(null);
         }
     };
 
     const handleVerifyPasscode = async () => {
-        if (!passcodeInput.trim()) return;
-        setIsConnecting(true);
+        const cleanCode = passcodeInput.trim();
+        const cleanEmail = passcodeEmail.trim();
+        if (!cleanCode || !cleanEmail || connectLockRef.current) return;
+        connectLockRef.current = true;
+        setConnectAction('verify_code');
+        let shouldReload = false;
         try {
             const res = await fetch('/api/quickbooks/viele-bills', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     action: 'verify_wholesail_passcode',
-                    emailAddress: passcodeEmail,
-                    code: passcodeInput.trim()
+                    emailAddress: cleanEmail,
+                    code: cleanCode
                 })
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => null);
             if (!res.ok || !data?.success) {
-                throw new Error(data?.error || 'Código inválido o expirado');
+                throw new Error(data?.error || t('create_bills.viele_error_verify_code'));
             }
             onNotify({
                 type: 'success',
@@ -578,14 +858,19 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
             setPasscodeInput('');
             setPasscodeSent(false);
             setConnectModalOpen(false);
-            await loadVieleData(true);
+            shouldReload = true;
         } catch (err: any) {
             onNotify({
                 type: 'error',
-                text: err?.message || 'Error al verificar código'
+                text: err?.message || t('create_bills.viele_error_verify_code')
             });
         } finally {
-            setIsConnecting(false);
+            connectLockRef.current = false;
+            setConnectAction(null);
+        }
+
+        if (shouldReload) {
+            await loadVieleData({ isManualSync: true, silentToast: true, syncAllStores: true });
         }
     };
 
@@ -619,7 +904,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 key={idx}
                                 className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
                             >
-                                {sp.accountId === '79' ? '51170' : '53050'}: {formatCurrency(sp.amount)}
+                                {sp.accountId === '79' ? '51170' : sp.accountId === '103' ? '50001' : '53050'}: {formatCurrency(sp.amount)}
                             </span>
                         ))}
                     </div>
@@ -641,13 +926,13 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                 <div className="space-y-1">
                     <div className="flex items-center gap-2.5 flex-wrap">
                         <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white">
-                            Vendor ID: 1 • Viele & Sons
+                            {t('create_bills.viele_vendor_badge')}
                         </span>
                         <span className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                            Terms: Net 60 (+60 {language === 'en' ? 'days' : 'días'})
+                            {t('create_bills.viele_terms_badge')}
                         </span>
                         <span className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                            50001 Beverages • 53050 Supplies • 51170 Janitorial
+                            {t('create_bills.viele_accounts_badge')}
                         </span>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 pt-1">
@@ -658,14 +943,15 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                 <div className="flex items-center gap-2.5 flex-wrap">
                     <button
                         onClick={() => setConnectModalOpen(true)}
-                        className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-xs font-bold rounded-xl transition-all border border-indigo-200 dark:border-indigo-800 cursor-pointer"
+                        disabled={isConnecting}
+                        className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-xs font-bold rounded-xl transition-all border border-indigo-200 dark:border-indigo-800 disabled:opacity-50 cursor-pointer"
                     >
                         <Link2 className="w-4 h-4" />
                         <span>{t('create_bills.viele_connect_btn')}</span>
                     </button>
 
                     <button
-                        onClick={() => loadVieleData(true)}
+                        onClick={() => loadVieleData({ isManualSync: true })}
                         disabled={isSyncing || isLoading}
                         className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 text-xs font-bold rounded-xl transition-all border border-slate-200 dark:border-slate-700 shadow-sm disabled:opacity-50 cursor-pointer"
                     >
@@ -762,18 +1048,69 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                     </div>
                     <div className="mt-3 flex items-baseline justify-between">
                         <span className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                            <span
+                                className={`w-2.5 h-2.5 rounded-full ${
+                                    connectedStoresCount >= 15 ? 'bg-emerald-500' : 'bg-amber-500'
+                                }`}
+                            ></span>
                             Wholesail API
                         </span>
-                        <span className="text-xs font-bold px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 rounded-full border border-purple-200 dark:border-purple-800">
-                            3/3 Semanal
+                        <span
+                            className={`text-xs font-bold px-2 py-0.5 rounded-full border ${
+                                connectedStoresCount >= 15
+                                    ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                    : 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                            }`}
+                        >
+                            {connectedStoresCount}/15 WS
                         </span>
                     </div>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {t('create_bills.viele_kpi_stores_linked').replace('{count}', String(connectedStoresCount))}
+                        {t('create_bills.viele_kpi_stores_linked_detail')
+                            .replace('{ws}', String(connectedStoresCount))
+                            .replace('{c9}', String(clearNineFallbackCount))}
                     </p>
                 </div>
             </div>
+
+            {/* FALLBACK CONNECTION NOTICE BANNER (ONLY WHEN < 15 DIRECT WHOLESAIL STORES) */}
+            {!isLoading && storeStatuses.length > 0 && connectedStoresCount < 15 && (
+                <div className="bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                        <div className="p-2 bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 rounded-xl shrink-0">
+                            <AlertCircle className="w-4 h-4" />
+                        </div>
+                        <div className="space-y-0.5">
+                            <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                                {clearNineFallbackCount > 0 && disconnectedStoresCount > 0
+                                    ? t('create_bills.viele_fallback_banner_title_mixed')
+                                          .replace('{c9}', String(clearNineFallbackCount))
+                                          .replace('{disconnected}', String(disconnectedStoresCount))
+                                    : clearNineFallbackCount > 0
+                                      ? t('create_bills.viele_fallback_banner_title').replace(
+                                            '{count}',
+                                            String(clearNineFallbackCount)
+                                        )
+                                      : t('create_bills.viele_fallback_banner_title_disconnected').replace(
+                                            '{count}',
+                                            String(disconnectedStoresCount || Math.max(0, 15 - connectedStoresCount))
+                                        )}
+                            </p>
+                            <p className="text-xs text-amber-800/90 dark:text-amber-300/90">
+                                {t('create_bills.viele_fallback_banner_desc')}
+                            </p>
+                        </div>
+                    </div>
+                    <button
+                        onClick={() => setConnectModalOpen(true)}
+                        disabled={isConnecting}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-900 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 text-xs font-bold rounded-xl border border-amber-300 dark:border-amber-700 transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
+                    >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>{t('create_bills.viele_btn_connect_now')}</span>
+                    </button>
+                </div>
+            )}
 
             {/* FILTERS & SEARCH BAR */}
             <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-3">
@@ -790,7 +1127,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 <option value="all">{t('create_bills.all_stores')}</option>
                                 {storeOptions.map((store) => (
                                     <option key={store.id} value={store.id}>
-                                        {store.name} {store.connected ? '• WS ✓' : ''}
+                                        {store.name} {store.connected ? '• WS ✓' : store.clearNineFallback ? '• C9' : ''}
                                     </option>
                                 ))}
                             </select>
@@ -818,29 +1155,55 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                         <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
                             <Calendar className="w-3.5 h-3.5 text-slate-500" />
                             <span className="text-slate-500 font-semibold">{t('create_bills.viele_date_from')}:</span>
-                            <label className="relative inline-flex items-center cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors">
+                            <label className="relative inline-flex items-center cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/70 focus-within:ring-2 focus-within:ring-emerald-500/30 transition-colors">
                                 <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
                                     {formatLaDate(startDate)}
                                 </span>
                                 <input
                                     type="date"
                                     value={startDate}
-                                    onChange={(e) => setStartDate(e.target.value)}
-                                    onClick={(e) => (e.currentTarget as any).showPicker?.()}
+                                    max={endDate || undefined}
+                                    aria-label={t('create_bills.aria_start_date')}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        if (!val) return;
+                                        setStartDate(val);
+                                        if (endDate && val > endDate) {
+                                            setEndDate(val);
+                                        }
+                                    }}
+                                    onClick={(e) => {
+                                        try {
+                                            (e.currentTarget as any).showPicker?.();
+                                        } catch {}
+                                    }}
                                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                                 />
                             </label>
                             <span className="text-slate-400">—</span>
                             <span className="text-slate-500 font-semibold">{t('create_bills.viele_date_to')}:</span>
-                            <label className="relative inline-flex items-center cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors">
+                            <label className="relative inline-flex items-center cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/70 focus-within:ring-2 focus-within:ring-emerald-500/30 transition-colors">
                                 <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
                                     {formatLaDate(endDate)}
                                 </span>
                                 <input
                                     type="date"
                                     value={endDate}
-                                    onChange={(e) => setEndDate(e.target.value)}
-                                    onClick={(e) => (e.currentTarget as any).showPicker?.()}
+                                    min={startDate || undefined}
+                                    aria-label={t('create_bills.aria_end_date')}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        if (!val) return;
+                                        setEndDate(val);
+                                        if (startDate && val < startDate) {
+                                            setStartDate(val);
+                                        }
+                                    }}
+                                    onClick={(e) => {
+                                        try {
+                                            (e.currentTarget as any).showPicker?.();
+                                        } catch {}
+                                    }}
                                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                                 />
                             </label>
@@ -896,7 +1259,8 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                         {searchTerm && (
                             <button
                                 onClick={() => setSearchTerm('')}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                aria-label={t('create_bills.aria_clear_search')}
+                                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                             >
                                 <X className="w-3.5 h-3.5" />
                             </button>
@@ -939,7 +1303,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                             disabled={isSubmitting}
                             className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                         >
-                            <Sparkles className="w-4 h-4" />
+                            <Receipt className="w-4 h-4" />
                             <span>
                                 {t('create_bills.batch_create_btn')} ({selectedRecordsList.length})
                             </span>
@@ -957,14 +1321,22 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 <th className="p-4 w-12 text-center">
                                     <button
                                         onClick={handleSelectAllVisiblePending}
-                                        className="text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                                        disabled={visiblePendingRecords.length === 0 || isSubmitting}
+                                        title={t('create_bills.title_select_all_visible')}
+                                        aria-label={t('create_bills.aria_select_all_visible')}
+                                        className="text-slate-500 hover:text-slate-800 dark:hover:text-white disabled:opacity-40 cursor-pointer"
                                     >
-                                        <CheckSquare className="w-4 h-4" />
+                                        {allVisiblePendingSelected ? (
+                                            <CheckSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                        ) : (
+                                            <Square className="w-4 h-4" />
+                                        )}
                                     </button>
                                 </th>
                                 <th
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('docNumber')}
+                                    title={t('create_bills.sort_by_invoice')}
                                 >
                                     <div className="flex items-center gap-1.5">
                                         <span>{t('create_bills.th_invoice')}</span>
@@ -982,6 +1354,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 <th
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('txnDate')}
+                                    title={t('create_bills.sort_by_date')}
                                 >
                                     <div className="flex items-center gap-1.5">
                                         <span>{t('create_bills.th_date')}</span>
@@ -999,6 +1372,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 <th
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('dueDate')}
+                                    title={t('create_bills.sort_by_due_date')}
                                 >
                                     <div className="flex items-center gap-1.5">
                                         <span>{t('create_bills.th_due_date')} (Net 60)</span>
@@ -1016,6 +1390,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 <th
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('storeName')}
+                                    title={t('create_bills.sort_by_store')}
                                 >
                                     <div className="flex items-center gap-1.5">
                                         <span>{t('create_bills.th_store')}</span>
@@ -1033,6 +1408,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 <th
                                     className="p-4 cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('category')}
+                                    title={t('create_bills.sort_by_category')}
                                 >
                                     <div className="flex items-center gap-1.5">
                                         <span>{t('create_bills.viele_th_category')}</span>
@@ -1051,6 +1427,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 <th
                                     className="p-4 text-right cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('totalAmount')}
+                                    title={t('create_bills.sort_by_amount')}
                                 >
                                     <div className="flex items-center justify-end gap-1.5">
                                         <span>{t('create_bills.th_amount')}</span>
@@ -1068,6 +1445,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 <th
                                     className="p-4 text-center cursor-pointer hover:bg-slate-100/75 dark:hover:bg-slate-800/80 transition-colors select-none group"
                                     onClick={() => requestSort('hasBill')}
+                                    title={t('create_bills.sort_by_status')}
                                 >
                                     <div className="flex items-center justify-center gap-1.5">
                                         <span>{t('create_bills.th_status')}</span>
@@ -1129,6 +1507,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                                     <button
                                                         onClick={() => toggleSelectRecord(rec)}
                                                         disabled={isSubmitting}
+                                                        aria-label={t('create_bills.aria_select_invoice').replace('{doc}', rec.docNumber)}
                                                         className="text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-50 cursor-pointer"
                                                     >
                                                         {isSelected ? (
@@ -1147,7 +1526,12 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                                         #{rec.docNumber}
                                                     </span>
                                                     <span className="text-[11px] font-mono text-slate-400">
-                                                        WS: {rec.documentId}
+                                                        {rec.source === 'CLEARNINE'
+                                                            ? 'C9'
+                                                            : (rec.source as string) === 'QBO'
+                                                              ? 'QBO'
+                                                              : 'WS'}
+                                                        : {rec.documentId}
                                                     </span>
                                                 </div>
                                             </td>
@@ -1166,7 +1550,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                             <td className="p-4">
                                                 <div className="flex flex-col">
                                                     <span className="font-bold text-slate-900 dark:text-white">
-                                                        {rec.storeName}
+                                                        {formatStoreDisplayName(rec.storeName)}
                                                     </span>
                                                     <span className="text-[11px] font-mono text-slate-400">
                                                         {rec.departmentName} • {rec.sageCustomerCode}
@@ -1231,7 +1615,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                                     <button
                                                         onClick={() => setViewModal({ isOpen: true, record: rec })}
                                                         disabled={isSubmitting}
-                                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors border border-slate-200 dark:border-slate-700 cursor-pointer"
+                                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors border border-slate-200 dark:border-slate-700 disabled:opacity-50 cursor-pointer"
                                                     >
                                                         <Eye className="w-3.5 h-3.5" />
                                                         <span>{t('create_bills.btn_view_bill')}</span>
@@ -1240,9 +1624,9 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                                     <button
                                                         onClick={() => setConfirmSingleModal({ isOpen: true, record: rec })}
                                                         disabled={isSubmitting}
-                                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm hover:shadow transition-all cursor-pointer"
+                                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm hover:shadow transition-all disabled:opacity-50 cursor-pointer"
                                                     >
-                                                        <Sparkles className="w-3.5 h-3.5" />
+                                                        <Receipt className="w-3.5 h-3.5" />
                                                         <span>{t('create_bills.btn_create_bill')}</span>
                                                     </button>
                                                 )}
@@ -1266,7 +1650,11 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                         }
                     }}
                 >
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95 max-h-[90vh] flex flex-col">
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        className="bg-white dark:bg-slate-900 rounded-3xl max-w-xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95 max-h-[90vh] flex flex-col"
+                    >
                         <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl">
@@ -1283,7 +1671,9 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                             </div>
                             <button
                                 onClick={() => setConfirmSingleModal({ isOpen: false })}
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                                disabled={isSubmitting}
+                                aria-label={t('create_bills.aria_close_modal')}
+                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                                 <X className="w-5 h-5" />
                             </button>
@@ -1308,7 +1698,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                         {t('create_bills.field_vendor')}:
                                     </span>
                                     <span className="font-bold text-slate-900 dark:text-white">
-                                        Viele & Sons (ID: 1)
+                                        {t('create_bills.viele_vendor_value')}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
@@ -1353,7 +1743,10 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                                     {sp.accountName}
                                                 </p>
                                                 <p className="text-[11px] text-slate-400">
-                                                    Class: {confirmSingleModal.record?.className}
+                                                    {t('create_bills.viele_class_label').replace(
+                                                        '{className}',
+                                                        confirmSingleModal.record?.className || ''
+                                                    )}
                                                 </p>
                                             </div>
                                             <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">
@@ -1429,7 +1822,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                     </>
                                 ) : (
                                     <>
-                                        <Sparkles className="w-4 h-4" />
+                                        <CheckCircle2 className="w-4 h-4" />
                                         <span>{t('create_bills.confirm_create')}</span>
                                     </>
                                 )}
@@ -1449,11 +1842,15 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                         }
                     }}
                 >
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95">
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95"
+                    >
                         <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl">
-                                    <Sparkles className="w-6 h-6" />
+                                    <Receipt className="w-6 h-6" />
                                 </div>
                                 <div>
                                     <h3 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -1463,13 +1860,15 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                         )}
                                     </h3>
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        Viele & Sons (Vendor ID: 1 • Net 60)
+                                        {t('create_bills.viele_batch_modal_sub')}
                                     </p>
                                 </div>
                             </div>
                             <button
                                 onClick={() => setBatchModalOpen(false)}
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                                disabled={isSubmitting}
+                                aria-label={t('create_bills.aria_close_modal')}
+                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                                 <X className="w-5 h-5" />
                             </button>
@@ -1488,7 +1887,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                                 #{rec.docNumber}
                                             </span>
                                             <span className="ml-2 text-slate-500">
-                                                {rec.storeName} • {formatLaDate(rec.txnDate)}
+                                                {formatStoreDisplayName(rec.storeName)} • {formatLaDate(rec.txnDate)}
                                             </span>
                                         </div>
                                         <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
@@ -1526,7 +1925,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                     </>
                                 ) : (
                                     <>
-                                        <Sparkles className="w-4 h-4" />
+                                        <CheckCircle2 className="w-4 h-4" />
                                         <span>
                                             {t('create_bills.batch_create_btn')} ({selectedRecordsList.length})
                                         </span>
@@ -1548,7 +1947,11 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                         }
                     }}
                 >
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95 max-h-[90vh] flex flex-col">
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95 max-h-[90vh] flex flex-col"
+                    >
                         <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl">
@@ -1565,7 +1968,8 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                             </div>
                             <button
                                 onClick={() => setViewModal({ isOpen: false })}
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                                aria-label={t('create_bills.aria_close_modal')}
+                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg cursor-pointer"
                             >
                                 <X className="w-5 h-5" />
                             </button>
@@ -1578,7 +1982,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                         {t('create_bills.field_bill_id')}:
                                     </span>
                                     <span className="font-mono font-bold text-slate-900 dark:text-white">
-                                        {viewModal.record.bill?.billId}
+                                        {viewModal.record.bill?.billId || '—'}
                                     </span>
                                 </div>
                                 <div className="flex justify-between items-center">
@@ -1622,7 +2026,10 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                     {t('create_bills.viele_lines_preview')}
                                 </h4>
                                 <div className="rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-200 dark:divide-slate-700 overflow-hidden">
-                                    {(viewModal.record.bill?.lines || viewModal.record.expenseSplits).map((sp, idx) => (
+                                    {(viewModal.record.bill?.lines?.length
+                                        ? viewModal.record.bill.lines
+                                        : viewModal.record.expenseSplits
+                                    ).map((sp, idx) => (
                                         <div
                                             key={idx}
                                             className="p-3 bg-white dark:bg-slate-900 flex items-center justify-between text-xs"
@@ -1635,6 +2042,16 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                             </span>
                                         </div>
                                     ))}
+                                    <div className="p-3 bg-slate-50 dark:bg-slate-800/70 flex items-center justify-between text-xs font-bold">
+                                        <span className="text-slate-700 dark:text-slate-300 uppercase">
+                                            {t('create_bills.field_amount')}:
+                                        </span>
+                                        <span className="font-mono text-sm text-emerald-600 dark:text-emerald-400">
+                                            {formatCurrency(
+                                                viewModal.record.bill?.totalAmount ?? viewModal.record.totalAmount
+                                            )}
+                                        </span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -1642,7 +2059,7 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                         <div className="p-6 bg-slate-50/50 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex justify-end">
                             <button
                                 onClick={() => setViewModal({ isOpen: false })}
-                                className="px-5 py-2 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-bold rounded-xl hover:opacity-90 transition-opacity cursor-pointer"
+                                className="px-5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 text-sm font-bold rounded-xl transition-colors cursor-pointer"
                             >
                                 {t('create_bills.understood')}
                             </button>
@@ -1661,7 +2078,11 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                         }
                     }}
                 >
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95 max-h-[90vh] flex flex-col">
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        className="bg-white dark:bg-slate-900 rounded-3xl max-w-xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95 max-h-[90vh] flex flex-col"
+                    >
                         <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-xl">
@@ -1672,16 +2093,17 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                         {t('create_bills.viele_connect_title')}
                                     </h3>
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        {t('create_bills.viele_kpi_stores_linked').replace(
-                                            '{count}',
-                                            String(connectedStoresCount)
-                                        )}
+                                        {t('create_bills.viele_kpi_stores_linked_detail')
+                                            .replace('{ws}', String(connectedStoresCount))
+                                            .replace('{c9}', String(clearNineFallbackCount))}
                                     </p>
                                 </div>
                             </div>
                             <button
                                 onClick={() => setConnectModalOpen(false)}
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                                disabled={isConnecting}
+                                aria-label={t('create_bills.aria_close_modal')}
+                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                                 <X className="w-5 h-5" />
                             </button>
@@ -1692,26 +2114,41 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                 {t('create_bills.viele_connect_desc')}
                             </p>
 
-                            {/* Option 1: Paste Wholesail Statement Link */}
-                            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                            {/* Option 1: Paste 1 or Multiple Wholesail Statement Links */}
+                            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
                                 <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
                                     {t('create_bills.viele_paste_link_label')}
                                 </label>
-                                <div className="flex gap-2">
-                                    <input
-                                        type="text"
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {t('create_bills.viele_paste_multi_hint')}
+                                </p>
+                                <div className="flex flex-col gap-2">
+                                    <textarea
+                                        rows={3}
                                         value={wholesailUrlInput}
                                         onChange={(e) => setWholesailUrlInput(e.target.value)}
                                         placeholder={t('create_bills.viele_paste_link_placeholder')}
-                                        className="flex-1 px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-white resize-y"
                                     />
-                                    <button
-                                        onClick={handleConnectWholesailLink}
-                                        disabled={isConnecting || !wholesailUrlInput.trim()}
-                                        className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer shrink-0"
-                                    >
-                                        {t('create_bills.viele_btn_save_link')}
-                                    </button>
+                                    <div className="flex justify-end">
+                                        <button
+                                            onClick={handleConnectWholesailLink}
+                                            disabled={isConnecting || !wholesailUrlInput.trim()}
+                                            className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer shrink-0"
+                                        >
+                                            {connectAction === 'link' ? (
+                                                <>
+                                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                                    <span>{t('create_bills.viele_connecting')}</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Link2 className="w-3.5 h-3.5" />
+                                                    <span>{t('create_bills.viele_btn_save_link')}</span>
+                                                </>
+                                            )}
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
 
@@ -1729,11 +2166,20 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                     />
                                     <button
                                         onClick={handleSendPasscode}
-                                        disabled={isConnecting}
-                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer"
+                                        disabled={isConnecting || !passcodeEmail.trim()}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl transition-colors disabled:opacity-50 cursor-pointer"
                                     >
-                                        <Mail className="w-3.5 h-3.5" />
-                                        <span>{t('create_bills.viele_btn_send_code')}</span>
+                                        {connectAction === 'send_code' ? (
+                                            <>
+                                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                                <span>{t('create_bills.viele_sending_code')}</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Mail className="w-3.5 h-3.5" />
+                                                <span>{t('create_bills.viele_btn_send_code_generic')}</span>
+                                            </>
+                                        )}
                                     </button>
                                 </div>
 
@@ -1751,42 +2197,77 @@ export default function VieleWholesailBillsTab({ onNotify }: VieleWholesailBills
                                             disabled={isConnecting || !passcodeInput.trim()}
                                             className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl disabled:opacity-50 cursor-pointer"
                                         >
-                                            <KeyRound className="w-3.5 h-3.5" />
-                                            <span>{t('create_bills.viele_btn_verify_code')}</span>
+                                            {connectAction === 'verify_code' ? (
+                                                <>
+                                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                                    <span>{t('create_bills.viele_verifying_code')}</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <KeyRound className="w-3.5 h-3.5" />
+                                                    <span>{t('create_bills.viele_btn_verify_code')}</span>
+                                                </>
+                                            )}
                                         </button>
                                     </div>
                                 )}
                             </div>
 
                             {/* Store Status Grid */}
-                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-48 overflow-y-auto p-1">
-                                {storeStatuses.map((st) => (
-                                    <div
-                                        key={st.storeId}
-                                        className={`p-2.5 rounded-xl border text-xs flex items-center justify-between ${
-                                            st.connected
-                                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
-                                                : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-500'
-                                        }`}
-                                    >
-                                        <div className="truncate">
-                                            <p className="font-bold truncate">{st.storeName}</p>
-                                            <p className="text-[10px] font-mono opacity-75">{st.sageCustomerCode}</p>
-                                        </div>
-                                        {st.connected ? (
-                                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                                        ) : (
-                                            <Clock className="w-4 h-4 text-slate-400 shrink-0" />
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
+                            {sortedStoreStatuses.length === 0 ? (
+                                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 text-center text-xs text-slate-500 dark:text-slate-400">
+                                    {isLoading
+                                        ? t('create_bills.viele_stores_status_loading')
+                                        : t('create_bills.viele_stores_status_empty')}
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-52 overflow-y-auto p-1">
+                                    {sortedStoreStatuses.map((st) => {
+                                        const isWs = Boolean(st.wholesailConnected ?? st.connected);
+                                        const isC9 = !isWs && Boolean(st.clearNineConnected);
+                                        return (
+                                            <div
+                                                key={st.storeId}
+                                                className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-1.5 ${
+                                                    isWs
+                                                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                                                        : isC9
+                                                          ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                                                          : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-500'
+                                                }`}
+                                            >
+                                                <div className="truncate">
+                                                    <p className="font-bold truncate">
+                                                        {formatStoreDisplayName(st.storeName)}
+                                                    </p>
+                                                    <p className="text-[10px] font-mono opacity-80 truncate">
+                                                        {st.sageCustomerCode} •{' '}
+                                                        {isWs
+                                                            ? t('create_bills.viele_status_ws_direct')
+                                                            : isC9
+                                                              ? t('create_bills.viele_status_clearnine_fallback')
+                                                              : t('create_bills.viele_status_disconnected')}
+                                                    </p>
+                                                </div>
+                                                {isWs ? (
+                                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                                ) : isC9 ? (
+                                                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                                                ) : (
+                                                    <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
                         </div>
 
                         <div className="p-6 bg-slate-50/50 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex justify-end">
                             <button
                                 onClick={() => setConnectModalOpen(false)}
-                                className="px-5 py-2 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-bold rounded-xl hover:opacity-90 transition-opacity cursor-pointer"
+                                disabled={isConnecting}
+                                className="px-5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 text-sm font-bold rounded-xl transition-colors disabled:opacity-50 cursor-pointer"
                             >
                                 {t('create_bills.understood')}
                             </button>
