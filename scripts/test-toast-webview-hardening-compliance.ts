@@ -894,15 +894,15 @@ async function runComplianceSuite(): Promise<void> {
     (p: unknown) => Array.isArray(p) && p[0] === 'expo-build-properties'
   )
   const targetSdk36 =
-    androidConfig.targetSdkVersion === 36 ||
-    (Array.isArray(buildPropsPlugin) && buildPropsPlugin[1]?.android?.targetSdkVersion === 36)
+    Number(androidConfig.targetSdkVersion ?? 0) >= 36 ||
+    (Array.isArray(buildPropsPlugin) && Number(buildPropsPlugin[1]?.android?.targetSdkVersion ?? 0) >= 36)
   const compileSdk36 =
-    androidConfig.compileSdkVersion === 36 ||
-    (Array.isArray(buildPropsPlugin) && buildPropsPlugin[1]?.android?.compileSdkVersion === 36)
+    Number(androidConfig.compileSdkVersion ?? 0) >= 36 ||
+    (Array.isArray(buildPropsPlugin) && Number(buildPropsPlugin[1]?.android?.compileSdkVersion ?? 0) >= 36)
 
   check(
     targetSdk36 && compileSdk36,
-    'app.json debe configurar Android compileSdkVersion=36 y targetSdkVersion=36'
+    'app.json debe configurar Android compileSdkVersion>=36 (37 en SDK 58) y targetSdkVersion>=36'
   )
 
   check(
