@@ -29,6 +29,11 @@ const nextConfig: NextConfig = {
     // para liberar RAM entre TypeScript y Turbopack y evitar OOM en contenedores Vercel de 8 GB.
     ignoreBuildErrors: true,
   },
+  outputFileTracingIncludes: {
+    "/api/delivery-reconciliation/sync-session/installer": [
+      "./chrome-extension/tacos-gavilan-delivery-sync/**",
+    ],
+  },
   outputFileTracingExcludes: {
     "/**": [
       "./server-debug.log",

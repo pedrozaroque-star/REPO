@@ -7,8 +7,9 @@
  *              cifrarlas con AES-256-GCM en `integrations`.
  *
  * @businessRules
- * - **CORS Multi-Entorno Simultáneo**: Permite `https://tacosgavilan.com`, `https://www.tacosgavilan.com`,
- *   `http://localhost:3000`, `http://127.0.0.1:3000` y cualquier origen `chrome-extension://*`, reflejando
+ * - **CORS Multi-Entorno Simultáneo**: Permite `https://tacosgavilan.vercel.app`,
+ *   `https://tacosgavilan.com`, `https://www.tacosgavilan.com`, `http://localhost:3000`,
+ *   `http://127.0.0.1:3000` y cualquier origen `chrome-extension://*`, reflejando
  *   exactamente el header `Origin` con `Vary: Origin`.
  * - **Doble Autenticación (`authorizeSyncSessionRequest`)**:
  *   1. `Authorization: Bearer teg_dsync_...` validado por hash `SHA-256` en tiempo constante (`crypto.timingSafeEqual`)
@@ -64,6 +65,8 @@ const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 const STATIC_ALLOWED_ORIGINS = new Set([
+  'https://tacosgavilan.vercel.app',
+  'https://tacosgavilan-roques-projects-0663a929.vercel.app',
   'https://tacosgavilan.com',
   'https://www.tacosgavilan.com',
   'http://localhost:3000',

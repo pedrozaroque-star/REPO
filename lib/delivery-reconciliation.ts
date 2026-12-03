@@ -7549,8 +7549,8 @@ export async function sendDeliverySyncAlertEmail(params: {
         <div style="font-weight:bold;margin-bottom:6px;">Acción rápida (30 segundos) / Quick Action (30s):</div>
         <ol style="margin:0;padding-left:18px;color:#334155;">
           <li>Abre el perfil corporativo de Chrome (<strong>${escapeHtmlVal(financeEmail)}</strong>) con la extensión <strong>Tacos Gavilan Delivery Sync</strong>.</li>
-          <li>Inicia sesión en <a href="${portalUrl}" style="color:#b91c1c;font-weight:bold;">${portalUrl}</a> — la extensión sincronizará automáticamente la sesión cifrada con <code>tacosgavilan.com</code>.</li>
-          <li>Verifica el estado verde en <a href="https://tacosgavilan.com/admin/conciliar-delivery" style="color:#b91c1c;font-weight:bold;">Tacos Gavilan · Conciliar Delivery</a>.</li>
+          <li>Inicia sesión en <a href="${portalUrl}" style="color:#b91c1c;font-weight:bold;">${portalUrl}</a> — la extensión sincronizará automáticamente la sesión cifrada con <code>tacosgavilan.vercel.app</code>.</li>
+          <li>Verifica el estado verde en <a href="https://tacosgavilan.vercel.app/admin/conciliar-delivery" style="color:#b91c1c;font-weight:bold;">Tacos Gavilan · Conciliar Delivery</a>.</li>
         </ol>
       </div>
       <p style="margin:14px 0 0 0;font-size:12px;color:#64748b;">
@@ -7570,8 +7570,8 @@ export async function sendDeliverySyncAlertEmail(params: {
     ``,
     `Acción / Action (30s):`,
     `1. Abre el perfil de Chrome (${financeEmail}) con la extensión Tacos Gavilan Delivery Sync.`,
-    `2. Inicia sesión en ${portalUrl} para enviar la sesión cifrada automáticamente a tacosgavilan.com.`,
-    `3. Verifica en https://tacosgavilan.com/admin/conciliar-delivery`,
+    `2. Inicia sesión en ${portalUrl} para enviar la sesión cifrada automáticamente a tacosgavilan.vercel.app.`,
+    `3. Verifica en https://tacosgavilan.vercel.app/admin/conciliar-delivery`,
   ].join('\n')
 
   try {

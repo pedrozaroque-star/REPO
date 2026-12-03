@@ -38,7 +38,7 @@
  * - Selector unificado de periodo (`DeliveryPeriodFilter` estilo módulo de Ventas) con selección por Semana (`Lun → Dom`), por Día operativo (`6:00 AM – 5:59 AM PT`) o Rango, inicializando por defecto en `"Semana pasada"` (`last_week`).
  * - Respeta estrictamente el día laboral de Tacos Gavilan (`6:00 AM – 5:59 AM PT` en `America/Los_Angeles`), limpieza de estado/selecciones al cambiar filtros, banners de validación visibles dentro de modales (`z-50`), cierre con `Escape` y matriz real 15×3 `byStorePlatform` editable en modo soporte.
  * - Auditoría integral (nov 2026): `CONCILIATED_NEXT_PAYOUT` se clasifica como en tránsito (`BLOCKED_MISSING_INFO`, fuera de `4. Listos`), disputas `ACCEPTED_LOSS`/`REJECTED` se muestran como pérdidas cerradas sin confundirse con recuperaciones, exclusión de ajustes `$0.00`, paridad contable Tab 4a/4b vía `accounting_gross_receivable` + `line5` (`24001`), validación explícita de `action` en QuickBooks, exportación nativa multi-hoja `.xlsx` + `.csv` y ocultamiento automático de `UNASSIGNED_STORE` cuando no hay registros en cuarentena.
- * - Extensión Chrome Finanzas (2026-11-30): Botón y modal dedicado en Tab 3 (`showExtensionModal`) para monitorear salud en vivo de sesiones (`GET /api/delivery-reconciliation/sync-session`, incluyendo contador Día X/11 en Uber Eats), emitir/rotar/revocar llave scoped `teg_dsync_...` (`ap@tacosgavilan.com`) y configurar sincronización simultánea en `tacosgavilan.com` y `localhost:3000`.
+ * - Extensión Chrome Finanzas (2026-11-30 / Fix 2026-12-03): Botón y modal dedicado en Tab 3 (`showExtensionModal`) para monitorear salud en vivo de sesiones (`GET /api/delivery-reconciliation/sync-session`, incluyendo contador Día X/11 en Uber Eats), descargar instalador `.zip` pre-configurado (`POST .../installer` con limpieza diferida de `Blob URL` `15s`, validación de contenido y feedback inline visible), emitir/rotar/revocar llaves multi-PC `teg_dsync_...` (`ap@tacosgavilan.com`) y configurar sincronización simultánea en `tacosgavilan.vercel.app` y `localhost:3000`.
  */
 
 'use client'
@@ -553,6 +553,8 @@ export default function ConciliarDeliveryPage() {
   const extensionMutating = extensionMutatingAction !== 'idle'
   const [generatedRawToken, setGeneratedRawToken] = useState<string | null>(null)
   const [copiedExtensionToken, setCopiedExtensionToken] = useState<boolean>(false)
+  const [installerFeedback, setInstallerFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const extensionModalScrollRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     try {
@@ -623,6 +625,7 @@ export default function ConciliarDeliveryPage() {
         setShowExtensionModal(false)
         setGeneratedRawToken(null)
         setCopiedExtensionToken(false)
+        setInstallerFeedback(null)
         setBannerMessage(null)
       } else if (showImportModal) {
         setShowImportModal(false)
@@ -1539,6 +1542,7 @@ export default function ConciliarDeliveryPage() {
   const handleDownloadInstaller = async (mode: 'yasmin' | 'carlos') => {
     setExtensionMutatingAction(mode === 'yasmin' ? 'downloading_yasmin' : 'downloading_carlos')
     setBannerMessage(null)
+    setInstallerFeedback(null)
     try {
       const res = await authFetch('/api/delivery-reconciliation/sync-session/installer', {
         method: 'POST',
@@ -1548,11 +1552,19 @@ export default function ConciliarDeliveryPage() {
           accountEmail: 'ap@tacosgavilan.com',
         }),
       })
+      const contentType = (res.headers.get('content-type') || '').toLowerCase()
       if (!res.ok) {
         const errData = await parseSafeJson(res)
         throw new Error(errData?.error || `HTTP ${res.status}`)
       }
+      if (contentType.includes('application/json') || contentType.includes('text/html')) {
+        const unexpected = await parseSafeJson(res)
+        throw new Error(unexpected?.error || t('deliveryReconciliation.ext_installer_empty_zip'))
+      }
       const blob = await res.blob()
+      if (!blob || blob.size === 0) {
+        throw new Error(t('deliveryReconciliation.ext_installer_empty_zip'))
+      }
       const disp = res.headers.get('Content-Disposition') || ''
       const fileMatch = disp.match(/filename="?([^";]+)"?/i)
       const fallbackName =
@@ -1562,20 +1574,26 @@ export default function ConciliarDeliveryPage() {
       const a = document.createElement('a')
       a.href = dlUrl
       a.download = fileName
+      a.rel = 'noopener'
+      a.style.display = 'none'
       document.body.appendChild(a)
       a.click()
-      a.remove()
-      URL.revokeObjectURL(dlUrl)
-      setBannerMessage({
-        type: 'success',
-        text: t('deliveryReconciliation.ext_installer_downloaded', { file: fileName }),
-      })
-      await loadExtensionStatus()
+      window.setTimeout(() => {
+        a.remove()
+        URL.revokeObjectURL(dlUrl)
+      }, 15000)
+      const okMsg = t('deliveryReconciliation.ext_installer_downloaded', { file: fileName })
+      setInstallerFeedback({ type: 'success', text: okMsg })
+      setBannerMessage({ type: 'success', text: okMsg })
+      try {
+        await loadExtensionStatus()
+      } catch {
+        // No sobrescribir la confirmación de descarga si falla la actualización secundaria
+      }
     } catch (err: any) {
-      setBannerMessage({
-        type: 'error',
-        text: t('deliveryReconciliation.ext_installer_error', { error: err?.message || 'Error' }),
-      })
+      const errMsg = t('deliveryReconciliation.ext_installer_error', { error: err?.message || 'Error' })
+      setInstallerFeedback({ type: 'error', text: errMsg })
+      setBannerMessage({ type: 'error', text: errMsg })
     } finally {
       setExtensionMutatingAction('idle')
     }
@@ -1583,6 +1601,7 @@ export default function ConciliarDeliveryPage() {
 
   const handleOpenExtensionModal = () => {
     setBannerMessage(null)
+    setInstallerFeedback(null)
     setGeneratedRawToken(null)
     setCopiedExtensionToken(false)
     setShowExtensionModal(true)
@@ -7738,7 +7757,10 @@ export default function ConciliarDeliveryPage() {
       {/* MODAL EXTENSIÓN CHROME (ap@tacosgavilan.com) & SALUD DE SESIONES */}
       {showExtensionModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-3xl w-full p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+          <div
+            ref={extensionModalScrollRef}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-3xl w-full p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto"
+          >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="text-lg font-extrabold flex items-center gap-2">
@@ -7770,6 +7792,7 @@ export default function ConciliarDeliveryPage() {
                     setShowExtensionModal(false)
                     setGeneratedRawToken(null)
                     setCopiedExtensionToken(false)
+                    setInstallerFeedback(null)
                     setBannerMessage(null)
                   }}
                   className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -7910,6 +7933,33 @@ export default function ConciliarDeliveryPage() {
                   </span>
                 </button>
               </div>
+              {installerFeedback && (
+                <div
+                  role="alert"
+                  className={`p-3 rounded-xl border flex items-start justify-between gap-2 text-xs font-semibold ${
+                    installerFeedback.type === 'success'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
+                      : 'bg-rose-500/15 border-rose-500/50 text-rose-900 dark:text-rose-200'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    {installerFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    )}
+                    <span className="break-words">{installerFeedback.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInstallerFeedback(null)}
+                    className="p-0.5 hover:opacity-75 shrink-0"
+                    aria-label={t('deliveryReconciliation.modal_close')}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-3 text-xs">
@@ -8075,6 +8125,7 @@ export default function ConciliarDeliveryPage() {
                   setShowExtensionModal(false)
                   setGeneratedRawToken(null)
                   setCopiedExtensionToken(false)
+                  setInstallerFeedback(null)
                   setBannerMessage(null)
                 }}
                 className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"

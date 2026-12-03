@@ -37,12 +37,14 @@ import path from 'path'
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { authorizeDeliveryReconciliationRequest } from '@/lib/auth-server'
+import { getEmbeddedChromeExtensionBuffers } from '@/lib/chrome-extension-bundle'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
 const EXTENSION_TOKEN_SERVICE_NAME = 'delivery_extension_token'
 const DEFAULT_ACCOUNT_EMAIL = 'ap@tacosgavilan.com'
+const PRODUCTION_ORIGIN = 'https://tacosgavilan.vercel.app'
 const EXTENSION_SCOPES = ['write:session_cookies', 'read:session_health'] as const
 const MAX_ACTIVE_TOKENS = 10
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -190,67 +192,79 @@ function buildStandardZipArchive(entries: ZipEntryInput[], timestamp = new Date(
 }
 
 /**
- * Lee estrictamente los 9 archivos literales de la extensión Chrome MV3.
- * Prohibido usar `readdirSync` para cumplir el Vercel NFT Bundle Guard (< 4 MB).
+ * Carga los 9 archivos estáticos literales de la extensión Chrome MV3 desde disco
+ * (`outputFileTracingIncludes` en `next.config.ts`) con fallback automático 100% libre de `ENOENT`
+ * al paquete estático embebido (`lib/chrome-extension-bundle.ts`) en entornos serverless.
  */
-function readFixedExtensionFiles(): ZipEntryInput[] {
-  const root = process.cwd()
-  return [
-    {
-      name: 'tacos-gavilan-delivery-sync/manifest.json',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'manifest.json')
-      ),
-    },
-    {
-      name: 'tacos-gavilan-delivery-sync/background.js',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'background.js')
-      ),
-    },
-    {
-      name: 'tacos-gavilan-delivery-sync/popup.html',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'popup.html')
-      ),
-    },
-    {
-      name: 'tacos-gavilan-delivery-sync/popup.css',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'popup.css')
-      ),
-    },
-    {
-      name: 'tacos-gavilan-delivery-sync/popup.js',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'popup.js')
-      ),
-    },
-    {
-      name: 'tacos-gavilan-delivery-sync/README.md',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'README.md')
-      ),
-    },
-    {
-      name: 'tacos-gavilan-delivery-sync/icons/icon16.png',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'icons', 'icon16.png')
-      ),
-    },
-    {
-      name: 'tacos-gavilan-delivery-sync/icons/icon48.png',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'icons', 'icon48.png')
-      ),
-    },
-    {
-      name: 'tacos-gavilan-delivery-sync/icons/icon128.png',
-      data: fs.readFileSync(
-        path.join(root, 'chrome-extension', 'tacos-gavilan-delivery-sync', 'icons', 'icon128.png')
-      ),
-    },
-  ]
+function loadExtensionStaticEntries(): { entries: ZipEntryInput[]; source: 'disk' | 'embedded' } {
+  try {
+    const entries: ZipEntryInput[] = [
+      {
+        name: 'tacos-gavilan-delivery-sync/manifest.json',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'manifest.json')
+        ),
+      },
+      {
+        name: 'tacos-gavilan-delivery-sync/background.js',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'background.js')
+        ),
+      },
+      {
+        name: 'tacos-gavilan-delivery-sync/popup.html',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'popup.html')
+        ),
+      },
+      {
+        name: 'tacos-gavilan-delivery-sync/popup.css',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'popup.css')
+        ),
+      },
+      {
+        name: 'tacos-gavilan-delivery-sync/popup.js',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'popup.js')
+        ),
+      },
+      {
+        name: 'tacos-gavilan-delivery-sync/README.md',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'README.md')
+        ),
+      },
+      {
+        name: 'tacos-gavilan-delivery-sync/icons/icon16.png',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'icons', 'icon16.png')
+        ),
+      },
+      {
+        name: 'tacos-gavilan-delivery-sync/icons/icon48.png',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'icons', 'icon48.png')
+        ),
+      },
+      {
+        name: 'tacos-gavilan-delivery-sync/icons/icon128.png',
+        data: fs.readFileSync(
+          path.join(process.cwd(), 'chrome-extension', 'tacos-gavilan-delivery-sync', 'icons', 'icon128.png')
+        ),
+      },
+    ]
+    return { entries, source: 'disk' }
+  } catch (err: any) {
+    console.warn(
+      '[sync-session/installer] Disk extension files unavailable, using embedded TS bundle (zero ENOENT):',
+      err?.code || err?.message || err
+    )
+    return {
+      entries: getEmbeddedChromeExtensionBuffers(),
+      source: 'embedded',
+    }
+  }
 }
 
 function buildWindowsInstallerBat(params: {
@@ -261,7 +275,9 @@ function buildWindowsInstallerBat(params: {
   const safePcLabel = params.pcLabel.replace(/[^\x20-\x7E]/g, '').replace(/[&|<>^%]/g, '')
   const safeEmail = params.accountEmail.replace(/[^\x20-\x7E]/g, '').replace(/[&|<>^%]/g, '')
   const envLabel =
-    params.mode === 'carlos' ? 'Produccion + Localhost (simultaneo)' : 'Solo Produccion (tacosgavilan.com)'
+    params.mode === 'carlos'
+      ? 'Produccion (tacosgavilan.vercel.app) + Localhost'
+      : 'Solo Produccion (tacosgavilan.vercel.app)'
 
   const lines = [
     '@echo off',
@@ -276,8 +292,10 @@ function buildWindowsInstallerBat(params: {
     'echo.',
     'set "SRC_DIR=%~dp0tacos-gavilan-delivery-sync"',
     'set "DEST_DIR=C:\\TacosGavilan\\DeliverySync"',
-    'set "DESKTOP_BAT=C:\\Users\\%USERNAME%\\Desktop\\Abrir_Portales_TacosGavilan.bat"',
-    'if not exist "C:\\Users\\%USERNAME%\\Desktop" set "DESKTOP_BAT=%USERPROFILE%\\Desktop\\Abrir_Portales_TacosGavilan.bat"',
+    'set "DESKTOP_DIR=%USERPROFILE%\\Desktop"',
+    'if not exist "%DESKTOP_DIR%" if exist "%USERPROFILE%\\OneDrive\\Desktop" set "DESKTOP_DIR=%USERPROFILE%\\OneDrive\\Desktop"',
+    'if not exist "%DESKTOP_DIR%" if exist "C:\\Users\\%USERNAME%\\Desktop" set "DESKTOP_DIR=C:\\Users\\%USERNAME%\\Desktop"',
+    'set "DESKTOP_BAT=%DESKTOP_DIR%\\Abrir_Portales_TacosGavilan.bat"',
     'if not exist "%SRC_DIR%\\manifest.json" (',
     '  color 0C',
     '  echo [ERROR] Primero debes descomprimir este archivo ZIP antes de ejecutarlo.',
@@ -298,12 +316,21 @@ function buildWindowsInstallerBat(params: {
     ')',
     'echo [2/3] Copiando ruta al portapapeles y creando acceso rapido en el Escritorio...',
     'echo|set /p=C:\\TacosGavilan\\DeliverySync| clip',
-    '(',
+    'if exist "%DESKTOP_DIR%" (',
     '  echo @echo off',
     '  echo start chrome "https://merchant-portal.doordash.com" "https://merchants.ubereats.com" "https://restaurant.grubhub.com"',
     ') > "%DESKTOP_BAT%"',
     'echo [3/3] Abriendo Google Chrome en chrome://extensions ...',
-    'start chrome "chrome://extensions"',
+    'start "" chrome "chrome://extensions" 2>nul',
+    'if errorlevel 1 (',
+    '  if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
+    '    start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" "chrome://extensions"',
+    '  ) else if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" (',
+    '    start "" "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" "chrome://extensions"',
+    '  ) else if exist "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe" (',
+    '    start "" "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe" "chrome://extensions"',
+    '  )',
+    ')',
     'echo.',
     'echo ========================================================================',
     'echo   SOLO FALTAN 3 CLICS RAPIDOS EN LA VENTANA DE CHROME:',
@@ -444,8 +471,8 @@ export async function POST(request: NextRequest) {
     const zipFileName =
       mode === 'carlos' ? 'TacosGavilan_Sync_PC_Carlos.zip' : 'TacosGavilan_Sync_PC_Yasmin.zip'
 
-    // 1. Leer primero los 9 archivos estáticos antes de emitir la llave (si falta alguno, no creamos llaves huérfanas)
-    const staticEntries = readFixedExtensionFiles()
+    // 1. Cargar los 9 archivos estáticos (disco + fallback embebido en TS sin ENOENT) antes de emitir la llave
+    const { entries: staticEntries, source: extensionSource } = loadExtensionStaticEntries()
 
     // 2. Generar nueva llave Multi-PC y agregarla sin revocar otras computadoras activas
     const tokenId = `tok_${crypto.randomBytes(8).toString('hex')}`
@@ -543,6 +570,7 @@ export async function POST(request: NextRequest) {
         {
           token: rawToken,
           accountEmail,
+          productionOrigin: PRODUCTION_ORIGIN,
           syncProduction: true,
           syncLocalhost: mode === 'carlos',
           autoSyncEnabled: true,
@@ -576,6 +604,7 @@ export async function POST(request: NextRequest) {
         'Content-Disposition': `attachment; filename="${zipFileName}"`,
         'Content-Length': String(zipBuffer.length),
         'Cache-Control': 'no-store',
+        'X-Extension-Source': extensionSource,
         'X-Extension-Token-Id': tokenId,
         'X-Extension-Token-Prefix': prefix,
       },

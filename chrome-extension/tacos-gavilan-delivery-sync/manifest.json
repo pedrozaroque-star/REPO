@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Tacos Gavilan — Delivery Sync Bridge",
+  "version": "1.0.0",
+  "description": "Puente privado de Tacos Gavilan para sincronizar sesiones autorizadas de DoorDash, Uber Eats y Grubhub (ap@tacosgavilan.com) hacia Producción y localhost.",
+  "permissions": [
+    "cookies",
+    "alarms",
+    "storage",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://*.ubereats.com/*",
+    "https://*.uber.com/*",
+    "https://merchant-portal.doordash.com/*",
+    "https://*.doordash.com/*",
+    "https://restaurant.grubhub.com/*",
+    "https://tacosgavilan.vercel.app/*",
+    "https://tacosgavilan.com/*",
+    "https://www.tacosgavilan.com/*",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Tacos Gavilan — Delivery Sync Bridge",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

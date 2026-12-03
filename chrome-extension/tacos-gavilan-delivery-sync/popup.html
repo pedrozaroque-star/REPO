@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tacos Gavilan — Delivery Sync Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- Top Header -->
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon48.png" alt="Tacos Gavilan" class="brand-logo" />
+          <div class="brand-text">
+            <h1 class="brand-title">Tacos Gavilan</h1>
+            <p class="brand-subtitle" id="subtitleText">Puente de Sincronización Delivery</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <span class="env-pill env-neutral" id="serverEnvPill">—</span>
+          <button type="button" class="lang-btn" id="langToggleBtn" title="Switch language">
+            EN
+          </button>
+        </div>
+      </header>
+
+      <!-- Account Strip -->
+      <div class="account-strip">
+        <div class="account-meta">
+          <span class="account-label" id="accountStripLabel">Cuenta Finanzas:</span>
+          <strong class="account-email" id="accountEmailDisplay">ap@tacosgavilan.com</strong>
+        </div>
+        <button type="button" class="icon-btn" id="refreshHealthBtn" title="Actualizar estado">
+          ↻
+        </button>
+      </div>
+
+      <!-- Feedback Banner -->
+      <div class="banner hidden" id="feedbackBanner" role="status"></div>
+
+      <!-- Live Platform Health Cards -->
+      <section class="section">
+        <div class="section-head">
+          <h2 class="section-title" id="healthSectionTitle">Salud de Sesiones en Servidor</h2>
+          <span class="timestamp" id="lastCheckedText"></span>
+        </div>
+
+        <div class="platform-list">
+          <!-- Uber Eats -->
+          <div class="platform-card" id="card-UBER_EATS">
+            <div class="platform-top">
+              <div class="platform-name-wrap">
+                <span class="dot dot-neutral" id="dot-UBER_EATS"></span>
+                <span class="platform-name">Uber Eats</span>
+                <span class="day-badge hidden" id="uberDayBadge">Día 0 / 11</span>
+              </div>
+              <span class="status-pill pill-neutral" id="status-UBER_EATS">—</span>
+            </div>
+            <div class="platform-bottom">
+              <span class="platform-detail" id="detail-UBER_EATS">—</span>
+              <a
+                href="https://merchants.ubereats.com/manager"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="portal-link"
+                id="link-UBER_EATS"
+                >Abrir portal ↗</a
+              >
+            </div>
+          </div>
+
+          <!-- DoorDash -->
+          <div class="platform-card" id="card-DOORDASH">
+            <div class="platform-top">
+              <div class="platform-name-wrap">
+                <span class="dot dot-neutral" id="dot-DOORDASH"></span>
+                <span class="platform-name">DoorDash</span>
+              </div>
+              <span class="status-pill pill-neutral" id="status-DOORDASH">—</span>
+            </div>
+            <div class="platform-bottom">
+              <span class="platform-detail" id="detail-DOORDASH">—</span>
+              <a
+                href="https://merchant-portal.doordash.com/merchant"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="portal-link"
+                id="link-DOORDASH"
+                >Abrir portal ↗</a
+              >
+            </div>
+          </div>
+
+          <!-- Grubhub -->
+          <div class="platform-card" id="card-GRUBHUB">
+            <div class="platform-top">
+              <div class="platform-name-wrap">
+                <span class="dot dot-neutral" id="dot-GRUBHUB"></span>
+                <span class="platform-name">Grubhub</span>
+              </div>
+              <span class="status-pill pill-neutral" id="status-GRUBHUB">—</span>
+            </div>
+            <div class="platform-bottom">
+              <span class="platform-detail" id="detail-GRUBHUB">—</span>
+              <a
+                href="https://restaurant.grubhub.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="portal-link"
+                id="link-GRUBHUB"
+                >Abrir portal ↗</a
+              >
+            </div>
+          </div>
+
+          <!-- Toast POS -->
+          <div class="platform-card platform-card-compact">
+            <div class="platform-top">
+              <div class="platform-name-wrap">
+                <span class="dot dot-ok"></span>
+                <span class="platform-name">Toast POS</span>
+              </div>
+              <span class="status-pill pill-ok" id="status-TOAST">OAuth Permanente</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Primary Sync Button -->
+      <div class="action-bar">
+        <button type="button" class="btn-primary" id="syncNowBtn">
+          🔄 Sincronizar Sesiones Ahora
+        </button>
+      </div>
+
+      <!-- Configuration Form -->
+      <section class="section config-card">
+        <div class="section-head">
+          <h2 class="section-title" id="configSectionTitle">Configuración de Conexión</h2>
+          <span class="localhost-chip hidden" id="localhostStatusChip"></span>
+        </div>
+
+        <form id="configForm" autocomplete="off">
+          <div class="field">
+            <label for="tokenInput" class="label" id="tokenLabel">Llave de Extensión (Token)</label>
+            <div class="input-row">
+              <input
+                type="password"
+                id="tokenInput"
+                class="input"
+                placeholder="teg_dsync_..."
+                spellcheck="false"
+              />
+              <button type="button" class="toggle-vis-btn" id="toggleTokenBtn" title="Mostrar/Ocultar">
+                👁
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="emailInput" class="label" id="emailLabel">Correo Corporativo Finanzas</label>
+            <input
+              type="email"
+              id="emailInput"
+              class="input"
+              placeholder="ap@tacosgavilan.com"
+              spellcheck="false"
+            />
+          </div>
+
+          <div class="targets-box">
+            <div class="targets-title" id="targetsTitle">Servidores Destino</div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="syncProdCheckbox" checked />
+              <span id="syncProdLabel">Producción (https://tacosgavilan.vercel.app)</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="syncLocalCheckbox" checked />
+              <span id="syncLocalLabel">http://localhost:3000 (simultáneo)</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="autoSyncCheckbox" checked />
+              <span id="autoSyncLabel">Auto-sync en segundo plano (cada 30 min + al iniciar sesión)</span>
+            </label>
+            <p class="shared-db-note" id="sharedDbNote">
+              Producción y localhost comparten Supabase: sincronizar a Producción actualiza ambos automáticamente.
+            </p>
+          </div>
+
+          <button type="submit" class="btn-secondary" id="saveConfigBtn">
+            Guardar Configuración
+          </button>
+        </form>
+      </section>
+
+      <!-- Golden Rule Reminder -->
+      <footer class="warning-footer" id="logoutWarningBox">
+        ⚠️ No presiones "Cerrar Sesión / Log Out" en los portales de este perfil de Chrome.
+      </footer>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
