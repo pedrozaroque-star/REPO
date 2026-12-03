@@ -82,49 +82,52 @@ interface StoreDistance {
   notes?: string
 }
 
-// Converts 12h AM/PM strings (e.g. "09:30 AM", "02:15 PM") or timestamps into 0-1439 minutes of the day
+// Converts 12h AM/PM strings (e.g. "09:30 AM", "02:15 PM") or timestamps into LA business-day minutes
+// (06:00 AM = 360 .. 11:59 PM = 1439 .. 12:00 AM = 1440 .. 05:59 AM = 1799) so post-midnight trips sort after 11:55 PM
+function toBusinessDayMinutes(rawMinutes: number): number {
+  const normalized = ((rawMinutes % 1440) + 1440) % 1440
+  return normalized < 360 ? normalized + 1440 : normalized
+}
+
 function parseTimeToMinutes(timeStr?: string, createdAt?: string): number {
   if (timeStr && timeStr.trim()) {
-    const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i)
+    const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i)
     if (match) {
       let hours = parseInt(match[1], 10)
       const minutes = parseInt(match[2], 10)
       const ampm = match[3]?.toUpperCase()
       if (ampm === 'PM' && hours < 12) hours += 12
       if (ampm === 'AM' && hours === 12) hours = 0
-      return hours * 60 + minutes
+      return toBusinessDayMinutes(hours * 60 + minutes)
     }
   }
   if (createdAt) {
     const d = new Date(createdAt)
     if (!isNaN(d.getTime())) {
       try {
-        const laTimeStr = d.toLocaleTimeString('en-US', {
+        const parts = new Intl.DateTimeFormat('en-US', {
           timeZone: 'America/Los_Angeles',
           hour: '2-digit',
           minute: '2-digit',
-          hour12: true
-        })
-        const match = laTimeStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i)
-        if (match) {
-          let hours = parseInt(match[1], 10)
-          const minutes = parseInt(match[2], 10)
-          const ampm = match[3]?.toUpperCase()
-          if (ampm === 'PM' && hours < 12) hours += 12
-          if (ampm === 'AM' && hours === 12) hours = 0
-          return hours * 60 + minutes
+          hourCycle: 'h23'
+        }).formatToParts(d)
+        const hRaw = Number(parts.find(p => p.type === 'hour')?.value ?? NaN)
+        const mRaw = Number(parts.find(p => p.type === 'minute')?.value ?? NaN)
+        if (Number.isFinite(hRaw) && Number.isFinite(mRaw)) {
+          const h24 = hRaw === 24 ? 0 : hRaw
+          return toBusinessDayMinutes(h24 * 60 + mRaw)
         }
       } catch {
         // fallback
       }
-      return d.getHours() * 60 + d.getMinutes()
+      return toBusinessDayMinutes(d.getHours() * 60 + d.getMinutes())
     }
   }
   return 0
 }
 
 function formatMinutesToTime(totalMinutes: number): string {
-  const m = Math.max(0, Math.min(1439, totalMinutes))
+  const m = ((Math.round(totalMinutes) % 1440) + 1440) % 1440
   let hours = Math.floor(m / 60)
   const minutes = m % 60
   const ampm = hours >= 12 ? 'PM' : 'AM'
@@ -210,6 +213,7 @@ function MilesIQContent() {
   const [customEmailInput, setCustomEmailInput] = useState<string>('')
   const [sendingHr, setSendingHr] = useState<boolean>(false)
   const [syncingInspections, setSyncingInspections] = useState<boolean>(false)
+  const [syncProgress, setSyncProgress] = useState<string | null>(null)
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'warning' } | null>(null)
 
   // Modal state
@@ -273,34 +277,90 @@ function MilesIQContent() {
     }
   }
 
-  // Sync trips from supervisor's quality inspections of the day
+  // Sync trips from supervisor quality inspections across selected date range (sequential, max 31 days)
   const handleSyncInspections = async () => {
     setSyncingInspections(true)
+    setSyncProgress(null)
     try {
       const selectedSup = supervisorsList.find(s => String(s.id) === String(supervisorFilter) || s.name === supervisorFilter)
       const targetSupName = !isAdmin ? currentUser.name : (selectedSup?.name || (supervisorFilter !== 'all' ? supervisorFilter : undefined))
       const targetSupId = !isAdmin ? currentUser.id : (selectedSup?.id || (supervisorFilter !== 'all' ? supervisorFilter : undefined))
 
-      const res = await fetch('/api/miles/sync-inspections', {
-        method: 'POST',
-        headers: getMilesAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          date: dateRange.end || getCaliforniaBusinessDate(),
-          supervisor_name: targetSupName,
-          supervisor_id: targetSupId
+      const todayIso = getCaliforniaBusinessDate()
+      const endIso = dateRange.end || endDate || todayIso
+      const startIso = dateRange.start || startDate || endIso
+
+      const buildDateList = (fromIso: string, toIso: string): string[] => {
+        const parseIso = (s: string) => {
+          const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+          if (!m) return null
+          return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0))
+        }
+        const dStart = parseIso(fromIso)
+        const dEnd = parseIso(toIso)
+        if (!dStart || !dEnd || dStart > dEnd) return [toIso]
+        const list: string[] = []
+        const cur = new Date(dStart.getTime())
+        while (cur <= dEnd && list.length < 366) {
+          const y = cur.getUTCFullYear()
+          const mo = String(cur.getUTCMonth() + 1).padStart(2, '0')
+          const da = String(cur.getUTCDate()).padStart(2, '0')
+          list.push(`${y}-${mo}-${da}`)
+          cur.setUTCDate(cur.getUTCDate() + 1)
+        }
+        // Cap to max 31 days (most recent 31 days in range) for server protection
+        return list.length > 31 ? list.slice(-31) : list
+      }
+
+      const datesToSync = buildDateList(startIso, endIso)
+      let totalCreated = 0
+      let failedDays = 0
+      let lastSuccessMessage = ''
+
+      for (let i = 0; i < datesToSync.length; i++) {
+        const targetDate = datesToSync[i]
+        if (datesToSync.length > 1) {
+          setSyncProgress(`${i + 1}/${datesToSync.length}`)
+        }
+
+        const res = await fetch('/api/miles/sync-inspections', {
+          method: 'POST',
+          credentials: 'include',
+          headers: getMilesAuthHeaders({ 'Content-Type': 'application/json' }),
+          signal: AbortSignal.timeout(45_000),
+          body: JSON.stringify({
+            date: targetDate,
+            supervisor_name: targetSupName,
+            supervisor_id: targetSupId
+          })
         })
-      })
-      const data = await res.json()
-      if (data.success) {
-        showToast(data.message || t('miles.sync_inspections_success'), 'success')
+        const data = await res.json().catch(() => null)
+        if (res.ok && data?.success) {
+          totalCreated += Number(data.trips_created ?? data.created ?? data.createdCount ?? 0) || 0
+          if (data.message) lastSuccessMessage = String(data.message)
+        } else {
+          failedDays += 1
+        }
+      }
+
+      if (failedDays === datesToSync.length) {
+        showToast(t('miles.sync_inspections_error'), 'error')
+      } else if (datesToSync.length === 1) {
+        showToast(lastSuccessMessage || t('miles.sync_inspections_success'), 'success')
         fetchInitialData()
       } else {
-        showToast(data.error || t('miles.sync_inspections_error'), 'error')
+        const summaryMsg =
+          language === 'en'
+            ? `Synced ${datesToSync.length - failedDays}/${datesToSync.length} days (${totalCreated} new trips).`
+            : `Sincronizados ${datesToSync.length - failedDays}/${datesToSync.length} días (${totalCreated} viajes nuevos).`
+        showToast(summaryMsg, failedDays > 0 ? 'warning' : 'success')
+        fetchInitialData()
       }
     } catch (err: any) {
       showToast(err.message || t('miles.error_connection'), 'error')
     } finally {
       setSyncingInspections(false)
+      setSyncProgress(null)
     }
   }
 
@@ -810,7 +870,7 @@ function MilesIQContent() {
       const c1 = CANONICAL_STORE_COORDINATES[normOrig] || CANONICAL_STORE_COORDINATES[orig]
       const c2 = CANONICAL_STORE_COORDINATES[normDest] || CANONICAL_STORE_COORDINATES[dest]
       if (c1 && c2 && c1.lat && c2.lat) {
-        return parseFloat((haversineDistanceMiles(c1.lat, c1.lng, c2.lat, c2.lng) * 1.33).toFixed(2))
+        return parseFloat((haversineDistanceMiles(c1.lat, c1.lng, c2.lat, c2.lng) * 1.1).toFixed(2))
       }
       return 4.0
     }
@@ -952,7 +1012,7 @@ function MilesIQContent() {
     })
 
     return groups.sort((a, b) => b.date.localeCompare(a.date))
-  }, [trips, isAdmin, isOwnTrip, supervisorFilter, distances, currentRate])
+  }, [trips, isAdmin, isOwnTrip, supervisorFilter, supervisorsList, startDate, endDate, dateRange.start, dateRange.end, distances, currentRate])
 
   const totalPendingGapsCount = useMemo(() => {
     return detectedRouteGapsGrouped.reduce((acc, g) => acc + g.gaps.length, 0)
@@ -1018,7 +1078,7 @@ function MilesIQContent() {
               title={t('miles.sync_inspections_desc')}
             >
               <ShieldCheck size={15} className={syncingInspections ? 'animate-spin' : ''} />
-              <span className="truncate">{syncingInspections ? t('miles.syncing_inspections') : t('miles.sync_inspections')}</span>
+              <span className="truncate">{syncingInspections ? (syncProgress ? `${t('miles.syncing_inspections')} (${syncProgress})` : t('miles.syncing_inspections')) : t('miles.sync_inspections')}</span>
             </button>
 
             <button

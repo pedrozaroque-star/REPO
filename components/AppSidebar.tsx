@@ -384,7 +384,7 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
                     plainName: 'Checklists Supervisor',
                     path: '/inspecciones',
                     icon: <ClipboardList size={20} />,
-                    roles: ['supervisor', 'admin'],
+                    roles: ['admin', 'administrador', 'supervisor', 'regional_manager', 'manager', 'gerente', 'general_manager', 'auditor'],
                     tooltip: language === 'en'
                         ? 'Quality, cleanliness, and brand standard audits by supervisors (Auditorías de calidad e higiene)'
                         : 'Auditorías de calidad, limpieza y estándares de marca por supervisores'

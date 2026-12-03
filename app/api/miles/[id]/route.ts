@@ -9,7 +9,10 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth, type DecodedToken } from '@/lib/auth-server'
-import { getSupabaseAdminClient } from '@/lib/supabase'
+import { supabaseAdmin } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 async function verifyTripOwnership(supabase: any, trip: any, user?: DecodedToken): Promise<boolean> {
   if (!user) return false
@@ -53,7 +56,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
 
     const body = await req.json()
-    const supabase = await getSupabaseAdminClient()
+    const supabase = supabaseAdmin
 
     const {
       status, trip_date, start_time, end_time, origin_type, origin_store_id,
@@ -171,7 +174,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       return NextResponse.json({ error: 'ID de viaje requerido' }, { status: 400 })
     }
 
-    const supabase = await getSupabaseAdminClient()
+    const supabase = supabaseAdmin
 
     // 1. Fetch trip to verify ownership and status
     const { data: existingTrip } = await supabase

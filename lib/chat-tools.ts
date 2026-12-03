@@ -80,8 +80,7 @@ import { getRonosStoreAudit, getRonosChainWideAudit, RONOS_STORES_MAP } from '@/
 import { enrichStoreAuditWithNhpPolicy } from '@/lib/ronos-nhp-audit'
 import { calculateCingularPayrollReport } from '@/lib/payroll-calculator'
 import { calculateTicketPackaging, type ToastTicketSelection } from '@/lib/inventory/ticket-packaging'
-import { getCaliforniaBusinessDate } from '@/lib/business-date'
-import { getCaliforniaDate } from '@/lib/business-date'
+import { getCaliforniaBusinessDate, getCaliforniaDate, getBusinessDayStartMs } from '@/lib/business-date'
 import { getUpcomingOfficialStoreHolidays } from '@/lib/holidays'
 import { resolveCustomerStoreMeta } from '@/lib/customer-store-names'
 import { normalizeRemoteStoreCode } from '@/lib/remote-control'
@@ -167,13 +166,15 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'query_inspections',
-    description: 'Query supervisor inspections: scores, status, inspector details.',
+    description: 'Query supervisor inspections: scores (8 sections incl. equipment_score), status, correction_status (action_required/corrected/verified/none), findings counts, observations, and inspector breakdown (max 366 days).',
     parameters: {
       type: 'OBJECT',
       properties: {
         start_date: { type: 'STRING', description: 'Start date YYYY-MM-DD' },
         end_date: { type: 'STRING', description: 'End date YYYY-MM-DD' },
-        store_name: { type: 'STRING', description: 'Optional store filter' }
+        store_name: { type: 'STRING', description: 'Optional store filter' },
+        supervisor_name: { type: 'STRING', description: 'Optional supervisor / inspector name filter' },
+        correction_status: { type: 'STRING', description: 'Optional filter: none, action_required, corrected, or verified' }
       },
       required: ['start_date', 'end_date']
     }
@@ -1417,41 +1418,122 @@ async function queryLabor(args: any): Promise<string> {
 
 // ── 4. Inspections ──
 async function queryInspections(args: any): Promise<string> {
+  const startDate = String(args.start_date || '').trim()
+  const endDate = String(args.end_date || '').trim()
+  const rangeCheck = validateDateRangeWithinMaxDays(startDate, endDate, 366)
+  if (!rangeCheck.ok) {
+    return `Rango de fechas inválido para inspecciones (${startDate}..${endDate}). ${rangeCheck.error || ''} (Máximo: 366 días).`
+  }
+
   const { idToName } = await getStoreMaps()
-  const { data: users } = await supabaseAdmin.from('users').select('id, full_name')
-  const userMap: Record<string, string> = {};
-  (users || []).forEach(u => { userMap[u.id] = u.full_name || '?' })
 
   let query = supabaseAdmin
     .from('supervisor_inspections')
-    .select('id, store_id, inspector_id, overall_score, inspection_date, estatus_admin, shift')
-    .gte('inspection_date', args.start_date)
-    .lte('inspection_date', args.end_date)
+    .select(
+      'id, store_id, inspector_id, supervisor_name, overall_score, equipment_score, inspection_date, shift, estatus_admin, correction_status, findings_count, failed_items_count, partial_items_count, photos_count, observaciones, corrected_at'
+    )
+    .gte('inspection_date', startDate)
+    .lte('inspection_date', endDate)
     .order('inspection_date', { ascending: false })
+    .order('id', { ascending: false })
 
   if (args.store_name) {
     const storeIds = await getStoreIdsByName(args.store_name)
-    if (storeIds.length) query = query.in('store_id', storeIds)
+    if (!storeIds.length) return `No se encontró ninguna sucursal que coincida con "${args.store_name}".`
+    query = query.in('store_id', storeIds)
+  }
+
+  const validCorrectionStatuses = new Set(['none', 'action_required', 'corrected', 'verified'])
+  if (args.correction_status) {
+    const cs = String(args.correction_status).toLowerCase().trim()
+    if (validCorrectionStatuses.has(cs)) {
+      query = query.eq('correction_status', cs)
+    }
   }
 
   const { data, error } = await query.limit(500)
   if (error) return `Error: ${error.message}`
-  if (!data?.length) return `No inspections for ${args.start_date} to ${args.end_date}.`
+  if (!data?.length) return `No inspections for ${startDate} to ${endDate}.`
 
-  const avg = Math.round(data.reduce((s, i) => s + (i.overall_score || 0), 0) / data.length)
-  const pending = data.filter(i => !i.estatus_admin || i.estatus_admin === 'pendiente').length
-  const approved = data.filter(i => ['aprobado', 'cerrado'].includes(i.estatus_admin || '')).length
+  // Cargar SOLO los usuarios referenciados por estas inspecciones (sin volcar toda la tabla users)
+  const inspectorIds = Array.from(
+    new Set(data.map(i => i.inspector_id).filter((id): id is number | string => id !== null && id !== undefined))
+  ).slice(0, 150)
 
-  const bySup: Record<string, { count: number; score: number }> = {}
-  data.forEach(i => {
-    const n = userMap[i.inspector_id] || '?'
-    if (!bySup[n]) bySup[n] = { count: 0, score: 0 }
-    bySup[n].count++; bySup[n].score += (i.overall_score || 0)
+  const userMap: Record<string, string> = {}
+  if (inspectorIds.length > 0) {
+    const { data: users } = await supabaseAdmin
+      .from('users')
+      .select('id, full_name')
+      .in('id', inspectorIds)
+    ;(users || []).forEach(u => {
+      userMap[String(u.id)] = u.full_name || '?'
+    })
+  }
+
+  let rows = data.map(i => ({
+    ...i,
+    storeDisplay: formatStoreDisplayName(idToName[i.store_id] || '') || idToName[i.store_id] || '?',
+    inspectorDisplay: userMap[String(i.inspector_id)] || i.supervisor_name || '?',
+  }))
+
+  if (args.supervisor_name) {
+    const targetSup = normText(String(args.supervisor_name))
+    rows = rows.filter(
+      r => normText(r.inspectorDisplay).includes(targetSup) || normText(r.supervisor_name || '').includes(targetSup)
+    )
+    if (!rows.length) {
+      return `No inspections found for supervisor "${args.supervisor_name}" between ${startDate} and ${endDate}.`
+    }
+  }
+
+  const scored = rows.filter(r => typeof r.overall_score === 'number' && Number.isFinite(r.overall_score))
+  const avg = scored.length > 0 ? Math.round(scored.reduce((s, r) => s + Number(r.overall_score), 0) / scored.length) : null
+  const below87 = scored.filter(r => Number(r.overall_score) < 87).length
+  const pending = rows.filter(r => !r.estatus_admin || r.estatus_admin === 'pendiente').length
+  const approved = rows.filter(r => ['aprobado', 'cerrado'].includes(r.estatus_admin || '')).length
+  const actionRequired = rows.filter(r => r.correction_status === 'action_required').length
+  const correctedPending = rows.filter(r => r.correction_status === 'corrected').length
+  const verified = rows.filter(r => r.correction_status === 'verified').length
+  const totalFindings = rows.reduce((s, r) => s + (Number(r.findings_count) || 0), 0)
+  const totalFailed = rows.reduce((s, r) => s + (Number(r.failed_items_count) || 0), 0)
+  const totalPartial = rows.reduce((s, r) => s + (Number(r.partial_items_count) || 0), 0)
+
+  const bySup: Record<string, { count: number; scoreSum: number; scoredCount: number; findings: number }> = {}
+  rows.forEach(r => {
+    const n = r.inspectorDisplay
+    if (!bySup[n]) bySup[n] = { count: 0, scoreSum: 0, scoredCount: 0, findings: 0 }
+    bySup[n].count++
+    if (typeof r.overall_score === 'number' && Number.isFinite(r.overall_score)) {
+      bySup[n].scoreSum += r.overall_score
+      bySup[n].scoredCount++
+    }
+    bySup[n].findings += Number(r.findings_count) || 0
   })
-  const supLines = Object.entries(bySup).sort((a, b) => b[1].count - a[1].count)
-    .map(([n, v]) => `${n}: ${v.count} inspections (avg ${Math.round(v.score / v.count)}%)`)
+  const supLines = Object.entries(bySup)
+    .sort((a, b) => b[1].count - a[1].count)
+    .map(([n, v]) => {
+      const supAvg = v.scoredCount > 0 ? `${Math.round(v.scoreSum / v.scoredCount)}%` : 'N/A'
+      return `- ${n}: ${v.count} inspections (avg ${supAvg}, findings: ${v.findings})`
+    })
 
-  return `Inspections ${args.start_date} to ${args.end_date}:\nTotal: ${data.length} | Avg Score: ${avg}% | Pending: ${pending} | Approved: ${approved}\n\nBy Inspector:\n${supLines.join('\n')}`
+  const openCorrections = rows
+    .filter(r => r.correction_status === 'action_required' || r.correction_status === 'corrected' || (Number(r.findings_count) || 0) > 0)
+    .slice(0, 12)
+    .map(r => {
+      const obs = (r.observaciones || '').trim().slice(0, 100)
+      return `- [${r.inspection_date} ${r.shift || ''}] ${r.storeDisplay} (${r.inspectorDisplay}): ${r.overall_score ?? 'N/A'}% | corr=${r.correction_status || 'none'} | findings=${r.findings_count || 0} (fail:${r.failed_items_count || 0}, partial:${r.partial_items_count || 0})${obs ? ` | obs: "${obs}"` : ''}`
+    })
+
+  const header =
+    `Inspections ${startDate} to ${endDate}:\n` +
+    `Total: ${rows.length} | Avg Score: ${avg !== null ? `${avg}%` : 'N/A'} | Below 87%: ${below87} | Pending: ${pending} | Approved: ${approved}\n` +
+    `Findings: ${totalFindings} (Failed: ${totalFailed}, Partial: ${totalPartial}) | Corrections -> Action Required: ${actionRequired}, Corrected (Pending Verify): ${correctedPending}, Verified: ${verified}`
+
+  return (
+    `${header}\n\nBy Inspector:\n${supLines.join('\n')}` +
+    (openCorrections.length ? `\n\nRecent Findings / Corrections:\n${openCorrections.join('\n')}` : '')
+  )
 }
 
 // ── 5. Discounts ──
@@ -2034,15 +2116,56 @@ async function queryViolationsBudgets(args: any): Promise<string> {
     }
   }
 
-  // Inspection comments
+  // Inspection comments + real supervisor inspection findings/observations (LA 6:00 AM business-day window)
   if (dt === 'all' || dt === 'inspection_comments') {
-    const { data } = await supabaseAdmin.from('inspection_comments')
+    const startIso = String(args.start_date || '').trim()
+    const endIso = String(args.end_date || '').trim()
+    const windowStartIso = isValidIsoDate(startIso)
+      ? new Date(getBusinessDayStartMs(`${startIso}T20:00:00Z`)).toISOString()
+      : `${startIso}T14:00:00.000Z`
+    const windowEndIso = isValidIsoDate(endIso)
+      ? new Date(getBusinessDayStartMs(`${addDaysIso(endIso, 1)}T20:00:00Z`)).toISOString()
+      : `${endIso}T23:59:59.999Z`
+
+    const { data: commentsData } = await supabaseAdmin
+      .from('inspection_comments')
       .select('id, inspection_id, user_name, user_role, content, created_at')
-      .gte('created_at', args.start_date).lte('created_at', args.end_date + 'T23:59:59')
-      .order('created_at', { ascending: false }).limit(50)
-    if (data?.length) {
-      const lines = data.map(c => `[${c.created_at?.slice(0, 10)}] ${c.user_name} (${c.user_role}): ${(c.content || '').slice(0, 120)}`)
-      parts.push(`Inspection Comments (${data.length}):\n${lines.join('\n')}`)
+      .gte('created_at', windowStartIso)
+      .lt('created_at', windowEndIso)
+      .order('created_at', { ascending: false })
+      .limit(50)
+
+    if (commentsData?.length) {
+      const lines = commentsData.map(
+        c => `[${c.created_at?.slice(0, 10)}] ${c.user_name} (${c.user_role}): ${(c.content || '').slice(0, 120)}`
+      )
+      parts.push(`Inspection Comments (${commentsData.length}):\n${lines.join('\n')}`)
+    }
+
+    let inspQuery = supabaseAdmin
+      .from('supervisor_inspections')
+      .select('id, store_id, supervisor_name, inspection_date, overall_score, findings_count, failed_items_count, partial_items_count, correction_status, observaciones')
+      .gte('inspection_date', startIso)
+      .lte('inspection_date', endIso)
+      .order('inspection_date', { ascending: false })
+      .limit(50)
+
+    if (args.store_name) {
+      const storeIds = await getStoreIdsByName(args.store_name)
+      if (storeIds.length) inspQuery = inspQuery.in('store_id', storeIds)
+    }
+
+    const { data: inspRows } = await inspQuery
+    const notable = (inspRows || []).filter(
+      r => (Number(r.findings_count) || 0) > 0 || (r.observaciones && r.observaciones.trim().length > 0) || r.correction_status === 'action_required' || r.correction_status === 'corrected'
+    )
+    if (notable.length > 0) {
+      const findingLines = notable.slice(0, 25).map(r => {
+        const st = formatStoreDisplayName(idToName[r.store_id] || '') || idToName[r.store_id] || '?'
+        const obs = (r.observaciones || '').trim().slice(0, 120)
+        return `[${r.inspection_date}] ${st} (${r.supervisor_name || '?'}) — ${r.overall_score ?? 'N/A'}% | findings=${r.findings_count || 0} | corr=${r.correction_status || 'none'}${obs ? ` | "${obs}"` : ''}`
+      })
+      parts.push(`Supervisor Inspection Findings & Observations (${notable.length}):\n${findingLines.join('\n')}`)
     }
   }
 

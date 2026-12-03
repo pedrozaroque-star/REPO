@@ -9,14 +9,17 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
-import { getSupabaseAdminClient } from '@/lib/supabase'
+import { supabaseAdmin } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 export async function GET(req: NextRequest) {
   const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
   if (!auth.authorized) return auth.response!
 
   try {
-    const supabase = await getSupabaseAdminClient()
+    const supabase = supabaseAdmin
     const userRole = String(auth.user?.role || auth.user?.user_role || '').toLowerCase()
     const isAdminOrCron = !auth.user || userRole === 'admin' || userRole === 'administrador'
 

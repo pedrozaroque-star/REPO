@@ -1,7 +1,19 @@
+/**
+ * @module lib/supervisorQuestions
+ * @deprecated Catálogo estático legacy de 7 secciones / 25 ítems de inspección de supervisor.
+ *   La fuente oficial activa vive en Supabase (`templates` / `template_sections` / `template_questions`
+ *   con código `supervisor_inspection_v1`, 8 secciones) consumida vía `hooks/useDynamicChecklist.ts`.
+ * @description Referencia histórica de preguntas de supervisión de Tacos Gavilan conservada solo por
+ *   compatibilidad con scripts o registros antiguos.
+ * @businessRules
+ * - NO usar para crear nuevas inspecciones ni calcular calificaciones en producción.
+ * @dataFlow
+ * - Sin importaciones activas en la aplicación; las traducciones activas residen en `lib/supervisor-translations.ts`.
+ * @notes
+ * - Marcado como `@deprecated` tras la auditoría del módulo `/inspecciones` (2026-12-03).
+ */
 
-// Preguntas de Inspección de Supervisor
-// Secciones: Servicio, Carnes, Alimentos, Tortillas, Limpieza, Bitácoras, Aseo
-
+/** @deprecated Usar `useDynamicChecklist('supervisor_inspection_v1')` como fuente oficial de preguntas. */
 export const SUPERVISOR_QUESTIONS = {
     servicio: {
         label: '🤝 Servicio al Cliente', color: 'blue', hint: 'Amabilidad, cortesía, rapidez',
@@ -33,7 +45,7 @@ export const SUPERVISOR_QUESTIONS = {
     }
 } as const
 
-// Helper para obtener texto de pregunta de supervisor (si fuera necesario por key)
+/** @deprecated Usar `useDynamicChecklist('supervisor_inspection_v1')` o `lib/inspection-helpers.ts`. */
 export function getSupervisorQuestionText(sectionKey: string, itemIdx: number): string {
     const section = (SUPERVISOR_QUESTIONS as any)[sectionKey]
     if (!section) return `Sección ${sectionKey}`

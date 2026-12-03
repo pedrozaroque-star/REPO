@@ -36,6 +36,7 @@ import { getSupabaseAdminClient, formatStoreName } from '@/lib/supabase'
 import { isInvalidFoodCostCacheRow, resolveCachedFoodCostDollars } from '@/lib/inventory/food-cost-sales-resolver'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 interface StoreDirectoryRow {
   id: number
@@ -43,6 +44,7 @@ interface StoreDirectoryRow {
   name: string
   external_id: string | null
   is_active: boolean | null
+  supervisor_id: number | null
 }
 
 interface SalesCacheRow {
@@ -88,8 +90,9 @@ async function getActiveStoresDirectory(): Promise<StoreDirectoryRow[]> {
   const supabase = await getSupabaseAdminClient()
   const { data, error } = await supabase
     .from('stores')
-    .select('id, code, name, external_id, is_active')
+    .select('id, code, name, external_id, is_active, supervisor_id')
     .eq('is_active', true)
+    .neq('id', 99)
     .order('id', { ascending: true })
 
   if (error || !Array.isArray(data)) {
@@ -102,6 +105,7 @@ async function getActiveStoresDirectory(): Promise<StoreDirectoryRow[]> {
     name: formatStoreName(String(raw.name || '')) || `Sucursal #${String(raw.id)}`,
     external_id: raw.external_id ? String(raw.external_id).trim() : null,
     is_active: raw.is_active !== false,
+    supervisor_id: raw.supervisor_id !== null && raw.supervisor_id !== undefined ? Number(raw.supervisor_id) : null,
   }))
 
   cachedActiveStores = parsed
@@ -227,10 +231,37 @@ async function resolveUserStoreScope(
   externalStoreIds: string[]
   storeScopeLabel: string
 }> {
-  const isGlobalRole =
-    normalizedRole === 'admin' || normalizedRole === 'supervisor' || normalizedRole === 'auditor'
+  const isGlobalRole = normalizedRole === 'admin' || normalizedRole === 'auditor'
 
   if (isGlobalRole) {
+    return {
+      isAllStores: true,
+      numericStoreIds: activeStores.map((s) => s.id),
+      externalStoreIds: activeStores
+        .map((s) => s.external_id)
+        .filter((ext): ext is string => Boolean(ext)),
+      storeScopeLabel: `Tacos Gavilan (${activeStores.length})`,
+    }
+  }
+
+  // Supervisores: acotar a las sucursales asignadas dinámicamente vía stores.supervisor_id
+  if (normalizedRole === 'supervisor') {
+    const numericUid = Number(user.id)
+    const assigned = Number.isFinite(numericUid) && numericUid > 0
+      ? activeStores.filter((s) => s.supervisor_id === numericUid)
+      : []
+
+    if (assigned.length > 0) {
+      return {
+        isAllStores: false,
+        numericStoreIds: assigned.map((s) => s.id),
+        externalStoreIds: assigned
+          .map((s) => s.external_id)
+          .filter((ext): ext is string => Boolean(ext)),
+        storeScopeLabel: `Mi Zona (${assigned.length})`,
+      }
+    }
+
     return {
       isAllStores: true,
       numericStoreIds: activeStores.map((s) => s.id),

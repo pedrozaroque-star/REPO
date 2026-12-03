@@ -16,6 +16,7 @@
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import { stripStoreNumberTokensInText } from './store-display'
+import { normalizeBusinessMinutes } from './miles-sync-engine'
 
 export interface TripRecordForPdf {
   id: string
@@ -98,11 +99,14 @@ export function generateSupervisorMileagePdf(options: SupervisorPdfOptions): Sup
     submittedByName = 'TEG Administration'
   } = options
 
-  // 1. Sort trips chronologically (by trip_date ascending, then start_time ascending)
+  // 1. Sort trips chronologically by business day (trip_date ASC, then business-day minutes 6:00 AM..5:59 AM ASC)
   const sortedTrips = [...trips].sort((a, b) => {
     if (a.trip_date !== b.trip_date) {
       return (a.trip_date || '').localeCompare(b.trip_date || '')
     }
+    const minA = normalizeBusinessMinutes(a.start_time) ?? 0
+    const minB = normalizeBusinessMinutes(b.start_time) ?? 0
+    if (minA !== minB) return minA - minB
     return (a.start_time || '').localeCompare(b.start_time || '')
   })
 

@@ -620,7 +620,7 @@ export function getOSModuleGroups(t: (key: string) => string): OSModuleGroup[] {
           iconColorClass:
             'bg-violet-500/10 text-violet-600 dark:bg-violet-500/20 dark:text-violet-400 border-violet-500/20',
           renderIcon: (size = 20) => <ClipboardList size={size} />,
-          roles: ['supervisor', 'admin', 'auditor'],
+          roles: ['admin', 'supervisor', 'regional_manager', 'manager', 'gerente', 'general_manager', 'auditor'],
         },
         {
           id: 'prep',

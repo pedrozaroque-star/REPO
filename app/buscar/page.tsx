@@ -2,280 +2,457 @@
 
 /**
  * @module app/buscar/page
- * @description Buscador global unificado de Tacos Gavilan (sucursales, usuarios, inspecciones, feedbacks y checklists).
+ * @description Buscador global unificado de Tacos Gavilan (sucursales, usuarios, inspecciones de supervisor,
+ *              feedbacks y checklists operativos) bajo estándar visual nativo SM TEG y soporte bilingüe ES/EN.
  * @businessRules
- * - Filtra resultados por coincidencia parcial en tiendas, usuarios e historial operativo usando `fetchWithAuth` (`teg_token`).
- * - Excluye columnas sensibles (`password`, `google_refresh_token`, PII de contacto) al consultar `users` y `customer_feedback`.
+ * - Protegido por `ProtectedRoute` (acceso exclusivo a personal autenticado).
+ * - Filtra realmente todos los orígenes por el término buscado (`safeQ` / `GET /api/inspections?search=...`),
+ *   respetando RBAC, alcance territorial y proyección escalar (cero `SELECT *`).
+ * - Enlaza cada inspección directamente a `/inspecciones?openId=<id>` y formatea fechas en zona horaria
+ *   `America/Los_Angeles` vía `formatInspectionDate()` sin corrimiento UTC `-1 día`.
  * @dataFlow
- * - Query param (?q=) -> `fetchWithAuth` hacia Supabase PostgREST (`stores`, `users`, `supervisor_inspections`, `customer_feedback`, `assistant_checklists`) -> UI.
+ * - Query param `?q=` -> `GET /api/inspections?search=...` + `fetchWithAuth` PostgREST (columnas explícitas) -> UI.
  * @notes
- * - Endurecido con `fetchWithAuth` y proyección explícita de columnas seguras en `/rest/v1/users` y `/rest/v1/customer_feedback`.
+ * - [2026-12-03] Corregido bug crítico donde `supervisor_inspections`, `customer_feedback` y `assistant_checklists`
+ *   ignoraban el término buscado, usaban `SELECT *` y sufrían bug UTC `-1 día` en `toLocaleDateString()`.
  */
 
-import { useState, useEffect } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
+import {
+  CheckSquare,
+  ClipboardCheck,
+  MessageSquare,
+  Search,
+  Store,
+  Users,
+} from 'lucide-react'
+import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { fetchWithAuth, formatStoreName } from '@/lib/supabase'
 import { sortStoresAlphabetically } from '@/lib/store-display'
+import { formatInspectionDate, getInspectionScoreStyles } from '@/lib/inspection-helpers'
+import { useLanguage } from '@/lib/i18n'
 
-export default function BuscarPage() {
+interface SearchResultsState {
+  stores: any[]
+  users: any[]
+  inspections: any[]
+  feedbacks: any[]
+  checklists: any[]
+}
+
+function buildApiAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (typeof window !== 'undefined') {
+    const token = window.localStorage.getItem('teg_token')
+    if (token) headers['Authorization'] = `Bearer ${token}`
+  }
+  return headers
+}
+
+function BuscarContent() {
   const searchParams = useSearchParams()
   const initialQuery = searchParams.get('q') || ''
+  const { language } = useLanguage()
+  const isEn = language === 'en'
 
   const [query, setQuery] = useState(initialQuery)
-  const [results, setResults] = useState<any>({
+  const [results, setResults] = useState<SearchResultsState>({
     stores: [],
     users: [],
     inspections: [],
     feedbacks: [],
-    checklists: []
+    checklists: [],
   })
   const [loading, setLoading] = useState(false)
   const [searched, setSearched] = useState(false)
-  const [mounted, setMounted] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
-  useEffect(() => {
-    setMounted(true)
-    if (initialQuery) handleSearch()
-  }, [])
+  const handleSearch = useCallback(async (overrideQuery?: string) => {
+    const rawTerm = (overrideQuery !== undefined ? overrideQuery : query).trim()
+    if (!rawTerm) return
 
-  if (!mounted) return null
-
-  const handleSearch = async () => {
-    if (!query.trim()) return
+    if (abortRef.current) abortRef.current.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
 
     setLoading(true)
     setSearched(true)
+    setErrorMsg(null)
 
     try {
       const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-      const safeQ = encodeURIComponent(query.trim().replace(/[(),*]/g, ''))
+      const safeQ = encodeURIComponent(rawTerm.replace(/[(),*]/g, ''))
 
-      // Buscar en tiendas
-      const storesRes = await fetchWithAuth(
-        `${url}/rest/v1/stores?or=(name.ilike.*${safeQ}*,city.ilike.*${safeQ}*,code.ilike.*${safeQ}*)&limit=10`
+      // 1. Buscar en tiendas (columnas escalares explícitas, sin SELECT *)
+      const storesPromise = fetchWithAuth(
+        `${url}/rest/v1/stores?select=id,name,address,city,code&is_active=eq.true&or=(name.ilike.*${safeQ}*,city.ilike.*${safeQ}*,code.ilike.*${safeQ}*)&limit=10`,
+        { signal: controller.signal }
       )
-      const stores = await storesRes.json()
+        .then((r) => (r.ok ? r.json() : []))
+        .catch(() => [])
 
-      // Buscar en usuarios (columnas explícitas seguras)
-      const usersRes = await fetchWithAuth(
-        `${url}/rest/v1/users?select=id,full_name,email,role,store_id,store_scope,is_active,created_at&or=(full_name.ilike.*${safeQ}*,email.ilike.*${safeQ}*)&limit=10`
+      // 2. Buscar en usuarios (columnas explícitas seguras)
+      const usersPromise = fetchWithAuth(
+        `${url}/rest/v1/users?select=id,full_name,email,role,store_id,store_scope,is_active&or=(full_name.ilike.*${safeQ}*,email.ilike.*${safeQ}*)&limit=10`,
+        { signal: controller.signal }
       )
-      const users = await usersRes.json()
+        .then((r) => (r.ok ? r.json() : []))
+        .catch(() => [])
 
-      // Buscar en inspecciones
-      const inspRes = await fetchWithAuth(
-        `${url}/rest/v1/supervisor_inspections?select=*,stores(name),users(full_name)&limit=10`
+      // 3. Buscar en inspecciones vía endpoint autenticado (RBAC + alcance + filtro real + sin SELECT *)
+      const inspPromise = fetch(
+        `/api/inspections?search=${encodeURIComponent(rawTerm)}&scope=all&page=1&pageSize=10`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: buildApiAuthHeaders(),
+          signal: controller.signal,
+        }
       )
-      const inspections = await inspRes.json()
+        .then((r) => (r.ok ? r.json() : { items: [] }))
+        .then((d) => (Array.isArray(d?.items) ? d.items : []))
+        .catch(() => [])
 
-      // Buscar en feedbacks (columnas no sensibles)
-      const feedbacksRes = await fetchWithAuth(
-        `${url}/rest/v1/customer_feedback?select=id,store_id,submission_date,customer_name,service_rating,speed_rating,food_quality_rating,cleanliness_rating,nps_score,nps_category,comments,stores(name)&limit=10`
+      // 4. Buscar en feedbacks (columnas no sensibles + filtro real por cliente/comentarios)
+      const feedbacksPromise = fetchWithAuth(
+        `${url}/rest/v1/customer_feedback?select=id,store_id,submission_date,customer_name,nps_score,comments,stores(name)&or=(customer_name.ilike.*${safeQ}*,comments.ilike.*${safeQ}*)&order=submission_date.desc&limit=10`,
+        { signal: controller.signal }
       )
-      const feedbacks = await feedbacksRes.json()
+        .then((r) => (r.ok ? r.json() : []))
+        .catch(() => [])
 
-      // Buscar en checklists
-      const checklistsRes = await fetchWithAuth(
-        `${url}/rest/v1/assistant_checklists?select=*,stores(name)&limit=10`
+      // 5. Buscar en checklists (columnas escalares explícitas + filtro por tipo/turno)
+      const checklistsPromise = fetchWithAuth(
+        `${url}/rest/v1/assistant_checklists?select=id,store_id,checklist_type,shift,submission_date,stores(name)&or=(checklist_type.ilike.*${safeQ}*,shift.ilike.*${safeQ}*)&order=submission_date.desc&limit=10`,
+        { signal: controller.signal }
       )
-      const checklists = await checklistsRes.json()
+        .then((r) => (r.ok ? r.json() : []))
+        .catch(() => [])
+
+      const [stores, users, inspections, feedbacks, checklists] = await Promise.all([
+        storesPromise,
+        usersPromise,
+        inspPromise,
+        feedbacksPromise,
+        checklistsPromise,
+      ])
+
+      if (controller.signal.aborted) return
 
       setResults({
         stores: sortStoresAlphabetically(Array.isArray(stores) ? stores : []),
         users: Array.isArray(users) ? users : [],
         inspections: Array.isArray(inspections) ? inspections : [],
         feedbacks: Array.isArray(feedbacks) ? feedbacks : [],
-        checklists: Array.isArray(checklists) ? checklists : []
+        checklists: Array.isArray(checklists) ? checklists : [],
       })
-    } catch (err) {
-      console.error('Error:', err)
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return
+      console.error('Global search error:', err)
+      setErrorMsg(
+        isEn
+          ? 'Could not complete the search. Please try again.'
+          : 'No se pudo completar la búsqueda. Intenta nuevamente.'
+      )
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoading(false)
+      }
     }
+  }, [query, isEn])
 
-    setLoading(false)
-  }
+  useEffect(() => {
+    if (initialQuery.trim()) {
+      handleSearch(initialQuery)
+    }
+    return () => {
+      if (abortRef.current) abortRef.current.abort()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
-  const totalResults = results.stores.length + results.users.length +
-    results.inspections.length + results.feedbacks.length +
+  const totalResults =
+    results.stores.length +
+    results.users.length +
+    results.inspections.length +
+    results.feedbacks.length +
     results.checklists.length
 
   return (
-    <div className="flex min-h-screen bg-transparent dark:bg-neutral-900 pb-20 font-sans relative overflow-hidden">
-      <div className="absolute inset-0 opacity-10 dark:opacity-40 pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/cubes.png')]"></div>
-
-      <main className="flex-1 p-8">
-        <div className="max-w-5xl mx-auto">
-          <div className="mb-8">
-            <h1 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight leading-none italic uppercase">Búsqueda Global</h1>
-            <p className="text-gray-400 dark:text-slate-500 mt-2 font-bold uppercase tracking-widest text-[10px]">Busca en todas las secciones del sistema</p>
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-24 font-sans overflow-x-clip">
+      <main className="max-w-5xl mx-auto px-3 sm:px-6 py-6 space-y-6">
+        {/* Cabecera limpia SM TEG */}
+        <div className="flex items-start gap-3.5 border-b border-slate-200 dark:border-slate-800 pb-5">
+          <span className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shadow-2xs shrink-0 mt-0.5">
+            <Search className="w-5 h-5" />
+          </span>
+          <div>
+            <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {isEn ? 'Global Search' : 'Búsqueda Global'}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+              {isEn
+                ? 'Search across Tacos Gavilan branches, team members, supervisor inspections, feedback, and checklists.'
+                : 'Busca en sucursales, usuarios, inspecciones de supervisores, comentarios y checklists de Tacos Gavilan.'}
+            </p>
           </div>
+        </div>
 
-          {/* Search Bar */}
-          <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm rounded-[2rem] shadow-xl dark:shadow-none p-6 mb-12 border border-gray-100 dark:border-slate-800">
-            <div className="flex flex-col md:flex-row gap-4">
+        {/* Barra de búsqueda blanca SM TEG */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs">
+          <div className="flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
-                placeholder="Tiendas, usuarios, inspecciones..."
-                className="flex-1 p-4 bg-gray-50 dark:bg-slate-800/50 border-gray-200 dark:border-slate-700 rounded-2xl outline-none focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-900/40 text-gray-900 dark:text-white font-bold transition-all"
+                placeholder={
+                  isEn
+                    ? 'Branches, users, inspections, notes...'
+                    : 'Sucursales, usuarios, inspecciones, notas...'
+                }
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
               />
-              <button
-                onClick={handleSearch}
-                disabled={loading}
-                className="bg-gray-900 dark:bg-indigo-600 hover:bg-black dark:hover:bg-indigo-700 text-white px-8 py-4 rounded-2xl font-black uppercase tracking-widest text-xs transition-all shadow-lg active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {loading ? <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" /> : <span>🔍 Buscar</span>}
-              </button>
             </div>
-          </div>
-
-          {/* Results */}
-          {searched && !loading && (
-            <div className="space-y-6">
-              {totalResults === 0 ? (
-                <div className="text-center py-12 bg-white dark:bg-slate-900 rounded-3xl shadow-sm border border-gray-100 dark:border-slate-800">
-                  <div className="text-6xl mb-4">🔍</div>
-                  <p className="text-gray-600 dark:text-slate-400 font-bold">No results found for "{query}"</p>
-                </div>
+            <button
+              type="button"
+              onClick={() => handleSearch()}
+              disabled={loading || !query.trim()}
+              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-bold shadow-sm transition-colors cursor-pointer"
+            >
+              {loading ? (
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
               ) : (
                 <>
-                  <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm p-6 border border-gray-100 dark:border-slate-800">
-                    <p className="text-gray-900 dark:text-white font-bold">
-                      Se encontraron <span className="text-red-600 dark:text-red-400">{totalResults}</span> resultados
-                    </p>
-                  </div>
-
-                  {/* Tiendas */}
-                  {results.stores.length > 0 && (
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-sm p-6 border border-gray-100 dark:border-slate-800">
-                      <h2 className="text-xl font-black text-gray-900 dark:text-white mb-4 uppercase tracking-tight">
-                        🏪 Tiendas ({results.stores.length})
-                      </h2>
-                      <div className="space-y-3">
-                        {results.stores.map((store: any) => (
-                          <Link
-                            key={store.id}
-                            href="/tiendas"
-                            className="block p-4 bg-gray-50 dark:bg-slate-800/50 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-2xl border border-transparent dark:border-slate-700/50 transition-all group"
-                          >
-                            <p className="font-bold text-gray-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">{formatStoreName(store.name)}</p>
-                            <p className="text-sm text-gray-500 dark:text-slate-400 font-medium">{store.address}, {store.city}</p>
-                          </Link>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Usuarios */}
-                  {results.users.length > 0 && (
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-sm p-6 border border-gray-100 dark:border-slate-800">
-                      <h2 className="text-xl font-black text-gray-900 dark:text-white mb-4 uppercase tracking-tight">
-                        👥 Usuarios ({results.users.length})
-                      </h2>
-                      <div className="space-y-3">
-                        {results.users.map((user: any) => (
-                          <Link
-                            key={user.id}
-                            href="/usuarios"
-                            className="block p-4 bg-gray-50 dark:bg-slate-800/50 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-2xl border border-transparent dark:border-slate-700/50 transition-all group"
-                          >
-                            <p className="font-bold text-gray-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">{user.full_name}</p>
-                            <p className="text-sm text-gray-500 dark:text-slate-400 font-medium">{user.email} • {user.role}</p>
-                          </Link>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Inspecciones */}
-                  {results.inspections.length > 0 && (
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-sm p-6 border border-gray-100 dark:border-slate-800">
-                      <h2 className="text-xl font-black text-gray-900 dark:text-white mb-4 uppercase tracking-tight">
-                        📋 Inspecciones ({results.inspections.length})
-                      </h2>
-                      <div className="space-y-3">
-                        {results.inspections.map((insp: any) => (
-                          <Link
-                            key={insp.id}
-                            href="/inspecciones"
-                            className="block p-4 bg-gray-50 dark:bg-slate-800/50 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-2xl border border-transparent dark:border-slate-700/50 transition-all group"
-                          >
-                            <p className="font-bold text-gray-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
-                              {formatStoreName(insp.stores?.name)} - {insp.overall_score}%
-                            </p>
-                            <p className="text-sm text-gray-500 dark:text-slate-400 font-medium">
-                              {new Date(insp.inspection_date).toLocaleDateString('es-MX')} • {insp.users?.full_name}
-                            </p>
-                          </Link>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Feedbacks */}
-                  {results.feedbacks.length > 0 && (
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-sm p-6 border border-gray-100 dark:border-slate-800">
-                      <h2 className="text-xl font-black text-gray-900 dark:text-white mb-4 uppercase tracking-tight">
-                        💬 Feedbacks ({results.feedbacks.length})
-                      </h2>
-                      <div className="space-y-3">
-                        {results.feedbacks.map((fb: any) => (
-                          <Link
-                            key={fb.id}
-                            href="/feedback"
-                            className="block p-4 bg-gray-50 dark:bg-slate-800/50 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-2xl border border-transparent dark:border-slate-700/50 transition-all group"
-                          >
-                            <p className="font-bold text-gray-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
-                              {formatStoreName(fb.stores?.name)} - NPS: {fb.nps_score}
-                            </p>
-                            <p className="text-sm text-gray-500 dark:text-slate-400 font-medium">
-                              {new Date(fb.submission_date).toLocaleDateString('es-MX')}
-                            </p>
-                          </Link>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Checklists */}
-                  {results.checklists.length > 0 && (
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-sm p-6 border border-gray-100 dark:border-slate-800">
-                      <h2 className="text-xl font-black text-gray-900 dark:text-white mb-4 uppercase tracking-tight">
-                        ✅ Checklists ({results.checklists.length})
-                      </h2>
-                      <div className="space-y-3">
-                        {results.checklists.map((check: any) => (
-                          <Link
-                            key={check.id}
-                            href="/checklists"
-                            className="block p-4 bg-gray-50 dark:bg-slate-800/50 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-2xl border border-transparent dark:border-slate-700/50 transition-all group"
-                          >
-                            <p className="font-bold text-gray-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
-                              {formatStoreName(check.stores?.name)} - {check.checklist_type}
-                            </p>
-                            <p className="text-sm text-gray-500 dark:text-slate-400 font-medium">
-                              {new Date(check.submission_date).toLocaleDateString('es-MX')} • {check.shift}
-                            </p>
-                          </Link>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                  <Search className="w-4 h-4" />
+                  <span>{isEn ? 'Search' : 'Buscar'}</span>
                 </>
               )}
-            </div>
-          )}
-
-          {!searched && (
-            <div className="text-center py-20 bg-white dark:bg-slate-900 rounded-[2rem] shadow-sm border border-gray-100 dark:border-slate-800">
-              <div className="text-6xl mb-6 grayscale group-hover:grayscale-0 transition-all">🔎</div>
-              <p className="text-gray-400 dark:text-slate-500 font-bold uppercase tracking-widest text-xs">Escribe algo para comenzar a buscar</p>
-            </div>
-          )}
+            </button>
+          </div>
         </div>
+
+        {errorMsg && (
+          <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl text-sm font-semibold">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Resultados */}
+        {searched && !loading && (
+          <div className="space-y-5">
+            {totalResults === 0 ? (
+              <div className="text-center py-14 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs px-4">
+                <Search className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
+                <p className="text-slate-700 dark:text-slate-300 font-semibold text-sm">
+                  {isEn
+                    ? `No results found for "${query.trim()}"`
+                    : `No se encontraron resultados para "${query.trim()}"`}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="bg-white dark:bg-slate-900 rounded-xl px-4 py-3 border border-slate-200 dark:border-slate-800 shadow-2xs">
+                  <p className="text-sm text-slate-700 dark:text-slate-300 font-semibold">
+                    {isEn ? (
+                      <>
+                        Found <span className="text-red-600 dark:text-red-400 font-bold">{totalResults}</span> results
+                      </>
+                    ) : (
+                      <>
+                        Se encontraron <span className="text-red-600 dark:text-red-400 font-bold">{totalResults}</span> resultados
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                {/* Inspecciones */}
+                {results.inspections.length > 0 && (
+                  <section className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-2xs">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3.5 flex items-center gap-2">
+                      <ClipboardCheck className="w-4 h-4 text-red-600 dark:text-red-400" />
+                      <span>
+                        {isEn ? 'Supervisor Inspections' : 'Inspecciones de Supervisor'} ({results.inspections.length})
+                      </span>
+                    </h2>
+                    <div className="space-y-2.5">
+                      {results.inspections.map((insp: any) => {
+                        const scoreStyle = getInspectionScoreStyles(insp.overall_score)
+                        return (
+                          <Link
+                            key={insp.id}
+                            href={`/inspecciones?openId=${insp.id}`}
+                            className="flex items-center justify-between gap-3 p-3.5 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 transition-colors group"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors truncate">
+                                {formatStoreName(insp.store_name)}
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                {formatInspectionDate(insp.inspection_date, language)}
+                                {insp.shift ? ` • ${insp.shift}` : ''}
+                                {insp.supervisor_display_name || insp.supervisor_name
+                                  ? ` • ${insp.supervisor_display_name || insp.supervisor_name}`
+                                  : ''}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 px-2.5 py-1 rounded-lg border text-xs font-bold tabular-nums ${scoreStyle.badgeClass}`}
+                            >
+                              {insp.overall_score !== null && insp.overall_score !== undefined
+                                ? `${insp.overall_score}%`
+                                : 'N/A'}
+                            </span>
+                          </Link>
+                        )
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {/* Sucursales */}
+                {results.stores.length > 0 && (
+                  <section className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-2xs">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3.5 flex items-center gap-2">
+                      <Store className="w-4 h-4 text-red-600 dark:text-red-400" />
+                      <span>
+                        {isEn ? 'Branches' : 'Sucursales'} ({results.stores.length})
+                      </span>
+                    </h2>
+                    <div className="space-y-2.5">
+                      {results.stores.map((store: any) => (
+                        <Link
+                          key={store.id}
+                          href="/tiendas"
+                          className="block p-3.5 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 transition-colors group"
+                        >
+                          <p className="font-bold text-slate-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
+                            {formatStoreName(store.name)}
+                          </p>
+                          {(store.address || store.city) && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              {[store.address, store.city].filter(Boolean).join(', ')}
+                            </p>
+                          )}
+                        </Link>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* Usuarios */}
+                {results.users.length > 0 && (
+                  <section className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-2xs">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3.5 flex items-center gap-2">
+                      <Users className="w-4 h-4 text-red-600 dark:text-red-400" />
+                      <span>
+                        {isEn ? 'Users' : 'Usuarios'} ({results.users.length})
+                      </span>
+                    </h2>
+                    <div className="space-y-2.5">
+                      {results.users.map((u: any) => (
+                        <Link
+                          key={u.id}
+                          href="/usuarios"
+                          className="block p-3.5 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 transition-colors group"
+                        >
+                          <p className="font-bold text-slate-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
+                            {u.full_name}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {u.email} • {u.role}
+                          </p>
+                        </Link>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* Feedbacks */}
+                {results.feedbacks.length > 0 && (
+                  <section className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-2xs">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3.5 flex items-center gap-2">
+                      <MessageSquare className="w-4 h-4 text-red-600 dark:text-red-400" />
+                      <span>
+                        {isEn ? 'Customer Feedback' : 'Feedback de Clientes'} ({results.feedbacks.length})
+                      </span>
+                    </h2>
+                    <div className="space-y-2.5">
+                      {results.feedbacks.map((fb: any) => (
+                        <Link
+                          key={fb.id}
+                          href="/feedback"
+                          className="block p-3.5 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 transition-colors group"
+                        >
+                          <p className="font-bold text-slate-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
+                            {formatStoreName(fb.stores?.name)} — NPS: {fb.nps_score ?? '—'}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {formatInspectionDate(fb.submission_date, language)}
+                            {fb.customer_name ? ` • ${fb.customer_name}` : ''}
+                          </p>
+                        </Link>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* Checklists */}
+                {results.checklists.length > 0 && (
+                  <section className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-2xs">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3.5 flex items-center gap-2">
+                      <CheckSquare className="w-4 h-4 text-red-600 dark:text-red-400" />
+                      <span>Checklists ({results.checklists.length})</span>
+                    </h2>
+                    <div className="space-y-2.5">
+                      {results.checklists.map((check: any) => (
+                        <Link
+                          key={check.id}
+                          href="/checklists"
+                          className="block p-3.5 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 transition-colors group"
+                        >
+                          <p className="font-bold text-slate-900 dark:text-white group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
+                            {formatStoreName(check.stores?.name)} — {check.checklist_type}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {formatInspectionDate(check.submission_date, language)}
+                            {check.shift ? ` • ${check.shift}` : ''}
+                          </p>
+                        </Link>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {!searched && (
+          <div className="text-center py-16 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs px-4">
+            <Search className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
+            <p className="text-slate-500 dark:text-slate-400 font-semibold text-sm">
+              {isEn ? 'Type a keyword to start searching.' : 'Escribe un término para comenzar a buscar.'}
+            </p>
+          </div>
+        )}
       </main>
     </div>
+  )
+}
+
+export default function BuscarPage() {
+  return (
+    <ProtectedRoute>
+      <Suspense fallback={<SurpriseLoader />}>
+        <BuscarContent />
+      </Suspense>
+    </ProtectedRoute>
   )
 }

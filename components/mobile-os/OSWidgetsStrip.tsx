@@ -670,21 +670,29 @@ export function OSGaugesWidget({ summary, onNavigateModule }: OSGaugesWidgetProp
         {
           id: 'ops_primary',
           label:
-            role === 'supervisor' || role === 'admin'
+            role === 'supervisor' || role === 'admin' || role === 'auditor'
               ? t('mobile_os.widget_inspections')
               : t('mobile_os.widget_staff_checklists'),
           displayValue: String(
-            role === 'supervisor' || role === 'admin' ? inspections : staffChecklists
+            role === 'supervisor' || role === 'admin' || role === 'auditor'
+              ? inspections
+              : staffChecklists
           ),
           progress:
-            (role === 'supervisor' || role === 'admin' ? inspections : staffChecklists) > 0
+            (role === 'supervisor' || role === 'admin' || role === 'auditor'
+              ? inspections
+              : staffChecklists) > 0
               ? clampRatio(
-                  role === 'supervisor' || role === 'admin' ? inspections : staffChecklists,
+                  role === 'supervisor' || role === 'admin' || role === 'auditor'
+                    ? inspections
+                    : staffChecklists,
                   8
                 )
               : 0,
           tone:
-            (role === 'supervisor' || role === 'admin' ? inspections : staffChecklists) > 0
+            (role === 'supervisor' || role === 'admin' || role === 'auditor'
+              ? inspections
+              : staffChecklists) > 0
               ? 'green'
               : 'neutral',
           href: ops?.primaryActionPath || '/checklists',

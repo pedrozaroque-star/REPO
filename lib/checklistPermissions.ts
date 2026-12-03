@@ -1,57 +1,68 @@
 /**
  * @module lib/checklistPermissions
- * @description Utilidades de permisos, cálculo de jornada laboral y formateo de fechas para checklists de Tacos Gavilan.
+ * @description Utilidades de permisos, cálculo de jornada laboral y formateo de fechas para checklists
+ *              e inspecciones de Tacos Gavilan.
  * @businessRules
- * - La jornada laboral inicia a las 6:00 AM y finaliza a las 5:59 AM del día siguiente.
+ * - La jornada laboral inicia a las 6:00 AM y finaliza a las 5:59 AM del día siguiente (`America/Los_Angeles`).
  * - El turno PM comprende desde las 5:00 PM (17:00) hasta las 5:59 AM.
  * - El turno AM comprende desde las 6:00 AM hasta las 4:59 PM (16:59).
- * - Registros realizados antes de las 6:00 AM corresponden a la jornada del día natural anterior.
- * @notes Corrección de cálculo de fecha de negocio en creación de checklists de madrugada.
+ * - Registros realizados antes de las 6:00 AM (tanto actuales como timestamps ISO `created_at`) corresponden a la jornada del día anterior.
+ * - `admin` siempre puede editar registros (incluyendo `'rechazado'`); roles no autorizados (`cajero`, `employee`, `basecamp`, etc.) quedan bloqueados en `canChangeStatus`.
+ * @dataFlow
+ * - Consumido por `app/checklists/*`, `app/checklists-manager/*`, `app/inspecciones/*`, `components/ChecklistReviewModal.tsx` y `components/checklists/ChecklistForm.tsx`.
+ * @notes
+ * - [2026-12-03] Reemplazado `new Date(toLocaleString(...))` por `Intl.DateTimeFormat.formatToParts` (DST/Safari-safe),
+ *   aplicado corte `< 6:00 AM LA` a timestamps ISO en `getSafeLADateISO`, corregido orden `admin` antes de `'rechazado'`
+ *   en `canEditChecklist`, y blindado RBAC explícito en `canChangeStatus`.
  */
+
+import { getLABusinessDateISO, getLAShift } from './inspection-helpers'
 
 // --- 1. CONFIGURACIÓN ---
 const TIMEZONE = 'America/Los_Angeles';
 
 // --- 2. HELPERS SEGUROS ---
-const isValidDate = (d: any) => {
+const isValidDate = (d: any): d is Date => {
   return d instanceof Date && !isNaN(d.getTime());
 };
 
-export const getSafeLADateISO = (dateInput: any) => {
+/**
+ * Devuelve la fecha natural de calendario (`YYYY-MM-DD`) en `America/Los_Angeles` usando `Intl.DateTimeFormat`
+ * (sin aplicar el corte de las 6:00 AM). Uso interno para margen de madrugada en edición.
+ */
+const getLACalendarDateISO = (date: Date): string => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  return `${map.year}-${map.month}-${map.day}`;
+};
+
+/**
+ * Devuelve la fecha de jornada laboral (`YYYY-MM-DD`) en `America/Los_Angeles`,
+ * aplicando el corte `< 6:00 AM` tanto para "hoy" (`null`/`undefined`) como para timestamps ISO (`created_at`).
+ * Si recibe una fecha plana `YYYY-MM-DD`, la devuelve intacta sin desplazarla.
+ */
+export const getSafeLADateISO = (dateInput: any): string => {
   try {
-    // FECHA DE HOY (AJUSTADA A JORNADA LABORAL)
-    // Si la fecha input es HOY, si es antes de las 6:00 AM cuenta como "ayer"
     if (!dateInput) {
-      const now = new Date();
-      // Convertir a hora LA
-      const laDateString = now.toLocaleString("en-US", { timeZone: TIMEZONE });
-      const laDate = new Date(laDateString);
-
-      // REGLA DE ORO: Si es antes de las 6am, restamos un día (jornada laboral 6:00 AM a 5:59 AM)
-      if (laDate.getHours() < 6) {
-        laDate.setDate(laDate.getDate() - 1);
-      }
-
-      // Formato YYYY-MM-DD
-      const y = laDate.getFullYear();
-      const m = String(laDate.getMonth() + 1).padStart(2, '0');
-      const d = String(laDate.getDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
+      return getLABusinessDateISO(new Date());
     }
 
-    // FECHA DEL REPORTE (Input)
-    // Si ya viene como YYYY-MM-DD, devolverlo tal cual
-    if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)) {
-      return dateInput;
+    if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
+      return dateInput.trim();
     }
 
-    const date = new Date(dateInput);
+    const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
     if (!isValidDate(date)) return 'Invalid Date';
 
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: TIMEZONE,
-      year: 'numeric', month: '2-digit', day: '2-digit'
-    }).format(date);
+    return getLABusinessDateISO(date);
   } catch (e) {
     console.error('Error calculando fecha:', e);
     return 'Error';
@@ -59,7 +70,7 @@ export const getSafeLADateISO = (dateInput: any) => {
 };
 
 /**
- * Devuelve la fecha de la jornada laboral actual en formato ISO (YYYY-MM-DD) respetando la zona horaria de Los Angeles
+ * Devuelve la fecha de la jornada laboral en formato ISO (`YYYY-MM-DD`) respetando `America/Los_Angeles`
  * y el corte de las 6:00 AM.
  */
 export const getBusinessDateISO = (dateInput?: any): string => {
@@ -67,17 +78,13 @@ export const getBusinessDateISO = (dateInput?: any): string => {
 };
 
 /**
- * Devuelve el turno actual ('AM' o 'PM') según la hora en Los Angeles.
+ * Devuelve el turno actual (`'AM'` o `'PM'`) según la hora en `America/Los_Angeles` (DST/Safari-safe).
  * PM = 5:00 PM (17:00) a 5:59 AM
  * AM = 6:00 AM a 4:59 PM (16:59)
  */
 export const getCurrentShift = (dateInput?: any): 'AM' | 'PM' => {
   try {
-    const now = dateInput ? new Date(dateInput) : new Date();
-    const laDateString = now.toLocaleString("en-US", { timeZone: TIMEZONE });
-    const laDate = new Date(laDateString);
-    const hours = laDate.getHours();
-    return (hours >= 17 || hours < 6) ? 'PM' : 'AM';
+    return getLAShift(dateInput || new Date());
   } catch {
     return 'AM';
   }
@@ -87,27 +94,28 @@ export const getCurrentShift = (dateInput?: any): 'AM' | 'PM' => {
 export const formatDateLA = (dateString: any) => {
   if (!dateString) return 'N/A';
   try {
-    const date = new Date(dateString);
-    if (!isValidDate(date)) return 'Fecha Inválida';
-
-    // [FIX] Si viene solo YYYY-MM-DD, asumimos que YA ES la fecha correcta y evitamos conversión de zonas que reste un día
-    if (typeof dateString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
-      const [y, m, d] = dateString.split('-');
-      // Creamos fecha local a mediodía para evitar cualquier borde de mes/día
-      const localDate = new Date(parseInt(y), parseInt(m) - 1, parseInt(d), 12, 0, 0);
-      const mName = new Intl.DateTimeFormat('es-MX', { month: 'short' }).format(localDate).replace('.', '').toLowerCase();
-      // Format: mes-dd-aaaa (e.g., ene-19-2026)
+    if (typeof dateString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateString.trim())) {
+      const [y, m, d] = dateString.trim().split('-');
+      const utcNoon = new Date(Date.UTC(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10), 12, 0, 0));
+      const mName = new Intl.DateTimeFormat('es-MX', { timeZone: 'UTC', month: 'short' })
+        .format(utcNoon)
+        .replace('.', '')
+        .toLowerCase();
       return `${mName}-${d}-${y}`;
     }
 
-    const fmt = (opts: any) => new Intl.DateTimeFormat('es-MX', { timeZone: TIMEZONE, ...opts }).format(date);
+    const date = dateString instanceof Date ? dateString : new Date(dateString);
+    if (!isValidDate(date)) return 'Fecha Inválida';
+
+    const fmt = (opts: Intl.DateTimeFormatOptions) =>
+      new Intl.DateTimeFormat('es-MX', { timeZone: TIMEZONE, ...opts }).format(date);
 
     const m = fmt({ month: 'short' }).replace('.', '').toLowerCase();
     const d = fmt({ day: '2-digit' });
     const y = fmt({ year: 'numeric' });
 
     return `${m}-${d}-${y}`;
-  } catch (e) {
+  } catch {
     return 'Error Fecha';
   }
 };
@@ -115,24 +123,40 @@ export const formatDateLA = (dateString: any) => {
 export const formatTimeLA = (dateString: any) => {
   if (!dateString) return '--:--';
   try {
-    // Forzar siempre el formateo si es una fecha válida
-    const date = new Date(dateString);
+    const date = dateString instanceof Date ? dateString : new Date(dateString);
     if (!isValidDate(date)) return '--:--';
     return new Intl.DateTimeFormat('es-MX', {
       timeZone: TIMEZONE,
-      hour: '2-digit', minute: '2-digit', hour12: true
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
     }).format(date);
-  } catch { return '--:--' }
+  } catch {
+    return '--:--';
+  }
 };
 
 export const getStatusColor = (status: string) => {
-  switch (status?.toLowerCase()) {
-    case 'completado': case 'aprobado': case 'closed': return 'bg-green-100 text-green-800 border-green-300 dark:bg-green-900/30 dark:text-green-400 dark:border-green-800';
-    case 'revisado': return 'bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-900/30 dark:text-blue-400 dark:border-blue-800';
-    case 'pendiente': return 'bg-yellow-100 text-yellow-800 border-yellow-300 dark:bg-yellow-900/30 dark:text-yellow-400 dark:border-yellow-800';
-    case 'rechazado': case 'corregir': return 'bg-red-100 text-red-800 border-red-300 dark:bg-red-900/30 dark:text-red-400 dark:border-red-800';
-    case 'cerrado': return 'bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-900/30 dark:text-purple-400 dark:border-purple-800';
-    default: return 'bg-gray-100 text-gray-800 border-gray-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+  switch (status?.toLowerCase().trim()) {
+    case 'completado':
+    case 'aprobado':
+    case 'verified':
+    case 'auto_approved':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800';
+    case 'revisado':
+    case 'corrected':
+      return 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800';
+    case 'pendiente':
+    case 'action_required':
+      return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800';
+    case 'rechazado':
+    case 'corregir':
+      return 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800';
+    case 'cerrado':
+    case 'closed':
+      return 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+    default:
+      return 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
   }
 };
 
@@ -141,46 +165,55 @@ export const getStatusLabel = (status: string) => {
   return status.charAt(0).toUpperCase() + status.slice(1);
 };
 
-// --- 4. PERMISOS DE EDICIÓN (CON REGLA DE 5 AM) ---
+// --- 4. PERMISOS DE EDICIÓN (CON REGLA LABORAL 6:00 AM LA) ---
 export const canEditChecklist = (
   checklistDateInput: any,
   userRole: string,
   ownerId: string | number,
   currentUserId: string | number,
-  checklistStatus?: string // [NEW] Optional status parameter
+  checklistStatus?: string
 ) => {
   try {
-    const role = (userRole || '').toLowerCase();
-    const status = (checklistStatus || '').toLowerCase();
+    const role = (userRole || '').toLowerCase().trim();
+    const status = (checklistStatus || '').toLowerCase().trim();
 
-    // 0. RECHAZADO: Excepción de Regla (Puede editar sin importar fecha)
+    // 1. ADMIN: SIEMPRE puede editar (incluso si el estatus es 'rechazado')
+    if (role === 'admin' || role === 'administrador') {
+      return { canEdit: true };
+    }
+
+    // 2. RECHAZADO: Excepción de fecha para que el dueño pueda corregir
     if (status === 'rechazado') {
-      // Solo el dueño puede editarlo
       if (String(ownerId) !== String(currentUserId)) {
         return { canEdit: false, reason: 'Solo el dueño puede corregir su rechazo' };
       }
       return { canEdit: true };
     }
 
-    // 1. ADMIN: Puede editar todo
-    if (role === 'admin') return { canEdit: true };
-
-    // 2. MANAGER y SUPERVISOR: Reglas Estrictas (Solo Dueño y Fecha)
-    if (['manager', 'gerente', 'supervisor', 'asistente', 'assistant'].includes(role)) {
-
-      // A. Validar Dueño (CRÍTICO: Managers no pueden editar inspecciones de supervisores)
+    // 3. MANAGER, SUPERVISOR, REGIONAL MANAGER y ASISTENTE: Solo dueño y dentro de la jornada actual
+    if (
+      [
+        'manager',
+        'gerente',
+        'general_manager',
+        'supervisor',
+        'regional_manager',
+        'asistente',
+        'assistant',
+      ].includes(role)
+    ) {
       if (String(ownerId) !== String(currentUserId)) {
         return { canEdit: false, reason: 'Solo puedes editar tus propios registros' };
       }
 
-      // B. Validar Fecha (JORNADA LABORAL HASTA 5 AM)
-      const todayLaboral = getSafeLADateISO(null); // Fecha turnada (ej. Ayer si es < 5am)
-      const todayCalendar = getSafeLADateISO(new Date()); // Fecha real de calendario (ej. Hoy)
+      const todayLaboral = getSafeLADateISO(null);
+      const todayCalendar = getLACalendarDateISO(new Date());
       const checkDate = getSafeLADateISO(checklistDateInput);
 
-      if (checkDate === 'Error') return { canEdit: false, reason: 'Error de fecha' };
+      if (checkDate === 'Error' || checkDate === 'Invalid Date') {
+        return { canEdit: false, reason: 'Error de fecha' };
+      }
 
-      // [FIX] Permitir si es el día laboral O el día natural (para evitar bloqueos de madrugada)
       if (checkDate !== todayLaboral && checkDate !== todayCalendar) {
         return { canEdit: false, reason: `Cerrado. Solo editable durante la jornada del ${todayLaboral}` };
       }
@@ -189,7 +222,6 @@ export const canEditChecklist = (
     }
 
     return { canEdit: false, reason: 'Sin permisos' };
-
   } catch (error) {
     console.error('Error permisos:', error);
     return { canEdit: false, reason: 'Error interno' };
@@ -200,36 +232,76 @@ export const canEditChecklist = (
 export const canReviewChecklist = (
   checklistType: string,
   userRole: string,
-  currentStatus?: string
+  _currentStatus?: string
 ) => {
-  const role = (userRole || '').toLowerCase();
+  const role = (userRole || '').toLowerCase().trim();
 
-  if (role === 'admin') return { canReview: true, reviewLevel: 'admin' };
+  if (role === 'admin' || role === 'administrador' || role === 'regional_manager') {
+    return { canReview: true, reviewLevel: 'admin' };
+  }
   if (role === 'supervisor' && checklistType === 'manager') {
     return { canReview: true, reviewLevel: 'supervisor' };
   }
   return { canReview: false };
 };
 
+const ALLOWED_STATUS_CHANGER_ROLES = new Set([
+  'admin',
+  'administrador',
+  'regional_manager',
+  'supervisor',
+  'manager',
+  'gerente',
+  'general_manager',
+]);
+
 export const canChangeStatus = (
   fromStatus: string,
   toStatus: string,
   userRole: string
 ) => {
-  const role = (userRole || '').toLowerCase();
-  if (role === 'admin') return { canChange: true };
-  if (fromStatus === 'cerrado') return { canChange: false, reason: 'Ya está cerrado' };
+  const role = (userRole || '').toLowerCase().trim();
+  const from = (fromStatus || '').toLowerCase().trim();
+  const to = (toStatus || '').toLowerCase().trim();
+
+  if (role === 'admin' || role === 'administrador') {
+    return { canChange: true };
+  }
+
+  // Asistentes solo pueden cerrar un checklist propio que fue rechazado (nunca aprobar ni rechazar)
+  if (role === 'asistente' || role === 'assistant') {
+    if (from === 'rechazado' && to === 'cerrado') {
+      return { canChange: true };
+    }
+    return { canChange: false, reason: 'Sin permisos para cambiar estatus' };
+  }
+
+  // Bloquear explícitamente cualquier rol no autorizado (cajero, employee, basecamp, auditor, etc.)
+  if (!ALLOWED_STATUS_CHANGER_ROLES.has(role)) {
+    return { canChange: false, reason: 'Sin permisos para cambiar estatus' };
+  }
+
+  if (from === 'cerrado' || from === 'closed') {
+    return { canChange: false, reason: 'Ya está cerrado' };
+  }
+
   return { canChange: true };
 };
 
 export const isOverdue = (dateString: string, status: string) => {
   if (!dateString) return false;
-  if (['aprobado', 'cerrado', 'revisado'].includes((status || '').toLowerCase())) return false;
+  if (
+    ['aprobado', 'cerrado', 'closed', 'revisado', 'verified', 'auto_approved'].includes(
+      (status || '').toLowerCase().trim()
+    )
+  ) {
+    return false;
+  }
 
   const created = new Date(dateString);
+  if (!isValidDate(created)) return false;
   const now = new Date();
 
-  // Diferencia en días
   const diffTime = Math.abs(now.getTime() - created.getTime());
   const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
 

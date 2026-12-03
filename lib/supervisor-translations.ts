@@ -1,3 +1,16 @@
+/**
+ * @module lib/supervisor-translations
+ * @description Diccionario bilingüe (ES -> EN) para secciones y preguntas de inspecciones de supervisores
+ *              y checklists gerenciales de Tacos Gavilan.
+ * @businessRules
+ * - Soporta coincidencia tolerante a acentos, mayúsculas/minúsculas, espacios extras y variantes de grados
+ *   (`100 °F`, `100°F`, ``100 `F``, `100 F`) para inmunidad ante correcciones tipográficas en BD.
+ * - Si el idioma solicitado es `'es'`, retorna el texto original sin alterarlo.
+ * @dataFlow
+ * - Consumido por `hooks/useDynamicChecklist.ts`, `lib/scoreCalculator.ts`, `lib/inspection-helpers.ts` y `components/ChecklistReviewModal.tsx`.
+ * @notes
+ * - Incluye variantes legacy de preguntas históricas para preservar legibilidad al revisar inspecciones pasadas.
+ */
 
 export const SUPERVISOR_TRANSLATIONS: Record<string, { en: string }> = {
     // ============================================================
@@ -115,12 +128,60 @@ export const SUPERVISOR_TRANSLATIONS: Record<string, { en: string }> = {
     "Utensilios limpios y organizados": { en: "Utensils clean and organized" }
 }
 
+/**
+ * Normaliza una clave de texto eliminando tildes, backticks/grados (`°`, `º`, `` ` ``),
+ * mayúsculas y puntuación/espacios redundantes para permitir búsquedas insensibles a typos.
+ */
+export function normalizeTranslationKey(input: string): string {
+    if (!input) return ''
+    return input
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[`´°º]/g, ' ')
+        .replace(/(\d+)\s*f\b/g, '$1f')
+        .replace(/[^\p{L}\p{N}\s/]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+}
+
+// Índice precomputado para búsqueda O(1) tolerante a acentos, mayúsculas y variantes °F / `F
+const NORMALIZED_SUPERVISOR_TRANSLATIONS: Map<string, string> = new Map()
+const NORMALIZED_EN_TO_ES: Map<string, string> = new Map()
+
+for (const [esKey, entry] of Object.entries(SUPERVISOR_TRANSLATIONS)) {
+    const normEs = normalizeTranslationKey(esKey)
+    if (normEs && !NORMALIZED_SUPERVISOR_TRANSLATIONS.has(normEs)) {
+        NORMALIZED_SUPERVISOR_TRANSLATIONS.set(normEs, entry.en)
+    }
+    const normEn = normalizeTranslationKey(entry.en)
+    if (normEn && !NORMALIZED_EN_TO_ES.has(normEn)) {
+        NORMALIZED_EN_TO_ES.set(normEn, esKey)
+    }
+}
+
 export function getTranslatedSupervisor(text: string, lang: 'es' | 'en'): string {
-    if (lang === 'es') return text
-    // Strict map lookup first
+    if (!text) return ''
+    if (lang === 'es') {
+        // Si ya viene en inglés (ej. dato guardado en EN), intentar traducir de regreso a ES si coincide
+        const normEn = normalizeTranslationKey(text)
+        if (NORMALIZED_EN_TO_ES.has(normEn) && !NORMALIZED_SUPERVISOR_TRANSLATIONS.has(normEn)) {
+            return NORMALIZED_EN_TO_ES.get(normEn)!
+        }
+        return text
+    }
+
+    // 1. Búsqueda exacta
     if (SUPERVISOR_TRANSLATIONS[text]?.en) return SUPERVISOR_TRANSLATIONS[text].en
-    // Normalized fallback: try trimmed version
+
+    // 2. Búsqueda con trim
     const trimmed = text.trim()
     if (trimmed !== text && SUPERVISOR_TRANSLATIONS[trimmed]?.en) return SUPERVISOR_TRANSLATIONS[trimmed].en
+
+    // 3. Búsqueda normalizada (inmune a acentos, mayúsculas, `F vs °F, puntuación)
+    const normalized = normalizeTranslationKey(trimmed)
+    const normalizedMatch = NORMALIZED_SUPERVISOR_TRANSLATIONS.get(normalized)
+    if (normalizedMatch) return normalizedMatch
+
     return text
 }

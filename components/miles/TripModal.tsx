@@ -177,7 +177,9 @@ export default function TripModal({
       const token = typeof window !== 'undefined' ? window.localStorage.getItem('teg_token') : null
       const res = await fetch('/api/ai/scan-receipt', {
         method: 'POST',
+        credentials: 'include',
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        signal: AbortSignal.timeout(30_000),
         body: fd,
       })
       if (reqId !== scanReqIdRef.current) return
@@ -263,11 +265,26 @@ export default function TripModal({
   const [gpsFeedback, setGpsFeedback] = useState<string>('')
   const [storeCoordsMap, setStoreCoordsMap] = useState<Record<string, { lat: number; lng: number; address: string }>>(INITIAL_STORE_COORDS)
 
+  const buildMilesAuthHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = {}
+    if (typeof window !== 'undefined') {
+      const token = window.localStorage.getItem('teg_token')
+      if (token && token !== 'null' && token !== 'undefined') {
+        headers['Authorization'] = `Bearer ${token}`
+      }
+    }
+    return headers
+  }
+
   useEffect(() => {
-    fetch('/api/miles/store-coordinates')
-      .then(res => res.json())
+    fetch('/api/miles/store-coordinates', {
+      credentials: 'include',
+      headers: buildMilesAuthHeaders(),
+      signal: AbortSignal.timeout(15_000),
+    })
+      .then(res => (res.ok ? res.json() : null))
       .then(data => {
-        if (data.coordinates && Object.keys(data.coordinates).length > 0) {
+        if (data?.coordinates && Object.keys(data.coordinates).length > 0) {
           setStoreCoordsMap(prev => ({ ...prev, ...data.coordinates }))
         }
       })
@@ -443,7 +460,14 @@ export default function TripModal({
     }
     try {
       setIsCalculatingMap(true)
-      const res = await fetch(`/api/miles/calculate-distance?origin=${encodeURIComponent(orig)}&destination=${encodeURIComponent(dest)}`)
+      const res = await fetch(
+        `/api/miles/calculate-distance?origin=${encodeURIComponent(orig)}&destination=${encodeURIComponent(dest)}`,
+        {
+          credentials: 'include',
+          headers: buildMilesAuthHeaders(),
+          signal: AbortSignal.timeout(15_000),
+        }
+      )
       const json = await res.json()
       if (json.success && json.distance_miles > 0) {
         setDistanceMiles(json.distance_miles)

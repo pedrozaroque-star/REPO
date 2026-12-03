@@ -59,7 +59,18 @@ export default function RouteMap({ originName, destinationName, distanceMiles }:
   // Fetch API key and store coordinates on mount
   useEffect(() => {
     const safeJson = async (url: string) => {
-      const res = await fetch(url)
+      const headers: Record<string, string> = {}
+      if (typeof window !== 'undefined') {
+        const token = window.localStorage.getItem('teg_token')
+        if (token && token !== 'null' && token !== 'undefined') {
+          headers['Authorization'] = `Bearer ${token}`
+        }
+      }
+      const res = await fetch(url, {
+        credentials: 'include',
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      })
       if (!res.ok) return null
       const ct = res.headers.get('content-type') || ''
       if (!ct.includes('application/json')) return null
@@ -120,7 +131,7 @@ export default function RouteMap({ originName, destinationName, distanceMiles }:
   ): Promise<{ lat: number; lng: number }[]> {
     try {
       const url = `https://router.project-osrm.org/route/v1/driving/${orig.lng},${orig.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson`
-      const res = await fetch(url)
+      const res = await fetch(url, { signal: AbortSignal.timeout(10_000) })
       if (!res.ok) return []
       const data = await res.json()
       if (data.code !== 'Ok' || !data.routes?.[0]?.geometry?.coordinates) return []

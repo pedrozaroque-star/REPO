@@ -2,1690 +2,1913 @@
 
 /**
  * @module components/ChecklistReviewModal
- * @description Modal principal de auditoría, revisión, aprobación/rechazo y chat en tiempo real para checklists e inspecciones de Tacos Gavilan.
+ * @description Modal unificado de auditoría, revisión, seguimiento de correcciones de sucursal y comentarios
+ *              para inspecciones de supervisor (`/inspecciones`) y checklists de asistentes/managers de Tacos Gavilan.
  * @businessRules
- * - Permite a gerentes y supervisores auditar respuestas, evidencias fotográficas/video y cambiar estatus (pendiente, aprobado, rechazado, cerrado).
- * - Enlaza notificaciones automáticas bidireccionales según el tipo de checklist auditado.
- * - Respeta scores históricos almacenados (incluyendo 0%) sin alteración por cambios posteriores de plantilla.
+ * - **Inspecciones de Supervisor (`type === 'supervisor'`)**:
+ *   * Hidrata el detalle completo bajo demanda vía `GET /api/inspections/[id]` (`answers`, `photos`, `correction_photos`,
+ *     `findings`, `comments` y `permissions` reales calculados en servidor), reseteando el estado al cambiar de registro.
+ *   * RBAC estricto anti auto-aprobación: un supervisor NUNCA puede aprobar/rechazar su propia inspección y un manager
+ *     NUNCA puede aprobar/rechazar la inspección de su supervisor.
+ *   * Flujo de Corrección de Tienda (Regla #3): cuando `correction_status === 'action_required'`, el gerente de la sucursal
+ *     (o admin/regional_manager) sube notas y fotos de corrección vía `PATCH /api/inspections/[id]` (`action: 'submit_correction'`);
+ *     cuando pasa a `'corrected'`, admin/regional_manager/otro supervisor puede `Verificar y Cerrar` o `Rechazar` con motivo inline.
+ *   * Comentarios y estatus se persisten mediante `PATCH /api/inspections/[id]` (atribución estricta desde sesión).
+ * - **Checklists de Asistentes y Managers (`type !== 'supervisor'`)**:
+ *   * Mantiene 100% compatibilidad de lectura, calificación (usando `getRawNumericValue` para temperaturas/sobrantes),
+ *     aprobación/rechazo y chat de seguimiento.
+ * - Semáforo unificado `87 / 70` (`getInspectionScoreStyles`), fechas/horas `America/Los_Angeles`, 100% bilingüe (`es`/`en`),
+ *   estándar visual nativo SM TEG (claro limpio + `dark:*`, cero `bg-slate-900` en modo claro, cero `<Sparkles />`,
+ *   cero `cubes.png`, cero `window.alert()`).
  * @dataFlow
- * - Carga dinámicamente secciones y preguntas mediante useDynamicChecklist.
- * - Sincroniza comentarios y estados con Supabase en tiempo real.
- * @notes Elimina doble instancia de ImageViewer y corrige visualización de fechas en checklists de asistentes.
+ * - `app/inspecciones/page.tsx` / `app/checklists/page.tsx` / `app/checklists-manager/page.tsx` -> `ChecklistReviewModal`
+ *   -> `GET/PATCH /api/inspections/[id]` (supervisor) o Supabase (`assistant_checklists`/`manager_checklists`) -> `onUpdate`/`onStatusUpdate`.
  */
 
-import { useState, useMemo, useEffect, useRef } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import { formatDateLA } from '@/lib/checklistPermissions'
-import { getManagerQuestionText, getAssistantQuestionText, getChecklistTitle } from '@/lib/legacyQuestions'
-import { getSupabaseClient } from '@/lib/supabase'
-import { useDynamicChecklist } from '@/hooks/useDynamicChecklist'
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import {
-    Activity,
-    AlertCircle,
-    Award,
-    Calendar,
-    Camera,
-    CheckCircle,
-    ChevronDown,
-    ChevronLeft,
-    ChevronRight,
-    ChevronUp,
-    ClipboardCheck,
-    Clock,
-    FileText,
-    History,
-    MapPin,
-    MessageSquare,
-    Moon,
-    Printer,
-    Send,
-    Share2,
-    Star,
-    Store,
-    Sunrise,
-    Thermometer,
-    Timer,
-    User,
-    X,
-    XCircle,
-    ZoomIn,
-    Sparkles,
-    Hash,
-    ArrowLeft,
-    MoreHorizontal,
-    Image as ImageIcon
+  AlertCircle,
+  Award,
+  Camera,
+  Check,
+  CheckCircle,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Filter,
+  Image as ImageIcon,
+  Loader2,
+  MessageSquare,
+  Moon,
+  Printer,
+  Send,
+  ShieldAlert,
+  Star,
+  Store,
+  Sunrise,
+  Thermometer,
+  Upload,
+  User,
+  Wrench,
+  X,
+  XCircle,
 } from 'lucide-react'
+import { formatTimeLA } from '@/lib/checklistPermissions'
+import { getManagerQuestionText, getAssistantQuestionText } from '@/lib/legacyQuestions'
+import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
+import { useDynamicChecklist } from '@/hooks/useDynamicChecklist'
 import { useLanguage } from '@/lib/i18n'
-import { getTranslatedSupervisor } from '@/lib/supervisor-translations'
-import '@/app/checklists/checklists.css'
-
-interface ChecklistReviewModalProps {
-    isOpen: boolean
-    onClose: () => void
-    checklist: any
-    currentUser: { id: string | number, role: string, name: string, email: string }
-    onUpdate: () => void
-}
-
-// Gradient configs per checklist type (labels are now i18n keys)
-const TYPE_THEMES: Record<string, { gradient: string, accent: string, icon: any, labelEs: string, labelEn: string }> = {
-    'temperaturas': { gradient: 'from-red-500 to-orange-400', accent: 'orange', icon: Thermometer, labelEs: 'Control de Temperaturas', labelEn: 'Temperature Control' },
-    'daily': { gradient: 'from-blue-600 to-indigo-500', accent: 'indigo', icon: ClipboardCheck, labelEs: 'Checklist Diario', labelEn: 'Daily Checklist' },
-    'apertura': { gradient: 'from-emerald-500 to-teal-400', accent: 'teal', icon: Sunrise, labelEs: 'Checklist de Apertura', labelEn: 'Opening Checklist' },
-    'cierre': { gradient: 'from-purple-500 to-pink-400', accent: 'pink', icon: Moon, labelEs: 'Checklist de Cierre', labelEn: 'Closing Checklist' },
-    'recorrido': { gradient: 'from-cyan-500 to-blue-400', accent: 'blue', icon: Store, labelEs: 'Recorrido de Tienda', labelEn: 'Store Walkthrough' },
-    'sobrante': { gradient: 'from-amber-500 to-yellow-400', accent: 'yellow', icon: Award, labelEs: 'Producto Sobrante', labelEn: 'Leftover Product' },
-    'manager': { gradient: 'from-slate-600 to-gray-500', accent: 'gray', icon: User, labelEs: 'Checklist de Manager', labelEn: 'Manager Checklist' },
-    'supervisor': { gradient: 'from-violet-600 to-purple-500', accent: 'purple', icon: Star, labelEs: 'Inspección de Supervisor', labelEn: 'Supervisor Inspection' },
-}
-
-// ... helper components ...
-
-
-
-
-const STATUS_CONFIG: Record<string, { bg: string, text: string, border: string, icon: any, labelEs: string, labelEn: string }> = {
-    'pendiente': { bg: 'bg-amber-50', text: 'text-amber-700', border: 'border-amber-300', icon: Clock, labelEs: 'Pendiente', labelEn: 'Pending' },
-    'aprobado': { bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-300', icon: CheckCircle, labelEs: 'Aprobado', labelEn: 'Approved' },
-    'rechazado': { bg: 'bg-red-50', text: 'text-red-700', border: 'border-red-300', icon: XCircle, labelEs: 'Rechazado', labelEn: 'Rejected' },
-    'cerrado': { bg: 'bg-purple-50', text: 'text-purple-700', border: 'border-purple-300', icon: ClipboardCheck, labelEs: 'Cerrado', labelEn: 'Closed' },
-}
-
-const SECTION_SCORES_MAP: Record<string, string> = {
-    'Servicio al Cliente': 'service_score',
-    'Procedimiento de Carnes': 'meat_score',
-    'Preparación de Alimentos': 'food_score',
-    'Seguimiento a Tortillas': 'tortilla_score',
-    'Limpieza General y Baños': 'cleaning_score',
-    'Checklists y Bitácoras': 'log_score',
-    'Aseo Personal': 'grooming_score'
-}
-
-import { calculateInspectionScore, getNumericValue } from '@/lib/scoreCalculator'
+import { calculateInspectionScore, getNumericValue, getRawNumericValue } from '@/lib/scoreCalculator'
 import { getTempValidation } from '@/lib/checklistValidators'
 import { AnswerDisplay } from '@/components/checklists/AnswerDisplay'
 import { ImageViewer } from '@/components/checklists/ImageViewer'
 import { getEmbeddableImageUrl } from '@/lib/imageUtils'
+import { uploadPhotos } from '@/lib/uploadPhotos'
+import {
+  calculateInspectionDuration,
+  canApproveSupervisorInspection,
+  extractQuestionCommentAndPhotos,
+  formatInspectionDate,
+  formatInspectionTime12h,
+  getInspectionScoreStyles,
+  isAnswerNA,
+  normalizeInspectionRole,
+  parseRawAnswers,
+} from '@/lib/inspection-helpers'
+import '@/app/checklists/checklists.css'
 
-
-
-const isNew = (dateStr?: string) => {
-    if (!dateStr) return false
-    const date = new Date(dateStr)
-    const now = new Date()
-    const diffTime = Math.abs(now.getTime() - date.getTime())
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-    return diffDays <= 180
+export interface ChecklistReviewModalProps {
+  isOpen: boolean
+  onClose: () => void
+  checklist: any
+  currentUser: {
+    id: string | number
+    role: string
+    name?: string
+    full_name?: string
+    email?: string
+    store_id?: string | number | null
+    store_scope?: string | string[] | null
+  }
+  onUpdate?: () => void
+  onStatusUpdate?: () => void
+  type?: string
 }
 
-export default function ChecklistReviewModal({ isOpen, onClose, checklist, currentUser, onUpdate }: ChecklistReviewModalProps) {
-    const { t, language } = useLanguage()
-    const [activeTab, setActiveTab] = useState<'answers' | 'photos'>('answers')
-    const [reviewComment, setReviewComment] = useState('') // Deprecated for UI but kept for logic compat if needed
-    const [saving, setSaving] = useState(false)
+interface SupervisorPermissions {
+  canApproveStatus: boolean
+  canSubmitCorrection: boolean
+  canDelete: boolean
+  canEdit: boolean
+}
 
-    // Chat State
-    const [comments, setComments] = useState<any[]>([])
-    const [newComment, setNewComment] = useState('')
-    const [loadingComments, setLoadingComments] = useState(false)
-    const [includeManager, setIncludeManager] = useState(false)
-    const [hoveredBtn, setHoveredBtn] = useState<string | null>(null)
-    const [managerName, setManagerName] = useState<string | null>(null)
-    const [managerId, setManagerId] = useState<string | null>(null) // State for ID
-    const [chatOpen, setChatOpen] = useState(false) // Floating Chat State
-    const [showMoreMenu, setShowMoreMenu] = useState(false)
-    const chatContainerRef = useRef<HTMLDivElement>(null)
+interface RenderedSectionItem {
+  question: any
+  qIdx: number
+  value: any
+  comment: string
+  photos: string[]
+  isFinding: boolean
+  isNA: boolean
+}
 
-    // Image Viewer State
-    const [viewerOpen, setViewerOpen] = useState(false)
-    const [currentImageIndex, setCurrentImageIndex] = useState(0)
-    const [galleryImages, setGalleryImages] = useState<string[]>([])
+interface RenderedSectionGroup {
+  section: any
+  items: RenderedSectionItem[]
+  sectionAvg: number | null
+  findingsInSection: number
+}
 
+const TYPE_THEMES: Record<string, { icon: any; labelEs: string; labelEn: string }> = {
+  temperaturas: { icon: Thermometer, labelEs: 'Control de Temperaturas', labelEn: 'Temperature Control' },
+  daily: { icon: ClipboardCheck, labelEs: 'Checklist Diario', labelEn: 'Daily Checklist' },
+  apertura: { icon: Sunrise, labelEs: 'Checklist de Apertura', labelEn: 'Opening Checklist' },
+  cierre: { icon: Moon, labelEs: 'Checklist de Cierre', labelEn: 'Closing Checklist' },
+  recorrido: { icon: Store, labelEs: 'Recorrido de Tienda', labelEn: 'Store Walkthrough' },
+  sobrante: { icon: Award, labelEs: 'Producto Sobrante', labelEn: 'Leftover Product' },
+  manager: { icon: User, labelEs: 'Checklist de Manager', labelEn: 'Manager Checklist' },
+  supervisor: { icon: Star, labelEs: 'Inspección de Supervisor', labelEn: 'Supervisor Inspection' },
+}
 
+const STATUS_BADGES: Record<string, { className: string; icon: any; i18nKey: string }> = {
+  pendiente: {
+    className:
+      'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+    icon: Clock,
+    i18nKey: 'status.pendiente',
+  },
+  aprobado: {
+    className:
+      'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+    icon: CheckCircle,
+    i18nKey: 'status.aprobado',
+  },
+  rechazado: {
+    className: 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800',
+    icon: XCircle,
+    i18nKey: 'status.rechazado',
+  },
+  cerrado: {
+    className:
+      'bg-slate-100 text-slate-800 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700',
+    icon: ClipboardCheck,
+    i18nKey: 'status.closed',
+  },
+}
 
-    // Load Data Effect
-    useEffect(() => {
-        if (isOpen && checklist?.id) {
-            fetchComments()
-            fetchManagerStatus()
-        }
-    }, [isOpen, checklist])
+function buildAuthHeaders(includeJson = true): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (includeJson) headers['Content-Type'] = 'application/json'
+  if (typeof window !== 'undefined') {
+    const token = window.localStorage.getItem('teg_token')
+    if (token) headers['Authorization'] = `Bearer ${token}`
+  }
+  return headers
+}
 
+function isVideoUrl(url: string): boolean {
+  const clean = (url || '').split('?')[0].toLowerCase()
+  return Boolean(clean.match(/\.(mp4|webm|ogg|mov|quicktime)$/))
+}
 
+function isNewQuestion(dateStr?: string): boolean {
+  if (!dateStr) return false
+  const date = new Date(dateStr)
+  if (isNaN(date.getTime())) return false
+  const diffDays = Math.ceil(Math.abs(Date.now() - date.getTime()) / (1000 * 60 * 60 * 24))
+  return diffDays <= 180
+}
 
-    // Scroll to bottom effect
-    useEffect(() => {
-        if (chatContainerRef.current) {
-            chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight
-        }
-    }, [comments, isOpen])
+function getTemplateCode(checklistType: string): string | null {
+  switch (checklistType) {
+    case 'daily':
+      return 'daily_checklist_v1'
+    case 'apertura':
+      return 'apertura_v1'
+    case 'cierre':
+      return 'cierre_v1'
+    case 'recorrido':
+      return 'recorrido_v1'
+    case 'sobrante':
+      return 'sobrante_v1'
+    case 'temperaturas':
+      return 'temperaturas_v1'
+    case 'manager':
+      return 'manager_checklist_v1'
+    case 'supervisor':
+      return 'supervisor_inspection_v1'
+    default:
+      return null
+  }
+}
 
-    const fetchComments = async () => {
+export default function ChecklistReviewModal({
+  isOpen,
+  onClose,
+  checklist,
+  currentUser,
+  onUpdate,
+  onStatusUpdate,
+  type: propType,
+}: ChecklistReviewModalProps) {
+  const { t, language } = useLanguage()
+  const lang: 'es' | 'en' = language === 'en' ? 'en' : 'es'
+
+  const type = propType || checklist?.checklist_type || (checklist?.inspector_id ? 'supervisor' : 'daily')
+  const isSupervisor = type === 'supervisor'
+  const theme = TYPE_THEMES[type] || TYPE_THEMES.daily
+  const ThemeIcon = theme.icon
+  const actorName = currentUser?.name || currentUser?.full_name || currentUser?.email || 'Usuario'
+
+  const notifyParent = useCallback(() => {
+    onUpdate?.()
+    onStatusUpdate?.()
+  }, [onUpdate, onStatusUpdate])
+
+  // Hydrated detail state (for supervisor inspections via GET /api/inspections/[id])
+  const [detailInspection, setDetailInspection] = useState<any>(null)
+  const [detailPermissions, setDetailPermissions] = useState<SupervisorPermissions | null>(null)
+  const [loadingDetail, setLoadingDetail] = useState(false)
+  const [detailError, setDetailError] = useState<string | null>(null)
+
+  // Tabs & filters
+  const [activeTab, setActiveTab] = useState<'answers' | 'photos'>('answers')
+  const [showFindingsOnly, setShowFindingsOnly] = useState(false)
+
+  // Status / Review actions state
+  const [saving, setSaving] = useState(false)
+  const [showRejectBox, setShowRejectBox] = useState(false)
+  const [rejectReason, setRejectReason] = useState('')
+  const [feedbackBanner, setFeedbackBanner] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
+
+  // Store Correction state (supervisor inspections — Regla #3)
+  const [correctionNotes, setCorrectionNotes] = useState('')
+  const [correctionPhotos, setCorrectionPhotos] = useState<string[]>([])
+  const [uploadingCorrection, setUploadingCorrection] = useState(false)
+  const [submittingCorrection, setSubmittingCorrection] = useState(false)
+  const [correctionError, setCorrectionError] = useState<string | null>(null)
+  const [correctionSuccess, setCorrectionSuccess] = useState<string | null>(null)
+  const correctionCameraRef = useRef<HTMLInputElement>(null)
+  const correctionGalleryRef = useRef<HTMLInputElement>(null)
+
+  // Chat state
+  const [comments, setComments] = useState<any[]>([])
+  const [newComment, setNewComment] = useState('')
+  const [loadingComments, setLoadingComments] = useState(false)
+  const [sendingComment, setSendingComment] = useState(false)
+  const [chatError, setChatError] = useState<string | null>(null)
+  const [chatOpen, setChatOpen] = useState(false)
+  const chatContainerRef = useRef<HTMLDivElement>(null)
+
+  // Fullscreen Image Viewer state
+  const [viewerOpen, setViewerOpen] = useState(false)
+  const [currentImageIndex, setCurrentImageIndex] = useState(0)
+  const [galleryImages, setGalleryImages] = useState<string[]>([])
+
+  const activeRecord = useMemo(
+    () => (isSupervisor && detailInspection ? { ...checklist, ...detailInspection } : checklist),
+    [isSupervisor, detailInspection, checklist]
+  )
+
+  // Load dynamic checklist template
+  const templateCode = getTemplateCode(type)
+  const { data: template, loading: templateLoading } = useDynamicChecklist(templateCode || '')
+
+  // Reset ALL per-record state cleanly whenever modal opens or checklist.id changes
+  const recordId = checklist?.id
+  useEffect(() => {
+    setDetailInspection(null)
+    setDetailPermissions(null)
+    setDetailError(null)
+    setActiveTab('answers')
+    setShowFindingsOnly(false)
+    setShowRejectBox(false)
+    setRejectReason('')
+    setFeedbackBanner(null)
+    setCorrectionNotes('')
+    setCorrectionPhotos([])
+    setCorrectionError(null)
+    setCorrectionSuccess(null)
+    setComments([])
+    setNewComment('')
+    setChatError(null)
+    setChatOpen(false)
+    setViewerOpen(false)
+
+    if (!isOpen || !recordId) return
+
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 30_000)
+    let active = true
+
+    if (isSupervisor) {
+      const fetchSupervisorDetail = async () => {
+        setLoadingDetail(true)
         setLoadingComments(true)
-        const supabase = await getSupabaseClient()
-        const { data } = await supabase
-            .from('inspection_comments')
-            .select('*')
-            .eq('inspection_id', checklist.id)
-            .order('created_at', { ascending: true })
-
-        if (data) setComments(data)
-        setLoadingComments(false)
-    }
-
-    const fetchManagerStatus = async () => {
-        if (type !== 'supervisor') return
-        const supabase = await getSupabaseClient()
-
-        // Fetch current toggle status
-        const { data: inspection } = await supabase
-            .from('supervisor_inspections')
-            .select('notify_manager, store_id')
-            .eq('id', checklist.id)
-            .single()
-
-        if (inspection) {
-            setIncludeManager(!!inspection.notify_manager)
-
-            // Fetch Manager Name based on Store ID
-            if (inspection.store_id) {
-                const { data: manager } = await supabase
-                    .from('users')
-                    .select('full_name, id')
-                    .eq('store_id', inspection.store_id)
-                    .eq('role', 'manager')
-                    .single()
-
-                if (manager) {
-                    setManagerName(manager.full_name)
-                    setManagerId(String(manager.id))
-                }
-            }
-        }
-    }
-
-    const handleSendComment = async () => {
-        if (!newComment.trim()) return
-
-        // Optimistic UI
-        const tempId = Date.now()
-        const tempComment = {
-            id: tempId,
-            inspection_id: checklist.id,
-            user_id: currentUser.id,
-            user_name: currentUser.name,
-            user_role: currentUser.role,
-            content: newComment,
-            created_at: new Date().toISOString()
-        }
-        setComments(prev => [...prev, tempComment])
-        setNewComment('')
-
-        const supabase = await getSupabaseClient()
-        const { error } = await supabase.from('inspection_comments').insert({
-            inspection_id: checklist.id,
-            user_id: String(currentUser.id), // Ensure string format
-            user_name: currentUser.name,
-            user_role: currentUser.role,
-            content: tempComment.content
-        })
-
-        if (error) {
-            console.error('Error sending comment:', error)
-            alert('Error sending message')
-            setComments(prev => prev.filter(c => c.id !== tempId)) // Revert
-        } else {
-            fetchComments() // Refresh for real ID
-
-            // 🔔 SEND NOTIFICATION
-            try {
-                const notificationLink = type === 'supervisor'
-                    ? `/inspecciones?id=${checklist.id}`
-                    : type === 'manager'
-                        ? `/checklists-manager?id=${checklist.id}`
-                        : `/checklists?id=${checklist.id}`
-
-                // 🔔 EXTRA: Notify Manager if toggled (Parallel)
-                if (includeManager && managerId && String(managerId) !== String(currentUser.id)) {
-                    await supabase.from('notifications').insert({
-                        user_id: managerId,
-                        title: '💬 Actualización de Inspección',
-                        message: `${currentUser.name} comentó en la inspección de ${checklist.store_name}`,
-                        type: 'info',
-                        link: notificationLink,
-                        is_read: false
-                    })
-                }
-                const authorId = checklist.inspector_id || checklist.user_id
-                const isCreator = String(authorId) === String(currentUser.id)
-
-                if (isCreator) {
-                    // I am the Supervisor/Assistant -> Target the specific Admin/Manager who commented previously
-                    const { data: lastAdminComment } = await supabase
-                        .from('inspection_comments')
-                        .select('user_id')
-                        .eq('inspection_id', checklist.id)
-                        .neq('user_id', currentUser.id) // Not me
-                        .order('created_at', { ascending: false })
-                        .limit(1)
-                        .single()
-
-                    let targetAdminId = lastAdminComment?.user_id
-
-                    // 2. Fallback: If no comments yet, notify ALL Admins as broadcast
-                    if (!targetAdminId) {
-                        const { data: admins } = await supabase
-                            .from('users')
-                            .select('id')
-                            .in('role', ['admin', 'administrador', 'auditor'])
-
-                        if (admins && admins.length > 0) {
-                            const notifPayloads = admins.map(admin => ({
-                                user_id: admin.id,
-                                title: '💬 Comentario de Checklist',
-                                message: `${currentUser.name} dejó una nota en el checklist de ${checklist.store_name}`,
-                                type: 'info',
-                                link: notificationLink,
-                                is_read: false
-                            }))
-                            await supabase.from('notifications').insert(notifPayloads)
-                        }
-                        return // Exit after broadcast
-                    }
-
-                    // 3. Notify the SPECIFIC Admin found
-                    if (targetAdminId) {
-                        await supabase.from('notifications').insert({
-                            user_id: targetAdminId,
-                            title: '💬 Respuesta de Checklist',
-                            message: `${currentUser.name} respondió en el checklist de ${checklist.store_name}`,
-                            type: 'info',
-                            link: notificationLink,
-                            is_read: false
-                        })
-                    }
-
-                } else {
-                    // I am Admin/Manager -> Notify the Creator (Supervisor or Assistant)
-                    if (authorId) {
-                        await supabase.from('notifications').insert({
-                            user_id: authorId,
-                            title: '💬 Revisión de Checklist',
-                            message: `${currentUser.name} comentó en tu checklist de ${checklist.store_name}`,
-                            type: 'info',
-                            link: notificationLink,
-                            is_read: false
-                        })
-                    }
-                }
-            } catch (notifyError) {
-                console.error('Error sending notification:', notifyError)
-            }
-        }
-    }
-
-    const toggleManager = async (checked: boolean) => {
-        setIncludeManager(checked)
-        const supabase = await getSupabaseClient()
-        const { error } = await supabase
-            .from('supervisor_inspections')
-            .update({ notify_manager: checked })
-            .eq('id', checklist.id)
-
-        if (error) {
-            console.error('Error updating manager notify:', error)
-            setIncludeManager(!checked) // Revert
-        }
-    }
-
-    // Image Viewer Functions
-    const openViewer = (index: number, images: string[]) => {
-        setGalleryImages(images)
-        setCurrentImageIndex(index)
-        setViewerOpen(true)
-    }
-
-    const nextImage = () => {
-        setCurrentImageIndex(prev => (prev + 1) % galleryImages.length)
-    }
-
-    const prevImage = () => {
-        setCurrentImageIndex(prev => (prev - 1 + galleryImages.length) % galleryImages.length)
-    }
-
-    const type = checklist?.checklist_type || (checklist?.inspector_id ? 'supervisor' : 'daily')
-    const theme = TYPE_THEMES[type] || TYPE_THEMES['daily']
-    const ThemeIcon = theme.icon
-
-    const getTemplateCode = (t: string) => {
-        switch (t) {
-            case 'daily': return 'daily_checklist_v1'
-            case 'apertura': return 'apertura_v1'
-            case 'cierre': return 'cierre_v1'
-            case 'recorrido': return 'recorrido_v1'
-            case 'sobrante': return 'sobrante_v1'
-            case 'temperaturas': return 'temperaturas_v1'
-            case 'manager': return 'manager_checklist_v1'
-            case 'supervisor': return 'supervisor_inspection_v1'
-            default: return null
-        }
-    }
-
-
-    const templateCode = getTemplateCode(type)
-    const { data: template, loading: templateLoading } = useDynamicChecklist(templateCode || '')
-    const answersData = typeof checklist?.answers === 'string' ? JSON.parse(checklist.answers) : (checklist?.answers || {})
-    const questionPhotosMap = answersData['__question_photos'] || answersData['question_photos'] || answersData['photos'] || {}
-
-    // Aggregate unique photos from all possible sources
-    const allInspectionPhotos = useMemo(() => {
-        const photos = new Set<string>()
-
-        // 1. From explicit question photos map
-        Object.values(questionPhotosMap).forEach((val: any) => {
-            if (Array.isArray(val)) val.forEach(url => photos.add(url))
-            else if (typeof val === 'string') photos.add(val)
-        })
-
-        // 2. From text-based permanent anchors
-        if (answersData['__text_photos']) {
-            Object.values(answersData['__text_photos']).forEach((val: any) => {
-                if (Array.isArray(val)) val.forEach(url => photos.add(url))
-                else if (typeof val === 'string') photos.add(val)
-            })
-        }
-
-        // 3. Deep search for any 'photos' or 'photo' keys in answers (Legacy/Dynamic mix)
-        const deepExtract = (obj: any) => {
-            if (!obj || typeof obj !== 'object') return
-            if (Array.isArray(obj.photos)) obj.photos.forEach((url: any) => typeof url === 'string' && photos.add(url))
-            if (typeof obj.photo === 'string') photos.add(obj.photo)
-            Object.values(obj).forEach(deepExtract)
-        }
-        deepExtract(answersData)
-
-        return Array.from(photos).filter(url => url && typeof url === 'string' && url.length > 10)
-    }, [answersData, questionPhotosMap])
-
-
-
-    const handlePrint = () => {
-        window.print()
-    }
-
-
-    // -- HELPERS MOVED TO COMPONENTS/LIB --
-
-
-
-    // Dynamic Score Calculation (especially for Sobrantes/Temperaturas with rules changing)
-    const finalScore = useMemo(() => {
-        if (!template || !checklist) return checklist?.score || checklist?.overall_score || 0
-        if (type !== 'sobrante' && type !== 'temperaturas' && type !== 'supervisor') return checklist?.score || checklist?.overall_score || 0
-
-        // Supervisor Calculation (Average of Section Averages)
-        if (type === 'supervisor') {
-            // [FIX] Prioritize Historical Score to match List View (avoid recalculating with new template rules)
-            if (checklist.overall_score !== undefined && checklist.overall_score !== null && checklist.overall_score >= 0) {
-                return checklist.overall_score
-            }
-            return calculateInspectionScore(checklist, template)
-        }
-
-        // Logic for Sobrante/Temperaturas (Flat List)
-        const allQuestions = template.sections.flatMap((s: any) =>
-            s.questions.map((q: any) => ({ ...q, sectionTitle: s.title }))
-        )
-        if (allQuestions.length === 0) return 0
-
-        let validCount = 0
-        let capturedCount = 0
-
-        allQuestions.forEach((q: any) => {
-            let value: any = undefined
-            // Helper for flat answers
-            if (checklist.answers?.[q.id] !== undefined) value = checklist.answers[q.id]
-            else if (checklist.answers?.[q.text] !== undefined) value = checklist.answers[q.text]
-            else if (q.original_text && checklist.answers?.[q.original_text] !== undefined) value = checklist.answers[q.original_text]
-            else {
-                const textToSearch = q.original_text || q.text
-                const questionWords = textToSearch.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter((w: string) => w.length > 2)
-                for (const key of Object.keys(checklist.answers || {})) {
-                    if (key === '__question_photos') continue
-                    const keyLower = key.toLowerCase()
-                    const matchCount = questionWords.filter((w: string) => keyLower.includes(w)).length
-                    if (matchCount >= 2 || (questionWords.length === 1 && matchCount === 1)) {
-                        value = checklist.answers[key]
-                        break
-                    }
-                }
-            }
-
-            const numVal = getNumericValue(value)
-
-            if (numVal !== null) {
-                capturedCount++
-                if (type === 'sobrante') {
-                    if (numVal <= 2) validCount++
-                } else if (type === 'temperaturas') {
-                    const { isValid } = getTempValidation(q.text, numVal, q.sectionTitle)
-                    if (isValid) validCount++
-                }
-            } else {
-                if (type === 'sobrante') validCount++
-            }
-        })
-
-        if (type === 'temperaturas') {
-            return capturedCount === 0 ? 100 : Math.round((validCount / capturedCount) * 100)
-        }
-        return Math.round((validCount / allQuestions.length) * 100)
-    }, [template, checklist, type])
-
-    // Identify answers that were NOT matched by any template question (Legacy Data)
-    const orphanedAnswers = useMemo(() => {
-        if (!template || !checklist?.answers) return []
-        const usedKeys = new Set<string>()
-        const allQuestions = template.sections.flatMap((s: any) => s.questions)
-
-        allQuestions.forEach((q: any) => {
-            // Check direct ID or Text match
-            if (checklist.answers[q.id] !== undefined) { usedKeys.add(q.id); return }
-            if (checklist.answers[q.text] !== undefined) { usedKeys.add(q.text); return }
-            if (q.original_text && checklist.answers[q.original_text] !== undefined) { usedKeys.add(q.original_text); return }
-
-            // Check Fuzzy logic (mirroring the render loop)
-            const textToSearch = q.original_text || q.text
-            const questionWords = textToSearch.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter((w: string) => w.length > 2)
-            for (const key of Object.keys(checklist.answers)) {
-                if (key === '__question_photos') continue
-                const keyLower = key.toLowerCase().replace(/\(lbs\)/g, '').trim()
-                const matchCount = questionWords.filter((w: string) => keyLower.includes(w)).length
-                if (matchCount >= 2 || (questionWords.length === 1 && matchCount === 1)) {
-                    usedKeys.add(key)
-                    break
-                }
-            }
-        })
-
-        return Object.keys(checklist.answers).filter(key =>
-            key !== '__question_photos' && !key.startsWith('__') && !usedKeys.has(key) && checklist.answers[key] !== undefined && checklist.answers[key] !== null
-        )
-    }, [template, checklist])
-
-    // Removed duplicate getEmbeddableImageUrl
-
-
-    const getDuration = () => {
-        if (!checklist?.start_time || !checklist?.end_time) return 'N/A'
         try {
-            const startParts = checklist.start_time.split(':').map(Number)
-            const endParts = checklist.end_time.split(':').map(Number)
-            if (startParts.length < 2 || endParts.length < 2) return `${checklist.start_time} - ${checklist.end_time}`
-            const startMinutes = startParts[0] * 60 + startParts[1]
-            const endMinutes = endParts[0] * 60 + endParts[1]
-            let diff = endMinutes - startMinutes
-            if (diff < 0) diff += 24 * 60
-            const hours = Math.floor(diff / 60)
-            const mins = diff % 60
-            return hours > 0 ? `${hours}h ${mins}m` : `${mins} min`
-        } catch (e) {
-            return `${checklist.start_time} - ${checklist.end_time}`
-        }
-    }
-
-    const role = currentUser?.role?.toLowerCase() || ''
-    const status = (
-        (type === 'supervisor' ? checklist?.estatus_admin :
-            type === 'manager' ? (checklist?.estatus_admin || checklist?.estatus_supervisor) :
-                checklist?.estatus_manager) || 'pendiente'
-    ).toLowerCase()
-    const supervisorStatus = (checklist?.estatus_supervisor || 'pendiente').toLowerCase()
-    const isOwner = checklist && currentUser && String(checklist.user_id) === String(currentUser.id)
-    const statusConfig = STATUS_CONFIG[status] || STATUS_CONFIG['pendiente']
-    const StatusIcon = statusConfig.icon
-
-    const canApprove =
-        (type !== 'manager' && (
-            (['manager', 'admin'].includes(role) && status !== 'aprobado') ||
-            (role === 'supervisor' && status === 'aprobado' && (!checklist?.estatus_admin || checklist.estatus_admin === 'pendiente'))
-        )) ||
-        (type === 'manager' && (role === 'supervisor' || role === 'admin') && supervisorStatus !== 'aprobado')
-
-    const canReject =
-        (type !== 'manager' && (
-            (['manager', 'admin'].includes(role) && status !== 'aprobado' && status !== 'rechazado') ||
-            (role === 'supervisor' && status === 'aprobado')
-        )) ||
-        (type === 'manager' && (role === 'supervisor' || role === 'admin') && supervisorStatus !== 'aprobado' && supervisorStatus !== 'rechazado')
-
-    const canClose = role === 'asistente' && isOwner && status === 'rechazado'
-    const canSupervisorFinalApprove = role === 'supervisor' && type !== 'manager' && (status === 'cerrado' || status === 'aprobado')
-
-    const handleStatusChange = async (newStatus: string) => {
-        // Validation: require comment ONLY if rejecting AND no chat history
-        // Supervisors can approve/close without comment
-        if (newStatus === 'rechazado' && comments.length === 0 && !newComment.trim()) {
-            setChatOpen(true)
-            alert('Por favor explica la razón del rechazo en el chat o comentario.')
-            return
-        }
-
-        const tableName = type === 'supervisor' ? 'supervisor_inspections' :
-            type === 'manager' ? 'manager_checklists' :
-                'assistant_checklists'
-
-        setSaving(true)
-        try {
-            // Send pending comment if exists
-            if (newComment.trim()) {
-                await handleSendComment()
-            }
-
-            const supabase = await getSupabaseClient()
-            const updates: any = {}
-            const lastComment = newComment.trim() || (comments.length > 0 ? comments[comments.length - 1].content : '')
-
-            if (tableName === 'assistant_checklists') {
-                updates.estatus_manager = newStatus
-                if (role === 'manager') {
-                    updates.reviso_manager = currentUser.name || currentUser.email
-                    updates.fecha_revision_manager = new Date().toISOString()
-                    updates.comentarios_manager = lastComment
-                } else if (role === 'supervisor' || role === 'admin') {
-                    updates.estatus_admin = newStatus
-                    updates.reviso_admin = currentUser.name || currentUser.email
-                    updates.fecha_revision_admin = new Date().toISOString()
-                    updates.comentarios_admin = lastComment
-                }
-            } else if (tableName === 'supervisor_inspections') {
-                updates.estatus_admin = newStatus
-                updates.reviso_admin = currentUser.name || currentUser.email
-                updates.fecha_revision_admin = new Date().toISOString()
-                updates.comentarios_admin = lastComment
-
-                // Save Manager Notification Preference
-                if (includeManager && managerName) {
-                    updates.notify_manager = true
-                    updates.manager_name_for_notification = managerName
-                } else {
-                    updates.notify_manager = false
-                    updates.manager_name_for_notification = null
-                }
-            } else if (tableName === 'manager_checklists') {
-                const suffix = role === 'admin' ? 'admin' : 'supervisor'
-                updates[`estatus_${suffix}`] = newStatus
-                updates[`reviso_${suffix}`] = currentUser.name || currentUser.email
-                updates[`fecha_revision_${suffix}`] = new Date().toISOString()
-                updates[`comentarios_${suffix}`] = lastComment
-            }
-
-            if (role === 'asistente' && tableName === 'assistant_checklists') {
-                updates.estatus_manager = 'cerrado'
-                updates.comments = checklist.comments ? `${checklist.comments}\n[${formatDateLA(new Date())}] Asistente: ${lastComment}` : lastComment
-            }
-
-            const { error } = await supabase.from(tableName).update(updates).eq('id', checklist.id)
-            if (error) throw error
-
-            // Handle Notifications
-            if (newStatus === 'rechazado' && tableName === 'manager_checklists') {
-                await supabase.from('notifications').insert({
-                    user_id: String(checklist.user_id),
-                    title: 'Checklist de Manager RECHAZADO',
-                    message: `Tu checklist ha sido rechazado.`,
-                    link: '/checklists-manager',
-                    reference_id: String(checklist.id),
-                    reference_type: tableName,
-                    is_read: false,
-                    type: 'alert'
-                })
-            }
-
-            // NOTIFICACIÓN AL GERENTE (Desde Inspección de Supervisor)
-            if (tableName === 'supervisor_inspections' && includeManager && managerId && newStatus !== 'pendiente') {
-                await supabase.from('notifications').insert({
-                    user_id: String(managerId), // ID del Gerente
-                    title: `Revisión de Inspección: ${newStatus.toUpperCase()}`,
-                    message: `La inspección de ${checklist.store_name} ha sido marcada como ${newStatus}.`,
-                    link: '/inspecciones', // O el link adecuado para que el manager vea
-                    reference_id: String(checklist.id),
-                    reference_type: tableName,
-                    is_read: false,
-                    type: 'info'
-                })
-            }
-
-            alert(language === 'en' ? `Checklist updated to: ${newStatus.toUpperCase()}` : `Checklist actualizado a: ${newStatus.toUpperCase()}`)
-            onUpdate()
-            onClose()
-        } catch (e: any) {
-            console.error(e)
-            alert((language === 'en' ? 'Error updating: ' : 'Error al actualizar: ') + e.message)
+          const res = await fetch(`/api/inspections/${encodeURIComponent(String(recordId))}`, {
+            method: 'GET',
+            credentials: 'include',
+            headers: buildAuthHeaders(false),
+            signal: controller.signal,
+          })
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok) {
+            throw new Error(data?.error || t('inspections.alerts.load_error'))
+          }
+          if (!active) return
+          setDetailInspection(data.inspection || null)
+          setDetailPermissions(data.permissions || null)
+          setComments(Array.isArray(data.comments) ? data.comments : [])
+          if (data.inspection) {
+            setCorrectionNotes(data.inspection.correction_notes || '')
+            setCorrectionPhotos(
+              Array.isArray(data.inspection.correction_photos) ? data.inspection.correction_photos : []
+            )
+          }
+        } catch (err: any) {
+          if (!active || err?.name === 'AbortError') return
+          setDetailError(err?.message || t('inspections.alerts.load_error'))
         } finally {
-            setSaving(false)
+          clearTimeout(timeoutId)
+          if (active) {
+            setLoadingDetail(false)
+            setLoadingComments(false)
+          }
         }
+      }
+      fetchSupervisorDetail()
+    } else {
+      const fetchLegacyComments = async () => {
+        setLoadingComments(true)
+        try {
+          const supabase = await getSupabaseClient()
+          const { data } = await supabase
+            .from('inspection_comments')
+            .select('id, inspection_id, user_id, user_name, user_role, content, created_at')
+            .eq('inspection_id', recordId)
+            .order('created_at', { ascending: true })
+          if (active && Array.isArray(data)) setComments(data)
+        } catch {
+          // ignore
+        } finally {
+          clearTimeout(timeoutId)
+          if (active) setLoadingComments(false)
+        }
+      }
+      fetchLegacyComments()
     }
 
-    return (
-        <>
-            <AnimatePresence>
-                {isOpen && (
-                    <motion.div
-                        key="modal-overlay"
-                        className="fixed inset-0 z-[9999] pb-[max(5rem,calc(env(safe-area-inset-bottom)+4rem))] lg:pb-32 text-left overflow-hidden bg-gray-50 dark:bg-neutral-900 transition-colors duration-300"
-                        initial={{ opacity: 0, y: 50 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: 50 }}
-                    >
-                        <div
-                            className="absolute inset-0 z-0 opacity-[0.3] dark:opacity-[0.4] invert dark:invert-0 pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/cubes.png')]"
-                            aria-hidden="true"
+    return () => {
+      active = false
+      clearTimeout(timeoutId)
+      controller.abort()
+    }
+  }, [isOpen, recordId, isSupervisor, t])
+
+  // Escape key closes modal when ImageViewer is closed
+  useEffect(() => {
+    if (!isOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !viewerOpen) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isOpen, viewerOpen, onClose])
+
+  // Scroll chat to bottom on new messages
+  useEffect(() => {
+    if (chatOpen && chatContainerRef.current) {
+      chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight
+    }
+  }, [comments, chatOpen])
+
+  const openViewer = (index: number, images: string[]) => {
+    if (!Array.isArray(images) || images.length === 0) return
+    setGalleryImages(images)
+    setCurrentImageIndex(index)
+    setViewerOpen(true)
+  }
+
+  const nextImage = () => {
+    setCurrentImageIndex(prev => (prev + 1) % Math.max(galleryImages.length, 1))
+  }
+
+  const prevImage = () => {
+    setCurrentImageIndex(prev => (prev - 1 + Math.max(galleryImages.length, 1)) % Math.max(galleryImages.length, 1))
+  }
+
+  // Parse answers safely (try/catch inside parseRawAnswers)
+  const answersData = useMemo(() => parseRawAnswers(activeRecord?.answers), [activeRecord?.answers])
+
+  // Aggregate unique inspection photos (including inspector selfie + question photos + top-level photos)
+  const allInspectionPhotos = useMemo(() => {
+    const photos = new Set<string>()
+    const add = (u: unknown) => {
+      if (typeof u === 'string' && u.trim().length > 8) photos.add(u.trim())
+    }
+
+    if (Array.isArray(activeRecord?.photos)) {
+      activeRecord.photos.forEach(add)
+    }
+
+    const qMap = answersData['__question_photos'] || answersData['question_photos'] || answersData['photos'] || {}
+    if (qMap && typeof qMap === 'object') {
+      Object.values(qMap).forEach((val: any) => {
+        if (Array.isArray(val)) val.forEach(add)
+        else add(val)
+      })
+    }
+
+    if (answersData['__text_photos'] && typeof answersData['__text_photos'] === 'object') {
+      Object.values(answersData['__text_photos']).forEach((val: any) => {
+        if (Array.isArray(val)) val.forEach(add)
+        else add(val)
+      })
+    }
+
+    const deepExtract = (obj: any, depth = 0) => {
+      if (!obj || typeof obj !== 'object' || depth > 5) return
+      if (Array.isArray(obj.photos)) obj.photos.forEach(add)
+      if (typeof obj.photo === 'string') add(obj.photo)
+      Object.values(obj).forEach(v => deepExtract(v, depth + 1))
+    }
+    deepExtract(answersData)
+
+    return Array.from(photos)
+  }, [activeRecord?.photos, answersData])
+
+  // Resolve non-supervisor legacy flat answer for assistant/manager checklists
+  const resolveLegacyAnswerValue = useCallback(
+    (q: any): any => {
+      if (answersData[q.id] !== undefined && answersData[q.id] !== null) return answersData[q.id]
+      if (answersData[q.text] !== undefined) return answersData[q.text]
+      if (q.original_text && answersData[q.original_text] !== undefined) return answersData[q.original_text]
+
+      const textToSearch = q.original_text || q.text || ''
+      const qWords = textToSearch
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, '')
+        .split(/\s+/)
+        .filter((w: string) => w.length > 2)
+
+      for (const answerKey of Object.keys(answersData)) {
+        if (answerKey.startsWith('__')) continue
+        const keyText =
+          type === 'manager' ? getManagerQuestionText(answerKey) : getAssistantQuestionText(type, answerKey)
+        const keyLower = keyText.toLowerCase().replace(/\(lbs\)/g, '').trim()
+        const matchCount = qWords.filter((w: string) => keyLower.includes(w) && w.length > 2).length
+        if (matchCount >= 2 || (qWords.length === 1 && matchCount === 1)) {
+          return answersData[answerKey]
+        }
+      }
+      return undefined
+    },
+    [answersData, type]
+  )
+
+  // Compute section rows & findings cleanly using extractQuestionCommentAndPhotos (100% bilingual ES<->EN!)
+  const renderedSections = useMemo<RenderedSectionGroup[]>(() => {
+    if (!template?.sections) return []
+
+    return template.sections.map((section: any): RenderedSectionGroup => {
+      let sSum = 0
+      let sCount = 0
+      let findingsInSection = 0
+
+      const items: RenderedSectionItem[] = (section.questions || []).map((q: any, qIdx: number): RenderedSectionItem => {
+        const extracted = extractQuestionCommentAndPhotos(answersData, section, q, qIdx)
+        let value = extracted.value
+
+        // Fallback for legacy flat assistant/manager checklists (e.g. sobrante / temperaturas)
+        if (!isSupervisor && (value === undefined || value === null)) {
+          value = resolveLegacyAnswerValue(q)
+        }
+
+        const numVal = isSupervisor ? getNumericValue(value) : getRawNumericValue(value)
+        if (isSupervisor && numVal !== null) {
+          sSum += numVal
+          sCount++
+        }
+
+        const isFinding = isSupervisor
+          ? (numVal !== null && numVal < 100) || Boolean(extracted.comment.trim())
+          : type === 'temperaturas' && numVal !== null
+            ? !getTempValidation(q.text, numVal, section.title).isValid
+            : type === 'sobrante' && numVal !== null
+              ? numVal > 2
+              : String(value || '').toUpperCase() === 'NO' || numVal === 0 || numVal === 60
+
+        if (isFinding) findingsInSection++
+
+        return {
+          question: q,
+          qIdx,
+          value,
+          comment: extracted.comment,
+          photos: extracted.photos,
+          isFinding,
+          isNA: isAnswerNA(value),
+        }
+      })
+
+      const sectionAvg = sCount > 0 ? Math.round(sSum / sCount) : null
+      return {
+        section,
+        items,
+        sectionAvg,
+        findingsInSection,
+      }
+    })
+  }, [template, answersData, isSupervisor, resolveLegacyAnswerValue, type])
+
+  const totalFindingsCount = useMemo(
+    () => renderedSections.reduce((acc, s) => acc + s.findingsInSection, 0),
+    [renderedSections]
+  )
+
+  // Final Score Calculation (preserves historical score; uses getRawNumericValue for temperaturas/sobrante!)
+  const finalScore: number | null = useMemo(() => {
+    if (!activeRecord) return null
+    if (isSupervisor) {
+      if (activeRecord.overall_score !== undefined && activeRecord.overall_score !== null) {
+        const n = Number(activeRecord.overall_score)
+        if (Number.isFinite(n) && n >= 0) return Math.round(n)
+      }
+      if (!template) return null
+      return calculateInspectionScore(activeRecord, template)
+    }
+
+    if (type !== 'sobrante' && type !== 'temperaturas') {
+      const raw = activeRecord.score ?? activeRecord.overall_score
+      return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Math.round(Number(raw)) : 0
+    }
+
+    if (!template) {
+      const raw = activeRecord.score ?? activeRecord.overall_score
+      return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Math.round(Number(raw)) : 0
+    }
+
+    const allQs = template.sections.flatMap((s: any) =>
+      (s.questions || []).map((q: any) => ({ ...q, sectionTitle: s.title }))
+    )
+    if (allQs.length === 0) return 0
+
+    let validCount = 0
+    let capturedCount = 0
+    allQs.forEach((q: any) => {
+      const value = resolveLegacyAnswerValue(q)
+      const numVal = getRawNumericValue(value)
+      if (numVal !== null) {
+        capturedCount++
+        if (type === 'sobrante') {
+          if (numVal <= 2) validCount++
+        } else if (type === 'temperaturas') {
+          if (getTempValidation(q.text, numVal, q.sectionTitle).isValid) validCount++
+        }
+      } else if (type === 'sobrante') {
+        validCount++
+      }
+    })
+
+    if (type === 'temperaturas') {
+      return capturedCount === 0 ? 100 : Math.round((validCount / capturedCount) * 100)
+    }
+    return Math.round((validCount / allQs.length) * 100)
+  }, [activeRecord, isSupervisor, template, type, resolveLegacyAnswerValue])
+
+  const scoreStyles = useMemo(() => getInspectionScoreStyles(finalScore), [finalScore])
+
+  // Roles & Permissions
+  const normalizedRole = normalizeInspectionRole(currentUser?.role)
+  const rawRole = String(currentUser?.role || '').toLowerCase()
+
+  const status = String(
+    (isSupervisor
+      ? activeRecord?.estatus_admin
+      : type === 'manager'
+        ? activeRecord?.estatus_admin || activeRecord?.estatus_supervisor
+        : activeRecord?.estatus_manager) || 'pendiente'
+  )
+    .trim()
+    .toLowerCase()
+
+  const statusBadge = STATUS_BADGES[status] || STATUS_BADGES.pendiente
+  const StatusIcon = statusBadge.icon
+
+  const correctionStatus = String(activeRecord?.correction_status || 'none')
+    .trim()
+    .toLowerCase()
+
+  // Strict Supervisor RBAC (anti self-approval & blocks managers from approving supervisor inspections)
+  const canApproveSupervisor = useMemo(() => {
+    if (!isSupervisor) return false
+    if (detailPermissions) return Boolean(detailPermissions.canApproveStatus)
+    return canApproveSupervisorInspection(currentUser, activeRecord)
+  }, [isSupervisor, detailPermissions, currentUser, activeRecord])
+
+  const canSubmitStoreCorrection = useMemo(() => {
+    if (!isSupervisor) return false
+    return Boolean(detailPermissions?.canSubmitCorrection)
+  }, [isSupervisor, detailPermissions])
+
+  const isSelfSupervisorOwner =
+    isSupervisor &&
+    normalizedRole === 'supervisor' &&
+    Boolean(activeRecord?.inspector_id) &&
+    String(activeRecord.inspector_id) === String(currentUser?.id)
+
+  // Preserved Assistant / Manager Checklist RBAC
+  const supervisorStatus = String(activeRecord?.estatus_supervisor || 'pendiente').toLowerCase()
+  const isOwnerLegacy = Boolean(activeRecord && currentUser && String(activeRecord.user_id) === String(currentUser.id))
+  const canApproveLegacy =
+    !isSupervisor &&
+    ((type !== 'manager' &&
+      ((['manager', 'gerente', 'general_manager', 'admin', 'administrador'].includes(rawRole) &&
+        status !== 'aprobado') ||
+        (rawRole === 'supervisor' &&
+          status === 'aprobado' &&
+          (!activeRecord?.estatus_admin || activeRecord.estatus_admin === 'pendiente')))) ||
+      (type === 'manager' &&
+        ['supervisor', 'admin', 'administrador', 'regional_manager'].includes(rawRole) &&
+        supervisorStatus !== 'aprobado'))
+
+  const canRejectLegacy =
+    !isSupervisor &&
+    ((type !== 'manager' &&
+      ((['manager', 'gerente', 'general_manager', 'admin', 'administrador'].includes(rawRole) &&
+        status !== 'aprobado' &&
+        status !== 'rechazado') ||
+        (rawRole === 'supervisor' && status === 'aprobado'))) ||
+      (type === 'manager' &&
+        ['supervisor', 'admin', 'administrador', 'regional_manager'].includes(rawRole) &&
+        supervisorStatus !== 'aprobado' &&
+        supervisorStatus !== 'rechazado'))
+
+  const canCloseLegacy = !isSupervisor && rawRole === 'asistente' && isOwnerLegacy && status === 'rechazado'
+
+  // Upload Store Correction Photos (Camera + Gallery, single WebP compression via uploadPhotos)
+  const handleCorrectionPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files?.length || !activeRecord?.id) return
+    const files = Array.from(e.target.files)
+    setCorrectionError(null)
+    setUploadingCorrection(true)
+
+    try {
+      const urls = await uploadPhotos(files, 'checklist-photos', `correction-${activeRecord.id}`)
+      if (urls.length === 0) {
+        setCorrectionError(t('inspections.form.dynamic.upload_error'))
+      } else {
+        setCorrectionPhotos(prev => Array.from(new Set([...prev, ...urls])))
+      }
+    } catch (err: any) {
+      setCorrectionError(err?.message || t('inspections.form.dynamic.upload_error'))
+    } finally {
+      setUploadingCorrection(false)
+      if (correctionCameraRef.current) correctionCameraRef.current.value = ''
+      if (correctionGalleryRef.current) correctionGalleryRef.current.value = ''
+    }
+  }
+
+  // Submit Store Correction via PATCH /api/inspections/[id] (action: 'submit_correction')
+  const handleSubmitCorrection = async () => {
+    if (!activeRecord?.id || submittingCorrection) return
+    setCorrectionError(null)
+    setCorrectionSuccess(null)
+
+    const trimmedNotes = correctionNotes.trim()
+    if (!trimmedNotes && correctionPhotos.length === 0) {
+      setCorrectionError(t('inspections.correction.require_notes_or_photo'))
+      return
+    }
+
+    setSubmittingCorrection(true)
+    try {
+      const res = await fetch(`/api/inspections/${encodeURIComponent(String(activeRecord.id))}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify({
+          action: 'submit_correction',
+          correction_notes: trimmedNotes,
+          correction_photos: correctionPhotos,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data?.error || t('inspections.alerts.action_error'))
+      }
+
+      if (data.inspection) {
+        setDetailInspection((prev: any) => ({ ...(prev || activeRecord), ...data.inspection }))
+      }
+      setCorrectionSuccess(t('inspections.correction.submitted_ok'))
+      notifyParent()
+    } catch (err: any) {
+      setCorrectionError(err?.message || t('inspections.alerts.action_error'))
+    } finally {
+      setSubmittingCorrection(false)
+    }
+  }
+
+  // Update Inspection Status (Supervisor via PATCH /api/inspections/[id]; Assistant/Manager via Supabase)
+  const handleStatusChange = async (newStatus: 'pendiente' | 'aprobado' | 'rechazado' | 'cerrado', note?: string) => {
+    if (!activeRecord?.id || saving) return
+    setFeedbackBanner(null)
+
+    const trimmedNote = (note ?? rejectReason).trim()
+    if (newStatus === 'rechazado' && !trimmedNote && comments.length === 0 && !newComment.trim()) {
+      setShowRejectBox(true)
+      setFeedbackBanner({ kind: 'error', message: t('inspections.correction.reject_reason_required') })
+      return
+    }
+
+    setSaving(true)
+    try {
+      if (isSupervisor) {
+        const res = await fetch(`/api/inspections/${encodeURIComponent(String(activeRecord.id))}`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          signal: AbortSignal.timeout(30_000),
+          body: JSON.stringify({
+            action: 'update_status',
+            estatus_admin: newStatus,
+            ...(trimmedNote ? { review_note: trimmedNote } : {}),
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(data?.error || t('inspections.review.status_update_error'))
+        }
+        if (data.inspection) {
+          setDetailInspection((prev: any) => ({ ...(prev || activeRecord), ...data.inspection }))
+        }
+        setShowRejectBox(false)
+        setRejectReason('')
+        setFeedbackBanner({ kind: 'success', message: t('inspections.review.status_updated') })
+        notifyParent()
+      } else {
+        // Legacy assistant / manager checklists (preserves existing behavior without window.alert)
+        const tableName = type === 'manager' ? 'manager_checklists' : 'assistant_checklists'
+        const supabase = await getSupabaseClient()
+        const updates: Record<string, any> = {}
+        const lastComment =
+          trimmedNote || newComment.trim() || (comments.length > 0 ? comments[comments.length - 1].content : '')
+
+        if (tableName === 'assistant_checklists') {
+          updates.estatus_manager = newStatus
+          if (rawRole === 'manager' || rawRole === 'gerente') {
+            updates.reviso_manager = actorName
+            updates.fecha_revision_manager = new Date().toISOString()
+            updates.comentarios_manager = lastComment
+          } else {
+            updates.estatus_admin = newStatus
+            updates.reviso_admin = actorName
+            updates.fecha_revision_admin = new Date().toISOString()
+            updates.comentarios_admin = lastComment
+          }
+          if (rawRole === 'asistente') {
+            updates.estatus_manager = 'cerrado'
+          }
+        } else {
+          const suffix = normalizedRole === 'admin' ? 'admin' : 'supervisor'
+          updates[`estatus_${suffix}`] = newStatus
+          updates[`reviso_${suffix}`] = actorName
+          updates[`fecha_revision_${suffix}`] = new Date().toISOString()
+          updates[`comentarios_${suffix}`] = lastComment
+        }
+
+        const { error } = await supabase.from(tableName).update(updates).eq('id', activeRecord.id)
+        if (error) throw error
+
+        if (newStatus === 'rechazado' && tableName === 'manager_checklists' && activeRecord.user_id) {
+          await supabase.from('notifications').insert({
+            user_id: String(activeRecord.user_id),
+            title: 'Checklist de Manager RECHAZADO',
+            message: 'Tu checklist ha sido rechazado.',
+            link: '/checklists-manager',
+            reference_id: String(activeRecord.id),
+            reference_type: tableName,
+            is_read: false,
+            type: 'alert',
+          })
+        }
+
+        setShowRejectBox(false)
+        setRejectReason('')
+        setFeedbackBanner({ kind: 'success', message: t('inspections.review.status_updated') })
+        notifyParent()
+      }
+    } catch (err: any) {
+      setFeedbackBanner({
+        kind: 'error',
+        message: err?.message || t('inspections.review.status_update_error'),
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // Send Chat Comment (Supervisor via PATCH /api/inspections/[id]; Assistant/Manager via Supabase)
+  const handleSendComment = async () => {
+    const text = newComment.trim()
+    if (!text || !activeRecord?.id || sendingComment) return
+    setChatError(null)
+    setSendingComment(true)
+
+    const tempId = `temp_${Date.now()}`
+    const optimistic = {
+      id: tempId,
+      inspection_id: activeRecord.id,
+      user_id: String(currentUser?.id || ''),
+      user_name: actorName,
+      user_role: currentUser?.role || '',
+      content: text,
+      created_at: new Date().toISOString(),
+    }
+    setComments(prev => [...prev, optimistic])
+    setNewComment('')
+
+    try {
+      if (isSupervisor) {
+        const res = await fetch(`/api/inspections/${encodeURIComponent(String(activeRecord.id))}`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          signal: AbortSignal.timeout(30_000),
+          body: JSON.stringify({
+            action: 'add_comment',
+            comment: text,
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(data?.error || t('inspections.review.chat_send_error'))
+        }
+        if (data.comment) {
+          setComments(prev => prev.map(c => (c.id === tempId ? data.comment : c)))
+        }
+        notifyParent()
+      } else {
+        const supabase = await getSupabaseClient()
+        const { data: inserted, error } = await supabase
+          .from('inspection_comments')
+          .insert({
+            inspection_id: activeRecord.id,
+            user_id: String(currentUser?.id || ''),
+            user_name: actorName,
+            user_role: currentUser?.role || '',
+            content: text,
+          })
+          .select('id, inspection_id, user_id, user_name, user_role, content, created_at')
+          .single()
+
+        if (error) throw error
+        if (inserted) {
+          setComments(prev => prev.map(c => (c.id === tempId ? inserted : c)))
+        }
+
+        // Notify counterpart for assistant/manager checklists
+        try {
+          const notifLink =
+            type === 'manager' ? `/checklists-manager?id=${activeRecord.id}` : `/checklists?id=${activeRecord.id}`
+          const authorId = activeRecord.user_id
+          if (authorId && String(authorId) !== String(currentUser?.id)) {
+            await supabase.from('notifications').insert({
+              user_id: String(authorId),
+              title: 'Revisión de Checklist',
+              message: `${actorName} comentó en tu checklist de ${formatStoreName(activeRecord.store_name)}`,
+              type: 'info',
+              link: notifLink,
+              is_read: false,
+            })
+          }
+        } catch {
+          // non-fatal notification
+        }
+      }
+    } catch (err: any) {
+      setComments(prev => prev.filter(c => c.id !== tempId))
+      setNewComment(text)
+      setChatError(err?.message || t('inspections.review.chat_send_error'))
+    } finally {
+      setSendingComment(false)
+    }
+  }
+
+  if (!isOpen || !activeRecord) return null
+
+  const cleanStoreName = formatStoreName(activeRecord.store_name || activeRecord.store_id) || t('inspections.review.store')
+  const inspectorDisplay =
+    activeRecord.supervisor_display_name || activeRecord.supervisor_name || activeRecord.user_name || '—'
+  const dateDisplay = formatInspectionDate(
+    activeRecord.checklist_date || activeRecord.inspection_date || activeRecord.created_at,
+    lang
+  )
+  const durationDisplay =
+    activeRecord.duration || calculateInspectionDuration(activeRecord.start_time, activeRecord.end_time)
+
+  const correctionPhotosSaved: string[] = Array.isArray(activeRecord.correction_photos)
+    ? activeRecord.correction_photos
+    : []
+
+  // Chat permissions
+  const creatorId = String(activeRecord.user_id || activeRecord.inspector_id || '')
+  const isCreator = Boolean(creatorId) && creatorId === String(currentUser?.id || '')
+  const isReviewerRole = ['admin', 'supervisor', 'regional_manager', 'manager', 'auditor'].includes(normalizedRole)
+  const canWriteChat =
+    isSupervisor
+      ? isReviewerRole || isCreator
+      : (comments.length === 0 && isReviewerRole) ||
+        (comments.length > 0 && (isReviewerRole || isCreator)) ||
+        (status === 'rechazado' && isCreator)
+  const isChatClosed =
+    status === 'cerrado' && !['admin', 'regional_manager', 'supervisor', 'auditor'].includes(normalizedRole)
+  const isChatDisabled = !canWriteChat || isChatClosed
+
+  const chatPlaceholder = isChatClosed
+    ? t('inspections.review.chat_closed')
+    : !canWriteChat
+      ? comments.length === 0
+        ? t('inspections.review.chat_waiting_reviewer')
+        : t('inspections.review.chat_read_only')
+      : t('inspections.review.chat_placeholder')
+
+  return (
+    <>
+      <div className="fixed inset-0 z-[9999] bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden text-left">
+        {/* CLEAN SM TEG SINGLE HEADER (1 Close Button, Visible Print, Score 87/70, Dark Mode) */}
+        <header className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-3 shadow-2xs print:shadow-none">
+          <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 shrink-0 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 flex items-center justify-center">
+                <ThemeIcon size={20} />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                    {lang === 'en' ? theme.labelEn : theme.labelEs}
+                  </h1>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${statusBadge.className}`}
+                  >
+                    <StatusIcon size={12} />
+                    <span>{t(statusBadge.i18nKey)}</span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300">
+                    <Store size={12} className="text-red-600 dark:text-red-400" />
+                    {cleanStoreName}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <User size={12} />
+                    {inspectorDisplay}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Unified 87/70 Score Pill */}
+              <div
+                className={`px-3 py-1.5 rounded-xl border font-bold text-sm sm:text-base tabular-nums ${scoreStyles.badgeClass}`}
+                title={t('inspections.review.score')}
+              >
+                {finalScore !== null ? `${finalScore}%` : t('inspections.form.dynamic.na')}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                title={t('inspections.review.print')}
+                className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors cursor-pointer print:hidden"
+              >
+                <Printer size={15} />
+                <span>{t('inspections.review.print')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t('common.close')}
+                className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer print:hidden"
+              >
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+
+          {/* Tabs + Findings Filter Bar */}
+          <div className="max-w-4xl mx-auto mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 print:hidden">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('answers')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'answers'
+                    ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {t('inspections.review.tab_answers')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('photos')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                  activeTab === 'photos'
+                    ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <ImageIcon size={14} />
+                <span>{t('inspections.review.tab_photos').replace('{n}', String(allInspectionPhotos.length))}</span>
+              </button>
+            </div>
+
+            {activeTab === 'answers' && totalFindingsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowFindingsOnly(prev => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                  showFindingsOnly
+                    ? 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Filter size={13} />
+                <span>
+                  {showFindingsOnly
+                    ? t('inspections.review.show_all_items')
+                    : t('inspections.review.findings_only').replace('{n}', String(totalFindingsCount))}
+                </span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* SCROLLABLE BODY */}
+        <main className="flex-1 overflow-y-auto px-3 sm:px-6 py-5 pb-36">
+          <div className="max-w-4xl mx-auto space-y-5">
+            {/* Inline Feedback / Error Banners */}
+            {detailError && (
+              <div className="rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 p-3.5 text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-2">
+                <AlertCircle size={16} className="shrink-0" />
+                <span>{detailError}</span>
+              </div>
+            )}
+
+            {feedbackBanner && (
+              <div
+                className={`rounded-2xl p-3.5 border text-xs font-semibold flex items-center justify-between gap-2 ${
+                  feedbackBanner.kind === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {feedbackBanner.kind === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                  <span>{feedbackBanner.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFeedbackBanner(null)}
+                  aria-label={t('common.close')}
+                  className="p-1 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+
+            {/* VISIT METADATA CARD */}
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wide">
+                  {t('inspections.review.details')}
+                </h2>
+                {loadingDetail && (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <Loader2 size={13} className="animate-spin text-red-600" />
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {t('inspections.review.store')}
+                  </div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                    {cleanStoreName}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {t('inspections.review.shift')}
+                  </div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                    {activeRecord.shift || '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {t('inspections.review.date')}
+                  </div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                    {dateDisplay}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {t('inspections.review.start_time')}
+                  </div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                    {formatInspectionTime12h(activeRecord.start_time)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {t('inspections.review.end_time')}
+                  </div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                    {formatInspectionTime12h(activeRecord.end_time)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    {t('inspections.review.duration')}
+                  </div>
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                    {durationDisplay}
+                  </div>
+                </div>
+              </div>
+
+              {/* Inspector Selfie Evidence + Section Breakdown */}
+              {activeRecord.inspector_photo_url && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => openViewer(0, [activeRecord.inspector_photo_url])}
+                    aria-label={t('inspections.form.dynamic.preview_media')}
+                    className="shrink-0 rounded-2xl overflow-hidden border-2 border-slate-200 dark:border-slate-700 hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    <img
+                      src={getEmbeddableImageUrl(activeRecord.inspector_photo_url)}
+                      alt={t('inspections.review.inspector_evidence')}
+                      className="w-16 h-16 sm:w-20 sm:h-20 object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  </button>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Camera size={14} className="text-red-600 dark:text-red-400" />
+                      <span>{t('inspections.review.inspector_evidence')}</span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t('inspections.review.digital_signature')} · {inspectorDisplay}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* 8-Section Score Breakdown Strip (including Section 8: Equipment/Stations!) */}
+              {isSupervisor && renderedSections.length > 0 && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-1.5">
+                  {renderedSections.map(({ section, sectionAvg }) => {
+                    const sStyle = getInspectionScoreStyles(sectionAvg)
+                    return (
+                      <div
+                        key={section.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold tabular-nums ${sStyle.badgeClass}`}
+                      >
+                        <span className="truncate max-w-[140px]">{section.title}</span>
+                        <span className="font-bold">
+                          {sectionAvg !== null ? `${sectionAvg}%` : t('inspections.form.dynamic.na')}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* STORE CORRECTION & VERIFICATION SECTION (Regla #3 de Carlos — Supervisor Inspections) */}
+            {isSupervisor && (
+              <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 p-4 sm:p-5 shadow-2xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Wrench size={18} className="text-red-600 dark:text-red-400" />
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                      {t('inspections.correction.section_title')}
+                    </h2>
+                  </div>
+
+                  {/* Correction Status Pill */}
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold ${
+                      correctionStatus === 'action_required'
+                        ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        : correctionStatus === 'corrected'
+                          ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+                          : correctionStatus === 'verified' || status === 'aprobado' || status === 'cerrado'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {correctionStatus === 'action_required' ? (
+                      <>
+                        <AlertCircle size={13} />
+                        <span>{t('inspections.correction.status_action_required')}</span>
+                      </>
+                    ) : correctionStatus === 'corrected' ? (
+                      <>
+                        <Clock size={13} />
+                        <span>{t('inspections.correction.status_corrected')}</span>
+                      </>
+                    ) : correctionStatus === 'verified' ? (
+                      <>
+                        <CheckCircle2 size={13} />
+                        <span>{t('inspections.correction.status_verified')}</span>
+                      </>
+                    ) : status === 'aprobado' || status === 'cerrado' ? (
+                      <>
+                        <CheckCircle2 size={13} />
+                        <span>{t('status.auto_approved')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 size={13} />
+                        <span>{t('inspections.table.no_findings')}</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                {/* Self-approval guard notice for supervisor viewing own inspection */}
+                {isSelfSupervisorOwner && (correctionStatus === 'action_required' || correctionStatus === 'corrected') && (
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                    <ShieldAlert size={14} className="shrink-0 text-slate-500" />
+                    <span>{t('inspections.review.self_approve_blocked')}</span>
+                  </div>
+                )}
+
+                {/* Existing Correction Evidence (when corrected or verified or resubmitting) */}
+                {(activeRecord.correction_notes || correctionPhotosSaved.length > 0) &&
+                  correctionStatus !== 'action_required' && (
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2.5">
+                      {activeRecord.corrected_by_name && (
+                        <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-2">
+                          <span>
+                            {t('inspections.correction.corrected_by').replace(
+                              '{name}',
+                              activeRecord.corrected_by_name
+                            )}
+                          </span>
+                          {activeRecord.corrected_at && (
+                            <span className="text-slate-400 dark:text-slate-500 tabular-nums">
+                              · {formatInspectionDate(activeRecord.corrected_at, lang)}{' '}
+                              {formatInspectionTime12h(activeRecord.corrected_at)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {activeRecord.correction_notes && (
+                        <p className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                          {activeRecord.correction_notes}
+                        </p>
+                      )}
+
+                      {correctionPhotosSaved.length > 0 && (
+                        <div className="flex items-center gap-2.5 overflow-x-auto pt-1">
+                          {correctionPhotosSaved.map((url, idx) => (
+                            <button
+                              key={url}
+                              type="button"
+                              onClick={() => openViewer(idx, correctionPhotosSaved)}
+                              aria-label={t('inspections.form.dynamic.preview_media')}
+                              className="shrink-0 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 hover:opacity-90 cursor-pointer"
+                            >
+                              <img
+                                src={getEmbeddableImageUrl(url)}
+                                alt={t('inspections.correction.evidence_label')}
+                                className="w-20 h-20 object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                {/* Audit Trail if reviewed */}
+                {activeRecord.reviso_admin && (
+                  <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      {t('inspections.table.reviewed_by')}: {activeRecord.reviso_admin}
+                    </span>
+                    {activeRecord.fecha_revision_admin && (
+                      <span className="tabular-nums">
+                        · {formatInspectionDate(activeRecord.fecha_revision_admin, lang)}{' '}
+                        {formatInspectionTime12h(activeRecord.fecha_revision_admin)}
+                      </span>
+                    )}
+                    {activeRecord.comentarios_admin && (
+                      <span className="italic text-slate-600 dark:text-slate-300">
+                        — &ldquo;{activeRecord.comentarios_admin}&rdquo;
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Manager / Admin Interactive Correction Submission Panel (when action_required) */}
+                {correctionStatus === 'action_required' && canSubmitStoreCorrection && (
+                  <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        {t('inspections.correction.notes_label')}
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={correctionNotes}
+                        onChange={e => setCorrectionNotes(e.target.value)}
+                        placeholder={t('inspections.correction.notes_placeholder')}
+                        className="w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 resize-y"
+                      />
+                    </div>
+
+                    {/* Correction Photos Uploader (Camera + Gallery + ImageViewer Preview) */}
+                    <div className="space-y-2">
+                      <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {t('inspections.correction.add_photos')}
+                      </span>
+                      <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+                        {correctionPhotos.map((url, idx) => (
+                          <div key={url} className="relative shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openViewer(idx, correctionPhotos)}
+                              aria-label={t('inspections.form.dynamic.preview_media')}
+                              className="block rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 cursor-pointer"
+                            >
+                              <img
+                                src={getEmbeddableImageUrl(url)}
+                                alt={t('inspections.correction.evidence_label')}
+                                className="w-16 h-16 object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCorrectionPhotos(prev => prev.filter(p => p !== url))}
+                              aria-label={t('inspections.form.dynamic.remove_media')}
+                              className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center border border-white dark:border-slate-900 cursor-pointer"
+                            >
+                              <X size={12} strokeWidth={3} />
+                            </button>
+                          </div>
+                        ))}
+
+                        <button
+                          type="button"
+                          onClick={() => correctionCameraRef.current?.click()}
+                          disabled={uploadingCorrection}
+                          className="h-16 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          {uploadingCorrection ? (
+                            <Loader2 size={16} className="animate-spin text-red-600" />
+                          ) : (
+                            <Camera size={16} className="text-red-600 dark:text-red-400" />
+                          )}
+                          <span className="text-[11px] font-semibold">{t('inspections.form.dynamic.photo_label')}</span>
+                        </button>
+                        <input
+                          ref={correctionCameraRef}
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          multiple
+                          className="hidden"
+                          onChange={handleCorrectionPhotoUpload}
                         />
 
-                        {showMoreMenu && (
+                        <button
+                          type="button"
+                          onClick={() => correctionGalleryRef.current?.click()}
+                          disabled={uploadingCorrection}
+                          className="h-16 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <Upload size={16} className="text-slate-600 dark:text-slate-300" />
+                          <span className="text-[11px] font-semibold">{t('inspections.correction.upload_btn')}</span>
+                        </button>
+                        <input
+                          ref={correctionGalleryRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={handleCorrectionPhotoUpload}
+                        />
+                      </div>
+                    </div>
+
+                    {correctionError && (
+                      <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-2">
+                        <AlertCircle size={14} className="shrink-0" />
+                        <span>{correctionError}</span>
+                      </div>
+                    )}
+
+                    {correctionSuccess && (
+                      <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                        <CheckCircle2 size={14} className="shrink-0" />
+                        <span>{correctionSuccess}</span>
+                      </div>
+                    )}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleSubmitCorrection}
+                        disabled={submittingCorrection || uploadingCorrection}
+                        className="min-h-[44px] px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center gap-2 cursor-pointer"
+                      >
+                        {submittingCorrection ? (
+                          <>
+                            <Loader2 size={15} className="animate-spin" />
+                            <span>{t('inspections.correction.submitting')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send size={15} />
+                            <span>{t('inspections.correction.submit_btn')}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Visible Reviewer Verification Controls when correctionStatus === 'corrected' */}
+                {correctionStatus === 'corrected' && canApproveSupervisor && status !== 'cerrado' && (
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2.5 print:hidden">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setShowRejectBox(prev => !prev)}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <XCircle size={15} />
+                      <span>{t('inspections.correction.reject_correction')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleStatusChange('aprobado')}
+                      className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {saving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} strokeWidth={3} />}
+                      <span>{t('inspections.correction.verify_and_close')}</span>
+                    </button>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* INLINE REJECTION REASON BOX (ZERO window.alert!) */}
+            {showRejectBox && (
+              <section className="bg-white dark:bg-slate-900 rounded-2xl border border-red-300 dark:border-red-800 p-4 shadow-2xs space-y-3 print:hidden">
+                <label className="block text-xs font-bold text-red-700 dark:text-red-300 uppercase tracking-wide">
+                  {t('inspections.review.reject_needs_fix')}
+                </label>
+                <textarea
+                  rows={2}
+                  value={rejectReason}
+                  onChange={e => setRejectReason(e.target.value)}
+                  placeholder={t('inspections.correction.reject_reason_placeholder')}
+                  className="w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowRejectBox(false)
+                      setRejectReason('')
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleStatusChange('rechazado', rejectReason)}
+                    className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {saving ? <Loader2 size={14} className="animate-spin" /> : <XCircle size={14} />}
+                    <span>{t('inspections.review.reject')}</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* TAB 1: ANSWERS & SECTIONS */}
+            {activeTab === 'answers' && (
+              <>
+                {templateLoading ? (
+                  <div className="flex justify-center py-16">
+                    <Loader2 className="w-8 h-8 text-red-600 animate-spin" />
+                  </div>
+                ) : (
+                  renderedSections.map(({ section, items, sectionAvg }, sIdx) => {
+                    const visibleItems = showFindingsOnly ? items.filter(i => i.isFinding) : items
+                    if (showFindingsOnly && visibleItems.length === 0) return null
+                    const secStyle = getInspectionScoreStyles(sectionAvg)
+
+                    return (
+                      <section
+                        key={section.id || `section-${sIdx}`}
+                        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden"
+                      >
+                        {/* Clean SM TEG Section Header (NEVER bg-slate-900 in light mode!) */}
+                        <div className="px-4 sm:px-5 py-3.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60 flex items-center justify-center font-bold text-xs sm:text-sm tabular-nums">
+                              {sIdx + 1}
+                            </span>
+                            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
+                              {section.title}
+                            </h3>
+                          </div>
+
+                          {isSupervisor && (
+                            <span
+                              className={`shrink-0 px-2.5 py-0.5 rounded-lg border text-xs font-bold tabular-nums ${secStyle.badgeClass}`}
+                            >
+                              {sectionAvg !== null ? `${sectionAvg}%` : t('inspections.form.dynamic.na')}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="p-3 sm:p-5 space-y-3">
+                          {visibleItems.map(({ question: q, qIdx, value, comment, photos: qPhotos, isFinding }) => (
                             <div
-                                onClick={() => setShowMoreMenu(false)}
-                                className="fixed inset-0 z-40"
-                                aria-hidden="true"
-                            />
-                        )}
+                              key={`q-${sIdx}-${qIdx}`}
+                              className={`rounded-xl p-3.5 sm:p-4 border transition-colors ${
+                                isFinding
+                                  ? 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200 dark:border-amber-800/70'
+                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                              }`}
+                            >
+                              <div className="flex gap-3 items-start">
+                                <span
+                                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 tabular-nums ${
+                                    isFinding
+                                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                      : value !== undefined
+                                        ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {qIdx + 1}
+                                </span>
 
-                        {/* CLOSE BUTTON (Floating Top Right - Desktop) */}
-                        <button
-                            onClick={onClose}
-                            className="hidden lg:flex fixed top-6 right-6 z-[100] p-2 bg-white dark:bg-slate-800 rounded-full shadow-lg hover:bg-gray-100 dark:hover:bg-slate-700 border border-gray-200 dark:border-slate-700 text-gray-500 dark:text-slate-400 transition-colors"
-                        >
-                            <X size={24} />
-                        </button>
+                                <div className="flex-1 min-w-0 space-y-2.5">
+                                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug">
+                                    {q.text}
+                                    {isNewQuestion(q.created_at) && (
+                                      <span className="inline-flex items-center ml-2 px-1.5 py-0.5 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[10px] font-semibold rounded-full border border-blue-200 dark:border-blue-800 align-middle">
+                                        {t('inspections.form.dynamic.new_badge')}
+                                      </span>
+                                    )}
+                                  </h4>
 
-                        {/* 1. FLOATING HEADER PILL (Fixed at top) */}
-                        <div className="fixed top-3 lg:top-6 left-0 right-0 z-50 flex justify-center px-3 lg:px-4 pointer-events-none">
-                            <div className="pointer-events-auto bg-white/95 dark:bg-slate-900/90 backdrop-blur-xl shadow-[0_10px_40px_rgba(0,0,0,0.15)] rounded-full px-3 py-2.5 sm:px-6 sm:py-4 flex items-center gap-2 sm:gap-6 max-w-4xl w-full justify-between ring-1 ring-black/5 dark:ring-white/10 border border-transparent dark:border-slate-800">
+                                  <div>
+                                    <AnswerDisplay
+                                      question={q}
+                                      value={value}
+                                      type={type}
+                                      sectionTitle={section.title}
+                                    />
+                                  </div>
 
-                                <div className="flex items-center gap-2.5 sm:gap-4 pl-0.5 sm:pl-1 min-w-0">
-                                    <button onClick={onClose} className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 rounded-full bg-gray-50 dark:bg-slate-800 flex items-center justify-center text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-700 hover:text-black transition-colors border-2 border-gray-200 dark:border-slate-700 shadow-sm">
-                                        <ArrowLeft size={20} strokeWidth={3} className="sm:w-6 sm:h-6" />
-                                    </button>
-                                    <div className="flex flex-col gap-0.5 min-w-0">
-                                        <h1 className="text-sm sm:text-lg font-black text-gray-900 dark:text-white tracking-tight leading-tight uppercase truncate">{language === 'en' ? theme.labelEn : theme.labelEs}</h1>
-                                        <div className="flex items-center gap-3 hidden sm:flex">
-                                            <div className="text-xs flex items-center gap-1 font-bold text-gray-600 dark:text-slate-400 uppercase">
-                                                <Store size={14} strokeWidth={2.5} /> {checklist.store_name || (language === 'en' ? 'Store' : 'Tienda')}
-                                            </div>
-                                            {checklist.supervisor_name && (
-                                                <div className="text-xs flex items-center gap-1 font-bold text-gray-600 dark:text-slate-400 uppercase border-l-2 border-gray-300 dark:border-slate-700 pl-3">
-                                                    <User size={14} strokeWidth={2.5} /> {checklist.supervisor_name}
-                                                </div>
-                                            )}
-                                        </div>
+                                  {comment && (
+                                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-start gap-2">
+                                      <MessageSquare
+                                        size={14}
+                                        className="shrink-0 mt-0.5 text-slate-400 dark:text-slate-500"
+                                      />
+                                      <span className="whitespace-pre-wrap break-words italic">
+                                        &ldquo;{comment}&rdquo;
+                                      </span>
                                     </div>
-                                </div>
+                                  )}
 
-                                {/* Progress Pill */}
-                                <div className="flex items-center gap-2 sm:gap-3 pr-0.5 sm:pr-1 shrink-0">
-                                    <div className="text-right hidden sm:block">
-                                        <div className="text-[11px] font-black text-gray-900 dark:text-slate-300 uppercase tracking-widest leading-none mb-1">{t('inspections.review.score')}</div>
-                                    </div>
-                                    <div className={`px-3.5 sm:px-6 py-1.5 sm:py-2.5 rounded-full font-black text-lg sm:text-2xl shadow-md border-2 flex items-center gap-1 ${finalScore >= 80 ? 'bg-emerald-50 text-emerald-600 border-emerald-200' :
-                                        finalScore >= 60 ? 'bg-amber-50 text-amber-600 border-amber-200' :
-                                            'bg-red-50 text-red-600 border-red-200'
-                                        }`}>
-                                        {finalScore}%
-                                    </div>
-                                    <div className="relative group/more">
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowMoreMenu(prev => !prev)}
-                                            aria-expanded={showMoreMenu}
-                                            className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-gray-950 text-white flex items-center justify-center shadow-xl hover:scale-105 active:scale-95 transition-transform border-2 border-white/20"
-                                        >
-                                            <MoreHorizontal size={20} strokeWidth={3} className="sm:w-6 sm:h-6" />
-                                        </button>
-
-                                        <div className={`absolute right-0 mt-2 w-52 bg-white dark:bg-slate-900 rounded-xl shadow-xl border border-gray-100 dark:border-slate-800 p-2 transition-all transform origin-top-right z-50 ${showMoreMenu ? 'visible opacity-100 pointer-events-auto' : 'invisible opacity-0 pointer-events-none lg:group-hover:visible lg:group-hover:opacity-100 lg:group-hover:pointer-events-auto'}`}>
-                                            {(canApprove || canSupervisorFinalApprove) && status !== 'cerrado' && (
-                                                <button onClick={() => { setShowMoreMenu(false); handleStatusChange('aprobado') }} className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded-lg transition-colors">
-                                                    <CheckCircle size={15} /> {t('inspections.review.approve')}
-                                                </button>
-                                            )}
-                                            {canReject && status !== 'cerrado' && (
-                                                <button onClick={() => { setShowMoreMenu(false); handleStatusChange('rechazado') }} className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-bold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-red-900/20 rounded-lg transition-colors">
-                                                    <XCircle size={15} /> {t('inspections.review.reject')}
-                                                </button>
-                                            )}
-                                            {canClose && status !== 'cerrado' && (
-                                                <button onClick={() => { setShowMoreMenu(false); handleStatusChange('cerrado') }} className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-bold text-purple-700 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 rounded-lg transition-colors">
-                                                    <Send size={15} /> {t('inspections.review.close_ticket')}
-                                                </button>
-                                            )}
-                                            <button onClick={() => { setShowMoreMenu(false); handlePrint() }} className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-bold text-gray-700 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-slate-800 rounded-lg transition-colors border-t border-gray-100 dark:border-slate-800 mt-1">
-                                                <Printer size={15} /> {t('inspections.review.print')}
-                                            </button>
-                                        </div>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={onClose}
-                                        className="lg:hidden w-10 h-10 rounded-full bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-slate-300 flex items-center justify-center shrink-0 border border-gray-200 dark:border-slate-700"
-                                        aria-label={t('common.close') || 'Cerrar'}
-                                    >
-                                        <X size={18} />
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* MAIN CONTENT CONTAINERS (Scrollable) */}
-                        <div className="h-full overflow-y-auto no-scrollbar">
-                            <div className="max-w-3xl mx-auto px-3 sm:px-4 pt-24 sm:pt-36 space-y-6 sm:space-y-8 relative z-10 pb-44">
-
-                                {/* 3. METADATA BUBBLE */}
-                                <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm rounded-3xl p-6 shadow-[0_10px_40px_-10px_rgba(0,0,0,0.05)] dark:shadow-none text-center relative overflow-hidden group border border-gray-100 dark:border-slate-800 ring-1 ring-black/5 dark:ring-white/5">
-                                    <div className={`absolute top-0 left-0 w-full h-1 bg-gradient-to-r ${theme.gradient}`} />
-
-                                    <h2 className="text-xl font-black text-gray-900 mb-5 tracking-tight">{t('inspections.review.details')}</h2>
-
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                                        <div className="bg-white dark:bg-slate-800/50 rounded-xl p-3 border-2 border-gray-200 dark:border-slate-700 shadow-sm transition-all hover:border-blue-300 dark:hover:border-blue-500">
-                                            <label className="text-[10px] font-black text-gray-900 dark:text-slate-400 uppercase tracking-widest mb-1.5 block">{t('inspections.review.store')}</label>
-                                            <div className="text-base font-black text-gray-950 dark:text-white leading-tight">{checklist.store_name}</div>
-                                        </div>
-
-                                        <div className="bg-white dark:bg-slate-800/50 rounded-xl p-3 border-2 border-gray-200 dark:border-slate-700 shadow-sm transition-all hover:border-purple-300 dark:hover:border-purple-500">
-                                            <label className="text-[10px] font-black text-gray-900 dark:text-slate-400 uppercase tracking-widest mb-1.5 block">{t('inspections.review.shift')}</label>
-                                            <div className="text-base font-black text-gray-950 dark:text-white leading-tight">{checklist.shift || 'N/A'}</div>
-                                        </div>
-
-                                        <div className="bg-white dark:bg-slate-800/50 rounded-xl p-3 border-2 border-gray-200 dark:border-slate-700 shadow-sm transition-all hover:border-pink-300 dark:hover:border-pink-500">
-                                            <label className="text-[10px] font-black text-gray-900 dark:text-slate-400 uppercase tracking-widest mb-1.5 block">{t('inspections.review.date')}</label>
-                                            <div className="text-base font-black text-gray-950 dark:text-white leading-tight">{formatDateLA(checklist.checklist_date || checklist.inspection_date || checklist.created_at)}</div>
-                                        </div>
-
-                                        <div className="bg-white dark:bg-slate-800/50 rounded-xl p-3 border-2 border-gray-200 dark:border-slate-700 shadow-sm transition-all hover:border-indigo-300 dark:hover:border-indigo-500">
-                                            <label className="text-[10px] font-black text-gray-900 dark:text-slate-400 uppercase tracking-widest mb-1.5 block">{t('inspections.review.start_time')}</label>
-                                            <div className="text-base font-black text-indigo-700 dark:text-indigo-400 leading-tight">{checklist.start_time || 'N/A'}</div>
-                                        </div>
-
-                                        <div className="bg-white dark:bg-slate-800/50 rounded-xl p-3 border-2 border-gray-200 dark:border-slate-700 shadow-sm transition-all hover:border-emerald-300 dark:hover:border-emerald-500">
-                                            <label className="text-[10px] font-black text-gray-900 dark:text-slate-400 uppercase tracking-widest mb-1.5 block">{t('inspections.review.end_time')}</label>
-                                            <div className="text-base font-black text-emerald-700 dark:text-emerald-400 leading-tight">{checklist.end_time || 'N/A'}</div>
-                                        </div>
-
-                                        <div className="bg-white dark:bg-slate-800/50 rounded-xl p-3 border-2 border-gray-200 dark:border-slate-700 shadow-sm transition-all hover:border-orange-300 dark:hover:border-orange-500">
-                                            <label className="text-[10px] font-black text-gray-900 dark:text-slate-400 uppercase tracking-widest mb-1.5 block">{t('inspections.review.duration')}</label>
-                                            <div className="text-base font-black text-gray-950 dark:text-white leading-tight">{getDuration()}</div>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* INSPECTOR SELFIE EVIDENCE */}
-                                {checklist.inspector_photo_url && (
-                                    <div className="bg-gradient-to-br from-indigo-50 to-blue-50/50 backdrop-blur-sm rounded-[2.5rem] p-8 shadow-sm border border-indigo-100 text-center relative overflow-hidden group mb-8">
-                                        <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-indigo-400 to-blue-500 opacity-50" />
-
-                                        <h3 className="text-indigo-900 font-black text-lg mb-6 flex items-center justify-center gap-2 tracking-tight">
-                                            <Camera className="w-5 h-5 text-indigo-500" />
-                                            {t('inspections.review.inspector_evidence')}
-                                        </h3>
-
-                                        <div className="flex justify-center flex-col items-center">
-                                            <div className="relative group/photo animate-in fade-in zoom-in duration-500">
-                                                <img
-                                                    src={getEmbeddableImageUrl(checklist.inspector_photo_url)}
-                                                    className="w-48 h-48 object-cover rounded-full border-4 border-white shadow-xl ring-4 ring-indigo-100 transition-transform duration-500 hover:scale-105 cursor-zoom-in"
-                                                    alt="Evidencia del Inspector"
-                                                    onClick={() => openViewer(0, [checklist.inspector_photo_url])}
-                                                />
-                                                <div className="absolute inset-0 rounded-full ring-inset ring-2 ring-black/5 pointer-events-none" />
-                                            </div>
-                                            <p className="text-xs font-bold text-indigo-400 uppercase tracking-wider mt-4">{t('inspections.review.digital_signature')}</p>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {/* 4. SECTIONS LOOP (TEMPLATE DATA) */}
-                                {templateLoading ? (
-                                    <div className="flex justify-center py-20">
-                                        <div className="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
-                                    </div>
-                                ) : template ? (
-                                    template.sections.map((section: any, sIdx: number) => {
-                                        // 1. Calculate Score for this Section ON THE FLY
-                                        let sSum = 0
-                                        let sCount = 0
-
-                                        section.questions.forEach((q: any, qIdx: number) => {
-                                            // --- Reusing same value lookup logic as below ---
-                                            let value: any = undefined
-
-                                            // Strategy 0: Section Index Lookup (Robust & Bilingual)
-                                            let sItems = null
-                                            if (checklist.answers?.[section.title]?.items) sItems = checklist.answers[section.title].items
-                                            else if (section.original_title && checklist.answers?.[section.original_title]?.items) sItems = checklist.answers[section.original_title].items
-                                            else {
-                                                const normalizeTitle = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, '').trim()
-                                                const targetNorm = normalizeTitle(section.title)
-                                                const originalNorm = section.original_title ? normalizeTitle(section.original_title) : null
-
-                                                // BILINGUAL FALLBACK: Check English version if UI is in Spanish
-                                                const engTitle = getTranslatedSupervisor(section.original_title || section.title, 'en')
-                                                const engNorm = normalizeTitle(engTitle)
-
-                                                const matchKey = Object.keys(checklist.answers || {}).find(k => {
-                                                    const kn = normalizeTitle(k)
-                                                    return kn === targetNorm || (originalNorm && kn === originalNorm) || kn === engNorm
-                                                })
-                                                if (matchKey && checklist.answers[matchKey]?.items) sItems = checklist.answers[matchKey].items
-                                            }
-
-                                            if (sItems) {
-                                                const item = sItems[`i${qIdx}`] || sItems[qIdx]
-                                                if (item !== undefined) value = (item.score !== undefined) ? item.score : item
-                                            }
-
-                                            if ((value === undefined || value === null) && checklist.answers?.[q.id] !== undefined && checklist.answers?.[q.id] !== null) value = checklist.answers[q.id]
-                                            if ((value === undefined || value === null) && checklist.answers?.[q.text] !== undefined) value = checklist.answers[q.text]
-                                            if ((value === undefined || value === null) && q.original_text && checklist.answers?.[q.original_text] !== undefined) value = checklist.answers[q.original_text]
-                                            if ((value === undefined || value === null) && checklist.answers) {
-                                                const textToSearch = q.original_text || q.text
-                                                const questionWords = textToSearch.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter((w: string) => w.length > 2)
-                                                for (const answerKey of Object.keys(checklist.answers)) {
-                                                    if (answerKey === '__question_photos') continue
-                                                    let keyText = answerKey
-                                                    const answerVal = checklist.answers[answerKey]
-                                                    // Handle Supervisor Nested
-                                                    if (type === 'supervisor' && answerVal && typeof answerVal === 'object' && answerVal.items) {
-                                                        for (const subKey of Object.keys(answerVal.items)) {
-                                                            const subItem = answerVal.items[subKey]
-                                                            const subMatchCount = questionWords.filter((word: string) => (subItem.label || subKey).toLowerCase().includes(word)).length
-                                                            if (subMatchCount >= 2) {
-                                                                value = subItem.score !== undefined ? subItem.score : subItem
-                                                                break
-                                                            }
-                                                        }
-                                                        if (value !== undefined) break
-                                                        continue
-                                                    }
-                                                    // Handle Flat Keys
-                                                    if (type === 'manager') keyText = getManagerQuestionText(answerKey)
-                                                    else keyText = getAssistantQuestionText(type, answerKey)
-                                                    const keyLower = keyText.toLowerCase().replace(/\(lbs\)/g, '').trim()
-                                                    const matchCount = questionWords.filter((word: string) => keyLower.includes(word) && word.length > 2).length
-                                                    if (matchCount >= 2 || (questionWords.length === 1 && matchCount === 1)) {
-                                                        value = checklist.answers[answerKey]
-                                                        break
-                                                    }
-                                                }
-                                            }
-                                            // --- End Lookup --- 
-
-                                            const numVal = getNumericValue(value)
-                                            if (numVal !== null) {
-                                                sSum += numVal
-                                                sCount++
-                                            }
-                                        })
-
-                                        const sectionAvg = sCount > 0 ? Math.round(sSum / sCount) : null
-
+                                  {qPhotos.length > 0 && (
+                                    <div className="flex items-center gap-2 overflow-x-auto pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                                      {qPhotos.map((url, pIdx) => {
+                                        const finalUrl = getEmbeddableImageUrl(url)
+                                        const vid = isVideoUrl(finalUrl)
                                         return (
-                                            <div key={`section-${sIdx}`} className="relative bg-white/40 dark:bg-slate-900/40 backdrop-blur-sm rounded-[2rem] p-3 md:p-6 border border-white/60 dark:border-slate-800 shadow-sm mb-12 ring-1 ring-black/5 dark:ring-white/5">
-                                                {/* Section Header */}
-                                                <div className="sticky md:static top-0 z-40 -mx-3 md:-mx-6 px-3 md:px-6 py-4 bg-slate-900 md:bg-white/40 dark:md:bg-slate-900/40 backdrop-blur-xl md:backdrop-blur-sm shadow-lg md:shadow-none mb-6 flex items-center gap-4 rounded-t-[2rem] transition-all border-b border-white/10 md:border-transparent">
-                                                    <span className="shrink-0 bg-white md:bg-gray-900 text-slate-900 md:text-white w-8 h-8 md:w-10 md:h-10 rounded-xl flex items-center justify-center font-black text-sm md:text-base shadow-lg shadow-black/20 md:shadow-purple-900/20">
-                                                        {sIdx + 1}
-                                                    </span>
-                                                    <h3 className="text-sm md:text-lg font-black text-white md:text-gray-900 uppercase tracking-tight leading-snug">
-                                                        {section.title}
-                                                    </h3>
-                                                    {/* DYNAMIC SCORE (Replaces Database Value) */}
-                                                    {type === 'supervisor' && sectionAvg !== null && (
-                                                        <span className={`ml-auto px-2 py-0.5 rounded text-xs font-bold ${sectionAvg >= 80 ? 'bg-emerald-100 text-emerald-700' :
-                                                            sectionAvg >= 60 ? 'bg-amber-100 text-amber-700' :
-                                                                'bg-red-100 text-red-700'
-                                                            }`}>
-                                                            {sectionAvg}%
-                                                        </span>
-                                                    )}
-                                                </div>
-
-                                                <div className="space-y-4 md:space-y-6">
-                                                    {section.questions.map((q: any, qIdx: number) => {
-                                                        // COMPREHENSIVE ANSWER LOOKUP WITH FALLBACK
-                                                        let value: any = undefined
-
-                                                        // Strategy 0: Structured Section/Index Lookup (Supervisor V1 - Robust & Bilingual)
-                                                        let sItems = null
-                                                        if (checklist.answers?.[section.title]?.items) sItems = checklist.answers[section.title].items
-                                                        else if (section.original_title && checklist.answers?.[section.original_title]?.items) sItems = checklist.answers[section.original_title].items
-                                                        else {
-                                                            const normalizeTitle = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, '').trim()
-                                                            const targetNorm = normalizeTitle(section.title)
-                                                            const originalNorm = section.original_title ? normalizeTitle(section.original_title) : null
-
-                                                            // BILINGUAL FALLBACK
-                                                            const engTitle = getTranslatedSupervisor(section.original_title || section.title, 'en')
-                                                            const engNorm = normalizeTitle(engTitle)
-
-                                                            const matchKey = Object.keys(checklist.answers || {}).find(k => {
-                                                                const kn = normalizeTitle(k)
-                                                                return kn === targetNorm || (originalNorm && kn === originalNorm) || kn === engNorm
-                                                            })
-                                                            if (matchKey && checklist.answers[matchKey]?.items) sItems = checklist.answers[matchKey].items
-                                                        }
-
-                                                        if (type === 'supervisor' && sItems) {
-                                                            const item = sItems[`i${qIdx}`] || sItems[qIdx]
-                                                            if (item !== undefined) {
-                                                                value = (item.score !== undefined) ? item.score : item
-                                                            }
-                                                        }
-
-                                                        // Strategy 1: Direct ID match (for new dynamic templates)
-                                                        if (checklist.answers?.[q.id] !== undefined && checklist.answers?.[q.id] !== null) {
-                                                            value = checklist.answers[q.id]
-                                                        }
-
-                                                        // Strategy 2: Direct text match (for legacy templates stored by question text)
-                                                        if ((value === undefined || value === null) && checklist.answers?.[q.text] !== undefined) {
-                                                            value = checklist.answers[q.text]
-                                                        }
-                                                        if ((value === undefined || value === null) && q.original_text && checklist.answers?.[q.original_text] !== undefined) {
-                                                            value = checklist.answers[q.original_text]
-                                                        }
-
-                                                        // Strategy 3: Fuzzy match on old descriptive IDs (e.g. "refrig1_papelitos_mayo")
-                                                        if ((value === undefined || value === null) && checklist.answers) {
-                                                            const textToSearch = q.original_text || q.text
-                                                            const questionWords = textToSearch.toLowerCase()
-                                                                .replace(/[^a-z0-9\s]/g, '')
-                                                                .split(/\s+/)
-                                                                .filter((w: string) => w.length > 2)
-
-                                                            for (const answerKey of Object.keys(checklist.answers)) {
-                                                                if (answerKey === '__question_photos') continue
-
-                                                                let keyText = answerKey
-                                                                const answerVal = checklist.answers[answerKey]
-
-                                                                if (type === 'supervisor' && answerVal && typeof answerVal === 'object' && answerVal.items) {
-                                                                    for (const subKey of Object.keys(answerVal.items)) {
-                                                                        const subItem = answerVal.items[subKey]
-                                                                        const subLabel = subItem.label || subKey
-                                                                        const subLabelLower = subLabel.toLowerCase()
-                                                                        const subMatchCount = questionWords.filter((word: string) =>
-                                                                            subLabelLower.includes(word)
-                                                                        ).length
-
-                                                                        if (subMatchCount >= 2) {
-                                                                            value = subItem.score !== undefined ? subItem.score : subItem
-                                                                            break
-                                                                        }
-                                                                    }
-                                                                    if (value !== undefined) break
-                                                                    continue
-                                                                }
-
-                                                                if (type === 'manager') {
-                                                                    keyText = getManagerQuestionText(answerKey)
-                                                                } else {
-                                                                    keyText = getAssistantQuestionText(type, answerKey)
-                                                                }
-
-                                                                const keyLower = keyText.toLowerCase()
-                                                                    .replace(/\(lbs\)/g, '')
-                                                                    .trim()
-
-                                                                const matchCount = questionWords.filter((word: string) =>
-                                                                    keyLower.includes(word) && word.length > 2
-                                                                ).length
-
-                                                                if (matchCount >= 2 || (questionWords.length === 1 && matchCount === 1)) {
-                                                                    value = checklist.answers[answerKey]
-                                                                    break
-                                                                }
-                                                            }
-                                                        }
-
-                                                        // Try to find photos for this question using multiple strategies
-                                                        let qPhotos: string[] = []
-
-                                                        // Explicit fallback for known legacy question "Escurre carnes y rota producto (FIFO)"
-                                                        const logicText = q.original_text || q.text
-                                                        if (logicText && logicText.toLowerCase().includes('escurre carnes')) {
-                                                            if (questionPhotosMap['1585']) {
-                                                                qPhotos = questionPhotosMap['1585']
-                                                            }
-                                                        }
-
-                                                        // Helper for aggressive text matching
-                                                        const normalize = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, '').trim()
-                                                        const normalizedTarget = normalize(logicText)
-
-                                                        // Strategy 1: Direct ID match
-                                                        if (questionPhotosMap[q.id]) {
-                                                            qPhotos = questionPhotosMap[q.id]
-                                                        }
-                                                        // Strategy 2: Try question text as key
-                                                        else if (questionPhotosMap[q.text]) {
-                                                            qPhotos = questionPhotosMap[q.text]
-                                                        }
-                                                        else if (q.original_text && questionPhotosMap[q.original_text]) {
-                                                            qPhotos = questionPhotosMap[q.original_text]
-                                                        }
-                                                        // Strategy 2.5: Try __text_photos with lowercase text (NEW for ID drift immunity)
-                                                        else if (answersData['__text_photos'] && answersData['__text_photos'][logicText.toLowerCase().trim()]) {
-                                                            qPhotos = answersData['__text_photos'][logicText.toLowerCase().trim()]
-                                                        }
-                                                        // Strategy 2.6: Hardcoded Legacy ID Map (Keyword-based for robustness)
-                                                        else {
-                                                            const legacyRules = [
-                                                                { keywords: ['escurre', 'carnes', 'fifo'], id: '1585' },
-                                                                { keywords: ['frijoles', 'olla', 'cebollas'], id: '1774' },
-                                                                { keywords: ['controla', 'temperatura', '450'], id: '1584' },
-                                                                { keywords: ['utensilios', 'limpios', 'golpear'], id: '1586' },
-                                                                { keywords: ['vigila', 'cebolla', 'asada'], id: '1587' },
-                                                                { keywords: ['apertura', 'cierre', 'completo'], id: '1566' },
-                                                                { keywords: ['temperatura', 'agua', 'caliente'], id: '1556' }
-                                                            ]
-
-                                                            const qTextLower = logicText.toLowerCase()
-                                                            for (const rule of legacyRules) {
-                                                                if (rule.keywords.every(k => qTextLower.includes(k))) {
-                                                                    if (questionPhotosMap[rule.id]) {
-                                                                        qPhotos = questionPhotosMap[rule.id]
-                                                                        break
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-
-                                                        // Strategy 3: Try fuzzy match in questionPhotosMap keys directly
-                                                        if (qPhotos.length === 0) {
-                                                            for (const k of Object.keys(questionPhotosMap)) {
-                                                                if (normalize(k) === normalizedTarget && normalizedTarget.length > 5) {
-                                                                    qPhotos = questionPhotosMap[k]
-                                                                    break
-                                                                }
-                                                            }
-                                                        }
-
-
-
-                                                        // Strategy 4: Cross-reference via ALL saved answer labels (IMPROVED BRIDGE)
-                                                        if (qPhotos.length === 0 && checklist.answers) {
-                                                            // Search for text match in EVERY property of checklist.answers
-                                                            for (const key of Object.keys(checklist.answers)) {
-                                                                const section = checklist.answers[key]
-
-                                                                // Is it a section object with items?
-                                                                if (section && typeof section === 'object' && section.items) {
-                                                                    for (const iKey of Object.keys(section.items)) {
-                                                                        const item = section.items[iKey]
-                                                                        const itemLabel = item?.label || ''
-                                                                        const normLabel = normalize(itemLabel)
-                                                                        const originalTarget = q.original_text ? normalize(q.original_text) : null
-
-                                                                        if ((normLabel === normalizedTarget || (originalTarget && normLabel === originalTarget)) && normalizedTarget.length > 5) {
-
-
-                                                                            // Try many possible photo keys
-                                                                            const numericIndex = iKey.startsWith('i') ? iKey.substring(1) : iKey
-                                                                            const possibleKeys = [
-                                                                                numericIndex,  // Try the numeric index first (e.g., "0" from "i0")
-                                                                                iKey,          // Try the full key (e.g., "i0")
-                                                                                item.id,       // Try stored ID
-                                                                                item.question_id,
-                                                                                item.label,
-                                                                                q.id
-                                                                            ].filter(Boolean)
-
-                                                                            for (const pKey of possibleKeys) {
-                                                                                if (pKey && questionPhotosMap[pKey]) {
-                                                                                    qPhotos = questionPhotosMap[pKey]
-
-                                                                                    break
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        if (qPhotos.length > 0) break
-                                                                    }
-                                                                }
-                                                                // Is it a direct answer with text mapping? (Strategy 4b)
-                                                                else if (key === '__text_photos' && section) {
-                                                                    const originalTarget = q.original_text ? normalize(q.original_text) : null
-                                                                    for (const tKey of Object.keys(section)) {
-                                                                        const ntKey = normalize(tKey)
-                                                                        if (ntKey === normalizedTarget || (originalTarget && ntKey === originalTarget)) {
-                                                                            qPhotos = section[tKey]
-                                                                            break
-                                                                        }
-                                                                    }
-                                                                }
-
-                                                                if (qPhotos.length > 0) break
-                                                            }
-                                                        }
-
-                                                        // Strategy 5: Keyword match for highly specific tags (e.g. FIFO)
-                                                        if (qPhotos.length === 0) {
-                                                            const keywords = ['FIFO', 'NPS', 'TEMP', 'CARNES', 'BAÑOS']
-                                                            for (const kw of keywords) {
-                                                                if (logicText.toUpperCase().includes(kw)) {
-                                                                    for (const pk of Object.keys(questionPhotosMap)) {
-                                                                        if (pk.toUpperCase().includes(kw)) {
-                                                                            qPhotos = questionPhotosMap[pk]
-                                                                            break
-                                                                        }
-                                                                    }
-                                                                }
-                                                                if (qPhotos.length > 0) break
-                                                            }
-                                                        }
-
-                                                        // Strategy 6: Fuzzy match by question text words (Final resort)
-                                                        if (qPhotos.length === 0) {
-                                                            const targetWords = logicText.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter((w: string) => w.length > 3)
-                                                            for (const photoKey of Object.keys(questionPhotosMap)) {
-                                                                const kLower = photoKey.toLowerCase()
-                                                                const matchCount = targetWords.filter((word: string) => kLower.includes(word)).length
-                                                                if (matchCount >= 2 || (targetWords.length === 1 && matchCount === 1)) {
-                                                                    qPhotos = questionPhotosMap[photoKey]
-                                                                    break
-                                                                }
-                                                            }
-                                                        }
-
-                                                        // Strategy 7: Deep recursion search (Search for ANY property that matches normalized text)
-                                                        if (qPhotos.length === 0 && checklist.answers) {
-                                                            const deepSearch = (obj: any): string[] | null => {
-                                                                if (!obj || typeof obj !== 'object') return null
-                                                                // If it's an item with label match
-                                                                if (obj.label && normalize(String(obj.label)) === normalizedTarget) {
-                                                                    if (Array.isArray(obj.photos)) return obj.photos
-                                                                    if (typeof obj.photo === 'string') return [obj.photo]
-                                                                    // Check if the parent/map has photos for this label
-                                                                    if (questionPhotosMap[obj.label]) return questionPhotosMap[obj.label]
-                                                                }
-                                                                // Recursively search children
-                                                                for (const k of Object.keys(obj)) {
-                                                                    const r = deepSearch(obj[k])
-                                                                    if (r) return r
-                                                                }
-                                                                return null
-                                                            }
-                                                            const res = deepSearch(checklist.answers)
-                                                            if (res) qPhotos = res
-                                                        }
-
-                                                        return (
-                                                            <div key={`q-${sIdx}-${qIdx}`} className="relative rounded-3xl p-5 transition-all duration-300 bg-white dark:bg-slate-900/80 shadow-sm border border-gray-100 dark:border-slate-800 opacity-90 hover:opacity-100">
-                                                                <div className="flex flex-col gap-4">
-
-                                                                    {/* Header: Number and Text */}
-                                                                    <div className="flex gap-4 items-start">
-                                                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center font-black text-xs flex-shrink-0 transition-colors mt-1 ${value !== undefined ? 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400' : 'bg-gray-100 dark:bg-slate-800 text-gray-400 dark:text-slate-500'
-                                                                            }`}>
-                                                                            {qIdx + 1}
-                                                                        </div>
-
-                                                                        <div className="flex-1">
-                                                                            <h4 className="font-bold text-base leading-snug text-gray-600 dark:text-slate-300">
-                                                                                {q.text}
-                                                                                {isNew(q.created_at) && (
-                                                                                    <span className="inline-flex items-center gap-1 ml-2 px-1.5 py-0.5 bg-blue-100 text-blue-700 text-[9px] uppercase font-black rounded-full border border-blue-200 align-middle">
-                                                                                        <Sparkles size={8} /> NEW <span className="text-blue-500 font-medium normal-case tracking-normal ml-0.5">({new Date(q.created_at!).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: '2-digit' })})</span>
-                                                                                    </span>
-                                                                                )}
-                                                                            </h4>
-                                                                            {/* Render Answer HERE for better mobile flow */}
-                                                                            <div className="mt-4">
-                                                                                <AnswerDisplay question={q} value={value} type={type} sectionTitle={section.title} />
-                                                                            </div>
-                                                                        </div>
-                                                                    </div>
-
-
-                                                                    {/* Render Comment if exists */}
-                                                                    {(() => {
-                                                                        let comment = ''
-                                                                        // Try to find comment in structured items
-                                                                        if (checklist.answers?.[section.title]?.items) {
-                                                                            const item = checklist.answers[section.title].items[`i${qIdx}`] || checklist.answers[section.title].items[qIdx]
-                                                                            if (item?.comment) comment = item.comment
-                                                                        }
-
-                                                                        if (comment) {
-                                                                            return (
-                                                                                <div className="mt-2 p-3 bg-gray-50 border border-gray-100 rounded-xl text-xs font-medium text-gray-600 flex gap-2">
-                                                                                    <MessageSquare size={14} className="shrink-0 mt-0.5 text-gray-400" />
-                                                                                    <span className="italic">"{comment}"</span>
-                                                                                </div>
-                                                                            )
-                                                                        }
-                                                                        return null
-                                                                    })()}
-
-                                                                    {qPhotos.length > 0 && (
-                                                                        <div className="flex justify-center gap-3 overflow-x-auto pb-2 pt-1 border-t border-gray-50 mt-1">
-                                                                            {qPhotos.map((url: string, idx: number) => {
-                                                                                const isVideo = (u: string) => u.toLowerCase().match(/\.(mp4|webm|ogg|mov)$/)
-                                                                                const isVid = isVideo(url)
-                                                                                const finalUrl = getEmbeddableImageUrl(url)
-
-                                                                                return (
-                                                                                    <div
-                                                                                        key={`q-evidence-${sIdx}-${qIdx}-${idx}`}
-                                                                                        onClick={() => openViewer(idx, qPhotos)}
-                                                                                        className="relative group/delete flex-shrink-0 cursor-pointer hover:scale-105 transition-transform"
-                                                                                    >
-                                                                                        {isVid ? (
-                                                                                            <div className="w-16 h-16 rounded-xl shadow-sm border border-gray-200 bg-black flex items-center justify-center relative overflow-hidden">
-                                                                                                <video src={finalUrl} className="w-full h-full object-cover opacity-80" muted playsInline />
-                                                                                                <div className="absolute inset-0 flex items-center justify-center">
-                                                                                                    <div className="bg-white/30 rounded-full p-1 backdrop-blur-sm">
-                                                                                                        <div className="w-0 h-0 border-l-[6px] border-l-white border-y-[4px] border-y-transparent ml-0.5"></div>
-                                                                                                    </div>
-                                                                                                </div>
-                                                                                            </div>
-                                                                                        ) : (
-                                                                                            <img src={finalUrl} alt="Evidence" className="w-16 h-16 object-cover rounded-xl shadow-sm border border-gray-200" referrerPolicy="no-referrer" />
-                                                                                        )}
-                                                                                    </div>
-                                                                                )
-                                                                            })}
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-                                                        )
-                                                    })}
-                                                </div>
-                                            </div>
+                                          <button
+                                            key={`${q.id}-p-${pIdx}`}
+                                            type="button"
+                                            onClick={() => openViewer(pIdx, qPhotos)}
+                                            aria-label={t('inspections.form.dynamic.preview_media')}
+                                            className="shrink-0 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 hover:opacity-90 cursor-pointer"
+                                          >
+                                            {vid ? (
+                                              <video
+                                                src={finalUrl}
+                                                className="w-16 h-16 object-cover bg-black"
+                                                muted
+                                                playsInline
+                                              />
+                                            ) : (
+                                              <img
+                                                src={finalUrl}
+                                                alt="Evidence"
+                                                className="w-16 h-16 object-cover"
+                                                referrerPolicy="no-referrer"
+                                              />
+                                            )}
+                                          </button>
                                         )
-                                    })
-                                ) : null}
-
-
-
-
-                                {/* 6. OBSERVATIONS */}
-                                {(checklist.comments || checklist.observaciones) && (
-                                    <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm rounded-[2.5rem] p-8 border-2 border-dashed border-yellow-400 dark:border-yellow-900/50 text-center shadow-sm">
-                                        <h3 className="font-bold text-yellow-700 dark:text-yellow-500 uppercase tracking-widest text-sm mb-4">{language === 'en' ? 'Final Notes' : 'Notas Finales'}</h3>
-                                        <p className="text-lg font-medium text-gray-800 dark:text-slate-200 italic">
-                                            "{checklist.comments || checklist.observaciones}"
-                                        </p>
+                                      })}
                                     </div>
-                                )}
-
-                                {/* 7. CLOSED STATUS NOTICE */}
-                                {status === 'cerrado' && (
-                                    <motion.div
-                                        initial={{ opacity: 0, scale: 0.95 }}
-                                        animate={{ opacity: 1, scale: 1 }}
-                                        className="bg-slate-900 border-2 border-slate-700 rounded-[2.5rem] p-8 text-center shadow-2xl relative overflow-hidden"
-                                    >
-                                        <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-slate-700 via-slate-500 to-slate-700" />
-                                        <div className="flex flex-col items-center gap-4">
-                                            <div className="w-16 h-16 bg-slate-800 rounded-full flex items-center justify-center text-slate-400 border border-slate-700">
-                                                <ClipboardCheck size={32} />
-                                            </div>
-                                            <div>
-                                                <h3 className="text-xl font-black text-white tracking-tight uppercase">{language === 'en' ? 'Checklist Closed' : 'Checklist Cerrado'}</h3>
-                                                <p className="text-slate-400 text-sm font-medium mt-1">
-                                                    {language === 'en' ? 'This inspection has been finalized and is in read-only mode.' : 'Esta inspección ha sido finalizada y está en modo de solo lectura.'}
-                                                </p>
-                                            </div>
-                                        </div>
-                                    </motion.div>
-                                )}
-
-                                {/* Global Gallery Removed */}
-
+                                  )}
+                                </div>
+                              </div>
                             </div>
+                          ))}
                         </div>
-
-                    </motion.div>
+                      </section>
+                    )
+                  })
                 )}
-            </AnimatePresence>
 
-            {/* FLOATING CHAT BUBBLE */}
-            <AnimatePresence>
-                {chatOpen && (
-                    <motion.div
-                        initial={{ opacity: 0, scale: 0.9, y: 20 }}
-                        animate={{ opacity: 1, scale: 1, y: 0 }}
-                        exit={{ opacity: 0, scale: 0.9, y: 20 }}
-                        className="fixed bottom-20 left-4 lg:left-auto lg:right-4 lg:bottom-28 z-[10000] w-[350px] max-w-[90vw] h-[400px] max-h-[50vh] lg:h-[500px] lg:max-h-[55vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-800 flex flex-col overflow-hidden"
-                    >
-                        {/* Chat Header */}
-                        <div className="bg-indigo-600 text-white p-3 flex justify-between items-center shadow-md">
-                            <div className="flex items-center gap-2">
-                                <MessageSquare size={18} />
-                                <span className="font-bold text-sm">Review Chat</span>
-                            </div>
-                            <button onClick={() => setChatOpen(false)} className="p-1 hover:bg-white/20 rounded-full transition">
-                                <X size={16} />
-                            </button>
-                        </div>
-
-                        {/* Messages */}
-                        <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50 dark:bg-slate-950 relative" ref={chatContainerRef}>
-                            {loadingComments && comments.length === 0 ? (
-                                <div className="flex justify-center p-8"><div className="w-5 h-5 border-2 border-indigo-500 rounded-full animate-spin border-t-transparent"></div></div>
-                            ) : (
-                                comments.map((comment: any, idx: number) => {
-                                    const isMe = String(comment.user_id) === String(currentUser.id)
-                                    return (
-                                        <div key={`chat-${idx}`} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} animate-in fade-in slide-in-from-bottom-1`}>
-                                            <div className={`max-w-[85%] px-3 py-2 rounded-xl text-xs shadow-sm ${isMe ? 'bg-indigo-600 text-white rounded-br-none' : 'bg-slate-800 text-white border border-slate-700 rounded-bl-none'}`}>
-                                                {comment.content}
-                                            </div>
-                                            <span className="text-[9px] text-gray-400 mt-1 px-1">{isMe ? 'You' : comment.user_name} • {formatDateLA(comment.created_at).split(',')[1]}</span>
-                                        </div>
-                                    )
-                                })
-                            )}
-                        </div>
-
-                        {/* Manager Toggle */}
-                        {status !== 'cerrado' && (type === 'supervisor' && role !== 'manager') && (
-                            <div className="px-3 py-2 bg-gray-50 border-t border-gray-100">
-                                <label className="flex items-center gap-2 cursor-pointer">
-                                    <div className={`w-8 h-4 flex items-center bg-gray-300 rounded-full p-0.5 duration-300 ${includeManager ? 'bg-indigo-500' : ''}`}>
-                                        <div className={`bg-white w-3 h-3 rounded-full shadow-md transform duration-300 ${includeManager ? 'translate-x-4' : ''}`}></div>
-                                    </div>
-                                    <input type="checkbox" className="hidden" checked={includeManager} onChange={(e) => toggleManager(e.target.checked)} />
-                                    <span className="text-[10px] font-bold text-gray-600">{includeManager && managerName ? `Notify ${managerName}` : 'Notify Manager'}</span>
-                                </label>
-                            </div>
-                        )}
-
-                        {/* Input */}
-                        <div className="p-2 bg-white dark:bg-slate-900 border-t border-gray-200 dark:border-slate-800 flex gap-2">
-                            {(() => {
-                                const creatorId = String(checklist?.user_id || checklist?.inspector_id || '')
-                                const isCreator = Boolean(creatorId) && creatorId === String(currentUser?.id || '')
-                                const normalizedRole = String(currentUser?.role || '').toLowerCase()
-                                const isReviewer = ['admin', 'administrador', 'auditor', 'supervisor', 'manager'].includes(normalizedRole)
-
-                                // Reviewers (admin, supervisor, manager) can start or reply; creator can reply once started or when rejected
-                                const canWrite =
-                                    (comments.length === 0 && isReviewer) ||
-                                    (comments.length > 0 && (isReviewer || isCreator)) ||
-                                    (status === 'rechazado' && isCreator)
-
-                                const isClosed = status === 'cerrado' && !['admin', 'administrador', 'auditor', 'supervisor'].includes(normalizedRole)
-                                const isDisabled = !canWrite || isClosed
-
-                                let placeholderText = "Write a message..."
-                                if (isClosed) placeholderText = "Chat is closed"
-                                else if (!canWrite) {
-                                    if (comments.length === 0) placeholderText = "Waiting for a reviewer to start the review..."
-                                    else placeholderText = "Read only"
-                                }
-
-                                return (
-                                    <>
-                                        <input
-                                            value={newComment}
-                                            onChange={(e) => setNewComment(e.target.value)}
-                                            onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && !isDisabled && handleSendComment()}
-                                            placeholder={placeholderText}
-                                            disabled={isDisabled}
-                                            className="flex-1 px-3 py-2 bg-gray-100 dark:bg-slate-800 rounded-xl text-xs border-none text-gray-900 dark:text-white focus:ring-1 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
-                                        />
-                                        <button
-                                            onClick={handleSendComment}
-                                            disabled={!newComment.trim() || saving || isDisabled}
-                                            className="p-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition shadow disabled:opacity-50 disabled:cursor-not-allowed"
-                                        >
-                                            <Send size={16} />
-                                        </button>
-                                    </>
-                                )
-                            })()}
-                        </div>
-                    </motion.div>
+                {/* FINAL OBSERVATIONS */}
+                {(activeRecord.comments || activeRecord.observaciones) && (
+                  <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-2">
+                    <h3 className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide">
+                      {t('inspections.review.final_notes')}
+                    </h3>
+                    <p className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                      &ldquo;{activeRecord.comments || activeRecord.observaciones}&rdquo;
+                    </p>
+                  </section>
                 )}
-            </AnimatePresence>
 
-            {/* CHAT TOOLTIP ANIMATION (Spectacular!) */}
-            <AnimatePresence>
-                {isOpen && !chatOpen && !viewerOpen && (
-                    <motion.div
-                        key="chat-tooltip"
-                        initial={{ opacity: 0, y: 50, scale: 0.3, rotate: 15, filter: 'blur(10px)' }}
-                        animate={{
-                            opacity: 1,
-                            y: 0,
-                            scale: 1,
-                            rotate: 0,
-                            filter: 'blur(0px)',
-                            transition: {
-                                delay: 1.2,
-                                type: "spring",
-                                bounce: 0.6,
-                                duration: 1
-                            }
-                        }}
-                        exit={{ opacity: 0, scale: 0.5, y: 20, transition: { duration: 0.2 } }}
-                        className="fixed hidden lg:flex bottom-[72px] left-4 lg:left-auto lg:right-6 lg:bottom-[152px] z-[10002] flex-col items-start lg:items-end pointer-events-none"
-                    >
-                        <motion.div
-                            animate={{
-                                y: [0, -6, 0],
-                                scale: [1, 1.02, 1],
-                            }}
-                            transition={{
-                                duration: 3,
-                                repeat: Infinity,
-                                ease: "easeInOut"
-                            }}
-                            className="bg-white/95 backdrop-blur-xl px-5 py-3 rounded-[1.25rem] shadow-[0_20px_50px_rgba(79,70,229,0.3)] border border-indigo-100 relative max-w-[240px] text-center ring-1 ring-black/5 overflow-hidden group"
+                {/* CLOSED NOTICE (Clean SM TEG Light + Dark Mode, NEVER bg-slate-900 in light mode!) */}
+                {status === 'cerrado' && (
+                  <section className="bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-2xl p-5 text-center space-y-1.5">
+                    <ClipboardCheck size={24} className="mx-auto text-slate-600 dark:text-slate-300" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase">
+                      {t('inspections.review.closed_title')}
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      {t('inspections.review.closed_subtitle')}
+                    </p>
+                  </section>
+                )}
+              </>
+            )}
+
+            {/* TAB 2: FULL PHOTOS GALLERY */}
+            {activeTab === 'photos' && (
+              <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs">
+                {allInspectionPhotos.length === 0 ? (
+                  <div className="py-12 text-center space-y-2">
+                    <ImageIcon size={28} className="mx-auto text-slate-400" />
+                    <p className="text-sm text-slate-500 dark:text-slate-400">{t('inspections.review.no_photos')}</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                    {allInspectionPhotos.map((url, idx) => {
+                      const finalUrl = getEmbeddableImageUrl(url)
+                      const vid = isVideoUrl(finalUrl)
+                      return (
+                        <button
+                          key={`gal-${idx}`}
+                          type="button"
+                          onClick={() => openViewer(idx, allInspectionPhotos)}
+                          aria-label={t('inspections.form.dynamic.preview_media')}
+                          className="aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:opacity-90 transition-opacity cursor-pointer"
                         >
-                            {/* Animated Background Glow */}
-                            <motion.div
-                                animate={{
-                                    opacity: [0.3, 0.6, 0.3],
-                                    scale: [1, 1.2, 1]
-                                }}
-                                transition={{ duration: 4, repeat: Infinity }}
-                                className="absolute inset-0 bg-gradient-to-br from-indigo-50/50 via-transparent to-purple-50/50 pointer-events-none"
+                          {vid ? (
+                            <video src={finalUrl} className="w-full h-full object-cover bg-black" muted playsInline />
+                          ) : (
+                            <img
+                              src={finalUrl}
+                              alt={`Evidence ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
                             />
-
-                            <p className="text-[13px] font-black leading-tight relative z-10 bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent">
-                                You can leave comments for the Supervisor and/or Manager
-                            </p>
-
-                            {/* Speech bubble arrow */}
-                            <div className="absolute -bottom-1.5 left-6 lg:left-auto lg:right-6 w-3 h-3 bg-white border-b border-r border-indigo-100 transform rotate-45 shadow-sm" />
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
-
-            {/* STATUS ACTION BAR (CENTERED) */}
-            <AnimatePresence>
-                {isOpen && status !== 'cerrado' && (role === 'supervisor' || role === 'admin') && (
-                    <motion.div
-                        initial={{ opacity: 0, y: 100 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: 100 }}
-                        className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] lg:bottom-6 left-1/2 -translate-x-1/2 z-[9999] flex items-center gap-1.5 p-2 bg-white/95 backdrop-blur-xl rounded-full border border-gray-200/80 shadow-[0_20px_50px_rgba(0,0,0,0.2)] max-w-[calc(100vw-1rem)]"
-                    >
-                        <button
-                            onClick={() => handleStatusChange('pendiente')}
-                            disabled={saving}
-                            onMouseEnter={() => setHoveredBtn('pendiente')}
-                            onMouseLeave={() => setHoveredBtn(null)}
-                            className="relative px-3 h-11 sm:px-0 sm:w-12 sm:h-12 rounded-full bg-amber-50 text-amber-700 flex items-center justify-center gap-1.5 hover:bg-amber-100 hover:scale-105 active:scale-95 transition-all disabled:opacity-50 border border-amber-200/70 group shrink-0"
-                        >
-                            <Clock size={18} className="sm:w-5 sm:h-5" />
-                            <span className="sm:hidden text-[11px] font-black">{language === 'en' ? 'Pending' : 'Pend.'}</span>
-                            <AnimatePresence>
-                                {hoveredBtn === 'pendiente' && (
-                                    <motion.div
-                                        initial={{ opacity: 0, y: -5 }}
-                                        animate={{ opacity: 1, y: -40 }}
-                                        exit={{ opacity: 0, y: -5 }}
-                                        className="hidden sm:block absolute z-[10001] bg-gray-900 text-white text-[11px] font-medium px-3 py-1.5 rounded-lg whitespace-nowrap pointer-events-none shadow-xl"
-                                    >
-                                        {language === 'en' ? 'Mark as Pending' : 'Marcar Pendiente'}
-                                        <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2 h-2 bg-gray-900 transform rotate-45" />
-                                    </motion.div>
-                                )}
-                            </AnimatePresence>
+                          )}
                         </button>
-
-                        <button
-                            onClick={() => handleStatusChange('rechazado')}
-                            disabled={saving}
-                            onMouseEnter={() => setHoveredBtn('rechazado')}
-                            onMouseLeave={() => setHoveredBtn(null)}
-                            className="relative px-3 h-11 sm:px-0 sm:w-12 sm:h-12 rounded-full bg-rose-50 text-rose-700 flex items-center justify-center gap-1.5 hover:bg-rose-100 hover:scale-105 active:scale-95 transition-all disabled:opacity-50 border border-rose-200/70 group shrink-0"
-                        >
-                            <XCircle size={18} className="sm:w-5 sm:h-5" />
-                            <span className="sm:hidden text-[11px] font-black">{language === 'en' ? 'Reject' : 'Rechazar'}</span>
-                            <AnimatePresence>
-                                {hoveredBtn === 'rechazado' && (
-                                    <motion.div
-                                        initial={{ opacity: 0, y: -5 }}
-                                        animate={{ opacity: 1, y: -40 }}
-                                        exit={{ opacity: 0, y: -5 }}
-                                        className="hidden sm:block absolute z-[10001] bg-gray-900 text-white text-[11px] font-medium px-3 py-1.5 rounded-lg whitespace-nowrap pointer-events-none shadow-xl"
-                                    >
-                                        {language === 'en' ? 'Reject / Needs Correction' : 'Rechazar / Corregir'}
-                                        <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2 h-2 bg-gray-900 transform rotate-45" />
-                                    </motion.div>
-                                )}
-                            </AnimatePresence>
-                        </button>
-
-                        <button
-                            onClick={() => handleStatusChange('cerrado')}
-                            disabled={saving}
-                            onMouseEnter={() => setHoveredBtn('cerrado')}
-                            onMouseLeave={() => setHoveredBtn(null)}
-                            className="relative px-3 h-11 sm:px-0 sm:w-12 sm:h-12 rounded-full bg-indigo-50 text-indigo-700 flex items-center justify-center gap-1.5 hover:bg-indigo-100 hover:scale-105 active:scale-95 transition-all disabled:opacity-50 border border-indigo-200/70 group shrink-0"
-                        >
-                            <CheckCircle size={18} className="sm:w-5 sm:h-5" />
-                            <span className="sm:hidden text-[11px] font-black">{language === 'en' ? 'Close' : 'Cerrar'}</span>
-                            <AnimatePresence>
-                                {hoveredBtn === 'cerrado' && (
-                                    <motion.div
-                                        initial={{ opacity: 0, y: -5 }}
-                                        animate={{ opacity: 1, y: -40 }}
-                                        exit={{ opacity: 0, y: -5 }}
-                                        className="hidden sm:block absolute z-[10001] bg-indigo-600 text-white text-[11px] font-medium px-3 py-1.5 rounded-lg whitespace-nowrap pointer-events-none shadow-xl"
-                                    >
-                                        {language === 'en' ? 'Approve and Close' : 'Aprobar y Cerrar'}
-                                        <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2 h-2 bg-indigo-600 transform rotate-45" />
-                                    </motion.div>
-                                )}
-                            </AnimatePresence>
-                        </button>
-                    </motion.div>
+                      )
+                    })}
+                  </div>
                 )}
-            </AnimatePresence>
+              </section>
+            )}
+          </div>
+        </main>
 
-            {/* SEPARATE GALLERY FAB (CENTER-LEFT) */}
-            <AnimatePresence>
-                {isOpen && !viewerOpen && allInspectionPhotos.length > 0 && (
-                    <motion.button
-                        initial={{ scale: 0, x: -20 }}
-                        animate={{ scale: 1, x: 0 }}
-                        exit={{ scale: 0, x: -20 }}
-                        onClick={() => openViewer(0, allInspectionPhotos)}
-                        className="fixed bottom-[max(5.5rem,calc(env(safe-area-inset-bottom)+4.5rem))] lg:bottom-24 left-4 lg:left-6 z-[9999] w-12 h-12 rounded-full bg-white text-indigo-600 flex items-center justify-center transition-all hover:scale-110 active:scale-95 border-2 border-indigo-100 shadow-xl group"
-                        title={language === 'en' ? 'Show full photo gallery' : 'Ver galería completa'}
+        {/* VISIBLE BOTTOM ACTION BAR (Role-gated, clean SM TEG, NO hidden '...' menu!) */}
+        {status !== 'cerrado' &&
+          ((isSupervisor && canApproveSupervisor) ||
+            (!isSupervisor && (canApproveLegacy || canRejectLegacy || canCloseLegacy))) && (
+            <footer className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] print:hidden">
+              <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isSupervisor && canApproveSupervisor && status !== 'pendiente' && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleStatusChange('pendiente')}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
-                        <ImageIcon size={24} />
-                        <span className="absolute -top-1 -right-1 bg-indigo-600 text-white text-[10px] font-black w-5 h-5 rounded-full flex items-center justify-center border-2 border-white shadow-sm group-hover:bg-indigo-700 transition-colors">
-                            {allInspectionPhotos.length}
-                        </span>
-                    </motion.button>
-                )}
-            </AnimatePresence>
+                      <Clock size={14} />
+                      <span>{t('inspections.review.mark_pending')}</span>
+                    </button>
+                  )}
 
-            {/* SEPARATE CHAT FAB (RIGHT) */}
-            <AnimatePresence>
-                {isOpen && !viewerOpen && (
-                    <motion.button
-                        initial={{ scale: 0 }}
-                        animate={{ scale: 1 }}
-                        exit={{ scale: 0 }}
-                        onClick={() => setChatOpen(!chatOpen)}
-                        className={`fixed bottom-[max(5.5rem,calc(env(safe-area-inset-bottom)+4.5rem))] lg:bottom-24 right-4 lg:right-6 z-[9999] w-13 h-13 sm:w-14 sm:h-14 rounded-full flex items-center justify-center transition-all hover:scale-110 active:scale-95 border-2 border-white/20 shadow-2xl ${chatOpen ? 'bg-white text-indigo-600' : 'bg-indigo-600 text-white'}`}
+                  {((isSupervisor && canApproveSupervisor) || canRejectLegacy) && status !== 'rechazado' && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setShowRejectBox(prev => !prev)}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
-                        {comments.length > 0 && !chatOpen && <span className="absolute top-0 right-0 w-4 h-4 bg-red-500 rounded-full border-2 border-white"></span>}
-                        {chatOpen ? <X size={24} /> : <MessageSquare size={24} />}
-                    </motion.button>
-                )}
-            </AnimatePresence >
+                      <XCircle size={14} />
+                      <span>{t('inspections.review.reject_needs_fix')}</span>
+                    </button>
+                  )}
 
-            <ImageViewer
-                isOpen={viewerOpen}
-                onClose={() => setViewerOpen(false)}
-                images={galleryImages}
-                currentIndex={currentImageIndex}
-                onNext={nextImage}
-                onPrev={prevImage}
-            />
-            <style jsx global>{`
-                @media print {
-                    body * {
-                        visibility: hidden;
-                    }
-                    .fixed.inset-0, .fixed.inset-0 * {
-                        visibility: visible;
-                    }
-                    .fixed.inset-0 {
-                        position: absolute;
-                        left: 0;
-                        top: 0;
-                        margin: 0;
-                        padding: 0;
-                        width: 100%;
-                        background: white !important;
-                    }
-                    .rounded-t-3xl, .rounded-3xl {
-                        border-radius: 0 !important;
-                    }
-                    .shadow-2xl, .shadow-lg {
-                        box-shadow: none !important;
-                    }
-                    button, .md\\:hidden, .hidden.md\\:flex {
-                        display: none !important;
-                    }
-                    .max-h-\\[90vh\\], .overflow-y-auto {
-                        max-height: none !important;
-                        overflow: visible !important;
-                    }
-                    .flex-col.md\\:flex-row {
-                        flex-direction: column !important;
-                    }
-                    .md\\:w-\\[340px\\] {
-                        width: 100% !important;
-                        border-right: none !important;
-                        border-bottom: 2px solid #eee;
-                    }
-                    .sticky {
-                        position: static !important;
-                    }
-                    .p-6, .p-8 {
-                        padding: 1rem !important;
-                    }
-                    .bg-gray-50, .bg-white {
-                        background: white !important;
-                    }
-                    .no-scrollbar::-webkit-scrollbar {
-                        display: none;
-                    }
+                  {canCloseLegacy && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleStatusChange('cerrado')}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Send size={14} />
+                      <span>{t('inspections.review.close_ticket')}</span>
+                    </button>
+                  )}
+                </div>
+
+                {((isSupervisor && canApproveSupervisor) || canApproveLegacy) && status !== 'aprobado' && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleStatusChange('aprobado')}
+                    className="min-h-[42px] px-5 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {saving ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle size={15} />}
+                    <span>
+                      {isSupervisor && correctionStatus === 'corrected'
+                        ? t('inspections.correction.verify_and_close')
+                        : t('inspections.review.approve_and_close')}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </footer>
+          )}
+      </div>
+
+      {/* FLOATING COMMENTS DRAWER (100% Bilingual, formatTimeLA, Dark Mode) */}
+      {chatOpen && (
+        <div className="fixed bottom-20 right-3 sm:right-6 z-[10000] w-[350px] max-w-[calc(100vw-1.5rem)] h-[440px] max-h-[60vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden print:hidden">
+          <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-white">
+              <MessageSquare size={16} className="text-red-600 dark:text-red-400" />
+              <span className="font-bold text-sm">{t('inspections.review.chat_title')}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setChatOpen(false)}
+              aria-label={t('common.close')}
+              className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div
+            ref={chatContainerRef}
+            className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/60 dark:bg-slate-950"
+          >
+            {loadingComments && comments.length === 0 ? (
+              <div className="flex justify-center py-8">
+                <Loader2 size={20} className="animate-spin text-red-600" />
+              </div>
+            ) : comments.length === 0 ? (
+              <p className="text-xs text-center text-slate-500 dark:text-slate-400 py-8">
+                {t('inspections.review.chat_empty')}
+              </p>
+            ) : (
+              comments.map((comment: any, idx: number) => {
+                const isMe = String(comment.user_id) === String(currentUser?.id)
+                const msgDate = formatInspectionDate(comment.created_at, lang)
+                const msgTime = formatTimeLA(comment.created_at)
+                return (
+                  <div
+                    key={comment.id || `chat-${idx}`}
+                    className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs leading-relaxed border ${
+                        isMe
+                          ? 'bg-red-600 text-white border-red-600 rounded-br-sm'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 rounded-bl-sm'
+                      }`}
+                    >
+                      {comment.content}
+                    </div>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 px-1 tabular-nums">
+                      {isMe ? t('inspections.review.chat_you') : comment.user_name} · {msgDate} {msgTime}
+                    </span>
+                  </div>
+                )
+              })
+            )}
+          </div>
+
+          {chatError && (
+            <div className="px-3 py-1.5 bg-red-50 dark:bg-red-950/40 border-t border-red-200 dark:border-red-800 text-[11px] font-semibold text-red-700 dark:text-red-300">
+              {chatError}
+            </div>
+          )}
+
+          <div className="p-2.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2">
+            <input
+              type="text"
+              value={newComment}
+              onChange={e => setNewComment(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey && !isChatDisabled) {
+                  e.preventDefault()
+                  handleSendComment()
                 }
-            `}</style>
-        </>
-    )
+              }}
+              placeholder={chatPlaceholder}
+              disabled={isChatDisabled || sendingComment}
+              className="flex-1 h-10 px-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-red-500 disabled:opacity-50"
+            />
+            <button
+              type="button"
+              onClick={handleSendComment}
+              disabled={!newComment.trim() || sendingComment || isChatDisabled}
+              aria-label={t('inspections.review.chat_title')}
+              className="w-10 h-10 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              {sendingComment ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* CHAT TOGGLE FAB */}
+      {!viewerOpen && (
+        <button
+          type="button"
+          onClick={() => setChatOpen(prev => !prev)}
+          title={t('inspections.review.chat_tooltip')}
+          aria-label={t('inspections.review.chat_title')}
+          className={`fixed bottom-[max(4.75rem,calc(env(safe-area-inset-bottom)+4rem))] right-4 sm:right-6 z-[10000] w-12 h-12 rounded-full flex items-center justify-center shadow-lg border transition-colors cursor-pointer print:hidden ${
+            chatOpen
+              ? 'bg-white dark:bg-slate-900 text-red-600 border-slate-300 dark:border-slate-700'
+              : 'bg-red-600 hover:bg-red-700 text-white border-red-700'
+          }`}
+        >
+          {comments.length > 0 && !chatOpen && (
+            <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-white dark:bg-slate-800 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-[10px] font-bold flex items-center justify-center tabular-nums shadow-2xs">
+              {comments.length}
+            </span>
+          )}
+          {chatOpen ? <X size={20} /> : <MessageSquare size={20} />}
+        </button>
+      )}
+
+      <ImageViewer
+        isOpen={viewerOpen}
+        onClose={() => setViewerOpen(false)}
+        images={galleryImages}
+        currentIndex={currentImageIndex}
+        onNext={nextImage}
+        onPrev={prevImage}
+      />
+    </>
+  )
 }

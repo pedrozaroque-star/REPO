@@ -11,7 +11,12 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
-import { getSupabaseAdminClient } from '@/lib/supabase'
+import { supabaseAdmin } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
+const RECURRENT_EMAIL_COLUMNS = 'id, email, label, use_count, last_used_at, created_by, created_at'
 
 function normalizeMilesMailbox(email: string): string {
   const clean = email.toLowerCase().trim()
@@ -23,13 +28,14 @@ export async function GET(req: NextRequest) {
   if (!auth.authorized) return auth.response!
 
   try {
-    const supabase = await getSupabaseAdminClient()
+    const supabase = supabaseAdmin
 
     const { data: emails, error } = await supabase
       .from('mileage_recurrent_emails')
-      .select('*')
+      .select(RECURRENT_EMAIL_COLUMNS)
       .order('use_count', { ascending: false })
       .order('last_used_at', { ascending: false })
+      .limit(100)
 
     if (error) {
       console.warn('Warning querying mileage_recurrent_emails:', error.message)
@@ -98,13 +104,13 @@ export async function POST(req: NextRequest) {
         item: { id: 'system', email: 'noreply@tacosgavilan.com', label: 'Sistema de Monitoreo', use_count: 1 }
       })
     }
-    const supabase = await getSupabaseAdminClient()
+    const supabase = supabaseAdmin
 
     const { data: existing } = await supabase
       .from('mileage_recurrent_emails')
-      .select('*')
+      .select(RECURRENT_EMAIL_COLUMNS)
       .eq('email', cleanEmail)
-      .single()
+      .maybeSingle()
 
     if (existing) {
       const { data: updated, error: updateError } = await supabase

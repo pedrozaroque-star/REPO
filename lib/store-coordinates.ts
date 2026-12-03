@@ -1,16 +1,18 @@
 /**
  * @module lib/store-coordinates
- * @description Diccionario canónico centralizado y utilidades de geolocalización para todas las sucursales
- *              activas de Tacos Gavilan, Bodega Central y Oficina Corporativa en orden alfabético (A–Z).
+ * @description Diccionario canónico centralizado y utilidades de geolocalización para las 16 ubicaciones oficiales
+ *              de Tacos Gavilan (15 sucursales activas + Bodega Central) en orden alfabético (A–Z).
  * @businessRules
  * - Las coordenadas están geocodificadas con alta precisión basadas en las direcciones físicas oficiales.
  * - Sirve como fuente de verdad única para MilesIQ, Tiendas, Detección GPS y Navegación Externa.
- * - Integra Bodega Central (Vernon) y Oficina Corporativa (Los Ángeles) fijadas al inicio, seguidas por las 15 sucursales en estricto orden alfabético (`Azusa` -> `West Covina`), sin números `#` en los nombres.
+ * - Integra exactamente 16 ubicaciones oficiales: Bodega Central (5182 Malabar St, Vernon) fijada al inicio,
+ *   seguida por las 15 sucursales en estricto orden alfabético (`Azusa` -> `West Covina`), sin números `#`.
  * @dataFlow
  * - Importado por TripModal, QuickDriveModal, RouteMap, /api/miles/*, /api/tiendas/* y chat-tools.
  * @notes
  * - Todas las tiendas pertenecen estrictamente a la marca 'Tacos Gavilan'.
- * - [2026-11-24] Ordenadas las llaves de `CANONICAL_STORE_COORDINATES` alfabéticamente (Bodega Central -> Oficina Corporativa -> Azusa..West Covina) y soporte en `normalizeStoreName` para entradas con prefijos `#<num>` vía `formatStoreDisplayName`.
+ * - [2026-11-24] Ordenadas las llaves de `CANONICAL_STORE_COORDINATES` alfabéticamente y soporte en `normalizeStoreName` para prefijos `#<num>` vía `formatStoreDisplayName`.
+ * - [2026-12-03] Eliminada ubicación no autorizada y alineadas las coordenadas de Slauson a `5833 S. Broadway` (`33.988940, -118.278609`).
  */
 
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
@@ -26,7 +28,6 @@ export interface StoreLocation {
   lat: number
   lng: number
   isWarehouse?: boolean
-  isCorporate?: boolean
 }
 
 export const CANONICAL_STORE_COORDINATES: Record<string, StoreLocation> = {
@@ -53,17 +54,6 @@ export const CANONICAL_STORE_COORDINATES: Record<string, StoreLocation> = {
     lat: 33.995979,
     lng: -118.227535,
     isWarehouse: true
-  },
-  'Oficina Corporativa': {
-    name: 'Oficina Corporativa',
-    shortName: 'Oficina Corporativa',
-    address: '5304 S Broadway',
-    city: 'Los Angeles',
-    state: 'CA',
-    zip_code: '90037',
-    lat: 33.993999,
-    lng: -118.278007,
-    isCorporate: true
   },
   'Tacos Gavilan Azusa': {
     id: 4,
@@ -201,12 +191,12 @@ export const CANONICAL_STORE_COORDINATES: Record<string, StoreLocation> = {
     id: 7,
     name: 'Tacos Gavilan Slauson',
     shortName: 'Slauson',
-    address: '200 W. Slauson Ave.',
+    address: '5833 S. Broadway',
     city: 'Los Angeles',
     state: 'CA',
     zip_code: '90003',
-    lat: 33.989040,
-    lng: -118.276330
+    lat: 33.988940,
+    lng: -118.278609
   },
   'Tacos Gavilan South Gate': {
     id: 15,
@@ -303,14 +293,6 @@ export function normalizeStoreName(name: string): string {
     lower.includes('malabar')
   ) {
     return 'Bodega Central (Warehouse - 5182 Malabar St, Vernon)'
-  }
-  if (
-    lower.includes('corporativa') ||
-    lower.includes('corporativo') ||
-    lower.includes('oficina central') ||
-    lower === 'office'
-  ) {
-    return 'Oficina Corporativa'
   }
 
   const cleanDisplay = formatStoreDisplayName(name)

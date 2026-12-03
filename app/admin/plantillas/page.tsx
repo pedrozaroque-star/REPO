@@ -2,199 +2,508 @@
 
 /**
  * @module app/admin/plantillas/page
- * @description Catálogo administrativo de plantillas dinámicas de checklists, inspecciones, evaluaciones y encuestas para Tacos Gavilan.
+ * @description Catálogo administrativo de plantillas dinámicas de checklists, inspecciones,
+ *              evaluaciones y encuestas para Tacos Gavilan bajo el estándar visual nativo SM TEG.
  * @businessRules
- * - Consulta plantillas autenticando la sesión JWT (`teg_token`) vía `fetchWithAuth` hacia Supabase PostgREST.
+ * - Protegido estrictamente por `ProtectedRoute` (`admin` / `administrador`).
+ * - Cumple `.agents/rules/server-db-protection.md`: proyección explícita de columnas escalares.
+ * - Muestra métricas reales por plantilla: secciones, preguntas activas/inactivas, distribución de
+ *   políticas de foto (`always`, `rotating`, `on_finding`) y preguntas exclusivas de Drive-Thru.
  * @dataFlow
- * - `fetchWithAuth('/rest/v1/templates')` -> listado filtrable -> `/admin/plantillas/[id]`.
+ * - `getSupabaseClient()` (`templates`, `template_sections`, `template_questions` columnas escalares)
+ *   -> catálogo filtrable SM TEG -> `/admin/plantillas/[id]`.
  * @notes
- * - Hardened 2026-11-21: Migrado de cabeceras `anon` crudas a `fetchWithAuth` para cumplimiento estricto de RLS.
+ * - [2026-12-03] Modernizado al estándar SM TEG (cabecera blanca + ícono rojo, Dark Mode real, avisos inline
+ *   sin diálogos nativos, proyección escalar estricta, botón CTA corporativo rojo y resumen en vivo de la matriz de fotos rotativas).
  */
 
-import { useState, useEffect } from 'react'
-import { motion } from 'framer-motion'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { ArrowLeft, FileText, Plus, Search, Edit } from 'lucide-react'
+import {
+  AlertTriangle,
+  Camera,
+  Car,
+  CheckCircle2,
+  ClipboardCheck,
+  Edit,
+  FileText,
+  Layers,
+  RefreshCw,
+  Search,
+  Shuffle,
+  X,
+} from 'lucide-react'
+import ProtectedRoute from '@/components/ProtectedRoute'
 import SurpriseLoader from '@/components/SurpriseLoader'
-import { fetchWithAuth } from '@/lib/supabase'
+import { getSupabaseClient } from '@/lib/supabase'
+import { getTranslatedTemplate } from '@/lib/checklist-translations'
 import { useLanguage } from '@/lib/i18n'
 
-interface Template {
-    id: string
-    code: string
-    title: string
-    type: string
-    active: boolean
-    description?: string
-    created_at: string
+interface TemplateRow {
+  id: number
+  code: string
+  title: string
+  description: string | null
+  type: string
+  active: boolean
+  created_at: string
+}
+
+interface TemplateStats {
+  sections: number
+  activeQuestions: number
+  inactiveQuestions: number
+  alwaysPhotos: number
+  rotatingPhotos: number
+  onFindingPhotos: number
+  driveThruQuestions: number
+}
+
+const ALLOWED_ADMIN_ROLES = ['admin', 'administrador']
+
+function TemplatesCatalogContent() {
+  const { t, language } = useLanguage()
+  const isEn = language === 'en'
+  const tx = useCallback((es: string, en: string) => (isEn ? en : es), [isEn])
+
+  const [templates, setTemplates] = useState<TemplateRow[]>([])
+  const [statsByTemplateId, setStatsByTemplateId] = useState<Record<number, TemplateStats>>({})
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [searchTerm, setSearchTerm] = useState('')
+  const [typeFilter, setTypeFilter] = useState<string>('all')
+
+  const fetchTemplates = useCallback(
+    async (isManualRefresh = false) => {
+      if (isManualRefresh) setRefreshing(true)
+      else setLoading(true)
+      setErrorMsg(null)
+
+      try {
+        const supabase = await getSupabaseClient()
+
+        // 1. Templates (explicit scalar projection)
+        const { data: tplData, error: tplErr } = await supabase
+          .from('templates')
+          .select('id, code, title, description, type, active, created_at')
+          .order('title', { ascending: true })
+          .order('id', { ascending: true })
+
+        if (tplErr) throw tplErr
+
+        const rows: TemplateRow[] = (tplData || []).map((row: any) => ({
+          id: Number(row.id),
+          code: String(row.code || ''),
+          title: String(row.title || ''),
+          description: row.description ? String(row.description) : null,
+          type: String(row.type || 'standard'),
+          active: row.active !== false,
+          created_at: String(row.created_at || ''),
+        }))
+        setTemplates(rows)
+
+        if (rows.length === 0) {
+          setStatsByTemplateId({})
+          return
+        }
+
+        // 2. Sections & Questions counts (explicit scalar columns, bounded)
+        const templateIds = rows.map((r) => r.id)
+        const { data: secData, error: secErr } = await supabase
+          .from('template_sections')
+          .select('id, template_id')
+          .in('template_id', templateIds)
+          .order('id', { ascending: true })
+
+        if (secErr) throw secErr
+
+        const sectionToTemplate = new Map<number, number>()
+        const statsMap: Record<number, TemplateStats> = {}
+        for (const id of templateIds) {
+          statsMap[id] = {
+            sections: 0,
+            activeQuestions: 0,
+            inactiveQuestions: 0,
+            alwaysPhotos: 0,
+            rotatingPhotos: 0,
+            onFindingPhotos: 0,
+            driveThruQuestions: 0,
+          }
+        }
+
+        const sectionIds: number[] = []
+        for (const sec of secData || []) {
+          const sid = Number(sec.id)
+          const tid = Number(sec.template_id)
+          sectionToTemplate.set(sid, tid)
+          sectionIds.push(sid)
+          if (statsMap[tid]) statsMap[tid].sections += 1
+        }
+
+        if (sectionIds.length > 0) {
+          // Chunk .in() to <= 150 items per server-db-protection.md
+          for (let i = 0; i < sectionIds.length; i += 150) {
+            const chunk = sectionIds.slice(i, i + 150)
+            const { data: qData, error: qErr } = await supabase
+              .from('template_questions')
+              .select('id, section_id, active, required_photo, photo_policy, applies_only_drivethru')
+              .in('section_id', chunk)
+
+            if (qErr) throw qErr
+
+            for (const q of qData || []) {
+              const tid = sectionToTemplate.get(Number(q.section_id))
+              if (!tid || !statsMap[tid]) continue
+              const bucket = statsMap[tid]
+              if (q.active === false) {
+                bucket.inactiveQuestions += 1
+                continue
+              }
+              bucket.activeQuestions += 1
+              const policy = String(q.photo_policy || (q.required_photo ? 'always' : 'optional')).toLowerCase()
+              if (policy === 'always') bucket.alwaysPhotos += 1
+              else if (policy === 'rotating') bucket.rotatingPhotos += 1
+              else if (policy === 'on_finding') bucket.onFindingPhotos += 1
+              if (q.applies_only_drivethru) bucket.driveThruQuestions += 1
+            }
+          }
+        }
+
+        setStatsByTemplateId(statsMap)
+      } catch (err: any) {
+        console.error('Error loading templates:', err)
+        setErrorMsg(
+          err?.message ||
+            tx(
+              'No se pudieron cargar las plantillas. Verifica tu conexión e intenta nuevamente.',
+              'Could not load templates. Check your connection and try again.'
+            )
+        )
+      } finally {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    },
+    [tx]
+  )
+
+  useEffect(() => {
+    fetchTemplates(false)
+  }, [fetchTemplates])
+
+  const filteredTemplates = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase()
+    return templates.filter((tpl) => {
+      if (typeFilter !== 'all' && tpl.type !== typeFilter) return false
+      if (!q) return true
+      const localized = getTranslatedTemplate(tpl.code, tpl.title, isEn ? 'en' : 'es').toLowerCase()
+      return (
+        tpl.title.toLowerCase().includes(q) ||
+        localized.includes(q) ||
+        tpl.code.toLowerCase().includes(q) ||
+        (tpl.description || '').toLowerCase().includes(q)
+      )
+    })
+  }, [templates, searchTerm, typeFilter, isEn])
+
+  const getTypeBadge = (type: string) => {
+    switch (type) {
+      case 'inspection':
+        return {
+          label: tx('Inspección', 'Inspection'),
+          cls: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/60',
+        }
+      case 'standard':
+        return {
+          label: tx('Operativo', 'Operational'),
+          cls: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900/60',
+        }
+      case 'feedback':
+        return {
+          label: tx('Encuesta', 'Feedback'),
+          cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900/60',
+        }
+      case 'evaluation':
+        return {
+          label: tx('Evaluación', 'Evaluation'),
+          cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900/60',
+        }
+      default:
+        return {
+          label: type,
+          cls: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+        }
+    }
+  }
+
+  if (loading) return <SurpriseLoader />
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 font-sans overflow-x-clip">
+      <main className="max-w-7xl mx-auto px-3 sm:px-6 py-6 pb-24 lg:pb-10 space-y-5">
+        {/* Cabecera limpia SM TEG */}
+        <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
+          <div className="flex items-start gap-3.5">
+            <span className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shadow-2xs shrink-0 mt-0.5">
+              <FileText className="w-5 h-5" />
+            </span>
+            <div>
+              <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                {tx('Editor de Plantillas y Preguntas', 'Templates & Questions Manager')}
+              </h1>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                {tx(
+                  'Administra secciones, textos bilingües (ES/EN), políticas de fotos rotativas y reglas de Drive-Thru de Tacos Gavilan.',
+                  'Manage sections, bilingual text (ES/EN), rotating photo policies, and Drive-Thru rules for Tacos Gavilan.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href="/inspecciones"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors"
+            >
+              <ClipboardCheck className="w-4 h-4 text-red-600 dark:text-red-400" />
+              <span>{tx('Ver Inspecciones', 'View Inspections')}</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => fetchTemplates(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 text-slate-500 dark:text-slate-400 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{t('common.refresh')}</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Error Inline Banner */}
+        {errorMsg && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl text-sm font-semibold">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchTemplates(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-xs font-bold hover:bg-red-50 dark:hover:bg-red-950/60 transition-colors cursor-pointer self-start sm:self-auto"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{tx('Reintentar', 'Retry')}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Barra de filtros blanca SM TEG */}
+        <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder={tx('Buscar plantilla por nombre o código...', 'Search template by name or code...')}
+              className="w-full pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                aria-label={t('common.clear')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: tx('Todas', 'All') },
+                { id: 'inspection', label: tx('Inspección', 'Inspection') },
+                { id: 'standard', label: tx('Operativos', 'Operational') },
+                { id: 'evaluation', label: tx('Evaluación', 'Evaluation') },
+                { id: 'feedback', label: tx('Encuesta', 'Feedback') },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setTypeFilter(opt.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                  typeFilter === opt.id
+                    ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                    : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* Grid de plantillas */}
+        {filteredTemplates.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 py-14 px-4 text-center space-y-2 shadow-2xs">
+            <Search className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+            <p className="text-slate-800 dark:text-slate-200 font-bold text-sm">
+              {tx('No se encontraron plantillas', 'No templates found')}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {tx('Ajusta la búsqueda o el filtro de tipo.', 'Adjust your search or type filter.')}
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filteredTemplates.map((tpl) => {
+              const badge = getTypeBadge(tpl.type)
+              const st = statsByTemplateId[tpl.id] || {
+                sections: 0,
+                activeQuestions: 0,
+                inactiveQuestions: 0,
+                alwaysPhotos: 0,
+                rotatingPhotos: 0,
+                onFindingPhotos: 0,
+                driveThruQuestions: 0,
+              }
+              const displayTitle = getTranslatedTemplate(tpl.code, tpl.title, isEn ? 'en' : 'es')
+              const isSupervisorTemplate = tpl.code === 'supervisor_inspection_v1'
+
+              return (
+                <article
+                  key={tpl.id}
+                  className={`bg-white dark:bg-slate-900 rounded-2xl border shadow-2xs flex flex-col justify-between transition-all hover:border-slate-300 dark:hover:border-slate-700 ${
+                    isSupervisorTemplate
+                      ? 'border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="p-5 space-y-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+
+                      {tpl.active ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                          <CheckCircle2 className="w-3 h-3" />
+                          {tx('Activa', 'Active')}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+                          {tx('Inactiva', 'Inactive')}
+                        </span>
+                      )}
+                    </div>
+
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                        {displayTitle}
+                      </h2>
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
+                        {tpl.code}
+                      </p>
+                      {tpl.description && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 line-clamp-2">
+                          {tpl.description}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Métricas de secciones, preguntas y fotos */}
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-3 py-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                          <Layers className="w-3 h-3" />
+                          {tx('Secciones', 'Sections')}
+                        </span>
+                        <span className="text-base font-bold text-slate-900 dark:text-white tabular-nums">
+                          {st.sections}
+                        </span>
+                      </div>
+
+                      <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-3 py-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                          <ClipboardCheck className="w-3 h-3" />
+                          {tx('Preguntas', 'Questions')}
+                        </span>
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-base font-bold text-slate-900 dark:text-white tabular-nums">
+                            {st.activeQuestions}
+                          </span>
+                          {st.inactiveQuestions > 0 && (
+                            <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 tabular-nums">
+                              (+{st.inactiveQuestions} {tx('inact.', 'off')})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Badges de fotos y Drive-Thru */}
+                    {(st.alwaysPhotos > 0 ||
+                      st.rotatingPhotos > 0 ||
+                      st.onFindingPhotos > 0 ||
+                      st.driveThruQuestions > 0) && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {st.alwaysPhotos > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60 tabular-nums">
+                            <Camera className="w-3 h-3" />
+                            {st.alwaysPhotos} {tx('Fijas', 'Fixed')}
+                          </span>
+                        )}
+                        {st.rotatingPhotos > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/60 tabular-nums">
+                            <Shuffle className="w-3 h-3" />
+                            {st.rotatingPhotos} {tx('Rotativas', 'Rotating')}
+                          </span>
+                        )}
+                        {st.onFindingPhotos > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 tabular-nums">
+                            <AlertTriangle className="w-3 h-3" />
+                            {st.onFindingPhotos} {tx('En hallazgo', 'On finding')}
+                          </span>
+                        )}
+                        {st.driveThruQuestions > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-900/60 tabular-nums">
+                            <Car className="w-3 h-3" />
+                            {st.driveThruQuestions} DT
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="px-5 pb-5 pt-2">
+                    <Link
+                      href={`/admin/plantillas/${tpl.id}`}
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold shadow-2xs transition-colors"
+                    >
+                      <Edit className="w-4 h-4" />
+                      <span>{tx('Editar Preguntas y Fotos', 'Edit Questions & Photos')}</span>
+                    </Link>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        )}
+      </main>
+    </div>
+  )
 }
 
 export default function TemplatesPage() {
-    const { t } = useLanguage()
-    const [templates, setTemplates] = useState<Template[]>([])
-    const [loading, setLoading] = useState(true)
-    const [searchTerm, setSearchTerm] = useState('')
-    const router = useRouter()
-
-    useEffect(() => {
-        fetchTemplates()
-    }, [])
-
-    const fetchTemplates = async () => {
-        try {
-            const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-
-            const res = await fetchWithAuth(`${url}/rest/v1/templates?select=*&order=title.asc`)
-
-            if (!res.ok) throw new Error('Error fetching templates')
-            const data = await res.json()
-            setTemplates(data)
-        } catch (error) {
-            console.error('Error:', error)
-            alert('Error loading templates')
-        } finally {
-            setLoading(false)
-        }
-    }
-
-    const filteredTemplates = templates.filter(template =>
-        template.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        template.code.toLowerCase().includes(searchTerm.toLowerCase())
-    )
-
-    const getTypeColor = (type: string) => {
-        switch (type) {
-            case 'standard': return 'bg-blue-100 text-blue-800'
-            case 'inspection': return 'bg-purple-100 text-purple-800'
-            case 'feedback': return 'bg-green-100 text-green-800'
-            case 'evaluation': return 'bg-orange-100 text-orange-800'
-            default: return 'bg-gray-100 text-gray-800'
-        }
-    }
-
-    return (
-        <div className="flex bg-transparent font-sans w-full animate-in fade-in duration-500">
-            <main className="flex-1 flex flex-col h-full w-full relative">
-                {/* STICKY HEADER - Mobile & Desktop */}
-                <div className="bg-white dark:bg-slate-900 border-b border-gray-200 dark:border-slate-800 shadow-sm sticky top-0 z-20 shrink-0 transition-all top-[63px]">
-                    <div className="max-w-[1600px] mx-auto px-4 md:px-8 h-16 flex items-center justify-between gap-4">
-                        {/* Title Area */}
-                        <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 rounded-xl bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-600 dark:text-red-400">
-                                <FileText size={18} />
-                            </div>
-                            <div>
-                                <h1 className="text-lg md:text-xl font-black text-gray-900 dark:text-white tracking-tight leading-none">{t('plantillas.title')}</h1>
-                                <p className="hidden md:block text-xs text-gray-400 dark:text-slate-500 font-medium">{t('plantillas.subtitle')}</p>
-                            </div>
-                        </div>
-
-                        {/* Actions */}
-                        <div className="flex items-center gap-3">
-                            {/* Desktop Search */}
-                            <div className="hidden md:flex relative group">
-                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-red-500 transition-colors" size={16} />
-                                <input
-                                    type="text"
-                                    placeholder={t('plantillas.search_placeholder')}
-                                    value={searchTerm}
-                                    onChange={(e) => setSearchTerm(e.target.value)}
-                                    className="pl-9 pr-4 py-1.5 rounded-full bg-gray-100 dark:bg-slate-800 border-none outline-none focus:ring-2 focus:ring-red-200 dark:focus:ring-red-900/50 text-sm font-medium text-gray-700 dark:text-slate-300 w-64 transition-all"
-                                />
-                            </div>
-
-                            <button
-                                onClick={() => alert('Función de crear nueva plantilla próximamente')}
-                                className="w-8 h-8 md:w-auto md:h-auto md:px-4 md:py-1.5 rounded-full bg-gray-900 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center gap-2 hover:bg-black dark:hover:bg-white transition-transform active:scale-95 shadow-lg shadow-gray-200 dark:shadow-none"
-                            >
-                                <Plus size={16} strokeWidth={3} />
-                                <span className="hidden md:inline font-bold text-xs tracking-wide">{t('plantillas.new_template')}</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto h-full max-w-[1600px] mx-auto px-4 md:px-8 py-8 pb-24 w-full">
-                    {/* Mobile Search - Visible only on small screens */}
-                    <div className="md:hidden sticky top-0 z-10 -mt-2 mb-6 w-full max-w-[calc(100vw-2rem)] overflow-hidden">
-                        <div className="relative group shadow-lg shadow-gray-200/50 dark:shadow-none rounded-full">
-                            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                            <input
-                                type="text"
-                                placeholder={t('plantillas.search_placeholder')}
-                                value={searchTerm}
-                                onChange={(e) => setSearchTerm(e.target.value)}
-                                className="w-full pl-11 pr-4 py-3 rounded-full bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 outline-none focus:border-red-300 text-sm font-bold text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-slate-500"
-                            />
-                        </div>
-                    </div>
-
-                    {loading ? (
-                        <SurpriseLoader />
-                    ) : (
-                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                            {filteredTemplates.map((template) => (
-                                <motion.div
-                                    key={template.id}
-                                    initial={{ opacity: 0, y: 10 }}
-                                    animate={{ opacity: 1, y: 0 }}
-                                    className="bg-white dark:bg-slate-900 rounded-3xl shadow-[0_2px_15px_-5px_rgba(0,0,0,0.05)] dark:shadow-none hover:shadow-lg transition-transform hover:-translate-y-1 border border-gray-100 dark:border-slate-800 overflow-hidden group flex flex-col h-full"
-                                >
-                                    <div className="p-5 flex-1">
-                                        <div className="flex justify-between items-start mb-4">
-                                            <span className={`px-2 py-1 rounded-md text-[10px] font-black uppercase tracking-wider ${getTypeColor(template.type)}`}>
-                                                {template.type}
-                                            </span>
-                                            {template.active ? (
-                                                <div className="flex items-center gap-1.5 bg-green-50 dark:bg-green-900/20 px-2 py-1 rounded-full border border-green-100 dark:border-green-900/30">
-                                                    <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
-                                                    <span className="text-[10px] font-bold text-green-700 dark:text-green-400">{t('plantillas.active')}</span>
-                                                </div>
-                                            ) : (
-                                                <div className="flex items-center gap-1.5 bg-gray-50 dark:bg-slate-800 px-2 py-1 rounded-full border border-gray-200 dark:border-slate-700">
-                                                    <div className="w-1.5 h-1.5 rounded-full bg-gray-400" />
-                                                    <span className="text-[10px] font-bold text-gray-500 dark:text-slate-400">{t('plantillas.inactive')}</span>
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        <div className="mb-4">
-                                            <h3 className="text-lg font-black text-gray-900 dark:text-white leading-tight mb-1 group-hover:text-red-600 dark:group-hover:text-red-400 transition-colors">
-                                                {template.title}
-                                            </h3>
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-xs font-mono font-medium text-gray-400 dark:text-slate-500 bg-gray-50 dark:bg-slate-800 px-1.5 rounded">{template.code}</span>
-                                                {template.description && (
-                                                    <span className="text-xs text-gray-400 dark:text-slate-500 truncate max-w-[150px]">{template.description}</span>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div className="p-4 pt-0 mt-auto">
-                                        <Link
-                                            href={`/admin/plantillas/${template.id}`}
-                                            className="w-full bg-gray-900 dark:bg-slate-100 text-white dark:text-slate-900 py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 hover:bg-black dark:hover:bg-white transition-transform active:scale-95 shadow-md shadow-gray-200 dark:shadow-none"
-                                        >
-                                            <Edit size={14} />
-                                            {t('plantillas.edit_questions')}
-                                        </Link>
-                                    </div>
-                                </motion.div>
-                            ))}
-
-                            {filteredTemplates.length === 0 && (
-                                <div className="col-span-full text-center py-20 opacity-50">
-                                    <Search size={48} className="mx-auto text-gray-300 mb-4" />
-                                    <p className="text-gray-900 font-bold">{t('plantillas.empty_title')}</p>
-                                    <p className="text-sm text-gray-500">{t('tiendas.empty_subtitle')}</p>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </div>
-            </main>
-        </div>
-    )
+  return (
+    <ProtectedRoute allowedRoles={ALLOWED_ADMIN_ROLES}>
+      <TemplatesCatalogContent />
+    </ProtectedRoute>
+  )
 }

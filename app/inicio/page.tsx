@@ -369,7 +369,7 @@ function InicioHubContent() {
                     path: '/inspecciones',
                     icon: <ClipboardList size={20} />,
                     iconColorClass: 'bg-violet-500/10 text-violet-600 dark:bg-violet-500/20 dark:text-violet-400 border-violet-500/20',
-                    roles: ['supervisor', 'admin'],
+                    roles: ['admin', 'supervisor', 'regional_manager', 'manager', 'gerente', 'general_manager', 'auditor'],
                 },
                 {
                     id: 'prep',

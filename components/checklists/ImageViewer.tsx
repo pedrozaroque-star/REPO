@@ -1,10 +1,17 @@
+'use client'
+
 /**
  * @module components/checklists/ImageViewer
- * @description Modal visor a pantalla completa para inspección de evidencias multimedia (fotografías y videos) de checklists.
+ * @description Modal visor a pantalla completa para inspección de evidencias multimedia (fotografías y videos)
+ *              de checklists e inspecciones de Tacos Gavilan.
  * @businessRules
- * - Soporta navegación por teclado (Escape, Flecha Izquierda, Flecha Derecha) y gestos táctiles.
- * - Detecta y reproduce videos HTML5 (mp4, webm, ogg, mov) con soporte para signed URLs.
- * @notes Sanitiza URLs con query parameters para evitar fallos de renderizado.
+ * - Soporta navegación por teclado (`Escape`, `ArrowLeft`, `ArrowRight`) y botones táctiles explícitos (`type="button"`).
+ * - Detecta y reproduce videos HTML5 (`mp4`, `webm`, `ogg`, `mov`, `quicktime`) con soporte para URLs firmadas.
+ * - Normaliza el índice de paginación con módulo seguro (`safeIndex + 1`) para evitar contadores fuera de rango.
+ * @dataFlow
+ * - Props (`isOpen`, `images`, `currentIndex`, `onNext`, `onPrev`, `onClose`) -> `getEmbeddableImageUrl` -> Lightbox fullscreen.
+ * @notes
+ * - [2026-12-03] Corregido contador `safeIndex + 1`, agregado `type="button"` en todos los botones y soporte `dark:*`.
  */
 
 import React, { useEffect } from 'react'
@@ -22,7 +29,6 @@ interface ImageViewerProps {
 }
 
 export function ImageViewer({ isOpen, onClose, images, currentIndex, onNext, onPrev }: ImageViewerProps) {
-
     // Keyboard navigation
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -37,6 +43,11 @@ export function ImageViewer({ isOpen, onClose, images, currentIndex, onNext, onP
 
     if (!isOpen || !Array.isArray(images) || images.length === 0) return null
 
+    const safeIndex = ((currentIndex % images.length) + images.length) % images.length
+    const currentUrl = getEmbeddableImageUrl(images[safeIndex] || '')
+    const cleanUrl = (currentUrl || '').split('?')[0].toLowerCase()
+    const isVideo = Boolean(cleanUrl.match(/\.(mp4|webm|ogg|mov|quicktime)$/))
+
     return (
         <AnimatePresence>
             {isOpen && (
@@ -44,71 +55,85 @@ export function ImageViewer({ isOpen, onClose, images, currentIndex, onNext, onP
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    className="fixed inset-0 z-[10000] bg-black/95 flex items-center justify-center backdrop-blur-sm"
+                    className="fixed inset-0 z-[10000] bg-slate-950/95 dark:bg-black/95 flex items-center justify-center backdrop-blur-sm"
                     onClick={onClose}
+                    role="dialog"
+                    aria-modal="true"
                 >
                     {/* Close Button */}
                     <button
-                        className="absolute top-4 right-4 p-2 bg-white/10 hover:bg-white/20 rounded-full text-white transition z-20"
-                        onClick={onClose}
+                        type="button"
+                        aria-label="Cerrar visor"
+                        className="absolute top-4 right-4 min-w-[44px] min-h-[44px] p-2.5 bg-white/15 hover:bg-white/25 dark:bg-slate-800/80 dark:hover:bg-slate-700 rounded-full text-white transition z-20 flex items-center justify-center border border-white/15 cursor-pointer"
+                        onClick={(e) => {
+                            e.stopPropagation()
+                            onClose()
+                        }}
                     >
-                        <X size={24} />
+                        <X size={22} />
                     </button>
 
                     {/* Navigation Buttons */}
                     {images.length > 1 && (
                         <>
                             <button
-                                className="absolute left-4 p-3 bg-white/10 hover:bg-white/20 rounded-full text-white transition z-20"
-                                onClick={(e) => { e.stopPropagation(); onPrev() }}
+                                type="button"
+                                aria-label="Anterior"
+                                className="absolute left-3 sm:left-4 min-w-[44px] min-h-[44px] p-3 bg-white/15 hover:bg-white/25 dark:bg-slate-800/80 dark:hover:bg-slate-700 rounded-full text-white transition z-20 flex items-center justify-center border border-white/15 cursor-pointer"
+                                onClick={(e) => {
+                                    e.stopPropagation()
+                                    onPrev()
+                                }}
                             >
-                                <ChevronLeft size={32} />
+                                <ChevronLeft size={28} />
                             </button>
                             <button
-                                className="absolute right-4 p-3 bg-white/10 hover:bg-white/20 rounded-full text-white transition z-20"
-                                onClick={(e) => { e.stopPropagation(); onNext() }}
+                                type="button"
+                                aria-label="Siguiente"
+                                className="absolute right-3 sm:right-4 min-w-[44px] min-h-[44px] p-3 bg-white/15 hover:bg-white/25 dark:bg-slate-800/80 dark:hover:bg-slate-700 rounded-full text-white transition z-20 flex items-center justify-center border border-white/15 cursor-pointer"
+                                onClick={(e) => {
+                                    e.stopPropagation()
+                                    onNext()
+                                }}
                             >
-                                <ChevronRight size={32} />
+                                <ChevronRight size={28} />
                             </button>
                         </>
                     )}
 
-                    {/* Image Container */}
-                    <div className="relative w-full h-full max-w-7xl max-h-screen p-4 flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
-                        {(() => {
-                            const safeIndex = ((currentIndex % images.length) + images.length) % images.length
-                            const currentUrl = getEmbeddableImageUrl(images[safeIndex] || '')
-                            const cleanUrl = (currentUrl || '').split('?')[0].toLowerCase()
-                            const isVideo = cleanUrl.match(/\.(mp4|webm|ogg|mov|quicktime)$/)
+                    {/* Image / Video Container */}
+                    <div
+                        className="relative w-full h-full max-w-7xl max-h-screen p-4 flex items-center justify-center"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        {isVideo ? (
+                            <motion.video
+                                key={`vid-${safeIndex}`}
+                                initial={{ opacity: 0, scale: 0.94 }}
+                                animate={{ opacity: 1, scale: 1 }}
+                                transition={{ type: 'spring', stiffness: 300, damping: 30 }}
+                                src={currentUrl}
+                                className="max-w-full max-h-full object-contain rounded-xl shadow-2xl bg-black"
+                                controls
+                                autoPlay
+                                playsInline
+                            />
+                        ) : (
+                            <motion.img
+                                key={`img-${safeIndex}`}
+                                initial={{ opacity: 0, scale: 0.94 }}
+                                animate={{ opacity: 1, scale: 1 }}
+                                transition={{ type: 'spring', stiffness: 300, damping: 30 }}
+                                src={currentUrl}
+                                alt="Evidence Fullscreen"
+                                referrerPolicy="no-referrer"
+                                className="max-w-full max-h-full object-contain rounded-xl shadow-2xl"
+                            />
+                        )}
 
-                            return isVideo ? (
-                                <motion.video
-                                    key={`vid-${currentIndex}`}
-                                    initial={{ opacity: 0, scale: 0.9 }}
-                                    animate={{ opacity: 1, scale: 1 }}
-                                    transition={{ type: "spring", stiffness: 300, damping: 30 }}
-                                    src={currentUrl}
-                                    className="max-w-full max-h-full object-contain rounded-lg shadow-2xl bg-black"
-                                    controls
-                                    autoPlay
-                                    playsInline
-                                />
-                            ) : (
-                                <motion.img
-                                    key={currentIndex}
-                                    initial={{ opacity: 0, scale: 0.9 }}
-                                    animate={{ opacity: 1, scale: 1 }}
-                                    transition={{ type: "spring", stiffness: 300, damping: 30 }}
-                                    src={currentUrl}
-                                    alt="Evidence Fullscreen"
-                                    className="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
-                                />
-                            )
-                        })()}
-
-                        {/* Counter */}
-                        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 px-4 py-2 bg-black/50 backdrop-blur rounded-full text-white text-sm font-medium">
-                            {currentIndex + 1} / {images.length}
+                        {/* Safe Counter */}
+                        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 px-4 py-1.5 bg-slate-900/80 dark:bg-slate-800/90 backdrop-blur rounded-full text-white text-sm font-semibold border border-white/15 tabular-nums">
+                            {safeIndex + 1} / {images.length}
                         </div>
                     </div>
                 </motion.div>

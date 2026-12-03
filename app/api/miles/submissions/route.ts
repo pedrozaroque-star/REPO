@@ -9,7 +9,10 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
-import { getSupabaseAdminClient } from '@/lib/supabase'
+import { supabaseAdmin } from '@/lib/supabase'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 export async function GET(req: NextRequest) {
   const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
@@ -22,12 +25,13 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const supabase = await getSupabaseAdminClient()
+    const supabase = supabaseAdmin
 
     const { data: submissions, error } = await supabase
       .from('mileage_hr_submissions')
-      .select('*')
+      .select('id, period_start, period_end, submitted_by_id, sender_email, sender_name, recipient_email, total_supervisors, total_miles, total_reimbursement, email_status, created_at')
       .order('created_at', { ascending: false })
+      .limit(200)
 
     if (error) {
       console.error('Error querying mileage_hr_submissions:', error.message)

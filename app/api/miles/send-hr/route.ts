@@ -14,10 +14,16 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
-import { getSupabaseAdminClient } from '@/lib/supabase'
+import { supabaseAdmin } from '@/lib/supabase'
 import { generateSupervisorMileagePdf, formatUsaDate } from '@/lib/miles-pdf'
 import { sendSystemEmail } from '@/lib/system-mailer'
 import { stripStoreNumberTokensInText } from '@/lib/store-display'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
+const HR_TRIP_COLUMNS =
+  'id, supervisor_id, supervisor_name, supervisor_email, trip_date, start_time, origin_name, destination_name, is_round_trip, purpose, purpose_notes, distance_miles, rate_per_mile, parking_amount, tolls_amount, total_reimbursement, status'
 
 function normalizeMilesMailbox(raw?: string | null): string {
   const clean = (raw || '').toLowerCase().trim()
@@ -48,7 +54,7 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const supabase = await getSupabaseAdminClient()
+    const supabase = supabaseAdmin
 
     // Resolve canonical sender & recipient mailboxes (`roque@tacosgavilan.com` -> `carlos@tacosgavilan.com`)
     let resolvedSenderEmail = normalizeMilesMailbox(sender_email)
@@ -74,9 +80,9 @@ export async function POST(req: NextRequest) {
       try {
         const { data: existingRec } = await supabase
           .from('mileage_recurrent_emails')
-          .select('*')
+          .select('id, use_count')
           .eq('email', resolvedRecipientEmail)
-          .single()
+          .maybeSingle()
 
         if (existingRec) {
           await supabase
@@ -108,26 +114,48 @@ export async function POST(req: NextRequest) {
       .limit(1)
     const defaultRatePerMile = Number(settingsRows?.[0]?.current_rate_per_mile) || 0.76
 
-    let query = supabase
-      .from('supervisor_mileage_trips')
-      .select('*')
-      .eq('purpose', 'Business')
-      .eq('status', 'pending')
-      .gte('trip_date', period_start)
-      .lte('trip_date', period_end)
-
-    if (trip_ids && trip_ids.length > 0) {
-      query = query.in('id', trip_ids)
+    const trips: any[] = []
+    if (Array.isArray(trip_ids) && trip_ids.length > 0) {
+      for (let i = 0; i < trip_ids.length; i += 150) {
+        const chunk = trip_ids.slice(i, i + 150)
+        const { data: batch, error: batchErr } = await supabase
+          .from('supervisor_mileage_trips')
+          .select(HR_TRIP_COLUMNS)
+          .eq('purpose', 'Business')
+          .eq('status', 'pending')
+          .gte('trip_date', period_start)
+          .lte('trip_date', period_end)
+          .in('id', chunk)
+        if (batchErr) {
+          console.error('Error fetching trips for HR submission:', batchErr.message)
+          return NextResponse.json({ error: batchErr.message }, { status: 500 })
+        }
+        if (batch && batch.length > 0) trips.push(...batch)
+      }
+    } else {
+      for (let page = 0; page < 10; page++) {
+        const from = page * 500
+        const to = from + 499
+        const { data: batch, error: batchErr } = await supabase
+          .from('supervisor_mileage_trips')
+          .select(HR_TRIP_COLUMNS)
+          .eq('purpose', 'Business')
+          .eq('status', 'pending')
+          .gte('trip_date', period_start)
+          .lte('trip_date', period_end)
+          .order('trip_date', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+        if (batchErr) {
+          console.error('Error fetching trips for HR submission:', batchErr.message)
+          return NextResponse.json({ error: batchErr.message }, { status: 500 })
+        }
+        if (batch && batch.length > 0) trips.push(...batch)
+        if (!batch || batch.length < 500) break
+      }
     }
 
-    const { data: trips, error: tripsErr } = await query
-
-    if (tripsErr) {
-      console.error('Error fetching trips for HR submission:', tripsErr.message)
-      return NextResponse.json({ error: tripsErr.message }, { status: 500 })
-    }
-
-    const targetTrips = (trips || []).filter(
+    const targetTrips = trips.filter(
       (t: any) => t.purpose === 'Business' && t.status === 'pending'
     )
 
@@ -467,18 +495,23 @@ export async function POST(req: NextRequest) {
       .single()
 
     // 7. Update trip statuses to 'submitted_hr' AND link submission ID ONLY if real submission (not test) AND email was sent
+    //    Fragmentado en lotes <= 150 según server-db-protection.md
     const tripIdsToUpdate = targetTrips.map(t => t.id)
     if (!is_test && tripIdsToUpdate.length > 0 && emailSent && hrSub) {
-      await supabase
-        .from('supervisor_mileage_trips')
-        .update({
-          status: 'submitted_hr',
-          hr_submitted_at: new Date().toISOString(),
-          hr_submission_id: hrSub.id
-        })
-        .in('id', tripIdsToUpdate)
-        .eq('status', 'pending')
-        .eq('purpose', 'Business')
+      const submittedAtIso = new Date().toISOString()
+      for (let i = 0; i < tripIdsToUpdate.length; i += 150) {
+        const chunk = tripIdsToUpdate.slice(i, i + 150)
+        await supabase
+          .from('supervisor_mileage_trips')
+          .update({
+            status: 'submitted_hr',
+            hr_submitted_at: submittedAtIso,
+            hr_submission_id: hrSub.id
+          })
+          .in('id', chunk)
+          .eq('status', 'pending')
+          .eq('purpose', 'Business')
+      }
     }
 
     return NextResponse.json({

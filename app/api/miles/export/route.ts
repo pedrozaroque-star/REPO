@@ -9,15 +9,21 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
-import { getSupabaseAdminClient } from '@/lib/supabase'
+import { supabaseAdmin } from '@/lib/supabase'
 import { getCaliforniaDate } from '@/lib/business-date'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
+const EXPORT_TRIP_COLUMNS =
+  'id, supervisor_id, supervisor_name, supervisor_email, trip_date, start_time, origin_name, destination_name, is_round_trip, purpose, purpose_notes, distance_miles, rate_per_mile, mileage_value, parking_amount, tolls_amount, total_reimbursement, status'
 
 export async function GET(req: NextRequest) {
   const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
   if (!auth.authorized) return auth.response!
 
   try {
-    const supabase = await getSupabaseAdminClient()
+    const supabase = supabaseAdmin
     const { searchParams } = new URL(req.url)
 
     const supervisorId = searchParams.get('supervisor_id')
@@ -25,29 +31,49 @@ export async function GET(req: NextRequest) {
     const endDate = searchParams.get('end_date')
     const status = searchParams.get('status')
 
+    if (startDate && endDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      const spanDays = Math.round((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86_400_000) + 1
+      if (spanDays < 1 || spanDays > 366) {
+        return NextResponse.json({ error: 'Rango de fechas inválido (máximo 366 días).' }, { status: 400 })
+      }
+    }
+
     const userRole = String(auth.user?.role || auth.user?.user_role || '').toLowerCase()
     const isAdminOrCron = !auth.user || userRole === 'admin' || userRole === 'administrador'
 
-    let query = supabase
-      .from('supervisor_mileage_trips')
-      .select('*')
-      .order('trip_date', { ascending: false })
+    const rawTrips: any[] = []
+    for (let page = 0; page < 10; page++) {
+      const from = page * 500
+      const to = from + 499
+      let query = supabase
+        .from('supervisor_mileage_trips')
+        .select(EXPORT_TRIP_COLUMNS)
+        .order('trip_date', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
 
-    if (isAdminOrCron && supervisorId) {
-      query = query.eq('supervisor_id', supervisorId)
-    }
-    if (startDate) {
-      query = query.gte('trip_date', startDate)
-    }
-    if (endDate) {
-      query = query.lte('trip_date', endDate)
-    }
-    if (status && status !== 'all') {
-      query = query.eq('status', status)
+      if (isAdminOrCron && supervisorId) {
+        query = query.eq('supervisor_id', supervisorId)
+      }
+      if (startDate) {
+        query = query.gte('trip_date', startDate)
+      }
+      if (endDate) {
+        query = query.lte('trip_date', endDate)
+      }
+      if (status && status !== 'all') {
+        query = query.eq('status', status)
+      }
+
+      const { data: batch, error: batchErr } = await query
+      if (batchErr) {
+        return NextResponse.json({ error: batchErr.message }, { status: 500 })
+      }
+      if (batch && batch.length > 0) rawTrips.push(...batch)
+      if (!batch || batch.length < 500) break
     }
 
-    const { data: rawTrips } = await query
-    let trips = rawTrips || []
+    let trips = rawTrips
     if (!isAdminOrCron && auth.user) {
       const uid = String(auth.user.id || '').trim()
       let uEmail = String(auth.user.email || '').trim().toLowerCase()

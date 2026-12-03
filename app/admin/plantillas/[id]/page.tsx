@@ -2,517 +2,1828 @@
 
 /**
  * @module app/admin/plantillas/[id]/page
- * @description Editor interactivo de secciones y reactivos para plantillas dinámicas de checklists e inspecciones de Tacos Gavilan.
+ * @description Editor administrativo moderno de secciones, preguntas bilingües (ES/EN),
+ *              políticas de fotos rotativas de 3 capas (`always`/`rotating`/`on_finding`/`optional`)
+ *              y reglas de Drive-Thru para plantillas de Tacos Gavilan bajo estándar visual nativo SM TEG.
  * @businessRules
- * - Todas las lecturas y escrituras a `templates`, `template_sections` y `template_questions` viajan autenticadas con `teg_token` (`fetchWithAuth` y `getSupabaseClient()`).
+ * - Protegido estrictamente por `ProtectedRoute` (`admin` / `administrador`).
+ * - Cumple `.agents/rules/server-db-protection.md`: proyección escalar explícita, lotes `<= 150`
+ *   y guardado diferencial de orden con límite de concurrencia (`<= 3`).
+ * - Al crear preguntas en plantillas de inspección (`type === 'inspection'`), usa `'compliance'` por defecto.
+ * - Al seleccionar política de foto `photo_policy`, sincroniza automáticamente `required_photo`:
+ *   `always` -> `required_photo = true`; `rotating` / `on_finding` / `optional` -> `required_photo = false`.
+ * - Prioriza desactivación no destructiva (`active = false`) con reactivación en 1 clic para preservar historial.
+ * - Limpia la caché local de `useDynamicChecklist` al guardar cambios para reflejo inmediato.
  * @dataFlow
- * - `fetchWithAuth` (`templates`, `template_sections`, `template_questions`) -> Drag & Drop (`Reorder`) -> `getSupabaseClient()` mutaciones.
+ * - `getSupabaseClient()` (`templates`, `template_sections`, `template_questions` columnas explícitas)
+ *   -> Drag & Drop (`Reorder`) + edición inline ES/EN + políticas de foto -> Supabase.
  * @notes
- * - Hardened 2026-11-21: Reemplazadas lecturas `anon` crudas por `fetchWithAuth` compatible con RLS `authenticated`.
+ * - [2026-12-03] Rediseño integral Opción B: formularios y confirmaciones inline (sin diálogos nativos ni adornos genéricos),
+ *   botón Editar Sección funcional (ES/EN), selector visual de 4 políticas de foto, toggle Drive-Thru
+ *   y resumen superior en vivo del balance de la plantilla.
  */
 
-import React, { useState, useEffect } from 'react'
-import { useParams, useRouter } from 'next/navigation'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useParams } from 'next/navigation'
 import Link from 'next/link'
-import { motion, Reorder } from 'framer-motion'
-import { Trash2, Plus, GripVertical, Save, Edit2, Camera, Star, BarChart3, Type, Hash, CheckSquare, ArrowLeft, Sparkles, ClipboardList } from 'lucide-react'
-import { getSupabaseClient, fetchWithAuth } from '@/lib/supabase'
+import { Reorder } from 'framer-motion'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BarChart3,
+  Camera,
+  Car,
+  Check,
+  CheckCircle2,
+  CheckSquare,
+  ClipboardList,
+  Edit2,
+  Eye,
+  EyeOff,
+  Globe,
+  GripVertical,
+  Hash,
+  Info,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Shuffle,
+  Star,
+  Trash2,
+  Type,
+  X,
+  XCircle,
+} from 'lucide-react'
+import ProtectedRoute from '@/components/ProtectedRoute'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import { getSupabaseClient } from '@/lib/supabase'
 import { useLanguage } from '@/lib/i18n'
 
-// --- Types ---
-interface Question {
-    id: string
-    text: string
-    type: string
-    order_index: number
-    section_id: string
-    required_photo?: boolean
-    created_at?: string
+type PhotoPolicy = 'always' | 'rotating' | 'on_finding' | 'optional'
+
+interface QuestionRow {
+  id: number
+  section_id: number
+  text: string
+  text_en: string | null
+  type: string
+  order_index: number
+  active: boolean
+  required: boolean
+  required_photo: boolean
+  photo_policy: PhotoPolicy
+  applies_only_drivethru: boolean
+  created_at?: string | null
 }
 
-// Helper to check if question is new (6 months approx 180 days)
-const isNew = (dateStr?: string) => {
-    if (!dateStr) return false
-    const date = new Date(dateStr)
-    const now = new Date()
-    const diffTime = Math.abs(now.getTime() - date.getTime())
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-    return diffDays <= 180
+interface SectionRow {
+  id: number
+  template_id: number
+  title: string
+  title_en: string | null
+  color_theme: string
+  order_index: number
+  questions: QuestionRow[]
 }
 
-
-interface Section {
-    id: string
-    title: string
-    color_theme: string
-    order_index: number
-    questions: Question[]
+interface TemplateRow {
+  id: number
+  title: string
+  code: string
+  description: string | null
+  type: string
+  active: boolean
 }
 
-interface Template {
-    id: string
-    title: string
-    code: string
-    type: string
+interface QuestionDraft {
+  text: string
+  text_en: string
+  section_id: number
+  type: string
+  photo_policy: PhotoPolicy
+  applies_only_drivethru: boolean
 }
 
-const QUESTION_TYPES = [
-    { value: 'yes_no', icon: CheckSquare },
-    { value: 'rating_5', icon: Star },
-    { value: 'nps_10', icon: BarChart3 },
-    { value: 'text', icon: Type },
-    { value: 'number', icon: Hash },
-    { value: 'photo', icon: Camera },
-    { value: 'compliance', icon: ClipboardList },
+const ALLOWED_ADMIN_ROLES = ['admin', 'administrador']
+
+const QUESTION_TYPES: ReadonlyArray<{
+  value: string
+  labelEs: string
+  labelEn: string
+  icon: React.ComponentType<{ className?: string }>
+  warnInInspection?: boolean
+}> = [
+  {
+    value: 'compliance',
+    labelEs: 'Cumple / Parcial / No Cumple / N/A (100/60/0)',
+    labelEn: 'Complies / Partial / Fail / N/A (100/60/0)',
+    icon: ClipboardList,
+  },
+  {
+    value: 'score_100',
+    labelEs: 'Puntaje 0–100 (Equivalente a Cumple)',
+    labelEn: 'Score 0–100 (Same as Compliance)',
+    icon: ClipboardList,
+  },
+  {
+    value: 'yes_no',
+    labelEs: 'Sí / No / N/A (100 / 0)',
+    labelEn: 'Yes / No / N/A (100 / 0)',
+    icon: CheckSquare,
+  },
+  {
+    value: 'text',
+    labelEs: 'Texto libre (Informativo)',
+    labelEn: 'Free Text (Informational)',
+    icon: Type,
+  },
+  {
+    value: 'photo',
+    labelEs: 'Solo evidencia fotográfica',
+    labelEn: 'Photo Evidence Only',
+    icon: Camera,
+  },
+  {
+    value: 'number',
+    labelEs: 'Número físico (Temperatura / Peso)',
+    labelEn: 'Numeric Value (Temp / Weight)',
+    icon: Hash,
+    warnInInspection: true,
+  },
+  {
+    value: 'rating_5',
+    labelEs: 'Estrellas (1–5)',
+    labelEn: 'Star Rating (1–5)',
+    icon: Star,
+    warnInInspection: true,
+  },
+  {
+    value: 'nps_10',
+    labelEs: 'Escala NPS (0–10)',
+    labelEn: 'NPS Scale (0–10)',
+    icon: BarChart3,
+    warnInInspection: true,
+  },
 ]
 
-export default function TemplateEditorPage() {
-    const { t, language } = useLanguage()
-    const params = useParams()
-    const router = useRouter()
-    const templateId = params.id as string
+const PHOTO_POLICIES: ReadonlyArray<{
+  value: PhotoPolicy
+  labelEs: string
+  labelEn: string
+  descEs: string
+  descEn: string
+  badgeCls: string
+  activeBorderCls: string
+}> = [
+  {
+    value: 'always',
+    labelEs: 'Fija diaria',
+    labelEn: 'Fixed Daily',
+    descEs: 'Obligatoria en todas las visitas (máx. 4 críticas)',
+    descEn: 'Required on every visit (max 4 critical)',
+    badgeCls:
+      'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/60',
+    activeBorderCls:
+      'border-red-600 bg-red-50/70 dark:bg-red-950/40 text-red-900 dark:text-red-200',
+  },
+  {
+    value: 'rotating',
+    labelEs: 'Rotativa (Sorpresa)',
+    labelEn: 'Rotating (Surprise)',
+    descEs: '4 al azar por tienda y día laboral LA',
+    descEn: '4 selected per branch & LA business day',
+    badgeCls:
+      'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900/60',
+    activeBorderCls:
+      'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200',
+  },
+  {
+    value: 'on_finding',
+    labelEs: 'Solo en hallazgo',
+    labelEn: 'On Finding Only',
+    descEs: 'Obligatoria al marcar Parcial o No Cumple',
+    descEn: 'Required when marked Partial or Fail',
+    badgeCls:
+      'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900/60',
+    activeBorderCls:
+      'border-amber-500 bg-amber-50/70 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200',
+  },
+  {
+    value: 'optional',
+    labelEs: 'Opcional',
+    labelEn: 'Optional',
+    descEs: 'Foto opcional; nota obligatoria si falla',
+    descEn: 'Photo optional; note required on finding',
+    badgeCls:
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+    activeBorderCls:
+      'border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white',
+  },
+]
 
-    const [template, setTemplate] = useState<Template | null>(null)
-    const [sections, setSections] = useState<Section[]>([])
-    const [loading, setLoading] = useState(true)
-    const [savingOrder, setSavingOrder] = useState(false)
+function normalizePhotoPolicy(raw: unknown, requiredPhoto?: boolean): PhotoPolicy {
+  const s = String(raw || '').trim().toLowerCase()
+  if (s === 'always' || s === 'rotating' || s === 'on_finding' || s === 'optional') {
+    return s
+  }
+  return requiredPhoto ? 'always' : 'optional'
+}
 
-    // UI State
-    const [editingSection, setEditingSection] = useState<string | null>(null)
-    const [editingQuestion, setEditingQuestion] = useState<string | null>(null)
+/** Runs async tasks with strict max concurrency (`<= 3`, per server-db-protection.md). */
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  const cap = Math.max(1, Math.min(3, limit))
+  let index = 0
+  const runners = Array.from({ length: Math.min(cap, items.length) }, async () => {
+    while (index < items.length) {
+      const current = items[index++]
+      await worker(current)
+    }
+  })
+  await Promise.all(runners)
+}
 
-    useEffect(() => {
-        if (templateId) fetchTemplateData()
-    }, [templateId])
+function clearTemplateClientCache(templateCode?: string | null) {
+  if (typeof window === 'undefined' || !templateCode) return
+  try {
+    const prefixes = ['checklist_template_v3_', 'checklist_template_v4_', 'checklist_template_v5_']
+    const langs = ['es', 'en']
+    for (const prefix of prefixes) {
+      for (const lang of langs) {
+        window.localStorage.removeItem(`${prefix}${templateCode}_${lang}`)
+      }
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
-    const fetchTemplateData = async () => {
-        try {
-            const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+function TemplateEditorContent() {
+  const { t, language } = useLanguage()
+  const isEn = language === 'en'
+  const tx = useCallback((es: string, en: string) => (isEn ? en : es), [isEn])
 
-            const resT = await fetchWithAuth(`${url}/rest/v1/templates?id=eq.${encodeURIComponent(templateId)}&select=*`)
-            const dataT = await resT.json()
-            if (!dataT || dataT.length === 0) throw new Error(t('plantillas.editor.errors.not_found'))
-            setTemplate(dataT[0])
+  const params = useParams()
+  const rawId = Array.isArray(params?.id) ? params.id[0] : params?.id
+  const templateId = rawId && /^\d+$/.test(String(rawId)) ? Number(rawId) : null
 
-            const resDeep = await fetchWithAuth(`${url}/rest/v1/template_sections?template_id=eq.${encodeURIComponent(templateId)}&select=*,questions:template_questions(*)&order=order_index.asc`)
-            const dataDeep = await resDeep.json()
+  const [template, setTemplate] = useState<TemplateRow | null>(null)
+  const [sections, setSections] = useState<SectionRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
-            const sortedSections = dataDeep.map((sec: any) => ({
-                ...sec,
-                questions: (sec.questions || []).sort((a: any, b: any) => a.order_index - b.order_index)
-            }))
+  // Track persisted order_index to write ONLY changed rows when saving order
+  const persistedSectionOrderRef = useRef<Map<number, number>>(new Map())
+  const persistedQuestionOrderRef = useRef<Map<number, number>>(new Map())
+  const [hasUnsavedOrder, setHasUnsavedOrder] = useState(false)
+  const [savingOrder, setSavingOrder] = useState(false)
 
-            setSections(sortedSections)
-        } catch (err) {
-            console.error(err)
-            alert(t('plantillas.editor.errors.load_error'))
-        } finally {
-            setLoading(false)
-        }
+  // Filters / View options
+  const [showInactive, setShowInactive] = useState(true)
+
+  // Section create / edit states (inline UI forms)
+  const [showNewSectionForm, setShowNewSectionForm] = useState(false)
+  const [newSectionEs, setNewSectionEs] = useState('')
+  const [newSectionEn, setNewSectionEn] = useState('')
+  const [savingSection, setSavingSection] = useState(false)
+
+  const [editingSectionId, setEditingSectionId] = useState<number | null>(null)
+  const [editSectionEs, setEditSectionEs] = useState('')
+  const [editSectionEn, setEditSectionEn] = useState('')
+
+  // Question create / edit states (inline UI forms and confirmations)
+  const [creatingInSectionId, setCreatingInSectionId] = useState<number | null>(null)
+  const [createDraft, setCreateDraft] = useState<QuestionDraft>({
+    text: '',
+    text_en: '',
+    section_id: 0,
+    type: 'compliance',
+    photo_policy: 'on_finding',
+    applies_only_drivethru: false,
+  })
+  const [savingQuestion, setSavingQuestion] = useState(false)
+
+  const [editingQuestionId, setEditingQuestionId] = useState<number | null>(null)
+  const [editDraft, setEditDraft] = useState<QuestionDraft | null>(null)
+
+  // Inline confirmation for deactivate/delete
+  const [confirmAction, setConfirmAction] = useState<{
+    questionId: number
+    mode: 'deactivate' | 'delete'
+  } | null>(null)
+
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(null), 4500)
+    return () => clearTimeout(timer)
+  }, [notice])
+
+  const isInspectionTemplate = Boolean(
+    template && (template.type === 'inspection' || template.code.includes('supervisor'))
+  )
+  const defaultQuestionType = isInspectionTemplate ? 'compliance' : 'yes_no'
+
+  const fetchTemplateData = useCallback(async () => {
+    if (!templateId) {
+      setErrorMsg(tx('ID de plantilla inválido.', 'Invalid template ID.'))
+      setLoading(false)
+      return
     }
 
-    const handleSaveOrder = async () => {
-        setSavingOrder(true)
-        try {
-            const supabase = await getSupabaseClient()
+    setLoading(true)
+    setErrorMsg(null)
 
-            // 1. Update Sections Order
-            const sectionUpdates = sections.map((sec, idx) => ({
-                id: sec.id,
-                order_index: idx
-            }))
+    try {
+      const supabase = await getSupabaseClient()
 
-            for (const update of sectionUpdates) {
-                await supabase.from('template_sections').update({ order_index: update.order_index }).eq('id', update.id)
-            }
+      // 1. Template metadata (explicit scalar columns)
+      const { data: tplRow, error: tplErr } = await supabase
+        .from('templates')
+        .select('id, code, title, description, type, active')
+        .eq('id', templateId)
+        .maybeSingle()
 
-            // 2. Update Questions Order
-            for (const sec of sections) {
-                const questionUpdates = sec.questions.map((q, idx) => ({
-                    id: q.id,
-                    order_index: idx
-                }))
-                for (const qUpdate of questionUpdates) {
-                    await supabase.from('template_questions').update({ order_index: qUpdate.order_index }).eq('id', qUpdate.id)
-                }
-            }
+      if (tplErr) throw tplErr
+      if (!tplRow) {
+        setTemplate(null)
+        setErrorMsg(tx('Plantilla no encontrada.', 'Template not found.'))
+        return
+      }
 
-            alert(t('plantillas.editor.errors.save_order_success'))
-        } catch (err) {
-            console.error(err)
-            alert(t('plantillas.editor.errors.save_order_error'))
-        } finally {
-            setSavingOrder(false)
-        }
-    }
+      const parsedTpl: TemplateRow = {
+        id: Number(tplRow.id),
+        code: String(tplRow.code || ''),
+        title: String(tplRow.title || ''),
+        description: tplRow.description ? String(tplRow.description) : null,
+        type: String(tplRow.type || 'standard'),
+        active: tplRow.active !== false,
+      }
+      setTemplate(parsedTpl)
 
-    const handleAddSection = async () => {
-        const title = prompt(t('plantillas.editor.errors.create_section_prompt'))
-        if (!title) return
+      // 2. Sections (explicit columns including title_en)
+      const { data: secData, error: secErr } = await supabase
+        .from('template_sections')
+        .select('id, template_id, title, title_en, color_theme, order_index')
+        .eq('template_id', parsedTpl.id)
+        .order('order_index', { ascending: true })
+        .order('id', { ascending: true })
 
-        const newOrder = sections.length
-        try {
-            const supabase = await getSupabaseClient()
-            const { data, error } = await supabase.from('template_sections').insert({
-                template_id: templateId,
-                title: title,
-                order_index: newOrder,
-                color_theme: 'gray'
-            }).select()
+      if (secErr) throw secErr
 
-            if (data) {
-                const newSec = data[0]
-                setSections([...sections, { ...newSec, questions: [] }])
-            }
-        } catch (e) {
-            alert(t('plantillas.editor.errors.network_error'))
-        }
-    }
+      const sectionRows = secData || []
+      const sectionIds = sectionRows.map((s: any) => Number(s.id))
 
-    const handleUpdateQuestion = async (qId: string, updates: Partial<Question>) => {
-        setSections(prev => {
-            // If strictly creating/updating simple fields and NOT moving sections
-            if (!updates.section_id) {
-                return prev.map(sec => ({
-                    ...sec,
-                    questions: sec.questions.map(q => q.id === qId ? { ...q, ...updates } : q)
-                }))
-            }
+      // 3. Questions (explicit scalar columns, chunked <= 150 per server-db-protection.md)
+      const allQuestions: QuestionRow[] = []
+      if (sectionIds.length > 0) {
+        for (let i = 0; i < sectionIds.length; i += 150) {
+          const chunk = sectionIds.slice(i, i + 150)
+          const { data: qData, error: qErr } = await supabase
+            .from('template_questions')
+            .select(
+              'id, section_id, text, text_en, type, order_index, active, required, required_photo, photo_policy, applies_only_drivethru, created_at'
+            )
+            .in('section_id', chunk)
+            .order('order_index', { ascending: true })
+            .order('id', { ascending: true })
 
-            // If moving to another section:
-            let questionToMove: Question | undefined
+          if (qErr) throw qErr
 
-            // 1. Find and remove from old section
-            const sectionsWithoutQ = prev.map(sec => {
-                const q = sec.questions.find(q => q.id === qId)
-                if (q) {
-                    questionToMove = { ...q, ...updates } // Capture with updates
-                    // Remove from this section
-                    return { ...sec, questions: sec.questions.filter(q => q.id !== qId) }
-                }
-                return sec
+          for (const q of qData || []) {
+            const policy = normalizePhotoPolicy(q.photo_policy, Boolean(q.required_photo))
+            allQuestions.push({
+              id: Number(q.id),
+              section_id: Number(q.section_id),
+              text: String(q.text || ''),
+              text_en: q.text_en ? String(q.text_en) : null,
+              type: String(q.type || 'compliance'),
+              order_index: Number(q.order_index) || 0,
+              active: q.active !== false,
+              required: q.required !== false,
+              required_photo: policy === 'always' || Boolean(q.required_photo),
+              photo_policy: policy,
+              applies_only_drivethru: Boolean(q.applies_only_drivethru),
+              created_at: q.created_at || null,
             })
+          }
+        }
+      }
 
-            if (!questionToMove) return prev
 
-            // 2. Add to new section
-            return sectionsWithoutQ.map(sec => {
-                if (sec.id === updates.section_id) {
-                    return { ...sec, questions: [...sec.questions, questionToMove!] }
-                }
-                return sec
-            })
+      const secOrderMap = new Map<number, number>()
+      const qOrderMap = new Map<number, number>()
+
+      const assembled: SectionRow[] = sectionRows.map((sec: any) => {
+        const sid = Number(sec.id)
+        secOrderMap.set(sid, Number(sec.order_index) || 0)
+        const qs = allQuestions
+          .filter((q) => q.section_id === sid)
+          .sort((a, b) => a.order_index - b.order_index || a.id - b.id)
+        for (const q of qs) {
+          qOrderMap.set(q.id, q.order_index)
+        }
+        return {
+          id: sid,
+          template_id: Number(sec.template_id),
+          title: String(sec.title || ''),
+          title_en: sec.title_en ? String(sec.title_en) : null,
+          color_theme: String(sec.color_theme || 'slate'),
+          order_index: Number(sec.order_index) || 0,
+          questions: qs,
+        }
+      })
+
+      persistedSectionOrderRef.current = secOrderMap
+      persistedQuestionOrderRef.current = qOrderMap
+      setSections(assembled)
+      setHasUnsavedOrder(false)
+    } catch (err: any) {
+      console.error('Error loading template editor:', err)
+      setErrorMsg(
+        err?.message ||
+          tx('Error al cargar los detalles de la plantilla.', 'Failed to load template details.')
+      )
+    } finally {
+      setLoading(false)
+    }
+  }, [templateId, tx])
+
+  useEffect(() => {
+    fetchTemplateData()
+  }, [fetchTemplateData])
+
+  // Live template balance metrics
+  const balance = useMemo(() => {
+    let activeCount = 0
+    let inactiveCount = 0
+    let alwaysCount = 0
+    let rotatingCount = 0
+    let onFindingCount = 0
+    let optionalCount = 0
+    let driveThruCount = 0
+    let missingEnCount = 0
+
+    for (const sec of sections) {
+      for (const q of sec.questions) {
+        if (!q.active) {
+          inactiveCount += 1
+          continue
+        }
+        activeCount += 1
+        if (q.photo_policy === 'always') alwaysCount += 1
+        else if (q.photo_policy === 'rotating') rotatingCount += 1
+        else if (q.photo_policy === 'on_finding') onFindingCount += 1
+        else optionalCount += 1
+        if (q.applies_only_drivethru) driveThruCount += 1
+        if (!q.text_en || !q.text_en.trim()) missingEnCount += 1
+      }
+    }
+
+    return {
+      activeCount,
+      inactiveCount,
+      alwaysCount,
+      rotatingCount,
+      onFindingCount,
+      optionalCount,
+      driveThruCount,
+      missingEnCount,
+    }
+  }, [sections])
+
+  // Differential order save with concurrency cap <= 3 (server-db-protection.md)
+  const handleSaveOrder = async () => {
+    setSavingOrder(true)
+    try {
+      const supabase = await getSupabaseClient()
+
+      const changedSections: Array<{ id: number; order_index: number }> = []
+      sections.forEach((sec, idx) => {
+        if (persistedSectionOrderRef.current.get(sec.id) !== idx) {
+          changedSections.push({ id: sec.id, order_index: idx })
+        }
+      })
+
+      const changedQuestions: Array<{ id: number; order_index: number }> = []
+      sections.forEach((sec) => {
+        sec.questions.forEach((q, idx) => {
+          if (persistedQuestionOrderRef.current.get(q.id) !== idx) {
+            changedQuestions.push({ id: q.id, order_index: idx })
+          }
         })
+      })
 
-        try {
-            const supabase = await getSupabaseClient()
-            const { error } = await supabase.from('template_questions').update(updates).eq('id', qId)
-            if (error) {
-                console.error(error)
-                alert(t('plantillas.editor.errors.update_error') + error.message)
-            }
-        } catch (err: any) {
-            console.error(err)
-            alert(t('plantillas.editor.errors.network_error') + ': ' + err.message)
-        }
-    }
+      if (changedSections.length === 0 && changedQuestions.length === 0) {
+        setHasUnsavedOrder(false)
+        setNotice({
+          type: 'success',
+          text: tx('El orden ya está actualizado.', 'Order is already up to date.'),
+        })
+        return
+      }
 
-    const handleDeleteQuestion = async (qId: string) => {
-        if (!confirm(t('plantillas.editor.errors.delete_confirm'))) return
+      await runWithConcurrency(changedSections, 3, async (upd) => {
+        const { error } = await supabase
+          .from('template_sections')
+          .update({ order_index: upd.order_index })
+          .eq('id', upd.id)
+        if (error) throw error
+        persistedSectionOrderRef.current.set(upd.id, upd.order_index)
+      })
 
-        setSections(prev => prev.map(sec => ({
-            ...sec,
-            questions: sec.questions.filter(q => q.id !== qId)
-        })))
+      await runWithConcurrency(changedQuestions, 3, async (upd) => {
+        const { error } = await supabase
+          .from('template_questions')
+          .update({ order_index: upd.order_index })
+          .eq('id', upd.id)
+        if (error) throw error
+        persistedQuestionOrderRef.current.set(upd.id, upd.order_index)
+      })
 
-        try {
-            const supabase = await getSupabaseClient()
-            const { error } = await supabase.from('template_questions').delete().eq('id', qId)
-            if (error) {
-                console.error(error)
-                alert(t('plantillas.editor.errors.delete_error') + error.message)
-            }
-        } catch (err: any) {
-            console.error(err)
-            alert(t('plantillas.editor.errors.delete_error') + (err.message || 'Desconocido'))
-            // Revert state if needed (complex for delete, assume refresh or ignore for now, but ideally we revert)
-        }
-    }
-
-    const handleAddQuestion = async (sectionId: string) => {
-        const text = prompt(t('plantillas.editor.errors.create_question_prompt'))
-        if (!text) return
-
-        const section = sections.find(s => s.id === sectionId)
-        const newOrder = section ? section.questions.length : 0
-
-        try {
-            const supabase = await getSupabaseClient()
-            const { data, error } = await supabase.from('template_questions').insert({
-                section_id: sectionId,
-                text: text,
-                type: 'yes_no',
-                order_index: newOrder
-            }).select()
-
-            if (error) {
-                console.error(error)
-                if (error.code === '42501' || error.message?.includes('row-level security')) {
-                    alert(t('plantillas.editor.errors.session_expired'))
-                } else {
-                    alert(t('plantillas.editor.errors.create_question_error') + error.message)
-                }
-                return
-            }
-
-            if (data) {
-                const newQ = data[0]
-                setSections(prev => prev.map(sec => {
-                    if (sec.id === sectionId) return { ...sec, questions: [...sec.questions, newQ] }
-                    return sec
-                }))
-            }
-        } catch (err: any) {
-            console.error('Error adding question:', err)
-            alert(t('plantillas.editor.errors.create_question_error') + (err.message || 'Desconocido'))
-        }
-    }
-
-    const handleReorderSections = (newSections: Section[]) => {
-        setSections(newSections)
-    }
-
-    const handleReorderQuestions = (sectionId: string, newQuestions: Question[]) => {
-        setSections(prev => prev.map(sec => {
-            if (sec.id === sectionId) return { ...sec, questions: newQuestions }
-            return sec
+      // Update in-memory order_index numbers
+      setSections((prev) =>
+        prev.map((sec, sIdx) => ({
+          ...sec,
+          order_index: sIdx,
+          questions: sec.questions.map((q, qIdx) => ({ ...q, order_index: qIdx })),
         }))
+      )
+      setHasUnsavedOrder(false)
+      clearTemplateClientCache(template?.code)
+      setNotice({
+        type: 'success',
+        text: tx(
+          `Orden guardado (${changedSections.length + changedQuestions.length} cambios aplicados).`,
+          `Order saved (${changedSections.length + changedQuestions.length} changes applied).`
+        ),
+      })
+    } catch (err: any) {
+      console.error('Error saving order:', err)
+      setNotice({
+        type: 'error',
+        text: err?.message || tx('No se pudo guardar el orden.', 'Could not save order.'),
+      })
+    } finally {
+      setSavingOrder(false)
     }
+  }
 
-    if (loading) return <SurpriseLoader />
-    if (!template) return <div className="p-10 text-center">No encontrado.</div>
+  // Create section (inline form)
+  const handleCreateSection = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!template || !newSectionEs.trim()) return
 
+    setSavingSection(true)
+    try {
+      const supabase = await getSupabaseClient()
+      const nextOrder = sections.length
+      const { data, error } = await supabase
+        .from('template_sections')
+        .insert({
+          template_id: template.id,
+          title: newSectionEs.trim(),
+          title_en: newSectionEn.trim() || null,
+          order_index: nextOrder,
+          color_theme: 'slate',
+        })
+        .select('id, template_id, title, title_en, color_theme, order_index')
+        .single()
+
+      if (error) throw error
+
+      const created: SectionRow = {
+        id: Number(data.id),
+        template_id: Number(data.template_id),
+        title: String(data.title || ''),
+        title_en: data.title_en ? String(data.title_en) : null,
+        color_theme: String(data.color_theme || 'slate'),
+        order_index: Number(data.order_index) || nextOrder,
+        questions: [],
+      }
+
+      persistedSectionOrderRef.current.set(created.id, created.order_index)
+      setSections((prev) => [...prev, created])
+      setNewSectionEs('')
+      setNewSectionEn('')
+      setShowNewSectionForm(false)
+      clearTemplateClientCache(template.code)
+      setNotice({
+        type: 'success',
+        text: tx('Sección creada correctamente.', 'Section created successfully.'),
+      })
+    } catch (err: any) {
+      console.error('Error creating section:', err)
+      setNotice({
+        type: 'error',
+        text: err?.message || tx('Error al crear la sección.', 'Failed to create section.'),
+      })
+    } finally {
+      setSavingSection(false)
+    }
+  }
+
+  // Edit section title (ES + EN)
+  const startEditSection = (sec: SectionRow) => {
+    setEditingSectionId(sec.id)
+    setEditSectionEs(sec.title)
+    setEditSectionEn(sec.title_en || '')
+  }
+
+  const handleSaveSectionEdit = async (secId: number) => {
+    if (!editSectionEs.trim()) return
+    setSavingSection(true)
+    try {
+      const supabase = await getSupabaseClient()
+      const updates = {
+        title: editSectionEs.trim(),
+        title_en: editSectionEn.trim() || null,
+      }
+      const { error } = await supabase.from('template_sections').update(updates).eq('id', secId)
+      if (error) throw error
+
+      setSections((prev) =>
+        prev.map((s) => (s.id === secId ? { ...s, title: updates.title, title_en: updates.title_en } : s))
+      )
+      setEditingSectionId(null)
+      clearTemplateClientCache(template?.code)
+      setNotice({
+        type: 'success',
+        text: tx('Sección actualizada correctamente.', 'Section updated successfully.'),
+      })
+    } catch (err: any) {
+      console.error('Error updating section:', err)
+      setNotice({
+        type: 'error',
+        text: err?.message || tx('No se pudo actualizar la sección.', 'Could not update section.'),
+      })
+    } finally {
+      setSavingSection(false)
+    }
+  }
+
+  // Open inline create question form inside a section
+  const openCreateQuestion = (sectionId: number) => {
+    setEditingQuestionId(null)
+    setEditDraft(null)
+    setConfirmAction(null)
+    setCreatingInSectionId(sectionId)
+    setCreateDraft({
+      text: '',
+      text_en: '',
+      section_id: sectionId,
+      type: defaultQuestionType,
+      photo_policy: isInspectionTemplate ? 'on_finding' : 'optional',
+      applies_only_drivethru: false,
+    })
+  }
+
+  const handleCreateQuestion = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!creatingInSectionId || !createDraft.text.trim()) return
+
+    setSavingQuestion(true)
+    try {
+      const supabase = await getSupabaseClient()
+      const targetSec = sections.find((s) => s.id === creatingInSectionId)
+      const nextOrder = targetSec ? targetSec.questions.length : 0
+      const requiredPhoto = createDraft.photo_policy === 'always'
+
+      const { data, error } = await supabase
+        .from('template_questions')
+        .insert({
+          section_id: creatingInSectionId,
+          text: createDraft.text.trim(),
+          text_en: createDraft.text_en.trim() || null,
+          type: createDraft.type,
+          order_index: nextOrder,
+          active: true,
+          required: true,
+          required_photo: requiredPhoto,
+          photo_policy: createDraft.photo_policy,
+          applies_only_drivethru: createDraft.applies_only_drivethru,
+        })
+        .select(
+          'id, section_id, text, text_en, type, order_index, active, required, required_photo, photo_policy, applies_only_drivethru, created_at'
+        )
+        .single()
+
+      if (error) throw error
+
+      const created: QuestionRow = {
+        id: Number(data.id),
+        section_id: Number(data.section_id),
+        text: String(data.text || ''),
+        text_en: data.text_en ? String(data.text_en) : null,
+        type: String(data.type || defaultQuestionType),
+        order_index: Number(data.order_index) || nextOrder,
+        active: data.active !== false,
+        required: data.required !== false,
+        required_photo: Boolean(data.required_photo),
+        photo_policy: normalizePhotoPolicy(data.photo_policy, Boolean(data.required_photo)),
+        applies_only_drivethru: Boolean(data.applies_only_drivethru),
+        created_at: data.created_at || null,
+      }
+
+      persistedQuestionOrderRef.current.set(created.id, created.order_index)
+      setSections((prev) =>
+        prev.map((sec) =>
+          sec.id === creatingInSectionId
+            ? { ...sec, questions: [...sec.questions, created] }
+            : sec
+        )
+      )
+      setCreatingInSectionId(null)
+      clearTemplateClientCache(template?.code)
+      setNotice({
+        type: 'success',
+        text: tx('Pregunta agregada correctamente.', 'Question added successfully.'),
+      })
+    } catch (err: any) {
+      console.error('Error creating question:', err)
+      setNotice({
+        type: 'error',
+        text: err?.message || tx('No se pudo crear la pregunta.', 'Could not create question.'),
+      })
+    } finally {
+      setSavingQuestion(false)
+    }
+  }
+
+  // Open inline edit question form
+  const startEditQuestion = (q: QuestionRow) => {
+    setCreatingInSectionId(null)
+    setConfirmAction(null)
+    setEditingQuestionId(q.id)
+    setEditDraft({
+      text: q.text,
+      text_en: q.text_en || '',
+      section_id: q.section_id,
+      type: q.type,
+      photo_policy: q.photo_policy,
+      applies_only_drivethru: q.applies_only_drivethru,
+    })
+  }
+
+  const handleSaveQuestionEdit = async (qId: number, originalSectionId: number) => {
+    if (!editDraft || !editDraft.text.trim()) return
+
+    setSavingQuestion(true)
+    try {
+      const supabase = await getSupabaseClient()
+      const requiredPhoto = editDraft.photo_policy === 'always'
+      const movedAcrossSections = editDraft.section_id !== originalSectionId
+      const targetSection = movedAcrossSections
+        ? sections.find((s) => s.id === editDraft.section_id)
+        : null
+      const movedOrderIndex = targetSection ? targetSection.questions.length : undefined
+
+      const updates: {
+        text: string
+        text_en: string | null
+        section_id: number
+        type: string
+        photo_policy: PhotoPolicy
+        required_photo: boolean
+        applies_only_drivethru: boolean
+        order_index?: number
+      } = {
+        text: editDraft.text.trim(),
+        text_en: editDraft.text_en.trim() || null,
+        section_id: editDraft.section_id,
+        type: editDraft.type,
+        photo_policy: editDraft.photo_policy,
+        required_photo: requiredPhoto,
+        applies_only_drivethru: editDraft.applies_only_drivethru,
+        ...(movedAcrossSections && movedOrderIndex !== undefined
+          ? { order_index: movedOrderIndex }
+          : {}),
+      }
+
+      const { error } = await supabase.from('template_questions').update(updates).eq('id', qId)
+      if (error) throw error
+
+      if (movedAcrossSections && movedOrderIndex !== undefined) {
+        persistedQuestionOrderRef.current.set(qId, movedOrderIndex)
+      }
+
+      setSections((prev) => {
+        if (editDraft.section_id === originalSectionId) {
+          return prev.map((sec) => ({
+            ...sec,
+            questions: sec.questions.map((q) => (q.id === qId ? { ...q, ...updates } : q)),
+          }))
+        }
+
+        let movedQuestion: QuestionRow | null = null
+        const withoutOld = prev.map((sec) => {
+          const found = sec.questions.find((q) => q.id === qId)
+          if (found) {
+            movedQuestion = { ...found, ...updates }
+            return { ...sec, questions: sec.questions.filter((q) => q.id !== qId) }
+          }
+          return sec
+        })
+        if (!movedQuestion) return prev
+        return withoutOld.map((sec) =>
+          sec.id === editDraft.section_id
+            ? { ...sec, questions: [...sec.questions, movedQuestion!] }
+            : sec
+        )
+      })
+
+      setEditingQuestionId(null)
+      setEditDraft(null)
+      clearTemplateClientCache(template?.code)
+      setNotice({
+        type: 'success',
+        text: tx('Pregunta actualizada correctamente.', 'Question updated successfully.'),
+      })
+    } catch (err: any) {
+      console.error('Error updating question:', err)
+      setNotice({
+        type: 'error',
+        text: err?.message || tx('No se pudo actualizar la pregunta.', 'Could not update question.'),
+      })
+    } finally {
+      setSavingQuestion(false)
+    }
+  }
+
+  // Non-destructive toggle active (recommended default to protect inspection history)
+  const handleToggleQuestionActive = async (q: QuestionRow, nextActive: boolean) => {
+    setSavingQuestion(true)
+    try {
+      const supabase = await getSupabaseClient()
+      const updates: Record<string, any> = {
+        active: nextActive,
+        required: nextActive,
+      }
+      if (!nextActive) {
+        updates.required_photo = false
+      } else {
+        updates.required_photo = q.photo_policy === 'always'
+      }
+
+      const { error } = await supabase.from('template_questions').update(updates).eq('id', q.id)
+      if (error) throw error
+
+      setSections((prev) =>
+        prev.map((sec) => ({
+          ...sec,
+          questions: sec.questions.map((item) =>
+            item.id === q.id
+              ? {
+                  ...item,
+                  active: nextActive,
+                  required: nextActive,
+                  required_photo: updates.required_photo,
+                }
+              : item
+          ),
+        }))
+      )
+      setConfirmAction(null)
+      clearTemplateClientCache(template?.code)
+      setNotice({
+        type: 'success',
+        text: nextActive
+          ? tx('Pregunta reactivada correctamente.', 'Question reactivated successfully.')
+          : tx(
+              'Pregunta desactivada (historial conservado). Puedes reactivarla cuando quieras.',
+              'Question deactivated (history preserved). You can reactivate it anytime.'
+            ),
+      })
+    } catch (err: any) {
+      console.error('Error toggling question active:', err)
+      setNotice({
+        type: 'error',
+        text: err?.message || tx('No se pudo cambiar el estado.', 'Could not change status.'),
+      })
+    } finally {
+      setSavingQuestion(false)
+    }
+  }
+
+  // Permanent delete (only after explicit inline choice)
+  const handlePermanentDeleteQuestion = async (qId: number) => {
+    setSavingQuestion(true)
+    try {
+      const supabase = await getSupabaseClient()
+      const { error } = await supabase.from('template_questions').delete().eq('id', qId)
+      if (error) throw error
+
+      setSections((prev) =>
+        prev.map((sec) => ({
+          ...sec,
+          questions: sec.questions.filter((q) => q.id !== qId),
+        }))
+      )
+      persistedQuestionOrderRef.current.delete(qId)
+      setConfirmAction(null)
+      clearTemplateClientCache(template?.code)
+      setNotice({
+        type: 'success',
+        text: tx('Pregunta eliminada permanentemente.', 'Question permanently deleted.'),
+      })
+    } catch (err: any) {
+      console.error('Error deleting question:', err)
+      setNotice({
+        type: 'error',
+        text: err?.message || tx('No se pudo eliminar la pregunta.', 'Could not delete question.'),
+      })
+    } finally {
+      setSavingQuestion(false)
+    }
+  }
+
+  const handleReorderSections = (next: SectionRow[]) => {
+    setSections(next)
+    setHasUnsavedOrder(true)
+  }
+
+  const handleReorderQuestions = (sectionId: number, nextVisibleQs: QuestionRow[]) => {
+    setSections((prev) =>
+      prev.map((sec) => {
+        if (sec.id !== sectionId) return sec
+        if (showInactive) {
+          return { ...sec, questions: nextVisibleQs }
+        }
+        const visibleIds = new Set(nextVisibleQs.map((q) => q.id))
+        const hiddenQs = sec.questions.filter((q) => !visibleIds.has(q.id))
+        return { ...sec, questions: [...nextVisibleQs, ...hiddenQs] }
+      })
+    )
+    setHasUnsavedOrder(true)
+  }
+
+  const renderPolicySelector = (
+    current: PhotoPolicy,
+    onSelect: (policy: PhotoPolicy) => void
+  ) => (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+      {PHOTO_POLICIES.map((pol) => {
+        const isSelected = current === pol.value
+        return (
+          <button
+            key={pol.value}
+            type="button"
+            onClick={() => onSelect(pol.value)}
+            className={`text-left p-2.5 rounded-xl border-2 transition-all cursor-pointer ${
+              isSelected
+                ? pol.activeBorderCls
+                : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-bold">{isEn ? pol.labelEn : pol.labelEs}</span>
+              {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+            </div>
+            <p className="text-[11px] opacity-80 mt-0.5 leading-snug">
+              {isEn ? pol.descEn : pol.descEs}
+            </p>
+          </button>
+        )
+      })}
+    </div>
+  )
+
+  if (loading) return <SurpriseLoader />
+
+  if (errorMsg || !template) {
     return (
-        <div className="min-h-screen bg-transparent pb-32">
-            {/* Header */}
-            <div className="sticky top-16 md:top-0 z-40 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-100 dark:border-slate-800 shadow-[0_4px_20px_-10px_rgba(0,0,0,0.05)]">
-                <div className="max-w-5xl mx-auto px-4 py-4 flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                        <Link href="/admin/plantillas" className="w-10 h-10 rounded-xl bg-gray-100 dark:bg-slate-800 flex items-center justify-center text-gray-600 dark:text-slate-400 hover:bg-gray-200 dark:hover:bg-slate-700 transition-colors">
-                            <ArrowLeft size={20} />
-                        </Link>
-                        <div>
-                            <h1 className="text-xl font-black text-gray-900 dark:text-white leading-none">{template.title}</h1>
-                            <p className="text-xs text-gray-400 dark:text-slate-500 font-mono mt-0.5">{template.code}</p>
-                        </div>
-                    </div>
-                    <div className="flex gap-2">
-                        <button
-                            onClick={handleSaveOrder}
-                            disabled={savingOrder}
-                            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition shadow-lg shadow-indigo-100 dark:shadow-none disabled:opacity-50 text-sm"
-                        >
-                            <Save size={16} />
-                            {savingOrder ? t('plantillas.editor.saving') : t('plantillas.editor.save_order')}
-                        </button>
-                    </div>
-                </div>
+      <div className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50 dark:bg-slate-950">
+        <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm text-center space-y-4">
+          <div className="mx-auto w-12 h-12 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-center justify-center text-red-600 dark:text-red-400">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {tx('Error al cargar plantilla', 'Error loading template')}
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {errorMsg || tx('Plantilla no encontrada.', 'Template not found.')}
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => fetchTemplateData()}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>{tx('Reintentar', 'Retry')}</span>
+            </button>
+            <Link
+              href="/admin/plantillas"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-sm font-semibold"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>{tx('Volver', 'Back')}</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 font-sans overflow-x-clip">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6 py-5 sm:py-6 pb-24 lg:pb-12 space-y-5">
+        {/* 1. CABECERA LIMPIA SM TEG */}
+        <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
+          <div className="flex items-start gap-3">
+            <Link
+              href="/admin/plantillas"
+              aria-label={tx('Volver a plantillas', 'Back to templates')}
+              className="mt-0.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+            <div>
+              <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+                {template.title}
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <span className="text-xs font-mono font-semibold text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-800">
+                  {template.code}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {sections.length} {tx('secciones', 'sections')}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowNewSectionForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-red-600 dark:text-red-400" />
+              <span>{tx('Nueva Sección', 'New Section')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveOrder}
+              disabled={savingOrder || !hasUnsavedOrder}
+              className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                hasUnsavedOrder
+                  ? 'bg-red-600 hover:bg-red-700 text-white'
+                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
+              }`}
+            >
+              <Save className="w-4 h-4" />
+              <span>
+                {savingOrder
+                  ? tx('Guardando...', 'Saving...')
+                  : tx('Guardar Orden', 'Save Order')}
+              </span>
+            </button>
+          </div>
+        </header>
+
+        {/* Feedback Banner */}
+        {notice && (
+          <div
+            className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm font-semibold ${
+              notice.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {notice.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <XCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{notice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label={t('common.close')}
+              className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* 2. RESUMEN EN VIVO DEL BALANCE DE LA PLANTILLA */}
+        <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold tabular-nums">
+              <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700">
+                {balance.activeCount} {tx('activas', 'active')}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60">
+                <Camera className="w-3.5 h-3.5" />
+                {balance.alwaysCount} {tx('Fijas', 'Fixed')}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/60">
+                <Shuffle className="w-3.5 h-3.5" />
+                {balance.rotatingCount} {tx('Rotativas', 'Rotating')}
+                {balance.rotatingCount > 0
+                  ? tx(' (4 sorpresa/visita)', ' (4 surprise/visit)')
+                  : ''}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {balance.onFindingCount} {tx('En hallazgo', 'On finding')}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                {balance.optionalCount} {tx('Opcionales', 'Optional')}
+              </span>
+              {balance.driveThruCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-900/60">
+                  <Car className="w-3.5 h-3.5" />
+                  {balance.driveThruCount} {tx('Solo Drive-Thru', 'Drive-Thru Only')}
+                </span>
+              )}
+              {balance.missingEnCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                  <Globe className="w-3.5 h-3.5" />
+                  {balance.missingEnCount} {tx('sin texto EN', 'missing EN')}
+                </span>
+              )}
             </div>
 
-            <main className="max-w-5xl mx-auto px-4 py-8">
-                <Reorder.Group axis="y" values={sections} onReorder={handleReorderSections} className="space-y-8">
-                    {sections.map((section) => (
-                        <Reorder.Item key={section.id} value={section} className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-200 dark:border-slate-800 overflow-hidden group/section">
-                            {/* Section Header */}
-                            <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-800 flex justify-between items-center bg-gray-50/50 dark:bg-slate-800/50">
-                                <div className="flex items-center gap-3">
-                                    <div className="cursor-grab active:cursor-grabbing text-gray-400 dark:text-slate-600">
-                                        <GripVertical size={20} />
-                                    </div>
-                                    <h2 className="font-bold text-gray-800 dark:text-white flex items-center gap-2">
-                                        <span className="w-3 h-3 rounded-full bg-indigo-500"></span>
-                                        {section.title}
-                                    </h2>
-                                </div>
-                                <div className="flex gap-2">
-                                    <button className="p-2 text-gray-400 hover:text-blue-600 transition">
-                                        <Edit2 size={16} />
-                                    </button>
-                                </div>
+            {balance.inactiveCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowInactive((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer self-start sm:self-auto"
+              >
+                {showInactive ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>
+                  {showInactive
+                    ? tx(`Ocultar inactivas (${balance.inactiveCount})`, `Hide inactive (${balance.inactiveCount})`)
+                    : tx(`Mostrar inactivas (${balance.inactiveCount})`, `Show inactive (${balance.inactiveCount})`)}
+                </span>
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* Formulario inline para Nueva Sección */}
+        {showNewSectionForm && (
+          <form
+            onSubmit={handleCreateSection}
+            className="bg-white dark:bg-slate-900 rounded-2xl border-2 border-red-200 dark:border-red-900/60 p-4 sm:p-5 shadow-2xs space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                {tx('Agregar Nueva Sección', 'Add New Section')}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowNewSectionForm(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  {tx('Título Español *', 'Spanish Title *')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newSectionEs}
+                  onChange={(e) => setNewSectionEs(e.target.value)}
+                  placeholder={tx('Ej. Equipo/Estaciones', 'e.g. Equipo/Estaciones')}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  {tx('Título Inglés (EN)', 'English Title (EN)')}
+                </label>
+                <input
+                  type="text"
+                  value={newSectionEn}
+                  onChange={(e) => setNewSectionEn(e.target.value)}
+                  placeholder="e.g. Equipment/Stations"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowNewSectionForm(false)}
+                className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={savingSection || !newSectionEs.trim()}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                {savingSection ? tx('Creando...', 'Creating...') : tx('Crear Sección', 'Create Section')}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* 3. LISTA DE SECCIONES Y PREGUNTAS (DRAG & DROP) */}
+        <Reorder.Group axis="y" values={sections} onReorder={handleReorderSections} className="space-y-5">
+          {sections.map((section) => {
+            const visibleQuestions = showInactive
+              ? section.questions
+              : section.questions.filter((q) => q.active)
+            const activeInSec = section.questions.filter((q) => q.active).length
+
+            return (
+              <Reorder.Item
+                key={section.id}
+                value={section}
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden"
+              >
+                {/* Section Header */}
+                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60">
+                  {editingSectionId === section.id ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                            {tx('Nombre Sección (ES) *', 'Section Name (ES) *')}
+                          </label>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editSectionEs}
+                            onChange={(e) => setEditSectionEs(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                            {tx('Nombre Sección (EN)', 'Section Name (EN)')}
+                          </label>
+                          <input
+                            type="text"
+                            value={editSectionEn}
+                            onChange={(e) => setEditSectionEn(e.target.value)}
+                            placeholder="English section title..."
+                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingSectionId(null)}
+                          className="px-3.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingSection || !editSectionEs.trim()}
+                          onClick={() => handleSaveSectionEdit(section.id)}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{t('common.save')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="cursor-grab active:cursor-grabbing text-slate-400 dark:text-slate-500 shrink-0">
+                          <GripVertical className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                              {section.title}
+                            </h2>
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 tabular-nums">
+                              {activeInSec}
+                            </span>
+                          </div>
+                          {section.title_en ? (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              EN: {section.title_en}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                              {tx('Sin traducción al inglés (title_en)', 'Missing English title (title_en)')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => startEditSection(section)}
+                          title={tx('Editar título de sección (ES/EN)', 'Edit section title (ES/EN)')}
+                          aria-label={tx('Editar sección', 'Edit section')}
+                          className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Questions List */}
+                <Reorder.Group
+                  axis="y"
+                  values={visibleQuestions}
+                  onReorder={(newQs) => handleReorderQuestions(section.id, newQs)}
+                  className="divide-y divide-slate-100 dark:divide-slate-800"
+                >
+                  {visibleQuestions.length === 0 && (
+                    <div className="py-8 px-4 text-center text-sm text-slate-400 dark:text-slate-500">
+                      {tx('Sin preguntas visibles en esta sección.', 'No visible questions in this section.')}
+                    </div>
+                  )}
+
+                  {visibleQuestions.map((q, qIdx) => {
+                    const isEditingThis = editingQuestionId === q.id && editDraft !== null
+                    const policyMeta =
+                      PHOTO_POLICIES.find((p) => p.value === q.photo_policy) || PHOTO_POLICIES[3]
+                    const typeMeta =
+                      QUESTION_TYPES.find((qt) => qt.value === q.type) || QUESTION_TYPES[0]
+                    const TypeIcon = typeMeta.icon
+                    const showWarnInEdit =
+                      isEditingThis &&
+                      isInspectionTemplate &&
+                      QUESTION_TYPES.find((qt) => qt.value === editDraft.type)?.warnInInspection
+
+                    return (
+                      <Reorder.Item
+                        key={q.id}
+                        value={q}
+                        className={`p-4 sm:px-5 transition-colors ${
+                          !q.active
+                            ? 'bg-slate-50/70 dark:bg-slate-950/50 opacity-75'
+                            : 'bg-white dark:bg-slate-900 hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        {isEditingThis && editDraft ? (
+                          <div className="space-y-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl p-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              <div>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                                  {tx('Pregunta en Español *', 'Question in Spanish *')}
+                                </label>
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editDraft.text}
+                                  onChange={(e) => setEditDraft({ ...editDraft, text: e.target.value })}
+                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                                  {tx('Pregunta en Inglés (EN)', 'Question in English (EN)')}
+                                </label>
+                                <input
+                                  type="text"
+                                  value={editDraft.text_en}
+                                  onChange={(e) => setEditDraft({ ...editDraft, text_en: e.target.value })}
+                                  placeholder="English translation..."
+                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                                />
+                              </div>
                             </div>
 
-                            {/* Questions List */}
-                            <div className="bg-white dark:bg-slate-900/40">
-                                <Reorder.Group axis="y" values={section.questions} onReorder={(newQs) => handleReorderQuestions(section.id, newQs)} className="divide-y divide-gray-100 dark:divide-slate-800">
-                                    {section.questions.length === 0 && (
-                                        <div className="p-8 text-center text-gray-400 dark:text-slate-600 italic text-sm">
-                                            {t('plantillas.editor.empty_section')}
-                                        </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                                  {tx('Sección', 'Section')}
+                                </label>
+                                <select
+                                  value={editDraft.section_id}
+                                  onChange={(e) =>
+                                    setEditDraft({ ...editDraft, section_id: Number(e.target.value) })
+                                  }
+                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                                >
+                                  {sections.map((s) => (
+                                    <option key={s.id} value={s.id}>
+                                      {s.title}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                                  {tx('Tipo de Respuesta', 'Response Type')}
+                                </label>
+                                <select
+                                  value={editDraft.type}
+                                  onChange={(e) => setEditDraft({ ...editDraft, type: e.target.value })}
+                                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                                >
+                                  {QUESTION_TYPES.map((tq) => (
+                                    <option key={tq.value} value={tq.value}>
+                                      {isEn ? tq.labelEn : tq.labelEs}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            {showWarnInEdit && (
+                              <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs">
+                                <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                  {tx(
+                                    'Aviso: En inspecciones de supervisor se recomienda usar "Cumple / Parcial / No Cumple / N/A". Los tipos numéricos/estrellas/NPS se evalúan por separado o se escalan automáticamente.',
+                                    'Note: For supervisor inspections, "Complies / Partial / Fail / N/A" is recommended. Numeric/star/NPS types are scored differently or scaled automatically.'
+                                  )}
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Política de foto */}
+                            <div className="space-y-1.5">
+                              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                {tx('Política de Evidencia Fotográfica', 'Photo Evidence Policy')}
+                              </label>
+                              {renderPolicySelector(editDraft.photo_policy, (pol) =>
+                                setEditDraft({ ...editDraft, photo_policy: pol })
+                              )}
+                            </div>
+
+                            {/* Drive-Thru Toggle */}
+                            <label className="flex items-center gap-2.5 cursor-pointer select-none pt-1">
+                              <input
+                                type="checkbox"
+                                checked={editDraft.applies_only_drivethru}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    applies_only_drivethru: e.target.checked,
+                                  })
+                                }
+                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-red-600 focus:ring-red-500"
+                              />
+                              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                <Car className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                                {tx(
+                                  'Solo tiendas con Drive-Thru (se marca N/A automáticamente en las demás tiendas)',
+                                  'Drive-Thru stores only (auto-marked N/A in non-Drive-Thru branches)'
+                                )}
+                              </span>
+                            </label>
+
+                            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingQuestionId(null)
+                                  setEditDraft(null)
+                                }}
+                                className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                              >
+                                {t('common.cancel')}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingQuestion || !editDraft.text.trim()}
+                                onClick={() => handleSaveQuestionEdit(q.id, q.section_id)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{savingQuestion ? tx('Guardando...', 'Saving...') : t('common.save')}</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5">
+                            <div className="flex items-start gap-3">
+                              <div className="mt-0.5 text-slate-400 dark:text-slate-600 cursor-grab active:cursor-grabbing shrink-0">
+                                <GripVertical className="w-4 h-4" />
+                              </div>
+
+                              <div className="flex-1 min-w-0 space-y-1.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p
+                                      onClick={() => startEditQuestion(q)}
+                                      className={`text-sm font-bold leading-snug cursor-pointer hover:text-red-600 dark:hover:text-red-400 transition-colors ${
+                                        q.active
+                                          ? 'text-slate-900 dark:text-white'
+                                          : 'text-slate-500 dark:text-slate-400 line-through'
+                                      }`}
+                                    >
+                                      <span className="text-slate-400 dark:text-slate-500 font-mono text-xs mr-1.5 tabular-nums">
+                                        #{qIdx + 1}
+                                      </span>
+                                      {q.text}
+                                    </p>
+                                    {q.text_en ? (
+                                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                        EN: {q.text_en}
+                                      </p>
+                                    ) : (
+                                      <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                                        {tx('Sin texto en inglés', 'Missing English text')}
+                                      </p>
                                     )}
-                                    {section.questions.map((q) => (
-                                        <Reorder.Item key={q.id} value={q} className="p-5 hover:bg-gray-50/80 dark:hover:bg-slate-800/50 transition flex flex-col gap-4 group">
-                                            <div className="flex items-start gap-4">
-                                                <div className="mt-1 text-gray-300 dark:text-slate-700 cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100 transition-opacity">
-                                                    <GripVertical size={18} />
-                                                </div>
+                                  </div>
 
-                                                <div className="flex-1">
-                                                    {editingQuestion === q.id ? (
-                                                        <div className="space-y-4 bg-indigo-50/50 dark:bg-indigo-900/10 p-4 rounded-xl border border-indigo-100 dark:border-indigo-900/30">
-                                                            <div>
-                                                                <label className="text-[10px] font-black text-indigo-400 uppercase mb-1 block">{t('plantillas.editor.labels.question_text')}</label>
-                                                                <input
-                                                                    autoFocus
-                                                                    defaultValue={q.text}
-                                                                    onBlur={(e) => handleUpdateQuestion(q.id, { text: e.target.value })}
-                                                                    className="w-full p-2.5 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-900/50 rounded-lg outline-none focus:ring-2 focus:ring-indigo-200 dark:focus:ring-indigo-900/30 text-gray-900 dark:text-white font-medium"
-                                                                />
-                                                            </div>
+                                  {/* Action buttons (always visible for touch/mobile!) */}
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditQuestion(q)}
+                                      title={tx('Editar pregunta', 'Edit question')}
+                                      aria-label={tx('Editar pregunta', 'Edit question')}
+                                      className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                                    >
+                                      <Edit2 className="w-4 h-4" />
+                                    </button>
 
-                                                            <div className="flex flex-wrap gap-4">
-                                                                <div className="min-w-[200px]">
-                                                                    <label className="text-[10px] font-black text-indigo-400 uppercase mb-1 block">{t('plantillas.editor.labels.section')}</label>
-                                                                    <select
-                                                                        value={q.section_id}
-                                                                        onChange={(e) => handleUpdateQuestion(q.id, { section_id: e.target.value })}
-                                                                        className="w-full p-2 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-900/50 text-gray-900 dark:text-slate-200 rounded-lg text-sm outline-none"
-                                                                    >
-                                                                        {sections.map(s => (
-                                                                            <option key={s.id} value={s.id}>{s.title}</option>
-                                                                        ))}
-                                                                    </select>
-                                                                </div>
+                                    {q.active ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmAction({ questionId: q.id, mode: 'deactivate' })
+                                        }
+                                        title={tx('Desactivar o eliminar', 'Deactivate or delete')}
+                                        aria-label={tx('Desactivar pregunta', 'Deactivate question')}
+                                        className="p-2 rounded-lg text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={savingQuestion}
+                                        onClick={() => handleToggleQuestionActive(q, true)}
+                                        title={tx('Reactivar pregunta', 'Reactivate question')}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-950/60 transition-colors cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3.5 h-3.5" />
+                                        <span>{tx('Reactivar', 'Reactivate')}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
 
-                                                                <div className="flex-1 min-w-[200px]">
-                                                                    <label className="text-[10px] font-black text-indigo-400 uppercase mb-1 block">{t('plantillas.editor.labels.response_type')}</label>
-                                                                    <select
-                                                                        value={q.type}
-                                                                        onChange={(e) => handleUpdateQuestion(q.id, { type: e.target.value })}
-                                                                        className="w-full p-2 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-900/50 text-gray-900 dark:text-slate-200 rounded-lg text-sm outline-none"
-                                                                    >
-                                                                        {QUESTION_TYPES.map(tq => (
-                                                                            <option key={tq.value} value={tq.value}>{t(`plantillas.editor.question_types.${tq.value}`)}</option>
-                                                                        ))}
-                                                                    </select>
-                                                                </div>
+                                {/* Badges */}
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                    <TypeIcon className="w-3 h-3" />
+                                    {q.type}
+                                  </span>
 
-                                                                <div className="flex items-end pb-1">
-                                                                    <label className="flex items-center gap-2 cursor-pointer group/toggle">
-                                                                        <div className="relative">
-                                                                            <input
-                                                                                type="checkbox"
-                                                                                className="sr-only"
-                                                                                checked={q.required_photo || false}
-                                                                                onChange={(e) => handleUpdateQuestion(q.id, { required_photo: e.target.checked })}
-                                                                            />
-                                                                            <div className={`w-10 h-5 rounded-full transition-colors ${q.required_photo ? 'bg-indigo-600' : 'bg-gray-200'}`}></div>
-                                                                            <div className={`absolute top-1 left-1 bg-white w-3 h-3 rounded-full transition-transform ${q.required_photo ? 'translate-x-5' : ''}`}></div>
-                                                                        </div>
-                                                                        <span className="text-xs font-bold text-gray-500 flex items-center gap-1">
-                                                                            <Camera size={14} /> {t('plantillas.editor.labels.photo_required')}
-                                                                        </span>
-                                                                    </label>
-                                                                </div>
-                                                            </div>
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border ${policyMeta.badgeCls}`}
+                                  >
+                                    {q.photo_policy === 'rotating' ? (
+                                      <Shuffle className="w-3 h-3" />
+                                    ) : (
+                                      <Camera className="w-3 h-3" />
+                                    )}
+                                    {isEn ? policyMeta.labelEn : policyMeta.labelEs}
+                                  </span>
 
-                                                            <div className="flex justify-end pt-2">
-                                                                <button onClick={() => setEditingQuestion(null)} className="px-4 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold shadow-sm">
-                                                                    {t('plantillas.editor.labels.ready')}
-                                                                </button>
-                                                            </div>
-                                                        </div>
-                                                    ) : (
-                                                        <div className="space-y-2">
-                                                            <div
-                                                                onClick={() => setEditingQuestion(q.id)}
-                                                                className="text-gray-800 dark:text-slate-100 font-bold cursor-text hover:text-indigo-700 dark:hover:text-indigo-400 transition-colors"
-                                                            >
-                                                                <span className="text-indigo-400 dark:text-indigo-500 mr-2 opacity-50 font-mono">#{q.order_index + 1}</span>
-                                                                {q.text}
-                                                                {isNew(q.created_at) && (
-                                                                    <span className="inline-flex items-center gap-1 ml-2 px-1.5 py-0.5 bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 text-[10px] uppercase font-black rounded-full border border-indigo-200 dark:border-indigo-900/50">
-                                                                        <Sparkles size={10} /> {t('plantillas.editor.labels.new_badge')} <span className="text-indigo-400 dark:text-indigo-500 font-medium normal-case tracking-normal ml-1">({new Date(q.created_at!).toLocaleDateString(language === 'es' ? 'es-MX' : 'en-US', { day: '2-digit', month: 'short', year: '2-digit' })})</span>
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <div className="flex items-center gap-3">
-                                                                <div className="flex items-center gap-1 px-2 py-0.5 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded text-[10px] uppercase font-black text-gray-500 dark:text-slate-400">
-                                                                    {React.createElement(QUESTION_TYPES.find(qt => qt.value === q.type)?.icon || CheckSquare, { size: 12 })}
-                                                                    {t(`plantillas.editor.question_types.${q.type}`)}
-                                                                </div>
-                                                                {q.required_photo && (
-                                                                    <div className="flex items-center gap-1 px-2 py-0.5 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/30 rounded text-[10px] uppercase font-black text-red-500 dark:text-red-400">
-                                                                        <Camera size={12} /> {t('plantillas.editor.labels.photo_req_badge')}
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        </div>
-                                                    )}
-                                                </div>
+                                  {q.applies_only_drivethru && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-900/60">
+                                      <Car className="w-3 h-3" />
+                                      {tx('Solo Drive-Thru', 'Drive-Thru Only')}
+                                    </span>
+                                  )}
 
-                                                {/* Actions */}
-                                                {!editingQuestion && (
-                                                    <div className="opacity-0 group-hover:opacity-100 transition-opacity flex gap-1">
-                                                        <button
-                                                            onClick={() => setEditingQuestion(q.id)}
-                                                            className="p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
-                                                        >
-                                                            <Edit2 size={16} />
-                                                        </button>
-                                                        <button
-                                                            onClick={() => handleDeleteQuestion(q.id)}
-                                                            className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                                                        >
-                                                            <Trash2 size={16} />
-                                                        </button>
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </Reorder.Item>
-                                    ))}
-                                </Reorder.Group>
+                                  {!q.active && (
+                                    <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                                      {tx('Inactiva (historial intacto)', 'Inactive (history preserved)')}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                             </div>
 
-                            {/* Add Question Footer */}
-                            <button
-                                onClick={() => handleAddQuestion(section.id)}
-                                className="w-full py-4 bg-gray-50/50 dark:bg-slate-800/50 hover:bg-indigo-50/30 dark:hover:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 font-black text-xs uppercase tracking-widest flex items-center justify-center gap-2 transition-all border-t border-gray-100 dark:border-slate-800"
-                            >
-                                <Plus size={16} />
-                                {t('plantillas.editor.labels.add_question')}
-                            </button>
-                        </Reorder.Item>
-                    ))}
+                            {/* Inline confirmation for Deactivate / Permanent Delete */}
+                            {confirmAction?.questionId === q.id && (
+                              <div className="ml-7 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2">
+                                <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                                  {tx(
+                                    'Se recomienda desactivar la pregunta para no romper el historial de inspecciones pasadas. ¿Qué deseas hacer?',
+                                    'Deactivating is recommended to preserve past inspection history. What would you like to do?'
+                                  )}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={savingQuestion}
+                                    onClick={() => handleToggleQuestionActive(q, false)}
+                                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {tx('Desactivar (Recomendado)', 'Deactivate (Recommended)')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingQuestion}
+                                    onClick={() => handlePermanentDeleteQuestion(q.id)}
+                                    className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {tx('Eliminar permanentemente', 'Delete Permanently')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmAction(null)}
+                                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                                  >
+                                    {t('common.cancel')}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </Reorder.Item>
+                    )
+                  })}
                 </Reorder.Group>
 
-                {sections.length === 0 && (
-                    <div className="text-center py-20 bg-white dark:bg-slate-900 rounded-3xl border-2 border-dashed border-gray-200 dark:border-slate-800 shadow-inner dark:shadow-none">
-                        <div className="w-20 h-20 bg-gray-50 dark:bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-6 text-4xl">📋</div>
-                        <p className="text-gray-500 dark:text-slate-400 mb-6 font-medium">{t('plantillas.editor.labels.empty_template')}</p>
-                        <button
-                            onClick={handleAddSection}
-                            className="bg-indigo-600 dark:bg-slate-100 text-white dark:text-slate-900 px-8 py-4 rounded-2xl font-black hover:bg-indigo-700 dark:hover:bg-white transition shadow-xl shadow-indigo-100 dark:shadow-none flex items-center gap-2 mx-auto"
-                        >
-                            <Plus size={20} />
-                            {t('plantillas.editor.labels.create_first_section')}
-                        </button>
+                {/* Inline New Question Form */}
+                {creatingInSectionId === section.id ? (
+                  <form
+                    onSubmit={handleCreateQuestion}
+                    className="p-4 sm:p-5 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-700 space-y-4"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                        {tx('Nueva Pregunta en', 'New Question in')}: {section.title}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setCreatingInSectionId(null)}
+                        className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
                     </div>
-                )}
 
-                {/* Floating Add Section Button */}
-                {sections.length > 0 && (
-                    <div className="flex justify-center pt-10">
-                        <button
-                            onClick={handleAddSection}
-                            className="bg-gray-900 dark:bg-slate-100 text-white dark:text-slate-900 px-8 py-4 rounded-2xl font-black hover:bg-black dark:hover:bg-white transition shadow-2xl dark:shadow-none flex items-center gap-3 hover:-translate-y-1 transform duration-200"
-                        >
-                            <Plus size={24} />
-                            {t('plantillas.editor.labels.new_section')}
-                        </button>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                          {tx('Pregunta en Español *', 'Question in Spanish *')}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          autoFocus
+                          value={createDraft.text}
+                          onChange={(e) => setCreateDraft({ ...createDraft, text: e.target.value })}
+                          placeholder={tx('Escribe el criterio de evaluación...', 'Enter evaluation criterion...')}
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                          {tx('Pregunta en Inglés (EN)', 'Question in English (EN)')}
+                        </label>
+                        <input
+                          type="text"
+                          value={createDraft.text_en}
+                          onChange={(e) => setCreateDraft({ ...createDraft, text_en: e.target.value })}
+                          placeholder="English translation..."
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                        />
+                      </div>
                     </div>
+
+                    <div className="max-w-md">
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                        {tx('Tipo de Respuesta', 'Response Type')}
+                      </label>
+                      <select
+                        value={createDraft.type}
+                        onChange={(e) => setCreateDraft({ ...createDraft, type: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                      >
+                        {QUESTION_TYPES.map((tq) => (
+                          <option key={tq.value} value={tq.value}>
+                            {isEn ? tq.labelEn : tq.labelEs}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {isInspectionTemplate &&
+                      QUESTION_TYPES.find((qt) => qt.value === createDraft.type)?.warnInInspection && (
+                        <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs">
+                          <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>
+                            {tx(
+                              'Aviso: Para calificar inspecciones de supervisor se recomienda usar "Cumple / Parcial / No Cumple / N/A".',
+                              'Note: For supervisor inspection scoring, "Complies / Partial / Fail / N/A" is recommended.'
+                            )}
+                          </span>
+                        </div>
+                      )}
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {tx('Política de Evidencia Fotográfica', 'Photo Evidence Policy')}
+                      </label>
+                      {renderPolicySelector(createDraft.photo_policy, (pol) =>
+                        setCreateDraft({ ...createDraft, photo_policy: pol })
+                      )}
+                    </div>
+
+                    <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={createDraft.applies_only_drivethru}
+                        onChange={(e) =>
+                          setCreateDraft({
+                            ...createDraft,
+                            applies_only_drivethru: e.target.checked,
+                          })
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-red-600 focus:ring-red-500"
+                      />
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <Car className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                        {tx('Solo tiendas con Drive-Thru', 'Drive-Thru stores only')}
+                      </span>
+                    </label>
+
+                    <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                      <button
+                        type="button"
+                        onClick={() => setCreatingInSectionId(null)}
+                        className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingQuestion || !createDraft.text.trim()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{savingQuestion ? tx('Guardando...', 'Saving...') : tx('Agregar Pregunta', 'Add Question')}</span>
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openCreateQuestion(section.id)}
+                    className="w-full py-3.5 px-4 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-red-50/50 dark:hover:bg-red-950/20 text-red-600 dark:text-red-400 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors border-t border-slate-200 dark:border-slate-800 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{tx('Agregar Pregunta', 'Add Question')}</span>
+                  </button>
                 )}
-            </main>
-        </div>
-    )
+              </Reorder.Item>
+            )
+          })}
+        </Reorder.Group>
+
+        {sections.length === 0 && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 py-14 px-4 text-center space-y-3 shadow-2xs">
+            <ClipboardList className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+            <p className="text-slate-600 dark:text-slate-400 text-sm font-semibold">
+              {tx('Esta plantilla aún no tiene secciones.', 'This template has no sections yet.')}
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowNewSectionForm(true)}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold shadow-sm cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{tx('Crear primera sección', 'Create first section')}</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export default function TemplateEditorPage() {
+  return (
+    <ProtectedRoute allowedRoles={ALLOWED_ADMIN_ROLES}>
+      <TemplateEditorContent />
+    </ProtectedRoute>
+  )
 }

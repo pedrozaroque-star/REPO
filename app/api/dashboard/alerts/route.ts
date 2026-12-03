@@ -10,7 +10,8 @@
  * - Food Cost Target: <= 32.0% (Warning > 32.0%–35.0%, Critical > 35.0%).
  * - NEVER invokes `foodCostGet(storeId=all)` synchronously inside this polled dashboard endpoint: reads `food_cost_daily_cache` with bounded deterministic pagination and exposes `foodCostPartial: true` if `< 14` valid stores are populated yet (relying on `sync-food-cost-today` cron).
  * - Low Sales Alert: Store drops >= 15% compared to its own equivalent previous period.
- * - Inspection Compliance: Each scheduled day for a supervisor requires >= 1 inspection at an owned store.
+ * - Inspection Compliance: Each scheduled day for a supervisor requires >= 1 inspection (at an owned store
+ *   or an extra store covered by the supervisor that day).
  *   Future dates or shifts still in progress today are not penalized as misses.
  * - Deduplicates concurrent dashboard polls via 60s bounded TTL cache (`MAX_CACHE_KEYS = 50`) + `inFlight` single-flight map.
  * @dataFlow
@@ -21,6 +22,7 @@
  * - [2026-10-16] Fixed schedules PostgREST 1,000-row truncation by filtering .in('user_id', supervisorIds).
  * - [2026-10-16] Added live fallback when today's cache is not yet populated.
  * - [2026-11-26] Blindaje Supabase `ci_small` (Critical #3): `maxDuration = 60`, singleton `supabaseAdmin`, `maxDays <= 366`, paginación determinista `.order('id')` (`MAX_PAGES = 3`, `1000`/pág.) en lugar de `.limit(5000)`, eliminación de fallback vivo `foodCostGet`, exposición de `foodCostPartial` y caché single-flight TTL 60s.
+ * - [2026-12-03] `dayCompliant` contempla también cobertura legítima en tiendas adicionales (`extraStores` / `inspectedOnDate.size > 0`) para evitar falsos incumplimientos cuando un supervisor apoya otra zona.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -508,7 +510,8 @@ async function computeDashboardAlerts(
           { pinSpecialFirst: false }
         )
 
-        const dayCompliant = ownedInspected.length > 0
+        // Check: did the supervisor inspect at least one of their OWNED stores OR cover another store (extraStores) this day?
+        const dayCompliant = ownedInspected.length > 0 || inspectedOnDate.size > 0
 
         // If this is TODAY and the supervisor hasn't inspected yet, check if their shift is still in progress or hasn't ended
         if (date === todayBusinessStr && !dayCompliant) {
