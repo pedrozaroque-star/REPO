@@ -24,6 +24,10 @@
  *   - **Fidelidad de listas y grupos**: Respeta el `color` real (`blue`, `orange`, etc.) y `bc_completed_ratio`
  *     de Basecamp, renderiza grupos divisores (`bc_todolist_groups`), menú `•••` por lista, grupo y fila, y pie
  *     informativo de personas notificadas por correo.
+ *   - **Ordenamiento predeterminado más nuevos primero (`sortOrder = 'newest'`)**: Tanto en la consulta inicial a
+ *     Supabase (`created_at DESC`) como en el estado por defecto de la UI (vista de tarjetas, lista individual y
+ *     grupos), los To-dos activos se muestran del **más nuevo al más viejo** (`created_at DESC`), conservando la
+ *     opción de alternar a `Más antiguos primero` (`oldest`) u `Orden de Basecamp` (`position`).
  *   - **Replicar tarea desde búsqueda e historial**: Permite buscar en vivo pedidos y casos completados históricos
  *     en Supabase (`bc_todos`, `todoFilterQuery >= 2`) y ejecutar `Replicar tarea` creando un nuevo To-Do en esa
  *     MISMA lista (`todolist_id`) con el mismo título, nota enriquecida y todas sus fotos/archivos
@@ -501,9 +505,9 @@ export default function ToolTodos({
     const [loading, setLoading] = useState(true)
     const [actionLoading, setActionLoading] = useState<string | null>(null)
 
-    // View mode & sorting ('position' | 'newest' | 'oldest')
+    // View mode & sorting ('newest' default | 'oldest' | 'position')
     const [viewMode, setViewMode] = useState<'cards' | 'list'>('cards')
-    const [sortOrder, setSortOrder] = useState<SortOrderMode>('position')
+    const [sortOrder, setSortOrder] = useState<SortOrderMode>('newest')
     const [showViewAsMenu, setShowViewAsMenu] = useState(false)
     const [showSortMenu, setShowSortMenu] = useState(false)
     const viewAsMenuRef = useRef<HTMLDivElement>(null)
@@ -1385,8 +1389,8 @@ export default function ToolTodos({
                         `)
                         .eq('project_id', project.db_id)
                         .eq('is_completed', false)
-                        .order('position', { ascending: true, nullsFirst: false })
-                        .order('created_at', { ascending: true }),
+                        .order('created_at', { ascending: false, nullsFirst: false })
+                        .order('position', { ascending: true, nullsFirst: false }),
 
                     supabase
                         .from('bc_todos')
@@ -3222,27 +3226,39 @@ export default function ToolTodos({
 
     const sortOpenTasks = useCallback(
         (tasks: any[]) => {
+            const safeMs = (val: any) => {
+                if (!val) return 0
+                const ms = new Date(val).getTime()
+                return Number.isFinite(ms) ? ms : 0
+            }
             return [...tasks].sort((a, b) => {
+                const posA = a.position != null && Number.isFinite(Number(a.position)) ? Number(a.position) : 999999
+                const posB = b.position != null && Number.isFinite(Number(b.position)) ? Number(b.position) : 999999
+                const timeA = safeMs(a.created_at)
+                const timeB = safeMs(b.created_at)
                 if (sortOrder === 'position') {
-                    const posA = a.position != null ? Number(a.position) : 999999
-                    const posB = b.position != null ? Number(b.position) : 999999
                     if (posA !== posB) return posA - posB
-                    const tA = a.created_at ? new Date(a.created_at).getTime() : 0
-                    const tB = b.created_at ? new Date(b.created_at).getTime() : 0
-                    return tA - tB
+                    if (timeB !== timeA) return timeB - timeA
+                    return String(a.id || '').localeCompare(String(b.id || ''))
                 }
-                const timeA = a.created_at ? new Date(a.created_at).getTime() : 0
-                const timeB = b.created_at ? new Date(b.created_at).getTime() : 0
-                return sortOrder === 'newest' ? timeB - timeA : timeA - timeB
+                const diff = sortOrder === 'newest' ? timeB - timeA : timeA - timeB
+                if (diff !== 0) return diff
+                if (posA !== posB) return posA - posB
+                return String(b.id || '').localeCompare(String(a.id || ''))
             })
         },
         [sortOrder]
     )
 
     const sortCompletedTasks = useCallback((tasks: any[]) => {
+        const safeMs = (val: any) => {
+            if (!val) return 0
+            const ms = new Date(val).getTime()
+            return Number.isFinite(ms) ? ms : 0
+        }
         return [...tasks].sort((a, b) => {
-            const timeA = new Date(a.completed_at || a.created_at || 0).getTime()
-            const timeB = new Date(b.completed_at || b.created_at || 0).getTime()
+            const timeA = safeMs(a.completed_at || a.created_at)
+            const timeB = safeMs(b.completed_at || b.created_at)
             return timeB - timeA
         })
     }, [])
@@ -4370,7 +4386,7 @@ export default function ToolTodos({
 
                         <div className="h-px bg-slate-100 dark:bg-slate-800 my-1" />
 
-                        {(['position', 'newest', 'oldest'] as SortOrderMode[]).map((mode) => {
+                        {(['newest', 'oldest', 'position'] as SortOrderMode[]).map((mode) => {
                             const label =
                                 mode === 'position'
                                     ? t('basecamp.sort_by_position')
@@ -4496,7 +4512,7 @@ export default function ToolTodos({
                                     type="button"
                                     onClick={() =>
                                         setSortOrder((prev) =>
-                                            prev === 'position' ? 'newest' : prev === 'newest' ? 'oldest' : 'position'
+                                            prev === 'newest' ? 'oldest' : prev === 'oldest' ? 'position' : 'newest'
                                         )
                                     }
                                     title={t('basecamp.sort_by_created_tooltip')}
@@ -5260,7 +5276,7 @@ export default function ToolTodos({
 
                                 {showSortMenu && (
                                     <div className="absolute top-full right-0 mt-1.5 min-w-[205px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl p-1.5 z-[55]">
-                                        {(['position', 'newest', 'oldest'] as SortOrderMode[]).map((mode) => {
+                                        {(['newest', 'oldest', 'position'] as SortOrderMode[]).map((mode) => {
                                             const label =
                                                 mode === 'position'
                                                     ? t('basecamp.sort_by_position')

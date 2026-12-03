@@ -8,7 +8,7 @@
  * @businessRules
  *   - El medidor de aguja gira en consonancia al porcentaje real de tareas completadas de To-dos (`bc_completed_ratio` o `completed_count/total_count`, `0/0` -> `0%`), o de forma manual.
  *   - Respeta `project.enabled_tools` de Basecamp 3 (`todoset -> todos`, `message_board -> messages`, `chat -> campfire`, `vault -> docs`, `schedule -> schedule`, `questionnaire -> checkins`), ocultando herramientas deshabilitadas (con fallback seguro a las 6 tarjetas si `enabled_tools` es `null`/vacío).
- *   - La tarjeta resumen de To-dos consulta TODAS las listas del proyecto (`bc_todolists`) mostrando cada lista con su punto de color real y sus primeras tareas pendientes.
+ *   - La tarjeta resumen de To-dos consulta TODAS las listas del proyecto (`bc_todolists`) mostrando cada lista con su punto de color real y sus 4 tareas pendientes más recientes (`created_at DESC`, del más nuevo al más viejo).
  *   - El feed de actividad muestra los últimos 3 comentarios con hora en `America/Los_Angeles`, autor y enlace directo al ítem.
  *   - El mini-calendario resalta el día actual en `America/Los_Angeles` y los días con eventos (`all_day` sin desfase UTC + multi-día).
  * @dataFlow
@@ -622,8 +622,8 @@ export default function BasecampProject({
                                 .select('id, title, is_completed, due_date, starts_on, position, created_at', { count: 'exact' })
                                 .eq('todolist_id', l.id)
                                 .eq('is_completed', false)
-                                .order('position', { ascending: true })
-                                .order('created_at', { ascending: true })
+                                .order('created_at', { ascending: false, nullsFirst: false })
+                                .order('position', { ascending: true, nullsFirst: false })
                                 .limit(4)
 
                             const tasksArr = listTasks || []
