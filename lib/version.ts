@@ -20,20 +20,40 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.42.0',
-    versionNumber: '2.42.0',
+    version: 'v2.43.0',
+    versionNumber: '2.43.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.42.0',
-    labelEn: 'December 2026 • SM TEG v2.42.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.43.0',
+    labelEn: 'December 2026 • SM TEG v2.43.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-01'
+    lastUpdated: '2026-12-02'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.43.0',
+        date: '02-Dic-2026',
+        titleEs: 'Dispositivos Force-Logout Criptográfico & Guardias Fail-Closed (159 Archivos), Food Cost 5-Oleadas + Rediseño Ejecutivo Precios Sucursal, Crear Bills QBO/Viele 2 Rondas (10 Archivos), Preparador Ventana 30m/Silencioso 15m+ & Basecamp To-Dos Más Nuevo→Viejo',
+        titleEn: 'Cryptographic Force-Logout & Fail-Closed Guards (159 Files), 5-Wave Food Cost Remediation + Branch-Pricing Executive TVF Redesign, QuickBooks/Viele Bills 2-Round Hardening (10 Files), 30m Preparador Window & Newest-First Basecamp To-Dos',
+        highlightsEs: [
+            'Dispositivos Force-Logout Criptográfico & Bloqueo Permanente (commit 48e933a0 — 159 archivos + migraciones 20261202143632 y 20261202160547): revocación instantánea de sesiones desconocidas, bloqueo permanente de equipos desde /admin/dispositivos, etiquetas claras de acceso y guardias asíncronos fail-closed en todo el sistema',
+            'Food Cost Remediación 5-Oleadas + Enfoque 100% Precios Sucursal & Rediseño Ejecutivo TVF (commits c28b7c69 y 99440bd7 + migración 20261202171747): remediación profunda Food Cost/COGS/P&L/Viele/móvil, banda estable ±3/4 de bolsa, acceso por tienda a Managers/Supervisores y presentación ejecutiva limpia enfocada en precios de sucursal',
+            'Crear Bills QuickBooks & Viele/Wholesail 15 Sucursales (10 archivos — auditoría de 2 rondas en enjambre): resolución de facturas faltantes, coincidencia estricta de clientes, transparencia real de syncSource (WHOLESAIL / CLEARNINE_FALLBACK / DISCONNECTED + respaldo QBO), fix falso positivo 401 y actualización de chat-tools/i18n',
+            'Tableta Preparador & Order Ready (commit 987e32ea) + Basecamp To-Dos (created_at DESC): ventana activa de 30 min, botón silencioso para quitar órdenes atrasadas (15m+), escudo anti-fantasma Toast Cloud y ordenamiento predeterminado de To-Dos del más nuevo al más viejo',
+            'Consolidación de Diciembre 2026 en 18.0h (2 días activos, 9 migraciones aplicadas en Diciembre, 221/221 tablas públicas con RLS activo, 43 crons sin colisiones y 0 errores TypeScript)'
+        ],
+        highlightsEn: [
+            'Cryptographic Force-Logout & Permanent Device Blocking (commit 48e933a0 — 159 files + migrations 20261202143632 & 20261202160547): instant cryptographic session revocation, permanent device blocking in /admin/dispositivos, clear access labels, and system-wide fail-closed async auth guards',
+            '5-Wave Food Cost Remediation + 100% Branch-Pricing Focus & Executive TVF Redesign (commits c28b7c69 & 99440bd7 + migration 20261202171747): full Food Cost/COGS/P&L/Viele/mobile hardening, ±3/4 bag stable band, store-scoped Manager/Supervisor views, and calm executive branch-priced TVF UI',
+            'QuickBooks Crear Bills & 15-Store Viele/Wholesail Hardening (10 files — 2-round swarm audit): resolved missing invoices, strict exact customer matching, explicit syncSource transparency (WHOLESAIL / CLEARNINE_FALLBACK / DISCONNECTED + QBO fallback), false-positive 401 fix, and chat-tools/i18n sync',
+            'Preparador & Order Ready 30m Window (commit 987e32ea) + Newest-First Basecamp To-Dos (created_at DESC): 30-minute active order window, silent dismiss for overdue orders (15m+), Toast Cloud anti-ghost shield, and newest-first default To-Do ordering',
+            'December 2026 consolidation at 18.0h (2 active days, 9 December migrations applied, 221/221 public RLS tables, 43 collision-free crons, and 0 TypeScript errors)'
+        ]
+    },
     {
         version: 'v2.42.0',
         date: '01-Dic-2026',
