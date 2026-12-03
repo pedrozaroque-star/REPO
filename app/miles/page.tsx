@@ -1772,8 +1772,8 @@ function MilesIQContent() {
         )}
       </AnimatePresence>
 
-      {/* Main Container (aligned with ClientLayout isModernFullBleedMobile: zero double padding, zero dead bottom space) */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-0 py-4 sm:py-5 lg:py-2 pb-8 lg:pb-10 space-y-4 sm:space-y-5">
+      {/* Main Container (aligned with ClientLayout isModernFullBleedMobile: zero double padding, zero dead bottom space, clears lg+ floating toolbar) */}
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-0 pt-4 sm:pt-5 lg:pt-12 pb-8 lg:pb-10 space-y-4 sm:space-y-5">
         {/* 1. CABECERA LIMPIA SM TEG (Patrón app/inspecciones/page.tsx) */}
         <header className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3.5 sm:gap-4 border-b border-slate-200 dark:border-slate-800 pb-4 sm:pb-5">
           <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
@@ -2925,15 +2925,15 @@ function MilesIQContent() {
                   {/* Desktop Table */}
                   <div className="hidden lg:block overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-400 font-bold uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
+                      <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-400 text-[10px] font-bold uppercase tracking-wide border-b border-slate-200 dark:border-slate-800">
                         <tr>
-                          <th className="py-3 px-4">{t('miles.th_supervisor')}</th>
-                          <th className="py-3 px-4 text-center">{t('miles.th_trips')}</th>
-                          <th className="py-3 px-4 text-right">{t('miles.th_total_miles')}</th>
-                          <th className="py-3 px-4 text-right">{t('miles.th_parking')}</th>
-                          <th className="py-3 px-4 text-right">{t('miles.th_tolls')}</th>
-                          <th className="py-3 px-4 text-right">{t('miles.th_total_reimbursement')}</th>
-                          <th className="py-3 px-4 text-center">{t('miles.th_pdf_report')}</th>
+                          <th className="py-2.5 px-2">{t('miles.th_supervisor')}</th>
+                          <th className="py-2.5 px-2 text-center whitespace-nowrap">{t('miles.th_trips')}</th>
+                          <th className="py-2.5 px-2 text-right whitespace-nowrap">{t('miles.th_total_miles')}</th>
+                          <th className="py-2.5 px-2 text-right whitespace-nowrap">{t('miles.th_parking')}</th>
+                          <th className="py-2.5 px-2 text-right whitespace-nowrap">{t('miles.th_tolls')}</th>
+                          <th className="py-2.5 px-2 text-right whitespace-nowrap">{t('miles.th_total_reimbursement')}</th>
+                          <th className="py-2.5 px-2 text-center whitespace-nowrap">{t('miles.th_pdf_report')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -2942,39 +2942,39 @@ function MilesIQContent() {
                             key={s.id}
                             className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                           >
-                            <td className="py-3.5 px-4 font-bold text-slate-900 dark:text-white">
-                              {s.name}
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
+                            <td className="py-3 px-2 font-bold text-slate-900 dark:text-white max-w-[165px]">
+                              <div className="truncate" title={s.name}>{s.name}</div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-normal truncate" title={s.email}>
                                 {s.email}
                               </p>
                             </td>
-                            <td className="py-3.5 px-4 text-center font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                            <td className="py-3 px-2 text-center font-semibold text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
                               {s.tripsCount}
                             </td>
-                            <td className="py-3.5 px-4 text-right font-bold text-blue-700 dark:text-blue-400 tabular-nums">
+                            <td className="py-3 px-2 text-right font-bold text-blue-700 dark:text-blue-400 tabular-nums whitespace-nowrap">
                               {s.totalMiles.toFixed(2)} mi
                             </td>
-                            <td className="py-3.5 px-4 text-right text-slate-600 dark:text-slate-400 tabular-nums">
+                            <td className="py-3 px-2 text-right text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
                               ${s.totalParking.toFixed(2)}
                             </td>
-                            <td className="py-3.5 px-4 text-right text-slate-600 dark:text-slate-400 tabular-nums">
+                            <td className="py-3 px-2 text-right text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
                               ${s.totalTolls.toFixed(2)}
                             </td>
-                            <td className="py-3.5 px-4 text-right font-bold text-emerald-700 dark:text-emerald-400 text-sm tabular-nums">
+                            <td className="py-3 px-2 text-right font-bold text-emerald-700 dark:text-emerald-400 text-xs tabular-nums whitespace-nowrap">
                               ${s.totalAmount.toFixed(2)} USD
                             </td>
-                            <td className="py-3.5 px-4 text-center">
+                            <td className="py-3 px-2 text-center whitespace-nowrap">
                               <button
                                 type="button"
                                 disabled={downloadingPdfId !== null}
                                 onClick={() => void handleDownloadPdf(s.id, s.name)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-lg font-bold text-xs border border-slate-300 dark:border-slate-700 transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-lg font-bold text-xs border border-slate-300 dark:border-slate-700 transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
                                 title={t('miles.download_pdf')}
                               >
                                 {downloadingPdfId === s.id ? (
-                                  <RotateCw size={13} className="animate-spin text-red-600" />
+                                  <RotateCw size={13} className="animate-spin text-red-600 shrink-0" />
                                 ) : (
-                                  <FileText size={13} className="text-red-600 dark:text-red-400" />
+                                  <FileText size={13} className="text-red-600 dark:text-red-400 shrink-0" />
                                 )}
                                 <span>PDF</span>
                               </button>
