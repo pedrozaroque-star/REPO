@@ -2,30 +2,36 @@
  * @module api/miles/recurrent-emails/route
  * @description API endpoint to fetch and manage recurrent recipient email addresses for HR payroll dispatches.
  * @businessRules
- * - Returns email addresses sorted by use_count DESC so the most frequently used contacts appear first.
- * - Allows admins/supervisors to add or save new recurrent contact labels.
- * @dataFlow Client GET/POST request -> Supabase ('mileage_recurrent_emails') -> Response JSON.
- * @notes
- * - Resolves alias `roque@tacosgavilan.com` canonically to `carlos@tacosgavilan.com` so test/HR dispatches never list or target the login-only alias.
+ * - `GET`: autorizado para `admin`, `administrador`, `supervisor`, `regional_manager`; solo admins reciben la lista de buzones RRHH.
+ * - `POST`: exclusivo para `admin`/`administrador` (`allowCron: false`), valida formato de correo y deriva `created_by` desde `auth.user.id`.
+ * - Resuelve alias `roque@tacosgavilan.com` -> `carlos@tacosgavilan.com` y oculta buzones ejecutivos protegidos de chips públicos.
+ * - Propaga errores DB explícitamente (cero fallback silencioso) y proyecta columnas escalares (cero `SELECT *`).
+ * @dataFlow Client GET/POST -> `verifyStaffAuth` -> Supabase (`mileage_recurrent_emails`) -> JSON.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
+import {
+  MILES_ADMIN_ROLES,
+  MILES_ALLOWED_ROLES,
+  isMilesAdminRole,
+  isValidEmail,
+  normalizeMilesMailbox,
+} from '@/lib/miles-sync-engine'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
 const RECURRENT_EMAIL_COLUMNS = 'id, email, label, use_count, last_used_at, created_by, created_at'
 
-function normalizeMilesMailbox(email: string): string {
-  const clean = email.toLowerCase().trim()
-  return clean === 'roque@tacosgavilan.com' ? 'carlos@tacosgavilan.com' : clean
-}
-
 export async function GET(req: NextRequest) {
-  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
-  if (!auth.authorized) return auth.response!
+  const auth = await verifyStaffAuth(req, { allowedRoles: MILES_ALLOWED_ROLES, allowCron: false })
+  if (!auth.authorized || !auth.user) return auth.response!
+
+  if (!isMilesAdminRole(auth.user)) {
+    return NextResponse.json({ success: true, emails: [] })
+  }
 
   try {
     const supabase = supabaseAdmin
@@ -38,22 +44,15 @@ export async function GET(req: NextRequest) {
       .limit(100)
 
     if (error) {
-      console.warn('Warning querying mileage_recurrent_emails:', error.message)
-      // Fallback default list
-      return NextResponse.json({
-        success: true,
-        emails: [
-          { id: '1', email: 'raquel@tacosgavilan.com', label: 'Recursos Humanos / Nómina', use_count: 10 },
-          { id: '2', email: 'roberto@tacosgavilan.com', label: 'Roberto Velázquez (Dirección / Nómina)', use_count: 8 }
-        ]
-      })
+      console.error('Error querying mileage_recurrent_emails:', error.message)
+      return NextResponse.json({ success: false, error: error.message, emails: [] }, { status: 500 })
     }
 
     const dedupMap = new Map<string, any>()
     for (const item of emails || []) {
       const normalized = normalizeMilesMailbox(item.email || '')
       if (!normalized) continue
-      // No exponer buzones personales o protegidos como chips públicos a supervisores
+      // No exponer buzones personales o protegidos como chips públicos
       if (normalized === 'carlos@tacosgavilan.com' || normalized === 'pedrozaroque@gmail.com') {
         continue
       }
@@ -69,7 +68,7 @@ export async function GET(req: NextRequest) {
           email: normalized,
           label: /carlos/i.test(String(item.label || ''))
             ? 'Sistema de Monitoreo (Administración)'
-            : item.label
+            : item.label,
         })
       }
     }
@@ -86,42 +85,53 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin'], allowCron: true })
-  if (!auth.authorized) return auth.response!
+  const auth = await verifyStaffAuth(req, { allowedRoles: MILES_ADMIN_ROLES, allowCron: false })
+  if (!auth.authorized || !auth.user) return auth.response!
 
   try {
-    const body = await req.json()
-    const { email, label = 'Recursos Humanos / Nómina', created_by = null } = body
-
-    if (!email) {
-      return NextResponse.json({ error: 'El correo electrónico es requerido' }, { status: 400 })
+    const body = await req.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Payload JSON inválido.' }, { status: 400 })
     }
 
-    const cleanEmail = normalizeMilesMailbox(email)
+    const { email, label = 'Recursos Humanos / Nómina' } = body
+
+    if (!email || !isValidEmail(String(email))) {
+      return NextResponse.json({ error: 'El correo electrónico es requerido y debe tener formato válido.' }, { status: 400 })
+    }
+
+    const cleanEmail = normalizeMilesMailbox(String(email))
     if (cleanEmail === 'carlos@tacosgavilan.com' || cleanEmail === 'pedrozaroque@gmail.com') {
       return NextResponse.json({
         success: true,
-        item: { id: 'system', email: 'noreply@tacosgavilan.com', label: 'Sistema de Monitoreo', use_count: 1 }
+        item: { id: 'system', email: 'noreply@tacosgavilan.com', label: 'Sistema de Monitoreo', use_count: 1 },
       })
     }
+
+    const cleanLabel = String(label || 'Recursos Humanos / Nómina').trim().slice(0, 120)
+    const createdBy = String(auth.user.id || '').trim() || null
     const supabase = supabaseAdmin
 
-    const { data: existing } = await supabase
+    const { data: existing, error: findErr } = await supabase
       .from('mileage_recurrent_emails')
       .select(RECURRENT_EMAIL_COLUMNS)
       .eq('email', cleanEmail)
       .maybeSingle()
 
+    if (findErr) {
+      return NextResponse.json({ error: findErr.message }, { status: 500 })
+    }
+
     if (existing) {
       const { data: updated, error: updateError } = await supabase
         .from('mileage_recurrent_emails')
         .update({
-          label: label || existing.label,
+          label: cleanLabel || existing.label,
           use_count: (existing.use_count || 1) + 1,
-          last_used_at: new Date().toISOString()
+          last_used_at: new Date().toISOString(),
         })
         .eq('id', existing.id)
-        .select()
+        .select(RECURRENT_EMAIL_COLUMNS)
         .single()
 
       if (updateError) {
@@ -129,24 +139,24 @@ export async function POST(req: NextRequest) {
       }
 
       return NextResponse.json({ success: true, item: updated })
-    } else {
-      const { data: inserted, error: insErr } = await supabase
-        .from('mileage_recurrent_emails')
-        .insert({
-          email: cleanEmail,
-          label,
-          use_count: 1,
-          created_by
-        })
-        .select()
-        .single()
-
-      if (insErr) {
-        return NextResponse.json({ error: insErr.message }, { status: 500 })
-      }
-
-      return NextResponse.json({ success: true, item: inserted })
     }
+
+    const { data: inserted, error: insErr } = await supabase
+      .from('mileage_recurrent_emails')
+      .insert({
+        email: cleanEmail,
+        label: cleanLabel,
+        use_count: 1,
+        created_by: createdBy,
+      })
+      .select(RECURRENT_EMAIL_COLUMNS)
+      .single()
+
+    if (insErr) {
+      return NextResponse.json({ error: insErr.message }, { status: 500 })
+    }
+
+    return NextResponse.json({ success: true, item: inserted })
   } catch (err: any) {
     console.error('Error in POST /api/miles/recurrent-emails:', err)
     return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 })

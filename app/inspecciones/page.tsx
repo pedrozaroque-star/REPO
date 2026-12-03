@@ -27,6 +27,7 @@ import {
   BarChart3,
   Building2,
   Camera,
+  Car,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -39,6 +40,7 @@ import {
   History,
   MapPin,
   MessageCircleMore,
+  Navigation,
   Plus,
   Printer,
   RefreshCw,
@@ -425,6 +427,7 @@ function InspeccionesContent() {
   const todayLA = meta?.todayBusinessDate || getLABusinessDateISO()
   const effectiveCanCreate = meta ? meta.canCreate : roleCaps.canCreate
   const effectiveCanDelete = meta ? meta.canDelete : roleCaps.canDelete
+  const canAccessMilesIQ = ['admin', 'supervisor', 'regional_manager'].includes(roleCaps.normalizedRole)
 
   // Main fetch via GET /api/inspections with AbortController
   const fetchInspections = useCallback(
@@ -947,6 +950,17 @@ function InspeccionesContent() {
               >
                 <Plus className="w-4 h-4" />
                 <span>{t('inspections.new_inspection')}</span>
+              </button>
+            )}
+
+            {canAccessMilesIQ && (
+              <button
+                type="button"
+                onClick={() => router.push('/miles')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              >
+                <Car className="w-4 h-4 text-red-600 dark:text-red-400" />
+                <span>{t('inspections.open_milesiq')}</span>
               </button>
             )}
 
@@ -2099,15 +2113,26 @@ function InspeccionesContent() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
                         {effectiveCanCreate && (
                           <button
                             type="button"
                             onClick={() => router.push(`/inspecciones/nueva?storeId=${st.storeId}`)}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                            className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
                           >
                             <ClipboardCheck className="w-3.5 h-3.5" />
                             <span>{t('inspections.coverage.start_visit')}</span>
+                          </button>
+                        )}
+                        {canAccessMilesIQ && (
+                          <button
+                            type="button"
+                            onClick={() => router.push(`/miles?quickDrive=1&storeId=${st.storeId}`)}
+                            title={t('inspections.miles_shortcut_drive')}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            <Navigation className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                            <span>{t('inspections.miles_shortcut_drive')}</span>
                           </button>
                         )}
                         <button

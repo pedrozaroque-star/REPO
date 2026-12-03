@@ -25,6 +25,8 @@
  * @notes
  * - Vive bajo `app/api/inspections/_shared.ts` (privado a rutas API) para mantener aislamiento
  *   de `lib/inspection-helpers.ts` (cliente/isomórfico).
+ * - [2026-12-03] `autoSyncInspectionMileage` propaga `referenceCreatedAt`, `latitude` y `longitude`
+ *   al motor `lib/miles-sync-engine.ts` para registrar check-ins verificados y cronología exacta.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -1437,6 +1439,9 @@ export async function autoSyncInspectionMileage(params: {
   targetStoreId: number
   businessDate: string
   currentInspectionId?: number
+  referenceCreatedAt?: string | null
+  latitude?: number | null
+  longitude?: number | null
 }): Promise<RealtimeSyncResult> {
   return syncInspectionToMileageRealtime(supabaseAdmin, {
     supervisorId: params.supervisorId,
@@ -1445,5 +1450,8 @@ export async function autoSyncInspectionMileage(params: {
     targetStoreId: params.targetStoreId,
     businessDate: params.businessDate,
     currentInspectionId: params.currentInspectionId,
+    referenceCreatedAt: params.referenceCreatedAt ?? null,
+    latitude: params.latitude ?? null,
+    longitude: params.longitude ?? null,
   })
 }

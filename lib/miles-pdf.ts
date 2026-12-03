@@ -10,7 +10,10 @@
  * - Supports one-way and round-trip journeys with audited distance accounting.
  * - Includes legal compliance and signature blocks for Supervisor and HR / Payroll.
  * @dataFlow Trips data ('supervisor_mileage_trips') -> jsPDF + jspdf-autotable -> Binary PDF Buffer.
- * @notes Designed to run seamlessly in serverless Node.js (Next.js API routes) without external browser binaries.
+ * @notes
+ * - Designed to run seamlessly in serverless Node.js (Next.js API routes) without external browser binaries.
+ * - [2026-12-03] Fixed footer mileage sum across multi-rate/rounded rows, signature overflow after `addPage()`,
+ *   Pacific Time `"PT"` label, clean English notes mapping (`gps_auto`, `[tags]`), and `created_at` sort tie-breaker.
  */
 
 import { jsPDF } from 'jspdf'
@@ -27,12 +30,14 @@ export interface TripRecordForPdf {
   is_round_trip: boolean
   distance_miles: number
   rate_per_mile?: number
+  mileage_value?: number
   parking_amount?: number
   tolls_amount?: number
   total_reimbursement?: number
   purpose?: string
   purpose_notes?: string
   status?: string
+  created_at?: string
 }
 
 export interface SupervisorPdfOptions {
@@ -99,19 +104,22 @@ export function generateSupervisorMileagePdf(options: SupervisorPdfOptions): Sup
     submittedByName = 'TEG Administration'
   } = options
 
-  // 1. Sort trips chronologically by business day (trip_date ASC, then business-day minutes 6:00 AM..5:59 AM ASC)
+  // 1. Sort trips chronologically by business day (trip_date ASC, business-day minutes 6:00 AM..5:59 AM ASC, created_at ASC, id ASC)
   const sortedTrips = [...trips].sort((a, b) => {
     if (a.trip_date !== b.trip_date) {
       return (a.trip_date || '').localeCompare(b.trip_date || '')
     }
-    const minA = normalizeBusinessMinutes(a.start_time) ?? 0
-    const minB = normalizeBusinessMinutes(b.start_time) ?? 0
+    const minA = normalizeBusinessMinutes(a.start_time, a.created_at) ?? 1800
+    const minB = normalizeBusinessMinutes(b.start_time, b.created_at) ?? 1800
     if (minA !== minB) return minA - minB
-    return (a.start_time || '').localeCompare(b.start_time || '')
+    const createdCmp = (a.created_at || '').localeCompare(b.created_at || '')
+    if (createdCmp !== 0) return createdCmp
+    return (a.id || '').localeCompare(b.id || '')
   })
 
-  // 2. Compute exact totals
+  // 2. Compute exact penny-reconciled totals (matching PostgreSQL generated NUMERIC(10,2) columns)
   let totalMiles = 0
+  let totalMileageVal = 0
   let totalParking = 0
   let totalTolls = 0
   let totalReimbursement = 0
@@ -121,9 +129,21 @@ export function generateSupervisorMileagePdf(options: SupervisorPdfOptions): Sup
     const parking = Number(t.parking_amount) || 0
     const tolls = Number(t.tolls_amount) || 0
     const rate = Number(t.rate_per_mile) || ratePerMile
-    const reim = Number(t.total_reimbursement) || (miles * rate + parking + tolls)
+    const hasStoredMileage =
+      t.mileage_value !== undefined && t.mileage_value !== null && Number.isFinite(Number(t.mileage_value))
+    const mileageVal = hasStoredMileage
+      ? Number(t.mileage_value)
+      : parseFloat((miles * rate).toFixed(2))
+    const hasStoredTotal =
+      t.total_reimbursement !== undefined &&
+      t.total_reimbursement !== null &&
+      Number.isFinite(Number(t.total_reimbursement))
+    const reim = hasStoredTotal
+      ? Number(t.total_reimbursement)
+      : parseFloat((mileageVal + parking + tolls).toFixed(2))
 
     totalMiles += miles
+    totalMileageVal += mileageVal
     totalParking += parking
     totalTolls += tolls
     totalReimbursement += reim
@@ -197,7 +217,7 @@ export function generateSupervisorMileagePdf(options: SupervisorPdfOptions): Sup
     minute: '2-digit',
     hour12: true
   })
-  doc.text(`Generated: ${emissionDate} PST`, rightX, 31, { align: 'right' })
+  doc.text(`Generated: ${emissionDate} PT`, rightX, 31, { align: 'right' })
 
   // --- KPI SUMMARY METRIC CARDS ---
   const kpiY = 36
@@ -268,8 +288,18 @@ export function generateSupervisorMileagePdf(options: SupervisorPdfOptions): Sup
     const parking = Number(t.parking_amount) || 0
     const tolls = Number(t.tolls_amount) || 0
     const extras = parking + tolls
-    const mileageVal = miles * rate
-    const total = Number(t.total_reimbursement) || (mileageVal + extras)
+    const hasStoredMileage =
+      t.mileage_value !== undefined && t.mileage_value !== null && Number.isFinite(Number(t.mileage_value))
+    const mileageVal = hasStoredMileage
+      ? Number(t.mileage_value)
+      : parseFloat((miles * rate).toFixed(2))
+    const hasStoredTotal =
+      t.total_reimbursement !== undefined &&
+      t.total_reimbursement !== null &&
+      Number.isFinite(Number(t.total_reimbursement))
+    const total = hasStoredTotal
+      ? Number(t.total_reimbursement)
+      : parseFloat((mileageVal + extras).toFixed(2))
 
     const cleanOrig = stripStoreNumberTokensInText(t.origin_name || '')
       .replace(/^Tacos\s+(?:El\s+)?Gavil[aá]n\s*[-–—:]?\s*/i, '')
@@ -282,21 +312,43 @@ export function generateSupervisorMileagePdf(options: SupervisorPdfOptions): Sup
     const routeText = `${cleanOrig} -> ${cleanDest}`
     const tripType = t.is_round_trip ? 'Round-trip' : 'One-way'
 
-    let notesText = t.purpose_notes || t.purpose || 'Store Operations Supervision'
-    if (notesText.includes('quick_drive_modal')) {
-      notesText = 'GPS Tracking (Quick Drive)'
-    } else if (notesText.includes('passive_gps_tracker')) {
-      notesText = 'Store Presence (Passive GPS)'
-    } else if (notesText.includes('Inspección de Calidad') || notesText.includes('Quality')) {
+    const rawNotes = String(t.purpose_notes || '').trim()
+    const rawNotesLower = rawNotes.toLowerCase()
+    let notesText = rawNotes || t.purpose || 'Store Operations Supervision'
+    if (rawNotesLower.includes('quick_drive_modal') || rawNotesLower.includes('quick_drive')) {
+      notesText = 'Quick Drive (GPS Navigation)'
+    } else if (
+      rawNotesLower.includes('passive_gps_tracker') ||
+      rawNotesLower.includes('gps_auto') ||
+      rawNotesLower.includes('presencia gps') ||
+      rawNotesLower.includes('gps_arrival')
+    ) {
+      notesText = 'Auto GPS Presence Check-In'
+    } else if (
+      rawNotesLower.includes('inspection_realtime_autosync') ||
+      rawNotesLower.includes('inspection_bulk_sync') ||
+      rawNotesLower.includes('inspección de calidad') ||
+      rawNotesLower.includes('inspeccion de calidad') ||
+      rawNotesLower.includes('quality')
+    ) {
       notesText = 'Quality Audit Inspection'
-    } else if (notesText.includes('Ruta intermedia detectada') || notesText.includes('intermedia')) {
+    } else if (rawNotesLower.includes('ruta intermedia detectada') || rawNotesLower.includes('intermedia')) {
       notesText = 'Interpolated Gap Drive'
-    } else if (notesText.startsWith('Ruta MilesIQ')) {
+    } else if (rawNotesLower.startsWith('ruta milesiq')) {
       notesText = 'MilesIQ Route Navigation'
-    } else if (notesText.includes('Supervisión') || notesText.includes('Supervision')) {
+    } else if (rawNotesLower.includes('supervisión') || rawNotesLower.includes('supervision')) {
       notesText = 'Store Operations Supervision'
+    } else {
+      notesText = notesText
+        .replace(/\s*\[[a-z0-9_ -]+\]/gi, '')
+        .replace(/\s*\((?:quick_drive_modal|passive_gps_tracker|gps_auto)\)/gi, '')
+        .trim() || 'Store Operations Supervision'
     }
-    notesText = notesText.replace(/→|➔/g, '->').replace(/·/g, '-')
+    notesText = notesText
+      .replace(/→|➔/g, '->')
+      .replace(/·/g, '-')
+      .replace(/[^\x20-\x7E\xA0-\xFF]/g, '')
+      .trim()
 
     return [
       String(idx + 1),
@@ -322,7 +374,7 @@ export function generateSupervisorMileagePdf(options: SupervisorPdfOptions): Sup
     '',
     `${totalMiles.toFixed(2)} mi`,
     '',
-    `$${(totalMiles * ratePerMile).toFixed(2)}`,
+    `$${totalMileageVal.toFixed(2)}`,
     `$${(totalParking + totalTolls).toFixed(2)}`,
     `$${totalReimbursement.toFixed(2)}`,
     'Approved Reimbursement Payout'
@@ -381,14 +433,16 @@ export function generateSupervisorMileagePdf(options: SupervisorPdfOptions): Sup
   })
 
   // --- SIGNATURES & AUDIT BLOCK ---
-  const finalY = (doc as any).lastAutoTable.finalY || 150
+  const finalY = (doc as any).lastAutoTable?.finalY || 150
   const roomNeeded = 32
+  let sigY: number
 
   if (finalY + roomNeeded > pageHeight - 15) {
     doc.addPage()
+    sigY = margin + 12
+  } else {
+    sigY = Math.max(finalY + 8, pageHeight - 34)
   }
-
-  const sigY = Math.max(finalY + 8, pageHeight - 34)
   const sigBoxWidth = 104
   const sigGap = totalKpiWidth - (sigBoxWidth * 2)
 

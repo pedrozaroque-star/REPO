@@ -18,7 +18,7 @@
  *      autoritativos de sesión/BD (jamás del payload cliente) y notifica a la contraparte.
  * - Todas las notificaciones enlazan a `/inspecciones?openId=<id>`.
  * - `DELETE`: estrictamente exclusivo para `admin`. Purga primero `inspection_comments` asociados
- *   para evitar registros huérfanos.
+ *   para evitar registros huérfanos y concilia de forma segura (no bloqueante) viajes `pending` en MilesIQ.
  *
  * @dataFlow
  * - `GET/PATCH/DELETE /api/inspections/[id]` -> `verifyStaffAuth` -> `supabaseAdmin` -> JSON.
@@ -28,6 +28,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import { reconcileInspectionMutationInMilesIQ } from '@/lib/miles-sync-engine'
 import {
   INSPECTION_ALLOWED_VIEW_ROLES,
   analyzeInspectionAnswers,
@@ -538,7 +539,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
 
     const { data: existing } = await supabaseAdmin
       .from('supervisor_inspections')
-      .select('id')
+      .select('id, store_id, inspector_id, inspection_date')
       .eq('id', inspectionId)
       .maybeSingle()
 
@@ -546,8 +547,36 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Inspección no encontrada.' }, { status: 404 })
     }
 
+    let previousStoreName: string | undefined
+    if (existing.store_id != null) {
+      const { data: stRow } = await supabaseAdmin
+        .from('stores')
+        .select('id, name, code')
+        .eq('id', Number(existing.store_id))
+        .maybeSingle()
+      previousStoreName =
+        formatStoreDisplayName({ id: existing.store_id, name: stRow?.name, code: stRow?.code }) ||
+        (stRow?.name ? String(stRow.name) : undefined)
+    }
+
     // Delete child comments first (prevents orphans)
     await supabaseAdmin.from('inspection_comments').delete().eq('inspection_id', inspectionId)
+
+    // Reconcile MilesIQ BEFORE deleting supervisor_inspections:
+    // supervisor_mileage_trips.inspection_id has ON DELETE SET NULL, so reconciling first preserves
+    // exact FK matching on pending linked trips and protectedTrips warnings on approved/HR/paid trips.
+    let mileageReconcile: { updated: number; deleted: number; warning?: string } | undefined
+    try {
+      mileageReconcile = await reconcileInspectionMutationInMilesIQ(supabaseAdmin, {
+        inspectionId: Number(existing.id),
+        action: 'deleted',
+        supervisorId: existing.inspector_id != null ? Number(existing.inspector_id) : undefined,
+        businessDate: existing.inspection_date ? String(existing.inspection_date) : undefined,
+        previousStoreName,
+      })
+    } catch (reconcileErr: any) {
+      console.warn('⚠️ [DELETE /api/inspections/[id]] MilesIQ reconcile error:', reconcileErr?.message || reconcileErr)
+    }
 
     const { error: delErr } = await supabaseAdmin
       .from('supervisor_inspections')
@@ -558,7 +587,11 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: delErr.message }, { status: 500 })
     }
 
-    return NextResponse.json({ success: true, deletedId: inspectionId })
+    return NextResponse.json({
+      success: true,
+      deletedId: inspectionId,
+      ...(mileageReconcile ? { mileageReconcile } : {}),
+    })
   } catch (err: any) {
     console.error('❌ [DELETE /api/inspections/[id]] Error:', err?.message || err)
     return NextResponse.json({ error: err?.message || 'Error al eliminar inspección.' }, { status: 500 })

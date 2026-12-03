@@ -3,34 +3,48 @@
  * @description API endpoint que retorna las coordenadas geográficas de las 15 tiendas activas
  *              y la Bodega Central (16 ubicaciones oficiales) para pintar marcadores en el mapa de MilesIQ.
  * @businessRules
- * - Las coordenadas provienen primero de la tabla 'stores' en Supabase.
- * - Si una tienda no tiene coordenadas en DB, se usa el diccionario canónico `CANONICAL_STORE_COORDINATES` como fallback.
+ * - Acceso autorizado: `admin`, `administrador`, `supervisor`, `regional_manager` (`allowCron: false`).
+ * - Las coordenadas provienen primero del diccionario canónico `CANONICAL_STORE_COORDINATES` y se actualizan
+ *   con coordenadas vivas de `public.stores` normalizadas estrictamente con `normalizeStoreName`.
  * - Catálogo estricto de 16 ubicaciones: 15 sucursales + Bodega Central (5182 Malabar St, Vernon).
- * @dataFlow Client GET → Supabase stores → merge con fallback → JSON response
+ *   Rechaza `"Oficina Corporativa"`, números `#` y ubicaciones fuera de catálogo.
+ * @dataFlow Client GET -> `verifyStaffAuth` -> Supabase `stores` -> merge canónico -> JSON response.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { CANONICAL_STORE_COORDINATES } from '@/lib/store-coordinates'
-import { isOfficialCatalogLocationName } from '@/lib/miles-sync-engine'
+import {
+  CANONICAL_STORE_COORDINATES,
+  isCanonicalStoreLocation,
+  normalizeStoreName,
+} from '@/lib/store-coordinates'
+import {
+  MILES_ALLOWED_ROLES,
+  isOfficialCatalogLocationName,
+} from '@/lib/miles-sync-engine'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
 export async function GET(req: NextRequest) {
-  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
-  if (!auth.authorized) return auth.response!
+  const auth = await verifyStaffAuth(req, { allowedRoles: MILES_ALLOWED_ROLES, allowCron: false })
+  if (!auth.authorized || !auth.user) return auth.response!
 
   try {
     const supabase = supabaseAdmin
 
-    const { data: dbStores } = await supabase
+    const { data: dbStores, error: dbErr } = await supabase
       .from('stores')
-      .select('name, address, city, state, zip_code, latitude, longitude')
+      .select('id, name, address, city, state, zip_code, latitude, longitude')
       .eq('is_active', true)
 
-    // Base canonical coordinates (16 ubicaciones oficiales)
+    if (dbErr) {
+      console.error('Error querying stores in GET /api/miles/store-coordinates:', dbErr.message)
+      return NextResponse.json({ error: dbErr.message }, { status: 500 })
+    }
+
+    // Base canonical coordinates (estrictamente las 16 ubicaciones oficiales)
     const coordinates: Record<string, { lat: number; lng: number; address: string }> = {}
 
     Object.entries(CANONICAL_STORE_COORDINATES).forEach(([key, loc]) => {
@@ -42,23 +56,29 @@ export async function GET(req: NextRequest) {
       }
     })
 
-    // Merge/Override with live DB store data if present
-    if (dbStores && dbStores.length > 0) {
-      dbStores.forEach(s => {
-        if (s.latitude && s.longitude) {
-          const fullName = s.name.startsWith('Tacos Gavilan') ? s.name : `Tacos Gavilan ${s.name}`
-          const fullAddr = `${s.address || ''}, ${s.city || ''}, ${s.state || 'CA'} ${s.zip_code || ''}`.trim()
-          coordinates[fullName] = {
-            lat: Number(s.latitude),
-            lng: Number(s.longitude),
-            address: fullAddr
-          }
-          const shortName = s.name.replace(/^Tacos Gavilan\s+/i, '').trim()
-          if (shortName && shortName !== fullName) {
-            coordinates[shortName] = coordinates[fullName]
-          }
-        }
-      })
+    // Merge/Override con datos vivos de `stores` filtrados y normalizados al catálogo oficial de 16 ubicaciones
+    for (const s of dbStores || []) {
+      const rawName = String(s.name || '').trim()
+      if (!rawName || !isOfficialCatalogLocationName(rawName) || !isCanonicalStoreLocation(rawName)) {
+        continue
+      }
+      const lat = Number(s.latitude)
+      const lng = Number(s.longitude)
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue
+
+      const canonicalKey = normalizeStoreName(rawName)
+      const canonEntry = CANONICAL_STORE_COORDINATES[canonicalKey]
+      const fullAddr =
+        s.address
+          ? `${s.address}, ${s.city || canonEntry?.city || ''}, ${s.state || 'CA'} ${s.zip_code || ''}`.trim()
+          : canonEntry
+            ? `${canonEntry.address}, ${canonEntry.city}, ${canonEntry.state} ${canonEntry.zip_code}`.trim()
+            : canonicalKey
+
+      coordinates[canonicalKey] = { lat, lng, address: fullAddr }
+      if (canonEntry?.shortName && canonEntry.shortName !== canonicalKey) {
+        coordinates[canonEntry.shortName] = coordinates[canonicalKey]
+      }
     }
 
     return NextResponse.json({ success: true, coordinates })

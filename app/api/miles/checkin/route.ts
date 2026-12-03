@@ -1,36 +1,45 @@
 /**
  * @module api/miles/checkin
- * @description Registra presencia física de supervisores por GPS en sucursales de Tacos Gavilan,
- *              detecta transiciones de ruta y auto-crea o sugiere viajes en MilesIQ usando el motor
- *              unificado `lib/miles-sync-engine.ts` y la RPC atómica `public.insert_mileage_trip_atomic`.
+ * @description Registra presencia física de supervisores por GPS en sucursales de Tacos Gavilan
+ *              (`supervisor_store_checkins`), detecta transiciones de ruta y auto-crea o sugiere viajes
+ *              en MilesIQ usando `lib/miles-sync-engine.ts` y `public.insert_mileage_trip_atomic`.
  * @businessRules
- * - Regla de 6:00 AM de California para asignación de fecha contable (`America/Los_Angeles`).
- * - Tarifa oficial de reembolso IRS desde `supervisor_mileage_settings` (`$0.760/mi`).
- * - Consulta `resolveLastKnownLocationToday()` en DB PRIMERO (respetando `is_round_trip`): si el supervisor
- *   ya figura en `currentStore` en DB, ignora cualquier `previous_store_name` obsoleto de `localStorage`
- *   (erradicando el doble/triple cobro tras `quick_drive_modal` >60 min).
+ * - Acceso autorizado: `admin`, `administrador`, `supervisor`, `regional_manager`.
+ * - Catálogo estricto de 16 ubicaciones oficiales (15 sucursales + Bodega Central Vernon); rechaza "Oficina Corporativa".
+ * - Regla IRS Commute: la 1ª parada del día laboral (`America/Los_Angeles` 6:00 AM–5:59 AM) se persiste en
+ *   `supervisor_store_checkins` y NO crea viaje (`first_visit_commute: true`). Para GPS pasivo JAMÁS confía
+ *   en `previous_store_name` del cliente para saltar el commute IRS.
+ * - Guardia anti-rebote GPS (*anti-bounce-back*): si un `quick_drive_modal` partió de `X -> Y` en los últimos 20 min,
+ *   ignora cualquier ping residual pasivo en `X`.
+ * - `quick_drive_modal` con origen explícito pasa `checkLastLocation: false` al RPC atómico para permitir retornos
+ *   legítimos `C -> B` después de `A -> B`.
  * - Distancia unificada: `store_distances` bidireccional -> OSRM (4s) -> Haversine `1.10x` -> `4.5 mi`.
- * - Inserción atómica vía `insert_mileage_trip_atomic` (`pg_advisory_xact_lock`, ventana 60 min, sin columnas generadas),
- *   erradicando condiciones de carrera de milisegundos entre pestañas.
  * @dataFlow
- * - `SupervisorAutoTracker` / `QuickDriveModal` -> `POST /api/miles/checkin` -> `lib/miles-sync-engine.ts`
- *   -> `public.insert_mileage_trip_atomic` -> JSON response.
+ * - `SupervisorAutoTracker` / `QuickDriveModal` -> `POST /api/miles/checkin` -> `supervisor_store_checkins`
+ *   + `public.insert_mileage_trip_atomic` -> JSON response.
  * @notes
- * - [2026-12-03] Blindaje integral con `lib/miles-sync-engine.ts` + `insert_mileage_trip_atomic`.
+ * - [2026-12-03] Fase 2: persistencia en `supervisor_store_checkins`, anti-bounce-back 20m, `regional_manager`,
+ *   `distance_miles`/`total_reimbursement` en `already_logged: true` y eliminación de doble consulta a `stores`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
-import { normalizeStoreName } from '@/lib/store-coordinates'
+import { isCanonicalStoreLocation, normalizeStoreName } from '@/lib/store-coordinates'
 import {
+  MILES_ALLOWED_ROLES,
+  escapeIlikePattern,
   fetchCurrentMileageRate,
   formatLaTime12h,
   insertMileageTripAtomic,
+  isMilesAdminRole,
+  isOfficialCatalogLocationName,
+  loadDistanceMatrixCache,
   loadStoreCatalogContext,
   normalizeMilesMailbox,
-  parseNumericId,
+  recordSupervisorStoreCheckin,
+  resolveAuthorizedSupervisorIdentity,
   resolveCanonicalDistance,
   resolveLastKnownLocationToday,
   resolveStoreIdFromLocation,
@@ -39,18 +48,19 @@ import {
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
+const BOUNCE_BACK_WINDOW_MS = 20 * 60_000
+
 export async function POST(req: NextRequest) {
   const auth = await verifyStaffAuth(req, {
-    allowedRoles: ['admin', 'administrador', 'supervisor'],
-    allowCron: true,
+    allowedRoles: MILES_ALLOWED_ROLES,
+    allowCron: false,
   })
-  if (!auth.authorized) return auth.response!
+  if (!auth.authorized || !auth.user) return auth.response!
 
   try {
     const body = await req.json().catch(() => ({}))
     const supabase = supabaseAdmin
-    const userRole = String(auth.user?.role || auth.user?.user_role || '').toLowerCase()
-    const isAdminOrCron = !auth.user || userRole === 'admin' || userRole === 'administrador'
+    const isAdmin = isMilesAdminRole(auth.user)
 
     const {
       supervisor_id: rawSupervisorId,
@@ -61,95 +71,135 @@ export async function POST(req: NextRequest) {
       previous_store_date,
       auto_create_trip = false,
       source = 'gps_auto',
+      latitude = null,
+      longitude = null,
     } = body
 
-    let supervisor_id = !isAdminOrCron && auth.user?.id ? String(auth.user.id) : rawSupervisorId
-    let supervisor_name = rawSupervisorName
-    let supervisor_email = rawSupervisorEmail
+    let supervisor_id = rawSupervisorId ? String(rawSupervisorId).trim() : ''
+    let supervisor_name = rawSupervisorName ? String(rawSupervisorName).trim() : ''
+    let supervisor_email = rawSupervisorEmail ? normalizeMilesMailbox(rawSupervisorEmail) : ''
 
-    // Blindaje anti-suplantación: para no-admins, resolver identidad autoritativa desde public.users
-    if (!isAdminOrCron && auth.user) {
-      const numericAuthId = parseNumericId(auth.user.id)
-      if (numericAuthId) {
-        const { data: authUserRow } = await supabase
-          .from('users')
-          .select('full_name, email')
-          .eq('id', numericAuthId)
-          .maybeSingle()
-        supervisor_name =
-          authUserRow?.full_name ||
-          (auth.user.user_metadata?.full_name ? String(auth.user.user_metadata.full_name) : '') ||
-          auth.user.email ||
-          rawSupervisorName
-        supervisor_email =
-          normalizeMilesMailbox(authUserRow?.email || auth.user.email || rawSupervisorEmail) ||
-          rawSupervisorEmail
-      } else {
-        supervisor_name =
-          (auth.user.user_metadata?.full_name ? String(auth.user.user_metadata.full_name) : '') ||
-          auth.user.email ||
-          rawSupervisorName
-        supervisor_email =
-          normalizeMilesMailbox(auth.user.email || rawSupervisorEmail) || rawSupervisorEmail
-      }
-    } else if (supervisor_email) {
-      supervisor_email = normalizeMilesMailbox(supervisor_email) || supervisor_email
+    // Blindaje anti-suplantación: para no-admins, identidad autoritativa estrictamente desde public.users
+    if (!isAdmin) {
+      const ident = await resolveAuthorizedSupervisorIdentity(supabase, auth.user)
+      supervisor_id = ident.uid
+      supervisor_name = ident.fullName || ident.email || supervisor_name
+      supervisor_email = ident.email || supervisor_email
     }
 
-    if (!supervisor_name || !store_name) {
+    const rawStoreName = String(store_name || '').trim()
+    if (!supervisor_name || !rawStoreName) {
       return NextResponse.json(
         { error: 'supervisor_name and store_name are required' },
         { status: 400 }
       )
     }
 
-    // Resolver supervisor_id numérico si vino vacío
-    let finalSupervisorId =
-      supervisor_id !== undefined && supervisor_id !== null ? String(supervisor_id).trim() : ''
+    if (!isOfficialCatalogLocationName(rawStoreName) || !isCanonicalStoreLocation(rawStoreName)) {
+      return NextResponse.json(
+        {
+          error:
+            'Sucursal no autorizada para check-in GPS. Solo se permiten las 15 sucursales oficiales y Bodega Central.',
+        },
+        { status: 400 }
+      )
+    }
+
+    // Resolver supervisor_id numérico si vino vacío (solo posible en llamadas admin)
+    let finalSupervisorId = supervisor_id
     if (!finalSupervisorId && supervisor_email) {
-      const { data: byEmail } = await supabase
+      const { data: byEmail, error: emailErr } = await supabase
         .from('users')
         .select('id')
-        .ilike('email', String(supervisor_email).trim())
+        .ilike('email', escapeIlikePattern(supervisor_email))
         .limit(1)
+      if (emailErr) throw new Error(emailErr.message)
       if (byEmail?.[0]?.id) finalSupervisorId = String(byEmail[0].id)
     }
     if (!finalSupervisorId && supervisor_name) {
-      const { data: byName } = await supabase
+      const { data: byName, error: nameErr } = await supabase
         .from('users')
-        .select('id, email')
-        .ilike('full_name', `%${String(supervisor_name).trim()}%`)
+        .select('id, email, google_email_connected')
+        .ilike('full_name', `%${escapeIlikePattern(supervisor_name)}%`)
         .limit(1)
+      if (nameErr) throw new Error(nameErr.message)
       if (byName?.[0]?.id) {
         finalSupervisorId = String(byName[0].id)
-        if (!supervisor_email && byName[0].email) {
-          supervisor_email = normalizeMilesMailbox(byName[0].email)
+        if (!supervisor_email) {
+          supervisor_email = normalizeMilesMailbox(
+            byName[0].google_email_connected || byName[0].email
+          )
         }
       }
     }
 
-    const currentStore = normalizeStoreName(store_name)
+    const currentStore = normalizeStoreName(rawStoreName)
     const targetDate = getCaliforniaBusinessDate()
-    const isQuickDrive = source === 'quick_drive_modal'
+    const cleanSource = String(source || 'gps_auto').trim() || 'gps_auto'
+    const isQuickDrive = cleanSource === 'quick_drive_modal'
 
-    // 1. Cargar tarifa vigente, catálogo de tiendas y última ubicación real en DB hoy (concurrencia = 3)
-    const [ratePerMile, catalog, lastKnown] = await Promise.all([
+    // 1. Cargar tarifa, catálogo y matriz una sola vez (concurrencia = 3), luego `lastKnown` reusando `catalog`
+    const [ratePerMile, catalog, matrixCache] = await Promise.all([
       fetchCurrentMileageRate(supabase),
       loadStoreCatalogContext(supabase),
-      resolveLastKnownLocationToday(supabase, {
-        supervisorId: finalSupervisorId || null,
-        supervisorName: supervisor_name,
-        businessDate: targetDate,
-      }),
+      loadDistanceMatrixCache(supabase),
     ])
 
-    // 2. Autoridad DB PRIMERO: para GPS pasivo / toast de arribo, si DB ya ubica al supervisor
-    //    en `currentStore`, ignorar `previous_store_name` obsoleto de otra pestaña (erradica triple cobro!)
+    const lastKnown = await resolveLastKnownLocationToday(supabase, {
+      supervisorId: finalSupervisorId || null,
+      supervisorName: supervisor_name,
+      businessDate: targetDate,
+      catalog,
+    })
+
+    const resolvedDestStoreId = resolveStoreIdFromLocation(currentStore, catalog.storeNameToId)
+
+    // 2. Guardia Anti-Rebote GPS (*anti-bounce-back*): si el supervisor acaba de iniciar un `quick_drive_modal`
+    //    saliendo de `currentStore` en los últimos 20 min, ignorar pings pasivos residuales en el origen!
     if (
       !isQuickDrive &&
       lastKnown &&
-      normalizeStoreName(lastKnown.location).toLowerCase() === currentStore.toLowerCase()
+      lastKnown.source === 'trip' &&
+      lastKnown.purposeNotes?.includes('quick_drive_modal') &&
+      lastKnown.originName &&
+      normalizeStoreName(lastKnown.originName).toLowerCase() === currentStore.toLowerCase()
     ) {
+      const lastTripTs = Date.parse(lastKnown.createdAt)
+      if (Number.isFinite(lastTripTs) && Date.now() - lastTripTs <= BOUNCE_BACK_WINDOW_MS) {
+        return NextResponse.json({
+          success: true,
+          presence_confirmed: true,
+          bounce_back_ignored: true,
+          current_store: currentStore,
+          has_pending_transition: false,
+          trip_id: lastKnown.tripId ?? null,
+          message: `Ping residual en origen ${currentStore} ignorado tras QuickDrive reciente.`,
+        })
+      }
+    }
+
+    // 3. Persistir presencia física del supervisor en `supervisor_store_checkins` (después de leer `lastKnown`)
+    if (finalSupervisorId) {
+      await recordSupervisorStoreCheckin(supabase, {
+        supervisorId: finalSupervisorId,
+        supervisorName: supervisor_name,
+        supervisorEmail: supervisor_email || null,
+        businessDate: targetDate,
+        storeId: resolvedDestStoreId,
+        storeName: currentStore,
+        source: cleanSource,
+        latitude,
+        longitude,
+      })
+    }
+
+    // 4. Autoridad DB PRIMERO: para GPS pasivo, si DB ya ubica al supervisor en `currentStore`, confirmar sin duplicar
+    const lastKnownComparable =
+      lastKnown && (!lastKnown.locationType || lastKnown.locationType === 'store')
+        ? normalizeStoreName(lastKnown.location).toLowerCase()
+        : String(lastKnown?.location || '').trim().toLowerCase()
+
+    if (!isQuickDrive && lastKnown && lastKnownComparable === currentStore.toLowerCase()) {
       return NextResponse.json({
         success: true,
         presence_confirmed: true,
@@ -161,40 +211,42 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    // 3. Determinar origen real del tramo
+    // 5. Determinar origen real del tramo
     let originName = ''
+    let originType = 'store'
     let originStoreId: string | null = null
+    let hasExplicitQuickDriveOrigin = false
 
     if (isQuickDrive) {
-      // QuickDrive: respetar el origen seleccionado explícitamente por el supervisor en el modal
-      if (previous_store_name && (!previous_store_date || previous_store_date === targetDate)) {
-        originName = normalizeStoreName(previous_store_name)
+      if (
+        previous_store_name &&
+        (!previous_store_date || previous_store_date === targetDate) &&
+        isOfficialCatalogLocationName(String(previous_store_name)) &&
+        isCanonicalStoreLocation(String(previous_store_name))
+      ) {
+        originName = normalizeStoreName(String(previous_store_name))
+        originType = 'store'
+        hasExplicitQuickDriveOrigin = true
       }
       if ((!originName || originName.toLowerCase() === currentStore.toLowerCase()) && lastKnown) {
-        if (lastKnown.location.toLowerCase() !== currentStore.toLowerCase()) {
+        if (lastKnownComparable !== currentStore.toLowerCase()) {
           originName = lastKnown.location
+          originType = lastKnown.locationType || 'store'
           originStoreId = lastKnown.storeId
+          hasExplicitQuickDriveOrigin = false
         }
       }
     } else {
-      // GPS pasivo / toast: DB `lastKnown` tiene prioridad autoritativa; `previous_store_name`
-      // solo aplica si hoy todavía no existe ningún viaje ni inspección en DB (ej. 1ª tienda sin inspección previa)
-      if (lastKnown && lastKnown.location.toLowerCase() !== currentStore.toLowerCase()) {
+      // GPS pasivo: DB `lastKnown` (trips + inspections + supervisor_store_checkins) es la ÚNICA autoridad.
+      // JAMÁS confiar en `previous_store_name` del cliente para evitar falsificación del commute IRS!
+      if (lastKnown && lastKnownComparable !== currentStore.toLowerCase()) {
         originName = lastKnown.location
+        originType = lastKnown.locationType || 'store'
         originStoreId = lastKnown.storeId
-      } else if (
-        !lastKnown &&
-        previous_store_name &&
-        (!previous_store_date || previous_store_date === targetDate)
-      ) {
-        const candidateOrigin = normalizeStoreName(previous_store_name)
-        if (candidateOrigin && candidateOrigin.toLowerCase() !== currentStore.toLowerCase()) {
-          originName = candidateOrigin
-        }
       }
     }
 
-    // Primera parada del día (Casa -> Tienda #1) o misma tienda: confirmar presencia sin crear viaje
+    // Primera parada del día (Casa -> Tienda #1 / Bodega) o misma tienda: confirmar presencia sin crear viaje
     if (!originName || originName.toLowerCase() === currentStore.toLowerCase()) {
       return NextResponse.json({
         success: true,
@@ -208,19 +260,22 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    // 4. Calcular distancia oficial unificada (store_distances bidireccional -> OSRM -> Haversine 1.10x -> 4.5)
-    const distRes = await resolveCanonicalDistance(supabase, originName, currentStore, { catalog })
+    // 6. Calcular distancia oficial unificada (store_distances bidireccional -> OSRM -> Haversine 1.10x -> 4.5)
+    const distRes = await resolveCanonicalDistance(supabase, originName, currentStore, {
+      catalog,
+      matrixCache,
+    })
     const distanceMiles = distRes.distanceMiles
     const mileageValue = parseFloat((distanceMiles * ratePerMile).toFixed(2))
     const totalReimbursement = mileageValue
     const startTime = formatLaTime12h(new Date())
 
     const resolvedOriginStoreId =
-      originStoreId || resolveStoreIdFromLocation(originName, catalog.storeNameToId)
-    const resolvedDestStoreId = resolveStoreIdFromLocation(currentStore, catalog.storeNameToId)
+      originType === 'store'
+        ? originStoreId || resolveStoreIdFromLocation(originName, catalog.storeNameToId)
+        : null
 
-    // 5. Si `auto_create_trip` es true, insertar atómicamente vía `insert_mileage_trip_atomic`
-    //    (con `pg_advisory_xact_lock` + ventana 60 min + check última ubicación -> 0 carreras de ms!)
+    // 7. Si `auto_create_trip` es true, insertar atómicamente vía `insert_mileage_trip_atomic`
     if (auto_create_trip) {
       const atomic = await insertMileageTripAtomic(supabase, {
         supervisorId: finalSupervisorId || supervisor_name || '0',
@@ -228,7 +283,7 @@ export async function POST(req: NextRequest) {
         supervisorEmail: supervisor_email || 'supervisor@tacosgavilan.com',
         tripDate: targetDate,
         startTime,
-        originType: 'store',
+        originType,
         originStoreId: resolvedOriginStoreId,
         originName,
         destinationType: 'store',
@@ -236,13 +291,14 @@ export async function POST(req: NextRequest) {
         destinationName: currentStore,
         isRoundTrip: false,
         purpose: 'Business',
-        purposeNotes: `Auto-detectado por presencia GPS (${source})`,
+        purposeNotes: `Auto-detectado por presencia GPS (${cleanSource})`,
         distanceMiles,
         ratePerMile,
         parkingAmount: 0,
         tollsAmount: 0,
         status: 'pending',
-        checkLastLocation: true,
+        // QuickDrive con origen explícito (o arribo tras check-in/inspección intermedia) pasa checkLastLocation=false
+        checkLastLocation: !(isQuickDrive && hasExplicitQuickDriveOrigin) && lastKnown?.source === 'trip',
         dedupWindowMinutes: 60,
       })
 
@@ -258,6 +314,11 @@ export async function POST(req: NextRequest) {
           success: true,
           presence_confirmed: true,
           current_store: currentStore,
+          origin_name: originName,
+          destination_name: currentStore,
+          distance_miles: distanceMiles,
+          rate_per_mile: ratePerMile,
+          total_reimbursement: totalReimbursement,
           has_pending_transition: false,
           already_logged: true,
           already_at_destination: atomic.reason === 'already_at_destination',
@@ -294,32 +355,45 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    // 6. Modo sugerencia (auto_create_trip = false): verificar duplicado reciente en 60 min antes de mostrar toast
+    // 8. Modo sugerencia (auto_create_trip = false): verificar duplicado reciente en 60 min (excluyendo rechazados)
     const sixtyMinsAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
     let dupQuery = supabase
       .from('supervisor_mileage_trips')
-      .select('id')
+      .select('id, distance_miles, total_reimbursement')
       .eq('trip_date', targetDate)
-      .eq('origin_name', originName)
-      .eq('destination_name', currentStore)
+      .neq('status', 'rejected')
+      .ilike('origin_name', escapeIlikePattern(originName))
+      .ilike('destination_name', escapeIlikePattern(currentStore))
       .gte('created_at', sixtyMinsAgo)
       .limit(1)
 
     if (finalSupervisorId) {
       dupQuery = dupQuery.eq('supervisor_id', finalSupervisorId)
     } else {
-      dupQuery = dupQuery.ilike('supervisor_name', `%${supervisor_name}%`)
+      dupQuery = dupQuery.ilike('supervisor_name', `%${escapeIlikePattern(supervisor_name)}%`)
     }
 
-    const { data: recentDuplicates } = await dupQuery
+    const { data: recentDuplicates, error: dupErr } = await dupQuery
+    if (dupErr) {
+      throw new Error(`Error verificando duplicados recientes: ${dupErr.message}`)
+    }
+
     if (recentDuplicates && recentDuplicates.length > 0) {
+      const existing = recentDuplicates[0]
+      const existingMiles = Number(existing.distance_miles) || distanceMiles
+      const existingTotal = Number(existing.total_reimbursement) || totalReimbursement
       return NextResponse.json({
         success: true,
         presence_confirmed: true,
         current_store: currentStore,
+        origin_name: originName,
+        destination_name: currentStore,
+        distance_miles: existingMiles,
+        rate_per_mile: ratePerMile,
+        total_reimbursement: existingTotal,
         has_pending_transition: false,
         already_logged: true,
-        trip_id: recentDuplicates[0].id,
+        trip_id: existing.id,
         message: `El recorrido ${originName} → ${currentStore} ya fue registrado recientemente para ${supervisor_name || 'este supervisor'}.`,
       })
     }
@@ -336,6 +410,7 @@ export async function POST(req: NextRequest) {
       message: `Traslado detectado: ${originName} → ${currentStore} (${distanceMiles} mi • $${totalReimbursement.toFixed(2)} USD)`,
     })
   } catch (err: any) {
+    console.error('Error in POST /api/miles/checkin:', err)
     return NextResponse.json(
       { error: err.message || 'Error en checkin de supervisor' },
       { status: 500 }

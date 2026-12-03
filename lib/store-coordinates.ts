@@ -230,16 +230,43 @@ export const CANONICAL_STORES_SORTED: ReadonlyArray<StoreLocation> = sortStoresA
 )
 
 /**
- * Calcula la distancia en línea recta en millas (Haversine Formula)
+ * Valida que una ubicación no corresponda a ubicaciones prohibidas / no autorizadas
+ * (ej. "Oficina Corporativa" / "Corporate Office").
+ */
+export function isOfficialCatalogLocationName(name: string): boolean {
+  const clean = String(name || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+  if (!clean) return false
+  return (
+    !clean.includes('corporativa') &&
+    !clean.includes('corporate office') &&
+    !clean.includes('oficina central')
+  )
+}
+
+/**
+ * Calcula la distancia en línea recta en millas (Haversine Formula), blindada contra `NaN`.
  */
 export function haversineDistanceMiles(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  if (
+    !Number.isFinite(lat1) ||
+    !Number.isFinite(lon1) ||
+    !Number.isFinite(lat2) ||
+    !Number.isFinite(lon2)
+  ) {
+    return 0
+  }
   const R = 3958.8 // Radio de la Tierra en millas
   const dLat = ((lat2 - lat1) * Math.PI) / 180
   const dLon = ((lon2 - lon1) * Math.PI) / 180
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2)
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+  const clampedA = Math.min(1, Math.max(0, a))
+  const c = 2 * Math.atan2(Math.sqrt(clampedA), Math.sqrt(1 - clampedA))
   return R * c
 }
 
@@ -249,43 +276,108 @@ export function haversineDistanceMiles(lat1: number, lon1: number, lat2: number,
 export function findClosestStore(
   latitude: number,
   longitude: number,
-  customCoords?: Record<string, { lat: number; lng: number }>
+  customCoords?: Record<string, { lat: number; lng: number; address?: string }>
 ): { name: string; distanceMiles: number; fullAddress: string } | null {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
   const coordsMap = customCoords || CANONICAL_STORE_COORDINATES
   let closestName = ''
+  let closestCustomAddress = ''
   let minDistance = Infinity
 
   for (const [name, loc] of Object.entries(coordsMap)) {
-    if (loc.lat && loc.lng) {
+    if (!isOfficialCatalogLocationName(name)) continue
+    if (
+      loc &&
+      Number.isFinite(loc.lat) &&
+      Number.isFinite(loc.lng) &&
+      (loc.lat !== 0 || loc.lng !== 0)
+    ) {
       const dist = haversineDistanceMiles(latitude, longitude, loc.lat, loc.lng)
       if (dist < minDistance) {
         minDistance = dist
         closestName = name
+        closestCustomAddress = typeof (loc as any).address === 'string' ? (loc as any).address : ''
       }
     }
   }
 
   if (!closestName) return null
 
-  const loc = CANONICAL_STORE_COORDINATES[closestName]
+  const normalizedName = normalizeStoreName(closestName)
+  const loc =
+    CANONICAL_STORE_COORDINATES[closestName] || CANONICAL_STORE_COORDINATES[normalizedName]
+  const canonicalName = loc ? (loc.isWarehouse ? 'Bodega Central (Warehouse - 5182 Malabar St, Vernon)' : loc.name) : closestName
   const fullAddress = loc
     ? `${loc.address}, ${loc.city}, ${loc.state} ${loc.zip_code}`
-    : closestName
+    : closestCustomAddress || canonicalName
 
   return {
-    name: closestName,
+    name: canonicalName,
     distanceMiles: parseFloat(minDistance.toFixed(2)),
     fullAddress
   }
 }
 
+const LEGACY_AND_ALIAS_STORE_MAP: Readonly<Record<string, string>> = {
+  // LA Broadway (#5)
+  'broadway': 'Tacos Gavilan LA Broadway',
+  'la broadway': 'Tacos Gavilan LA Broadway',
+  'l a broadway': 'Tacos Gavilan LA Broadway',
+  'l.a. broadway': 'Tacos Gavilan LA Broadway',
+  'l. a. broadway': 'Tacos Gavilan LA Broadway',
+  'vernon y broadway': 'Tacos Gavilan LA Broadway',
+  'vernon & broadway': 'Tacos Gavilan LA Broadway',
+  'los angeles (vernon y broadway)': 'Tacos Gavilan LA Broadway',
+  'los angeles (vernon & broadway)': 'Tacos Gavilan LA Broadway',
+  // LA Central (#6)
+  'central': 'Tacos Gavilan LA Central',
+  'la central': 'Tacos Gavilan LA Central',
+  'l a central': 'Tacos Gavilan LA Central',
+  'l.a. central': 'Tacos Gavilan LA Central',
+  'l. a. central': 'Tacos Gavilan LA Central',
+  'central y washington': 'Tacos Gavilan LA Central',
+  'central & washington': 'Tacos Gavilan LA Central',
+  'los angeles (central y washington)': 'Tacos Gavilan LA Central',
+  'los angeles (central & washington)': 'Tacos Gavilan LA Central',
+  // Slauson (#7)
+  'slauson': 'Tacos Gavilan Slauson',
+  'la slauson': 'Tacos Gavilan Slauson',
+  'l a slauson': 'Tacos Gavilan Slauson',
+  'l.a. slauson': 'Tacos Gavilan Slauson',
+  'l. a. slauson': 'Tacos Gavilan Slauson',
+  'slauson y broadway': 'Tacos Gavilan Slauson',
+  'slauson & broadway': 'Tacos Gavilan Slauson',
+  'los angeles (slauson y broadway)': 'Tacos Gavilan Slauson',
+  'los angeles (slauson & broadway)': 'Tacos Gavilan Slauson',
+  // Multi-word aliases & codes
+  'hp': 'Tacos Gavilan Huntington Park',
+  'hpark': 'Tacos Gavilan Huntington Park',
+  'h. park': 'Tacos Gavilan Huntington Park',
+  'huntington park': 'Tacos Gavilan Huntington Park',
+  'wcovina': 'Tacos Gavilan West Covina',
+  'w covina': 'Tacos Gavilan West Covina',
+  'w. covina': 'Tacos Gavilan West Covina',
+  'west covina': 'Tacos Gavilan West Covina',
+  'southgate': 'Tacos Gavilan South Gate',
+  'south gate': 'Tacos Gavilan South Gate',
+  'santaana': 'Tacos Gavilan Santa Ana',
+  'santa ana': 'Tacos Gavilan Santa Ana',
+  'lapuente': 'Tacos Gavilan La Puente',
+  'la puente': 'Tacos Gavilan La Puente',
+}
+
 /**
- * Normaliza el nombre de una tienda a su versión completa oficial de forma insensible a mayúsculas, acentos y prefijos `#<num>`
+ * Normaliza el nombre de una tienda a su versión completa oficial de forma insensible a mayúsculas,
+ * acentos, prefijos `#<num>`, sufijos legados `* Gavilan`, abreviaturas `L.A.` y nombres de cara al cliente.
  */
 export function normalizeStoreName(name: string): string {
   if (!name) return ''
-  const clean = name.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  const clean = name.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ')
   const lower = clean.toLowerCase()
+
+  if (!isOfficialCatalogLocationName(clean)) {
+    return clean
+  }
 
   if (
     lower.includes('bodega') ||
@@ -295,19 +387,42 @@ export function normalizeStoreName(name: string): string {
     return 'Bodega Central (Warehouse - 5182 Malabar St, Vernon)'
   }
 
-  const cleanDisplay = formatStoreDisplayName(name)
+  // Strip legacy trailing "Gavilan" / "Tacos Gavilan" / "Tacos El Gavilan" (e.g. "Central Gavilan", "L. A. Broadway Gavilan")
+  const strippedLegacy = clean
+    .replace(/\s+(?:tacos\s+)?(?:el\s+)?gavilan$/i, '')
+    .trim()
+
+  const cleanDisplay = formatStoreDisplayName(strippedLegacy || name)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
     .toLowerCase()
+    .trim()
+
+  const strippedLower = strippedLegacy.toLowerCase()
+  const dottedNormalized = cleanDisplay.replace(/\bl\.\s*a\.?\s+/gi, 'la ').replace(/\s+/g, ' ').trim()
+
+  // Direct alias / customer-facing LA store mapping
+  const aliasHit =
+    LEGACY_AND_ALIAS_STORE_MAP[lower] ||
+    LEGACY_AND_ALIAS_STORE_MAP[strippedLower] ||
+    LEGACY_AND_ALIAS_STORE_MAP[cleanDisplay] ||
+    LEGACY_AND_ALIAS_STORE_MAP[dottedNormalized]
+  if (aliasHit) {
+    return aliasHit
+  }
 
   // Match against known canonical stores
   for (const [fullName, loc] of Object.entries(CANONICAL_STORE_COORDINATES)) {
+    if (fullName === 'Bodega Central') continue
     const locClean = loc.shortName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     const fullClean = fullName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     if (
       lower === locClean ||
       lower === fullClean ||
       lower === `tacos gavilan ${locClean}` ||
+      strippedLower === locClean ||
+      dottedNormalized === locClean ||
       (cleanDisplay && (cleanDisplay === locClean || `tacos gavilan ${cleanDisplay}` === fullClean))
     ) {
       return fullName
@@ -315,6 +430,16 @@ export function normalizeStoreName(name: string): string {
   }
 
   // Fallback: strip any legacy "Tacos El Gavilan" or "#<num>" prefix and attach official brand prefix
-  const withoutPrefix = formatStoreDisplayName(clean)
+  const withoutPrefix = formatStoreDisplayName(strippedLegacy || clean)
   return withoutPrefix ? `Tacos Gavilan ${withoutPrefix}` : clean
+}
+
+/**
+ * Verifica si un nombre de ubicación corresponde estrictamente a una de las 16 ubicaciones oficiales
+ * de Tacos Gavilan (15 sucursales activas + Bodega Central Vernon).
+ */
+export function isCanonicalStoreLocation(name: string): boolean {
+  if (!isOfficialCatalogLocationName(name)) return false
+  const norm = normalizeStoreName(name)
+  return Boolean(norm && CANONICAL_STORE_COORDINATES[norm])
 }

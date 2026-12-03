@@ -26,10 +26,12 @@
  */
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react'
+import Link from 'next/link'
 import {
   AlertCircle,
   Award,
   Camera,
+  Car,
   Check,
   CheckCircle,
   CheckCircle2,
@@ -71,6 +73,7 @@ import {
   formatInspectionDate,
   formatInspectionTime12h,
   getInspectionScoreStyles,
+  getLABusinessDateISO,
   isAnswerNA,
   normalizeInspectionRole,
   parseRawAnswers,
@@ -909,6 +912,15 @@ export default function ChecklistReviewModal({
     activeRecord.checklist_date || activeRecord.inspection_date || activeRecord.created_at,
     lang
   )
+  const milesDayDate = (() => {
+    const raw = activeRecord.inspection_date || activeRecord.checklist_date || activeRecord.created_at
+    if (!raw) return null
+    const s = String(raw).trim()
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10)
+    return getLABusinessDateISO(s)
+  })()
+  const canViewMilesLog =
+    isSupervisor && ['admin', 'supervisor', 'regional_manager'].includes(normalizedRole) && Boolean(milesDayDate)
   const durationDisplay =
     activeRecord.duration || calculateInspectionDuration(activeRecord.start_time, activeRecord.end_time)
 
@@ -1088,15 +1100,27 @@ export default function ChecklistReviewModal({
 
             {/* VISIT METADATA CARD */}
             <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wide">
                   {t('inspections.review.details')}
                 </h2>
-                {loadingDetail && (
-                  <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                    <Loader2 size={13} className="animate-spin text-red-600" />
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {canViewMilesLog && milesDayDate && (
+                    <Link
+                      href={`/miles?date=${encodeURIComponent(milesDayDate)}`}
+                      onClick={onClose}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors print:hidden"
+                    >
+                      <Car size={13} className="text-red-600 dark:text-red-400 shrink-0" />
+                      <span>{t('inspections.miles_view_day_log')}</span>
+                    </Link>
+                  )}
+                  {loadingDetail && (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <Loader2 size={13} className="animate-spin text-red-600" />
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">

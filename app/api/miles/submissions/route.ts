@@ -2,25 +2,28 @@
  * @module api/miles/submissions/route
  * @description API endpoint to fetch the audited history log of HR payroll submissions.
  * @businessRules
- * - Returns historical batches sent to HR with date, sender, recipient, supervisor counts, miles, and total reimbursement.
- * - Ordered by created_at descending (most recent first).
- * @dataFlow Client GET request -> Supabase ('mileage_hr_submissions') -> Response JSON.
+ * - Acceso autorizado: `admin`, `administrador`, `supervisor`, `regional_manager` (`allowCron: false`).
+ * - Solo administradores reciben el historial corporativo de envíos a RRHH; no-admins reciben lista vacía.
+ * - Ordered by `created_at` descending (most recent first, limit 200, proyección escalar explícita).
+ * @dataFlow Client GET request -> `verifyStaffAuth` -> Supabase (`mileage_hr_submissions`) -> Response JSON.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
+import { MILES_ALLOWED_ROLES, isMilesAdminRole, normalizeMilesMailbox } from '@/lib/miles-sync-engine'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
-export async function GET(req: NextRequest) {
-  const auth = await verifyStaffAuth(req, { allowedRoles: ['admin', 'supervisor'], allowCron: true })
-  if (!auth.authorized) return auth.response!
+const SUBMISSION_COLUMNS =
+  'id, period_start, period_end, submitted_by_id, sender_email, sender_name, recipient_email, total_supervisors, total_miles, total_reimbursement, email_status, created_at'
 
-  const userRole = String(auth.user?.role || auth.user?.user_role || '').toLowerCase()
-  const isAdminOrCron = !auth.user || userRole === 'admin' || userRole === 'administrador'
-  if (!isAdminOrCron) {
+export async function GET(req: NextRequest) {
+  const auth = await verifyStaffAuth(req, { allowedRoles: MILES_ALLOWED_ROLES, allowCron: false })
+  if (!auth.authorized || !auth.user) return auth.response!
+
+  if (!isMilesAdminRole(auth.user)) {
     return NextResponse.json({ success: true, submissions: [] })
   }
 
@@ -29,7 +32,7 @@ export async function GET(req: NextRequest) {
 
     const { data: submissions, error } = await supabase
       .from('mileage_hr_submissions')
-      .select('id, period_start, period_end, submitted_by_id, sender_email, sender_name, recipient_email, total_supervisors, total_miles, total_reimbursement, email_status, created_at')
+      .select(SUBMISSION_COLUMNS)
       .order('created_at', { ascending: false })
       .limit(200)
 
@@ -38,7 +41,13 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: error.message, submissions: [] }, { status: 500 })
     }
 
-    return NextResponse.json({ success: true, submissions: submissions || [] })
+    const normalizedSubmissions = (submissions || []).map((sub: any) => ({
+      ...sub,
+      sender_email: normalizeMilesMailbox(sub.sender_email) || sub.sender_email || '',
+      recipient_email: normalizeMilesMailbox(sub.recipient_email) || sub.recipient_email || '',
+    }))
+
+    return NextResponse.json({ success: true, submissions: normalizedSubmissions })
   } catch (err: any) {
     console.error('Error in GET /api/miles/submissions:', err)
     return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 })

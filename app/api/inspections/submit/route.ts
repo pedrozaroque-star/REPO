@@ -18,11 +18,13 @@
  *     `reviso_admin = 'Auto-aprobado (Sin hallazgos)'`; de lo contrario `'pendiente'` + `'action_required'`.
  *   * Side-effects ejecutados con `await` antes de responder: campanas internas a managers activos,
  *     correo vía Gmail del supervisor (`preferredUserId: inspector_id` + `replyTo` con respaldo
- *     `noreply@tacosgavilan.com`) y sincronización automática MilesIQ.
+ *     `noreply@tacosgavilan.com`) y sincronización automática MilesIQ (exclusivamente para roles
+ *     `supervisor` y `regional_manager`, enviando `referenceCreatedAt` y GPS verificado).
  * - **Edición (`PUT`)**:
  *   * `admin` NO requiere GPS al editar; `supervisor` solo puede editar sus propias inspecciones.
  *   * Preserva `inspector_id`, `supervisor_name`, `inspection_date`, `start_time`, `end_time`, `duration` y `shift`
- *     originales; jamás resucita fotos eliminadas; no re-dispara spam de "Nueva Inspección" ni MilesIQ.
+ *     originales; jamás resucita fotos eliminadas; no re-dispara spam de "Nueva Inspección".
+ *   * Si cambia `store_id`, concilia de forma segura (no bloqueante) los viajes `pending` vinculados en MilesIQ.
  *
  * @dataFlow
  * - `InspectionForm` -> `POST/PUT /api/inspections/submit` -> `verifyStaffAuth` -> validación GPS +
@@ -33,6 +35,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import { reconcileInspectionMutationInMilesIQ } from '@/lib/miles-sync-engine'
 import {
   INSPECTION_ALLOWED_SUBMIT_ROLES,
   INSPECTION_MAX_GPS_METERS,
@@ -400,15 +403,34 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 9c. Sincronización MilesIQ en servidor (no bloquea el éxito de la inspección)
-    sideEffects.mileage = await autoSyncInspectionMileage({
-      supervisorId: userScope.userId,
-      supervisorName: inspectorName,
-      supervisorEmail: inspectorEmail,
-      targetStoreId: store.id,
-      businessDate: laCtx.businessDate,
-      currentInspectionId: savedId,
-    })
+    // 9c. Sincronización MilesIQ en servidor (solo supervisor / regional_manager; admin excluido para no generar millas accidentales)
+    if (userScope.isSupervisor || userScope.isRegionalManager) {
+      const parsedGpsLat = typeof gpsLat === 'number' ? gpsLat : Number(gpsLat)
+      const parsedGpsLng = typeof gpsLng === 'number' ? gpsLng : Number(gpsLng)
+      const verifiedLat = Number.isFinite(parsedGpsLat) ? parsedGpsLat : null
+      const verifiedLng = Number.isFinite(parsedGpsLng) ? parsedGpsLng : null
+
+      try {
+        sideEffects.mileage = await autoSyncInspectionMileage({
+          supervisorId: userScope.userId,
+          supervisorName: inspectorName,
+          supervisorEmail: inspectorEmail,
+          targetStoreId: store.id,
+          businessDate: laCtx.businessDate,
+          currentInspectionId: savedId,
+          referenceCreatedAt: saved.created_at || null,
+          latitude: verifiedLat,
+          longitude: verifiedLng,
+        })
+      } catch (e: any) {
+        console.warn('⚠️ [POST /api/inspections/submit] MilesIQ auto-sync error:', e?.message || e)
+        sideEffects.mileage = {
+          created: false,
+          reason: 'error',
+          message: e?.message || 'Error sincronizando MilesIQ',
+        }
+      }
+    }
 
     return NextResponse.json(
       {
@@ -586,10 +608,37 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ error: updErr.message }, { status: 500 })
     }
 
+    const updatedRow = updated as any
+    const previousStoreId = Number(existing.store_id)
+    const storeChanged = Number.isFinite(previousStoreId) && previousStoreId !== store.id
+    let mileageReconcile: { updated: number; deleted: number; warning?: string } | undefined
+
+    if (storeChanged) {
+      const previousStore = storeById.get(previousStoreId)
+      const previousStoreName =
+        previousStore?.displayName ||
+        previousStore?.name ||
+        formatStoreDisplayName(previousStoreId) ||
+        undefined
+      try {
+        mileageReconcile = await reconcileInspectionMutationInMilesIQ(supabaseAdmin, {
+          inspectionId: Number(updatedRow.id),
+          action: 'store_changed',
+          supervisorId: existing.inspector_id != null ? Number(existing.inspector_id) : undefined,
+          businessDate: updatedRow.inspection_date || existing.inspection_date || undefined,
+          previousStoreName,
+          newStoreId: store.id,
+        })
+      } catch (reconcileErr: any) {
+        console.warn('⚠️ [PUT /api/inspections/submit] MilesIQ reconcile error:', reconcileErr?.message || reconcileErr)
+      }
+    }
+
     return NextResponse.json({
       success: true,
       edited: true,
       inspection: updated,
+      ...(mileageReconcile ? { mileageReconcile } : {}),
       analysis: {
         overall_score: analysis.overall_score,
         section_scores: analysis.sectionScoresByColumn,

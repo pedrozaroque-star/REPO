@@ -2,24 +2,29 @@
  * @module components/miles/SupervisorAutoTracker
  * @description Hook y widget de detección pasiva por GPS para supervisores de campo en Tacos Gavilan.
  * @businessRules
- * - Se activa estrictamente para el rol `'supervisor'` (regla operativa corporativa).
+ * - Se activa ESTRICTAMENTE para los roles `'supervisor'` y `'regional_manager'` — JAMÁS para `'admin'` ni `'manager'`.
  * - Usa cooldown (`90s`) y lock en vuelo (`15s`) compartidos en `localStorage` para impedir envíos
  *   duplicados simultáneos entre múltiples pestañas abiertas.
- * - Monitorea la presencia física del supervisor en sucursales (radio `0.35 mi`) únicamente con la pestaña visible.
- * - Jamás sobrescribe `teg_supervisor_active_store` al recibir `trip_suggested`; solo lo persiste cuando el viaje
- *   queda realmente confirmado/guardado (auto-log, `already_logged`, `already_at_destination`, `first_visit` o `handleConfirmTrip`).
- * - Cuando el destino corresponde a una de las 15 sucursales activas (excluyendo Bodega Central `id=99`),
- *   ofrece `Iniciar inspección` -> confirma/guarda primero el viaje pendiente y luego navega a `/inspecciones/nueva?storeId=<id>`.
+ * - Respeta `document.visibilityState === 'visible'` y horario muerto (`04:15–06:59 AM America/Los_Angeles`)
+ *   con `AbortController` en desmontaje/solapamiento (`server-db-protection.md` Sección 7).
+ * - Protección anti-bounce-back GPS: ignora pings pasivos de regreso a `teg_quickdrive_origin` dentro de los
+ *   20 minutos posteriores a `teg_quickdrive_departure_ts` (evita viajes fantasma al salir del estacionamiento).
+ * - Cooldown de descarte por ruta (`30 min` en `sessionStorage`): al pulsar "Descartar" no reaparece el mismo popup.
+ * - Escucha `storage` y `teg:active-store-updated` para descartar tarjetas obsoletas si otro módulo/pestaña ya guardó el tramo.
+ * - Posicionamiento sin solapamientos con `BottomTabBar` (`env(safe-area-inset-bottom)`) ni `SupportChatWidget`.
+ * - Para las 15 sucursales operativas (excluyendo Bodega Central `id=99`), ofrece `Iniciar inspección` -> confirma
+ *   primero el viaje pendiente y navega a `/inspecciones/nueva?storeId=<id>`.
  * @dataFlow
- * - `navigator.geolocation` -> `findClosestStore` -> `POST /api/miles/checkin` (Bearer + cookie + timeout 15s)
- *   -> tarjeta interactiva + navegación segura a `/inspecciones/nueva?storeId=<id>`.
+ * - `navigator.geolocation` -> `findClosestStore` -> `POST /api/miles/checkin` (Bearer + cookie + AbortController + 15s)
+ *   -> tarjeta interactiva SM TEG + navegación segura a `/inspecciones/nueva?storeId=<id>`.
  * @notes
- * - Respeta `document.visibilityState === 'visible'` antes de ejecutar sondeos periódicos (`server-db-protection.md`).
+ * - [2026-12-03] Añadido `regional_manager`, posición segura sin choque con `BottomTabBar`/`SupportChatWidget`,
+ *   cooldown de descarte 30 min, guarda anti-bounce-back 20 min, horario muerto PT, `AbortController`, sync cross-tab e i18n 100%.
  */
 
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { motion, AnimatePresence } from 'framer-motion'
 import { AlertTriangle, Car, CheckCircle2, ClipboardCheck, X } from 'lucide-react'
@@ -35,8 +40,13 @@ import { getCaliforniaBusinessDate } from '@/lib/business-date'
 
 const LAST_CHECKIN_AT_KEY = 'teg_miles_last_checkin_at'
 const CHECKIN_LOCK_UNTIL_KEY = 'teg_miles_checkin_lock_until'
+const DISMISSED_ROUTES_SESSION_KEY = 'teg_miles_dismissed_routes_v1'
 const CHECKIN_COOLDOWN_MS = 90 * 1000
 const CHECKIN_LOCK_TTL_MS = 15 * 1000
+const DISMISS_COOLDOWN_MS = 30 * 60 * 1000
+const QUICKDRIVE_BOUNCE_GUARD_MS = 20 * 60 * 1000
+
+const ALLOWED_TRACKER_ROLES = new Set(['supervisor', 'regional_manager'])
 
 interface DetectedArrival {
   origin_name: string
@@ -51,7 +61,9 @@ function buildAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (typeof window !== 'undefined') {
     const token = window.localStorage.getItem('teg_token')
-    if (token) headers['Authorization'] = `Bearer ${token}`
+    if (token && token !== 'null' && token !== 'undefined') {
+      headers['Authorization'] = `Bearer ${token}`
+    }
   }
   return headers
 }
@@ -71,20 +83,95 @@ function resolveInspectableStoreId(storeName?: string | null): number | null {
   return null
 }
 
+/**
+ * Verifica si la hora actual en California (`America/Los_Angeles`) está en la ventana de horas muertas
+ * `04:15–06:59 AM PT` (para reducir actividad de fondo por `server-db-protection.md` Sección 7).
+ */
+function isCaliforniaDeadHours(): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date())
+    const hRaw = Number(parts.find((p) => p.type === 'hour')?.value ?? NaN)
+    const mRaw = Number(parts.find((p) => p.type === 'minute')?.value ?? NaN)
+    if (!Number.isFinite(hRaw) || !Number.isFinite(mRaw)) return false
+    const h24 = hRaw === 24 ? 0 : hRaw
+    const totalMinutes = h24 * 60 + mRaw
+    return totalMinutes >= 255 && totalMinutes <= 419 // 04:15 - 06:59 AM PT
+  } catch {
+    return false
+  }
+}
+
+function makeRouteDismissKey(origin: string, dest: string): string {
+  return `${normalizeStoreName(origin).toLowerCase()}|||${normalizeStoreName(dest).toLowerCase()}`
+}
+
+function isRouteDismissedRecently(origin: string, dest: string): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const raw = window.sessionStorage.getItem(DISMISSED_ROUTES_SESSION_KEY)
+    if (!raw) return false
+    const map = JSON.parse(raw) as Record<string, number>
+    const key = makeRouteDismissKey(origin, dest)
+    const exp = Number(map?.[key] || 0)
+    return Number.isFinite(exp) && Date.now() < exp
+  } catch {
+    return false
+  }
+}
+
+function recordRouteDismissCooldown(origin: string, dest: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    const raw = window.sessionStorage.getItem(DISMISSED_ROUTES_SESSION_KEY)
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {}
+    const now = Date.now()
+    // Prune expired entries
+    for (const k of Object.keys(map)) {
+      if (!Number.isFinite(map[k]) || map[k] <= now) delete map[k]
+    }
+    map[makeRouteDismissKey(origin, dest)] = now + DISMISS_COOLDOWN_MS
+    window.sessionStorage.setItem(DISMISSED_ROUTES_SESSION_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isQuickDriveBounceBack(currentStore: string): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const depTs = Number(window.localStorage.getItem('teg_quickdrive_departure_ts') || 0)
+    const depOrigin = window.localStorage.getItem('teg_quickdrive_origin') || ''
+    if (!Number.isFinite(depTs) || depTs <= 0 || !depOrigin) return false
+    if (Date.now() - depTs > QUICKDRIVE_BOUNCE_GUARD_MS) return false
+    return normalizeStoreName(depOrigin).toLowerCase() === normalizeStoreName(currentStore).toLowerCase()
+  } catch {
+    return false
+  }
+}
+
 function tryAcquireCrossTabCheckinSlot(): boolean {
   if (typeof window === 'undefined') return false
-  const now = Date.now()
-  const lockUntil = Number(localStorage.getItem(CHECKIN_LOCK_UNTIL_KEY) || 0)
-  if (Number.isFinite(lockUntil) && now < lockUntil) {
+  try {
+    const now = Date.now()
+    const lockUntil = Number(localStorage.getItem(CHECKIN_LOCK_UNTIL_KEY) || 0)
+    if (Number.isFinite(lockUntil) && now < lockUntil) {
+      return false
+    }
+    const lastAt = Number(localStorage.getItem(LAST_CHECKIN_AT_KEY) || 0)
+    if (Number.isFinite(lastAt) && now - lastAt < CHECKIN_COOLDOWN_MS) {
+      return false
+    }
+    localStorage.setItem(CHECKIN_LOCK_UNTIL_KEY, String(now + CHECKIN_LOCK_TTL_MS))
+    localStorage.setItem(LAST_CHECKIN_AT_KEY, String(now))
+    return true
+  } catch {
     return false
   }
-  const lastAt = Number(localStorage.getItem(LAST_CHECKIN_AT_KEY) || 0)
-  if (Number.isFinite(lastAt) && now - lastAt < CHECKIN_COOLDOWN_MS) {
-    return false
-  }
-  localStorage.setItem(CHECKIN_LOCK_UNTIL_KEY, String(now + CHECKIN_LOCK_TTL_MS))
-  localStorage.setItem(LAST_CHECKIN_AT_KEY, String(now))
-  return true
 }
 
 function releaseCrossTabCheckinLock(): void {
@@ -99,7 +186,7 @@ function releaseCrossTabCheckinLock(): void {
 export default function SupervisorAutoTracker() {
   const router = useRouter()
   const { user } = useAuth()
-  const { t, language } = useLanguage()
+  const { t } = useLanguage()
 
   const [detectedArrival, setDetectedArrival] = useState<DetectedArrival | null>(null)
   const [isSaving, setIsSaving] = useState(false)
@@ -108,109 +195,222 @@ export default function SupervisorAutoTracker() {
   const [justSaved, setJustSaved] = useState<string | null>(null)
   const [autoLogEnabled, setAutoLogEnabled] = useState(false)
 
-  // Regla estricta: únicamente rol 'supervisor'
-  const isFieldSupervisor = Boolean(user && (user.role || '').trim().toLowerCase() === 'supervisor')
+  const checkinAbortRef = useRef<AbortController | null>(null)
+  const confirmAbortRef = useRef<AbortController | null>(null)
+  const savedToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isMountedRef = useRef(true)
+
+  // Regla estricta: ÚNICAMENTE 'supervisor' y 'regional_manager' (NUNCA 'admin' ni 'manager')
+  const normalizedRole = (user?.role || '').trim().toLowerCase()
+  const isFieldSupervisor = Boolean(user && ALLOWED_TRACKER_ROLES.has(normalizedRole))
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      checkinAbortRef.current?.abort()
+      confirmAbortRef.current?.abort()
+      if (savedToastTimerRef.current) clearTimeout(savedToastTimerRef.current)
+    }
+  }, [])
 
   // Load autoLog preference
   useEffect(() => {
     if (!isFieldSupervisor) return
-    const pref = localStorage.getItem('teg_miles_auto_log_enabled')
-    if (pref === 'true') setAutoLogEnabled(true)
+    try {
+      const pref = localStorage.getItem('teg_miles_auto_log_enabled')
+      if (pref === 'true') setAutoLogEnabled(true)
+    } catch {
+      // ignore
+    }
   }, [isFieldSupervisor])
+
+  // Sync cross-tab & same-tab store updates so stale arrival popups dismiss immediately
+  useEffect(() => {
+    if (!isFieldSupervisor) return
+
+    const dismissIfDestinationAlreadyActive = (newStoreRaw?: string | null) => {
+      if (!newStoreRaw) return
+      const normNew = normalizeStoreName(newStoreRaw).toLowerCase()
+      setDetectedArrival((prev) => {
+        if (!prev) return null
+        if (normalizeStoreName(prev.destination_name).toLowerCase() === normNew) {
+          return null
+        }
+        return prev
+      })
+    }
+
+    const handleStorage = (ev: StorageEvent) => {
+      if (ev.key === 'teg_supervisor_active_store' && ev.newValue) {
+        dismissIfDestinationAlreadyActive(ev.newValue)
+      }
+    }
+
+    const handleActiveStoreCustom = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ store?: string; date?: string }>).detail
+      if (detail?.store) {
+        dismissIfDestinationAlreadyActive(detail.store)
+      }
+    }
+
+    window.addEventListener('storage', handleStorage)
+    window.addEventListener('teg:active-store-updated', handleActiveStoreCustom)
+    return () => {
+      window.removeEventListener('storage', handleStorage)
+      window.removeEventListener('teg:active-store-updated', handleActiveStoreCustom)
+    }
+  }, [isFieldSupervisor])
+
+  const showJustSavedToast = useCallback((routeLabel: string) => {
+    setJustSaved(routeLabel)
+    if (savedToastTimerRef.current) clearTimeout(savedToastTimerRef.current)
+    savedToastTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setJustSaved(null)
+    }, 5000)
+  }, [])
 
   const handleToggleAutoLog = (enabled: boolean) => {
     setAutoLogEnabled(enabled)
-    localStorage.setItem('teg_miles_auto_log_enabled', enabled ? 'true' : 'false')
+    try {
+      localStorage.setItem('teg_miles_auto_log_enabled', enabled ? 'true' : 'false')
+    } catch {
+      // ignore
+    }
   }
 
   const performLocationCheck = useCallback(async () => {
     if (!isFieldSupervisor || !user || typeof navigator === 'undefined' || !navigator.geolocation) return
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    if (isCaliforniaDeadHours()) return
 
     // Cross-tab cooldown (90s) + in-flight lock (15s) in localStorage
     if (!tryAcquireCrossTabCheckinSlot()) return
 
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
+        checkinAbortRef.current?.abort()
+        const controller = new AbortController()
+        checkinAbortRef.current = controller
+        const timeoutId = setTimeout(() => controller.abort(), 15_000)
+
         try {
           const closest = findClosestStore(pos.coords.latitude, pos.coords.longitude)
           if (!closest || !closest.name || closest.distanceMiles > 0.35) return
 
           const currentStore = normalizeStoreName(closest.name)
+
+          // Anti-bounce-back guard: ignore passive GPS back at QuickDrive origin within 20 min
+          if (isQuickDriveBounceBack(currentStore)) {
+            return
+          }
+
           const today = getCaliforniaBusinessDate()
           const storedDate = localStorage.getItem('teg_supervisor_active_store_date')
-          const previousStore = localStorage.getItem('teg_supervisor_active_store')
+          const rawPreviousStore = localStorage.getItem('teg_supervisor_active_store')
+          const previousStore = rawPreviousStore ? normalizeStoreName(rawPreviousStore) : null
           const isSameBusinessDay = storedDate === today
 
-          // If at a new store different from last recorded store ON THE SAME BUSINESS DAY
-          if (isSameBusinessDay && previousStore && previousStore !== currentStore) {
-            const autoSavePref = localStorage.getItem('teg_miles_auto_log_enabled') === 'true'
+          // Skip network call ONLY when already checked into the exact same store today
+          if (isSameBusinessDay && previousStore === currentStore) {
+            return
+          }
 
-            const res = await fetch('/api/miles/checkin', {
-              method: 'POST',
-              credentials: 'include',
-              headers: buildAuthHeaders(),
-              signal: AbortSignal.timeout(15_000),
-              body: JSON.stringify({
-                supervisor_id: user.id,
-                supervisor_name: user.name || 'Supervisor',
-                supervisor_email: user.email,
-                previous_store_name: previousStore,
-                previous_store_date: storedDate,
-                store_name: currentStore,
-                latitude: pos.coords.latitude,
-                longitude: pos.coords.longitude,
-                auto_create_trip: autoSavePref,
-                source: 'passive_gps_tracker',
-              }),
-            })
+          const hasSameDayPrevious = Boolean(
+            isSameBusinessDay && previousStore && previousStore !== currentStore
+          )
+          const autoSavePref = localStorage.getItem('teg_miles_auto_log_enabled') === 'true'
 
-            if (!res.ok) {
+          // Respect 30-min per-route dismiss cooldown when in prompt mode for a known same-day transition
+          if (
+            hasSameDayPrevious &&
+            previousStore &&
+            !autoSavePref &&
+            isRouteDismissedRecently(previousStore, currentStore)
+          ) {
+            return
+          }
+
+          // Persist 1st-stop-of-day check-ins to `supervisor_store_checkins` (e.g. Bodega Central)
+          // AND handle inter-store / cross-device transitions authoritatively via server DB state
+          const res = await fetch('/api/miles/checkin', {
+            method: 'POST',
+            credentials: 'include',
+            headers: buildAuthHeaders(),
+            signal: controller.signal,
+            body: JSON.stringify({
+              supervisor_id: user.id,
+              supervisor_name: user.name || 'Supervisor',
+              supervisor_email: user.email,
+              previous_store_name: hasSameDayPrevious ? previousStore : null,
+              previous_store_date: hasSameDayPrevious ? storedDate : null,
+              store_name: currentStore,
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              auto_create_trip: autoSavePref,
+              source: 'passive_gps_tracker',
+            }),
+          })
+
+          if (!isMountedRef.current || !res.ok) {
+            if (res && !res.ok) {
               console.warn('Auto tracker checkin rejected with HTTP status:', res.status)
-              return
             }
+            return
+          }
 
-            const data = await res.json().catch(() => null)
-            if (!data) return
+          const data = await res.json().catch(() => null)
+          if (!isMountedRef.current || !data) return
 
-            if (data.trip_suggested) {
-              // IMPORTANTE: NO sobrescribir teg_supervisor_active_store hasta que el supervisor confirme el viaje
-              const destName = String(data.destination_name || currentStore)
-              setActionError(null)
-              setDetectedArrival({
-                origin_name: String(data.origin_name || previousStore),
-                destination_name: destName,
-                destination_store_id: resolveInspectableStoreId(destName),
-                distance_miles: Number(data.distance_miles) || 0,
-                total_reimbursement: Number(data.total_reimbursement) || 0,
-                start_time: data.start_time,
-              })
-            } else if (
-              data.trip_created ||
-              data.already_logged ||
-              data.reason === 'already_at_destination' ||
-              data.reason === 'first_visit_commute' ||
-              data.reason === 'first_visit' ||
-              data.success
-            ) {
-              localStorage.setItem('teg_supervisor_active_store', currentStore)
-              localStorage.setItem('teg_supervisor_active_store_date', today)
+          if (data.trip_suggested) {
+            const origName = String(data.origin_name || previousStore || '')
+            const destName = String(data.destination_name || currentStore)
+            if (origName && isRouteDismissedRecently(origName, destName)) return
 
-              if (data.trip_created) {
-                setJustSaved(
-                  `${formatStoreDisplayName(previousStore)} → ${formatStoreDisplayName(currentStore)}`
-                )
-                setTimeout(() => setJustSaved(null), 5000)
-              }
-            }
-          } else {
-            // First store of the day or same store: record current store and business date
+            // IMPORTANTE: NO sobrescribir teg_supervisor_active_store hasta que el supervisor confirme el viaje
+            setActionError(null)
+            setDetectedArrival({
+              origin_name: origName,
+              destination_name: destName,
+              destination_store_id: resolveInspectableStoreId(destName),
+              distance_miles: Number(data.distance_miles) || 0,
+              total_reimbursement: Number(data.total_reimbursement) || 0,
+              start_time: data.start_time,
+            })
+          } else if (
+            data.trip_created ||
+            data.already_logged ||
+            data.already_at_destination ||
+            data.presence_confirmed ||
+            data.first_visit ||
+            data.first_visit_commute ||
+            data.reason === 'already_at_destination' ||
+            data.reason === 'first_visit_commute' ||
+            data.reason === 'first_visit' ||
+            data.success
+          ) {
             localStorage.setItem('teg_supervisor_active_store', currentStore)
             localStorage.setItem('teg_supervisor_active_store_date', today)
+            window.dispatchEvent(
+              new CustomEvent('teg:active-store-updated', {
+                detail: { store: currentStore, date: today },
+              })
+            )
+
+            if (data.trip_created) {
+              const savedOrigin = String(data.origin_name || previousStore || '')
+              const savedDest = String(data.destination_name || currentStore)
+              showJustSavedToast(
+                `${formatStoreDisplayName(savedOrigin)} → ${formatStoreDisplayName(savedDest)}`
+              )
+            }
           }
-        } catch (e) {
-          console.warn('Auto tracker checkin error:', e)
+        } catch (e: any) {
+          if (e?.name !== 'AbortError') {
+            console.warn('Auto tracker checkin error:', e)
+          }
         } finally {
+          clearTimeout(timeoutId)
           releaseCrossTabCheckinLock()
         }
       },
@@ -219,25 +419,26 @@ export default function SupervisorAutoTracker() {
       },
       { timeout: 8000, enableHighAccuracy: true }
     )
-  }, [isFieldSupervisor, user])
+  }, [isFieldSupervisor, user, showJustSavedToast])
 
-  // Check on mount, visibilitychange, and periodic interval (only while visible)
+  // Check on mount, visibilitychange, and periodic interval (only while visible & outside dead hours)
   useEffect(() => {
     if (!isFieldSupervisor) return
 
-    performLocationCheck()
+    void performLocationCheck()
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        performLocationCheck()
+        void performLocationCheck()
       }
     }
 
     document.addEventListener('visibilitychange', handleVisibilityChange)
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-      performLocationCheck()
-    }, 4 * 60 * 1000) // Every 4 mins
+      if (isCaliforniaDeadHours()) return
+      void performLocationCheck()
+    }, 4 * 60 * 1000)
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
@@ -249,8 +450,22 @@ export default function SupervisorAutoTracker() {
     return null
   }
 
+  const handleDismissArrival = () => {
+    if (detectedArrival) {
+      recordRouteDismissCooldown(detectedArrival.origin_name, detectedArrival.destination_name)
+    }
+    setActionError(null)
+    setDetectedArrival(null)
+  }
+
   const persistPendingTrip = async (): Promise<boolean> => {
     if (!detectedArrival || !user) return false
+
+    confirmAbortRef.current?.abort()
+    const controller = new AbortController()
+    confirmAbortRef.current = controller
+    const timeoutId = setTimeout(() => controller.abort(), 15_000)
+
     setIsSaving(true)
     setActionError(null)
 
@@ -260,7 +475,7 @@ export default function SupervisorAutoTracker() {
         method: 'POST',
         credentials: 'include',
         headers: buildAuthHeaders(),
-        signal: AbortSignal.timeout(15_000),
+        signal: controller.signal,
         body: JSON.stringify({
           supervisor_id: user.id,
           supervisor_name: user.name || 'Supervisor',
@@ -274,49 +489,39 @@ export default function SupervisorAutoTracker() {
       })
 
       const data = await res.json().catch(() => null)
+      if (!isMountedRef.current) return false
+
       if (!res.ok || !data) {
-        const msg =
-          data?.error ||
-          (language === 'en'
-            ? 'Could not save the detected drive. Please try again.'
-            : 'No se pudo guardar el viaje detectado. Intenta nuevamente.')
-        setActionError(msg)
+        setActionError(data?.error || t('miles.error_save'))
         return false
       }
 
       if (data.success || data.trip_created || data.already_logged) {
-        localStorage.setItem('teg_supervisor_active_store', normalizeStoreName(detectedArrival.destination_name))
+        const destNorm = normalizeStoreName(detectedArrival.destination_name)
+        localStorage.setItem('teg_supervisor_active_store', destNorm)
         localStorage.setItem('teg_supervisor_active_store_date', today)
-        setJustSaved(
+        window.dispatchEvent(
+          new CustomEvent('teg:active-store-updated', {
+            detail: { store: destNorm, date: today },
+          })
+        )
+        showJustSavedToast(
           `${formatStoreDisplayName(detectedArrival.origin_name)} → ${formatStoreDisplayName(detectedArrival.destination_name)}`
         )
         setDetectedArrival(null)
-        setTimeout(() => setJustSaved(null), 5000)
         return true
       }
 
-      setActionError(
-        data.error ||
-          data.message ||
-          (language === 'en'
-            ? 'Could not confirm the drive. Please retry.'
-            : 'No se pudo confirmar el viaje. Intenta de nuevo.')
-      )
+      setActionError(data.error || data.message || t('miles.error_save'))
       return false
     } catch (e: any) {
+      if (!isMountedRef.current || e?.name === 'AbortError') return false
       console.error('Error confirming trip:', e)
-      setActionError(
-        e?.name === 'TimeoutError'
-          ? language === 'en'
-            ? 'Connection timed out while saving drive.'
-            : 'Tiempo de espera agotado al guardar el viaje.'
-          : language === 'en'
-            ? 'Connection error while saving drive.'
-            : 'Error de conexión al guardar el viaje.'
-      )
+      setActionError(t('miles.error_connection'))
       return false
     } finally {
-      setIsSaving(false)
+      clearTimeout(timeoutId)
+      if (isMountedRef.current) setIsSaving(false)
     }
   }
 
@@ -331,25 +536,23 @@ export default function SupervisorAutoTracker() {
     try {
       // Confirmar y guardar primero el viaje pendiente para jamás perder un recorrido (ej. desde Bodega Central)
       const saved = await persistPendingTrip()
-      if (!saved) {
-        return
-      }
+      if (!saved) return
       router.push(`/inspecciones/nueva?storeId=${targetStoreId}`)
     } finally {
-      setIsStartingInspection(false)
+      if (isMountedRef.current) setIsStartingInspection(false)
     }
   }
 
   return (
     <>
-      {/* Toast de Guardado Automático */}
+      {/* Toast de Guardado Automático (posicionamiento libre de BottomTabBar y SupportChatWidget) */}
       <AnimatePresence>
         {justSaved && (
           <motion.div
-            initial={{ opacity: 0, y: 50, scale: 0.9 }}
+            initial={{ opacity: 0, y: 40, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 50, scale: 0.9 }}
-            className="fixed bottom-20 lg:bottom-6 right-4 z-50 max-w-sm bg-emerald-600 text-white p-4 rounded-2xl shadow-xl flex items-center gap-3 border border-emerald-500/40"
+            exit={{ opacity: 0, y: 40, scale: 0.95 }}
+            className="fixed bottom-[calc(152px+env(safe-area-inset-bottom))] sm:bottom-[calc(96px+env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:right-20 sm:max-w-sm lg:left-6 lg:right-auto lg:bottom-6 z-[55] bg-emerald-600 text-white p-3.5 rounded-2xl shadow-xl flex items-center gap-3 border border-emerald-500/40"
           >
             <div className="p-2 bg-white/20 rounded-xl shrink-0">
               <CheckCircle2 className="w-5 h-5 text-white" />
@@ -362,15 +565,15 @@ export default function SupervisorAutoTracker() {
         )}
       </AnimatePresence>
 
-      {/* Floating Arrival Card for 1-Click Confirmation + Quick Inspection */}
+      {/* Floating Arrival Card — SM TEG Clean Light Card, zero BottomTabBar/SupportChatWidget overlap */}
       <AnimatePresence>
         {detectedArrival && (
           <motion.div
-            initial={{ opacity: 0, y: 60, scale: 0.95 }}
+            initial={{ opacity: 0, y: 50, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 60, scale: 0.95 }}
+            exit={{ opacity: 0, y: 50, scale: 0.96 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-            className="fixed bottom-20 lg:bottom-6 right-4 z-50 w-[calc(100vw-32px)] max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 border-l-4 border-l-red-600 rounded-2xl shadow-2xl p-5 overflow-hidden"
+            className="fixed bottom-[calc(152px+env(safe-area-inset-bottom))] sm:bottom-[calc(96px+env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:right-20 sm:w-[390px] lg:left-6 lg:right-auto lg:bottom-6 z-[55] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 border-l-4 border-l-red-600 rounded-2xl shadow-2xl p-4 sm:p-5 overflow-hidden"
           >
             <div className="flex items-start justify-between gap-3 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -389,23 +592,21 @@ export default function SupervisorAutoTracker() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setActionError(null)
-                  setDetectedArrival(null)
-                }}
+                onClick={handleDismissArrival}
                 aria-label={t('common.close')}
-                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                title={t('miles.gps_dismiss_cooldown')}
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-600 dark:text-slate-300 mb-3 leading-relaxed">
+            <p className="text-xs text-slate-600 dark:text-slate-300 mb-3 leading-relaxed tabular-nums">
               {t('miles.arrival_toast_desc')
                 .replace('{store}', formatStoreDisplayName(detectedArrival.destination_name))
                 .replace('{from}', formatStoreDisplayName(detectedArrival.origin_name))
-                .replace('{miles}', String(detectedArrival.distance_miles))
-                .replace('{amount}', String(detectedArrival.total_reimbursement))}
+                .replace('{miles}', Number(detectedArrival.distance_miles || 0).toFixed(2))
+                .replace('{amount}', Number(detectedArrival.total_reimbursement || 0).toFixed(2))}
             </p>
 
             {actionError && (
@@ -421,7 +622,7 @@ export default function SupervisorAutoTracker() {
                   type="button"
                   onClick={handleStartInspection}
                   disabled={isSaving || isStartingInspection}
-                  className="w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 disabled:opacity-60 active:scale-[0.99] text-white text-xs font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  className="w-full min-h-[44px] py-2.5 px-4 bg-red-600 hover:bg-red-700 disabled:opacity-60 active:scale-[0.99] text-white text-xs font-bold rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                 >
                   {isStartingInspection ? (
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
@@ -439,10 +640,10 @@ export default function SupervisorAutoTracker() {
                   type="button"
                   onClick={handleConfirmTrip}
                   disabled={isSaving || isStartingInspection}
-                  className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  className="flex-1 min-h-[44px] py-2.5 px-4 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.99] disabled:opacity-60 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700 text-xs font-bold rounded-xl shadow-2xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                 >
                   {isSaving && !isStartingInspection ? (
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                   ) : (
                     <>
                       <CheckCircle2 className="w-4 h-4" />
@@ -453,11 +654,9 @@ export default function SupervisorAutoTracker() {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setActionError(null)
-                    setDetectedArrival(null)
-                  }}
-                  className="py-2.5 px-3 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                  onClick={handleDismissArrival}
+                  title={t('miles.gps_dismiss_cooldown')}
+                  className="min-h-[44px] py-2.5 px-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                 >
                   {t('miles.dismiss')}
                 </button>
@@ -470,7 +669,7 @@ export default function SupervisorAutoTracker() {
                 type="checkbox"
                 checked={autoLogEnabled}
                 onChange={(e) => handleToggleAutoLog(e.target.checked)}
-                className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300 dark:border-slate-600 focus:ring-emerald-500"
+                className="w-4 h-4 text-red-600 rounded border-slate-300 dark:border-slate-600 focus:ring-red-500"
               />
               <span>{t('miles.auto_log_setting')}</span>
             </label>

@@ -1,35 +1,64 @@
 'use client'
 
 /**
- * @module TripModal
- * @description Modal component to create or edit supervisor mileage trips in MilesIQ.
+ * @module components/miles/TripModal
+ * @description Modal SM TEG nativo para crear o editar viajes de millas de supervisores en MilesIQ.
  * @businessRules
- * - Automatically calculates reimbursement total using distance_miles, rate_per_mile, parking_amount, and tolls_amount.
- * - Auto-suggests distance when origin and destination match known store pairs in store_distances matrix.
- * - Dynamically lists all active stores from Stores module (/tiendas) and active supervisors from Users module (/usuarios).
- * - Supports Round Trip doubling and optional odometer inputs.
- * - Includes an interactive route map showing the visual path between origin and destination.
- * @dataFlow Component state -> API POST/PUT /api/miles -> Parent callback.
- * @notes Incluye escáner IA de recibos/peajes (`POST /api/ai/scan-receipt` con `gemini-3.8-flash`) que autocompleta `parking_amount`, `tolls_amount`, `trip_date` y `purpose_notes` sin tocar columnas autocalculadas de PostgreSQL (`mileage_value`, `total_reimbursement`).
+ * - Calcula automáticamente el reembolso estimado usando `distance_miles`, `rate_per_mile`, `parking_amount` y `tolls_amount`
+ *   sin enviar jamás columnas autocalculadas de PostgreSQL (`mileage_value`, `total_reimbursement`).
+ * - Usa exclusivamente las 16 ubicaciones oficiales (15 sucursales + `Bodega Central (Warehouse - 5182 Malabar St, Vernon)`),
+ *   prohibiendo estrictamente `Oficina Corporativa`.
+ * - En ubicaciones personalizadas (`custom`), la navegación externa dirige al texto real escrito por el usuario
+ *   (jamás hace fallback a Bodega Central Vernon).
+ * - `onSave` devuelve `Promise<boolean>`: solo actualiza `localStorage`, cierra el modal y lanza navegación externa
+ *   cuando el guardado en servidor se confirma (`true`).
+ * - Modo Edición (`editingTrip !== null`): muestra ÚNICAMENTE `Cancelar` + `Actualizar Viaje` (cero `Save & Start Navigation`).
+ * - Aplica debounce `450ms` + `AbortController` en el cálculo remoto de distancia y usa `<UsDateInput />` (`MM/DD/YYYY`).
+ * - Incluye escáner de recibos/peajes (`POST /api/ai/scan-receipt`) que autocompleta `parking_amount`, `tolls_amount`,
+ *   `trip_date` y `purpose_notes`.
+ * @dataFlow Component state -> `onSave(payload)` -> API `POST/PUT /api/miles` -> Parent callback.
+ * @notes
+ * - [2026-12-03] Rediseño SM TEG nativo (cabecera/bloques claros, cero `from-slate-900`, cero `<Sparkles />`,
+ *   `<UsDateInput />`, `text-base sm:text-sm`, targets >= 44px, `https://maps.apple.com`, GPS auto <= 0.5 mi, i18n 100%).
  */
 
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  X, Car, MapPin, ArrowRight, RotateCw, DollarSign, Gauge,
-  FileText, CheckCircle, User, Navigation, LocateFixed, ExternalLink, Compass, Clock,
-  Sparkles, Loader2, UploadCloud
+  X,
+  Car,
+  MapPin,
+  RotateCw,
+  DollarSign,
+  CheckCircle,
+  User,
+  Navigation,
+  LocateFixed,
+  Clock,
+  Loader2,
+  UploadCloud,
+  Receipt,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react'
 import imageCompression from 'browser-image-compression'
-import { useLanguage } from '@/lib/i18n'
 import dynamic from 'next/dynamic'
+import { useLanguage } from '@/lib/i18n'
+import UsDateInput from '@/components/ui/UsDateInput'
 import { getCaliforniaBusinessDate, getCaliforniaTime } from '@/lib/business-date'
-import { CANONICAL_STORE_COORDINATES, haversineDistanceMiles, normalizeStoreName } from '@/lib/store-coordinates'
+import {
+  CANONICAL_STORE_COORDINATES,
+  haversineDistanceMiles,
+  normalizeStoreName,
+} from '@/lib/store-coordinates'
+import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 
 // Dynamic import to prevent SSR issues with Google Maps
 const RouteMap = dynamic(() => import('@/components/miles/RouteMap'), {
   ssr: false,
-  loading: () => <div className="h-[180px] sm:h-[220px] w-full bg-slate-100 dark:bg-slate-800 rounded-xl animate-pulse" />
+  loading: () => (
+    <div className="h-[180px] sm:h-[220px] w-full bg-slate-100 dark:bg-slate-800 rounded-xl animate-pulse" />
+  ),
 })
 
 interface StoreOption {
@@ -53,7 +82,7 @@ interface SupervisorOption {
 interface TripModalProps {
   isOpen: boolean
   onClose: () => void
-  onSave: (tripData: any) => Promise<void>
+  onSave: (tripData: any) => Promise<boolean>
   stores: StoreOption[]
   distances: DistanceOption[]
   supervisors?: SupervisorOption[]
@@ -67,16 +96,37 @@ interface TripModalProps {
   editingTrip?: any | null
 }
 
+const WAREHOUSE_NAME = 'Bodega Central (Warehouse - 5182 Malabar St, Vernon)'
+
 const INITIAL_STORE_COORDS: Record<string, { lat: number; lng: number; address: string }> = (() => {
   const map: Record<string, { lat: number; lng: number; address: string }> = {}
   Object.entries(CANONICAL_STORE_COORDINATES).forEach(([k, v]) => {
-    map[k] = { lat: v.lat, lng: v.lng, address: `${v.address}, ${v.city}, ${v.state} ${v.zip_code}`.trim() }
+    map[k] = {
+      lat: v.lat,
+      lng: v.lng,
+      address: `${v.address}, ${v.city}, ${v.state} ${v.zip_code}`.trim(),
+    }
     if (v.shortName && v.shortName !== k) {
       map[v.shortName] = map[k]
     }
   })
   return map
 })()
+
+const OFFICIAL_STORE_PRESETS = Object.keys(CANONICAL_STORE_COORDINATES).filter(
+  (k) => k !== 'Bodega Central' && !k.toLowerCase().includes('corporativa')
+)
+
+function buildMilesAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (typeof window !== 'undefined') {
+    const token = window.localStorage.getItem('teg_token')
+    if (token && token !== 'null' && token !== 'undefined') {
+      headers['Authorization'] = `Bearer ${token}`
+    }
+  }
+  return headers
+}
 
 export default function TripModal({
   isOpen,
@@ -88,9 +138,11 @@ export default function TripModal({
   currentRate = 0.76,
   currentUser,
   isAdmin = false,
-  editingTrip = null
+  editingTrip = null,
 }: TripModalProps) {
   const { t, language } = useLanguage()
+  const effectiveRate =
+    Number.isFinite(Number(currentRate)) && Number(currentRate) > 0 ? Number(currentRate) : 0.76
 
   const [selectedSupervisorId, setSelectedSupervisorId] = useState<string>(currentUser.id)
   const [tripDate, setTripDate] = useState<string>(getCaliforniaBusinessDate())
@@ -111,9 +163,369 @@ export default function TripModal({
   const [tollsAmount, setTollsAmount] = useState<number>(0)
   const [saving, setSaving] = useState<boolean>(false)
   const [scanningReceipt, setScanningReceipt] = useState<boolean>(false)
-  const [receiptFeedback, setReceiptFeedback] = useState<{ ok: boolean; title: string; detail?: string } | null>(null)
+  const [receiptFeedback, setReceiptFeedback] = useState<{
+    ok: boolean
+    title: string
+    detail?: string
+  } | null>(null)
+  const [detectingGps, setDetectingGps] = useState<'origin' | 'dest' | null>(null)
+  const [gpsFeedback, setGpsFeedback] = useState<string>('')
+  const [gpsError, setGpsError] = useState<string>('')
+  const [storeCoordsMap, setStoreCoordsMap] =
+    useState<Record<string, { lat: number; lng: number; address: string }>>(INITIAL_STORE_COORDS)
+  const [isCalculatingMap, setIsCalculatingMap] = useState<boolean>(false)
+  const [mapRouteNote, setMapRouteNote] = useState<string>('')
+
   const receiptInputRef = useRef<HTMLInputElement | null>(null)
   const scanReqIdRef = useRef<number>(0)
+  const calcAbortRef = useRef<AbortController | null>(null)
+  const gpsFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const initialEditPairKeyRef = useRef<string | null>(null)
+  const isMountedRef = useRef<boolean>(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      calcAbortRef.current?.abort()
+      if (gpsFeedbackTimerRef.current) clearTimeout(gpsFeedbackTimerRef.current)
+    }
+  }, [])
+
+  // Escape key closes modal when not saving
+  useEffect(() => {
+    if (!isOpen) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving && !scanningReceipt) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isOpen, saving, scanningReceipt, onClose])
+
+  // Fetch live store coordinates on mount with AbortController
+  useEffect(() => {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 15_000)
+
+    fetch('/api/miles/store-coordinates', {
+      credentials: 'include',
+      headers: buildMilesAuthHeaders(),
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!isMountedRef.current) return
+        if (data?.coordinates && Object.keys(data.coordinates).length > 0) {
+          setStoreCoordsMap((prev) => ({ ...prev, ...data.coordinates }))
+        }
+      })
+      .catch(() => {
+        // fallback to canonical coordinates silently
+      })
+      .finally(() => {
+        clearTimeout(timeoutId)
+      })
+
+    return () => {
+      clearTimeout(timeoutId)
+      controller.abort()
+    }
+  }, [])
+
+  // Strictly the 16 authorized locations (15 stores + Bodega Central Vernon, sorted A-Z)
+  const availableLocations = useMemo(() => {
+    const rawList = stores.length > 0 ? stores.map((s) => s.name) : OFFICIAL_STORE_PRESETS
+    const set = new Set<string>()
+
+    rawList.forEach((name) => {
+      const lower = (name || '').toLowerCase()
+      if (lower.includes('bodega') || lower.includes('warehouse') || lower.includes('malabar')) {
+        set.add(WAREHOUSE_NAME)
+      } else if (!lower.includes('corporativa') && !lower.includes('corporate') && !lower.includes('office')) {
+        const norm = normalizeStoreName(name)
+        if (norm) set.add(norm)
+      }
+    })
+
+    set.add(WAREHOUSE_NAME)
+    return sortStoresAlphabetically(Array.from(set))
+  }, [stores])
+
+  // GPS Auto-detection Handler (auto-open strictly limited to <= 0.5 mi radius)
+  const detectClosestStore = useCallback(
+    (target: 'origin' | 'dest', silent = false) => {
+      if (typeof window === 'undefined' || !navigator.geolocation) {
+        if (!silent) setGpsError(t('miles.gps_not_supported'))
+        return
+      }
+
+      setDetectingGps(target)
+      if (!silent) setGpsError('')
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (!isMountedRef.current) return
+          const { latitude, longitude } = pos.coords
+          let closestCanonical = ''
+          let minDistance = Infinity
+
+          for (const locName of availableLocations) {
+            const c =
+              storeCoordsMap[locName] ||
+              storeCoordsMap[normalizeStoreName(locName)] ||
+              CANONICAL_STORE_COORDINATES[locName]
+            if (c?.lat && c?.lng) {
+              const d = haversineDistanceMiles(latitude, longitude, c.lat, c.lng)
+              if (d < minDistance) {
+                minDistance = d
+                closestCanonical = locName
+              }
+            }
+          }
+
+          if (closestCanonical && (!silent || minDistance <= 0.5)) {
+            if (target === 'origin') {
+              setOriginMode('store')
+              setOriginType('store')
+              setOriginName(closestCanonical)
+            } else {
+              setDestMode('store')
+              setDestinationType('store')
+              setDestinationName(closestCanonical)
+            }
+            setGpsError('')
+            setGpsFeedback(`${formatStoreDisplayName(closestCanonical)} (${minDistance.toFixed(2)} mi)`)
+            if (gpsFeedbackTimerRef.current) clearTimeout(gpsFeedbackTimerRef.current)
+            gpsFeedbackTimerRef.current = setTimeout(() => {
+              if (isMountedRef.current) setGpsFeedback('')
+            }, 6000)
+          }
+          setDetectingGps(null)
+        },
+        () => {
+          if (!isMountedRef.current) return
+          if (!silent) setGpsError(t('miles.gps_permission_denied'))
+          setDetectingGps(null)
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+      )
+    },
+    [availableLocations, storeCoordsMap, t]
+  )
+
+  // Synchronize state when modal opens or editingTrip changes
+  useEffect(() => {
+    scanReqIdRef.current += 1
+    setScanningReceipt(false)
+    setReceiptFeedback(null)
+    setGpsError('')
+    setGpsFeedback('')
+    setMapRouteNote('')
+    calcAbortRef.current?.abort()
+
+    if (!isOpen) return
+
+    if (editingTrip) {
+      const origName = editingTrip.origin_name || 'Tacos Gavilan LA Central'
+      const dstName = editingTrip.destination_name || 'Tacos Gavilan LA Broadway'
+
+      const isWarehouse = (n: string) => {
+        const l = (n || '').toLowerCase()
+        return l.includes('bodega') || l.includes('warehouse') || l.includes('malabar')
+      }
+
+      const normOrig = isWarehouse(origName) ? WAREHOUSE_NAME : normalizeStoreName(origName)
+      const normDest = isWarehouse(dstName) ? WAREHOUSE_NAME : normalizeStoreName(dstName)
+
+      const isOrigKnown = availableLocations.includes(normOrig)
+      const isDestKnown = availableLocations.includes(normDest)
+
+      const isOrigCustom = editingTrip.origin_type === 'custom' || !isOrigKnown
+      const isDestCustom = editingTrip.destination_type === 'custom' || !isDestKnown
+
+      const finalOrig = isOrigCustom ? origName : normOrig
+      const finalDest = isDestCustom ? dstName : normDest
+
+      initialEditPairKeyRef.current = `${finalOrig}|||${finalDest}`
+
+      setSelectedSupervisorId(String(editingTrip.supervisor_id || currentUser.id))
+      setTripDate(editingTrip.trip_date || getCaliforniaBusinessDate())
+      setStartTime(editingTrip.start_time || '')
+      setOriginType(isOrigCustom ? 'custom' : editingTrip.origin_type || 'store')
+      setOriginName(finalOrig)
+      setOriginMode(isOrigCustom ? 'custom' : 'store')
+      setDestinationType(isDestCustom ? 'custom' : editingTrip.destination_type || 'store')
+      setDestinationName(finalDest)
+      setDestMode(isDestCustom ? 'custom' : 'store')
+      setIsRoundTrip(Boolean(editingTrip.is_round_trip))
+      setPurpose(editingTrip.purpose || 'Business')
+      setPurposeNotes(editingTrip.purpose_notes || '')
+      setOdometerStart(
+        editingTrip.odometer_start !== null && editingTrip.odometer_start !== undefined
+          ? String(editingTrip.odometer_start)
+          : ''
+      )
+      setOdometerEnd(
+        editingTrip.odometer_end !== null && editingTrip.odometer_end !== undefined
+          ? String(editingTrip.odometer_end)
+          : ''
+      )
+      const baseMiles = Number(editingTrip.distance_miles) || 0
+      setDistanceMiles(editingTrip.is_round_trip ? parseFloat((baseMiles / 2).toFixed(2)) : baseMiles)
+      setParkingAmount(Number(editingTrip.parking_amount) || 0)
+      setTollsAmount(Number(editingTrip.tolls_amount) || 0)
+    } else {
+      initialEditPairKeyRef.current = null
+      const todayBiz = getCaliforniaBusinessDate()
+      let defaultOrigin = availableLocations.find((l) => l !== WAREHOUSE_NAME) || 'Tacos Gavilan LA Central'
+      try {
+        const activeDate = localStorage.getItem('teg_supervisor_active_store_date')
+        const activeStore = localStorage.getItem('teg_supervisor_active_store')
+        if (activeStore && activeDate === todayBiz) {
+          const normActive = normalizeStoreName(activeStore)
+          if (availableLocations.includes(normActive)) {
+            defaultOrigin = normActive
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      const defaultDest =
+        availableLocations.find((l) => l !== defaultOrigin && l !== WAREHOUSE_NAME) ||
+        'Tacos Gavilan LA Broadway'
+
+      setSelectedSupervisorId(String(currentUser.id))
+      setTripDate(todayBiz)
+      setStartTime(getCaliforniaTime())
+      setOriginType('store')
+      setOriginName(defaultOrigin)
+      setOriginMode('store')
+      setDestinationType('store')
+      setDestinationName(defaultDest)
+      setDestMode('store')
+      setIsRoundTrip(false)
+      setPurpose('Business')
+      setPurposeNotes('')
+      setOdometerStart('')
+      setOdometerEnd('')
+      setDistanceMiles(3.0)
+      setParkingAmount(0)
+      setTollsAmount(0)
+
+      // Auto-detect physical location ONLY within 0.5 mi radius
+      if (typeof window !== 'undefined' && navigator.geolocation) {
+        setTimeout(() => {
+          if (isMountedRef.current) detectClosestStore('origin', true)
+        }, 150)
+      }
+    }
+  }, [isOpen, editingTrip, currentUser, availableLocations, detectClosestStore])
+
+  const autoCalculateFromMap = useCallback(
+    async (orig: string, dest: string) => {
+      const cleanOrig = (orig || '').trim()
+      const cleanDest = (dest || '').trim()
+      if (!cleanOrig || !cleanDest || cleanOrig.toLowerCase() === cleanDest.toLowerCase()) {
+        setMapRouteNote('')
+        return
+      }
+
+      calcAbortRef.current?.abort()
+      const controller = new AbortController()
+      calcAbortRef.current = controller
+      const timeoutId = setTimeout(() => controller.abort(), 15_000)
+
+      try {
+        setIsCalculatingMap(true)
+        const res = await fetch(
+          `/api/miles/calculate-distance?origin=${encodeURIComponent(cleanOrig)}&destination=${encodeURIComponent(cleanDest)}`,
+          {
+            credentials: 'include',
+            headers: buildMilesAuthHeaders(),
+            signal: controller.signal,
+          }
+        )
+        const json = await res.json().catch(() => null)
+        if (!isMountedRef.current || controller.signal.aborted) return
+        if (res.ok && json?.success && Number(json.distance_miles) > 0) {
+          setDistanceMiles(Number(json.distance_miles))
+          setMapRouteNote(json.notes || t('miles.traffic_route'))
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.warn('Error auto-calculating map distance:', err)
+        }
+      } finally {
+        clearTimeout(timeoutId)
+        if (isMountedRef.current && calcAbortRef.current === controller) {
+          setIsCalculatingMap(false)
+        }
+      }
+    },
+    [t]
+  )
+
+  // Auto-calculate distance when origin/destination/odometer change (450ms debounce + AbortController)
+  useEffect(() => {
+    if (!isOpen || !originName.trim() || !destinationName.trim()) return
+
+    // Skip ONLY while editing trip's initial origin/dest pair has not been changed by user
+    const currentPairKey = `${originName}|||${destinationName}`
+    if (initialEditPairKeyRef.current !== null && currentPairKey === initialEditPairKeyRef.current) {
+      // Allow odometer override if user types odometer values while editing
+      if (odometerStart && odometerEnd) {
+        const oStart = parseFloat(odometerStart)
+        const oEnd = parseFloat(odometerEnd)
+        if (!isNaN(oStart) && !isNaN(oEnd) && oEnd >= oStart) {
+          setDistanceMiles(parseFloat((oEnd - oStart).toFixed(2)))
+          setMapRouteNote('')
+        }
+      }
+      return
+    }
+    // User modified origin or destination -> clear initial edit guard
+    initialEditPairKeyRef.current = null
+
+    if (odometerStart && odometerEnd) {
+      const oStart = parseFloat(odometerStart)
+      const oEnd = parseFloat(odometerEnd)
+      if (!isNaN(oStart) && !isNaN(oEnd) && oEnd >= oStart) {
+        setDistanceMiles(parseFloat((oEnd - oStart).toFixed(2)))
+        setMapRouteNote('')
+        return
+      }
+    }
+
+    const normOrig = normalizeStoreName(originName).toLowerCase()
+    const normDest = normalizeStoreName(destinationName).toLowerCase()
+    if (normOrig === normDest) {
+      setMapRouteNote('')
+      return
+    }
+
+    const match = distances.find((d) => {
+      const dOrig = normalizeStoreName(d.origin_name).toLowerCase()
+      const dDest = normalizeStoreName(d.destination_name).toLowerCase()
+      return (dOrig === normOrig && dDest === normDest) || (dOrig === normDest && dDest === normOrig)
+    })
+
+    if (match && Number(match.distance_miles) > 0) {
+      setDistanceMiles(Number(match.distance_miles))
+      setMapRouteNote(match.notes || t('miles.standard_matrix'))
+      return
+    }
+
+    // Debounce remote route calculation by 450ms (prevents per-keystroke spam on custom locations)
+    const debounceId = setTimeout(() => {
+      void autoCalculateFromMap(originName, destinationName)
+    }, 450)
+
+    return () => {
+      clearTimeout(debounceId)
+    }
+  }, [isOpen, originName, destinationName, odometerStart, odometerEnd, distances, autoCalculateFromMap, t])
 
   const handleScanReceiptFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const rawFile = e.target.files?.[0]
@@ -122,7 +534,8 @@ export default function TripModal({
 
     const lowerName = (rawFile.name || '').toLowerCase()
     const isPdf = rawFile.type === 'application/pdf' || lowerName.endsWith('.pdf')
-    const isHeic = /\.(heic|heif)$/i.test(lowerName) || rawFile.type === 'image/heic' || rawFile.type === 'image/heif'
+    const isHeic =
+      /\.(heic|heif)$/i.test(lowerName) || rawFile.type === 'image/heic' || rawFile.type === 'image/heif'
     const isImage = rawFile.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(lowerName)
 
     if (isPdf && rawFile.size > 3 * 1024 * 1024) {
@@ -174,11 +587,10 @@ export default function TripModal({
       const fd = new FormData()
       fd.append('file', uploadFile, uploadName)
       fd.append('contextHint', 'mileage')
-      const token = typeof window !== 'undefined' ? window.localStorage.getItem('teg_token') : null
       const res = await fetch('/api/ai/scan-receipt', {
         method: 'POST',
         credentials: 'include',
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        headers: buildMilesAuthHeaders(),
         signal: AbortSignal.timeout(30_000),
         body: fd,
       })
@@ -208,18 +620,17 @@ export default function TripModal({
         }
       }
       if (!editingTrip) {
-        if (rec.date_yyyy_mm_dd) {
-          setTripDate(rec.date_yyyy_mm_dd)
-        }
-        if (rec.time_12h) {
-          setStartTime(rec.time_12h)
-        }
+        if (rec.date_yyyy_mm_dd) setTripDate(rec.date_yyyy_mm_dd)
+        if (rec.time_12h) setStartTime(rec.time_12h)
       }
-      const vendorTag = [rec.vendor_name, rec.invoice_number ? `#${rec.invoice_number}` : ''].filter(Boolean).join(' ')
-      const amountTag = typeof rec.total_usd === 'number' && rec.total_usd > 0 ? `$${rec.total_usd.toFixed(2)} USD` : ''
+      const vendorTag = [rec.vendor_name, rec.invoice_number ? `#${rec.invoice_number}` : '']
+        .filter(Boolean)
+        .join(' ')
+      const amountTag =
+        typeof rec.total_usd === 'number' && rec.total_usd > 0 ? `$${rec.total_usd.toFixed(2)} USD` : ''
       const auditStamp = [t('miles.ai_note_prefix') + ':', vendorTag, amountTag].filter(Boolean).join(' ')
       if (auditStamp) {
-        setPurposeNotes(prev => {
+        setPurposeNotes((prev) => {
           const trimmed = prev.trim()
           if (trimmed.includes(auditStamp)) return trimmed
           return trimmed ? `${trimmed} • ${auditStamp}` : auditStamp
@@ -241,9 +652,7 @@ export default function TripModal({
         return
       }
       const catLabel =
-        rec.expense_category === 'toll'
-          ? t('miles.ai_scan_applied_toll')
-          : t('miles.ai_scan_applied_parking')
+        rec.expense_category === 'toll' ? t('miles.ai_scan_applied_toll') : t('miles.ai_scan_applied_parking')
       setReceiptFeedback({
         ok: true,
         title: `${catLabel}${amountTag ? ` — ${amountTag}` : ''}`,
@@ -260,291 +669,37 @@ export default function TripModal({
     }
   }
 
-  // GPS & Navigation state
-  const [detectingGps, setDetectingGps] = useState<'origin' | 'dest' | null>(null)
-  const [gpsFeedback, setGpsFeedback] = useState<string>('')
-  const [storeCoordsMap, setStoreCoordsMap] = useState<Record<string, { lat: number; lng: number; address: string }>>(INITIAL_STORE_COORDS)
-
-  const buildMilesAuthHeaders = (): Record<string, string> => {
-    const headers: Record<string, string> = {}
-    if (typeof window !== 'undefined') {
-      const token = window.localStorage.getItem('teg_token')
-      if (token && token !== 'null' && token !== 'undefined') {
-        headers['Authorization'] = `Bearer ${token}`
-      }
-    }
-    return headers
-  }
-
-  useEffect(() => {
-    fetch('/api/miles/store-coordinates', {
-      credentials: 'include',
-      headers: buildMilesAuthHeaders(),
-      signal: AbortSignal.timeout(15_000),
-    })
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (data?.coordinates && Object.keys(data.coordinates).length > 0) {
-          setStoreCoordsMap(prev => ({ ...prev, ...data.coordinates }))
-        }
-      })
-      .catch(() => {})
-  }, [])
-
-  const warehouseName = 'Bodega Central (Warehouse - 5182 Malabar St, Vernon)'
-
-  // Default preset store options if stores prop is empty
-  const storePresets = [
-    'Tacos Gavilan Azusa',
-    'Tacos Gavilan Bell',
-    'Tacos Gavilan Downey',
-    'Tacos Gavilan Hollywood',
-    'Tacos Gavilan Huntington Park',
-    'Tacos Gavilan LA Broadway',
-    'Tacos Gavilan LA Central',
-    'Tacos Gavilan La Puente',
-    'Tacos Gavilan Lynwood',
-    'Tacos Gavilan Norwalk',
-    'Tacos Gavilan Rialto',
-    'Tacos Gavilan Santa Ana',
-    'Tacos Gavilan Slauson',
-    'Tacos Gavilan South Gate',
-    'Tacos Gavilan West Covina',
-    warehouseName
-  ]
-
-  const availableLocations = React.useMemo(() => {
-    const rawList = stores.length > 0 ? stores.map(s => s.name) : storePresets
-    const set = new Set<string>()
-
-    rawList.forEach(name => {
-      const lower = name.toLowerCase()
-      if (lower.includes('bodega') || lower.includes('warehouse') || lower.includes('malabar')) {
-        set.add(warehouseName)
-      } else if (!lower.includes('corporativa') && !lower.includes('office')) {
-        set.add(name)
-      }
-    })
-
-    // Ensure warehouse is ALWAYS present
-    set.add(warehouseName)
-
-    return Array.from(set).sort((a, b) => a.localeCompare(b))
-  }, [stores])
-
-  const isInitialEditLoadRef = useRef(false)
-
-  // Synchronize state when modal opens or editingTrip changes
-  useEffect(() => {
-    scanReqIdRef.current += 1
-    setScanningReceipt(false)
-    setReceiptFeedback(null)
-
-    if (!isOpen) return
-
-    if (editingTrip) {
-      isInitialEditLoadRef.current = true
-      const origName = editingTrip.origin_name || 'Tacos Gavilan LA Central'
-      const dstName = editingTrip.destination_name || 'Tacos Gavilan LA Broadway'
-
-      const isWarehouse = (n: string) => {
-        const l = (n || '').toLowerCase()
-        return l.includes('bodega') || l.includes('warehouse') || l.includes('malabar')
-      }
-
-      const resolvedOrigName = isWarehouse(origName) ? warehouseName : origName
-      const resolvedDestName = isWarehouse(dstName) ? warehouseName : dstName
-
-      const isOrigKnown = availableLocations.includes(resolvedOrigName)
-      const isDestKnown = availableLocations.includes(resolvedDestName)
-
-      const isOrigCustom = editingTrip.origin_type === 'custom' || !isOrigKnown
-      const isDestCustom = editingTrip.destination_type === 'custom' || !isDestKnown
-
-      setSelectedSupervisorId(editingTrip.supervisor_id || currentUser.id)
-      setTripDate(editingTrip.trip_date || getCaliforniaBusinessDate())
-      setStartTime(editingTrip.start_time || '')
-      setOriginType(isOrigCustom ? 'custom' : (editingTrip.origin_type || 'store'))
-      setOriginName(resolvedOrigName)
-      setOriginMode(isOrigCustom ? 'custom' : 'store')
-      setDestinationType(isDestCustom ? 'custom' : (editingTrip.destination_type || 'store'))
-      setDestinationName(resolvedDestName)
-      setDestMode(isDestCustom ? 'custom' : 'store')
-      setIsRoundTrip(Boolean(editingTrip.is_round_trip))
-      setPurpose(editingTrip.purpose || 'Business')
-      setPurposeNotes(editingTrip.purpose_notes || '')
-      setOdometerStart(editingTrip.odometer_start !== null && editingTrip.odometer_start !== undefined ? String(editingTrip.odometer_start) : '')
-      setOdometerEnd(editingTrip.odometer_end !== null && editingTrip.odometer_end !== undefined ? String(editingTrip.odometer_end) : '')
-      const baseMiles = Number(editingTrip.distance_miles) || 0
-      setDistanceMiles(editingTrip.is_round_trip ? parseFloat((baseMiles / 2).toFixed(2)) : baseMiles)
-      setParkingAmount(Number(editingTrip.parking_amount) || 0)
-      setTollsAmount(Number(editingTrip.tolls_amount) || 0)
-    } else {
-      isInitialEditLoadRef.current = false
-      setSelectedSupervisorId(currentUser.id)
-      setTripDate(getCaliforniaBusinessDate())
-      setStartTime(getCaliforniaTime())
-      setOriginType('store')
-      setOriginName('Tacos Gavilan Lynwood')
-      setOriginMode('store')
-      setDestinationType('store')
-      setDestinationName('Tacos Gavilan South Gate')
-      setDestMode('store')
-      setIsRoundTrip(false)
-      setPurpose('Business')
-      setPurposeNotes('')
-      setOdometerStart('')
-      setOdometerEnd('')
-      setDistanceMiles(3.0)
-      setParkingAmount(0)
-      setTollsAmount(0)
-
-      // Auto-detect current physical location on modal open
-      if (typeof window !== 'undefined' && navigator.geolocation) {
-        setTimeout(() => {
-          detectClosestStore('origin', true)
-        }, 150)
-      }
-    }
-  }, [isOpen, editingTrip, currentUser])
-
-  const [isCalculatingMap, setIsCalculatingMap] = useState<boolean>(false)
-  const [mapRouteNote, setMapRouteNote] = useState<string>('')
-
-  // Auto-calculate distance when origin/destination change or matrix matches
-  useEffect(() => {
-    if (!originName || !destinationName) return
-
-    if (isInitialEditLoadRef.current) {
-      isInitialEditLoadRef.current = false
-      return
-    }
-
-    // If odometer end and start are valid, calculate from odometer
-    if (odometerStart && odometerEnd) {
-      const oStart = parseFloat(odometerStart)
-      const oEnd = parseFloat(odometerEnd)
-      if (!isNaN(oStart) && !isNaN(oEnd) && oEnd >= oStart) {
-        setDistanceMiles(parseFloat((oEnd - oStart).toFixed(2)))
-        setMapRouteNote('')
-        return
-      }
-    }
-
-    // Lookup in distances matrix
-    const normOrig = normalizeStoreName(originName).toLowerCase()
-    const normDest = normalizeStoreName(destinationName).toLowerCase()
-
-    const match = distances.find(d => {
-      const dOrig = normalizeStoreName(d.origin_name).toLowerCase()
-      const dDest = normalizeStoreName(d.destination_name).toLowerCase()
-      return (
-        (dOrig === normOrig && dDest === normDest) ||
-        (dOrig === normDest && dDest === normOrig)
-      )
-    })
-
-    if (match) {
-      setDistanceMiles(match.distance_miles)
-      setMapRouteNote(match.notes || t('miles.standard_matrix'))
-    } else {
-      // Trigger automatic map calculation if pair not in matrix
-      autoCalculateFromMap(originName, destinationName)
-    }
-  }, [originName, destinationName, odometerStart, odometerEnd, distances])
-
-  const autoCalculateFromMap = async (orig: string, dest: string) => {
-    if (!orig || !dest || orig.trim().toLowerCase() === dest.trim().toLowerCase()) {
-      setMapRouteNote('')
-      return
-    }
-    try {
-      setIsCalculatingMap(true)
-      const res = await fetch(
-        `/api/miles/calculate-distance?origin=${encodeURIComponent(orig)}&destination=${encodeURIComponent(dest)}`,
-        {
-          credentials: 'include',
-          headers: buildMilesAuthHeaders(),
-          signal: AbortSignal.timeout(15_000),
-        }
-      )
-      const json = await res.json()
-      if (json.success && json.distance_miles > 0) {
-        setDistanceMiles(json.distance_miles)
-        setMapRouteNote(json.notes || t('miles.traffic_route'))
-      }
-    } catch (err) {
-      console.warn('Error auto-calculating map distance:', err)
-    } finally {
-      setIsCalculatingMap(false)
-    }
-  }
-
-  // GPS Auto-detection Handler
-  const detectClosestStore = (target: 'origin' | 'dest', silent = false) => {
-    if (typeof window === 'undefined' || !navigator.geolocation) {
-      if (!silent) alert(t('miles.gps_not_supported'))
-      return
-    }
-
-    setDetectingGps(target)
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude, longitude } = pos.coords
-        let closestName = ''
-        let minDistance = Infinity
-
-        Object.entries(storeCoordsMap).forEach(([name, c]) => {
-          if (c.lat && c.lng) {
-            const d = haversineDistanceMiles(latitude, longitude, c.lat, c.lng)
-            if (d < minDistance) {
-              minDistance = d
-              closestName = name
-            }
-          }
-        })
-
-        if (closestName) {
-          if (target === 'origin') {
-            setOriginName(closestName)
-          } else {
-            setDestinationName(closestName)
-          }
-          setGpsFeedback(`📍 ${closestName} (${minDistance.toFixed(2)} mi)`)
-          setTimeout(() => setGpsFeedback(''), 6000)
-        }
-        setDetectingGps(null)
-      },
-      (err) => {
-        console.warn('GPS error:', err)
-        if (!silent) alert(t('miles.gps_permission_denied'))
-        setDetectingGps(null)
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+  // External Navigation Address Resolution — NEVER falls back to Bodega Central for custom locations!
+  const getOrigAddress = () => {
+    const trimmed = (originName || '').trim()
+    if (!trimmed) return ''
+    if (originMode === 'custom') return trimmed
+    return (
+      storeCoordsMap[trimmed]?.address ||
+      storeCoordsMap[normalizeStoreName(trimmed)]?.address ||
+      trimmed
     )
   }
 
-  // External Navigation Launchers (Save trip first, then launch navigation)
-  const getOrigAddress = () =>
-    storeCoordsMap[originName]?.address ||
-    storeCoordsMap[normalizeStoreName(originName)]?.address ||
-    storeCoordsMap['Bodega Central']?.address ||
-    originName
-
-  const getDestAddress = () =>
-    storeCoordsMap[destinationName]?.address ||
-    storeCoordsMap[normalizeStoreName(destinationName)]?.address ||
-    storeCoordsMap['Bodega Central']?.address ||
-    destinationName
+  const getDestAddress = () => {
+    const trimmed = (destinationName || '').trim()
+    if (!trimmed) return ''
+    if (destMode === 'custom') return trimmed
+    return (
+      storeCoordsMap[trimmed]?.address ||
+      storeCoordsMap[normalizeStoreName(trimmed)]?.address ||
+      trimmed
+    )
+  }
 
   const executeSaveTrip = async (): Promise<boolean> => {
     if (!distanceMiles || distanceMiles <= 0) return false
+    if (!originName.trim() || !destinationName.trim()) return false
 
-    // Find targeted supervisor profile if selected
-    const targetSupervisor = supervisors.find(s => String(s.id) === String(selectedSupervisorId)) || {
+    const targetSupervisor = supervisors.find((s) => String(s.id) === String(selectedSupervisorId)) || {
       id: currentUser.id,
       name: currentUser.name,
-      email: currentUser.email
+      email: currentUser.email,
     }
 
     try {
@@ -554,34 +709,51 @@ export default function TripModal({
         supervisor_name: targetSupervisor.name,
         supervisor_email: targetSupervisor.email,
         trip_date: tripDate,
-        start_time: (startTime && startTime.trim() !== '') ? startTime.trim() : getCaliforniaTime(),
-        origin_type: originType,
-        origin_name: originName,
-        destination_type: destinationType,
-        destination_name: destinationName,
+        start_time: startTime && startTime.trim() !== '' ? startTime.trim() : getCaliforniaTime(),
+        origin_type: originMode === 'custom' ? 'custom' : originType,
+        origin_name: originName.trim(),
+        destination_type: destMode === 'custom' ? 'custom' : destinationType,
+        destination_name: destinationName.trim(),
         is_round_trip: isRoundTrip,
         purpose,
         purpose_notes: purposeNotes,
         odometer_start: odometerStart ? parseFloat(odometerStart) : null,
         odometer_end: odometerEnd ? parseFloat(odometerEnd) : null,
         distance_miles: distanceMiles,
-        rate_per_mile: currentRate,
+        rate_per_mile: effectiveRate,
         parking_amount: parkingAmount,
-        tolls_amount: tollsAmount
+        tolls_amount: tollsAmount,
       }
 
       if (editingTrip?.id) {
         payload.id = editingTrip.id
       }
 
-      await onSave(payload)
+      // Strictly require confirmed save === true BEFORE closing, updating localStorage, or launching Maps
+      const savedOk = await onSave(payload)
+      if (!savedOk) {
+        return false
+      }
 
-      // Sync active store in localStorage for the passive GPS tracker
-      if (String(selectedSupervisorId) === String(currentUser.id) && tripDate === getCaliforniaBusinessDate()) {
-        const finalActiveStore = isRoundTrip ? originName : destinationName
-        if (finalActiveStore) {
-          localStorage.setItem('teg_supervisor_active_store', finalActiveStore)
-          localStorage.setItem('teg_supervisor_active_store_date', getCaliforniaBusinessDate())
+      if (
+        String(selectedSupervisorId) === String(currentUser.id) &&
+        tripDate === getCaliforniaBusinessDate()
+      ) {
+        const finalActiveStore = isRoundTrip ? originName.trim() : destinationName.trim()
+        const finalMode = isRoundTrip ? originMode : destMode
+        if (finalActiveStore && finalMode === 'store') {
+          const normFinal = normalizeStoreName(finalActiveStore)
+          try {
+            localStorage.setItem('teg_supervisor_active_store', normFinal)
+            localStorage.setItem('teg_supervisor_active_store_date', getCaliforniaBusinessDate())
+            window.dispatchEvent(
+              new CustomEvent('teg:active-store-updated', {
+                detail: { store: normFinal, date: getCaliforniaBusinessDate() },
+              })
+            )
+          } catch {
+            // non-fatal
+          }
         }
       }
 
@@ -591,13 +763,15 @@ export default function TripModal({
       console.error('Error saving trip modal:', err)
       return false
     } finally {
-      setSaving(false)
+      if (isMountedRef.current) setSaving(false)
     }
   }
 
   const handleLaunchGoogleMaps = async () => {
-    const dest = encodeURIComponent(getDestAddress())
-    // Omitting origin and adding dir_action=navigate forces Google Maps to start LIVE turn-by-turn navigation from the phone's GPS position
+    const destAddr = getDestAddress()
+    if (!destAddr) return
+    const dest = encodeURIComponent(destAddr)
+    // Omit static origin and add dir_action=navigate for live turn-by-turn GPS navigation
     const url = `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=driving&dir_action=navigate`
     const saved = await executeSaveTrip()
     if (saved) {
@@ -606,9 +780,10 @@ export default function TripModal({
   }
 
   const handleLaunchAppleMaps = async () => {
-    const dest = encodeURIComponent(getDestAddress())
-    // Omitting saddr forces Apple Maps to navigate live from the phone's GPS position
-    const url = `http://maps.apple.com/?daddr=${dest}&dirflg=d`
+    const destAddr = getDestAddress()
+    if (!destAddr) return
+    const dest = encodeURIComponent(destAddr)
+    const url = `https://maps.apple.com/?daddr=${dest}&dirflg=d`
     const saved = await executeSaveTrip()
     if (saved) {
       window.location.href = url
@@ -616,20 +791,25 @@ export default function TripModal({
   }
 
   const handleLaunchWaze = async () => {
-    const destCoord = storeCoordsMap[destinationName]
-    const url = destCoord?.lat && destCoord?.lng
-      ? `https://waze.com/ul?ll=${destCoord.lat},${destCoord.lng}&navigate=yes`
-      : `https://waze.com/ul?q=${encodeURIComponent(getDestAddress())}&navigate=yes`
+    const destAddr = getDestAddress()
+    if (!destAddr) return
+    const normDest = normalizeStoreName(destinationName)
+    const destCoord =
+      destMode === 'store' ? storeCoordsMap[destinationName] || storeCoordsMap[normDest] : undefined
+    const url =
+      destCoord?.lat && destCoord?.lng
+        ? `https://waze.com/ul?ll=${destCoord.lat},${destCoord.lng}&navigate=yes`
+        : `https://waze.com/ul?q=${encodeURIComponent(destAddr)}&navigate=yes`
     const saved = await executeSaveTrip()
     if (saved) {
       window.location.href = url
     }
   }
 
-  // Total Reimbursement calculation
   const totalMilesCalculated = isRoundTrip ? distanceMiles * 2 : distanceMiles
-  const mileageValue = totalMilesCalculated * currentRate
-  const totalReimbursement = mileageValue + (Number(parkingAmount) || 0) + (Number(tollsAmount) || 0)
+  const mileageValue = totalMilesCalculated * effectiveRate
+  const totalReimbursement =
+    mileageValue + (Number(parkingAmount) || 0) + (Number(tollsAmount) || 0)
 
   const handleSaveAndNavigate = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -646,35 +826,69 @@ export default function TripModal({
     await executeSaveTrip()
   }
 
+  // Bilingual custom location presets wired directly to lib/i18n.tsx miles.preset_*
+  const customPresets = useMemo(
+    () => [
+      { label: t('miles.preset_home_depot'), note: t('miles.tag_maintenance') },
+      { label: t('miles.preset_costco'), note: t('miles.tag_supplies') },
+      { label: t('miles.preset_bank'), note: t('miles.tag_bank') },
+      { label: t('miles.preset_clinic'), note: t('miles.tag_health') },
+      { label: t('miles.preset_government'), note: t('miles.preset_government') },
+    ],
+    [t]
+  )
+
+  const quickPurposeTags = useMemo(
+    () => [
+      t('miles.tag_maintenance'),
+      t('miles.tag_supplies'),
+      t('miles.tag_bank'),
+      t('miles.tag_health'),
+      t('miles.tag_inspection'),
+    ],
+    [t]
+  )
+
+  const inputBaseClass =
+    'w-full px-3 py-2.5 sm:py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500'
+
   if (!isOpen) return null
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto">
+      <div
+        className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !saving && !scanningReceipt) onClose()
+        }}
+      >
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 10 }}
+          initial={{ opacity: 0, scale: 0.96, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 10 }}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl sm:rounded-3xl shadow-2xl w-full max-w-xl max-h-[94dvh] sm:max-h-[88vh] flex flex-col overflow-hidden"
+          exit={{ opacity: 0, scale: 0.96, y: 10 }}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-xl max-h-[94dvh] sm:max-h-[88vh] flex flex-col overflow-hidden"
         >
-          {/* Header */}
-          <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-4 sm:p-5 flex items-center justify-between border-b border-slate-700 shrink-0">
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-              <div className="p-2 sm:p-2.5 bg-blue-600/30 border border-blue-400/30 rounded-xl text-blue-400 shrink-0">
-                <Car size={22} className="sm:w-6 sm:h-6" />
+          {/* SM TEG Clean Light Header */}
+          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-red-600 dark:text-red-400 shrink-0">
+                <Car size={20} />
               </div>
               <div className="min-w-0">
-                <h3 className="text-base sm:text-lg font-bold truncate">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
                   {editingTrip ? t('miles.modal_edit_title') : t('miles.modal_title')}
                 </h3>
-                <p className="text-[11px] sm:text-xs text-slate-400 truncate">
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {editingTrip ? t('miles.modal_edit_subtitle') : t('miles.modal_subtitle')}
                 </p>
               </div>
             </div>
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+              disabled={saving}
+              aria-label={t('common.close')}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             >
               <X size={20} />
             </button>
@@ -684,593 +898,626 @@ export default function TripModal({
           <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-hidden">
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-5 overscroll-contain">
-            {/* Supervisor Selector (Admins can select any supervisor; supervisors are fixed to themselves) */}
-            {isAdmin && supervisors.length > 0 ? (
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1 flex items-center gap-1.5">
-                  <User size={14} className="text-blue-500" />
-                  {t('miles.supervisor_driver')}
-                </label>
-                <select
-                  value={selectedSupervisorId}
-                  onChange={e => setSelectedSupervisorId(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-semibold focus:ring-2 focus:ring-blue-500"
-                >
-                  {supervisors.map(s => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.email || t('miles.no_email')})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className="bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-lg">
-                    <User size={15} />
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-slate-800 dark:text-slate-200">{currentUser.name}</div>
-                    <div className="text-[11px] text-slate-400">{currentUser.email}</div>
-                  </div>
-                </div>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
-                  {t('miles.supervisor_driver')}
-                </span>
-              </div>
-            )}
-
-            {/* GPS Feedback Alert */}
-            {gpsFeedback && (
-              <div className="text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 p-2.5 rounded-xl border border-blue-200 dark:border-blue-800 flex items-center gap-2">
-                <LocateFixed size={14} className="text-blue-500 shrink-0" />
-                <span>{t('miles.gps_detected')} <strong>{gpsFeedback}</strong></span>
-              </div>
-            )}
-
-            {/* Date & Time */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  {t('miles.date')}
-                </label>
-                <input
-                  type="date"
-                  value={tripDate}
-                  onChange={e => setTripDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-medium focus:ring-2 focus:ring-blue-500"
-                  required
-                />
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
-                    {t('miles.time_label')}
+              {/* Supervisor Selector */}
+              {isAdmin && supervisors.length > 0 ? (
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1.5">
+                    <User size={13} className="text-red-600 dark:text-red-400" />
+                    {t('miles.supervisor_driver')}
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setStartTime(getCaliforniaTime())}
-                    className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 flex items-center gap-1 transition-colors"
+                  <select
+                    value={selectedSupervisorId}
+                    onChange={(e) => setSelectedSupervisorId(e.target.value)}
+                    className={`${inputBaseClass} font-semibold cursor-pointer`}
                   >
-                    <Clock size={11} />
-                    {t('miles.time_now')}
-                  </button>
+                    {supervisors.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.email || t('miles.no_email')})
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <div className="relative">
-                  <input
-                    type="text"
-                    placeholder="02:30 PM"
-                    value={startTime}
-                    onChange={e => setStartTime(e.target.value)}
-                    className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-blue-500"
-                  />
-                  <Clock size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                </div>
-              </div>
-            </div>
-
-            {/* Origin & Destination */}
-            <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                  <MapPin size={14} className="text-blue-500" />
-                  {t('miles.route_info')}
-                </span>
-                <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 px-2.5 py-1 rounded-md border border-blue-200 dark:border-blue-800">
-                  <input
-                    type="checkbox"
-                    checked={isRoundTrip}
-                    onChange={e => setIsRoundTrip(e.target.checked)}
-                    className="rounded text-blue-600"
-                  />
-                  <RotateCw size={14} />
-                  {t('miles.round_trip')}
-                </label>
-              </div>
-
-              {mapRouteNote && (
-                <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/50 flex items-center gap-1.5">
-                  <span>🗺️</span>
-                  <span>{mapRouteNote}</span>
+              ) : (
+                <div className="bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="p-2 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-lg border border-red-200 dark:border-red-900/50 shrink-0">
+                      <User size={15} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {currentUser.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {currentUser.email}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+                    {t('miles.supervisor_driver')}
+                  </span>
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Origin */}
+              {/* GPS Feedback / Error Alerts */}
+              {gpsFeedback && (
+                <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 flex items-center gap-2">
+                  <LocateFixed size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>
+                    {t('miles.gps_detected')} <strong>{gpsFeedback}</strong>
+                  </span>
+                </div>
+              )}
+
+              {gpsError && (
+                <div className="text-xs font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 p-3 rounded-xl border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>{gpsError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGpsError('')}
+                    aria-label={t('common.close')}
+                    className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+
+              {/* Date (UsDateInput MM/DD/YYYY) & Time */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    {t('miles.date')}
+                  </label>
+                  <UsDateInput
+                    value={tripDate}
+                    onChange={setTripDate}
+                    required
+                    ariaLabel={t('miles.date')}
+                    inputClassName="w-full pl-3 pr-9 py-2.5 sm:py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+                  />
+                </div>
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
-                      {t('miles.origin_start')}
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t('miles.time_label')}
                     </label>
-                    <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-slate-700/70 p-0.5 rounded-lg text-[10px] font-bold">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOriginMode('store')
-                          setOriginType('store')
-                          if (!availableLocations.includes(originName)) {
-                            setOriginName('Tacos Gavilan Lynwood')
-                          }
-                        }}
-                        className={`px-2 py-0.5 rounded-md transition-all ${
-                          originMode === 'store'
-                            ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        🏪 {t('miles.store_location')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOriginMode('custom')
-                          setOriginType('custom')
-                          if (availableLocations.includes(originName)) {
-                            setOriginName('Home Depot')
-                          }
-                        }}
-                        className={`px-2 py-0.5 rounded-md transition-all ${
-                          originMode === 'custom'
-                            ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        📍 {t('miles.custom_location')}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setStartTime(getCaliforniaTime())}
+                      className="text-xs font-bold text-red-600 dark:text-red-400 hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <Clock size={12} />
+                      {t('miles.time_now')}
+                    </button>
                   </div>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      placeholder="02:30 PM"
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className={`${inputBaseClass} pl-9 font-semibold`}
+                    />
+                    <Clock
+                      size={15}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                    />
+                  </div>
+                </div>
+              </div>
 
-                  {originMode === 'store' ? (
-                    <div className="space-y-1.5">
-                      <select
-                        value={originName}
-                        onChange={e => setOriginName(e.target.value)}
-                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-medium focus:ring-2 focus:ring-blue-500"
-                      >
-                        {availableLocations.map(loc => (
-                          <option key={`orig-${loc}`} value={loc}>
-                            {loc}
-                          </option>
-                        ))}
-                      </select>
-                      <div className="flex justify-end">
+              {/* Origin & Destination */}
+              <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                    <MapPin size={14} className="text-red-600 dark:text-red-400" />
+                    {t('miles.route_info')}
+                  </span>
+                  <label className="min-h-[36px] flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 select-none">
+                    <input
+                      type="checkbox"
+                      checked={isRoundTrip}
+                      onChange={(e) => setIsRoundTrip(e.target.checked)}
+                      className="w-4 h-4 rounded text-red-600 focus:ring-red-500"
+                    />
+                    <RotateCw size={13} className="text-red-600 dark:text-red-400" />
+                    {t('miles.round_trip')}
+                  </label>
+                </div>
+
+                {mapRouteNote && (
+                  <div className="text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-2">
+                    <MapPin size={14} className="shrink-0" />
+                    <span>{mapRouteNote}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Origin */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                        {t('miles.origin_start')}
+                      </label>
+                      <div className="inline-flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOriginMode('store')
+                            setOriginType('store')
+                            if (!availableLocations.includes(originName)) {
+                              setOriginName(availableLocations[0] || 'Tacos Gavilan LA Central')
+                            }
+                          }}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                            originMode === 'store'
+                              ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {t('miles.store_location')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOriginMode('custom')
+                            setOriginType('custom')
+                            if (availableLocations.includes(originName)) {
+                              setOriginName('')
+                            }
+                          }}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                            originMode === 'custom'
+                              ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {t('miles.custom_location')}
+                        </button>
+                      </div>
+                    </div>
+
+                    {originMode === 'store' ? (
+                      <div className="space-y-2">
+                        <select
+                          value={originName}
+                          onChange={(e) => setOriginName(e.target.value)}
+                          className={`${inputBaseClass} cursor-pointer`}
+                        >
+                          {availableLocations.map((loc) => (
+                            <option key={`orig-${loc}`} value={loc}>
+                              {formatStoreDisplayName(loc)}
+                            </option>
+                          ))}
+                        </select>
                         <button
                           type="button"
                           onClick={() => detectClosestStore('origin')}
                           disabled={detectingGps !== null}
-                          title={t('miles.detect_gps_origin')}
-                          className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800"
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           {detectingGps === 'origin' ? (
-                            <RotateCw size={10} className="animate-spin" />
+                            <RotateCw size={12} className="animate-spin text-red-600" />
                           ) : (
-                            <LocateFixed size={10} />
+                            <LocateFixed size={12} className="text-red-600 dark:text-red-400" />
                           )}
-                          {t('miles.detect_gps_origin')}
+                          <span>{t('miles.detect_gps_origin')}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          placeholder={t('miles.custom_place_placeholder')}
+                          value={originName}
+                          onChange={(e) => setOriginName(e.target.value)}
+                          className={inputBaseClass}
+                          required
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          {customPresets.map((p) => (
+                            <button
+                              key={`orig-chip-${p.label}`}
+                              type="button"
+                              onClick={() => {
+                                setOriginName(p.label)
+                                if (!purposeNotes) setPurposeNotes(p.note)
+                              }}
+                              className="min-h-[32px] text-[11px] font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Destination */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                        {t('miles.destination_end')}
+                      </label>
+                      <div className="inline-flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDestMode('store')
+                            setDestinationType('store')
+                            if (!availableLocations.includes(destinationName)) {
+                              const fallbackDest =
+                                availableLocations.find((l) => l !== originName) ||
+                                'Tacos Gavilan LA Broadway'
+                              setDestinationName(fallbackDest)
+                            }
+                          }}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                            destMode === 'store'
+                              ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {t('miles.store_location')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDestMode('custom')
+                            setDestinationType('custom')
+                            if (availableLocations.includes(destinationName)) {
+                              setDestinationName('')
+                            }
+                          }}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                            destMode === 'custom'
+                              ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {t('miles.custom_location')}
                         </button>
                       </div>
                     </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <input
-                        type="text"
-                        placeholder={t('miles.custom_place_placeholder')}
-                        value={originName}
-                        onChange={e => setOriginName(e.target.value)}
-                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-700 rounded-lg text-sm font-semibold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 shadow-xs"
-                        required
-                      />
-                      <div className="flex flex-wrap gap-1">
-                        {[
-                          { name: 'Home Depot', tag: 'Mantenimiento' },
-                          { name: 'Restaurant Depot / Costco', tag: 'Suministros' },
-                          { name: 'Banco (Wells Fargo / Chase)', tag: 'Depósito' },
-                          { name: 'Clínica / Salubridad', tag: 'Salubridad' }
-                        ].map(p => (
-                          <button
-                            key={`orig-chip-${p.name}`}
-                            type="button"
-                            onClick={() => {
-                              setOriginName(p.name)
-                              if (!purposeNotes) setPurposeNotes(p.tag)
-                            }}
-                            className="text-[10px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-900/30 text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 transition-colors"
-                          >
-                            {p.name.split(' ')[0]} {p.name.includes('Home') ? '🛠️' : p.name.includes('Costco') ? '🛒' : p.name.includes('Banco') ? '🏦' : '🏥'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
 
-                {/* Destination */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
-                      {t('miles.destination_end')}
-                    </label>
-                    <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-slate-700/70 p-0.5 rounded-lg text-[10px] font-bold">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDestMode('store')
-                          setDestinationType('store')
-                          if (!availableLocations.includes(destinationName)) {
-                            setDestinationName('Tacos Gavilan South Gate')
-                          }
-                        }}
-                        className={`px-2 py-0.5 rounded-md transition-all ${
-                          destMode === 'store'
-                            ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        🏪 {t('miles.store_location')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDestMode('custom')
-                          setDestinationType('custom')
-                          if (availableLocations.includes(destinationName)) {
-                            setDestinationName('Home Depot')
-                          }
-                        }}
-                        className={`px-2 py-0.5 rounded-md transition-all ${
-                          destMode === 'custom'
-                            ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        📍 {t('miles.custom_location')}
-                      </button>
-                    </div>
-                  </div>
-
-                  {destMode === 'store' ? (
-                    <div className="space-y-1.5">
-                      <select
-                        value={destinationName}
-                        onChange={e => setDestinationName(e.target.value)}
-                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-medium focus:ring-2 focus:ring-blue-500"
-                      >
-                        {availableLocations.map(loc => (
-                          <option key={`dest-${loc}`} value={loc}>
-                            {loc}
-                          </option>
-                        ))}
-                      </select>
-                      <div className="flex justify-end">
+                    {destMode === 'store' ? (
+                      <div className="space-y-2">
+                        <select
+                          value={destinationName}
+                          onChange={(e) => setDestinationName(e.target.value)}
+                          className={`${inputBaseClass} cursor-pointer`}
+                        >
+                          {availableLocations.map((loc) => (
+                            <option key={`dest-${loc}`} value={loc}>
+                              {formatStoreDisplayName(loc)}
+                            </option>
+                          ))}
+                        </select>
                         <button
                           type="button"
                           onClick={() => detectClosestStore('dest')}
                           disabled={detectingGps !== null}
-                          title={t('miles.detect_gps_dest')}
-                          className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800"
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           {detectingGps === 'dest' ? (
-                            <RotateCw size={10} className="animate-spin" />
+                            <RotateCw size={12} className="animate-spin text-emerald-600" />
                           ) : (
-                            <LocateFixed size={10} />
+                            <LocateFixed size={12} className="text-emerald-600 dark:text-emerald-400" />
                           )}
-                          {t('miles.detect_gps_dest')}
+                          <span>{t('miles.detect_gps_dest')}</span>
                         </button>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <input
-                        type="text"
-                        placeholder={t('miles.custom_place_placeholder')}
-                        value={destinationName}
-                        onChange={e => setDestinationName(e.target.value)}
-                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 rounded-lg text-sm font-semibold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 shadow-xs"
-                        required
-                      />
-                      <div className="flex flex-wrap gap-1">
-                        {[
-                          { name: 'Home Depot', tag: 'Mantenimiento' },
-                          { name: 'Restaurant Depot / Costco', tag: 'Suministros' },
-                          { name: 'Banco (Wells Fargo / Chase)', tag: 'Depósito' },
-                          { name: 'Clínica / Salubridad', tag: 'Salubridad' }
-                        ].map(p => (
-                          <button
-                            key={`dest-chip-${p.name}`}
-                            type="button"
-                            onClick={() => {
-                              setDestinationName(p.name)
-                              if (!purposeNotes) setPurposeNotes(p.tag)
-                            }}
-                            className="text-[10px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 transition-colors"
-                          >
-                            {p.name.split(' ')[0]} {p.name.includes('Home') ? '🛠️' : p.name.includes('Costco') ? '🛒' : p.name.includes('Banco') ? '🏦' : '🏥'}
-                          </button>
-                        ))}
+                    ) : (
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          placeholder={t('miles.custom_place_placeholder')}
+                          value={destinationName}
+                          onChange={(e) => setDestinationName(e.target.value)}
+                          className={inputBaseClass}
+                          required
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          {customPresets.map((p) => (
+                            <button
+                              key={`dest-chip-${p.label}`}
+                              type="button"
+                              onClick={() => {
+                                setDestinationName(p.label)
+                                if (!purposeNotes) setPurposeNotes(p.note)
+                              }}
+                              className="min-h-[32px] text-[11px] font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Route Map Preview */}
+              <RouteMap
+                originName={originName}
+                destinationName={destinationName}
+                distanceMiles={isRoundTrip ? distanceMiles * 2 : distanceMiles}
+              />
+
+              {/* External Navigation Shortcuts — Create Mode ONLY (Rule #3) */}
+              {!editingTrip && (
+                <div className="bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                      <Navigation size={14} className="text-red-600 dark:text-red-400" />
+                      <span>{t('miles.launch_navigation')}</span>
                     </div>
-                  )}
-                </div>
-              </div>
-            </div>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t('miles.navigation_desc')}
+                    </span>
+                  </div>
 
-            {/* Route Map Preview */}
-            <RouteMap
-              originName={originName}
-              destinationName={destinationName}
-              distanceMiles={isRoundTrip ? distanceMiles * 2 : distanceMiles}
-            />
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleLaunchGoogleMaps}
+                      title={t('miles.open_google_maps')}
+                      className="min-h-[44px] flex items-center justify-center gap-1.5 py-2 px-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                    >
+                      {saving ? (
+                        <RotateCw size={13} className="animate-spin text-red-600" />
+                      ) : (
+                        <Navigation size={13} className="text-red-600 dark:text-red-400 shrink-0" />
+                      )}
+                      <span className="truncate">Google Maps</span>
+                    </button>
 
-            {/* External Navigation Shortcuts */}
-            <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-3 rounded-xl border border-slate-700 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <Navigation size={13} className="text-blue-400" />
-                  <span>{t('miles.launch_navigation')}</span>
-                </div>
-                <span className="text-[10px] text-slate-400 hidden sm:inline">{t('miles.navigation_desc')}</span>
-              </div>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleLaunchAppleMaps}
+                      title={t('miles.open_apple_maps')}
+                      className="min-h-[44px] flex items-center justify-center gap-1.5 py-2 px-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                    >
+                      {saving ? (
+                        <RotateCw size={13} className="animate-spin text-red-600" />
+                      ) : (
+                        <MapPin size={13} className="text-slate-600 dark:text-slate-300 shrink-0" />
+                      )}
+                      <span className="truncate">Apple Maps</span>
+                    </button>
 
-              <div className="grid grid-cols-3 gap-2 pt-0.5">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleLaunchGoogleMaps}
-                  title={t('miles.open_google_maps')}
-                  className="flex items-center justify-center gap-1.5 py-2 px-2 bg-slate-800/90 hover:bg-slate-700 text-white rounded-lg text-xs font-bold border border-slate-600 transition-all active:scale-95 shadow-sm disabled:opacity-50"
-                >
-                  {saving ? <RotateCw size={12} className="animate-spin text-blue-400" /> : <span>🚗</span>}
-                  <span className="truncate">Google Maps</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleLaunchAppleMaps}
-                  title={t('miles.open_apple_maps')}
-                  className="flex items-center justify-center gap-1.5 py-2 px-2 bg-slate-800/90 hover:bg-slate-700 text-white rounded-lg text-xs font-bold border border-slate-600 transition-all active:scale-95 shadow-sm disabled:opacity-50"
-                >
-                  {saving ? <RotateCw size={12} className="animate-spin text-blue-400" /> : <span>🗺️</span>}
-                  <span className="truncate">Apple Maps</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleLaunchWaze}
-                  title={t('miles.open_waze')}
-                  className="flex items-center justify-center gap-1.5 py-2 px-2 bg-slate-800/90 hover:bg-slate-700 text-white rounded-lg text-xs font-bold border border-slate-600 transition-all active:scale-95 shadow-sm disabled:opacity-50"
-                >
-                  {saving ? <RotateCw size={12} className="animate-spin text-blue-400" /> : <span>🚙</span>}
-                  <span className="truncate">Waze</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Distance & Odometer */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="col-span-1">
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  {t('miles.distance_miles_label')}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  value={distanceMiles}
-                  onChange={e => setDistanceMiles(parseFloat(e.target.value) || 0)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-bold text-blue-600 dark:text-blue-400 focus:ring-2 focus:ring-blue-500"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => autoCalculateFromMap(originName, destinationName)}
-                  disabled={isCalculatingMap}
-                  className="mt-1 text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-                >
-                  {isCalculatingMap ? (
-                    <RotateCw size={10} className="animate-spin" />
-                  ) : (
-                    <span>✨ {t('miles.recalculate_map')}</span>
-                  )}
-                </button>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {t('miles.odometer_start')}
-                </label>
-                <input
-                  type="number"
-                  placeholder="e.g. 45200"
-                  value={odometerStart}
-                  onChange={e => setOdometerStart(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {t('miles.odometer_end')}
-                </label>
-                <input
-                  type="number"
-                  placeholder="e.g. 45206"
-                  value={odometerEnd}
-                  onChange={e => setOdometerEnd(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-            </div>
-
-            {/* Parking & Tolls Expenses + AI Receipt Scanner */}
-            <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/70 space-y-2">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
-                    <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    <span>{t('miles.ai_scan_receipt_btn')}</span>
-                  </p>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    {t('miles.ai_scan_hint')}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={scanningReceipt}
-                  onClick={() => receiptInputRef.current?.click()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition-colors shrink-0"
-                >
-                  {scanningReceipt ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
-                  <span>{scanningReceipt ? t('miles.ai_scanning_receipt') : t('miles.ai_scan_receipt_btn')}</span>
-                </button>
-                <input
-                  ref={receiptInputRef}
-                  type="file"
-                  accept="image/*,application/pdf"
-                  onChange={handleScanReceiptFile}
-                  className="hidden"
-                />
-              </div>
-              {receiptFeedback && (
-                <div className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border ${
-                  receiptFeedback.ok
-                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-                    : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
-                }`}>
-                  <div className="font-bold">{receiptFeedback.title}</div>
-                  {receiptFeedback.detail && <div className="opacity-90 mt-0.5">{receiptFeedback.detail}</div>}
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleLaunchWaze}
+                      title={t('miles.open_waze')}
+                      className="min-h-[44px] flex items-center justify-center gap-1.5 py-2 px-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                    >
+                      {saving ? (
+                        <RotateCw size={13} className="animate-spin text-red-600" />
+                      ) : (
+                        <Car size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                      )}
+                      <span className="truncate">Waze</span>
+                    </button>
+                  </div>
                 </div>
               )}
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {t('miles.parking_usd')}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={parkingAmount}
-                  onChange={e => setParkingAmount(parseFloat(e.target.value) || 0)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {t('miles.tolls_usd')}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={tollsAmount}
-                  onChange={e => setTollsAmount(parseFloat(e.target.value) || 0)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-            </div>
+              {/* Distance & Odometer */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    {t('miles.distance_miles_label')}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={distanceMiles}
+                    onChange={(e) => setDistanceMiles(parseFloat(e.target.value) || 0)}
+                    className={`${inputBaseClass} font-bold tabular-nums`}
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void autoCalculateFromMap(originName, destinationName)}
+                    disabled={isCalculatingMap}
+                    className="mt-1.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw size={11} className={isCalculatingMap ? 'animate-spin' : ''} />
+                    <span>{t('miles.recalculate_map')}</span>
+                  </button>
+                </div>
 
-            {/* Classification & Purpose Notes */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {t('miles.classification')}
-                </label>
-                <select
-                  value={purpose}
-                  onChange={e => setPurpose(e.target.value as any)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="Business">{t('miles.purpose_business')}</option>
-                  <option value="Personal">{t('miles.purpose_personal')}</option>
-                  <option value="Commute">{t('miles.purpose_commute')}</option>
-                </select>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    {t('miles.odometer_start')}
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="45200"
+                    value={odometerStart}
+                    onChange={(e) => setOdometerStart(e.target.value)}
+                    className={`${inputBaseClass} tabular-nums`}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    {t('miles.odometer_end')}
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="45206"
+                    value={odometerEnd}
+                    onChange={(e) => setOdometerEnd(e.target.value)}
+                    className={`${inputBaseClass} tabular-nums`}
+                  />
+                </div>
               </div>
 
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {t('miles.notes_details')}
-                </label>
-                <input
-                  type="text"
-                  placeholder={t('miles.notes_placeholder')}
-                  value={purposeNotes}
-                  onChange={e => setPurposeNotes(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                />
-                <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
-                  <span className="text-[10px] font-bold text-slate-400">{t('miles.quick_purposes')}</span>
-                  {[
-                    { label: t('miles.tag_maintenance'), text: 'Mantenimiento y reparación' },
-                    { label: t('miles.tag_supplies'), text: 'Suministros de emergencia' },
-                    { label: t('miles.tag_bank'), text: 'Depósito bancario / Caja fuerte' },
-                    { label: t('miles.tag_health'), text: 'Trámite de salubridad / Clínica' },
-                    { label: t('miles.tag_inspection'), text: 'Auditoría de calidad' }
-                  ].map((tag, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setPurposeNotes(prev => prev ? `${prev} - ${tag.text}` : tag.text)}
-                      className="text-[10px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 transition-colors"
-                    >
-                      {tag.label}
-                    </button>
-                  ))}
+              {/* Receipt Scanner (SM TEG Clean Light Card — ZERO Sparkles) */}
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Receipt size={14} className="text-red-600 dark:text-red-400 shrink-0" />
+                      <span>{t('miles.ai_scan_receipt_btn')}</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t('miles.ai_scan_hint')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={scanningReceipt}
+                    onClick={() => receiptInputRef.current?.click()}
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-100 text-xs font-bold shadow-2xs transition-colors shrink-0 cursor-pointer"
+                  >
+                    {scanningReceipt ? (
+                      <Loader2 size={14} className="animate-spin text-red-600" />
+                    ) : (
+                      <UploadCloud size={14} className="text-red-600 dark:text-red-400" />
+                    )}
+                    <span>
+                      {scanningReceipt ? t('miles.ai_scanning_receipt') : t('miles.ai_scan_receipt_btn')}
+                    </span>
+                  </button>
+                  <input
+                    ref={receiptInputRef}
+                    type="file"
+                    accept="image/*,application/pdf"
+                    onChange={handleScanReceiptFile}
+                    className="hidden"
+                  />
+                </div>
+                {receiptFeedback && (
+                  <div
+                    className={`px-3 py-2 rounded-xl text-xs font-medium border ${
+                      receiptFeedback.ok
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                        : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                    }`}
+                  >
+                    <div className="font-bold">{receiptFeedback.title}</div>
+                    {receiptFeedback.detail && <div className="opacity-90 mt-0.5">{receiptFeedback.detail}</div>}
+                  </div>
+                )}
+              </div>
+
+              {/* Parking & Tolls */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    {t('miles.parking_usd')}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={parkingAmount}
+                    onChange={(e) => setParkingAmount(parseFloat(e.target.value) || 0)}
+                    className={`${inputBaseClass} tabular-nums`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    {t('miles.tolls_usd')}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={tollsAmount}
+                    onChange={(e) => setTollsAmount(parseFloat(e.target.value) || 0)}
+                    className={`${inputBaseClass} tabular-nums`}
+                  />
+                </div>
+              </div>
+
+              {/* Classification & Purpose Notes */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    {t('miles.classification')}
+                  </label>
+                  <select
+                    value={purpose}
+                    onChange={(e) => setPurpose(e.target.value as 'Business' | 'Personal' | 'Commute')}
+                    className={`${inputBaseClass} cursor-pointer`}
+                  >
+                    <option value="Business">{t('miles.purpose_business')}</option>
+                    <option value="Personal">{t('miles.purpose_personal')}</option>
+                    <option value="Commute">{t('miles.purpose_commute')}</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    {t('miles.notes_details')}
+                  </label>
+                  <input
+                    type="text"
+                    placeholder={t('miles.notes_placeholder')}
+                    value={purposeNotes}
+                    onChange={(e) => setPurposeNotes(e.target.value)}
+                    className={inputBaseClass}
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2">
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      {t('miles.quick_purposes')}
+                    </span>
+                    {quickPurposeTags.map((tagLabel, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() =>
+                          setPurposeNotes((prev) => (prev.trim() ? `${prev.trim()} - ${tagLabel}` : tagLabel))
+                        }
+                        className="min-h-[32px] text-[11px] font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                      >
+                        {tagLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* SM TEG Clean Light Reimbursement Summary Card */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 border-l-4 border-l-emerald-600 rounded-xl p-4 flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-[11px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400">
+                    {t('miles.calculated_reimbursement')}
+                  </span>
+                  <div className="text-2xl font-black text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
+                    ${totalReimbursement.toFixed(2)} USD
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
+                    {totalMilesCalculated.toFixed(2)} mi × ${effectiveRate.toFixed(3)}/mi
+                    {parkingAmount > 0 ? ` + $${parkingAmount.toFixed(2)} ${t('miles.th_parking')}` : ''}
+                    {tollsAmount > 0 ? ` + $${tollsAmount.toFixed(2)} ${t('miles.th_tolls')}` : ''}
+                  </div>
+                </div>
+                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <DollarSign size={24} />
                 </div>
               </div>
             </div>
 
-            {/* Executive Reimbursement Card */}
-            <div className="bg-gradient-to-r from-emerald-900/90 to-teal-900/90 border border-emerald-500/30 rounded-xl p-4 text-white flex items-center justify-between">
-              <div>
-                <span className="text-xs uppercase tracking-wider font-semibold text-emerald-300">
-                  {t('miles.calculated_reimbursement')}
-                </span>
-                <div className="text-2xl font-black text-white mt-0.5">
-                  ${totalReimbursement.toFixed(2)} USD
-                </div>
-                <div className="text-[11px] text-emerald-200/80">
-                  {totalMilesCalculated.toFixed(2)} mi × ${currentRate.toFixed(3)}/mi
-                  {parkingAmount > 0 ? ` + $${parkingAmount.toFixed(2)} parking` : ''}
-                  {tollsAmount > 0 ? ` + $${tollsAmount.toFixed(2)} tolls` : ''}
-                </div>
-              </div>
-              <div className="p-3 bg-white/10 rounded-xl">
-                <DollarSign size={28} className="text-emerald-400" />
-              </div>
-            </div>
-            {/* End of Scrollable Body */}
-            </div>
-
-            {/* Sticky Modal Footer */}
-            <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-900/90 border-t border-slate-200 dark:border-slate-800 shrink-0 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-2.5">
+            {/* Sticky Modal Footer with Safe-Area Padding — Edit Mode strictly Cancel + Update Trip */}
+            <div className="px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-2.5">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors text-center"
+                disabled={saving}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 transition-colors text-center cursor-pointer"
               >
                 {t('common.cancel')}
               </button>
@@ -1280,9 +1527,13 @@ export default function TripModal({
                   type="button"
                   disabled={saving}
                   onClick={handleSaveAndNavigate}
-                  className="px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
+                  className="min-h-[44px] px-4 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-bold shadow-2xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
                 >
-                  {saving ? <RotateCw size={15} className="animate-spin" /> : <Navigation size={15} />}
+                  {saving ? (
+                    <RotateCw size={15} className="animate-spin text-red-600" />
+                  ) : (
+                    <Navigation size={15} className="text-red-600 dark:text-red-400" />
+                  )}
                   <span>{t('miles.save_and_navigate')}</span>
                 </button>
               )}
@@ -1290,13 +1541,9 @@ export default function TripModal({
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+                className="min-h-[44px] px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
               >
-                {saving ? (
-                  <RotateCw size={15} className="animate-spin" />
-                ) : (
-                  <CheckCircle size={15} />
-                )}
+                {saving ? <RotateCw size={15} className="animate-spin" /> : <CheckCircle size={15} />}
                 <span>{editingTrip ? t('miles.btn_update_trip') : t('miles.save_trip')}</span>
               </button>
             </div>

@@ -25,8 +25,9 @@
  *   sin TTL destructivo ni pérdida de `startTime`/`locationValidated`, corrección del crash `user.id.slice`,
  *   cero `window.alert`/`window.confirm` bloqueantes y cumplimiento estricto de `ui-design-native-teg.md`.
  * - [2026-12-03] Puente MilesIQ ↔ Inspecciones: tras crear inspección (`POST`), sincroniza `teg_supervisor_active_store`
- *   (vía `normalizeStoreName`) y `teg_supervisor_active_store_date` (`getLABusinessDateISO`) en `localStorage`,
- *   y muestra aviso bilingüe no bloqueante si `sideEffects.mileage.created === true`.
+ *   (vía `normalizeStoreName`), `teg_supervisor_active_store_date` (`getLABusinessDateISO`) y evento `teg:active-store-updated`,
+ *   valida GPS contra pin DB + `CANONICAL_STORE_COORDINATES` (`min`), aplica guardia mismo-día LA al borrador y muestra
+ *   estado claro de `sideEffects.mileage` (creado `+X.XX mi`, commute IRS, ya registrado o error no bloqueante).
  * - [2026-12-03] Fase B2B (Política Híbrida de Fotos 3 Capas + Auto-N/A Drive-Thru): integra `lib/inspection-photo-rotation.ts`
  *   (4 fijas + 4 sorpresa diarias deterministas + foto/comentario obligatorio en hallazgos), auto-N/A inteligente
  *   según `stores.has_drive_thru`, barra compacta de fotos requeridas hoy y manejo de errores servidor `REQUIRED_PHOTOS_MISSING`
@@ -214,6 +215,12 @@ const GMAIL_INSPECTION_COPY: Record<'es' | 'en', {
   },
 }
 
+interface MileageSyncNoticeState {
+  tone: 'success' | 'info' | 'warning'
+  title: string
+  detail: string
+}
+
 const MILES_SYNC_COPY: Record<'es' | 'en', {
   title: string
   fallback: string
@@ -223,50 +230,81 @@ const MILES_SYNC_COPY: Record<'es' | 'en', {
     title: 'MilesIQ sincronizado automáticamente',
     fallback: 'Tu viaje entre sucursales quedó registrado en MilesIQ.',
     routeDetail: (origin, destination, miles) =>
-      `${origin} → ${destination}${miles !== null ? ` · ${miles.toFixed(1)} mi` : ''}`,
+      `${origin} → ${destination}${miles !== null ? ` · +${miles.toFixed(2)} mi` : ''}`,
   },
   en: {
     title: 'MilesIQ automatically synced',
     fallback: 'Your inter-store drive has been logged in MilesIQ.',
     routeDetail: (origin, destination, miles) =>
-      `${origin} → ${destination}${miles !== null ? ` · ${miles.toFixed(1)} mi` : ''}`,
+      `${origin} → ${destination}${miles !== null ? ` · +${miles.toFixed(2)} mi` : ''}`,
   },
 }
 
 function formatMileageSyncNotice(
   mileage: any,
-  lang: 'es' | 'en'
-): { title: string; detail: string } | null {
-  if (!mileage || mileage.created !== true) return null
-  const rawOrigin =
-    mileage.origin_name ?? mileage.origin ?? mileage.originName ?? mileage.trip?.origin_name ?? ''
-  const rawDest =
-    mileage.destination_name ??
-    mileage.destination ??
-    mileage.destinationName ??
-    mileage.trip?.destination_name ??
-    ''
-  const rawMiles =
-    mileage.distance_miles ?? mileage.distanceMiles ?? mileage.trip?.distance_miles ?? null
-  const parsedMiles =
-    rawMiles !== null && rawMiles !== undefined && Number.isFinite(Number(rawMiles))
-      ? Number(rawMiles)
-      : null
+  lang: 'es' | 'en',
+  t: (key: string) => string
+): MileageSyncNoticeState | null {
+  if (!mileage || typeof mileage !== 'object') return null
 
-  const cleanOrigin = rawOrigin ? formatStoreName(String(rawOrigin)) || String(rawOrigin) : ''
-  const cleanDest = rawDest ? formatStoreName(String(rawDest)) || String(rawDest) : ''
+  if (mileage.created === true) {
+    const rawOrigin =
+      mileage.origin_name ?? mileage.origin ?? mileage.originName ?? mileage.trip?.origin_name ?? ''
+    const rawDest =
+      mileage.destination_name ??
+      mileage.destination ??
+      mileage.destinationName ??
+      mileage.trip?.destination_name ??
+      ''
+    const rawMiles =
+      mileage.distance_miles ?? mileage.distanceMiles ?? mileage.trip?.distance_miles ?? null
+    const parsedMiles =
+      rawMiles !== null && rawMiles !== undefined && Number.isFinite(Number(rawMiles))
+        ? Number(rawMiles)
+        : null
 
-  const detail =
-    cleanOrigin && cleanDest
-      ? MILES_SYNC_COPY[lang].routeDetail(cleanOrigin, cleanDest, parsedMiles)
-      : typeof mileage.message === 'string' && mileage.message.trim()
-        ? mileage.message.trim()
-        : MILES_SYNC_COPY[lang].fallback
+    const cleanOrigin = rawOrigin ? formatStoreName(String(rawOrigin)) || String(rawOrigin) : ''
+    const cleanDest = rawDest ? formatStoreName(String(rawDest)) || String(rawDest) : ''
 
-  return {
-    title: MILES_SYNC_COPY[lang].title,
-    detail,
+    const detail =
+      cleanOrigin && cleanDest
+        ? MILES_SYNC_COPY[lang].routeDetail(cleanOrigin, cleanDest, parsedMiles)
+        : parsedMiles !== null
+          ? `+${parsedMiles.toFixed(2)} mi`
+          : typeof mileage.message === 'string' && mileage.message.trim()
+            ? mileage.message.trim()
+            : MILES_SYNC_COPY[lang].fallback
+
+    return {
+      tone: 'success',
+      title: MILES_SYNC_COPY[lang].title,
+      detail,
+    }
   }
+
+  const reason = String(mileage.reason || '').trim().toLowerCase()
+  if (reason === 'first_visit_commute') {
+    return {
+      tone: 'info',
+      title: 'MilesIQ',
+      detail: t('inspections.miles_sync_commute_notice'),
+    }
+  }
+  if (reason === 'already_at_destination' || reason === 'recent_duplicate') {
+    return {
+      tone: 'info',
+      title: 'MilesIQ',
+      detail: t('inspections.miles_sync_already_notice'),
+    }
+  }
+  if (reason === 'error') {
+    return {
+      tone: 'warning',
+      title: 'MilesIQ',
+      detail: t('inspections.miles_sync_error_notice'),
+    }
+  }
+  return null
 }
 
 function buildAuthHeaders(includeJson = true): Record<string, string> {
@@ -286,25 +324,28 @@ function generateIdempotencyKey(): string {
   return `insp_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`
 }
 
-function resolveStoreCoordinates(store: InspectionStoreOption | undefined): { lat: number; lng: number } | null {
-  if (!store) return null
+function resolveStoreCoordinatePins(store: InspectionStoreOption | undefined): Array<{ lat: number; lng: number }> {
+  if (!store) return []
+  const pins: Array<{ lat: number; lng: number }> = []
+
   const dbLat = store.latitude !== null && store.latitude !== undefined ? Number(store.latitude) : NaN
   const dbLng = store.longitude !== null && store.longitude !== undefined ? Number(store.longitude) : NaN
-  if (Number.isFinite(dbLat) && Number.isFinite(dbLng) && dbLat !== 0 && dbLng !== 0) {
-    return { lat: dbLat, lng: dbLng }
+  if (Number.isFinite(dbLat) && Number.isFinite(dbLng) && !(dbLat === 0 && dbLng === 0)) {
+    pins.push({ lat: dbLat, lng: dbLng })
   }
 
   const numericId = Number(store.id)
-  if (Number.isFinite(numericId)) {
-    const byId = Object.values(CANONICAL_STORE_COORDINATES).find(loc => loc.id === numericId)
-    if (byId) return { lat: byId.lat, lng: byId.lng }
+  const canonicalById = Number.isFinite(numericId)
+    ? Object.values(CANONICAL_STORE_COORDINATES).find(loc => loc.id === numericId)
+    : undefined
+  const normalized = normalizeStoreName(store.name)
+  const canonicalByName = CANONICAL_STORE_COORDINATES[normalized]
+  const canonical = canonicalById || canonicalByName
+  if (canonical && Number.isFinite(canonical.lat) && Number.isFinite(canonical.lng)) {
+    pins.push({ lat: canonical.lat, lng: canonical.lng })
   }
 
-  const normalized = normalizeStoreName(store.name)
-  const byName = CANONICAL_STORE_COORDINATES[normalized]
-  if (byName) return { lat: byName.lat, lng: byName.lng }
-
-  return null
+  return pins
 }
 
 function isQuestionAnsweredAndValid(
@@ -445,7 +486,7 @@ export default function InspectionForm({
   const [selfieError, setSelfieError] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [formSuccess, setFormSuccess] = useState<string | null>(null)
-  const [mileageSyncNotice, setMileageSyncNotice] = useState<{ title: string; detail: string } | null>(null)
+  const [mileageSyncNotice, setMileageSyncNotice] = useState<MileageSyncNoticeState | null>(null)
   const [highlightedMissingIds, setHighlightedMissingIds] = useState<Set<string>>(new Set())
   const [filterMode, setFilterMode] = useState<QuestionFilterMode>('all')
   const [activeSectionId, setActiveSectionId] = useState<string>('')
@@ -625,6 +666,15 @@ export default function InspectionForm({
           Boolean(draft.formData?.observaciones?.trim())
 
         if (hasMeaningfulData) {
+          const todayLA = getLABusinessDateISO()
+          const draftBusinessDate =
+            typeof draft.businessDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(draft.businessDate)
+              ? draft.businessDate
+              : typeof draft.formData?.inspection_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(draft.formData.inspection_date)
+                ? draft.formData.inspection_date
+                : null
+          const isSameBusinessDay = draftBusinessDate === todayLA
+
           restoringDraftRef.current = true
           if (mode === 'edit') draftRestoredForEditRef.current = true
           if (draft.formData) {
@@ -636,6 +686,13 @@ export default function InspectionForm({
                 mode === 'edit'
                   ? prev.store_id
                   : String(draft.formData.store_id ?? prev.store_id ?? ''),
+              ...(mode === 'create' && !isSameBusinessDay
+                ? {
+                    inspection_date: todayLA,
+                    inspection_time: getLATimeHHMM(),
+                    shift: getLAShift(),
+                  }
+                : {}),
             }))
           }
           if (draft.answers && typeof draft.answers === 'object') setAnswers(draft.answers)
@@ -645,15 +702,25 @@ export default function InspectionForm({
           if (draft.questionPhotos && typeof draft.questionPhotos === 'object') {
             setQuestionPhotos(draft.questionPhotos)
           }
-          if (draft.startTime) setStartTime(String(draft.startTime).slice(0, 5))
           if (draft.inspectorPhoto) setInspectorPhoto(draft.inspectorPhoto)
-          if (draft.idempotencyKey && mode === 'create') setIdempotencyKey(draft.idempotencyKey)
-          if (draft.gpsCoords && typeof draft.gpsCoords === 'object') {
-            setGpsCoords(draft.gpsCoords)
+
+          if (mode === 'edit' || isSameBusinessDay) {
+            if (draft.startTime) setStartTime(String(draft.startTime).slice(0, 5))
+            if (draft.idempotencyKey && mode === 'create') setIdempotencyKey(draft.idempotencyKey)
+            if (draft.gpsCoords && typeof draft.gpsCoords === 'object') {
+              setGpsCoords(draft.gpsCoords)
+            }
+            if (draft.locationValidated || isAdminEditExempt) {
+              setLocationValidated(true)
+            }
+          } else {
+            // Next-day draft: drop stale GPS/startTime/idempotencyKey so MilesIQ chronology & GPS stay fresh
+            setStartTime(getLATimeHHMM())
+            setGpsCoords(null)
+            setLocationValidated(isAdminEditExempt)
+            setIdempotencyKey(generateIdempotencyKey())
           }
-          if (draft.locationValidated || isAdminEditExempt) {
-            setLocationValidated(true)
-          }
+
           setDraftRestoredBanner(true)
           // Release restore guard on next tick so future manual store changes still reset GPS
           setTimeout(() => {
@@ -920,6 +987,7 @@ export default function InspectionForm({
         locationValidated,
         gpsCoords,
         idempotencyKey,
+        businessDate: getLABusinessDateISO(),
         _savedAt: Date.now(),
       }
       window.localStorage.setItem(currentDraftKey, JSON.stringify(payload))
@@ -1129,8 +1197,8 @@ export default function InspectionForm({
     }
 
     const selectedStore = sortedStores.find(s => String(s.id) === String(formData.store_id))
-    const coords = resolveStoreCoordinates(selectedStore)
-    if (!coords) {
+    const pins = resolveStoreCoordinatePins(selectedStore)
+    if (pins.length === 0) {
       setGpsError({
         title: t('inspections.form.alerts.location_error'),
         detail: t('inspections.no_store_coords'),
@@ -1154,8 +1222,11 @@ export default function InspectionForm({
         const userLat = position.coords.latitude
         const userLon = position.coords.longitude
         const accuracy = Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : null
-        const distanceMiles = haversineDistanceMiles(userLat, userLon, coords.lat, coords.lng)
-        const distanceMeters = distanceMiles * METERS_PER_MILE
+        let distanceMeters = Infinity
+        for (const pin of pins) {
+          const m = haversineDistanceMiles(userLat, userLon, pin.lat, pin.lng) * METERS_PER_MILE
+          if (m < distanceMeters) distanceMeters = m
+        }
 
         setValidatingLocation(false)
 
@@ -1422,15 +1493,21 @@ export default function InspectionForm({
       clearCurrentDraft()
       allowNavigationRef.current = true
 
-      // Puente MilesIQ ↔ Inspecciones: al crear nueva inspección (NO edición), sincronizar tienda activa en localStorage
+      // Puente MilesIQ ↔ Inspecciones: al crear nueva inspección (NO edición), sincronizar tienda activa + notificar al tracker
       if (mode === 'create' && typeof window !== 'undefined') {
         try {
           const inspectedStore = sortedStores.find(s => String(s.id) === String(formData.store_id))
           const rawStoreName = inspectedStore?.name || data?.inspection?.store_name || ''
           const canonicalStore = rawStoreName ? normalizeStoreName(String(rawStoreName)) : ''
           if (canonicalStore) {
+            const today = getLABusinessDateISO()
             window.localStorage.setItem('teg_supervisor_active_store', canonicalStore)
-            window.localStorage.setItem('teg_supervisor_active_store_date', getLABusinessDateISO())
+            window.localStorage.setItem('teg_supervisor_active_store_date', today)
+            window.dispatchEvent(
+              new CustomEvent('teg:active-store-updated', {
+                detail: { store: canonicalStore, date: today },
+              })
+            )
           }
         } catch {
           // localStorage unavailable — non-fatal
@@ -1438,7 +1515,7 @@ export default function InspectionForm({
       }
 
       const syncedMileage =
-        mode === 'create' ? formatMileageSyncNotice(data?.sideEffects?.mileage, lang) : null
+        mode === 'create' ? formatMileageSyncNotice(data?.sideEffects?.mileage, lang, t) : null
       setMileageSyncNotice(syncedMileage)
 
       setFormSuccess(
@@ -1504,13 +1581,48 @@ export default function InspectionForm({
           </div>
 
           {mileageSyncNotice && (
-            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-left flex items-start gap-2.5">
-              <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+            <div
+              className={`rounded-xl px-3.5 py-2.5 text-left flex items-start gap-2.5 border ${
+                mileageSyncNotice.tone === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+                  : mileageSyncNotice.tone === 'warning'
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800'
+                    : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {mileageSyncNotice.tone === 'warning' ? (
+                <AlertCircle size={16} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              ) : (
+                <CheckCircle2
+                  size={16}
+                  className={`shrink-0 mt-0.5 ${
+                    mileageSyncNotice.tone === 'success'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                />
+              )}
               <div className="min-w-0">
-                <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                <p
+                  className={`text-xs font-bold ${
+                    mileageSyncNotice.tone === 'success'
+                      ? 'text-emerald-800 dark:text-emerald-300'
+                      : mileageSyncNotice.tone === 'warning'
+                        ? 'text-amber-900 dark:text-amber-200'
+                        : 'text-slate-800 dark:text-slate-200'
+                  }`}
+                >
                   {mileageSyncNotice.title}
                 </p>
-                <p className="text-xs text-emerald-700 dark:text-emerald-400 truncate">
+                <p
+                  className={`text-xs leading-snug ${
+                    mileageSyncNotice.tone === 'success'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : mileageSyncNotice.tone === 'warning'
+                        ? 'text-amber-800 dark:text-amber-300'
+                        : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
                   {mileageSyncNotice.detail}
                 </p>
               </div>
