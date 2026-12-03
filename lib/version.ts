@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.43.0',
-    versionNumber: '2.43.0',
+    version: 'v2.43.1',
+    versionNumber: '2.43.1',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.43.0',
-    labelEn: 'December 2026 • SM TEG v2.43.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.43.1',
+    labelEn: 'December 2026 • SM TEG v2.43.1',
     brand: 'SM TEG',
     lastUpdated: '2026-12-02'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.43.1',
+        date: '02-Dic-2026',
+        titleEs: 'App Clientes V2 Lista para Tiendas (Android .aab vc5 SDK 58, Google Maps, Checkout Rojo #DA291C, 16 Activos Tiendas, 1,012 PASS, Apple Developer & Google Play Org) + Estudio Acceso Sin Llaves & Auditoría ADT/Everon QBO (Diciembre 20.6h)',
+        titleEn: 'Store-Ready Customer App V2 (Android .aab vc5 SDK 58, Google Maps, Red #DA291C Checkout Theme, 16 Store Assets, 1,012 PASS, Apple Developer & Google Play Org) + Keyless Access Study & ADT/Everon QBO Audit (December 20.6h)',
+        highlightsEs: [
+            'App Clientes Tacos Gavilan V2 (gavilan-app v2.1.0, Expo SDK 58 — Android .aab versionCode 5 compilado y firmado en EAS build a0ee2d84): configuración segura de Google Maps en EAS y Vercel sin secretos en Git, corrección de .easignore (assets/v2/ incluido y store-assets/ excluido) y compileSdkVersion 37 en app.json, soporte iframe Web en V2InteractiveMapModal.tsx y persistencia del tema corporativo rojo #DA291C en /checkout mediante MutationObserver pasivo preservando Apple Pay, Tarjeta, PayPal y Venmo',
+            'Cumplimiento, Activos Oficiales y Guía de Publicación (scripts/test-toast-webview-hardening-compliance.ts — 1,012/1,012 PASS + docs/GUIA_PUBLICACION_APP_STORE_GOOGLE_PLAY_V2.md): 16 activos gráficos listos en store-assets/v2/ (7 capturas iPhone 6.9", 7 capturas Android 1080x1920, ícono 512x512 y feature graphic 1024x500), solicitud corporativa Apple Developer Program enviada (Enrollment ID 2QFMAMHT59) y cuenta Organización en Google Play Console creada con declaración Trader y dominio tacosgavilan.com verificado vía DNS TXT',
+            'Estudio de Control de Acceso Sin Llaves (15 Sucursales + La Bodega) y Auditoría Financiera ADT/Everon en QuickBooks Online (cuenta 51010 Alarms and Security): análisis multi-agente TCO a 5 años (~350 usuarios) demostrando gasto actual de ~$1,241/mes (~$74,500 a 5 años) que permite autofinanciar la migración a acceso inteligente + alarma propia, con reporte ejecutivo despachado a dirección',
+            'Consolidación nocturna de Diciembre 2026 en 20.6h (2 días activos: 01-Dic 9.0h + 02-Dic 11.6h, 9 migraciones aplicadas en Diciembre, 221/221 tablas públicas con RLS activo, 43 crons sin colisiones y 0 errores TypeScript en ambos repositorios)'
+        ],
+        highlightsEn: [
+            'Tacos Gavilan Customer App V2 (gavilan-app v2.1.0, Expo SDK 58 — signed Android production .aab versionCode 5 via EAS build a0ee2d84): secure Google Maps setup across EAS & Vercel with zero hardcoded keys, .easignore & Android compileSdkVersion 37 fixes, Web iframe fallback in V2InteractiveMapModal.tsx, and persistent red #DA291C Checkout branding via passive MutationObserver preserving Apple Pay, Card, PayPal & Venmo',
+            'Store Compliance, Official Listing Assets & Publishing Guide (scripts/test-toast-webview-hardening-compliance.ts — 1,012/1,012 PASS + docs/GUIA_PUBLICACION_APP_STORE_GOOGLE_PLAY_V2.md): 16 store-ready assets in store-assets/v2/ (7 iPhone 6.9" & 7 Android 1080x1920 screenshots, 512x512 icon, 1024x500 feature graphic), Apple Developer Organization enrollment submitted (2QFMAMHT59), and Google Play Console Organization account created with Trader status & DNS TXT verification of tacosgavilan.com',
+            '16-Site Keyless Access Control Study (15 Branches + La Bodega) & QuickBooks ADT/Everon Audit (Account 51010 Alarms and Security): multi-agent 5-year TCO analysis (~350 users) uncovering ~$1,241/mo (~$74,500 over 5 years) in legacy alarm fees capable of self-funding smart keyless access + modern alarms, delivered via executive email to leadership',
+            'December 2026 evening consolidation at 20.6h (2 active days: Dec 01 9.0h + Dec 02 11.6h, 9 December migrations applied, 221/221 public RLS tables, 43 collision-free crons, and 0 TypeScript errors across both repositories)'
+        ]
+    },
     {
         version: 'v2.43.0',
         date: '02-Dic-2026',
