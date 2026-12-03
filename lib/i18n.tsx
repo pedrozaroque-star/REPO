@@ -1911,6 +1911,9 @@ export const dictionaries: Record<Language, Dictionary> = {
                 coverage: 'Cobertura de Ruta',
                 history: 'Historial y Hallazgos',
                 summary: 'Resumen',
+                history_short: 'Historial',
+                coverage_short: 'Cobertura',
+                summary_short: 'Resumen',
             },
             stats: {
                 total: 'Total',
@@ -1952,6 +1955,8 @@ export const dictionaries: Record<Language, Dictionary> = {
                 search_placeholder: 'Buscar tienda, supervisor o nota...',
                 clear_filters: 'Limpiar filtros',
                 refresh: 'Actualizar',
+                toggle_btn: 'Filtros',
+                apply_btn: 'Aplicar',
             },
             coverage: {
                 title: 'Cobertura de Ruta por Sucursal',
@@ -2128,6 +2133,8 @@ export const dictionaries: Record<Language, Dictionary> = {
                     preview_media: 'Ver evidencia en pantalla completa',
                     unsupported_type: 'Tipo de pregunta no soportado',
                     no_answer: 'Sin respuesta',
+                    add_photo_btn: 'Foto',
+                    add_note_btn: 'Nota',
                 }
             },
             correction: {
@@ -2190,7 +2197,20 @@ export const dictionaries: Record<Language, Dictionary> = {
                 self_approve_blocked: 'No puedes aprobar tu propia inspección.',
                 tab_answers: 'Evaluación',
                 tab_photos: 'Fotos ({n})',
+                tab_chat: 'Chat',
                 no_photos: 'No se adjuntaron fotos en esta inspección.',
+            },
+            wizard: {
+                step1_title: 'Inicio de Visita',
+                step1_subtitle: 'Selecciona la sucursal y toma tu selfie presencial para comenzar',
+                start_btn: 'Comenzar Recorrido',
+                visit_info_btn: 'Datos de visita',
+                prev_section: 'Sección anterior',
+                next_section: 'Siguiente sección',
+                go_to_finish: 'Ir al cierre y GPS',
+                finish_step_title: 'Cierre, GPS y Envío',
+                view_all_sections: 'Ver todas',
+                section_mode: 'Por sección',
             },
             edit: {
                 error_title: 'No puedes editar esto',
@@ -13755,6 +13775,9 @@ export const dictionaries: Record<Language, Dictionary> = {
                 coverage: 'Route Coverage',
                 history: 'History & Findings',
                 summary: 'Summary',
+                history_short: 'History',
+                coverage_short: 'Coverage',
+                summary_short: 'Summary',
             },
             stats: {
                 total: 'Total',
@@ -13796,6 +13819,8 @@ export const dictionaries: Record<Language, Dictionary> = {
                 search_placeholder: 'Search store, supervisor or note...',
                 clear_filters: 'Clear filters',
                 refresh: 'Refresh',
+                toggle_btn: 'Filters',
+                apply_btn: 'Apply',
             },
             coverage: {
                 title: 'Store Route Coverage',
@@ -13972,6 +13997,8 @@ export const dictionaries: Record<Language, Dictionary> = {
                     preview_media: 'View evidence fullscreen',
                     unsupported_type: 'Unsupported question type',
                     no_answer: 'No answer',
+                    add_photo_btn: 'Photo',
+                    add_note_btn: 'Note',
                 }
             },
             correction: {
@@ -14034,7 +14061,20 @@ export const dictionaries: Record<Language, Dictionary> = {
                 self_approve_blocked: 'You cannot approve your own inspection.',
                 tab_answers: 'Evaluation',
                 tab_photos: 'Photos ({n})',
+                tab_chat: 'Chat',
                 no_photos: 'No photos were attached to this inspection.',
+            },
+            wizard: {
+                step1_title: 'Visit Setup',
+                step1_subtitle: 'Select the store and take your arrival selfie to begin',
+                start_btn: 'Start Walkthrough',
+                visit_info_btn: 'Visit info',
+                prev_section: 'Previous section',
+                next_section: 'Next section',
+                go_to_finish: 'Review & GPS',
+                finish_step_title: 'Wrap-up, GPS & Submit',
+                view_all_sections: 'View all',
+                section_mode: 'By section',
             },
             edit: {
                 error_title: 'You cannot edit this',

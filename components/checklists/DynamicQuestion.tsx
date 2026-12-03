@@ -108,6 +108,8 @@ export default function DynamicQuestion({
     const [uploadError, setUploadError] = useState<string | null>(null)
     const [viewerOpen, setViewerOpen] = useState(false)
     const [viewerIndex, setViewerIndex] = useState(0)
+    const [evidenceExpanded, setEvidenceExpanded] = useState(false)
+    const [noteExpanded, setNoteExpanded] = useState(false)
 
     // Separate refs for distinct Android/iOS native camera intents (regla histórica 999157e1)
     const photoInputRef = useRef<HTMLInputElement>(null)
@@ -133,6 +135,16 @@ export default function DynamicQuestion({
             question.type === 'photo')
     const isMissingRequiredPhoto = isPhotoCurrentlyRequired && photos.length === 0
     const isMissingRequiredComment = Boolean(commentRequired) && (!comment || comment.trim().length === 0)
+    const showEvidenceSection =
+        isPhotoCurrentlyRequired ||
+        isFinding ||
+        photos.length > 0 ||
+        uploading ||
+        Boolean(uploadError) ||
+        evidenceExpanded
+    const showCommentSection =
+        Boolean(onCommentChange) &&
+        (isFinding || Boolean(commentRequired) || Boolean(comment && comment.trim().length > 0) || noteExpanded)
 
     // Auto-expandir textarea multilínea según contenido
     useEffect(() => {
@@ -201,7 +213,7 @@ export default function DynamicQuestion({
                                     key={String(opt)}
                                     type="button"
                                     onClick={() => onChange(opt)}
-                                    className={`min-h-[44px] h-12 px-2.5 rounded-xl font-semibold text-xs transition-all border cursor-pointer ${
+                                    className={`min-h-[48px] h-auto py-2 px-2 rounded-xl font-semibold text-xs leading-tight transition-all border cursor-pointer ${
                                         isSelected
                                             ? selectedClasses
                                             : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -230,7 +242,7 @@ export default function DynamicQuestion({
                                     key={opt}
                                     type="button"
                                     onClick={() => onChange(opt)}
-                                    className={`min-h-[44px] h-12 px-2.5 rounded-xl font-semibold text-xs transition-all border cursor-pointer ${
+                                    className={`min-h-[48px] h-auto py-2 px-2 rounded-xl font-semibold text-xs leading-tight transition-all border cursor-pointer ${
                                         isSelected
                                             ? selectedClasses
                                             : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -315,10 +327,11 @@ export default function DynamicQuestion({
                         </span>
                         <input
                             type="number"
+                            inputMode="decimal"
                             value={value ?? ''}
                             onChange={e => onChange(e.target.value)}
                             placeholder="0"
-                            className={`w-full pl-8 ${isOverLimit ? 'pr-24' : 'pr-4'} py-3 bg-white dark:bg-slate-950 border rounded-xl outline-none text-slate-900 dark:text-slate-100 font-bold text-lg tabular-nums transition-all placeholder:text-slate-400 dark:placeholder:text-slate-600 ${
+                            className={`w-full pl-8 ${isOverLimit ? 'pr-24' : 'pr-4'} py-3 bg-white dark:bg-slate-950 border rounded-xl outline-none text-slate-900 dark:text-slate-100 font-bold text-base sm:text-sm tabular-nums transition-all placeholder:text-slate-400 dark:placeholder:text-slate-600 ${
                                 isOverLimit
                                     ? 'border-red-500 bg-red-50/70 dark:bg-red-950/30 focus:ring-2 focus:ring-red-500/20'
                                     : 'border-slate-300 dark:border-slate-700 focus:border-red-500 focus:ring-2 focus:ring-red-500/20'
@@ -402,12 +415,12 @@ export default function DynamicQuestion({
                                     type="button"
                                     title={opt.title}
                                     onClick={() => onChange(opt.val)}
-                                    className={`min-h-[44px] h-12 px-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all border-2 cursor-pointer active:scale-[0.98] ${
+                                    className={`min-h-[48px] h-auto py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all border-2 cursor-pointer active:scale-[0.98] ${
                                         isSelected ? opt.activeClass : opt.inactiveClass
                                     }`}
                                 >
                                     {isSelected && <Check size={14} strokeWidth={3} className="shrink-0" />}
-                                    <span className="text-xs font-semibold tracking-tight leading-tight text-center">
+                                    <span className="text-xs font-semibold tracking-tight leading-tight text-center break-words">
                                         {opt.label}
                                     </span>
                                 </button>
@@ -432,7 +445,7 @@ export default function DynamicQuestion({
     return (
         <>
             <div
-                className={`relative rounded-2xl p-4 sm:p-5 transition-colors border shadow-2xs ${
+                className={`relative rounded-2xl p-3.5 sm:p-5 transition-colors border shadow-2xs ${
                     isFinding
                         ? 'bg-white dark:bg-slate-900 border-amber-300 dark:border-amber-800/80'
                         : isAnswered
@@ -440,11 +453,11 @@ export default function DynamicQuestion({
                           : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700'
                 }`}
             >
-                <div className="flex flex-col gap-3.5">
-                    {/* Header: Number and Question Text */}
-                    <div className="flex gap-3 items-start">
+                <div className="flex flex-col gap-3">
+                    {/* Header: Number (inline on mobile to recover 40px, circle column on sm+) and Question Text */}
+                    <div className="flex sm:gap-3 items-start">
                         <div
-                            className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center font-bold text-xs shrink-0 transition-colors mt-0.5 tabular-nums ${
+                            className={`hidden sm:flex w-8 h-8 rounded-full items-center justify-center font-bold text-xs shrink-0 transition-colors mt-0.5 tabular-nums ${
                                 isFinding
                                     ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
                                     : isAnswered
@@ -457,6 +470,17 @@ export default function DynamicQuestion({
 
                         <div className="flex-1 min-w-0">
                             <h4 className="font-semibold text-sm sm:text-base leading-snug text-slate-900 dark:text-white">
+                                <span
+                                    className={`inline-flex sm:hidden w-6 h-6 rounded-full items-center justify-center font-bold text-[11px] mr-1.5 align-text-bottom tabular-nums border ${
+                                        isFinding
+                                            ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                                            : isAnswered
+                                              ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                    }`}
+                                >
+                                    {isAnswered && !isFinding ? <Check size={12} strokeWidth={3} /> : index + 1}
+                                </span>
                                 {question.text}
                                 {isNew(question.created_at) && (
                                     <span className="inline-flex items-center gap-1 ml-2 px-2 py-0.5 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[11px] font-semibold rounded-full border border-blue-200 dark:border-blue-800 align-middle">
@@ -567,122 +591,155 @@ export default function DynamicQuestion({
                                 type="button"
                                 onClick={() => setUploadError(null)}
                                 className="p-1 rounded-md hover:bg-red-100 dark:hover:bg-red-900/40 shrink-0 cursor-pointer"
-                                aria-label="Cerrar error"
+                                aria-label={t('common.close')}
                             >
                                 <X size={14} />
                             </button>
                         </div>
                     )}
 
-                    {/* Photos / Video Section */}
-                    <div className="flex items-center gap-2.5 overflow-x-auto pb-1 pt-2 border-t border-slate-100 dark:border-slate-800">
-                        <AnimatePresence>
-                            {photos.map((url, pIdx) => (
-                                <motion.div
-                                    key={url}
-                                    initial={{ scale: 0.85, opacity: 0 }}
-                                    animate={{ scale: 1, opacity: 1 }}
-                                    exit={{ scale: 0.85, opacity: 0 }}
-                                    className="relative shrink-0"
+                    {/* Hidden native capture inputs (always mounted so compact +Foto expands cleanly) */}
+                    <input
+                        type="file"
+                        ref={photoInputRef}
+                        onChange={handlePhotoUpload}
+                        className="hidden"
+                        accept="image/*"
+                        capture="environment"
+                        multiple
+                    />
+                    <input
+                        type="file"
+                        ref={videoInputRef}
+                        onChange={handlePhotoUpload}
+                        className="hidden"
+                        accept="video/*"
+                        capture="environment"
+                        multiple
+                    />
+
+                    {/* Smart Compact Micro-Bar when optional photo/note are not yet expanded */}
+                    {(!showEvidenceSection || (Boolean(onCommentChange) && !showCommentSection)) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                            {!showEvidenceSection && (
+                                <button
+                                    type="button"
+                                    onClick={() => setEvidenceExpanded(true)}
+                                    className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                                 >
-                                    <button
-                                        type="button"
-                                        onClick={() => openPreview(pIdx)}
-                                        aria-label={t('inspections.form.dynamic.preview_media')}
-                                        className="block rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-2xs hover:opacity-90 transition-opacity cursor-pointer"
-                                    >
-                                        {isVideo(url) ? (
-                                            <video
-                                                src={url}
-                                                className="w-16 h-16 object-cover bg-black"
-                                                muted
-                                                playsInline
-                                            />
-                                        ) : (
-                                            <img
-                                                src={url}
-                                                className="w-16 h-16 object-cover"
-                                                alt="Evidence"
-                                                referrerPolicy="no-referrer"
-                                            />
-                                        )}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={e => {
-                                            e.stopPropagation()
-                                            removePhoto(url)
-                                        }}
-                                        aria-label={t('inspections.form.dynamic.remove_media')}
-                                        className="absolute -top-2 -right-2 w-6 h-6 bg-red-600 hover:bg-red-700 text-white rounded-full flex items-center justify-center shadow-sm border border-white dark:border-slate-900 z-10 cursor-pointer"
-                                    >
-                                        <X size={12} strokeWidth={3} />
-                                    </button>
-                                </motion.div>
-                            ))}
-                        </AnimatePresence>
-
-                        {/* BUTTON 1: NATIVE CAMERA PHOTO */}
-                        <button
-                            type="button"
-                            onClick={() => photoInputRef.current?.click()}
-                            disabled={uploading}
-                            className={`h-16 min-w-[68px] px-2.5 rounded-xl border border-dashed disabled:opacity-60 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors cursor-pointer ${
-                                isMissingRequiredPhoto
-                                    ? 'border-red-400 dark:border-red-700 bg-red-50/50 dark:bg-red-950/25 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40'
-                                    : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                            }`}
-                        >
-                            {uploading ? (
-                                <Loader2 size={18} className="animate-spin text-red-600 dark:text-red-400" />
-                            ) : (
-                                <Camera size={18} className="text-red-600 dark:text-red-400" />
+                                    <Camera size={14} className="text-red-600 dark:text-red-400" />
+                                    <span>+ {t('inspections.form.dynamic.add_photo_btn')}</span>
+                                </button>
                             )}
-                            <span className="text-xs font-semibold leading-none">
-                                {uploading
-                                    ? t('inspections.form.dynamic.uploading')
-                                    : t('inspections.form.dynamic.photo_label')}
-                            </span>
-                        </button>
-                        <input
-                            type="file"
-                            ref={photoInputRef}
-                            onChange={handlePhotoUpload}
-                            className="hidden"
-                            accept="image/*"
-                            capture="environment"
-                            multiple
-                        />
-
-                        {/* BUTTON 2: NATIVE CAMERA VIDEO */}
-                        <button
-                            type="button"
-                            onClick={() => videoInputRef.current?.click()}
-                            disabled={uploading}
-                            className="h-16 min-w-[68px] px-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors cursor-pointer"
-                        >
-                            {uploading ? (
-                                <Loader2 size={18} className="animate-spin text-slate-500" />
-                            ) : (
-                                <Video size={18} className="text-slate-600 dark:text-slate-300" />
+                            {onCommentChange && !showCommentSection && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setNoteExpanded(true)
+                                        setTimeout(() => textareaRef.current?.focus(), 40)
+                                    }}
+                                    className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                    <MessageSquare size={14} className="text-slate-500 dark:text-slate-400" />
+                                    <span>+ {t('inspections.form.dynamic.add_note_btn')}</span>
+                                </button>
                             )}
-                            <span className="text-xs font-semibold leading-none">
-                                {t('inspections.form.dynamic.video_label')}
-                            </span>
-                        </button>
-                        <input
-                            type="file"
-                            ref={videoInputRef}
-                            onChange={handlePhotoUpload}
-                            className="hidden"
-                            accept="video/*"
-                            capture="environment"
-                            multiple
-                        />
-                    </div>
+                        </div>
+                    )}
+
+                    {/* Photos / Video Section (expanded when required, finding, has media, or user tapped +Foto) */}
+                    {showEvidenceSection && (
+                        <div className="flex items-center gap-3 overflow-x-auto pb-1.5 pt-3 pr-3 border-t border-slate-100 dark:border-slate-800">
+                            <AnimatePresence>
+                                {photos.map((url, pIdx) => (
+                                    <motion.div
+                                        key={url}
+                                        initial={{ scale: 0.85, opacity: 0 }}
+                                        animate={{ scale: 1, opacity: 1 }}
+                                        exit={{ scale: 0.85, opacity: 0 }}
+                                        className="relative shrink-0"
+                                    >
+                                        <button
+                                            type="button"
+                                            onClick={() => openPreview(pIdx)}
+                                            aria-label={t('inspections.form.dynamic.preview_media')}
+                                            className="block rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-2xs hover:opacity-90 transition-opacity cursor-pointer"
+                                        >
+                                            {isVideo(url) ? (
+                                                <video
+                                                    src={url}
+                                                    className="w-16 h-16 object-cover bg-black"
+                                                    muted
+                                                    playsInline
+                                                />
+                                            ) : (
+                                                <img
+                                                    src={url}
+                                                    className="w-16 h-16 object-cover"
+                                                    alt="Evidence"
+                                                    referrerPolicy="no-referrer"
+                                                />
+                                            )}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={e => {
+                                                e.stopPropagation()
+                                                removePhoto(url)
+                                            }}
+                                            aria-label={t('inspections.form.dynamic.remove_media')}
+                                            className="absolute -top-2.5 -right-2.5 w-7 h-7 bg-red-600 hover:bg-red-700 text-white rounded-full flex items-center justify-center shadow-sm border-2 border-white dark:border-slate-900 z-10 cursor-pointer"
+                                        >
+                                            <X size={13} strokeWidth={3} />
+                                        </button>
+                                    </motion.div>
+                                ))}
+                            </AnimatePresence>
+
+                            {/* BUTTON 1: NATIVE CAMERA PHOTO */}
+                            <button
+                                type="button"
+                                onClick={() => photoInputRef.current?.click()}
+                                disabled={uploading}
+                                className={`h-16 min-w-[68px] px-2.5 rounded-xl border border-dashed disabled:opacity-60 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors cursor-pointer ${
+                                    isMissingRequiredPhoto
+                                        ? 'border-red-400 dark:border-red-700 bg-red-50/50 dark:bg-red-950/25 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40'
+                                        : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                            >
+                                {uploading ? (
+                                    <Loader2 size={18} className="animate-spin text-red-600 dark:text-red-400" />
+                                ) : (
+                                    <Camera size={18} className="text-red-600 dark:text-red-400" />
+                                )}
+                                <span className="text-xs font-semibold leading-none">
+                                    {uploading
+                                        ? t('inspections.form.dynamic.uploading')
+                                        : t('inspections.form.dynamic.photo_label')}
+                                </span>
+                            </button>
+
+                            {/* BUTTON 2: NATIVE CAMERA VIDEO */}
+                            <button
+                                type="button"
+                                onClick={() => videoInputRef.current?.click()}
+                                disabled={uploading}
+                                className="h-16 min-w-[68px] px-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors cursor-pointer"
+                            >
+                                {uploading ? (
+                                    <Loader2 size={18} className="animate-spin text-slate-500" />
+                                ) : (
+                                    <Video size={18} className="text-slate-600 dark:text-slate-300" />
+                                )}
+                                <span className="text-xs font-semibold leading-none">
+                                    {t('inspections.form.dynamic.video_label')}
+                                </span>
+                            </button>
+                        </div>
+                    )}
 
                     {/* Auto-expanding Multiline Comment Input */}
-                    {onCommentChange && (
+                    {onCommentChange && showCommentSection && (
                         <div className="relative">
                             <div className="absolute left-3 top-3 text-slate-400 dark:text-slate-500 pointer-events-none">
                                 <MessageSquare size={15} />

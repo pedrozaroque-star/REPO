@@ -14,6 +14,9 @@
  * - Si alguna ubicación no corresponde a coordenadas conocidas o es la misma tienda, el mapa se oculta.
  * @dataFlow Props -> fetch `/api/admin/stores/map-key` & `/api/miles/store-coordinates` (merge con canónicas) -> OSRM route -> Google Maps render
  * @notes
+ * - [2026-12-03] Mobile UX: barra resumen A → Distancia → B acoplada limpiamente debajo del lienzo del mapa
+ *   (cero superposición sobre controles de zoom/atribución de Google Maps en 180px), `w-full overflow-hidden rounded-xl`,
+ *   etiqueta compacta `Bodega Central (Vernon)` en UI y `shrink-0 whitespace-nowrap` en la píldora de distancia.
  * - [2026-12-03] Eliminado `.includes()` parcial en `findCoords`, añadido debounce 450ms + `AbortController`,
  *   limpieza de `timeoutId` al desmontar y etiquetas limpias con `formatStoreDisplayName`.
  */
@@ -22,6 +25,16 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
 import { CANONICAL_STORE_COORDINATES, normalizeStoreName } from '@/lib/store-coordinates'
 import { formatStoreDisplayName } from '@/lib/store-display'
+
+function formatMilesLocationDisplay(name: string): string {
+  const trimmed = (name || '').trim()
+  if (!trimmed) return ''
+  const lower = trimmed.toLowerCase()
+  if (lower.includes('bodega central') || lower.includes('5182 malabar') || (lower.includes('bodega') && lower.includes('vernon'))) {
+    return 'Bodega Central (Vernon)'
+  }
+  return formatStoreDisplayName(trimmed) || trimmed
+}
 
 interface RouteMapProps {
   originName: string
@@ -278,7 +291,7 @@ export default function RouteMap({ originName, destinationName, distanceMiles }:
       const originMarker = new google.maps.Marker({
         position: origLatLng,
         map,
-        title: formatStoreDisplayName(origTrimmed) || origTrimmed,
+        title: formatMilesLocationDisplay(origTrimmed),
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
           scale: 10,
@@ -293,7 +306,7 @@ export default function RouteMap({ originName, destinationName, distanceMiles }:
       const destMarker = new google.maps.Marker({
         position: destLatLng,
         map,
-        title: formatStoreDisplayName(destTrimmed) || destTrimmed,
+        title: formatMilesLocationDisplay(destTrimmed),
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
           scale: 10,
@@ -376,24 +389,34 @@ export default function RouteMap({ originName, destinationName, distanceMiles }:
     )
   }
 
-  const originLabel = formatStoreDisplayName(origTrimmed) || origTrimmed
-  const destLabel = formatStoreDisplayName(destTrimmed) || destTrimmed
+  const originLabel = formatMilesLocationDisplay(origTrimmed)
+  const destLabel = formatMilesLocationDisplay(destTrimmed)
 
   return (
-    <div className="relative">
-      <div
-        ref={mapRef}
-        className="h-[180px] sm:h-[220px] w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-2xs"
-      />
-      <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1 pointer-events-none">
-        <div className="bg-white/95 dark:bg-slate-900/95 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 px-2 py-1 rounded-lg shadow-xs border border-emerald-200 dark:border-emerald-800 truncate max-w-[40%]">
-          A: {originLabel}
+    <div className="w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs bg-white dark:bg-slate-900">
+      <div ref={mapRef} className="h-[180px] sm:h-[220px] w-full" />
+      {/* Compact light footer bar attached below the map canvas — zero overlap with Google Maps zoom/attribution */}
+      <div className="border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-2.5 sm:px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 text-xs">
+        <div className="flex items-center justify-between gap-2 min-w-0 sm:contents">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial sm:max-w-[40%] sm:order-1">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">
+              A
+            </span>
+            <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+              {originLabel}
+            </span>
+          </div>
+          <span className="sm:order-2 bg-red-600 text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full shadow-2xs tabular-nums shrink-0 whitespace-nowrap">
+            {Number(distanceMiles || 0).toFixed(1)} mi
+          </span>
         </div>
-        <div className="bg-red-600 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg shadow-xs tabular-nums">
-          {Number(distanceMiles || 0).toFixed(1)} mi
-        </div>
-        <div className="bg-white/95 dark:bg-slate-900/95 text-[10px] font-bold text-red-700 dark:text-red-400 px-2 py-1 rounded-lg shadow-xs border border-red-200 dark:border-red-800 truncate max-w-[40%]">
-          B: {destLabel}
+        <div className="flex items-center gap-1.5 min-w-0 sm:max-w-[40%] sm:order-3">
+          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-red-600 text-white text-[10px] font-bold shrink-0">
+            B
+          </span>
+          <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+            {destLabel}
+          </span>
         </div>
       </div>
     </div>

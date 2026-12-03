@@ -16,6 +16,9 @@
  * - Conecta con `POST /api/miles/checkin` (Bearer + cookie + `AbortController` + timeout 15s).
  * - Utiliza `CANONICAL_STORE_COORDINATES`, `findClosestStore`, `normalizeStoreName` y `haversineDistanceMiles`.
  * @notes
+ * - [2026-12-03] Mobile UX: render vía `createPortal(..., document.body)` con bloqueo de scroll en `document.body`,
+ *   paddings compactos `p-3 sm:p-4`, eliminación de `🚗` duplicado junto a `<Car>`, subtítulo envolvente limpio,
+ *   etiqueta UI compacta `Bodega Central (Vernon)` (preservando `value` canónico), grid 3-col para apps GPS y `min-w-0`.
  * - [2026-12-03] Rediseño SM TEG nativo (cabecera clara con acento rojo corporativo, cero gradientes oscuros),
  *   props dinámicas `currentRate` + `distances` + `initialDestinationStoreId`, `https://maps.apple.com`,
  *   marca anti-bounce-back GPS en `localStorage`, i18n 100% bilingüe y targets táctiles `>= 44px`.
@@ -24,6 +27,7 @@
 'use client'
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   AlertTriangle,
@@ -86,6 +90,20 @@ const OFFICIAL_LOCATIONS = Object.keys(CANONICAL_STORE_COORDINATES).filter(
   (key) => key !== 'Bodega Central' && !key.toLowerCase().includes('corporativa')
 )
 
+function formatMilesLocationDisplay(name: string): string {
+  const trimmed = (name || '').trim()
+  if (!trimmed) return ''
+  const lower = trimmed.toLowerCase()
+  if (lower.includes('bodega central') || lower.includes('5182 malabar') || (lower.includes('bodega') && lower.includes('vernon'))) {
+    return 'Bodega Central (Vernon)'
+  }
+  return formatStoreDisplayName(trimmed) || trimmed
+}
+
+function stripInlineEmoji(text: string): string {
+  return (text || '').replace(/[\u{1F697}\u{1F4CD}]/gu, '').replace(/\s{2,}/g, ' ').trim()
+}
+
 function resolveCanonicalByStoreIdOrName(
   storeId?: number | string | null,
   storeName?: string | null
@@ -145,12 +163,14 @@ export default function QuickDriveModal({
   const [isSaving, setIsSaving] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [errorState, setErrorState] = useState<{ message: string; destinationName: string } | null>(null)
+  const [portalReady, setPortalReady] = useState(false)
 
   const abortControllerRef = useRef<AbortController | null>(null)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isMountedRef = useRef(true)
 
   useEffect(() => {
+    setPortalReady(true)
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
@@ -158,6 +178,16 @@ export default function QuickDriveModal({
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
     }
   }, [])
+
+  // Lock body scroll while modal is open so background page never scrolls on iOS/mobile
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [isOpen])
 
   // Load preferred map app from localStorage
   useEffect(() => {
@@ -245,7 +275,7 @@ export default function QuickDriveModal({
     setErrorState(null)
     setGpsNotice(null)
     setIsSaving(null)
-    setSearchTerm(highlightedDest ? formatStoreDisplayName(highlightedDest) : '')
+    setSearchTerm(highlightedDest ? formatMilesLocationDisplay(highlightedDest) : '')
     const cachedToday = readTodayActiveStoreFromStorage()
     setOriginStore(cachedToday)
     detectCurrentLocation(false)
@@ -443,38 +473,39 @@ export default function QuickDriveModal({
 
   const filteredDestinations = allDestinations.filter(
     (d) =>
+      formatMilesLocationDisplay(d.name).toLowerCase().includes(searchTerm.toLowerCase()) ||
       formatStoreDisplayName(d.name).toLowerCase().includes(searchTerm.toLowerCase()) ||
       d.name.toLowerCase().includes(searchTerm.toLowerCase())
   )
 
-  if (!isOpen) return null
+  if (!isOpen || !portalReady || typeof document === 'undefined') return null
 
-  return (
+  return createPortal(
     <AnimatePresence>
       <div
-        className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-xs"
+        className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-xs"
         onClick={(e) => {
           if (e.target === e.currentTarget && !isSaving) onClose()
         }}
       >
         <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 12 }}
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 20 }}
           transition={{ duration: 0.18 }}
-          className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
+          className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl shadow-2xl border-t sm:border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
         >
-          {/* SM TEG Clean Light Header */}
-          <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl shrink-0">
+          {/* Fixed Compact Header */}
+          <div className="p-3 sm:px-5 sm:py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="p-2 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl shrink-0">
                 <Car className="w-5 h-5" />
               </div>
-              <div className="min-w-0">
-                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                  {t('miles.quick_drive')}
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight leading-snug">
+                  {stripInlineEmoji(t('miles.quick_drive'))}
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">
                   {t('miles.quick_drive_subtitle')}
                 </p>
               </div>
@@ -490,53 +521,78 @@ export default function QuickDriveModal({
             </button>
           </div>
 
-          {/* Success Banner */}
-          {successMessage && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              className="bg-emerald-50 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 px-4 py-2.5 text-xs font-bold flex items-center justify-center gap-2 shrink-0"
-            >
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>{successMessage}</span>
-            </motion.div>
-          )}
-
-          {/* Inline Error Banner (never swallow failed saves!) */}
-          {errorState && (
-            <div className="bg-red-50 dark:bg-red-950/50 border-b border-red-200 dark:border-red-800 px-4 py-3 space-y-2 shrink-0">
-              <div className="flex items-start gap-2 text-xs font-semibold text-red-700 dark:text-red-300">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorState.message}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
+          {/* Fixed Compact Search Bar — keeps store list visible even with mobile keyboard open */}
+          <div className="px-3 py-2 sm:px-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder={t('miles.search_dest_placeholder')}
+                className="w-full min-h-[44px] pl-9 pr-11 py-2 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium rounded-xl border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-red-500"
+              />
+              {searchTerm && (
                 <button
                   type="button"
-                  onClick={() => handleStartDrive(errorState.destinationName)}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                  onClick={() => setSearchTerm('')}
+                  aria-label={t('common.close')}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
                 >
-                  {t('miles.retry_load')}
+                  <X className="w-4 h-4" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openExternalMaps(errorState.destinationName)}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>{t('miles.start_nav_and_log')}</span>
-                </button>
-              </div>
+              )}
             </div>
-          )}
+          </div>
 
-          {/* Origin Bar */}
-          <div className="p-4 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <MapPin className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+          {/* Unified Scrollable Area: Banners + Origin Bar + Nav App Selector + Destinations Grid + Rate Note */}
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            {/* Success Banner */}
+            {successMessage && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                className="bg-emerald-50 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 px-4 py-2.5 text-xs font-bold flex items-center justify-center gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>{successMessage}</span>
+              </motion.div>
+            )}
+
+            {/* Inline Error Banner (never swallow failed saves!) */}
+            {errorState && (
+              <div className="bg-red-50 dark:bg-red-950/50 border-b border-red-200 dark:border-red-800 px-4 py-3 space-y-2">
+                <div className="flex items-start gap-2 text-xs font-semibold text-red-700 dark:text-red-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorState.message}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleStartDrive(errorState.destinationName)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    {t('miles.retry_load')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openExternalMaps(errorState.destinationName)}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{t('miles.start_nav_and_log')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Origin Selector + GPS (scrolls smoothly with content) */}
+            <div className="p-3 sm:p-4 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-end justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">
-                    {t('miles.origin_detected')}
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mb-1">
+                    <MapPin className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                    <span className="truncate">{t('miles.origin_detected')}</span>
                   </span>
                   <select
                     value={originStore}
@@ -544,7 +600,7 @@ export default function QuickDriveModal({
                       setOriginStore(e.target.value)
                       setGpsNotice(null)
                     }}
-                    className={`w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border text-slate-900 dark:text-slate-100 text-base sm:text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer ${
+                    className={`w-full min-w-0 max-w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer ${
                       !originStore
                         ? 'border-amber-400 dark:border-amber-600'
                         : 'border-slate-300 dark:border-slate-700'
@@ -553,137 +609,123 @@ export default function QuickDriveModal({
                     <option value="">{t('miles.today_no_location')}</option>
                     {sortedOriginOptions.map((s) => (
                       <option key={s} value={s}>
-                        {formatStoreDisplayName(s)}
+                        {formatMilesLocationDisplay(s)}
                       </option>
                     ))}
                   </select>
                 </div>
-              </div>
 
-              <button
-                type="button"
-                onClick={() => detectCurrentLocation(true)}
-                disabled={isLocating}
-                className="shrink-0 mt-4 min-h-[44px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Compass className={`w-4 h-4 text-red-600 dark:text-red-400 ${isLocating ? 'animate-spin' : ''}`} />
-                <span>{isLocating ? t('miles.gps_detecting') : 'GPS'}</span>
-              </button>
-            </div>
-
-            {gpsNotice && (
-              <p className="text-xs font-medium text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>{gpsNotice}</span>
-              </p>
-            )}
-          </div>
-
-          {/* App Selector & Search */}
-          <div className="p-4 pb-2 space-y-3 shrink-0">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
-              <span>{t('miles.nav_app_label')}</span>
-              <div className="flex gap-1.5">
-                {(['google', 'apple', 'waze'] as const).map((app) => (
-                  <button
-                    key={app}
-                    type="button"
-                    onClick={() => handleSetPreferredApp(app)}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer border ${
-                      preferredApp === app
-                        ? 'bg-red-600 text-white border-red-600 shadow-2xs'
-                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {app === 'google' ? 'Google Maps' : app === 'apple' ? 'Apple Maps' : 'Waze'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Search Input */}
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder={t('miles.search_dest_placeholder')}
-                className="w-full pl-9 pr-9 py-2.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium rounded-xl border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-red-500"
-              />
-              {searchTerm && (
                 <button
                   type="button"
-                  onClick={() => setSearchTerm('')}
-                  aria-label={t('common.close')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  onClick={() => detectCurrentLocation(true)}
+                  disabled={isLocating}
+                  className="shrink-0 whitespace-nowrap min-h-[44px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
-                  <X className="w-4 h-4" />
+                  <Compass className={`w-4 h-4 text-red-600 dark:text-red-400 shrink-0 ${isLocating ? 'animate-spin' : ''}`} />
+                  {isLocating ? (
+                    <>
+                      <span className="sm:hidden">GPS...</span>
+                      <span className="hidden sm:inline">{t('miles.gps_detecting')}</span>
+                    </>
+                  ) : (
+                    <span>GPS</span>
+                  )}
                 </button>
+              </div>
+
+              {gpsNotice && (
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{gpsNotice}</span>
+                </p>
               )}
+
+              {/* Nav App Selector — full-width 3-col grid on mobile, inline flex on sm+ */}
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 pt-0.5">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
+                  {t('miles.nav_app_label')}
+                </span>
+                <div className="grid grid-cols-3 sm:flex gap-1.5 w-full sm:w-auto">
+                  {(['google', 'apple', 'waze'] as const).map((app) => (
+                    <button
+                      key={app}
+                      type="button"
+                      onClick={() => handleSetPreferredApp(app)}
+                      className={`min-h-[44px] sm:min-h-[36px] px-1.5 sm:px-3 py-2 sm:py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer border flex items-center justify-center text-center whitespace-nowrap ${
+                        preferredApp === app
+                          ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {app === 'google' ? 'Google Maps' : app === 'apple' ? 'Apple Maps' : 'Waze'}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
 
-          {/* Destinations Grid */}
-          <div className="p-4 pt-2 overflow-y-auto flex-1 overscroll-contain">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-              {t('miles.destination_select')}
+            {/* Destinations Grid */}
+            <div className="p-3 sm:p-4">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                {t('miles.destination_select')}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {filteredDestinations.map((dest) => {
+                  const isCurrentSaving = isSaving === dest.name
+                  const isHighlighted = highlightedDest === dest.name
+                  return (
+                    <button
+                      key={dest.name}
+                      type="button"
+                      disabled={isSaving !== null || !originStore}
+                      onClick={() => handleStartDrive(dest.name)}
+                      className={`w-full min-w-0 min-h-[56px] flex items-center justify-between gap-2 p-3 rounded-xl border text-left transition-all group active:scale-[0.98] cursor-pointer disabled:opacity-60 ${
+                        isHighlighted
+                          ? 'bg-red-50/70 dark:bg-red-950/30 border-red-400 dark:border-red-700 ring-1 ring-red-500/20'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-red-400 dark:hover:border-red-700 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <div className="flex-1 min-w-0 pr-1">
+                        <h4 className="text-sm sm:text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-red-600 dark:group-hover:text-red-400 truncate">
+                          {formatMilesLocationDisplay(dest.name)}
+                        </h4>
+                        <span className="block text-xs sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums truncate">
+                          {dest.dist > 0
+                            ? `${dest.fromMatrix ? '' : '~'}${dest.dist.toFixed(2)} mi • $${(dest.dist * effectiveRate).toFixed(2)}`
+                            : t('miles.standard_matrix')}
+                        </span>
+                      </div>
+
+                      <div className="shrink-0 min-h-[36px] flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-600 group-hover:bg-red-700 text-white font-bold text-xs transition-colors shadow-2xs">
+                        {isCurrentSaving ? (
+                          <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        ) : (
+                          <>
+                            <span>{t('miles.go_btn')}</span>
+                            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                          </>
+                        )}
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {filteredDestinations.map((dest) => {
-                const isCurrentSaving = isSaving === dest.name
-                const isHighlighted = highlightedDest === dest.name
-                return (
-                  <button
-                    key={dest.name}
-                    type="button"
-                    disabled={isSaving !== null || !originStore}
-                    onClick={() => handleStartDrive(dest.name)}
-                    className={`min-h-[56px] flex items-center justify-between p-3 rounded-xl border text-left transition-all group active:scale-[0.98] cursor-pointer disabled:opacity-60 ${
-                      isHighlighted
-                        ? 'bg-red-50/70 dark:bg-red-950/30 border-red-400 dark:border-red-700 ring-1 ring-red-500/20'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-red-400 dark:hover:border-red-700 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <div className="min-w-0 pr-2">
-                      <h4 className="text-sm sm:text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-red-600 dark:group-hover:text-red-400 truncate">
-                        {formatStoreDisplayName(dest.name)}
-                      </h4>
-                      <span className="text-xs sm:text-[11px] text-slate-500 dark:text-slate-400 font-medium tabular-nums">
-                        {dest.dist > 0
-                          ? `${dest.fromMatrix ? '' : '~'}${dest.dist.toFixed(2)} mi • $${(dest.dist * effectiveRate).toFixed(2)}`
-                          : t('miles.standard_matrix')}
-                      </span>
-                    </div>
-
-                    <div className="shrink-0 min-h-[36px] flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-600 group-hover:bg-red-700 text-white font-bold text-xs transition-colors shadow-2xs">
-                      {isCurrentSaving ? (
-                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      ) : (
-                        <>
-                          <span>{t('miles.go_btn')}</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </>
-                      )}
-                    </div>
-                  </button>
-                )
-              })}
+            {/* Footer Rate Note (inside scroll so it never steals keyboard viewport) */}
+            <div className="p-3 sm:px-4 sm:py-3 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 text-center">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5 tabular-nums">
+                <Navigation className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                <span>
+                  {t('miles.rate_note_prefix')} ${effectiveRate.toFixed(3)} {t('miles.rate_note_suffix')}
+                </span>
+              </p>
             </div>
-          </div>
-
-          {/* Footer Note with safe-area padding & dynamic rate */}
-          <div className="px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 text-center shrink-0">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5 tabular-nums">
-              <Navigation className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-              <span>
-                {t('miles.rate_note_prefix')} ${effectiveRate.toFixed(3)} {t('miles.rate_note_suffix')}
-              </span>
-            </p>
           </div>
         </motion.div>
       </div>
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   )
 }

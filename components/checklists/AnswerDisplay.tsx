@@ -94,7 +94,7 @@ export function AnswerDisplay({ question, value: rawValue, type, sectionTitle }:
         valUpper !== 'N/A'
     ) {
         return (
-            <div className="grid grid-cols-3 gap-1.5 min-w-[180px]">
+            <div className="w-full grid grid-cols-3 gap-1.5">
                 {[
                     { label: t('inspections.form.dynamic.complies'), val: 100, active: 'bg-emerald-600 text-white border-emerald-600' },
                     { label: t('inspections.form.dynamic.partial'), val: 60, active: 'bg-amber-500 text-white border-amber-500' },
@@ -104,7 +104,7 @@ export function AnswerDisplay({ question, value: rawValue, type, sectionTitle }:
                     return (
                         <div
                             key={opt.val}
-                            className={`py-2 px-1.5 rounded-lg flex items-center justify-center text-center text-xs font-bold border transition-all ${
+                            className={`py-2 px-1 rounded-lg flex items-center justify-center text-center text-[11px] sm:text-xs font-bold leading-tight break-words border transition-all ${
                                 isSelected
                                     ? `${opt.active} shadow-2xs`
                                     : 'bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 border-slate-200 dark:border-slate-700'
@@ -135,7 +135,7 @@ export function AnswerDisplay({ question, value: rawValue, type, sectionTitle }:
                   : 'NA'
 
         return (
-            <div className="flex gap-2 min-w-[140px]">
+            <div className="w-full grid grid-cols-3 gap-1.5">
                 {(['SI', 'NO', 'NA'] as const).map(opt => {
                     const isActive = target === opt
                     let activeClass = ''
@@ -150,7 +150,7 @@ export function AnswerDisplay({ question, value: rawValue, type, sectionTitle }:
                     return (
                         <div
                             key={opt}
-                            className={`flex-1 py-2.5 px-2 rounded-xl font-bold text-xs text-center transition-all border ${activeClass}`}
+                            className={`py-2 px-1.5 rounded-xl font-bold text-[11px] sm:text-xs leading-tight text-center transition-all border ${activeClass}`}
                         >
                             {opt === 'SI'
                                 ? t('inspections.form.dynamic.yes')

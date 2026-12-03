@@ -18,11 +18,16 @@
  *   `trip_date` y `purpose_notes`.
  * @dataFlow Component state -> `onSave(payload)` -> API `POST/PUT /api/miles` -> Parent callback.
  * @notes
+ * - [2026-12-03] Mobile UX: render vía `createPortal(..., document.body)` + bloqueo de scroll en `document.body`,
+ *   cabecera compacta `p-3.5 sm:p-5` sin truncado, `min-w-0` en todos los grids/flex y `min-w-0 max-w-full` en `<select>`,
+ *   etiqueta UI compacta `Bodega Central (Vernon)` (preservando `value` canónico), limpieza de emojis duplicados
+ *   (`📍`, `🚗`), botones 3-col `flex-col sm:flex-row` sin truncar y pie sticky compacto de 2 filas en móvil.
  * - [2026-12-03] Rediseño SM TEG nativo (cabecera/bloques claros, cero `from-slate-900`, cero `<Sparkles />`,
  *   `<UsDateInput />`, `text-base sm:text-sm`, targets >= 44px, `https://maps.apple.com`, GPS auto <= 0.5 mi, i18n 100%).
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   X,
@@ -97,6 +102,20 @@ interface TripModalProps {
 }
 
 const WAREHOUSE_NAME = 'Bodega Central (Warehouse - 5182 Malabar St, Vernon)'
+
+function formatMilesLocationDisplay(name: string): string {
+  const trimmed = (name || '').trim()
+  if (!trimmed) return ''
+  const lower = trimmed.toLowerCase()
+  if (lower.includes('bodega central') || lower.includes('5182 malabar') || (lower.includes('bodega') && lower.includes('vernon'))) {
+    return 'Bodega Central (Vernon)'
+  }
+  return formatStoreDisplayName(trimmed) || trimmed
+}
+
+function stripInlineEmoji(text: string): string {
+  return (text || '').replace(/[\u{1F697}\u{1F4CD}]/gu, '').replace(/\s{2,}/g, ' ').trim()
+}
 
 const INITIAL_STORE_COORDS: Record<string, { lat: number; lng: number; address: string }> = (() => {
   const map: Record<string, { lat: number; lng: number; address: string }> = {}
@@ -175,6 +194,7 @@ export default function TripModal({
     useState<Record<string, { lat: number; lng: number; address: string }>>(INITIAL_STORE_COORDS)
   const [isCalculatingMap, setIsCalculatingMap] = useState<boolean>(false)
   const [mapRouteNote, setMapRouteNote] = useState<string>('')
+  const [portalReady, setPortalReady] = useState<boolean>(false)
 
   const receiptInputRef = useRef<HTMLInputElement | null>(null)
   const scanReqIdRef = useRef<number>(0)
@@ -184,6 +204,7 @@ export default function TripModal({
   const isMountedRef = useRef<boolean>(true)
 
   useEffect(() => {
+    setPortalReady(true)
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
@@ -191,6 +212,16 @@ export default function TripModal({
       if (gpsFeedbackTimerRef.current) clearTimeout(gpsFeedbackTimerRef.current)
     }
   }, [])
+
+  // Lock background page scroll while modal is open so iOS/mobile never scrolls behind overlay
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [isOpen])
 
   // Escape key closes modal when not saving
   useEffect(() => {
@@ -296,7 +327,7 @@ export default function TripModal({
               setDestinationName(closestCanonical)
             }
             setGpsError('')
-            setGpsFeedback(`${formatStoreDisplayName(closestCanonical)} (${minDistance.toFixed(2)} mi)`)
+            setGpsFeedback(`${formatMilesLocationDisplay(closestCanonical)} (${minDistance.toFixed(2)} mi)`)
             if (gpsFeedbackTimerRef.current) clearTimeout(gpsFeedbackTimerRef.current)
             gpsFeedbackTimerRef.current = setTimeout(() => {
               if (isMountedRef.current) setGpsFeedback('')
@@ -852,33 +883,34 @@ export default function TripModal({
   const inputBaseClass =
     'w-full px-3 py-2.5 sm:py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500'
 
-  if (!isOpen) return null
+  if (!isOpen || !portalReady || typeof document === 'undefined') return null
 
-  return (
+  return createPortal(
     <AnimatePresence>
       <div
-        className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto"
+        className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4 overflow-hidden"
         onClick={(e) => {
           if (e.target === e.currentTarget && !saving && !scanningReceipt) onClose()
         }}
       >
         <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 10 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 10 }}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-xl max-h-[94dvh] sm:max-h-[88vh] flex flex-col overflow-hidden"
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 20 }}
+          transition={{ duration: 0.18 }}
+          className="bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-xl max-h-[92dvh] sm:max-h-[88vh] flex flex-col overflow-hidden"
         >
-          {/* SM TEG Clean Light Header */}
-          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-red-600 dark:text-red-400 shrink-0">
-                <Car size={20} />
+          {/* SM TEG Clean Light Compact Header */}
+          <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+              <div className="p-2 sm:p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-red-600 dark:text-red-400 shrink-0">
+                <Car size={18} className="sm:w-5 sm:h-5" />
               </div>
-              <div className="min-w-0">
-                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
                   {editingTrip ? t('miles.modal_edit_title') : t('miles.modal_title')}
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 leading-snug">
                   {editingTrip ? t('miles.modal_edit_subtitle') : t('miles.modal_subtitle')}
                 </p>
               </div>
@@ -895,20 +927,20 @@ export default function TripModal({
           </div>
 
           {/* Form */}
-          <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-hidden">
+          <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
             {/* Scrollable Body */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-5 overscroll-contain">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-6 space-y-3.5 sm:space-y-5 overscroll-contain">
               {/* Supervisor Selector */}
               {isAdmin && supervisors.length > 0 ? (
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1.5">
-                    <User size={13} className="text-red-600 dark:text-red-400" />
+                <div className="min-w-0">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1.5">
+                    <User size={13} className="text-red-600 dark:text-red-400 shrink-0" />
                     {t('miles.supervisor_driver')}
                   </label>
                   <select
                     value={selectedSupervisorId}
                     onChange={(e) => setSelectedSupervisorId(e.target.value)}
-                    className={`${inputBaseClass} font-semibold cursor-pointer`}
+                    className={`${inputBaseClass} min-w-0 max-w-full font-semibold cursor-pointer`}
                   >
                     {supervisors.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -958,16 +990,16 @@ export default function TripModal({
                     type="button"
                     onClick={() => setGpsError('')}
                     aria-label={t('common.close')}
-                    className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
                   >
-                    <X size={14} />
+                    <X size={16} />
                   </button>
                 </div>
               )}
 
               {/* Date (UsDateInput MM/DD/YYYY) & Time */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                <div className="min-w-0">
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     {t('miles.date')}
                   </label>
@@ -976,10 +1008,10 @@ export default function TripModal({
                     onChange={setTripDate}
                     required
                     ariaLabel={t('miles.date')}
-                    inputClassName="w-full pl-3 pr-9 py-2.5 sm:py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+                    inputClassName="w-full min-w-0 pl-3 pr-9 py-2.5 sm:py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t('miles.time_label')}
@@ -987,7 +1019,7 @@ export default function TripModal({
                     <button
                       type="button"
                       onClick={() => setStartTime(getCaliforniaTime())}
-                      className="text-xs font-bold text-red-600 dark:text-red-400 hover:underline flex items-center gap-1 cursor-pointer"
+                      className="min-h-[36px] px-2.5 py-1 -my-1 rounded-lg text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-1 cursor-pointer transition-colors"
                     >
                       <Clock size={12} />
                       {t('miles.time_now')}
@@ -1010,10 +1042,10 @@ export default function TripModal({
               </div>
 
               {/* Origin & Destination */}
-              <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="bg-slate-50 dark:bg-slate-800/50 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3.5 sm:space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-                    <MapPin size={14} className="text-red-600 dark:text-red-400" />
+                    <MapPin size={14} className="text-red-600 dark:text-red-400 shrink-0" />
                     {t('miles.route_info')}
                   </span>
                   <label className="min-h-[36px] flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 select-none">
@@ -1023,7 +1055,7 @@ export default function TripModal({
                       onChange={(e) => setIsRoundTrip(e.target.checked)}
                       className="w-4 h-4 rounded text-red-600 focus:ring-red-500"
                     />
-                    <RotateCw size={13} className="text-red-600 dark:text-red-400" />
+                    <RotateCw size={13} className="text-red-600 dark:text-red-400 shrink-0" />
                     {t('miles.round_trip')}
                   </label>
                 </div>
@@ -1035,14 +1067,14 @@ export default function TripModal({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
                   {/* Origin */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                  <div className="space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
                         {t('miles.origin_start')}
                       </label>
-                      <div className="inline-flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                      <div className="inline-flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0 max-w-full">
                         <button
                           type="button"
                           onClick={() => {
@@ -1052,7 +1084,7 @@ export default function TripModal({
                               setOriginName(availableLocations[0] || 'Tacos Gavilan LA Central')
                             }
                           }}
-                          className={`min-h-[32px] px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                          className={`min-h-[38px] whitespace-nowrap px-2.5 py-1.5 rounded-md transition-colors cursor-pointer ${
                             originMode === 'store'
                               ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-2xs'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -1069,7 +1101,7 @@ export default function TripModal({
                               setOriginName('')
                             }
                           }}
-                          className={`min-h-[32px] px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                          className={`min-h-[38px] whitespace-nowrap px-2.5 py-1.5 rounded-md transition-colors cursor-pointer ${
                             originMode === 'custom'
                               ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-2xs'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -1081,15 +1113,15 @@ export default function TripModal({
                     </div>
 
                     {originMode === 'store' ? (
-                      <div className="space-y-2">
+                      <div className="space-y-2 min-w-0">
                         <select
                           value={originName}
                           onChange={(e) => setOriginName(e.target.value)}
-                          className={`${inputBaseClass} cursor-pointer`}
+                          className={`${inputBaseClass} min-w-0 max-w-full cursor-pointer`}
                         >
                           {availableLocations.map((loc) => (
                             <option key={`orig-${loc}`} value={loc}>
-                              {formatStoreDisplayName(loc)}
+                              {formatMilesLocationDisplay(loc)}
                             </option>
                           ))}
                         </select>
@@ -1097,24 +1129,24 @@ export default function TripModal({
                           type="button"
                           onClick={() => detectClosestStore('origin')}
                           disabled={detectingGps !== null}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           {detectingGps === 'origin' ? (
-                            <RotateCw size={12} className="animate-spin text-red-600" />
+                            <RotateCw size={12} className="animate-spin text-red-600 shrink-0" />
                           ) : (
-                            <LocateFixed size={12} className="text-red-600 dark:text-red-400" />
+                            <LocateFixed size={12} className="text-red-600 dark:text-red-400 shrink-0" />
                           )}
-                          <span>{t('miles.detect_gps_origin')}</span>
+                          <span>{stripInlineEmoji(t('miles.detect_gps_origin'))}</span>
                         </button>
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="space-y-2 min-w-0">
                         <input
                           type="text"
                           placeholder={t('miles.custom_place_placeholder')}
                           value={originName}
                           onChange={(e) => setOriginName(e.target.value)}
-                          className={inputBaseClass}
+                          className={`${inputBaseClass} min-w-0`}
                           required
                         />
                         <div className="flex flex-wrap gap-1.5">
@@ -1126,7 +1158,7 @@ export default function TripModal({
                                 setOriginName(p.label)
                                 if (!purposeNotes) setPurposeNotes(p.note)
                               }}
-                              className="min-h-[32px] text-[11px] font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                              className="min-h-[36px] text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
                             >
                               {p.label}
                             </button>
@@ -1137,12 +1169,12 @@ export default function TripModal({
                   </div>
 
                   {/* Destination */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                  <div className="space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
                         {t('miles.destination_end')}
                       </label>
-                      <div className="inline-flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold">
+                      <div className="inline-flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-bold shrink-0 max-w-full">
                         <button
                           type="button"
                           onClick={() => {
@@ -1155,7 +1187,7 @@ export default function TripModal({
                               setDestinationName(fallbackDest)
                             }
                           }}
-                          className={`min-h-[32px] px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                          className={`min-h-[38px] whitespace-nowrap px-2.5 py-1.5 rounded-md transition-colors cursor-pointer ${
                             destMode === 'store'
                               ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-2xs'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -1172,7 +1204,7 @@ export default function TripModal({
                               setDestinationName('')
                             }
                           }}
-                          className={`min-h-[32px] px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                          className={`min-h-[38px] whitespace-nowrap px-2.5 py-1.5 rounded-md transition-colors cursor-pointer ${
                             destMode === 'custom'
                               ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-2xs'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -1184,15 +1216,15 @@ export default function TripModal({
                     </div>
 
                     {destMode === 'store' ? (
-                      <div className="space-y-2">
+                      <div className="space-y-2 min-w-0">
                         <select
                           value={destinationName}
                           onChange={(e) => setDestinationName(e.target.value)}
-                          className={`${inputBaseClass} cursor-pointer`}
+                          className={`${inputBaseClass} min-w-0 max-w-full cursor-pointer`}
                         >
                           {availableLocations.map((loc) => (
                             <option key={`dest-${loc}`} value={loc}>
-                              {formatStoreDisplayName(loc)}
+                              {formatMilesLocationDisplay(loc)}
                             </option>
                           ))}
                         </select>
@@ -1200,14 +1232,14 @@ export default function TripModal({
                           type="button"
                           onClick={() => detectClosestStore('dest')}
                           disabled={detectingGps !== null}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           {detectingGps === 'dest' ? (
-                            <RotateCw size={12} className="animate-spin text-emerald-600" />
+                            <RotateCw size={12} className="animate-spin text-emerald-600 shrink-0" />
                           ) : (
-                            <LocateFixed size={12} className="text-emerald-600 dark:text-emerald-400" />
+                            <LocateFixed size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                           )}
-                          <span>{t('miles.detect_gps_dest')}</span>
+                          <span>{stripInlineEmoji(t('miles.detect_gps_dest'))}</span>
                         </button>
                       </div>
                     ) : (
@@ -1229,7 +1261,7 @@ export default function TripModal({
                                 setDestinationName(p.label)
                                 if (!purposeNotes) setPurposeNotes(p.note)
                               }}
-                              className="min-h-[32px] text-[11px] font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                              className="min-h-[36px] text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
                             >
                               {p.label}
                             </button>
@@ -1267,14 +1299,14 @@ export default function TripModal({
                       disabled={saving}
                       onClick={handleLaunchGoogleMaps}
                       title={t('miles.open_google_maps')}
-                      className="min-h-[44px] flex items-center justify-center gap-1.5 py-2 px-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                      className="min-h-[44px] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-[11px] sm:text-xs font-bold leading-tight text-center border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
                     >
                       {saving ? (
-                        <RotateCw size={13} className="animate-spin text-red-600" />
+                        <RotateCw size={13} className="animate-spin text-red-600 shrink-0" />
                       ) : (
                         <Navigation size={13} className="text-red-600 dark:text-red-400 shrink-0" />
                       )}
-                      <span className="truncate">Google Maps</span>
+                      <span className="whitespace-nowrap">Google Maps</span>
                     </button>
 
                     <button
@@ -1282,14 +1314,14 @@ export default function TripModal({
                       disabled={saving}
                       onClick={handleLaunchAppleMaps}
                       title={t('miles.open_apple_maps')}
-                      className="min-h-[44px] flex items-center justify-center gap-1.5 py-2 px-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                      className="min-h-[44px] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-[11px] sm:text-xs font-bold leading-tight text-center border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
                     >
                       {saving ? (
-                        <RotateCw size={13} className="animate-spin text-red-600" />
+                        <RotateCw size={13} className="animate-spin text-red-600 shrink-0" />
                       ) : (
                         <MapPin size={13} className="text-slate-600 dark:text-slate-300 shrink-0" />
                       )}
-                      <span className="truncate">Apple Maps</span>
+                      <span className="whitespace-nowrap">Apple Maps</span>
                     </button>
 
                     <button
@@ -1297,14 +1329,14 @@ export default function TripModal({
                       disabled={saving}
                       onClick={handleLaunchWaze}
                       title={t('miles.open_waze')}
-                      className="min-h-[44px] flex items-center justify-center gap-1.5 py-2 px-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
+                      className="min-h-[44px] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl text-[11px] sm:text-xs font-bold leading-tight text-center border border-slate-300 dark:border-slate-700 transition-colors active:scale-95 shadow-2xs disabled:opacity-50 cursor-pointer"
                     >
                       {saving ? (
-                        <RotateCw size={13} className="animate-spin text-red-600" />
+                        <RotateCw size={13} className="animate-spin text-red-600 shrink-0" />
                       ) : (
                         <Car size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />
                       )}
-                      <span className="truncate">Waze</span>
+                      <span className="whitespace-nowrap">Waze</span>
                     </button>
                   </div>
                 </div>
@@ -1312,12 +1344,13 @@ export default function TripModal({
 
               {/* Distance & Odometer */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     {t('miles.distance_miles_label')}
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min="0.01"
                     value={distanceMiles}
@@ -1329,19 +1362,20 @@ export default function TripModal({
                     type="button"
                     onClick={() => void autoCalculateFromMap(originName, destinationName)}
                     disabled={isCalculatingMap}
-                    className="mt-1.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    className="mt-1.5 min-h-[36px] px-2 py-1 -ml-2 rounded-lg text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    <RefreshCw size={11} className={isCalculatingMap ? 'animate-spin' : ''} />
+                    <RefreshCw size={12} className={isCalculatingMap ? 'animate-spin' : ''} />
                     <span>{t('miles.recalculate_map')}</span>
                   </button>
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     {t('miles.odometer_start')}
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     placeholder="45200"
                     value={odometerStart}
                     onChange={(e) => setOdometerStart(e.target.value)}
@@ -1349,12 +1383,13 @@ export default function TripModal({
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     {t('miles.odometer_end')}
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     placeholder="45206"
                     value={odometerEnd}
                     onChange={(e) => setOdometerEnd(e.target.value)}
@@ -1379,7 +1414,7 @@ export default function TripModal({
                     type="button"
                     disabled={scanningReceipt}
                     onClick={() => receiptInputRef.current?.click()}
-                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-100 text-xs font-bold shadow-2xs transition-colors shrink-0 cursor-pointer"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-100 text-xs font-bold shadow-2xs transition-colors shrink-0 cursor-pointer"
                   >
                     {scanningReceipt ? (
                       <Loader2 size={14} className="animate-spin text-red-600" />
@@ -1413,13 +1448,14 @@ export default function TripModal({
               </div>
 
               {/* Parking & Tolls */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                <div className="min-w-0">
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     {t('miles.parking_usd')}
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min="0"
                     value={parkingAmount}
@@ -1427,12 +1463,13 @@ export default function TripModal({
                     className={`${inputBaseClass} tabular-nums`}
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     {t('miles.tolls_usd')}
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min="0"
                     value={tollsAmount}
@@ -1444,14 +1481,14 @@ export default function TripModal({
 
               {/* Classification & Purpose Notes */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     {t('miles.classification')}
                   </label>
                   <select
                     value={purpose}
                     onChange={(e) => setPurpose(e.target.value as 'Business' | 'Personal' | 'Commute')}
-                    className={`${inputBaseClass} cursor-pointer`}
+                    className={`${inputBaseClass} min-w-0 max-w-full cursor-pointer`}
                   >
                     <option value="Business">{t('miles.purpose_business')}</option>
                     <option value="Personal">{t('miles.purpose_personal')}</option>
@@ -1459,7 +1496,7 @@ export default function TripModal({
                   </select>
                 </div>
 
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-2 min-w-0">
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                     {t('miles.notes_details')}
                   </label>
@@ -1481,7 +1518,7 @@ export default function TripModal({
                         onClick={() =>
                           setPurposeNotes((prev) => (prev.trim() ? `${prev.trim()} - ${tagLabel}` : tagLabel))
                         }
-                        className="min-h-[32px] text-[11px] font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
+                        className="min-h-[36px] text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
                       >
                         {tagLabel}
                       </button>
@@ -1491,8 +1528,8 @@ export default function TripModal({
               </div>
 
               {/* SM TEG Clean Light Reimbursement Summary Card */}
-              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 border-l-4 border-l-emerald-600 rounded-xl p-4 flex items-center justify-between gap-3">
-                <div>
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 border-l-4 border-l-emerald-600 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
+                <div className="min-w-0">
                   <span className="text-[11px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400">
                     {t('miles.calculated_reimbursement')}
                   </span>
@@ -1505,51 +1542,75 @@ export default function TripModal({
                     {tollsAmount > 0 ? ` + $${tollsAmount.toFixed(2)} ${t('miles.th_tolls')}` : ''}
                   </div>
                 </div>
-                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl text-emerald-600 dark:text-emerald-400 shrink-0">
-                  <DollarSign size={24} />
+                <div className="p-2.5 sm:p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <DollarSign size={22} className="sm:w-6 sm:h-6" />
                 </div>
               </div>
             </div>
 
-            {/* Sticky Modal Footer with Safe-Area Padding — Edit Mode strictly Cancel + Update Trip */}
-            <div className="px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-2.5">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={saving}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 transition-colors text-center cursor-pointer"
-              >
-                {t('common.cancel')}
-              </button>
+            {/* Compact 2-Row Mobile Sticky Footer / Single Flex Row on sm+ — Edit Mode STRICTLY Cancel + Update Trip */}
+            {!editingTrip ? (
+              <div className="px-3.5 sm:px-5 pt-2.5 sm:pt-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0 flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2 sm:gap-2.5">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="w-full sm:w-auto sm:order-3 min-h-[44px] px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? <RotateCw size={15} className="animate-spin shrink-0" /> : <CheckCircle size={15} className="shrink-0" />}
+                  <span>{t('miles.save_trip')}</span>
+                </button>
 
-              {!editingTrip && (
+                <div className="grid grid-cols-2 gap-2 sm:contents">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    disabled={saving}
+                    className="sm:order-1 min-w-0 min-h-[44px] px-3 sm:px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 transition-colors text-center cursor-pointer"
+                  >
+                    {t('common.cancel')}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleSaveAndNavigate}
+                    className="sm:order-2 min-w-0 min-h-[44px] px-2.5 sm:px-4 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl text-xs sm:text-sm font-bold shadow-2xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {saving ? (
+                      <RotateCw size={14} className="animate-spin text-red-600 shrink-0" />
+                    ) : (
+                      <Navigation size={14} className="text-red-600 dark:text-red-400 shrink-0" />
+                    )}
+                    <span className="sm:hidden truncate">{t('miles.start_nav_and_log')}</span>
+                    <span className="hidden sm:inline">{stripInlineEmoji(t('miles.save_and_navigate'))}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="px-3.5 sm:px-5 pt-2.5 sm:pt-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0 grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2 sm:gap-2.5">
                 <button
                   type="button"
+                  onClick={onClose}
                   disabled={saving}
-                  onClick={handleSaveAndNavigate}
-                  className="min-h-[44px] px-4 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-bold shadow-2xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                  className="min-w-0 min-h-[44px] px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 transition-colors text-center cursor-pointer"
                 >
-                  {saving ? (
-                    <RotateCw size={15} className="animate-spin text-red-600" />
-                  ) : (
-                    <Navigation size={15} className="text-red-600 dark:text-red-400" />
-                  )}
-                  <span>{t('miles.save_and_navigate')}</span>
+                  {t('common.cancel')}
                 </button>
-              )}
 
-              <button
-                type="submit"
-                disabled={saving}
-                className="min-h-[44px] px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                {saving ? <RotateCw size={15} className="animate-spin" /> : <CheckCircle size={15} />}
-                <span>{editingTrip ? t('miles.btn_update_trip') : t('miles.save_trip')}</span>
-              </button>
-            </div>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="min-w-0 min-h-[44px] px-4 sm:px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center justify-center gap-1.5 sm:gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? <RotateCw size={15} className="animate-spin shrink-0" /> : <CheckCircle size={15} className="shrink-0" />}
+                  <span className="truncate">{t('miles.btn_update_trip')}</span>
+                </button>
+              </div>
+            )}
           </form>
         </motion.div>
       </div>
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   )
 }

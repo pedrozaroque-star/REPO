@@ -164,7 +164,7 @@ function EditarInspeccionContent() {
 
   if (error) {
     return (
-      <div className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50 dark:bg-slate-950">
+      <div className="min-h-[60vh] flex items-center justify-center px-4 py-10 bg-slate-50 dark:bg-slate-950">
         <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm text-center space-y-4">
           <div className="mx-auto w-14 h-14 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-center justify-center text-red-600 dark:text-red-400">
             <ShieldAlert className="w-7 h-7" />
@@ -205,10 +205,8 @@ function EditarInspeccionContent() {
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-50 dark:bg-slate-950">
-      <div className="flex-1 p-0 lg:p-6 overflow-x-clip">
-        <InspectionForm user={user} initialData={inspection} stores={stores} />
-      </div>
+    <div className="w-full min-w-0 bg-slate-50 dark:bg-slate-950">
+      <InspectionForm user={user} initialData={inspection} stores={stores} />
     </div>
   )
 }

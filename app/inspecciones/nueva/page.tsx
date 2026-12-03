@@ -97,7 +97,7 @@ function NuevaInspeccionContent() {
 
   if (errorMsg) {
     return (
-      <div className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50 dark:bg-slate-950">
+      <div className="min-h-[60vh] flex items-center justify-center px-4 py-10 bg-slate-50 dark:bg-slate-950">
         <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm text-center space-y-4">
           <div className="mx-auto w-12 h-12 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-center justify-center text-red-600 dark:text-red-400">
             <AlertTriangle className="w-6 h-6" />
@@ -132,10 +132,8 @@ function NuevaInspeccionContent() {
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-50 dark:bg-slate-950">
-      <div className="flex-1 overflow-x-clip">
-        <InspectionForm user={user} stores={stores} initialStoreId={initialStoreId} />
-      </div>
+    <div className="w-full min-w-0 bg-slate-50 dark:bg-slate-950">
+      <InspectionForm user={user} stores={stores} initialStoreId={initialStoreId} />
     </div>
   )
 }

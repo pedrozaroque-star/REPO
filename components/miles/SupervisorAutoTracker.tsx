@@ -18,6 +18,9 @@
  * - `navigator.geolocation` -> `findClosestStore` -> `POST /api/miles/checkin` (Bearer + cookie + AbortController + 15s)
  *   -> tarjeta interactiva SM TEG + navegación segura a `/inspecciones/nueva?storeId=<id>`.
  * @notes
+ * - [2026-12-03] Mobile UX: elevado despeje móvil/tablet a `bottom-[calc(116px+env(safe-area-inset-bottom))]` sobre
+ *   `BottomTabBar` OS Glass (104px) con `sm:left-4 sm:right-20 sm:max-w-sm` libre de `SupportChatWidget`,
+ *   `max-h-[calc(100dvh-220px)] overflow-y-auto` en tarjeta de llegada, eliminación de `✓ ` duplicado y etiqueta compacta `Bodega Central (Vernon)`.
  * - [2026-12-03] Añadido `regional_manager`, posición segura sin choque con `BottomTabBar`/`SupportChatWidget`,
  *   cooldown de descarte 30 min, guarda anti-bounce-back 20 min, horario muerto PT, `AbortController`, sync cross-tab e i18n 100%.
  */
@@ -47,6 +50,16 @@ const DISMISS_COOLDOWN_MS = 30 * 60 * 1000
 const QUICKDRIVE_BOUNCE_GUARD_MS = 20 * 60 * 1000
 
 const ALLOWED_TRACKER_ROLES = new Set(['supervisor', 'regional_manager'])
+
+function formatMilesLocationDisplay(name: string): string {
+  const trimmed = (name || '').trim()
+  if (!trimmed) return ''
+  const lower = trimmed.toLowerCase()
+  if (lower.includes('bodega central') || lower.includes('5182 malabar') || (lower.includes('bodega') && lower.includes('vernon'))) {
+    return 'Bodega Central (Vernon)'
+  }
+  return formatStoreDisplayName(trimmed) || trimmed
+}
 
 interface DetectedArrival {
   origin_name: string
@@ -401,7 +414,7 @@ export default function SupervisorAutoTracker() {
               const savedOrigin = String(data.origin_name || previousStore || '')
               const savedDest = String(data.destination_name || currentStore)
               showJustSavedToast(
-                `${formatStoreDisplayName(savedOrigin)} → ${formatStoreDisplayName(savedDest)}`
+                `${formatMilesLocationDisplay(savedOrigin)} → ${formatMilesLocationDisplay(savedDest)}`
               )
             }
           }
@@ -506,7 +519,7 @@ export default function SupervisorAutoTracker() {
           })
         )
         showJustSavedToast(
-          `${formatStoreDisplayName(detectedArrival.origin_name)} → ${formatStoreDisplayName(detectedArrival.destination_name)}`
+          `${formatMilesLocationDisplay(detectedArrival.origin_name)} → ${formatMilesLocationDisplay(detectedArrival.destination_name)}`
         )
         setDetectedArrival(null)
         return true
@@ -552,10 +565,10 @@ export default function SupervisorAutoTracker() {
             initial={{ opacity: 0, y: 40, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 40, scale: 0.95 }}
-            className="fixed bottom-[calc(152px+env(safe-area-inset-bottom))] sm:bottom-[calc(96px+env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:right-20 sm:max-w-sm lg:left-6 lg:right-auto lg:bottom-6 z-[55] bg-emerald-600 text-white p-3.5 rounded-2xl shadow-xl flex items-center gap-3 border border-emerald-500/40"
+            className="fixed bottom-[calc(116px+env(safe-area-inset-bottom))] left-3 right-3 sm:left-4 sm:right-20 sm:max-w-sm lg:bottom-6 lg:left-6 lg:right-auto z-[55] bg-emerald-600 text-white p-3.5 rounded-2xl shadow-xl flex items-center gap-3 border border-emerald-500/40"
           >
             <div className="p-2 bg-white/20 rounded-xl shrink-0">
-              <CheckCircle2 className="w-5 h-5 text-white" />
+              <CheckCircle2 className="w-5 h-5 text-white shrink-0" />
             </div>
             <div className="min-w-0">
               <h5 className="text-xs font-bold">{t('miles.trip_saved')}</h5>
@@ -573,7 +586,7 @@ export default function SupervisorAutoTracker() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 50, scale: 0.96 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-            className="fixed bottom-[calc(152px+env(safe-area-inset-bottom))] sm:bottom-[calc(96px+env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:right-20 sm:w-[390px] lg:left-6 lg:right-auto lg:bottom-6 z-[55] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 border-l-4 border-l-red-600 rounded-2xl shadow-2xl p-4 sm:p-5 overflow-hidden"
+            className="fixed bottom-[calc(116px+env(safe-area-inset-bottom))] left-3 right-3 sm:left-4 sm:right-20 sm:max-w-sm lg:bottom-6 lg:left-6 lg:right-auto z-[55] max-h-[calc(100dvh-220px)] overflow-y-auto overscroll-contain bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 border-l-4 border-l-red-600 rounded-2xl shadow-2xl p-4 sm:p-5"
           >
             <div className="flex items-start justify-between gap-3 mb-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -585,7 +598,7 @@ export default function SupervisorAutoTracker() {
                     {t('miles.arrival_toast_title')}
                   </span>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {formatStoreDisplayName(detectedArrival.destination_name)}
+                    {formatMilesLocationDisplay(detectedArrival.destination_name)}
                   </h4>
                 </div>
               </div>
@@ -603,8 +616,8 @@ export default function SupervisorAutoTracker() {
 
             <p className="text-xs text-slate-600 dark:text-slate-300 mb-3 leading-relaxed tabular-nums">
               {t('miles.arrival_toast_desc')
-                .replace('{store}', formatStoreDisplayName(detectedArrival.destination_name))
-                .replace('{from}', formatStoreDisplayName(detectedArrival.origin_name))
+                .replace('{store}', formatMilesLocationDisplay(detectedArrival.destination_name))
+                .replace('{from}', formatMilesLocationDisplay(detectedArrival.origin_name))
                 .replace('{miles}', Number(detectedArrival.distance_miles || 0).toFixed(2))
                 .replace('{amount}', Number(detectedArrival.total_reimbursement || 0).toFixed(2))}
             </p>
@@ -625,10 +638,10 @@ export default function SupervisorAutoTracker() {
                   className="w-full min-h-[44px] py-2.5 px-4 bg-red-600 hover:bg-red-700 disabled:opacity-60 active:scale-[0.99] text-white text-xs font-bold rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                 >
                   {isStartingInspection ? (
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin shrink-0" />
                   ) : (
                     <>
-                      <ClipboardCheck className="w-4 h-4" />
+                      <ClipboardCheck className="w-4 h-4 shrink-0" />
                       <span>{t('inspections.coverage.start_visit')}</span>
                     </>
                   )}
@@ -640,14 +653,14 @@ export default function SupervisorAutoTracker() {
                   type="button"
                   onClick={handleConfirmTrip}
                   disabled={isSaving || isStartingInspection}
-                  className="flex-1 min-h-[44px] py-2.5 px-4 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.99] disabled:opacity-60 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700 text-xs font-bold rounded-xl shadow-2xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  className="flex-1 min-w-0 min-h-[44px] py-2.5 px-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.99] disabled:opacity-60 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700 text-xs font-bold rounded-xl shadow-2xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                 >
                   {isSaving && !isStartingInspection ? (
-                    <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                    <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0" />
                   ) : (
                     <>
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>{t('miles.log_detected_drive')}</span>
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{t('miles.log_detected_drive').replace(/^[✓✔]\s*/u, '')}</span>
                     </>
                   )}
                 </button>
@@ -656,7 +669,7 @@ export default function SupervisorAutoTracker() {
                   type="button"
                   onClick={handleDismissArrival}
                   title={t('miles.gps_dismiss_cooldown')}
-                  className="min-h-[44px] py-2.5 px-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                  className="shrink-0 min-h-[44px] py-2.5 px-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                 >
                   {t('miles.dismiss')}
                 </button>

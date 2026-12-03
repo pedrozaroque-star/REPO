@@ -8,6 +8,7 @@
  * @dataFlow
  * - Props (period, startDate, endDate, onChange) -> Local State / Date Picker -> onChange(period, startStr, endStr).
  * @notes
+ * - [2026-12-03] Añadida prop opcional `fullWidth` (`w-full justify-between` en todos los breakpoints) y elevado el umbral del popover dual-month desktop de `md:flex` a `hidden lg:flex z-[60]` (y portal móvil fullscreen a `lg:hidden z-[90]`) para que tablets `768px–1023px` usen la hoja limpia en lugar de un popover de `632px` recortado.
  * - [2026-12-02] Formato estricto de fechas de EE. UU. (`MM/DD/YYYY`, ej. `12/01/2026`) tanto en el botón disparador como en los campos de fecha inicio/fin (móvil y escritorio), reemplazando `<input type="date">` para evitar el formato `DD/MM/YYYY` que impone Chrome/Windows en español.
  * - [2026-12-02] Soporte opcional `maxDate` (bloquea días posteriores y ajusta presets/aplicar al límite cerrado, ej. ayer en TVF), `fullWidthMobile` (botón adaptable con truncado seguro en 360px+), grid responsivo en fechas móviles y `max-w-[calc(100vw-1.5rem)]` en popover desktop para evitar recortes en tablets `md`.
  * - [2026-11-23] FIX CRÍTICO: (1) Regla de las 6:00 AM calculada estrictamente en `America/Los_Angeles` normalizada a medianoche local (`00:00:00`) para que `isWithinInterval` y todos los presets sean inmunes al timezone del navegador; (2) El botón principal lee las props aplicadas `startDate`/`endDate` y Cancelar/Cerrar revierte `tempStart`/`tempEnd`; (3) Validación estricta en `parseDate` previniendo crash de `date-fns`; (4) Vista dual desktop muestra mes anterior + mes actual y `viewDate` sincroniza al abrir; (5) `type="button"` en todos los botones.
@@ -55,6 +56,8 @@ interface DateRangeFilterProps {
     hiddenPresets?: Period[]
     /** Optional full-width trigger button on mobile viewports. */
     fullWidthMobile?: boolean
+    /** Optional full-width trigger button across ALL viewports. */
+    fullWidth?: boolean
 }
 
 const parseDateSafe = (str: string): Date | null => {
@@ -87,6 +90,7 @@ export default function DateRangeFilter({
     maxDate,
     hiddenPresets,
     fullWidthMobile = false,
+    fullWidth = false,
 }: DateRangeFilterProps) {
     const { t, language } = useLanguage()
     const localeObj = language === 'es' ? es : enUS
@@ -411,12 +415,12 @@ export default function DateRangeFilter({
     const rightMonth = viewDate
 
     return (
-        <div className={`relative ${className || ''}`} ref={containerRef}>
+        <div className={`relative ${fullWidth ? 'w-full' : ''} ${className || ''}`} ref={containerRef}>
             {/* Trigger Button */}
             <button
                 type="button"
                 onClick={toggleDropdown}
-                className={`flex items-center ${fullWidthMobile ? 'w-full md:w-auto justify-between' : ''} gap-2 sm:gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 sm:px-3 py-1.5 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer`}
+                className={`flex items-center min-w-0 max-w-full ${fullWidth ? 'w-full justify-between' : fullWidthMobile ? 'w-full md:w-auto justify-between' : ''} gap-2 sm:gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 sm:px-3 py-1.5 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer`}
             >
                 <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
                     <div className="p-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0">
@@ -430,9 +434,9 @@ export default function DateRangeFilter({
             {/* Dropdown Content */}
             {isOpen && (
                 <>
-                    {/* Mobile Portal */}
+                    {/* Mobile & Tablet Portal (< lg) */}
                     {typeof document !== 'undefined' && createPortal(
-                        <div data-date-filter-portal className="md:hidden fixed inset-0 z-[9999] bg-white dark:bg-slate-900 flex flex-col" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, width: '100vw', height: '100dvh' }}>
+                        <div data-date-filter-portal className="lg:hidden fixed inset-0 z-[90] bg-white dark:bg-slate-900 flex flex-col" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, width: '100vw', height: '100dvh' }}>
                             <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900">
                                 <h2 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
                                     <CalendarIcon size={20} className="text-slate-500" />
@@ -443,7 +447,7 @@ export default function DateRangeFilter({
                                 </button>
                             </div>
 
-                            <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4">
+                            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4">
                                 <div className="grid grid-cols-3 gap-2 mb-4">
                                     {[
                                         { id: 'today', label: t('sales.today') },
@@ -545,8 +549,8 @@ export default function DateRangeFilter({
                         document.body
                     )}
 
-                    {/* Desktop Dropdown: Previous Month + Current View Month */}
-                    <div className={`hidden md:flex absolute top-full ${align === 'left' ? 'left-0 origin-top-left' : 'right-0 origin-top-right'} mt-2 z-50 max-w-[calc(100vw-1.5rem)] overflow-x-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex-col md:flex-row animate-in fade-in zoom-in-95 duration-200`}>
+                    {/* Desktop Dropdown (lg+): Previous Month + Current View Month */}
+                    <div className={`hidden lg:flex absolute top-full ${align === 'left' ? 'left-0 origin-top-left' : 'right-0 origin-top-right'} mt-2 z-[60] max-w-[calc(100vw-1.5rem)] overflow-x-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex-col lg:flex-row animate-in fade-in zoom-in-95 duration-200`}>
                         <div className="w-36 lg:w-40 shrink-0 border-r border-slate-100 dark:border-slate-800 p-2 flex flex-col gap-1 bg-slate-50/50 dark:bg-slate-900/50">
                             {[
                                 { id: 'today', label: t('sales.today') },

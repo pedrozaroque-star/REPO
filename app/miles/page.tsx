@@ -24,6 +24,10 @@
  * - [2026-12-03] Rediseño integral SM TEG nativo (cero bloques `from-slate-900`, cero `<Sparkles />`, cero `confirm()`,
  *   cero `dangerouslySetInnerHTML`, tira "Ruta de Hoy", pills de origen de viaje, deep links `?date=`/`?quickDrive=1`,
  *   tarjetas móviles en Despacho RRHH, matriz de distancias con `<select>` de 16 ubicaciones + búsqueda + editar/eliminar).
+ * - [2026-12-03] Blindaje móvil integral: contenedor full-bleed alineado con `ClientLayout` (`isModernFullBleedMobile`),
+ *   helper UI `formatMilesLocationLabel` (`Bodega Central (Vernon)`) + `stripLeadingEmoji`, cabecera 2 filas en móvil,
+ *   KPIs sin truncamiento, tabs 2×2 en móvil (ocultos para supervisores), filtros en grid 100% ancho, breakpoint unificado `lg:`,
+ *   tarjetas de viaje con origen/destino apilados y confirmación de borrado debajo del footer, tarjetas móviles de matriz de distancias.
  */
 
 import React, { Suspense, useState, useEffect, useMemo, useCallback, useRef } from 'react'
@@ -71,6 +75,33 @@ import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-di
 
 const WAREHOUSE_NAME = 'Bodega Central (Warehouse - 5182 Malabar St, Vernon)'
 const FALLBACK_DEFAULT_MILES = 4.5
+
+/**
+ * UI-only compact display label for MilesIQ locations.
+ * Turns the 52-char canonical warehouse string into 'Bodega Central (Vernon)'
+ * while preserving the exact canonical string in <option value={...}> and DB/API payloads.
+ */
+function formatMilesLocationLabel(rawName?: string | null): string {
+  const clean = (rawName || '').trim()
+  if (!clean) return ''
+  const lower = clean.toLowerCase()
+  if (
+    clean === WAREHOUSE_NAME ||
+    lower.includes('bodega central') ||
+    lower.includes('5182 malabar')
+  ) {
+    return 'Bodega Central (Vernon)'
+  }
+  return formatStoreDisplayName(clean) || clean
+}
+
+/**
+ * Strips leading presentation emojis (e.g. '🚗 ', '📍 ') when rendering alongside a Lucide icon
+ * so buttons never display duplicate icons.
+ */
+function stripLeadingEmoji(label: string): string {
+  return label.replace(/^(?:🚗|📍|🚙|🧭|✅|✓)\s*/u, '').trim()
+}
 
 interface TripRecord {
   id: string
@@ -810,8 +841,8 @@ function MilesIQContent() {
     if (creatingGapKey) return
     setCreatingGapKey(gapKey)
     try {
-      const originLabel = formatStoreDisplayName(gap.origin)
-      const destLabel = formatStoreDisplayName(gap.dest)
+      const originLabel = formatMilesLocationLabel(gap.origin)
+      const destLabel = formatMilesLocationLabel(gap.dest)
       const res = await milesFetch('/api/miles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1587,6 +1618,8 @@ function MilesIQContent() {
     if (!q) return distances
     return distances.filter(
       (d) =>
+        formatMilesLocationLabel(d.origin_name).toLowerCase().includes(q) ||
+        formatMilesLocationLabel(d.destination_name).toLowerCase().includes(q) ||
         formatStoreDisplayName(d.origin_name).toLowerCase().includes(q) ||
         formatStoreDisplayName(d.destination_name).toLowerCase().includes(q) ||
         d.origin_name.toLowerCase().includes(q) ||
@@ -1713,7 +1746,7 @@ function MilesIQContent() {
   const localeTag = language === 'en' ? 'en-US' : 'es-MX'
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-clip">
+    <div className="w-full min-w-0 text-slate-900 dark:text-slate-100 overflow-x-clip">
       {/* Toast Notification (preserved at top-20 right-6 z-[9999] with responsive max-width) */}
       <AnimatePresence>
         {toast && (
@@ -1739,97 +1772,121 @@ function MilesIQContent() {
         )}
       </AnimatePresence>
 
-      {/* Main Container (clean spacing, no double bottom padding) */}
-      <div className="max-w-7xl mx-auto px-2 sm:px-6 py-4 sm:py-6 pb-24 lg:pb-10 space-y-5">
+      {/* Main Container (aligned with ClientLayout isModernFullBleedMobile: zero double padding, zero dead bottom space) */}
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-0 py-4 sm:py-5 lg:py-2 pb-8 lg:pb-10 space-y-4 sm:space-y-5">
         {/* 1. CABECERA LIMPIA SM TEG (Patrón app/inspecciones/page.tsx) */}
-        <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
-          <div className="flex items-start gap-3.5">
-            <span className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shadow-2xs shrink-0 mt-0.5">
+        <header className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3.5 sm:gap-4 border-b border-slate-200 dark:border-slate-800 pb-4 sm:pb-5">
+          <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
+            <span className="p-2 sm:p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shadow-2xs shrink-0 mt-0.5">
               <Car className="w-5 h-5" />
             </span>
-            <div>
-              <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
                 {t('miles.title')}
               </h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('miles.subtitle')}</p>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                {t('miles.subtitle')}
+              </p>
             </div>
           </div>
 
-          {/* Sober SM TEG Button Hierarchy: 1 Red Primary CTA + Clean White Secondary Actions */}
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleOpenNewTripModal}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer"
-            >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span className="truncate">{t('miles.log_trip')}</span>
-            </button>
+          {/* Sober SM TEG Button Hierarchy: 2 compact mobile rows matching /inspecciones, wrapping row on sm+ */}
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full xl:w-auto min-w-0">
+            <div className="grid grid-cols-2 sm:contents gap-2">
+              <button
+                type="button"
+                onClick={handleOpenNewTripModal}
+                className="min-h-[44px] min-w-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span className="truncate">{t('miles.log_trip')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setQuickDriveTargetStoreId(null)
-                setQuickDriveTargetStoreName(null)
-                setIsQuickDriveOpen(true)
-              }}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-            >
-              <Navigation className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-              <span className="truncate">{t('miles.quick_drive')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickDriveTargetStoreId(null)
+                  setQuickDriveTargetStoreName(null)
+                  setIsQuickDriveOpen(true)
+                }}
+                className="min-h-[44px] min-w-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              >
+                <Navigation className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                <span className="truncate">{stripLeadingEmoji(t('miles.quick_drive'))}</span>
+              </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={handleSyncInspections}
-              disabled={syncingInspections}
-              title={t('miles.sync_inspections_desc')}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-            >
-              <ShieldCheck
-                className={`w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 ${syncingInspections ? 'animate-spin' : ''}`}
-              />
-              <span className="truncate">
-                {syncingInspections
-                  ? syncProgress
-                    ? `${t('miles.syncing_inspections')} (${syncProgress})`
-                    : t('miles.syncing_inspections')
-                  : t('miles.sync_inspections')}
-              </span>
-            </button>
+            <div className="flex items-center gap-2 sm:contents min-w-0">
+              <button
+                type="button"
+                onClick={handleSyncInspections}
+                disabled={syncingInspections}
+                title={t('miles.sync_inspections_desc')}
+                aria-label={t('miles.sync_inspections')}
+                className="flex-1 sm:flex-none min-w-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2 sm:px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              >
+                <ShieldCheck
+                  className={`w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 ${syncingInspections ? 'animate-spin' : ''}`}
+                />
+                <span className="sm:hidden truncate">
+                  {syncingInspections
+                    ? syncProgress
+                      ? `${t('miles.syncing_inspections')} (${syncProgress})`
+                      : t('miles.syncing_inspections')
+                    : language === 'en'
+                      ? 'Sync'
+                      : 'Sincronizar'}
+                </span>
+                <span className="hidden sm:inline whitespace-nowrap">
+                  {syncingInspections
+                    ? syncProgress
+                      ? `${t('miles.syncing_inspections')} (${syncProgress})`
+                      : t('miles.syncing_inspections')
+                    : t('miles.sync_inspections')}
+                </span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => router.push('/inspecciones')}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-            >
-              <ClipboardCheck className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
-              <span className="truncate">{t('miles.open_inspections')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => router.push('/inspecciones')}
+                title={t('miles.open_inspections')}
+                aria-label={t('miles.open_inspections')}
+                className="flex-1 sm:flex-none min-w-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2 sm:px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              >
+                <ClipboardCheck className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span className="sm:hidden truncate">
+                  {language === 'en' ? 'Inspections' : 'Inspecciones'}
+                </span>
+                <span className="hidden sm:inline whitespace-nowrap">{t('miles.open_inspections')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              disabled={exportingCsv}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-            >
-              <Download
-                className={`w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 ${exportingCsv ? 'animate-bounce' : ''}`}
-              />
-              <span className="truncate">{t('miles.export_csv')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={exportingCsv}
+                title={t('miles.export_csv')}
+                aria-label={t('miles.export_csv')}
+                className="w-[44px] sm:w-auto shrink-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-0 sm:px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              >
+                <Download
+                  className={`w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 ${exportingCsv ? 'animate-bounce' : ''}`}
+                />
+                <span className="hidden sm:inline whitespace-nowrap">{t('miles.export_csv')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleManualRefresh}
-              disabled={loadingTrips}
-              aria-label={t('miles.retry_load')}
-              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-4 h-4 text-slate-500 dark:text-slate-400 ${loadingTrips ? 'animate-spin' : ''}`}
-              />
-            </button>
+              <button
+                type="button"
+                onClick={handleManualRefresh}
+                disabled={loadingTrips}
+                title={t('miles.retry_load')}
+                aria-label={t('miles.retry_load')}
+                className="w-[44px] h-[44px] shrink-0 inline-flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 text-slate-500 dark:text-slate-400 ${loadingTrips ? 'animate-spin' : ''}`}
+                />
+              </button>
+            </div>
           </div>
         </header>
 
@@ -1851,27 +1908,27 @@ function MilesIQContent() {
           </div>
         )}
 
-        {/* 2. EXECUTIVE KPI CARDS (Clickable, border-l-4 SM TEG standard, tabular-nums) */}
-        <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        {/* 2. EXECUTIVE KPI CARDS (Clickable, border-l-4 SM TEG standard, tabular-nums, zero truncation) */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={() => {
               setStatusFilter('all')
               setActiveTab('trips')
             }}
-            className={`text-left bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border shadow-2xs transition-all cursor-pointer border-l-4 ${
+            className={`text-left bg-white dark:bg-slate-900 p-3 sm:p-4 min-w-0 rounded-xl border shadow-2xs transition-all cursor-pointer border-l-4 flex flex-col justify-between ${
               statusFilter === 'all' && activeTab === 'trips'
                 ? 'border-red-300 dark:border-red-700 border-l-red-600 ring-1 ring-red-500/20'
                 : 'border-slate-200 dark:border-slate-800 border-l-slate-400 dark:border-l-slate-600 hover:border-slate-300 dark:hover:border-slate-700'
             }`}
           >
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block truncate">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide sm:tracking-wider leading-snug block">
               {t('miles.total_drives')}
             </span>
-            <div className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            <div className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white leading-tight mt-1 tabular-nums">
               {metrics.totalTrips}
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate block mt-0.5">
+            <span className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 block mt-1 break-words">
               {isAdmin
                 ? supervisorFilter !== 'all'
                   ? supervisorsList.find(
@@ -1882,28 +1939,28 @@ function MilesIQContent() {
             </span>
           </button>
 
-          <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-blue-600 shadow-2xs">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block truncate">
+          <div className="bg-white dark:bg-slate-900 p-3 sm:p-4 min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-blue-600 shadow-2xs flex flex-col justify-between">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide sm:tracking-wider leading-snug block">
               {t('miles.total_miles')}
             </span>
-            <div className="text-xl sm:text-2xl font-bold text-blue-700 dark:text-blue-400 mt-1 tabular-nums">
-              {metrics.totalMiles.toFixed(2)}{' '}
-              <span className="text-xs sm:text-sm font-semibold">mi</span>
+            <div className="text-lg sm:text-2xl font-bold text-blue-700 dark:text-blue-400 leading-tight mt-1 tabular-nums flex items-baseline flex-wrap gap-x-1">
+              <span>{metrics.totalMiles.toFixed(2)}</span>
+              <span className="text-[11px] sm:text-sm font-semibold">mi</span>
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate block mt-0.5 tabular-nums">
+            <span className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 block mt-1 tabular-nums">
               ${currentRate.toFixed(3)}/mi {t('miles.irs_rate_label')}
             </span>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-emerald-600 shadow-2xs">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block truncate">
+          <div className="bg-white dark:bg-slate-900 p-3 sm:p-4 min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-emerald-600 shadow-2xs flex flex-col justify-between">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide sm:tracking-wider leading-snug block">
               {t('miles.reimbursement')}
             </span>
-            <div className="text-xl sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">
-              ${metrics.totalReimbursement.toFixed(2)}{' '}
-              <span className="text-xs sm:text-sm font-semibold">USD</span>
+            <div className="text-lg sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400 leading-tight mt-1 tabular-nums flex items-baseline flex-wrap gap-x-1">
+              <span>${metrics.totalReimbursement.toFixed(2)}</span>
+              <span className="text-[11px] sm:text-sm font-semibold">USD</span>
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate block mt-0.5">
+            <span className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 block mt-1">
               {t('miles.includes_tolls_parking')}
             </span>
           </div>
@@ -1914,107 +1971,168 @@ function MilesIQContent() {
               setStatusFilter((prev) => (prev === 'pending' ? 'submitted_hr' : prev === 'submitted_hr' ? 'all' : 'pending'))
               setActiveTab('trips')
             }}
-            className={`text-left bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-xl border shadow-2xs transition-all cursor-pointer border-l-4 ${
+            className={`text-left bg-white dark:bg-slate-900 p-3 sm:p-4 min-w-0 rounded-xl border shadow-2xs transition-all cursor-pointer border-l-4 flex flex-col justify-between ${
               statusFilter === 'submitted_hr' || statusFilter === 'pending'
                 ? 'border-amber-400 dark:border-amber-700 border-l-amber-500 ring-1 ring-amber-500/20'
                 : 'border-slate-200 dark:border-slate-800 border-l-purple-600 hover:border-slate-300 dark:hover:border-slate-700'
             }`}
           >
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block truncate">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide sm:tracking-wider leading-snug block">
               {t('miles.sent_to_hr')}
             </span>
-            <div className="text-xl sm:text-2xl font-bold text-purple-700 dark:text-purple-400 mt-1 tabular-nums">
-              {metrics.hrCount}{' '}
-              <span className="text-xs sm:text-sm font-semibold">{t('miles.trips_unit')}</span>
+            <div className="text-lg sm:text-2xl font-bold text-purple-700 dark:text-purple-400 leading-tight mt-1 tabular-nums flex items-baseline flex-wrap gap-x-1">
+              <span>{metrics.hrCount}</span>
+              <span className="text-[11px] sm:text-sm font-semibold">{t('miles.trips_unit')}</span>
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate block mt-0.5 tabular-nums">
+            <span className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 block mt-1 tabular-nums">
               {metrics.pendingCount} {t('miles.pending_dispatch')}
             </span>
           </button>
         </section>
 
-        {/* 3. TAB NAVIGATION (Red-600 SM TEG Underline Standard) */}
-        <nav
-          className="flex border-b border-slate-200 dark:border-slate-800 gap-1 overflow-x-auto no-scrollbar"
-          aria-label="MilesIQ Tabs"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveTab('trips')}
-            className={`px-4 py-3 text-xs sm:text-sm font-bold border-b-2 -mb-px flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'trips'
-                ? 'border-red-600 text-red-600 dark:text-red-400'
-                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <Car size={16} />
-            <span>{t('miles.tab_drive_log')}</span>
-          </button>
+        {/* 3. TAB NAVIGATION (Admin only — 2x2 segmented grid on <sm, Red-600 underline on sm+) */}
+        {isAdmin && (
+          <div>
+            {/* Mobile 2x2 Segmented Grid: all 4 tabs visible & tappable with zero mid-word clipping */}
+            <nav
+              className="grid grid-cols-2 gap-1.5 sm:hidden bg-slate-100/90 dark:bg-slate-900/90 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800"
+              aria-label="MilesIQ Tabs Mobile"
+            >
+              <button
+                type="button"
+                onClick={() => setActiveTab('trips')}
+                className={`min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer leading-tight min-w-0 ${
+                  activeTab === 'trips'
+                    ? 'bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 shadow-2xs ring-1 ring-red-200 dark:ring-red-900/60'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Car size={15} className="shrink-0" />
+                <span className="truncate">{t('miles.tab_drive_log')}</span>
+              </button>
 
-          {isAdmin && (
-            <>
               <button
                 type="button"
                 onClick={() => setActiveTab('hr_dispatch')}
-                className={`px-4 py-3 text-xs sm:text-sm font-bold border-b-2 -mb-px flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer leading-tight min-w-0 ${
                   activeTab === 'hr_dispatch'
-                    ? 'border-red-600 text-red-600 dark:text-red-400'
-                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 shadow-2xs ring-1 ring-red-200 dark:ring-red-900/60'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <Mail size={16} />
-                <span>{t('miles.tab_hr_dispatch')}</span>
+                <Mail size={15} className="shrink-0" />
+                <span className="truncate">{language === 'en' ? 'HR Dispatch' : 'Despacho RRHH'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('history')}
-                className={`px-4 py-3 text-xs sm:text-sm font-bold border-b-2 -mb-px flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer leading-tight min-w-0 ${
                   activeTab === 'history'
-                    ? 'border-red-600 text-red-600 dark:text-red-400'
-                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 shadow-2xs ring-1 ring-red-200 dark:ring-red-900/60'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <FileSpreadsheet size={16} />
-                <span>{t('miles.tab_history')}</span>
+                <FileSpreadsheet size={15} className="shrink-0" />
+                <span className="truncate">{language === 'en' ? 'History' : 'Historial'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('settings')}
-                className={`px-4 py-3 text-xs sm:text-sm font-bold border-b-2 -mb-px flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer leading-tight min-w-0 ${
                   activeTab === 'settings'
-                    ? 'border-red-600 text-red-600 dark:text-red-400'
-                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 shadow-2xs ring-1 ring-red-200 dark:ring-red-900/60'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <Settings size={16} />
-                <span>{t('miles.tab_settings')}</span>
+                <Settings size={15} className="shrink-0" />
+                <span className="truncate">{language === 'en' ? 'Matrix & Rate' : 'Matriz y Tarifa'}</span>
               </button>
-            </>
-          )}
-        </nav>
+            </nav>
+
+            {/* Tablet / Desktop Red-600 Underline Tabs */}
+            <div className="hidden sm:block border-b border-slate-200 dark:border-slate-800">
+              <nav
+                className="flex gap-1 overflow-x-auto no-scrollbar -mb-px"
+                aria-label="MilesIQ Tabs"
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('trips')}
+                  className={`px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'trips'
+                      ? 'border-red-600 text-red-600 dark:text-red-400'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Car size={16} className="shrink-0" />
+                  <span>{t('miles.tab_drive_log')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hr_dispatch')}
+                  className={`px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'hr_dispatch'
+                      ? 'border-red-600 text-red-600 dark:text-red-400'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Mail size={16} className="shrink-0" />
+                  <span>{t('miles.tab_hr_dispatch')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('history')}
+                  className={`px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'history'
+                      ? 'border-red-600 text-red-600 dark:text-red-400'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <FileSpreadsheet size={16} className="shrink-0" />
+                  <span>{t('miles.tab_history')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  className={`px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === 'settings'
+                      ? 'border-red-600 text-red-600 dark:text-red-400'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Settings size={16} className="shrink-0" />
+                  <span>{t('miles.tab_settings')}</span>
+                </button>
+              </nav>
+            </div>
+          </div>
+        )}
 
         {/* TAB 1: DRIVE LOG */}
         {activeTab === 'trips' && (
           <div className={`space-y-4 transition-opacity ${loadingTrips ? 'opacity-65' : ''}`}>
             {/* "Ruta de Hoy" Field Strip — Supervisor ↔ MilesIQ Bridge */}
-            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 p-4 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-3 sm:gap-5">
-                <div className="flex items-center gap-2.5">
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 p-3.5 sm:p-4 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 sm:gap-5 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <span className="p-2 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 shrink-0">
                     <MapPin className="w-4 h-4" />
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                       {t('miles.today_route_title')} • {todayBiz}
                     </span>
-                    <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
-                      <span>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap leading-snug">
+                      <span className="break-words">
                         {t('miles.today_current_location')}:{' '}
                         <span className="text-red-600 dark:text-red-400">
                           {todayFieldSummary.currentLocation
-                            ? formatStoreDisplayName(todayFieldSummary.currentLocation)
+                            ? formatMilesLocationLabel(todayFieldSummary.currentLocation)
                             : t('miles.today_no_location')}
                         </span>
                       </span>
@@ -2022,7 +2140,7 @@ function MilesIQContent() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 tabular-nums">
+                <div className="w-full sm:w-auto flex flex-wrap items-center justify-between sm:justify-start gap-x-2.5 gap-y-1 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 tabular-nums">
                   <span className="font-bold">
                     {todayFieldSummary.stopsCount} {t('miles.today_stops')}
                   </span>
@@ -2037,7 +2155,11 @@ function MilesIQContent() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                className={`${
+                  todayFieldSummary.inspectableStoreId ? 'grid grid-cols-2' : 'grid grid-cols-1'
+                } sm:flex gap-2 w-full lg:w-auto shrink-0`}
+              >
                 <button
                   type="button"
                   onClick={() => {
@@ -2045,10 +2167,10 @@ function MilesIQContent() {
                     setQuickDriveTargetStoreName(null)
                     setIsQuickDriveOpen(true)
                   }}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                  className="min-h-[44px] min-w-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
                 >
-                  <Navigation className="w-3.5 h-3.5" />
-                  <span>{t('miles.quick_drive')}</span>
+                  <Navigation className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{stripLeadingEmoji(t('miles.quick_drive'))}</span>
                 </button>
 
                 {todayFieldSummary.inspectableStoreId && (
@@ -2057,20 +2179,24 @@ function MilesIQContent() {
                     onClick={() =>
                       router.push(`/inspecciones/nueva?storeId=${todayFieldSummary.inspectableStoreId}`)
                     }
-                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+                    className="min-h-[44px] min-w-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
                   >
-                    <ClipboardCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>{t('miles.start_inspection_here')}</span>
+                    <ClipboardCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="truncate">{t('miles.start_inspection_here')}</span>
                   </button>
                 )}
               </div>
             </section>
 
-            {/* SM TEG White Filter Bar (text-base sm:text-sm to prevent iOS Safari auto-zoom) */}
+            {/* SM TEG White Filter Bar (Full-width mobile grid matching /inspecciones, text-base sm:text-sm for iOS) */}
             <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between shadow-2xs">
-              <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 w-full min-w-0 flex-1">
                 {/* Search Input */}
-                <div className="relative w-full sm:w-56 min-w-[180px]">
+                <div
+                  className={`relative w-full min-w-0 ${
+                    isAdmin && supervisorsList.length > 0 ? 'lg:col-span-3' : 'lg:col-span-4'
+                  }`}
+                >
                   <Search
                     size={15}
                     className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
@@ -2080,27 +2206,34 @@ function MilesIQContent() {
                     placeholder={t('miles.search_placeholder')}
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                    className="w-full min-h-[44px] sm:min-h-[40px] pl-9 pr-10 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
                   />
                   {searchTerm && (
                     <button
                       type="button"
                       onClick={() => setSearchTerm('')}
                       aria-label={t('common.close')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                     >
                       <X size={14} />
                     </button>
                   )}
                 </div>
 
-                {/* DateRangeFilter (align="left" preserved per #9) */}
-                <div className="relative">
+                {/* DateRangeFilter (align="left" preserved per #9, fullWidthMobile + fullWidth) */}
+                <div
+                  className={`relative w-full min-w-0 ${
+                    isAdmin && supervisorsList.length > 0 ? 'lg:col-span-3' : 'lg:col-span-4'
+                  }`}
+                >
                   <DateRangeFilter
                     period={period}
                     startDate={dateRange.start}
                     endDate={dateRange.end}
                     align="left"
+                    fullWidthMobile
+                    fullWidth
+                    className="w-full"
                     onChange={(p, s, e) => {
                       setPeriod(p as string)
                       setDateRange({ start: s, end: e })
@@ -2112,7 +2245,9 @@ function MilesIQContent() {
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
-                  className="px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                  className={`w-full min-w-0 max-w-full min-h-[44px] sm:min-h-[40px] px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer ${
+                    isAdmin && supervisorsList.length > 0 ? 'lg:col-span-3' : 'sm:col-span-2 lg:col-span-4'
+                  }`}
                 >
                   <option value="all">{t('miles.all_statuses')}</option>
                   <option value="pending">{t('miles.status_pending')}</option>
@@ -2128,7 +2263,7 @@ function MilesIQContent() {
                   <select
                     value={supervisorFilter}
                     onChange={(e) => setSupervisorFilter(e.target.value)}
-                    className="px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                    className="w-full min-w-0 max-w-full min-h-[44px] sm:min-h-[40px] lg:col-span-3 px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
                   >
                     <option value="all">{t('miles.all_supervisors')}</option>
                     {supervisorsList.map((sup) => (
@@ -2154,7 +2289,7 @@ function MilesIQContent() {
                   <div className="p-2.5 bg-amber-100 dark:bg-amber-900/50 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 rounded-xl shrink-0">
                     <AlertCircle size={19} />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200 flex items-center gap-2 flex-wrap">
                       <span>{t('miles.gap_detector_title')}</span>
                       <span className="px-2 py-0.5 bg-amber-200/80 dark:bg-amber-900/60 text-amber-950 dark:text-amber-100 rounded-full text-[11px] font-bold tabular-nums">
@@ -2172,9 +2307,9 @@ function MilesIQContent() {
                   {detectedRouteGapsGrouped.map((group, gIdx) => (
                     <div
                       key={`${group.supervisorId}_${group.date}_${gIdx}`}
-                      className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 rounded-xl p-3 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3"
+                      className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 rounded-xl p-3 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0"
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
                         <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 flex items-center justify-center font-bold text-xs shrink-0 border border-amber-200 dark:border-amber-800">
                           {group.supervisorName
                             .split(' ')
@@ -2183,7 +2318,7 @@ function MilesIQContent() {
                             .slice(0, 2)
                             .toUpperCase()}
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs font-bold text-slate-900 dark:text-white">
                               {group.supervisorName}
@@ -2201,7 +2336,7 @@ function MilesIQContent() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap w-full md:w-auto min-w-0">
                         {group.gaps.map((gap, idx) => {
                           const gapKey = `${group.supervisorId}_${group.date}_${gap.origin}_${gap.dest}_${idx}`
                           const isBusy = creatingGapKey === gapKey
@@ -2211,17 +2346,17 @@ function MilesIQContent() {
                               type="button"
                               disabled={creatingGapKey !== null}
                               onClick={() => void handleCreateGapTrip(gapKey, gap)}
-                              className="min-h-[40px] px-3.5 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-60 active:scale-[0.98] text-white text-xs font-bold rounded-xl shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer tabular-nums"
+                              className="w-full sm:w-auto max-w-full text-left min-h-[44px] sm:min-h-[40px] px-3.5 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-60 active:scale-[0.98] text-white text-xs font-bold rounded-xl shadow-2xs flex items-center gap-2 transition-all cursor-pointer tabular-nums"
                               title={t('miles.add_gap_trip')}
                             >
                               {isBusy ? (
-                                <RotateCw size={13} className="animate-spin" />
+                                <RotateCw size={14} className="animate-spin shrink-0" />
                               ) : (
-                                <Plus size={14} />
+                                <Plus size={14} className="shrink-0" />
                               )}
-                              <span>
-                                {formatStoreDisplayName(gap.origin)} → {formatStoreDisplayName(gap.dest)}
-                                <span className="opacity-90 font-semibold ml-1.5 text-[11px]">
+                              <span className="min-w-0 break-words leading-snug">
+                                {formatMilesLocationLabel(gap.origin)} → {formatMilesLocationLabel(gap.dest)}
+                                <span className="opacity-90 font-semibold ml-1.5 text-[11px] whitespace-nowrap">
                                   ({gap.distance.toFixed(2)} mi • ${gap.amount.toFixed(2)})
                                 </span>
                               </span>
@@ -2235,8 +2370,8 @@ function MilesIQContent() {
               </div>
             )}
 
-            {/* Trips Table — Desktop */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs hidden md:block">
+            {/* Trips Table — Desktop (lg+ to avoid horizontal scroll on portrait iPad 768px) */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs hidden lg:block">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-400 font-bold uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
@@ -2309,10 +2444,10 @@ function MilesIQContent() {
                             </td>
                             <td className="py-3.5 px-4">
                               <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
-                                <span>{formatStoreDisplayName(trip.origin_name) || trip.origin_name}</span>
+                                <span>{formatMilesLocationLabel(trip.origin_name) || trip.origin_name}</span>
                                 <span className="text-slate-400">→</span>
                                 <span>
-                                  {formatStoreDisplayName(trip.destination_name) || trip.destination_name}
+                                  {formatMilesLocationLabel(trip.destination_name) || trip.destination_name}
                                 </span>
                                 {trip.is_round_trip && (
                                   <span className="text-[10px] bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded font-bold">
@@ -2438,8 +2573,8 @@ function MilesIQContent() {
               </div>
             </div>
 
-            {/* Trips Cards — Mobile */}
-            <div className="md:hidden space-y-3">
+            {/* Trips Cards — Mobile & Portrait Tablet (< lg) */}
+            <div className="lg:hidden space-y-3">
               {filteredTrips.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-slate-500 dark:text-slate-400 text-xs">
                   {t('miles.empty_table')}
@@ -2459,9 +2594,9 @@ function MilesIQContent() {
                       key={trip.id}
                       className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs space-y-3"
                     >
-                      {/* Top Row: Time stacked directly below Date + Status Badge */}
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="tabular-nums">
+                      {/* Top Row: Time stacked directly below Date + Round Trip & Status Badges */}
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <div className="tabular-nums min-w-0">
                           <div className="text-xs font-bold text-slate-900 dark:text-white">
                             {trip.trip_date}
                           </div>
@@ -2471,31 +2606,41 @@ function MilesIQContent() {
                             </div>
                           )}
                         </div>
-                        <div>{renderStatusBadge(trip.status)}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
+                          {trip.is_round_trip && (
+                            <span className="text-[10px] bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded-md font-bold shrink-0">
+                              {t('miles.badge_round_trip')}
+                            </span>
+                          )}
+                          {renderStatusBadge(trip.status)}
+                        </div>
                       </div>
 
-                      {/* Route Box */}
-                      <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100 min-w-0">
-                          <MapPin size={13} className="text-red-600 dark:text-red-400 shrink-0" />
-                          <span className="truncate">
-                            {formatStoreDisplayName(trip.origin_name) || trip.origin_name}
-                          </span>
-                          <span className="text-slate-400 shrink-0">→</span>
-                          <span className="truncate">
-                            {formatStoreDisplayName(trip.destination_name) || trip.destination_name}
+                      {/* Route Box — Clean 2-Line Origin (Green) / Destination (Red) */}
+                      <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 space-y-1.5 min-w-0">
+                        <div className="flex items-start gap-2 min-w-0 text-xs font-bold text-slate-800 dark:text-slate-100 leading-snug">
+                          <span
+                            className="mt-1 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-emerald-500/20 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 break-words">
+                            {formatMilesLocationLabel(trip.origin_name) || trip.origin_name}
                           </span>
                         </div>
-                        {trip.is_round_trip && (
-                          <span className="text-[10px] bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded font-bold shrink-0">
-                            {t('miles.badge_round_trip')}
+                        <div className="flex items-start gap-2 min-w-0 text-xs font-bold text-slate-800 dark:text-slate-100 leading-snug">
+                          <span
+                            className="mt-1 w-2 h-2 rounded-full bg-red-600 ring-2 ring-red-600/20 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 break-words">
+                            {formatMilesLocationLabel(trip.destination_name) || trip.destination_name}
                           </span>
-                        )}
+                        </div>
                       </div>
 
                       {/* Supervisor + Purpose + Source Pill */}
-                      <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
-                        <span className="text-slate-700 dark:text-slate-300 font-semibold truncate">
+                      <div className="flex items-center justify-between text-xs gap-2 flex-wrap min-w-0">
+                        <span className="text-slate-700 dark:text-slate-300 font-semibold truncate min-w-0">
                           {trip.supervisor_name}
                         </span>
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -2507,14 +2652,14 @@ function MilesIQContent() {
                       </div>
 
                       {cleanNotes && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
                           {cleanNotes}
                         </p>
                       )}
 
                       {/* Bottom Row: Money & >=44px Touch Action Buttons (STRICTLY Edit & Delete ONLY) */}
                       <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-                        <div className="tabular-nums">
+                        <div className="tabular-nums min-w-0">
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
                             <span className="font-bold text-blue-700 dark:text-blue-400">
                               {m.toFixed(2)} mi
@@ -2535,26 +2680,8 @@ function MilesIQContent() {
                           </div>
                         </div>
 
-                        {isConfirmingDel ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={deletingTripId === trip.id}
-                              onClick={() => void handleExecuteDeleteTrip(trip.id)}
-                              className="min-h-[44px] px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-                            >
-                              {t('miles.confirm_yes')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteTripId(null)}
-                              className="min-h-[44px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
-                            >
-                              {t('miles.confirm_cancel')}
-                            </button>
-                          </div>
-                        ) : perms.allowed ? (
-                          <div className="flex items-center gap-2">
+                        {perms.allowed ? (
+                          <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
                               onClick={() => handleOpenEditModal(trip)}
@@ -2566,7 +2693,9 @@ function MilesIQContent() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteTripId(trip.id)}
+                              onClick={() =>
+                                setConfirmDeleteTripId(isConfirmingDel ? null : trip.id)
+                              }
                               title={t('miles.delete_trip')}
                               aria-label={t('miles.delete_trip')}
                               className="min-w-[44px] min-h-[44px] flex items-center justify-center text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50 rounded-xl transition-colors border border-red-200 dark:border-red-800 cursor-pointer"
@@ -2576,13 +2705,39 @@ function MilesIQContent() {
                           </div>
                         ) : (
                           <span
-                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-400 dark:text-slate-500"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0"
                             title={t('miles.locked_trip_tooltip')}
                           >
                             <Lock size={16} />
                           </span>
                         )}
                       </div>
+
+                      {/* Full-width Inline Delete Confirmation Banner BELOW footer (matching /inspecciones) */}
+                      {isConfirmingDel && (
+                        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 space-y-2">
+                          <p className="text-xs font-semibold text-red-800 dark:text-red-200">
+                            {t('miles.confirm_delete_inline')}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={deletingTripId === trip.id}
+                              onClick={() => void handleExecuteDeleteTrip(trip.id)}
+                              className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                            >
+                              {t('miles.confirm_yes')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteTripId(null)}
+                              className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                            >
+                              {t('miles.confirm_cancel')}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )
                 })
@@ -2590,8 +2745,8 @@ function MilesIQContent() {
 
               {/* SM TEG Clean Light Mobile Subtotal Card (ZERO bg-slate-900!) */}
               {filteredTrips.length > 0 && (
-                <div className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white p-4 rounded-xl border border-slate-300 dark:border-slate-700 border-t-2 shadow-2xs flex items-center justify-between gap-3">
-                  <div>
+                <div className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white p-4 rounded-xl border border-slate-300 dark:border-slate-700 border-t-2 shadow-2xs flex flex-col min-[380px]:flex-row min-[380px]:items-center justify-between gap-2.5 sm:gap-3">
+                  <div className="min-w-0 flex-1">
                     <span className="text-[11px] uppercase tracking-wider font-bold text-slate-600 dark:text-slate-300 block">
                       {t('miles.table_subtotal')} ({metrics.reimbursableCount}{' '}
                       {metrics.reimbursableCount === 1
@@ -2602,11 +2757,11 @@ function MilesIQContent() {
                     <div className="text-xs font-bold text-blue-700 dark:text-blue-400 mt-0.5 tabular-nums">
                       {metrics.totalMiles.toFixed(2)} {t('miles.total_miles_label')}
                     </div>
-                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5 leading-snug">
                       {t('miles.subtotal_reimbursable_note')}
                     </span>
                   </div>
-                  <div className="text-right tabular-nums shrink-0">
+                  <div className="min-[380px]:text-right tabular-nums shrink-0">
                     <div className="text-base font-bold text-emerald-700 dark:text-emerald-400">
                       ${metrics.totalReimbursement.toFixed(2)} USD
                     </div>
@@ -2627,36 +2782,36 @@ function MilesIQContent() {
         {activeTab === 'hr_dispatch' && isAdmin && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Left: Email Dispatch Card */}
-            <div className="lg:col-span-1 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-5">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl">
+            <div className="lg:col-span-1 min-w-0 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-5">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl shrink-0">
                   <Mail size={20} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
                     {t('miles.hr_dispatch_title')}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                     {t('miles.hr_dispatch_subtitle')}
                   </p>
                 </div>
               </div>
 
               {/* Sender Account Display */}
-              <div className="bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700">
+              <div className="bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 min-w-0">
                 <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                   {t('miles.sender_label')}
                 </span>
-                <div className="font-bold text-sm text-slate-900 dark:text-white mt-0.5">
+                <div className="font-bold text-sm text-slate-900 dark:text-white mt-0.5 truncate">
                   {currentUser.name}
                 </div>
-                <div className="text-xs text-red-600 dark:text-red-400 font-mono mt-0.5">
+                <div className="text-xs text-red-600 dark:text-red-400 font-mono mt-0.5 break-all">
                   {currentUser.testRecipientEmail}
                 </div>
               </div>
 
               {/* Date Period Filters */}
-              <div className="space-y-2">
+              <div className="space-y-2 min-w-0">
                 <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
                   {t('miles.payroll_period')}
                 </label>
@@ -2665,6 +2820,8 @@ function MilesIQContent() {
                   startDate={dateRange.start}
                   endDate={dateRange.end}
                   align="left"
+                  fullWidthMobile
+                  fullWidth
                   onChange={(p, s, e) => {
                     setPeriod(p as string)
                     setDateRange({ start: s, end: e })
@@ -2693,7 +2850,7 @@ function MilesIQContent() {
                             setSelectedRecipientEmail(rec.email)
                             setCustomEmailInput('')
                           }}
-                          className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors border cursor-pointer ${
+                          className={`min-h-[36px] max-w-full truncate px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors border cursor-pointer ${
                             selectedRecipientEmail === rec.email && !customEmailInput
                               ? 'bg-red-600 text-white border-red-600 shadow-2xs'
                               : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -2744,13 +2901,13 @@ function MilesIQContent() {
             </div>
 
             {/* Right: Consolidated Summary (Desktop Table + Mobile Cards) */}
-            <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
+            <div className="lg:col-span-2 min-w-0 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <div className="min-w-0">
                   <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
                     {t('miles.summary_title')}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                     {t('miles.summary_subtitle')}
                   </p>
                 </div>
@@ -2766,7 +2923,7 @@ function MilesIQContent() {
               ) : (
                 <>
                   {/* Desktop Table */}
-                  <div className="hidden md:block overflow-x-auto">
+                  <div className="hidden lg:block overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-400 font-bold uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
                         <tr>
@@ -2829,7 +2986,7 @@ function MilesIQContent() {
                   </div>
 
                   {/* Mobile Cards for HR Dispatch Summary */}
-                  <div className="md:hidden space-y-3">
+                  <div className="lg:hidden space-y-3">
                     {supervisorSummaries.map((s) => (
                       <div
                         key={s.id}
@@ -2849,34 +3006,34 @@ function MilesIQContent() {
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
-                          <div className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs tabular-nums">
+                          <div className="col-span-2 sm:col-span-1 min-w-0 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
                               {t('miles.th_total_miles')}
                             </span>
-                            <span className="font-bold text-blue-700 dark:text-blue-400">
+                            <span className="font-bold text-blue-700 dark:text-blue-400 block truncate">
                               {s.totalMiles.toFixed(2)} mi
                             </span>
                           </div>
-                          <div className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                          <div className="min-w-0 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
                               {t('miles.th_parking')}
                             </span>
-                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200 block truncate">
                               ${s.totalParking.toFixed(2)}
                             </span>
                           </div>
-                          <div className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                          <div className="min-w-0 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
                               {t('miles.th_tolls')}
                             </span>
-                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200 block truncate">
                               ${s.totalTolls.toFixed(2)}
                             </span>
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
                           <span className="text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
                             ${s.totalAmount.toFixed(2)} USD
                           </span>
@@ -2906,7 +3063,7 @@ function MilesIQContent() {
         {/* TAB 3: SUBMISSIONS LOG */}
         {activeTab === 'history' && isAdmin && (
           <div className="space-y-4">
-            <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
@@ -2930,7 +3087,7 @@ function MilesIQContent() {
             ) : (
               <>
                 {/* Desktop Table */}
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs hidden md:block">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs hidden lg:block">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-400 font-bold uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
@@ -3030,7 +3187,7 @@ function MilesIQContent() {
                 </div>
 
                 {/* Mobile Cards (localized + America/Los_Angeles timezone!) */}
-                <div className="md:hidden space-y-3">
+                <div className="lg:hidden space-y-3">
                   {submissions.map((sub: any) => {
                     const isSent = sub.email_status === 'sent'
                     const isTestSent = sub.email_status === 'test_sent'
@@ -3049,21 +3206,21 @@ function MilesIQContent() {
                         key={sub.id}
                         className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs space-y-2.5"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5 tabular-nums">
-                            <Clock size={12} className="text-slate-400" />
-                            {dateFormatted}
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5 tabular-nums min-w-0">
+                            <Clock size={12} className="text-slate-400 shrink-0" />
+                            <span className="truncate">{dateFormatted}</span>
                           </span>
                           {isSent ? (
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            <span className="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
                               {t('miles.status_sent')}
                             </span>
                           ) : isTestSent ? (
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                            <span className="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
                               {t('miles.status_test_sent')}
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                            <span className="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
                               {t('miles.status_failed')}
                             </span>
                           )}
@@ -3078,11 +3235,11 @@ function MilesIQContent() {
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between text-xs pt-1 gap-2">
-                          <span className="text-slate-600 dark:text-slate-300 truncate flex items-center gap-1">
+                        <div className="flex items-center justify-between text-xs pt-1 gap-2 min-w-0">
+                          <div className="min-w-0 flex-1 flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                             <Mail size={12} className="text-red-600 dark:text-red-400 shrink-0" />
-                            {resolveMilesEmail(sub.recipient_email)}
-                          </span>
+                            <span className="truncate">{resolveMilesEmail(sub.recipient_email)}</span>
+                          </div>
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 tabular-nums shrink-0">
                             {sub.total_supervisors} {t('miles.supervisors_unit')}
                           </span>
@@ -3107,101 +3264,105 @@ function MilesIQContent() {
 
         {/* TAB 4: SETTINGS & DISTANCE MATRIX */}
         {activeTab === 'settings' && isAdmin && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
             {/* Rate Settings Card */}
-            <div className="lg:col-span-5 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4 h-fit">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl">
+            <div className="lg:col-span-5 min-w-0 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4 h-fit">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl shrink-0">
                   <DollarSign size={20} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
                     {t('miles.rate_title')}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                     {t('miles.rate_subtitle')}
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <input
-                  type="number"
-                  step="0.005"
-                  min="0.01"
-                  value={editingRate}
-                  onChange={(e) => setEditingRate(e.target.value)}
-                  className="px-4 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-base sm:text-lg font-bold text-emerald-700 dark:text-emerald-400 w-36 tabular-nums focus:outline-none focus:ring-2 focus:ring-red-500"
-                />
-                <span className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-                  {t('miles.rate_unit')}
-                </span>
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 pt-1">
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="number"
+                    step="0.005"
+                    min="0.01"
+                    value={editingRate}
+                    onChange={(e) => setEditingRate(e.target.value)}
+                    className="flex-1 sm:flex-none sm:w-36 min-h-[44px] px-4 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-base sm:text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums focus:outline-none focus:ring-2 focus:ring-red-500"
+                  />
+                  <span className="text-sm font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                    {t('miles.rate_unit')}
+                  </span>
+                </div>
 
                 <button
                   type="button"
                   onClick={handleSaveRate}
-                  className="min-h-[44px] px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs sm:text-sm font-bold transition-colors shadow-2xs cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs sm:text-sm font-bold transition-colors shadow-2xs cursor-pointer"
                 >
                   {t('miles.save_rate')}
                 </button>
               </div>
 
               {/* Dynamic plain JSX note — ZERO dangerouslySetInnerHTML, ZERO hardcoded $0.760 */}
-              <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+              <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums leading-relaxed">
                 {t('miles.rate_note_prefix')}{' '}
                 <strong className="text-slate-900 dark:text-white">${currentRate.toFixed(3)}</strong>{' '}
                 {t('miles.rate_note_suffix')}
               </p>
             </div>
 
-            {/* Distance Matrix Card (Canonical 16-Location Dropdowns + Search + Edit/Delete) */}
-            <div className="lg:col-span-7 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl">
+            {/* Distance Matrix Card (Canonical 16-Location Dropdowns + Search + Desktop Table + Mobile List) */}
+            <div className="lg:col-span-7 min-w-0 bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl shrink-0">
                     <MapPin size={20} />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h3 className="text-base font-bold text-slate-900 dark:text-white">
                       {t('miles.matrix_title')}
                     </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                       {t('miles.matrix_subtitle')}
                     </p>
                   </div>
                 </div>
 
                 {confirmGenerateMatrix ? (
-                  <div className="flex items-center gap-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-2 rounded-xl">
-                    <span className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                  <div className="flex flex-wrap items-center gap-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-2.5 rounded-xl w-full sm:w-auto">
+                    <span className="text-xs font-semibold text-amber-900 dark:text-amber-200 w-full sm:w-auto">
                       {t('miles.confirm_generate_matrix_inline')}
                     </span>
-                    <button
-                      type="button"
-                      disabled={isPopulatingMatrix}
-                      onClick={() => void handleAutoPopulateMatrix()}
-                      className="min-h-[34px] px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
-                    >
-                      {t('miles.confirm_yes')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmGenerateMatrix(false)}
-                      className="min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
-                    >
-                      {t('miles.confirm_cancel')}
-                    </button>
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                      <button
+                        type="button"
+                        disabled={isPopulatingMatrix}
+                        onClick={() => void handleAutoPopulateMatrix()}
+                        className="flex-1 sm:flex-none min-h-[40px] px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        {t('miles.confirm_yes')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmGenerateMatrix(false)}
+                        className="flex-1 sm:flex-none min-h-[40px] px-3.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                      >
+                        {t('miles.confirm_cancel')}
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setConfirmGenerateMatrix(true)}
                     disabled={isPopulatingMatrix}
-                    className="min-h-[42px] px-3.5 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold transition-colors shadow-2xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
+                    className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] px-3.5 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold transition-colors shadow-2xs flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
                   >
                     <RefreshCw
                       size={14}
-                      className={`text-red-600 dark:text-red-400 ${isPopulatingMatrix ? 'animate-spin' : ''}`}
+                      className={`text-red-600 dark:text-red-400 shrink-0 ${isPopulatingMatrix ? 'animate-spin' : ''}`}
                     />
                     <span>{t('miles.generate_matrix')}</span>
                   </button>
@@ -3209,18 +3370,18 @@ function MilesIQContent() {
               </div>
 
               {/* Add / Edit Canonical Store Pair Form */}
-              <form onSubmit={handleSaveDistancePair} className="space-y-3 pt-1">
+              <form onSubmit={handleSaveDistancePair} className="space-y-2.5 pt-1">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <select
                     value={newOrigin}
                     onChange={(e) => setNewOrigin(e.target.value)}
-                    className="w-full px-3 py-2.5 sm:py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                    className="w-full min-w-0 max-w-full min-h-[44px] sm:min-h-[40px] px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
                     required
                   >
                     <option value="">{t('miles.th_origin')}</option>
                     {storesList.map((s) => (
                       <option key={`mat-orig-${s.id}`} value={s.name}>
-                        {formatStoreDisplayName(s.name)}
+                        {formatMilesLocationLabel(s.name)}
                       </option>
                     ))}
                   </select>
@@ -3228,7 +3389,7 @@ function MilesIQContent() {
                   <select
                     value={newDest}
                     onChange={(e) => setNewDest(e.target.value)}
-                    className="w-full px-3 py-2.5 sm:py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                    className="w-full min-w-0 max-w-full min-h-[44px] sm:min-h-[40px] px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
                     required
                   >
                     <option value="">{t('miles.th_dest')}</option>
@@ -3236,13 +3397,13 @@ function MilesIQContent() {
                       .filter((s) => s.name !== newOrigin)
                       .map((s) => (
                         <option key={`mat-dest-${s.id}`} value={s.name}>
-                          {formatStoreDisplayName(s.name)}
+                          {formatMilesLocationLabel(s.name)}
                         </option>
                       ))}
                   </select>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <input
                     type="number"
                     step="0.01"
@@ -3250,28 +3411,30 @@ function MilesIQContent() {
                     placeholder={t('miles.miles_placeholder')}
                     value={newDistMiles}
                     onChange={(e) => setNewDistMiles(e.target.value)}
-                    className="px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-base sm:text-xs font-bold text-blue-700 dark:text-blue-400 w-36 tabular-nums focus:outline-none focus:ring-2 focus:ring-red-500"
+                    className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-base sm:text-xs font-bold text-blue-700 dark:text-blue-400 tabular-nums focus:outline-none focus:ring-2 focus:ring-red-500"
                     required
                   />
-                  <button
-                    type="submit"
-                    className="min-h-[40px] px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                  >
-                    {t('miles.add_route')}
-                  </button>
-                  {(newOrigin || newDest || newDistMiles) && (
+                  <div className="sm:col-span-2 flex items-center gap-2 min-w-0">
                     <button
-                      type="button"
-                      onClick={() => {
-                        setNewOrigin('')
-                        setNewDest('')
-                        setNewDistMiles('')
-                      }}
-                      className="min-h-[40px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-semibold cursor-pointer"
+                      type="submit"
+                      className="flex-1 sm:flex-none w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
                     >
-                      {t('miles.confirm_cancel')}
+                      {t('miles.add_route')}
                     </button>
-                  )}
+                    {(newOrigin || newDest || newDistMiles) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewOrigin('')
+                          setNewDest('')
+                          setNewDistMiles('')
+                        }}
+                        className="min-h-[44px] sm:min-h-[40px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+                      >
+                        {t('miles.confirm_cancel')}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </form>
 
@@ -3286,22 +3449,22 @@ function MilesIQContent() {
                   value={matrixSearch}
                   onChange={(e) => setMatrixSearch(e.target.value)}
                   placeholder={t('miles.search_matrix_placeholder')}
-                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-xs font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                  className="w-full min-h-[44px] sm:min-h-[38px] pl-9 pr-10 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-base sm:text-xs font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
                 />
                 {matrixSearch && (
                   <button
                     type="button"
                     onClick={() => setMatrixSearch('')}
                     aria-label={t('common.close')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                   >
                     <X size={14} />
                   </button>
                 )}
               </div>
 
-              {/* Taller Distance Pairs Table with Row Edit & Inline Delete */}
-              <div className="max-h-[420px] overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+              {/* Distance Pairs Table — Tablet / Desktop (sm+, overflow-auto) */}
+              <div className="hidden sm:block max-h-[420px] overflow-auto border border-slate-200 dark:border-slate-800 rounded-xl">
                 <table className="w-full text-left text-xs">
                   <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold uppercase border-b border-slate-200 dark:border-slate-700">
                     <tr>
@@ -3320,29 +3483,29 @@ function MilesIQContent() {
                           className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                         >
                           <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                            {formatStoreDisplayName(d.origin_name) || d.origin_name}
+                            {formatMilesLocationLabel(d.origin_name) || d.origin_name}
                           </td>
                           <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                            {formatStoreDisplayName(d.destination_name) || d.destination_name}
+                            {formatMilesLocationLabel(d.destination_name) || d.destination_name}
                           </td>
                           <td className="py-2.5 px-3 text-right font-bold text-blue-700 dark:text-blue-400 tabular-nums whitespace-nowrap">
                             {Number(d.distance_miles).toFixed(2)} mi
                           </td>
                           <td className="py-2.5 px-3 text-right whitespace-nowrap">
                             {isConfirmDelDist ? (
-                              <div className="inline-flex items-center gap-1">
+                              <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   disabled={deletingDistId === d.id}
                                   onClick={() => void handleDeleteDistancePair(d.id)}
-                                  className="px-2 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold cursor-pointer"
+                                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
                                 >
                                   {t('miles.confirm_yes')}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteDistId(null)}
-                                  className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-semibold cursor-pointer"
+                                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer"
                                 >
                                   {t('miles.confirm_cancel')}
                                 </button>
@@ -3357,7 +3520,8 @@ function MilesIQContent() {
                                     setNewDistMiles(String(d.distance_miles))
                                   }}
                                   title={t('miles.edit_trip')}
-                                  className="p-1.5 text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                                  aria-label={t('miles.edit_trip')}
+                                  className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
                                 >
                                   <Edit3 size={14} />
                                 </button>
@@ -3366,7 +3530,8 @@ function MilesIQContent() {
                                     type="button"
                                     onClick={() => setConfirmDeleteDistId(d.id)}
                                     title={t('miles.delete_route')}
-                                    className="p-1.5 text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg cursor-pointer"
+                                    aria-label={t('miles.delete_route')}
+                                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg cursor-pointer"
                                   >
                                     <Trash2 size={14} />
                                   </button>
@@ -3379,6 +3544,106 @@ function MilesIQContent() {
                     })}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Clean Mobile Distance List (< sm): zero horizontal clipping, compact Bodega label, 44x44 touch targets */}
+              <div className="sm:hidden max-h-[420px] overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800">
+                {filteredDistances.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {t('miles.empty_table')}
+                  </div>
+                ) : (
+                  filteredDistances.map((d) => {
+                    const isConfirmDelDist = Boolean(d.id && confirmDeleteDistId === d.id)
+                    return (
+                      <div
+                        key={`m-${d.id || `${d.origin_name}-${d.destination_name}`}`}
+                        className="p-3 bg-white dark:bg-slate-900 space-y-2.5 min-w-0"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-start gap-2 min-w-0 text-xs font-bold text-slate-800 dark:text-slate-100 leading-snug">
+                            <span
+                              className="mt-1 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-emerald-500/20 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 break-words">
+                              {formatMilesLocationLabel(d.origin_name) || d.origin_name}
+                            </span>
+                          </div>
+                          <div className="flex items-start gap-2 min-w-0 text-xs font-bold text-slate-800 dark:text-slate-100 leading-snug">
+                            <span
+                              className="mt-1 w-2 h-2 rounded-full bg-red-600 ring-2 ring-red-600/20 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 break-words">
+                              {formatMilesLocationLabel(d.destination_name) || d.destination_name}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-xs font-bold text-blue-700 dark:text-blue-400 tabular-nums whitespace-nowrap">
+                            {Number(d.distance_miles).toFixed(2)} mi
+                          </span>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNewOrigin(normalizeStoreName(d.origin_name))
+                                setNewDest(normalizeStoreName(d.destination_name))
+                                setNewDistMiles(String(d.distance_miles))
+                              }}
+                              title={t('miles.edit_trip')}
+                              aria-label={t('miles.edit_trip')}
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl transition-colors cursor-pointer"
+                            >
+                              <Edit3 size={16} />
+                            </button>
+                            {d.id && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmDeleteDistId(isConfirmDelDist ? null : d.id)
+                                }
+                                title={t('miles.delete_route')}
+                                aria-label={t('miles.delete_route')}
+                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50 border border-red-200 dark:border-red-800 rounded-xl transition-colors cursor-pointer"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isConfirmDelDist && (
+                          <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 space-y-2">
+                            <p className="text-xs font-semibold text-red-800 dark:text-red-200">
+                              {t('miles.delete_route')}?
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={deletingDistId === d.id}
+                                onClick={() => void handleDeleteDistancePair(d.id)}
+                                className="flex-1 min-h-[44px] px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                              >
+                                {t('miles.confirm_yes')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteDistId(null)}
+                                className="flex-1 min-h-[44px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                              >
+                                {t('miles.confirm_cancel')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })
+                )}
               </div>
             </div>
           </div>

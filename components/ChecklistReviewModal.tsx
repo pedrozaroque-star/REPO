@@ -18,11 +18,15 @@
  *   * Mantiene 100% compatibilidad de lectura, calificación (usando `getRawNumericValue` para temperaturas/sobrantes),
  *     aprobación/rechazo y chat de seguimiento.
  * - Semáforo unificado `87 / 70` (`getInspectionScoreStyles`), fechas/horas `America/Los_Angeles`, 100% bilingüe (`es`/`en`),
- *   estándar visual nativo SM TEG (claro limpio + `dark:*`, cero `bg-slate-900` en modo claro, cero `<Sparkles />`,
- *   cero `cubes.png`, cero `window.alert()`).
+ *   estándar visual nativo SM TEG (claro limpio + `dark:*`, sin `bg-slate-900` en modo claro, sin adornos AI ni diálogos bloqueantes).
  * @dataFlow
  * - `app/inspecciones/page.tsx` / `app/checklists/page.tsx` / `app/checklists-manager/page.tsx` -> `ChecklistReviewModal`
  *   -> `GET/PATCH /api/inspections/[id]` (supervisor) o Supabase (`assistant_checklists`/`manager_checklists`) -> `onUpdate`/`onStatusUpdate`.
+ * @notes
+ * - [2026-12-03] Optimización móvil integral: bloqueo de scroll del `body` + `data-bc-fullscreen-modal`, `h-[100dvh]`
+ *   + safe-area top, 3ª pestaña nativa `Chat (N)` en `< sm` (ocultando FAB y drawer flotante en móvil para evitar colisiones
+ *   con el footer y el teclado), skeleton de carga en secciones para evitar flash de `N/A`, `grid-cols-2` legible en resumen
+ *   de 8 secciones, impresión accesible en móvil, inputs `text-base sm:text-sm` (cero auto-zoom iOS) y botón eliminar foto `w-7 h-7` sin recorte.
  */
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react'
@@ -234,8 +238,8 @@ export default function ChecklistReviewModal({
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
 
-  // Tabs & filters
-  const [activeTab, setActiveTab] = useState<'answers' | 'photos'>('answers')
+  // Tabs & filters ('chat' tab used natively on mobile < sm to prevent FAB/footer/keyboard collisions)
+  const [activeTab, setActiveTab] = useState<'answers' | 'photos' | 'chat'>('answers')
   const [showFindingsOnly, setShowFindingsOnly] = useState(false)
 
   // Status / Review actions state
@@ -262,6 +266,7 @@ export default function ChecklistReviewModal({
   const [chatError, setChatError] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
   const chatContainerRef = useRef<HTMLDivElement>(null)
+  const mobileChatContainerRef = useRef<HTMLDivElement>(null)
 
   // Fullscreen Image Viewer state
   const [viewerOpen, setViewerOpen] = useState(false)
@@ -369,6 +374,23 @@ export default function ChecklistReviewModal({
     }
   }, [isOpen, recordId, isSupervisor, t])
 
+  // Lock body scroll & signal fullscreen modal so BottomTabBar/background never double-scroll
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return
+    const prevOverflow = document.body.style.overflow
+    const prevBcModal = document.body.dataset.bcFullscreenModal
+    document.body.style.overflow = 'hidden'
+    document.body.dataset.bcFullscreenModal = 'true'
+    return () => {
+      document.body.style.overflow = prevOverflow
+      if (prevBcModal === undefined) {
+        delete document.body.dataset.bcFullscreenModal
+      } else {
+        document.body.dataset.bcFullscreenModal = prevBcModal
+      }
+    }
+  }, [isOpen])
+
   // Escape key closes modal when ImageViewer is closed
   useEffect(() => {
     if (!isOpen) return
@@ -381,12 +403,15 @@ export default function ChecklistReviewModal({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isOpen, viewerOpen, onClose])
 
-  // Scroll chat to bottom on new messages
+  // Scroll chat to bottom on new messages (desktop drawer & mobile Chat tab)
   useEffect(() => {
     if (chatOpen && chatContainerRef.current) {
       chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight
     }
-  }, [comments, chatOpen])
+    if (activeTab === 'chat' && mobileChatContainerRef.current) {
+      mobileChatContainerRef.current.scrollTop = mobileChatContainerRef.current.scrollHeight
+    }
+  }, [comments, chatOpen, activeTab])
 
   const openViewer = (index: number, images: string[]) => {
     if (!Array.isArray(images) || images.length === 0) return
@@ -952,43 +977,47 @@ export default function ChecklistReviewModal({
 
   return (
     <>
-      <div className="fixed inset-0 z-[9999] bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden text-left">
-        {/* CLEAN SM TEG SINGLE HEADER (1 Close Button, Visible Print, Score 87/70, Dark Mode) */}
-        <header className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-3 shadow-2xs print:shadow-none">
-          <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 shrink-0 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 flex items-center justify-center">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 z-[9999] h-[100dvh] bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden text-left"
+      >
+        {/* CLEAN SM TEG SINGLE HEADER (Safe-Area Top, Accessible Print on Mobile, Score 87/70, Dark Mode) */}
+        <header className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2.5 shadow-2xs print:shadow-none">
+          <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className="hidden sm:flex w-10 h-10 shrink-0 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 items-center justify-center">
                 <ThemeIcon size={20} />
               </div>
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                     {lang === 'en' ? theme.labelEn : theme.labelEs}
                   </h1>
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${statusBadge.className}`}
                   >
-                    <StatusIcon size={12} />
+                    <StatusIcon size={12} className="shrink-0" />
                     <span>{t(statusBadge.i18nKey)}</span>
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300">
-                    <Store size={12} className="text-red-600 dark:text-red-400" />
-                    {cleanStoreName}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300 truncate">
+                    <Store size={12} className="shrink-0 text-red-600 dark:text-red-400" />
+                    <span className="truncate">{cleanStoreName}</span>
                   </span>
-                  <span className="inline-flex items-center gap-1">
-                    <User size={12} />
-                    {inspectorDisplay}
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <User size={12} className="shrink-0" />
+                    <span className="truncate">{inspectorDisplay}</span>
                   </span>
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {/* Unified 87/70 Score Pill */}
               <div
-                className={`px-3 py-1.5 rounded-xl border font-bold text-sm sm:text-base tabular-nums ${scoreStyles.badgeClass}`}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl border font-bold text-xs sm:text-base tabular-nums ${scoreStyles.badgeClass}`}
                 title={t('inspections.review.score')}
               >
                 {finalScore !== null ? `${finalScore}%` : t('inspections.form.dynamic.na')}
@@ -998,30 +1027,31 @@ export default function ChecklistReviewModal({
                 type="button"
                 onClick={() => window.print()}
                 title={t('inspections.review.print')}
-                className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors cursor-pointer print:hidden"
+                aria-label={t('inspections.review.print')}
+                className="inline-flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors cursor-pointer print:hidden"
               >
-                <Printer size={15} />
-                <span>{t('inspections.review.print')}</span>
+                <Printer size={16} />
+                <span className="hidden sm:inline">{t('inspections.review.print')}</span>
               </button>
 
               <button
                 type="button"
                 onClick={onClose}
                 aria-label={t('common.close')}
-                className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer print:hidden"
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer print:hidden"
               >
                 <X size={18} />
               </button>
             </div>
           </div>
 
-          {/* Tabs + Findings Filter Bar */}
-          <div className="max-w-4xl mx-auto mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 print:hidden">
+          {/* Tabs + Findings Filter Bar (3rd native Chat tab on < sm mobile!) */}
+          <div className="max-w-4xl mx-auto mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 print:hidden">
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setActiveTab('answers')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   activeTab === 'answers'
                     ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1032,14 +1062,28 @@ export default function ChecklistReviewModal({
               <button
                 type="button"
                 onClick={() => setActiveTab('photos')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
                   activeTab === 'photos'
                     ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                <ImageIcon size={14} />
+                <ImageIcon size={14} className="shrink-0" />
                 <span>{t('inspections.review.tab_photos').replace('{n}', String(allInspectionPhotos.length))}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('chat')}
+                className={`sm:hidden min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                  activeTab === 'chat'
+                    ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <MessageSquare size={14} className="shrink-0" />
+                <span>
+                  {t('inspections.review.tab_chat')} ({comments.length})
+                </span>
               </button>
             </div>
 
@@ -1047,13 +1091,13 @@ export default function ChecklistReviewModal({
               <button
                 type="button"
                 onClick={() => setShowFindingsOnly(prev => !prev)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
                   showFindingsOnly
                     ? 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
                     : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                 }`}
               >
-                <Filter size={13} />
+                <Filter size={13} className="shrink-0" />
                 <span>
                   {showFindingsOnly
                     ? t('inspections.review.show_all_items')
@@ -1065,7 +1109,7 @@ export default function ChecklistReviewModal({
         </header>
 
         {/* SCROLLABLE BODY */}
-        <main className="flex-1 overflow-y-auto px-3 sm:px-6 py-5 pb-36">
+        <main className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-6 py-4 sm:py-5 pb-8 sm:pb-24">
           <div className="max-w-4xl mx-auto space-y-5">
             {/* Inline Feedback / Error Banners */}
             {detailError && (
@@ -1202,24 +1246,36 @@ export default function ChecklistReviewModal({
                 </div>
               )}
 
-              {/* 8-Section Score Breakdown Strip (including Section 8: Equipment/Stations!) */}
-              {isSupervisor && renderedSections.length > 0 && (
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-1.5">
-                  {renderedSections.map(({ section, sectionAvg }) => {
-                    const sStyle = getInspectionScoreStyles(sectionAvg)
-                    return (
-                      <div
-                        key={section.id}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold tabular-nums ${sStyle.badgeClass}`}
-                      >
-                        <span className="truncate max-w-[140px]">{section.title}</span>
-                        <span className="font-bold">
-                          {sectionAvg !== null ? `${sectionAvg}%` : t('inspections.form.dynamic.na')}
-                        </span>
-                      </div>
-                    )
-                  })}
+              {/* 8-Section Score Breakdown Strip (skeleton while loading detail; readable grid-cols-2 on mobile) */}
+              {isSupervisor && loadingDetail && !detailInspection ? (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {Array.from({ length: 8 }).map((_, skIdx) => (
+                    <div
+                      key={skIdx}
+                      className="h-9 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse border border-slate-200/70 dark:border-slate-700/70"
+                    />
+                  ))}
                 </div>
+              ) : (
+                isSupervisor &&
+                renderedSections.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
+                    {renderedSections.map(({ section, sectionAvg }) => {
+                      const sStyle = getInspectionScoreStyles(sectionAvg)
+                      return (
+                        <div
+                          key={section.id}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold tabular-nums ${sStyle.badgeClass}`}
+                        >
+                          <span className="leading-snug sm:truncate sm:max-w-[180px]">{section.title}</span>
+                          <span className="font-bold shrink-0">
+                            {sectionAvg !== null ? `${sectionAvg}%` : t('inspections.form.dynamic.na')}
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
               )}
             </section>
 
@@ -1248,27 +1304,27 @@ export default function ChecklistReviewModal({
                   >
                     {correctionStatus === 'action_required' ? (
                       <>
-                        <AlertCircle size={13} />
+                        <AlertCircle size={13} className="shrink-0" />
                         <span>{t('inspections.correction.status_action_required')}</span>
                       </>
                     ) : correctionStatus === 'corrected' ? (
                       <>
-                        <Clock size={13} />
+                        <Clock size={13} className="shrink-0" />
                         <span>{t('inspections.correction.status_corrected')}</span>
                       </>
                     ) : correctionStatus === 'verified' ? (
                       <>
-                        <CheckCircle2 size={13} />
+                        <CheckCircle2 size={13} className="shrink-0" />
                         <span>{t('inspections.correction.status_verified')}</span>
                       </>
                     ) : status === 'aprobado' || status === 'cerrado' ? (
                       <>
-                        <CheckCircle2 size={13} />
+                        <CheckCircle2 size={13} className="shrink-0" />
                         <span>{t('status.auto_approved')}</span>
                       </>
                     ) : (
                       <>
-                        <CheckCircle2 size={13} />
+                        <CheckCircle2 size={13} className="shrink-0" />
                         <span>{t('inspections.table.no_findings')}</span>
                       </>
                     )}
@@ -1365,7 +1421,7 @@ export default function ChecklistReviewModal({
                         value={correctionNotes}
                         onChange={e => setCorrectionNotes(e.target.value)}
                         placeholder={t('inspections.correction.notes_placeholder')}
-                        className="w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 resize-y"
+                        className="w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-base sm:text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 resize-y"
                       />
                     </div>
 
@@ -1374,7 +1430,7 @@ export default function ChecklistReviewModal({
                       <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                         {t('inspections.correction.add_photos')}
                       </span>
-                      <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+                      <div className="flex items-center gap-2.5 overflow-x-auto pt-3 pr-3 pb-1">
                         {correctionPhotos.map((url, idx) => (
                           <div key={url} className="relative shrink-0">
                             <button
@@ -1394,9 +1450,9 @@ export default function ChecklistReviewModal({
                               type="button"
                               onClick={() => setCorrectionPhotos(prev => prev.filter(p => p !== url))}
                               aria-label={t('inspections.form.dynamic.remove_media')}
-                              className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center border border-white dark:border-slate-900 cursor-pointer"
+                              className="absolute -top-2 -right-2 w-7 h-7 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-sm border-2 border-white dark:border-slate-900 z-10 cursor-pointer"
                             >
-                              <X size={12} strokeWidth={3} />
+                              <X size={13} strokeWidth={3} />
                             </button>
                           </div>
                         ))}
@@ -1518,7 +1574,7 @@ export default function ChecklistReviewModal({
                   value={rejectReason}
                   onChange={e => setRejectReason(e.target.value)}
                   placeholder={t('inspections.correction.reject_reason_placeholder')}
-                  className="w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20"
+                  className="w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20"
                 />
                 <div className="flex items-center justify-end gap-2">
                   <button
@@ -1527,7 +1583,7 @@ export default function ChecklistReviewModal({
                       setShowRejectBox(false)
                       setRejectReason('')
                     }}
-                    className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
                     {t('common.cancel')}
                   </button>
@@ -1535,7 +1591,7 @@ export default function ChecklistReviewModal({
                     type="button"
                     disabled={saving}
                     onClick={() => handleStatusChange('rechazado', rejectReason)}
-                    className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     {saving ? <Loader2 size={14} className="animate-spin" /> : <XCircle size={14} />}
                     <span>{t('inspections.review.reject')}</span>
@@ -1547,9 +1603,23 @@ export default function ChecklistReviewModal({
             {/* TAB 1: ANSWERS & SECTIONS */}
             {activeTab === 'answers' && (
               <>
-                {templateLoading ? (
-                  <div className="flex justify-center py-16">
-                    <Loader2 className="w-8 h-8 text-red-600 animate-spin" />
+                {templateLoading || (isSupervisor && loadingDetail && !detailInspection) ? (
+                  <div className="space-y-3">
+                    {Array.from({ length: 4 }).map((_, skIdx) => (
+                      <div
+                        key={skIdx}
+                        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 animate-pulse"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="h-5 w-44 rounded-lg bg-slate-200 dark:bg-slate-800" />
+                          <div className="h-6 w-14 rounded-lg bg-slate-200 dark:bg-slate-800" />
+                        </div>
+                        <div className="space-y-2">
+                          <div className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+                          <div className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 ) : (
                   renderedSections.map(({ section, items, sectionAvg }, sIdx) => {
@@ -1706,6 +1776,91 @@ export default function ChecklistReviewModal({
               </>
             )}
 
+            {/* TAB 3: MOBILE NATIVE CHAT TAB (replaces floating FAB/drawer on < sm so it never collides with footer or keyboard) */}
+            {activeTab === 'chat' && (
+              <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden flex flex-col min-h-[55dvh]">
+                <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 text-slate-900 dark:text-white">
+                  <MessageSquare size={16} className="text-red-600 dark:text-red-400 shrink-0" />
+                  <span className="font-bold text-sm">{t('inspections.review.chat_title')}</span>
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                    ({comments.length})
+                  </span>
+                </div>
+
+                <div
+                  ref={mobileChatContainerRef}
+                  className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/60 dark:bg-slate-950 max-h-[50dvh]"
+                >
+                  {loadingComments && comments.length === 0 ? (
+                    <div className="flex justify-center py-8">
+                      <Loader2 size={20} className="animate-spin text-red-600" />
+                    </div>
+                  ) : comments.length === 0 ? (
+                    <p className="text-xs text-center text-slate-500 dark:text-slate-400 py-8">
+                      {t('inspections.review.chat_empty')}
+                    </p>
+                  ) : (
+                    comments.map((comment: any, idx: number) => {
+                      const isMe = String(comment.user_id) === String(currentUser?.id)
+                      const msgDate = formatInspectionDate(comment.created_at, lang)
+                      const msgTime = formatTimeLA(comment.created_at)
+                      return (
+                        <div
+                          key={comment.id || `m-chat-${idx}`}
+                          className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+                        >
+                          <div
+                            className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs leading-relaxed border ${
+                              isMe
+                                ? 'bg-red-600 text-white border-red-600 rounded-br-sm'
+                                : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 rounded-bl-sm'
+                            }`}
+                          >
+                            {comment.content}
+                          </div>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 px-1 tabular-nums">
+                            {isMe ? t('inspections.review.chat_you') : comment.user_name} · {msgDate} {msgTime}
+                          </span>
+                        </div>
+                      )
+                    })
+                  )}
+                </div>
+
+                {chatError && (
+                  <div className="px-3 py-1.5 bg-red-50 dark:bg-red-950/40 border-t border-red-200 dark:border-red-800 text-[11px] font-semibold text-red-700 dark:text-red-300">
+                    {chatError}
+                  </div>
+                )}
+
+                <div className="p-2.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newComment}
+                    onChange={e => setNewComment(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.shiftKey && !isChatDisabled) {
+                        e.preventDefault()
+                        handleSendComment()
+                      }
+                    }}
+                    placeholder={chatPlaceholder}
+                    disabled={isChatDisabled || sendingComment}
+                    className="flex-1 min-h-[44px] px-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-red-500 disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSendComment}
+                    disabled={!newComment.trim() || sendingComment || isChatDisabled}
+                    aria-label={t('inspections.review.chat_title')}
+                    className="min-w-[44px] min-h-[44px] rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    {sendingComment ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
+                  </button>
+                </div>
+              </section>
+            )}
+
             {/* TAB 2: FULL PHOTOS GALLERY */}
             {activeTab === 'photos' && (
               <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs">
@@ -1747,21 +1902,21 @@ export default function ChecklistReviewModal({
           </div>
         </main>
 
-        {/* VISIBLE BOTTOM ACTION BAR (Role-gated, clean SM TEG, NO hidden '...' menu!) */}
+        {/* VISIBLE BOTTOM ACTION BAR (Role-gated, clean SM TEG, min-h-[44px], NO FAB overlap on mobile!) */}
         {status !== 'cerrado' &&
           ((isSupervisor && canApproveSupervisor) ||
             (!isSupervisor && (canApproveLegacy || canRejectLegacy || canCloseLegacy))) && (
-            <footer className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] print:hidden">
-              <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <footer className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] print:hidden">
+              <div className="max-w-4xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   {isSupervisor && canApproveSupervisor && status !== 'pendiente' && (
                     <button
                       type="button"
                       disabled={saving}
                       onClick={() => handleStatusChange('pendiente')}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Clock size={14} />
+                      <Clock size={14} className="shrink-0" />
                       <span>{t('inspections.review.mark_pending')}</span>
                     </button>
                   )}
@@ -1771,9 +1926,9 @@ export default function ChecklistReviewModal({
                       type="button"
                       disabled={saving}
                       onClick={() => setShowRejectBox(prev => !prev)}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <XCircle size={14} />
+                      <XCircle size={14} className="shrink-0" />
                       <span>{t('inspections.review.reject_needs_fix')}</span>
                     </button>
                   )}
@@ -1783,9 +1938,9 @@ export default function ChecklistReviewModal({
                       type="button"
                       disabled={saving}
                       onClick={() => handleStatusChange('cerrado')}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Send size={14} />
+                      <Send size={14} className="shrink-0" />
                       <span>{t('inspections.review.close_ticket')}</span>
                     </button>
                   )}
@@ -1796,9 +1951,9 @@ export default function ChecklistReviewModal({
                     type="button"
                     disabled={saving}
                     onClick={() => handleStatusChange('aprobado')}
-                    className="min-h-[42px] px-5 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[44px] w-full sm:w-auto px-5 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    {saving ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle size={15} />}
+                    {saving ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle size={15} className="shrink-0" />}
                     <span>
                       {isSupervisor && correctionStatus === 'corrected'
                         ? t('inspections.correction.verify_and_close')
@@ -1811,9 +1966,9 @@ export default function ChecklistReviewModal({
           )}
       </div>
 
-      {/* FLOATING COMMENTS DRAWER (100% Bilingual, formatTimeLA, Dark Mode) */}
-      {chatOpen && (
-        <div className="fixed bottom-20 right-3 sm:right-6 z-[10000] w-[350px] max-w-[calc(100vw-1.5rem)] h-[440px] max-h-[60vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden print:hidden">
+      {/* DESKTOP FLOATING COMMENTS DRAWER (hidden on < sm where native Chat tab is used; gated by !viewerOpen) */}
+      {chatOpen && !viewerOpen && (
+        <div className="hidden sm:flex fixed bottom-20 right-6 z-[10000] w-[360px] max-w-[calc(100vw-3rem)] h-[440px] max-h-[65dvh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex-col overflow-hidden print:hidden">
           <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-slate-900 dark:text-white">
               <MessageSquare size={16} className="text-red-600 dark:text-red-400" />
@@ -1823,7 +1978,7 @@ export default function ChecklistReviewModal({
               type="button"
               onClick={() => setChatOpen(false)}
               aria-label={t('common.close')}
-              className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
             >
               <X size={16} />
             </button>
@@ -1888,14 +2043,14 @@ export default function ChecklistReviewModal({
               }}
               placeholder={chatPlaceholder}
               disabled={isChatDisabled || sendingComment}
-              className="flex-1 h-10 px-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-red-500 disabled:opacity-50"
+              className="flex-1 min-h-[44px] px-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-red-500 disabled:opacity-50"
             />
             <button
               type="button"
               onClick={handleSendComment}
               disabled={!newComment.trim() || sendingComment || isChatDisabled}
               aria-label={t('inspections.review.chat_title')}
-              className="w-10 h-10 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white flex items-center justify-center shrink-0 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white flex items-center justify-center shrink-0 cursor-pointer"
             >
               {sendingComment ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
             </button>
@@ -1903,14 +2058,14 @@ export default function ChecklistReviewModal({
         </div>
       )}
 
-      {/* CHAT TOGGLE FAB */}
+      {/* DESKTOP CHAT TOGGLE FAB (hidden on < sm where native Chat tab is used) */}
       {!viewerOpen && (
         <button
           type="button"
           onClick={() => setChatOpen(prev => !prev)}
           title={t('inspections.review.chat_tooltip')}
           aria-label={t('inspections.review.chat_title')}
-          className={`fixed bottom-[max(4.75rem,calc(env(safe-area-inset-bottom)+4rem))] right-4 sm:right-6 z-[10000] w-12 h-12 rounded-full flex items-center justify-center shadow-lg border transition-colors cursor-pointer print:hidden ${
+          className={`hidden sm:flex fixed bottom-[max(4.75rem,calc(env(safe-area-inset-bottom)+4rem))] right-6 z-[10000] w-12 h-12 rounded-full items-center justify-center shadow-lg border transition-colors cursor-pointer print:hidden ${
             chatOpen
               ? 'bg-white dark:bg-slate-900 text-red-600 border-slate-300 dark:border-slate-700'
               : 'bg-red-600 hover:bg-red-700 text-white border-red-700'

@@ -32,6 +32,10 @@
  *   (4 fijas + 4 sorpresa diarias deterministas + foto/comentario obligatorio en hallazgos), auto-N/A inteligente
  *   según `stores.has_drive_thru`, barra compacta de fotos requeridas hoy y manejo de errores servidor `REQUIRED_PHOTOS_MISSING`
  *   y `FINDING_COMMENT_REQUIRED`.
+ * - [2026-12-03] Rediseño Móvil + Arranque Guiado en 3 Pasos (`setup -> audit -> finish`): header sticky `top-14 lg:top-0`
+ *   ultra-compacto (~92px en recorrido, jamás tapado por el TopNav móvil), recorrido por defecto 1 sección a la vez con
+ *   alternancia `Por sección` / `Ver todas`, selectores `text-base sm:text-sm` (cero auto-zoom iOS), `scroll-mt-40`,
+ *   resumen de cierre con salto directo a faltantes y modal Gmail con `max-h-[90dvh] overflow-y-auto`.
  */
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
@@ -39,15 +43,20 @@ import { useRouter } from 'next/navigation'
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   Camera,
+  Car,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ClipboardCheck,
   Clock,
-  Filter,
   History,
+  Layers,
+  LayoutList,
   Loader2,
   MapPin,
   RefreshCw,
@@ -147,6 +156,8 @@ interface LastFindingsResponse {
 }
 
 type QuestionFilterMode = 'all' | 'pending' | 'failed'
+type InspectionWizardStep = 'setup' | 'audit' | 'finish'
+type AuditViewMode = 'section' | 'all'
 
 const MAX_GPS_METERS = 100
 const METERS_PER_MILE = 1609.344
@@ -488,6 +499,8 @@ export default function InspectionForm({
   const [formSuccess, setFormSuccess] = useState<string | null>(null)
   const [mileageSyncNotice, setMileageSyncNotice] = useState<MileageSyncNoticeState | null>(null)
   const [highlightedMissingIds, setHighlightedMissingIds] = useState<Set<string>>(new Set())
+  const [step, setStep] = useState<InspectionWizardStep>(() => (mode === 'edit' ? 'audit' : 'setup'))
+  const [auditViewMode, setAuditViewMode] = useState<AuditViewMode>('section')
   const [filterMode, setFilterMode] = useState<QuestionFilterMode>('all')
   const [activeSectionId, setActiveSectionId] = useState<string>('')
 
@@ -535,6 +548,12 @@ export default function InspectionForm({
     const scope = mode === 'edit' ? String(initialData?.id ?? 'edit') : formData.store_id || 'new'
     return `${DRAFT_PREFIX}:${uid}:${mode}:${scope}`
   }, [user?.id, mode, initialData?.id, formData.store_id])
+
+  // Keep activeSectionId pointing at a valid section whenever template sections load
+  useEffect(() => {
+    if (sections.length === 0) return
+    setActiveSectionId(prev => (prev && sections.some((s: any) => s.id === prev) ? prev : sections[0].id))
+  }, [sections])
 
   // Keep admin edit exemption synced if user loads late
   useEffect(() => {
@@ -695,7 +714,12 @@ export default function InspectionForm({
                 : {}),
             }))
           }
-          if (draft.answers && typeof draft.answers === 'object') setAnswers(draft.answers)
+          if (draft.answers && typeof draft.answers === 'object') {
+            setAnswers(draft.answers)
+            if (Object.keys(draft.answers).length > 0) {
+              setStep('audit')
+            }
+          }
           if (draft.questionComments && typeof draft.questionComments === 'object') {
             setQuestionComments(draft.questionComments)
           }
@@ -1065,6 +1089,9 @@ export default function InspectionForm({
       setGpsError(null)
       setStartTime(getLATimeHHMM())
       setIdempotencyKey(generateIdempotencyKey())
+      setStep('setup')
+      setFilterMode('all')
+      setAuditViewMode('section')
       setFormData({
         store_id: resolvedInitialStoreId,
         inspection_date: getLABusinessDateISO(),
@@ -1161,23 +1188,57 @@ export default function InspectionForm({
     }
   }
 
-  const scrollToQuestion = useCallback((questionId: string) => {
-    setFilterMode('all')
-    requestAnimationFrame(() => {
-      const el = questionElementsRef.current[questionId]
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      }
-    })
-  }, [])
-
-  const scrollToSection = useCallback((sectionId: string) => {
-    setActiveSectionId(sectionId)
-    const el = sectionElementsRef.current[sectionId]
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const goToStep = useCallback((nextStep: InspectionWizardStep) => {
+    setStep(nextStep)
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     }
   }, [])
+
+  const activeSectionIndex = useMemo(() => {
+    if (sections.length === 0) return 0
+    const idx = sections.findIndex((s: any) => s.id === activeSectionId)
+    return idx >= 0 ? idx : 0
+  }, [sections, activeSectionId])
+
+  const scrollToQuestion = useCallback(
+    (questionId: string) => {
+      const ownerSection = sections.find((s: any) => (s.questions || []).some((q: any) => q.id === questionId))
+      if (ownerSection) {
+        setActiveSectionId(ownerSection.id)
+      }
+      setFilterMode('all')
+      setStep('audit')
+      setTimeout(() => {
+        const el = questionElementsRef.current[questionId]
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }
+      }, 90)
+    },
+    [sections]
+  )
+
+  const scrollToSection = useCallback(
+    (sectionId: string) => {
+      setActiveSectionId(sectionId)
+      setFilterMode('all')
+      setStep('audit')
+      if (auditViewMode === 'section') {
+        if (typeof window !== 'undefined') {
+          window.scrollTo({ top: 0, behavior: 'smooth' })
+        }
+      } else {
+        setTimeout(() => {
+          const el = sectionElementsRef.current[sectionId]
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          }
+        }, 60)
+      }
+    },
+    [auditViewMode]
+  )
 
   const jumpToNextPending = () => {
     const firstMissing = missingQuestions[0]
@@ -1304,10 +1365,12 @@ export default function InspectionForm({
     }
     if (!formData.store_id) {
       setFormError(t('inspections.form.alerts.select_store'))
+      goToStep('setup')
       return
     }
     if (!inspectorPhoto) {
       setFormError(t('inspections.form.evidence.missing'))
+      goToStep('setup')
       return
     }
 
@@ -1346,6 +1409,7 @@ export default function InspectionForm({
     // Reglas #2a / #2b: GPS mandatory unless Admin editing
     if (!isAdminEditExempt && (!locationValidated || !gpsCoords)) {
       setFormError(t('inspections.form.gps.required_hint'))
+      goToStep('finish')
       return
     }
 
@@ -1692,930 +1756,1357 @@ export default function InspectionForm({
     )
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-44 lg:pb-32 font-sans">
-      {/* STICKY SM TEG HEADER + SECTION NAVIGATION + QUICK FILTERS */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-2xs">
-        <div className="max-w-4xl mx-auto px-3 sm:px-5 py-2.5 space-y-2.5">
-          {/* Top Row: Back + Title + Live KPIs */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={handleBackClick}
-                aria-label={t('inspections.edit.error_back')}
-                className="w-10 h-10 shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <ArrowLeft size={18} />
-              </button>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                    {mode === 'edit' ? t('inspections.actions.edit') : t('inspections.form.supervision_header')}
-                  </h1>
-                  <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                    {formData.shift}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
-                  <span className="inline-flex items-center gap-1 truncate">
-                    <Store size={12} className="shrink-0 text-red-600 dark:text-red-400" />
-                    <span className="truncate font-medium">
-                      {selectedStoreLabel || t('inspections.form.fields.select_placeholder')}
-                    </span>
-                  </span>
-                  {draftSavedLabelVisible && (
-                    <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium shrink-0">
-                      · {t('inspections.form.draft.saved_just_now')}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Live KPI Pills */}
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
-                <span>
-                  {completionStatus.answered}/{completionStatus.total}
-                </span>
-                <span className="text-slate-400 dark:text-slate-500">({completionStatus.percent}%)</span>
-              </div>
-
-              {scores.findingsCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setFilterMode(prev => (prev === 'failed' ? 'all' : 'failed'))}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold tabular-nums cursor-pointer"
-                >
-                  <AlertCircle size={13} />
-                  <span>{t('inspections.form.nav.findings_count').replace('{n}', String(scores.findingsCount))}</span>
-                </button>
-              ) : (
-                <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
-                  <CheckCircle2 size={13} />
-                  <span>{t('inspections.form.nav.all_clear')}</span>
-                </span>
-              )}
-
-              <div
-                className={`px-3 py-1.5 rounded-xl border font-bold text-sm sm:text-base tabular-nums ${scoreStyles.badgeClass}`}
-                title={t('inspections.review.score')}
-              >
-                {scores.overallScore !== null ? `${scores.overallScore}%` : t('inspections.form.dynamic.na')}
-              </div>
-            </div>
+  const renderInlineBanners = () => (
+    <>
+      {/* Inline Exit Confirmation Banner (ZERO window.confirm!) */}
+      {confirmingExit && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm text-amber-900 dark:text-amber-200">
+            <AlertCircle size={18} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <p className="font-medium">{t('inspections.form.actions.back_confirm')}</p>
           </div>
-
-          {/* Slim Progress Bar */}
-          <div className="h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-            <div
-              className={`h-full transition-all duration-300 ${
-                completionStatus.percent >= 95 ? 'bg-emerald-600' : 'bg-red-600'
-              }`}
-              style={{ width: `${completionStatus.percent}%` }}
-            />
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmingExit(false)}
+              className="min-h-[44px] flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={confirmExitNow}
+              className="min-h-[44px] flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              {t('inspections.edit.error_back')}
+            </button>
           </div>
-
-          {/* Compact 3-Layer Photo Policy Summary Bar (Create Mode + Store Selected) */}
-          {mode === 'create' && formData.store_id && photoSummary.totalRequired > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span
-                  className={`inline-flex items-center gap-1.5 font-bold tabular-nums ${
-                    photoSummary.totalDone >= photoSummary.totalRequired
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-800 dark:text-slate-100'
-                  }`}
-                >
-                  <Camera size={13} className="shrink-0 text-red-600 dark:text-red-400" />
-                  <span>
-                    {t('inspections.photo_policy.summary_bar')
-                      .replace('{done}', String(photoSummary.totalDone))
-                      .replace('{total}', String(photoSummary.totalRequired))}
-                  </span>
-                </span>
-
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-                  <span>
-                    {photoSummary.fixedDone}/{photoSummary.fixedTotal} {t('inspections.photo_policy.fixed_short')}
-                  </span>
-                </span>
-
-                {photoSummary.surpriseTotal > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] font-semibold text-blue-700 dark:text-blue-300 tabular-nums">
-                    <Shuffle size={11} className="shrink-0" />
-                    <span>
-                      {photoSummary.surpriseDone}/{photoSummary.surpriseTotal}{' '}
-                      {t('inspections.photo_policy.surprise_short')}
-                    </span>
-                  </span>
-                )}
-
-                {photoSummary.findingTotal > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 tabular-nums">
-                    <AlertCircle size={11} className="shrink-0" />
-                    <span>
-                      {photoSummary.findingDone}/{photoSummary.findingTotal}{' '}
-                      {t('inspections.photo_policy.finding_short')}
-                    </span>
-                  </span>
-                )}
-              </div>
-
-              {photoSummary.firstMissingPhotoId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHighlightedMissingIds(new Set([photoSummary.firstMissingPhotoId!]))
-                    scrollToQuestion(photoSummary.firstMissingPhotoId!)
-                  }}
-                  className="shrink-0 text-[11px] font-semibold text-red-700 dark:text-red-400 hover:underline cursor-pointer"
-                >
-                  {t('inspections.form.nav.jump_next_pending')}
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Section Jump Chips + Quick Filter Row */}
-          {sections.length > 0 && (
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-1 no-scrollbar">
-                {sections.map((sec: any, idx: number) => {
-                  const secQs = sec.questions || []
-                  const secDone = secQs.filter((q: any) => validationMap.get(q.id)?.complete).length
-                  const secHasFindings = secQs.some((q: any) => isQuestionFinding(q, answers, questionComments))
-                  const isComplete = secQs.length > 0 && secDone === secQs.length
-                  const isSelected = activeSectionId === sec.id
-
-                  return (
-                    <button
-                      key={sec.id}
-                      type="button"
-                      onClick={() => scrollToSection(sec.id)}
-                      className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
-                          : isComplete
-                            ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/60 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span className="tabular-nums opacity-70">{idx + 1}.</span>
-                      <span className="max-w-[125px] truncate">{sec.title}</span>
-                      <span className="tabular-nums text-[11px] opacity-80">
-                        {secDone}/{secQs.length}
-                      </span>
-                      {secHasFindings ? (
-                        <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                      ) : isComplete ? (
-                        <Check size={12} strokeWidth={3} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      ) : null}
-                    </button>
-                  )
-                })}
-              </div>
-
-              {/* Filter Segmented Control */}
-              <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
-                <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
-                  {(
-                    [
-                      { key: 'all', label: t('inspections.form.nav.filter_all') },
-                      {
-                        key: 'pending',
-                        label: `${t('inspections.form.nav.filter_pending')} (${missingQuestions.length})`,
-                      },
-                      {
-                        key: 'failed',
-                        label: `${t('inspections.form.nav.filter_failed')} (${scores.findingsCount})`,
-                      },
-                    ] as Array<{ key: QuestionFilterMode; label: string }>
-                  ).map(tab => (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => setFilterMode(tab.key)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                        filterMode === tab.key
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {missingQuestions.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={jumpToNextPending}
-                    title={t('inspections.form.nav.jump_next_pending')}
-                    className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                  >
-                    <Filter size={13} className="inline mr-1 text-red-600 dark:text-red-400" />
-                    <span className="hidden md:inline">{t('inspections.form.nav.jump_next_pending')}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
         </div>
-      </header>
+      )}
 
-      {/* MAIN CONTENT */}
-      <div className="max-w-4xl mx-auto px-3 sm:px-5 pt-5 space-y-5">
-        {/* Inline Exit Confirmation Banner (ZERO window.confirm!) */}
-        {confirmingExit && (
-          <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 text-sm text-amber-900 dark:text-amber-200">
-              <AlertCircle size={18} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-              <p className="font-medium">{t('inspections.form.actions.back_confirm')}</p>
+      {/* Draft Restored Banner (with inline Discard confirmation — ZERO window.confirm!) */}
+      {draftRestoredBanner && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-l-4 border-l-emerald-600 rounded-2xl p-3.5 sm:p-4 shadow-2xs space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200">
+              <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>{t('inspections.form.draft.restored_banner')}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setConfirmingExit(false)}
-                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={confirmExitNow}
-                className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
-              >
-                {t('inspections.edit.error_back')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Draft Restored Banner (with inline Discard confirmation — ZERO window.confirm!) */}
-        {draftRestoredBanner && (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-l-4 border-l-emerald-600 rounded-2xl p-3.5 sm:p-4 shadow-2xs space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200">
-                <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>{t('inspections.form.draft.restored_banner')}</span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {!confirmingDiscard ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingDiscard(true)}
-                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                    >
-                      {t('inspections.form.draft.discard_btn')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDraftRestoredBanner(false)}
-                      aria-label={t('common.close')}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                    >
-                      <X size={15} />
-                    </button>
-                  </>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-red-700 dark:text-red-300">
-                      {t('inspections.form.draft.discard_confirm')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingDiscard(false)}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                    >
-                      {t('common.cancel')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDiscardDraft}
-                      className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      {t('planner.confirm_modal.confirm')}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Inline Global Form Error Banner */}
-        {formError && (
-          <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-2xl p-4 flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5 text-sm font-semibold text-red-800 dark:text-red-300">
-              <AlertCircle size={18} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
-              <div className="space-y-1.5">
-                <p>{formError}</p>
-                {missingQuestions.length > 0 && (
+              {!confirmingDiscard ? (
+                <>
                   <button
                     type="button"
-                    onClick={jumpToNextPending}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-red-300 dark:border-red-700 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100/60 cursor-pointer"
+                    onClick={() => setConfirmingDiscard(true)}
+                    className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
                   >
-                    <span>{t('inspections.form.nav.jump_next_pending')}</span>
+                    {t('inspections.form.draft.discard_btn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraftRestoredBanner(false)}
+                    aria-label={t('common.close')}
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <X size={16} />
+                  </button>
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-red-700 dark:text-red-300">
+                    {t('inspections.form.draft.discard_confirm')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDiscard(false)}
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDiscardDraft}
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {t('planner.confirm_modal.confirm')}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Global Form Error Banner */}
+      {formError && (
+        <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-2xl p-3.5 sm:p-4 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm font-semibold text-red-800 dark:text-red-300 min-w-0">
+            <AlertCircle size={18} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+            <div className="space-y-1.5 min-w-0">
+              <p className="break-words">{formError}</p>
+              {missingQuestions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={jumpToNextPending}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-red-300 dark:border-red-700 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100/60 cursor-pointer"
+                >
+                  <span>{t('inspections.form.nav.jump_next_pending')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFormError(null)}
+            aria-label={t('common.close')}
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-red-500 hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer shrink-0"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+    </>
+  )
+
+  const sectionsToRender =
+    filterMode !== 'all' || auditViewMode === 'all'
+      ? sections.map((section: any, idx: number) => ({ section, idx }))
+      : sections[activeSectionIndex]
+        ? [{ section: sections[activeSectionIndex], idx: activeSectionIndex }]
+        : []
+
+  return (
+    <div className="w-full min-h-[calc(100dvh-3.5rem)] bg-slate-50 dark:bg-slate-950 pb-24 lg:pb-10 font-sans">
+      {/* ==================================================================== */}
+      {/* PASO 1: SETUP ("Inicio de Visita") — Clean guided start (Mobile & PC) */}
+      {/* ==================================================================== */}
+      {step === 'setup' && (
+        <>
+          <header className="sticky top-14 lg:top-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-2xs">
+            <div className="max-w-3xl mx-auto h-full px-3 sm:px-5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={handleBackClick}
+                  aria-label={t('inspections.edit.error_back')}
+                  className="min-w-[44px] min-h-[44px] shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                      {t('inspections.wizard.step1_title')}
+                    </h1>
+                    <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                      1/3
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {completionStatus.answered > 0 && formData.store_id && (
+                  <button
+                    type="button"
+                    onClick={() => goToStep('audit')}
+                    className="min-h-[36px] px-2.5 py-1 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-bold tabular-nums cursor-pointer"
+                  >
+                    {completionStatus.answered}/{completionStatus.total}
                   </button>
                 )}
+                <span className="inline-flex items-center px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+                  {formData.shift}
+                </span>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setFormError(null)}
-              aria-label={t('common.close')}
-              className="p-1 rounded-lg text-red-500 hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        )}
+          </header>
 
-        {/* VISIT METADATA CARD (Clean SM TEG White + Dark Mode) */}
-        <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60">
-                <ClipboardCheck size={20} />
+          <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-4 space-y-4">
+            {renderInlineBanners()}
+
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 px-0.5">
+              {t('inspections.wizard.step1_subtitle')}
+            </p>
+
+            {/* CARD 1: Store, Shift & LA Business Date */}
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 shrink-0">
+                    <ClipboardCheck size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                      {mode === 'edit' ? t('inspections.actions.edit') : t('inspections.form.supervision_header')}
+                    </h2>
+                    {draftSavedLabelVisible && (
+                      <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                        {t('inspections.form.draft.saved_just_now')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {isAdminEditExempt && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+                    <ShieldCheck size={14} className="shrink-0" />
+                    <span>{t('inspections.form.gps.admin_edit_exempt')}</span>
+                  </span>
+                )}
               </div>
-              <div>
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                  {t('inspections.form.title')}
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {t('inspections.form.nav.answered_of')
-                    .replace('{answered}', String(completionStatus.answered))
-                    .replace('{total}', String(completionStatus.total))}
-                  {scores.naItemsCount > 0 && (
-                    <> · {t('inspections.form.nav.na_count').replace('{n}', String(scores.naItemsCount))}</>
+
+              <div className="space-y-3">
+                {/* Store Selector (text-base sm:text-sm -> ZERO iOS Safari auto-zoom!) */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1.5">
+                    {t('inspections.form.fields.store')}
+                  </label>
+                  <select
+                    value={formData.store_id}
+                    onChange={e => {
+                      setFormData(prev => ({ ...prev, store_id: e.target.value }))
+                      setFormError(null)
+                    }}
+                    disabled={mode === 'edit'}
+                    className="w-full min-h-[48px] px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-semibold text-base sm:text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 disabled:opacity-60 cursor-pointer"
+                  >
+                    <option value="">{t('inspections.form.fields.select_placeholder')}</option>
+                    {sortedStores.map(s => (
+                      <option key={String(s.id)} value={String(s.id)}>
+                        {formatStoreName(s.name)}
+                      </option>
+                    ))}
+                  </select>
+
+                  {formData.store_id && hasDriveThru !== undefined && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {hasDriveThru === false ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          <Car size={13} className="shrink-0 text-slate-500 dark:text-slate-400" />
+                          <span>{t('inspections.photo_policy.auto_na_no_drivethru')}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                          <Car size={13} className="shrink-0" />
+                          <span>Drive-Thru</span>
+                        </span>
+                      )}
+                    </div>
                   )}
-                </p>
-              </div>
-            </div>
+                </div>
 
-            {isAdminEditExempt && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
-                <ShieldCheck size={14} />
-                <span className="hidden sm:inline">{t('inspections.form.gps.admin_edit_exempt')}</span>
-              </span>
+                {/* Shift & Date/Time */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1.5">
+                      {t('inspections.form.fields.shift')}
+                    </label>
+                    <select
+                      value={formData.shift}
+                      onChange={e => setFormData(prev => ({ ...prev, shift: e.target.value }))}
+                      disabled={mode === 'edit'}
+                      className="w-full min-h-[46px] px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-semibold text-base sm:text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 disabled:opacity-60 cursor-pointer"
+                    >
+                      <option value="AM">{t('inspections.form.fields.morning')}</option>
+                      <option value="PM">{t('inspections.form.fields.afternoon')}</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1.5">
+                      {t('inspections.form.fields.date')} · {t('inspections.form.fields.time')}
+                    </label>
+                    <div className="min-h-[46px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                      <span>{formatInspectionDate(formData.inspection_date, lang)}</span>
+                      <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                        <Clock size={12} className="shrink-0" />
+                        {startTime}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* CARD 2A: Today's 3-Layer Photo Policy Preview (once store is selected) */}
+            {mode === 'create' && formData.store_id && photoSummary.totalRequired > 0 && (
+              <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3.5 shadow-2xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                    <Camera size={15} className="shrink-0 text-red-600 dark:text-red-400" />
+                    <span>
+                      {t('inspections.photo_policy.summary_bar')
+                        .replace('{done}', String(photoSummary.totalDone))
+                        .replace('{total}', String(photoSummary.totalRequired))}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                    {photoSummary.fixedTotal} {t('inspections.photo_policy.fixed_short')}
+                  </span>
+                  {photoSummary.surpriseTotal > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 font-semibold text-blue-700 dark:text-blue-300 tabular-nums">
+                      <Shuffle size={12} className="shrink-0" />
+                      {photoSummary.surpriseTotal} {t('inspections.photo_policy.surprise_short')}
+                    </span>
+                  )}
+                  {photoSummary.findingTotal > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 font-semibold text-amber-800 dark:text-amber-300 tabular-nums">
+                      <AlertCircle size={12} className="shrink-0" />
+                      {photoSummary.findingTotal} {t('inspections.photo_policy.finding_short')}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 font-semibold text-red-700 dark:text-red-300">
+                    + Selfie
+                  </span>
+                </div>
+              </section>
             )}
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {/* Store Selector */}
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1.5">
-                {t('inspections.form.fields.store')}
-              </label>
-              <select
-                value={formData.store_id}
-                onChange={e => setFormData(prev => ({ ...prev, store_id: e.target.value }))}
-                className="w-full h-11 px-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-semibold text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 cursor-pointer"
-              >
-                <option value="">{t('inspections.form.fields.select_placeholder')}</option>
-                {sortedStores.map(s => (
-                  <option key={String(s.id)} value={String(s.id)}>
-                    {formatStoreName(s.name)}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Shift (LA Business Day) */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1.5">
-                {t('inspections.form.fields.shift')}
-              </label>
-              <select
-                value={formData.shift}
-                onChange={e => setFormData(prev => ({ ...prev, shift: e.target.value }))}
-                disabled={mode === 'edit'}
-                className="w-full h-11 px-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-semibold text-sm outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 disabled:opacity-60 cursor-pointer"
-              >
-                <option value="AM">{t('inspections.form.fields.morning')}</option>
-                <option value="PM">{t('inspections.form.fields.afternoon')}</option>
-              </select>
-            </div>
-
-            {/* Date & Start Time (read-only authoritative LA context) */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-1.5">
-                {t('inspections.form.fields.date')} · {t('inspections.form.fields.time')}
-              </label>
-              <div className="h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-sm font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
-                <span>{formatInspectionDate(formData.inspection_date, lang)}</span>
-                <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                  <Clock size={12} />
-                  {startTime}
-                </span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* COLLAPSIBLE CARD: "HALLAZGOS DE LA ÚLTIMA VISITA" */}
-        {formData.store_id && (loadingLastFindings || lastFindings?.hasPrevious) && (
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-amber-500 shadow-2xs overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowLastFindings(prev => !prev)}
-              className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800 shrink-0">
-                  <History size={18} />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      {t('inspections.form.last_findings.title')}
-                    </h3>
-                    {lastFindings?.lastInspection && (
-                      <span
-                        className={`px-2 py-0.5 rounded-md border text-[11px] font-bold tabular-nums ${
-                          getInspectionScoreStyles(lastFindings.lastInspection.overallScore).badgeClass
-                        }`}
-                      >
-                        {lastFindings.lastInspection.overallScore !== null
-                          ? `${lastFindings.lastInspection.overallScore}%`
-                          : 'N/A'}
-                      </span>
-                    )}
-                    {lastFindings?.findings && lastFindings.findings.length > 0 && (
-                      <span className="px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-[11px] font-semibold tabular-nums">
-                        {t('inspections.form.nav.findings_count').replace('{n}', String(lastFindings.findings.length))}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {loadingLastFindings
-                      ? t('inspections.form.last_findings.loading')
-                      : lastFindings?.lastInspection
-                        ? t('inspections.form.last_findings.last_visit_meta')
-                            .replace(
-                              '{date}',
-                              formatInspectionDate(lastFindings.lastInspection.inspectionDate, lang)
-                            )
-                            .replace(
-                              '{score}',
-                              String(lastFindings.lastInspection.overallScore ?? 'N/A')
-                            )
-                        : t('inspections.form.last_findings.subtitle')}
-                  </p>
-                </div>
-              </div>
-
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-                <span className="hidden sm:inline">
-                  {showLastFindings
-                    ? t('inspections.form.last_findings.toggle_hide')
-                    : t('inspections.form.last_findings.toggle_show')}
-                </span>
-                {showLastFindings ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </span>
-            </button>
-
-            {showLastFindings && !loadingLastFindings && lastFindings?.hasPrevious && (
-              <div className="px-4 sm:px-5 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                {lastFindings.findings.length === 0 ? (
-                  <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 py-2">
-                    <CheckCircle2 size={15} />
-                    <span>{t('inspections.form.last_findings.none')}</span>
-                  </div>
-                ) : (
-                  <div className="space-y-2 pt-2">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {t('inspections.form.last_findings.subtitle')}
-                    </p>
-                    {lastFindings.findings.map((finding, idx) => (
-                      <div
-                        key={`${finding.section}-${idx}`}
-                        className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 space-y-1.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 block">
-                              {finding.section}
-                            </span>
-                            <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
-                              {finding.label}
-                            </p>
-                          </div>
+            {/* CARD 2B: Collapsible "Hallazgos de la última visita" */}
+            {formData.store_id && (loadingLastFindings || lastFindings?.hasPrevious) && (
+              <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-amber-500 shadow-2xs overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowLastFindings(prev => !prev)}
+                  className="w-full min-h-[52px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800 shrink-0">
+                      <History size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                          {t('inspections.form.last_findings.title')}
+                        </h3>
+                        {lastFindings?.lastInspection && (
                           <span
-                            className={`shrink-0 px-2 py-0.5 rounded-md text-[11px] font-bold border ${
-                              finding.severity === 'fail'
-                                ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
-                                : finding.severity === 'partial'
-                                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                            className={`px-2 py-0.5 rounded-md border text-[11px] font-bold tabular-nums ${
+                              getInspectionScoreStyles(lastFindings.lastInspection.overallScore).badgeClass
                             }`}
                           >
-                            {finding.severity === 'fail'
-                              ? t('inspections.form.dynamic.does_not_comply')
-                              : finding.severity === 'partial'
-                                ? t('inspections.form.dynamic.partial')
-                                : `${finding.score ?? '—'}%`}
+                            {lastFindings.lastInspection.overallScore !== null
+                              ? `${lastFindings.lastInspection.overallScore}%`
+                              : 'N/A'}
                           </span>
-                        </div>
-                        {finding.comment && (
-                          <p className="text-xs text-slate-700 dark:text-slate-300 italic">
-                            &ldquo;{finding.comment}&rdquo;
-                          </p>
                         )}
-                        {finding.photos && finding.photos.length > 0 && (
-                          <div className="flex items-center gap-2 pt-1 overflow-x-auto">
-                            {finding.photos.map((url, pIdx) => (
-                              <button
-                                key={url}
-                                type="button"
-                                onClick={() => {
-                                  setViewerImages(finding.photos)
-                                  setViewerIndex(pIdx)
-                                  setViewerOpen(true)
-                                }}
-                                aria-label={t('inspections.form.dynamic.preview_media')}
-                                className="shrink-0 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 hover:opacity-90 cursor-pointer"
-                              >
-                                <img
-                                  src={url}
-                                  alt={finding.label}
-                                  className="w-12 h-12 object-cover"
-                                  referrerPolicy="no-referrer"
-                                />
-                              </button>
-                            ))}
-                          </div>
+                        {lastFindings?.findings && lastFindings.findings.length > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-[11px] font-semibold tabular-nums">
+                            {t('inspections.form.nav.findings_count').replace('{n}', String(lastFindings.findings.length))}
+                          </span>
                         )}
                       </div>
-                    ))}
-                  </div>
-                )}
-
-                {lastFindings.lastInspection?.observaciones && (
-                  <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-2.5 border border-slate-200 dark:border-slate-700">
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      {t('inspections.form.final_notes.title')}:{' '}
-                    </span>
-                    {lastFindings.lastInspection.observaciones}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* INSPECTOR SELFIE EVIDENCE CARD (Clean SM TEG + Single Compression + Inline Error) */}
-        <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xs">
-          <div className="flex flex-col sm:flex-row items-center gap-5">
-            <div className="shrink-0">
-              {inspectorPhoto ? (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setViewerImages([inspectorPhoto])
-                      setViewerIndex(0)
-                      setViewerOpen(true)
-                    }}
-                    aria-label={t('inspections.form.dynamic.preview_media')}
-                    className="block rounded-2xl overflow-hidden border-2 border-emerald-500 shadow-sm cursor-pointer"
-                  >
-                    <img
-                      src={inspectorPhoto}
-                      alt={t('inspections.form.evidence.title')}
-                      className="w-28 h-28 sm:w-32 sm:h-32 object-cover"
-                      referrerPolicy="no-referrer"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInspectorPhoto(null)}
-                    aria-label={t('inspections.form.dynamic.remove_media')}
-                    className="absolute -top-2 -right-2 w-8 h-8 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-sm border-2 border-white dark:border-slate-900 cursor-pointer"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              ) : (
-                <label
-                  className={`cursor-pointer w-28 h-28 sm:w-32 sm:h-32 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-red-400 dark:hover:border-red-700 hover:bg-red-50/40 dark:hover:bg-red-950/20 flex flex-col items-center justify-center gap-1.5 transition-colors ${
-                    uploadingSelfie ? 'opacity-60 pointer-events-none' : ''
-                  }`}
-                >
-                  {uploadingSelfie ? (
-                    <>
-                      <Loader2 size={22} className="text-red-600 animate-spin" />
-                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                        {t('inspections.form.evidence.uploading')}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 flex items-center justify-center">
-                        <Camera size={20} />
-                      </div>
-                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200 text-center px-2">
-                        {t('inspections.form.evidence.take_selfie')}
-                      </span>
-                    </>
-                  )}
-                  <input
-                    ref={selfieInputRef}
-                    type="file"
-                    accept="image/*"
-                    capture="user"
-                    className="hidden"
-                    onChange={handleInspectorPhotoUpload}
-                    disabled={uploadingSelfie}
-                  />
-                </label>
-              )}
-            </div>
-
-            <div className="flex-1 text-center sm:text-left space-y-1.5">
-              <div className="flex items-center justify-center sm:justify-start gap-2">
-                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  {t('inspections.form.evidence.title')}
-                </h3>
-                {inspectorPhoto ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold">
-                    <Check size={12} strokeWidth={3} /> OK
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-[11px] font-semibold">
-                    {t('inspections.form.evidence.mandatory')}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {t('inspections.form.evidence.subtitle')}
-              </p>
-
-              {selfieError && (
-                <div className="mt-2 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300">
-                  <AlertCircle size={14} className="shrink-0" />
-                  <span>{selfieError}</span>
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* INSPECTION SECTIONS & QUESTIONS */}
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {sections.map((section: any, idx: number) => {
-            const secQuestions: any[] = section.questions || []
-            const visibleQuestions = secQuestions.filter((q: any) => {
-              if (filterMode === 'pending') return !validationMap.get(q.id)?.complete
-              if (filterMode === 'failed') return isQuestionFinding(q, answers, questionComments)
-              return true
-            })
-
-            if (filterMode !== 'all' && visibleQuestions.length === 0) {
-              return null
-            }
-
-            const secScore = scores.sectionScores[section.title] ?? null
-            const secScoreStyle = getInspectionScoreStyles(secScore)
-            const secDoneCount = secQuestions.filter((q: any) => validationMap.get(q.id)?.complete).length
-
-            return (
-              <section
-                key={section.id}
-                ref={el => {
-                  sectionElementsRef.current[section.id] = el
-                }}
-                className="scroll-mt-36 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden"
-              >
-                {/* Clean SM TEG Section Header (NEVER bg-slate-900 in light mode!) */}
-                <div className="px-4 sm:px-5 py-3.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="shrink-0 w-8 h-8 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60 flex items-center justify-center font-bold text-sm tabular-nums">
-                      {idx + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
-                        {section.title}
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        {secDoneCount}/{secQuestions.length}
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {loadingLastFindings
+                          ? t('inspections.form.last_findings.loading')
+                          : lastFindings?.lastInspection
+                            ? t('inspections.form.last_findings.last_visit_meta')
+                                .replace(
+                                  '{date}',
+                                  formatInspectionDate(lastFindings.lastInspection.inspectionDate, lang)
+                                )
+                                .replace(
+                                  '{score}',
+                                  String(lastFindings.lastInspection.overallScore ?? 'N/A')
+                                )
+                            : t('inspections.form.last_findings.subtitle')}
                       </p>
                     </div>
                   </div>
 
-                  <span
-                    className={`shrink-0 px-2.5 py-1 rounded-lg border text-xs font-bold tabular-nums ${secScoreStyle.badgeClass}`}
-                  >
-                    {secScore !== null ? `${secScore}%` : t('inspections.form.dynamic.na')}
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                    <span className="hidden sm:inline">
+                      {showLastFindings
+                        ? t('inspections.form.last_findings.toggle_hide')
+                        : t('inspections.form.last_findings.toggle_show')}
+                    </span>
+                    {showLastFindings ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                   </span>
-                </div>
+                </button>
 
-                <div className="p-3 sm:p-5 space-y-3.5">
-                  {visibleQuestions.map((question: any) => {
-                    const originalIdx = secQuestions.findIndex((item: any) => item.id === question.id)
-                    const isHighlightedMissing = highlightedMissingIds.has(question.id)
-                    const vState = validationMap.get(question.id)
-                    const effectiveReq = photoReqMap.get(question.id)
-                    const effectiveRequiredPhoto = enforceThreeLayerPolicy
-                      ? Boolean(effectiveReq?.required)
-                      : Boolean(question.required_photo || effectiveReq?.reason === 'always')
-                    const autoNA =
-                      isDriveThruQuestionAutoNA(question, hasDriveThru) && isAnswerNA(answers[question.id])
-
-                    return (
-                      <div
-                        key={question.id}
-                        ref={el => {
-                          questionElementsRef.current[question.id] = el
-                        }}
-                        className={`rounded-2xl transition-all ${
-                          isHighlightedMissing
-                            ? 'ring-2 ring-red-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 animate-pulse'
-                            : ''
-                        }`}
-                      >
-                        <DynamicQuestion
-                          question={{ ...question, required_photo: effectiveRequiredPhoto }}
-                          index={originalIdx >= 0 ? originalIdx : 0}
-                          value={answers[question.id]}
-                          photos={questionPhotos[question.id] || []}
-                          onChange={val => handleAnswer(question.id, val)}
-                          onPhotosChange={urls => handlePhotosChange(question.id, urls)}
-                          comment={questionComments[question.id] || ''}
-                          onCommentChange={val => handleCommentChange(question.id, val)}
-                          allowNA={true}
-                          photoReason={effectiveReq?.reason}
-                          isSurprisePhoto={Boolean(effectiveReq?.isSurpriseToday)}
-                          isAutoNA={autoNA}
-                          commentRequired={enforceThreeLayerPolicy && Boolean(effectiveReq?.commentRequiredOnFinding)}
-                        />
-                        {isHighlightedMissing && vState && (
-                          <div className="mt-1.5 px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-1.5">
-                            <AlertCircle size={13} />
-                            <span>
-                              {vState.missingPhoto && !vState.missingAnswer
-                                ? t('inspections.form.dynamic.photo_required')
-                                : vState.missingComment && !vState.missingAnswer
-                                  ? t('inspections.photo_policy.comment_required')
-                                  : t('inspections.form.dynamic.no_answer')}
-                            </span>
-                          </div>
-                        )}
+                {showLastFindings && !loadingLastFindings && lastFindings?.hasPrevious && (
+                  <div className="px-4 sm:px-5 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                    {lastFindings.findings.length === 0 ? (
+                      <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 py-2">
+                        <CheckCircle2 size={15} className="shrink-0" />
+                        <span>{t('inspections.form.last_findings.none')}</span>
                       </div>
-                    )
-                  })}
-                </div>
-              </section>
-            )
-          })}
+                    ) : (
+                      <div className="space-y-2 pt-2">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {t('inspections.form.last_findings.subtitle')}
+                        </p>
+                        {lastFindings.findings.map((finding, idx) => (
+                          <div
+                            key={`${finding.section}-${idx}`}
+                            className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 space-y-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 block">
+                                  {finding.section}
+                                </span>
+                                <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+                                  {finding.label}
+                                </p>
+                              </div>
+                              <span
+                                className={`shrink-0 px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                                  finding.severity === 'fail'
+                                    ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
+                                    : finding.severity === 'partial'
+                                      ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                }`}
+                              >
+                                {finding.severity === 'fail'
+                                  ? t('inspections.form.dynamic.does_not_comply')
+                                  : finding.severity === 'partial'
+                                    ? t('inspections.form.dynamic.partial')
+                                    : `${finding.score ?? '—'}%`}
+                              </span>
+                            </div>
+                            {finding.comment && (
+                              <p className="text-xs text-slate-700 dark:text-slate-300 italic break-words">
+                                &ldquo;{finding.comment}&rdquo;
+                              </p>
+                            )}
+                            {finding.photos && finding.photos.length > 0 && (
+                              <div className="flex items-center gap-2 pt-1 overflow-x-auto">
+                                {finding.photos.map((url, pIdx) => (
+                                  <button
+                                    key={url}
+                                    type="button"
+                                    onClick={() => {
+                                      setViewerImages(finding.photos)
+                                      setViewerIndex(pIdx)
+                                      setViewerOpen(true)
+                                    }}
+                                    aria-label={t('inspections.form.dynamic.preview_media')}
+                                    className="shrink-0 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 hover:opacity-90 cursor-pointer"
+                                  >
+                                    <img
+                                      src={url}
+                                      alt={finding.label}
+                                      className="w-12 h-12 object-cover"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
-          {filterMode !== 'all' &&
-            sections.every((sec: any) => {
-              const secQs = sec.questions || []
-              return (
-                secQs.filter((q: any) =>
-                  filterMode === 'pending'
-                    ? !validationMap.get(q.id)?.complete
-                    : isQuestionFinding(q, answers, questionComments)
-                ).length === 0
-              )
-            }) && (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center space-y-3">
-                <CheckCircle2 size={28} className="mx-auto text-emerald-600 dark:text-emerald-400" />
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                  {filterMode === 'failed'
-                    ? t('inspections.form.nav.all_clear')
-                    : t('inspections.form.nav.answered_of')
-                        .replace('{answered}', String(completionStatus.answered))
-                        .replace('{total}', String(completionStatus.total))}
+                    {lastFindings.lastInspection?.observaciones && (
+                      <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-2.5 border border-slate-200 dark:border-slate-700">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {t('inspections.form.final_notes.title')}:{' '}
+                        </span>
+                        {lastFindings.lastInspection.observaciones}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* CARD 3: Inspector Arrival Selfie (clean centered mobile card with flex-wrap & w-9 h-9 delete) */}
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs">
+              <div className="flex flex-col sm:flex-row items-center gap-4">
+                <div className="shrink-0">
+                  {inspectorPhoto ? (
+                    <div className="relative pt-1 pr-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewerImages([inspectorPhoto])
+                          setViewerIndex(0)
+                          setViewerOpen(true)
+                        }}
+                        aria-label={t('inspections.form.dynamic.preview_media')}
+                        className="block rounded-2xl overflow-hidden border-2 border-emerald-500 shadow-sm cursor-pointer"
+                      >
+                        <img
+                          src={inspectorPhoto}
+                          alt={t('inspections.form.evidence.title')}
+                          className="w-28 h-28 sm:w-32 sm:h-32 object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInspectorPhoto(null)}
+                        aria-label={t('inspections.form.dynamic.remove_media')}
+                        className="absolute -top-1 -right-1 w-9 h-9 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-sm border-2 border-white dark:border-slate-900 cursor-pointer"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ) : (
+                    <label
+                      className={`cursor-pointer w-32 h-32 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-red-400 dark:hover:border-red-700 hover:bg-red-50/40 dark:hover:bg-red-950/20 flex flex-col items-center justify-center gap-2 transition-colors ${
+                        uploadingSelfie ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      {uploadingSelfie ? (
+                        <>
+                          <Loader2 size={24} className="text-red-600 animate-spin" />
+                          <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                            {t('inspections.form.evidence.uploading')}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <div className="w-11 h-11 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 flex items-center justify-center">
+                            <Camera size={22} />
+                          </div>
+                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200 text-center px-2">
+                            {t('inspections.form.evidence.take_selfie')}
+                          </span>
+                        </>
+                      )}
+                      <input
+                        ref={selfieInputRef}
+                        type="file"
+                        accept="image/*"
+                        capture="user"
+                        className="hidden"
+                        onChange={handleInspectorPhotoUpload}
+                        disabled={uploadingSelfie}
+                      />
+                    </label>
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0 text-center sm:text-left space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                      {t('inspections.form.evidence.title')}
+                    </h3>
+                    {inspectorPhoto ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold">
+                        <Check size={12} strokeWidth={3} /> OK
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-[11px] font-semibold">
+                        {t('inspections.form.evidence.mandatory')}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {t('inspections.form.evidence.subtitle')}
+                  </p>
+
+                  {selfieError && (
+                    <div className="mt-2 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300">
+                      <AlertCircle size={14} className="shrink-0" />
+                      <span>{selfieError}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* Primary CTA to launch Step 2 (NEVER dump 44 questions before clicking Start!) */}
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                disabled={!formData.store_id}
+                onClick={() => {
+                  if (!formData.store_id) {
+                    setFormError(t('inspections.form.alerts.select_store'))
+                    return
+                  }
+                  setFormError(null)
+                  goToStep('audit')
+                }}
+                className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-red-600 hover:bg-red-700 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-500 dark:disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+              >
+                <span>
+                  {t('inspections.wizard.start_btn')}
+                  {sections.length > 0 ? ` (${sections.length})` : ''}
+                </span>
+                <ArrowRight size={18} />
+              </button>
+
+              {formData.store_id && !inspectorPhoto && (
+                <p className="text-center text-xs text-amber-700 dark:text-amber-300 font-medium">
+                  {t('inspections.form.evidence.mandatory')} · {t('inspections.form.evidence.take_selfie')}
                 </p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ==================================================================== */}
+      {/* PASO 2: AUDIT ("Recorrido por Secciones") — Ultra-compact sticky bar */}
+      {/* ==================================================================== */}
+      {step === 'audit' && (
+        <>
+          <header className="sticky top-14 lg:top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-2xs">
+            <div className="max-w-4xl mx-auto px-2.5 sm:px-5 py-1.5 space-y-1.5">
+              {/* Row 1 (~42px): Visit Info back | Store | Progress · Photos · Score (ALL visible on 360px!) */}
+              <div className="flex items-center justify-between gap-1.5 min-h-[40px]">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => goToStep('setup')}
+                    aria-label={t('inspections.wizard.visit_info_btn')}
+                    title={t('inspections.wizard.visit_info_btn')}
+                    className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft size={16} className="shrink-0" />
+                    <span className="hidden sm:inline">{t('inspections.wizard.visit_info_btn')}</span>
+                  </button>
+
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1 text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                      <Store size={13} className="shrink-0 text-red-600 dark:text-red-400" />
+                      <span className="truncate">
+                        {selectedStoreLabel || t('inspections.form.fields.select_placeholder')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Compact KPI Pills — ALL visible on 360px! */}
+                <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => goToStep('finish')}
+                    title={t('inspections.wizard.go_to_finish')}
+                    className="min-h-[34px] px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums cursor-pointer hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                  >
+                    {completionStatus.answered}/{completionStatus.total}
+                  </button>
+
+                  {mode === 'create' && formData.store_id && photoSummary.totalRequired > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (photoSummary.firstMissingPhotoId) {
+                          setHighlightedMissingIds(new Set([photoSummary.firstMissingPhotoId]))
+                          scrollToQuestion(photoSummary.firstMissingPhotoId)
+                        }
+                      }}
+                      title={t('inspections.photo_policy.summary_bar')
+                        .replace('{done}', String(photoSummary.totalDone))
+                        .replace('{total}', String(photoSummary.totalRequired))}
+                      className={`min-h-[34px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] sm:text-xs font-bold tabular-nums cursor-pointer ${
+                        photoSummary.totalDone >= photoSummary.totalRequired
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                      }`}
+                    >
+                      <Camera size={12} className="shrink-0 text-red-600 dark:text-red-400" />
+                      <span>
+                        {photoSummary.totalDone}/{photoSummary.totalRequired}
+                      </span>
+                    </button>
+                  )}
+
+                  <div
+                    className={`min-h-[34px] inline-flex items-center px-2 sm:px-2.5 py-1 rounded-lg border font-bold text-xs sm:text-sm tabular-nums ${scoreStyles.badgeClass}`}
+                    title={t('inspections.review.score')}
+                  >
+                    {scores.overallScore !== null ? `${scores.overallScore}%` : t('inspections.form.dynamic.na')}
+                  </div>
+                </div>
+              </div>
+
+              {/* Row 2 (~38px): Scrollable 8 Section Chips + Section/All Toggle + Findings Filter */}
+              {sections.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 overflow-x-auto flex-1 min-w-0 no-scrollbar">
+                    {sections.map((sec: any, idx: number) => {
+                      const secQs = sec.questions || []
+                      const secDone = secQs.filter((q: any) => validationMap.get(q.id)?.complete).length
+                      const secHasFindings = secQs.some((q: any) => isQuestionFinding(q, answers, questionComments))
+                      const isComplete = secQs.length > 0 && secDone === secQs.length
+                      const isSelected = filterMode === 'all' && activeSectionId === sec.id
+
+                      return (
+                        <button
+                          key={sec.id}
+                          type="button"
+                          onClick={() => scrollToSection(sec.id)}
+                          className={`shrink-0 min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-red-600 border-red-600 text-white shadow-2xs'
+                              : isComplete
+                                ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/60 text-emerald-800 dark:text-emerald-300'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="tabular-nums opacity-80">{idx + 1}.</span>
+                          <span className="max-w-[96px] sm:max-w-[130px] truncate">{sec.title}</span>
+                          <span className="tabular-nums text-[11px] opacity-85">
+                            {secDone}/{secQs.length}
+                          </span>
+                          {secHasFindings ? (
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isSelected ? 'bg-amber-300' : 'bg-amber-500'
+                              }`}
+                            />
+                          ) : isComplete ? (
+                            <Check
+                              size={12}
+                              strokeWidth={3}
+                              className={`shrink-0 ${
+                                isSelected ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            />
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Compact Toggle (By Section / View All) + Findings Filter */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFilterMode('all')
+                        setAuditViewMode(prev => (prev === 'section' ? 'all' : 'section'))
+                      }}
+                      title={
+                        auditViewMode === 'section'
+                          ? t('inspections.wizard.view_all_sections')
+                          : t('inspections.wizard.section_mode')
+                      }
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {auditViewMode === 'section' ? (
+                        <>
+                          <LayoutList size={13} className="shrink-0 text-slate-500 dark:text-slate-400" />
+                          <span className="hidden sm:inline">{t('inspections.wizard.view_all_sections')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Layers size={13} className="shrink-0 text-red-600 dark:text-red-400" />
+                          <span className="hidden sm:inline">{t('inspections.wizard.section_mode')}</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode(prev => (prev === 'failed' ? 'all' : 'failed'))}
+                      title={t('inspections.form.nav.filter_failed')}
+                      className={`min-h-[36px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold tabular-nums cursor-pointer transition-colors ${
+                        filterMode === 'failed'
+                          ? 'bg-amber-500 border-amber-500 text-white'
+                          : scores.findingsCount > 0
+                            ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                            : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <AlertCircle size={13} className="shrink-0" />
+                      <span>{scores.findingsCount}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Flush Slim Progress Bar */}
+            <div className="h-[3px] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  completionStatus.percent >= 95 ? 'bg-emerald-600' : 'bg-red-600'
+                }`}
+                style={{ width: `${completionStatus.percent}%` }}
+              />
+            </div>
+          </header>
+
+          {/* AUDIT BODY (1 active section by default, or all sections / filtered findings) */}
+          <div className="max-w-4xl mx-auto px-2.5 sm:px-5 pt-3.5 space-y-4">
+            {renderInlineBanners()}
+
+            {filterMode !== 'all' && (
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertCircle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    {filterMode === 'failed'
+                      ? `${t('inspections.form.nav.filter_failed')} (${scores.findingsCount})`
+                      : `${t('inspections.form.nav.filter_pending')} (${missingQuestions.length})`}
+                  </span>
+                </span>
                 <button
                   type="button"
                   onClick={() => setFilterMode('all')}
-                  className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 text-xs font-bold cursor-pointer"
                 >
                   {t('inspections.form.nav.filter_all')}
                 </button>
               </div>
             )}
 
-          {/* FINAL OBSERVATIONS CARD */}
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xs space-y-3">
-            <label
-              htmlFor="inspection-final-notes"
-              className="block text-sm font-bold text-slate-900 dark:text-white"
-            >
-              {t('inspections.form.final_notes.title')}
-            </label>
-            <textarea
-              id="inspection-final-notes"
-              value={formData.observaciones}
-              onChange={e => setFormData(prev => ({ ...prev, observaciones: e.target.value }))}
-              rows={4}
-              placeholder={t('inspections.form.final_notes.placeholder')}
-              className="w-full p-3.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-base sm:text-sm font-medium outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 resize-y"
-            />
-          </section>
+            <div className="space-y-4">
+              {sectionsToRender.map(({ section, idx }) => {
+                const secQuestions: any[] = section.questions || []
+                const visibleQuestions = secQuestions.filter((q: any) => {
+                  if (filterMode === 'pending') return !validationMap.get(q.id)?.complete
+                  if (filterMode === 'failed') return isQuestionFinding(q, answers, questionComments)
+                  return true
+                })
 
-          {/* GPS VALIDATION & SUBMISSION PANEL (Inline clean summary + status) */}
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xs space-y-4">
-            {/* Auto-approval / Action Required transparent hint (Regla #3 de Carlos) */}
-            {mode === 'create' && (
-              <div
-                className={`rounded-xl px-3.5 py-2.5 border text-xs font-medium flex items-center gap-2 ${
-                  willAutoApprove
-                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-                    : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                }`}
-              >
-                {willAutoApprove ? (
-                  <>
-                    <CheckCircle2 size={15} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    <span>{t('inspections.form.actions.auto_approve_hint')}</span>
-                  </>
+                if (filterMode !== 'all' && visibleQuestions.length === 0) {
+                  return null
+                }
+
+                const secScore = scores.sectionScores[section.title] ?? null
+                const secScoreStyle = getInspectionScoreStyles(secScore)
+                const secDoneCount = secQuestions.filter((q: any) => validationMap.get(q.id)?.complete).length
+
+                return (
+                  <section
+                    key={section.id}
+                    ref={el => {
+                      sectionElementsRef.current[section.id] = el
+                    }}
+                    className="scroll-mt-40 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden"
+                  >
+                    {/* Clean SM TEG Section Header */}
+                    <div className="px-3.5 sm:px-5 py-3 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60 flex items-center justify-center font-bold text-xs sm:text-sm tabular-nums">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
+                            {section.title}
+                          </h3>
+                          <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                            {secDoneCount}/{secQuestions.length} · {idx + 1}/{sections.length}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`shrink-0 px-2.5 py-1 rounded-lg border text-xs font-bold tabular-nums ${secScoreStyle.badgeClass}`}
+                      >
+                        {secScore !== null ? `${secScore}%` : t('inspections.form.dynamic.na')}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 sm:p-4 space-y-3">
+                      {visibleQuestions.map((question: any) => {
+                        const originalIdx = secQuestions.findIndex((item: any) => item.id === question.id)
+                        const isHighlightedMissing = highlightedMissingIds.has(question.id)
+                        const vState = validationMap.get(question.id)
+                        const effectiveReq = photoReqMap.get(question.id)
+                        const effectiveRequiredPhoto = enforceThreeLayerPolicy
+                          ? Boolean(effectiveReq?.required)
+                          : Boolean(question.required_photo || effectiveReq?.reason === 'always')
+                        const autoNA =
+                          isDriveThruQuestionAutoNA(question, hasDriveThru) && isAnswerNA(answers[question.id])
+
+                        return (
+                          <div
+                            key={question.id}
+                            ref={el => {
+                              questionElementsRef.current[question.id] = el
+                            }}
+                            className={`scroll-mt-40 rounded-2xl transition-all ${
+                              isHighlightedMissing
+                                ? 'ring-2 ring-red-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 animate-pulse'
+                                : ''
+                            }`}
+                          >
+                            <DynamicQuestion
+                              question={{ ...question, required_photo: effectiveRequiredPhoto }}
+                              index={originalIdx >= 0 ? originalIdx : 0}
+                              value={answers[question.id]}
+                              photos={questionPhotos[question.id] || []}
+                              onChange={val => handleAnswer(question.id, val)}
+                              onPhotosChange={urls => handlePhotosChange(question.id, urls)}
+                              comment={questionComments[question.id] || ''}
+                              onCommentChange={val => handleCommentChange(question.id, val)}
+                              allowNA={true}
+                              photoReason={effectiveReq?.reason}
+                              isSurprisePhoto={Boolean(effectiveReq?.isSurpriseToday)}
+                              isAutoNA={autoNA}
+                              commentRequired={enforceThreeLayerPolicy && Boolean(effectiveReq?.commentRequiredOnFinding)}
+                            />
+                            {isHighlightedMissing && vState && (
+                              <div className="mt-1.5 px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-1.5">
+                                <AlertCircle size={13} className="shrink-0" />
+                                <span>
+                                  {vState.missingPhoto && !vState.missingAnswer
+                                    ? t('inspections.form.dynamic.photo_required')
+                                    : vState.missingComment && !vState.missingAnswer
+                                      ? t('inspections.photo_policy.comment_required')
+                                      : t('inspections.form.dynamic.no_answer')}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </section>
+                )
+              })}
+
+              {filterMode !== 'all' &&
+                sections.every((sec: any) => {
+                  const secQs = sec.questions || []
+                  return (
+                    secQs.filter((q: any) =>
+                      filterMode === 'pending'
+                        ? !validationMap.get(q.id)?.complete
+                        : isQuestionFinding(q, answers, questionComments)
+                    ).length === 0
+                  )
+                }) && (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center space-y-3">
+                    <CheckCircle2 size={28} className="mx-auto text-emerald-600 dark:text-emerald-400" />
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      {filterMode === 'failed'
+                        ? t('inspections.form.nav.all_clear')
+                        : t('inspections.form.nav.answered_of')
+                            .replace('{answered}', String(completionStatus.answered))
+                            .replace('{total}', String(completionStatus.total))}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode('all')}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {t('inspections.form.nav.filter_all')}
+                    </button>
+                  </div>
+                )}
+
+              {/* Clean Section Footer Navigation Bar */}
+              {filterMode === 'all' && sections.length > 0 && (
+                auditViewMode === 'section' ? (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeSectionIndex > 0) {
+                            const prevSec = sections[activeSectionIndex - 1]
+                            if (prevSec) scrollToSection(prevSec.id)
+                          } else {
+                            goToStep('setup')
+                          }
+                        }}
+                        className="min-h-[48px] px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <ChevronLeft size={16} className="shrink-0" />
+                        <span className="truncate">
+                          {activeSectionIndex > 0
+                            ? t('inspections.wizard.prev_section')
+                            : t('inspections.wizard.visit_info_btn')}
+                        </span>
+                      </button>
+
+                      {activeSectionIndex < sections.length - 1 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextSec = sections[activeSectionIndex + 1]
+                            if (nextSec) scrollToSection(nextSec.id)
+                          }}
+                          className="min-h-[48px] px-3 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                        >
+                          <span className="truncate">
+                            {t('inspections.wizard.next_section')} ({activeSectionIndex + 2}/{sections.length})
+                          </span>
+                          <ChevronRight size={16} className="shrink-0" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => goToStep('finish')}
+                          className="min-h-[48px] px-3 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                        >
+                          <span className="truncate">{t('inspections.wizard.go_to_finish')}</span>
+                          <ArrowRight size={16} className="shrink-0" />
+                        </button>
+                      )}
+                    </div>
+
+                    {activeSectionIndex < sections.length - 1 && (
+                      <button
+                        type="button"
+                        onClick={() => goToStep('finish')}
+                        className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <MapPin size={14} className="text-red-600 dark:text-red-400 shrink-0" />
+                        <span>
+                          {t('inspections.wizard.go_to_finish')} ({completionStatus.percent}%)
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 ) : (
-                  <>
-                    <AlertCircle size={15} className="shrink-0 text-amber-600 dark:text-amber-400" />
-                    <span>
-                      {t('inspections.form.nav.findings_count').replace('{n}', String(scores.findingsCount))} ·{' '}
-                      {t('inspections.correction.status_action_required')}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => goToStep('finish')}
+                      className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+                    >
+                      <span>{t('inspections.wizard.go_to_finish')}</span>
+                      <ArrowRight size={18} />
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ==================================================================== */}
+      {/* PASO 3: FINISH ("Cierre, GPS y Envío") — Summary + Notes + GPS + Send */}
+      {/* ==================================================================== */}
+      {step === 'finish' && (
+        <>
+          <header className="sticky top-14 lg:top-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-2xs">
+            <div className="max-w-3xl mx-auto h-full px-3 sm:px-5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => goToStep('audit')}
+                  aria-label={t('inspections.wizard.prev_section')}
+                  className="min-w-[44px] min-h-[44px] shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                      {t('inspections.wizard.finish_step_title')}
+                    </h1>
+                    <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                      3/3
                     </span>
-                  </>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums">
+                  {completionStatus.answered}/{completionStatus.total}
+                </span>
+                <div
+                  className={`px-2.5 py-1 rounded-lg border font-bold text-xs sm:text-sm tabular-nums ${scoreStyles.badgeClass}`}
+                >
+                  {scores.overallScore !== null ? `${scores.overallScore}%` : t('inspections.form.dynamic.na')}
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <form onSubmit={handleSubmit} className="max-w-3xl mx-auto px-3 sm:px-5 pt-4 space-y-4">
+            {renderInlineBanners()}
+
+            {/* SUMMARY CARD: Score + 8 Sections Grid + Photos + Selfie + Missing Items Jump List */}
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                    <Store size={15} className="shrink-0 text-red-600 dark:text-red-400" />
+                    <span className="truncate">{selectedStoreLabel || t('inspections.form.fields.select_placeholder')}</span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                    {formatInspectionDate(formData.inspection_date, lang)} · {formData.shift} ·{' '}
+                    {t('inspections.form.nav.answered_of')
+                      .replace('{answered}', String(completionStatus.answered))
+                      .replace('{total}', String(completionStatus.total))}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => goToStep('setup')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {t('inspections.wizard.visit_info_btn')}
+                </button>
+              </div>
+
+              {/* Quick Status Pills */}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-bold tabular-nums ${scoreStyles.badgeClass}`}>
+                  {t('inspections.review.score')}:{' '}
+                  {scores.overallScore !== null ? `${scores.overallScore}%` : t('inspections.form.dynamic.na')}
+                </span>
+
+                {scores.findingsCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-semibold tabular-nums">
+                    <AlertCircle size={13} className="shrink-0" />
+                    {t('inspections.form.nav.findings_count').replace('{n}', String(scores.findingsCount))}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-semibold">
+                    <CheckCircle2 size={13} className="shrink-0" />
+                    {t('inspections.form.nav.all_clear')}
+                  </span>
+                )}
+
+                {mode === 'create' && photoSummary.totalRequired > 0 && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold tabular-nums ${
+                      photoSummary.totalDone >= photoSummary.totalRequired
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    <Camera size={13} className="shrink-0" />
+                    {t('inspections.photo_policy.summary_bar')
+                      .replace('{done}', String(photoSummary.totalDone))
+                      .replace('{total}', String(photoSummary.totalRequired))}
+                  </span>
                 )}
               </div>
-            )}
 
-            {/* GPS Status Banner */}
-            {isAdminEditExempt ? (
-              <div className="rounded-xl px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-                <ShieldCheck size={16} className="shrink-0" />
-                <span>{t('inspections.form.gps.admin_edit_exempt')}</span>
+              {/* Missing Selfie Guard with direct 1-tap camera upload */}
+              {!inspectorPhoto && (
+                <div className="rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-800 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-red-800 dark:text-red-300">
+                    <Camera size={15} className="shrink-0" />
+                    <span>{t('inspections.form.evidence.missing')}</span>
+                  </div>
+                  <label className="min-h-[40px] px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                    {uploadingSelfie ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
+                    <span>{t('inspections.form.evidence.take_selfie')}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="user"
+                      className="hidden"
+                      onChange={handleInspectorPhotoUpload}
+                      disabled={uploadingSelfie}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {/* 8-Section Clickable Breakdown Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {sections.map((sec: any, idx: number) => {
+                  const secQs = sec.questions || []
+                  const secDone = secQs.filter((q: any) => validationMap.get(q.id)?.complete).length
+                  const secScore = scores.sectionScores[sec.title] ?? null
+                  const secStyle = getInspectionScoreStyles(secScore)
+                  const isComplete = secQs.length > 0 && secDone === secQs.length
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      onClick={() => scrollToSection(sec.id)}
+                      className="text-left rounded-xl p-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 hover:border-red-300 dark:hover:border-red-700 transition-colors cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                          {idx + 1}. {secDone}/{secQs.length}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md border text-[11px] font-bold tabular-nums ${secStyle.badgeClass}`}
+                        >
+                          {secScore !== null ? `${secScore}%` : t('inspections.form.dynamic.na')}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                        {sec.title}
+                      </p>
+                      {!isComplete && (
+                        <span className="inline-block text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          {secQs.length - secDone} {t('inspections.form.nav.filter_pending').toLowerCase()}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
               </div>
-            ) : locationValidated && gpsCoords ? (
-              <div className="rounded-xl px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <MapPin size={15} className="shrink-0" />
-                  <span>
-                    {t('inspections.form.gps.verified_badge')} ({gpsCoords.distanceMeters} m
-                    {gpsCoords.accuracy !== null ? ` · ±${Math.round(gpsCoords.accuracy)} m` : ''})
+
+              {/* Clickable Missing Questions / Photos / Comments Jump List */}
+              {missingQuestions.length > 0 && (
+                <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                      <AlertCircle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {t('inspections.form.nav.filter_pending')} ({missingQuestions.length})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={jumpToNextPending}
+                      className="text-xs font-bold text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                    >
+                      {t('inspections.form.nav.jump_next_pending')}
+                    </button>
+                  </div>
+                  <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                    {missingQuestions.map((q: any) => {
+                      const vState = validationMap.get(q.id)
+                      const ownerSec = sections.find((s: any) => (s.questions || []).some((item: any) => item.id === q.id))
+                      const reasonLabel =
+                        vState?.missingPhoto && !vState?.missingAnswer
+                          ? t('inspections.form.dynamic.photo_required')
+                          : vState?.missingComment && !vState?.missingAnswer
+                            ? t('inspections.photo_policy.comment_required')
+                            : t('inspections.form.dynamic.no_answer')
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => {
+                            setHighlightedMissingIds(new Set([q.id]))
+                            scrollToQuestion(q.id)
+                          }}
+                          className="w-full min-h-[44px] text-left px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/70 hover:border-red-400 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                        >
+                          <div className="min-w-0">
+                            {ownerSec && (
+                              <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 truncate">
+                                {ownerSec.title}
+                              </span>
+                            )}
+                            <span className="block text-xs font-semibold text-slate-900 dark:text-white truncate">
+                              {q.text}
+                            </span>
+                            <span className="block text-[11px] font-semibold text-red-600 dark:text-red-400">
+                              {reasonLabel}
+                            </span>
+                          </div>
+                          <ChevronRight size={15} className="shrink-0 text-slate-400" />
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* FINAL OBSERVATIONS CARD (text-base sm:text-sm -> ZERO iOS auto-zoom!) */}
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-2.5">
+              <label
+                htmlFor="inspection-final-notes"
+                className="block text-sm font-bold text-slate-900 dark:text-white"
+              >
+                {t('inspections.form.final_notes.title')}
+              </label>
+              <textarea
+                id="inspection-final-notes"
+                value={formData.observaciones}
+                onChange={e => setFormData(prev => ({ ...prev, observaciones: e.target.value }))}
+                rows={4}
+                placeholder={t('inspections.form.final_notes.placeholder')}
+                className="w-full p-3.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-base sm:text-sm font-medium outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 resize-y"
+              />
+            </section>
+
+            {/* GPS VALIDATION & SUBMISSION PANEL (Regla #2a >= 95% <= 100m sin bypass; Regla #2b Admin exento; Regla #3) */}
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-3.5">
+              {mode === 'create' && (
+                <div
+                  className={`rounded-xl px-3.5 py-2.5 border text-xs font-medium flex items-center gap-2 ${
+                    willAutoApprove
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  {willAutoApprove ? (
+                    <>
+                      <CheckCircle2 size={15} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>{t('inspections.form.actions.auto_approve_hint')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle size={15} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {t('inspections.form.nav.findings_count').replace('{n}', String(scores.findingsCount))} ·{' '}
+                        {t('inspections.correction.status_action_required')}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* GPS Status Banner */}
+              {isAdminEditExempt ? (
+                <div className="rounded-xl px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                  <ShieldCheck size={16} className="shrink-0" />
+                  <span>{t('inspections.form.gps.admin_edit_exempt')}</span>
+                </div>
+              ) : locationValidated && gpsCoords ? (
+                <div className="rounded-xl px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MapPin size={15} className="shrink-0" />
+                    <span className="break-words">
+                      {t('inspections.form.gps.verified_badge')} ({gpsCoords.distanceMeters} m
+                      {gpsCoords.accuracy !== null ? ` · ±${Math.round(gpsCoords.accuracy)} m` : ''})
+                    </span>
+                  </div>
+                  <Check size={15} strokeWidth={3} className="shrink-0" />
+                </div>
+              ) : (
+                <div className="rounded-xl px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                  <MapPin size={15} className="shrink-0 text-red-600 dark:text-red-400" />
+                  <span>{t('inspections.form.gps.required_hint')}</span>
+                </div>
+              )}
+
+              {/* Inline GPS Error + Step-by-Step iOS/Android Instructions (ZERO window.alert!) */}
+              {gpsError && (
+                <div className="rounded-xl p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 space-y-2 text-xs text-red-800 dark:text-red-200">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertCircle size={15} className="shrink-0 text-red-600 dark:text-red-400" />
+                      <span>{gpsError.title}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setGpsError(null)}
+                      aria-label={t('common.close')}
+                      className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-red-500 hover:text-red-700 cursor-pointer shrink-0"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <p>{gpsError.detail}</p>
+                  {gpsError.steps && gpsError.steps.length > 0 && (
+                    <ul className="list-disc pl-4 space-y-1 text-red-700 dark:text-red-300">
+                      {gpsError.steps.map((stepTxt, i) => (
+                        <li key={i}>{stepTxt}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {/* Primary Action Row */}
+              <div className="space-y-2.5 pt-1">
+                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums flex items-center justify-between">
+                  <span>{t('inspections.form.actions.progress')}</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {completionStatus.answered}/{completionStatus.total} ({completionStatus.percent}%)
                   </span>
                 </div>
-                <Check size={15} strokeWidth={3} />
-              </div>
-            ) : (
-              <div className="rounded-xl px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
-                <MapPin size={15} className="shrink-0 text-red-600 dark:text-red-400" />
-                <span>{t('inspections.form.gps.required_hint')}</span>
-              </div>
-            )}
 
-            {/* Inline GPS Error + Step-by-Step iOS/Android Instructions (ZERO window.alert!) */}
-            {gpsError && (
-              <div className="rounded-xl p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 space-y-2 text-xs text-red-800 dark:text-red-200">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <AlertCircle size={15} className="shrink-0 text-red-600 dark:text-red-400" />
-                    <span>{gpsError.title}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setGpsError(null)}
-                    aria-label={t('common.close')}
-                    className="p-0.5 text-red-500 hover:text-red-700 cursor-pointer"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-                <p>{gpsError.detail}</p>
-                {gpsError.steps && gpsError.steps.length > 0 && (
-                  <ul className="list-disc pl-4 space-y-1 text-red-700 dark:text-red-300">
-                    {gpsError.steps.map((step, i) => (
-                      <li key={i}>{step}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-
-            {/* Action Buttons Row */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
-              <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {t('inspections.form.actions.progress')}:{' '}
-                <span className="font-bold text-slate-900 dark:text-white">
-                  {completionStatus.answered}/{completionStatus.total} ({completionStatus.percent}%)
-                </span>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                 {locationValidated || isAdminEditExempt ? (
                   <button
                     type="submit"
                     disabled={loading}
-                    className="min-h-[48px] px-6 py-3 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+                    className="w-full min-h-[52px] px-6 py-3 rounded-2xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
                   >
                     {loading ? (
                       <Loader2 size={18} className="animate-spin" />
@@ -2635,7 +3126,7 @@ export default function InspectionForm({
                     type="button"
                     onClick={validateLocation}
                     disabled={validatingLocation || loading || completionStatus.percent < 95}
-                    className={`min-h-[48px] px-6 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors ${
+                    className={`w-full min-h-[52px] px-6 py-3 rounded-2xl font-bold text-sm sm:text-base flex items-center justify-center gap-2 transition-colors ${
                       completionStatus.percent >= 95
                         ? 'bg-red-600 hover:bg-red-700 text-white shadow-sm cursor-pointer'
                         : 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-700 cursor-not-allowed'
@@ -2662,24 +3153,24 @@ export default function InspectionForm({
                   </button>
                 )}
               </div>
-            </div>
-          </section>
-        </form>
-      </div>
+            </section>
+          </form>
+        </>
+      )}
 
-      {/* CLEAN SM TEG GMAIL CONNECTION MODAL (Regla #1 de Carlos — Tacos Gavilan sin tilde + dark:*) */}
+      {/* CLEAN SM TEG GMAIL CONNECTION MODAL (Regla #1 de Carlos — Tacos Gavilan sin tilde + dark:* + max-h-[90dvh]) */}
       {isGmailModalOpen && (
         <div
           onClick={() => setIsGmailModalOpen(false)}
-          className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-[150] flex items-center justify-center p-4"
+          className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-[150] flex items-center justify-center p-3 sm:p-4"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 overflow-hidden"
+            className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto border border-slate-200 dark:border-slate-800"
           >
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-center justify-center">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 sticky top-0 bg-white dark:bg-slate-900 z-10">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 shrink-0 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-center justify-center">
                   <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
                     <path
                       d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -2699,11 +3190,11 @@ export default function InspectionForm({
                     />
                   </svg>
                 </div>
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
                     {t('planner.gmail_modal.title')}
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                     {t('planner.gmail_modal.subtitle_brand')}
                   </p>
                 </div>
@@ -2712,7 +3203,7 @@ export default function InspectionForm({
                 type="button"
                 onClick={() => setIsGmailModalOpen(false)}
                 aria-label={t('common.close')}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
               >
                 <X size={18} />
               </button>
@@ -2749,14 +3240,14 @@ export default function InspectionForm({
                 <button
                   type="button"
                   onClick={saveDraftAndRedirect}
-                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-2xs transition-colors cursor-pointer"
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-2xs transition-colors cursor-pointer"
                 >
                   <span>{t('planner.gmail_modal.connect_now')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsGmailModalOpen(false)}
-                  className="w-full min-h-[40px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   {t('planner.gmail_modal.cancel_draft')}
                 </button>

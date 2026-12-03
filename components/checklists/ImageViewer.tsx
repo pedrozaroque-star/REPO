@@ -55,7 +55,7 @@ export function ImageViewer({ isOpen, onClose, images, currentIndex, onNext, onP
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    className="fixed inset-0 z-[10000] bg-slate-950/95 dark:bg-black/95 flex items-center justify-center backdrop-blur-sm"
+                    className="fixed inset-0 h-[100dvh] max-h-[100dvh] z-[10000] bg-slate-950/95 dark:bg-black/95 flex items-center justify-center backdrop-blur-sm pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
                     onClick={onClose}
                     role="dialog"
                     aria-modal="true"
@@ -64,7 +64,7 @@ export function ImageViewer({ isOpen, onClose, images, currentIndex, onNext, onP
                     <button
                         type="button"
                         aria-label="Cerrar visor"
-                        className="absolute top-4 right-4 min-w-[44px] min-h-[44px] p-2.5 bg-white/15 hover:bg-white/25 dark:bg-slate-800/80 dark:hover:bg-slate-700 rounded-full text-white transition z-20 flex items-center justify-center border border-white/15 cursor-pointer"
+                        className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-4 min-w-[44px] min-h-[44px] p-2.5 bg-white/15 hover:bg-white/25 dark:bg-slate-800/80 dark:hover:bg-slate-700 rounded-full text-white transition z-20 flex items-center justify-center border border-white/15 cursor-pointer"
                         onClick={(e) => {
                             e.stopPropagation()
                             onClose()
@@ -103,7 +103,7 @@ export function ImageViewer({ isOpen, onClose, images, currentIndex, onNext, onP
 
                     {/* Image / Video Container */}
                     <div
-                        className="relative w-full h-full max-w-7xl max-h-screen p-4 flex items-center justify-center"
+                        className="relative w-full h-full max-w-7xl max-h-[calc(100dvh-2rem)] px-4 pt-12 pb-14 flex items-center justify-center"
                         onClick={(e) => e.stopPropagation()}
                     >
                         {isVideo ? (
@@ -132,7 +132,7 @@ export function ImageViewer({ isOpen, onClose, images, currentIndex, onNext, onP
                         )}
 
                         {/* Safe Counter */}
-                        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 px-4 py-1.5 bg-slate-900/80 dark:bg-slate-800/90 backdrop-blur rounded-full text-white text-sm font-semibold border border-white/15 tabular-nums">
+                        <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 px-4 py-1.5 bg-slate-900/80 dark:bg-slate-800/90 backdrop-blur rounded-full text-white text-sm font-semibold border border-white/15 tabular-nums">
                             {safeIndex + 1} / {images.length}
                         </div>
                     </div>

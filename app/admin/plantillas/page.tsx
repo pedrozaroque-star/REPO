@@ -240,19 +240,19 @@ function TemplatesCatalogContent() {
   if (loading) return <SurpriseLoader />
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 font-sans overflow-x-clip">
-      <main className="max-w-7xl mx-auto px-3 sm:px-6 py-6 pb-24 lg:pb-10 space-y-5">
+    <div className="w-full min-w-0 font-sans">
+      <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-0 py-3 lg:py-0 pb-6 space-y-4 sm:space-y-5">
         {/* Cabecera limpia SM TEG */}
-        <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
-          <div className="flex items-start gap-3.5">
-            <span className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shadow-2xs shrink-0 mt-0.5">
+        <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4 border-b border-slate-200 dark:border-slate-800 pb-4 sm:pb-5">
+          <div className="flex items-start gap-3">
+            <span className="p-2 sm:p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shadow-2xs shrink-0 mt-0.5">
               <FileText className="w-5 h-5" />
             </span>
-            <div>
-              <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
                 {tx('Editor de Plantillas y Preguntas', 'Templates & Questions Manager')}
               </h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
                 {tx(
                   'Administra secciones, textos bilingües (ES/EN), políticas de fotos rotativas y reglas de Drive-Thru de Tacos Gavilan.',
                   'Manage sections, bilingual text (ES/EN), rotating photo policies, and Drive-Thru rules for Tacos Gavilan.'
@@ -261,22 +261,22 @@ function TemplatesCatalogContent() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
             <Link
               href="/inspecciones"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors"
             >
-              <ClipboardCheck className="w-4 h-4 text-red-600 dark:text-red-400" />
-              <span>{tx('Ver Inspecciones', 'View Inspections')}</span>
+              <ClipboardCheck className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+              <span className="truncate">{tx('Ver Inspecciones', 'View Inspections')}</span>
             </Link>
 
             <button
               type="button"
               onClick={() => fetchTemplates(true)}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 text-slate-500 dark:text-slate-400 ${refreshing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
               <span>{t('common.refresh')}</span>
             </button>
           </div>
@@ -323,7 +323,7 @@ function TemplatesCatalogContent() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:flex-wrap">
             {(
               [
                 { id: 'all', label: tx('Todas', 'All') },
@@ -337,7 +337,7 @@ function TemplatesCatalogContent() {
                 key={opt.id}
                 type="button"
                 onClick={() => setTypeFilter(opt.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                className={`shrink-0 min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                   typeFilter === opt.id
                     ? 'bg-red-600 text-white border-red-600 shadow-2xs'
                     : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -495,7 +495,7 @@ function TemplatesCatalogContent() {
             })}
           </div>
         )}
-      </main>
+      </div>
     </div>
   )
 }

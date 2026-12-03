@@ -6,7 +6,7 @@
  *              para Tacos Gavilan bajo el estándar visual nativo SM TEG (claro limpio + Dark Mode real).
  * @businessRules
  * - Acceso autorizado para `admin`, `supervisor`, `regional_manager`, `manager` (`gerente`/`general_manager`) y `auditor`.
- * - Consume exclusivamente `GET /api/inspections` (sin `SELECT *` ni truncamiento de 1,000 filas) y `DELETE /api/inspections/[id]`.
+ * - Consume exclusivamente `GET /api/inspections` (proyección escalar explícita sin truncamiento de 1,000 filas) y `DELETE /api/inspections/[id]`.
  * - Interruptor territorial para `supervisor`: `'mine'` (Mis tiendas, predeterminado) o `'all'` (Todas las tiendas).
  * - Botón `+ Nueva Inspección` visible únicamente cuando `canCreate` (`admin`/`supervisor`/`regional_manager`).
  * - Semáforo unificado `87 / 70` (Verde >= 87%, Ámbar 70–86%, Rojo < 70%) y día laboral `America/Los_Angeles` (6:00 AM–5:59 AM).
@@ -16,8 +16,8 @@
  * - `GET /api/inspections` (con `Authorization: Bearer` + `credentials: 'include'` + `AbortController`) -> KPIs, tabla/tarjetas,
  *   Cobertura de Ruta y Resumen -> `ChecklistReviewModal` (carga de detalle bajo demanda vía `GET /api/inspections/[id]`).
  * @notes
- * - [2026-12-03] Rediseño integral Fase 2A: elimina `cubes.png`, botones negros en modo claro, `window.alert()`,
- *   bucle `?openId=` (usa `processedDeepLinkIdRef`), trampa `?user=` y bug de keys duplicadas en paginación.
+ * - [2026-12-03] Rediseño integral Fase 2A + adaptación móvil 360px–430px: filtros colapsables en móvil,
+ *   pestañas 3-col visibles, KPIs compactos, tarjetas móviles en Resumen, paginación móvil y cero diálogos nativos.
  */
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -45,6 +45,7 @@ import {
   Printer,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
   UserCheck,
   X,
@@ -366,7 +367,10 @@ function InspeccionesContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [noticeBanner, setNoticeBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
-  // Inline Delete Confirmation (Admin only, zero window.confirm)
+  // Mobile collapsible filter panel (< md)
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState<boolean>(false)
+
+  // Inline Delete Confirmation (Admin only)
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null)
   const [deletingId, setDeletingId] = useState<number | null>(null)
 
@@ -701,16 +705,18 @@ function InspeccionesContent() {
     }
   }
 
-  const hasActiveFilters = Boolean(
-    storeFilter !== 'all' ||
-      supervisorFilter !== 'all' ||
-      shiftFilter !== 'all' ||
-      statusFilter !== 'all' ||
-      scoreBandFilter !== 'all' ||
-      startDateFilter ||
-      endDateFilter ||
-      searchInput.trim()
-  )
+  const activeAdvancedFiltersCount = useMemo(() => {
+    let count = 0
+    if (storeFilter !== 'all') count += 1
+    if (supervisorFilter !== 'all') count += 1
+    if (shiftFilter !== 'all') count += 1
+    if (statusFilter !== 'all') count += 1
+    if (scoreBandFilter !== 'all') count += 1
+    if (startDateFilter || endDateFilter) count += 1
+    return count
+  }, [storeFilter, supervisorFilter, shiftFilter, statusFilter, scoreBandFilter, startDateFilter, endDateFilter])
+
+  const hasActiveFilters = Boolean(activeAdvancedFiltersCount > 0 || searchInput.trim())
 
   const handleClearFilters = () => {
     setStoreFilter('all')
@@ -920,19 +926,19 @@ function InspeccionesContent() {
       : '/inspecciones/nueva'
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 font-sans overflow-x-clip">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-5 sm:py-6 pb-24 lg:pb-10 space-y-5 print:px-0 print:py-0">
-        {/* 1. CABECERA LIMPIA SM TEG (Patrón app/inventory/transfers/page.tsx) */}
-        <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
-          <div className="flex items-start gap-3.5">
-            <span className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shadow-2xs shrink-0 mt-0.5 print:hidden">
+    <div className="w-full min-w-0 font-sans">
+      <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-0 py-3 lg:py-0 pb-6 space-y-4 sm:space-y-5 print:px-0 print:py-0">
+        {/* 1. CABECERA LIMPIA SM TEG */}
+        <header className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 sm:gap-4 border-b border-slate-200 dark:border-slate-800 pb-4 sm:pb-5">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="p-2 sm:p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 rounded-xl border border-red-200 dark:border-red-900/60 shadow-2xs shrink-0 mt-0.5 print:hidden">
               <ClipboardCheck className="w-5 h-5" />
             </span>
-            <div>
-              <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl md:text-2xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
                 {t('inspections.title')}
               </h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2 sm:line-clamp-none">
                 {t('inspections.subtitle')}
               </p>
               <p className="hidden print:block text-[11px] text-slate-500 mt-1">
@@ -941,62 +947,70 @@ function InspeccionesContent() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0 print:hidden">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full xl:w-auto min-w-0 print:hidden">
             {effectiveCanCreate && (
               <button
                 type="button"
                 onClick={() => router.push(newInspectionHref)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold shadow-sm transition-colors cursor-pointer"
+                className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold shadow-sm transition-colors cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-4 h-4 shrink-0" />
                 <span>{t('inspections.new_inspection')}</span>
               </button>
             )}
 
-            {canAccessMilesIQ && (
+            <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">
+              {canAccessMilesIQ && (
+                <button
+                  type="button"
+                  onClick={() => router.push('/miles')}
+                  className="flex-1 sm:flex-none min-w-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+                >
+                  <Car className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                  <span className="truncate">{t('inspections.open_milesiq')}</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => router.push('/miles')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+                onClick={() => fetchInspections()}
+                disabled={loading}
+                aria-label={t('inspections.filters.refresh')}
+                title={t('inspections.filters.refresh')}
+                className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
               >
-                <Car className="w-4 h-4 text-red-600 dark:text-red-400" />
-                <span>{t('inspections.open_milesiq')}</span>
+                <RefreshCw className={`w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 ${loading ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{t('inspections.filters.refresh')}</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => fetchInspections()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 text-slate-500 dark:text-slate-400 ${loading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{t('inspections.filters.refresh')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={loading}
+                aria-label={t('inspections.export.excel_csv')}
+                title={t('inspections.export.excel_csv')}
+                className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="hidden sm:inline">{t('inspections.export.excel_csv')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span className="hidden sm:inline">{t('inspections.export.excel_csv')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => window.print()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
-            >
-              <Printer className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-              <span className="hidden sm:inline">{t('inspections.export.print_pdf')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                disabled={loading}
+                aria-label={t('inspections.export.print_pdf')}
+                title={t('inspections.export.print_pdf')}
+                className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-sm font-semibold border border-slate-300 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span className="hidden sm:inline">{t('inspections.export.print_pdf')}</span>
+              </button>
+            </div>
           </div>
         </header>
 
-        {/* BANNERS DE ESTADO / ERROR (Visible en Desktop y Móvil, cero window.alert) */}
+        {/* BANNERS DE ESTADO / ERROR (Visible en Desktop y Móvil) */}
         {errorMsg && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl text-sm font-semibold print:hidden">
             <div className="flex items-center gap-2">
@@ -1041,8 +1055,8 @@ function InspeccionesContent() {
           </div>
         )}
 
-        {/* 2. TARJETAS KPI CLICKEABLES (Sin límite de 1,000 filas, tabular-nums) */}
-        <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {/* 2. TARJETAS KPI CLICKEABLES (Compactas en móvil 3x2, 6 cols en desktop) */}
+        <section className="grid grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
           {/* Total */}
           <button
             type="button"
@@ -1051,16 +1065,16 @@ function InspeccionesContent() {
               setScoreBandFilter('all')
               setActiveTab('history')
             }}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-3.5 shadow-2xs transition-all cursor-pointer ${
+            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
               statusFilter === 'all' && scoreBandFilter === 'all' && activeTab === 'history'
                 ? 'border-red-300 dark:border-red-700 ring-1 ring-red-500/20 border-l-4 border-l-red-600'
                 : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-slate-400 dark:border-l-slate-600'
             }`}
           >
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
               {t('inspections.stats.total')}
             </p>
-            <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            <p className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white mt-0.5 sm:mt-1 tabular-nums">
               {stats.total.toLocaleString('en-US')}
             </p>
           </button>
@@ -1072,17 +1086,17 @@ function InspeccionesContent() {
               setScoreBandFilter((prev) => (prev === 'below87' ? 'all' : 'below87'))
               setActiveTab('history')
             }}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-3.5 shadow-2xs transition-all cursor-pointer ${
+            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
               scoreBandFilter === 'below87'
                 ? 'border-amber-400 dark:border-amber-700 ring-1 ring-amber-500/30 border-l-4 border-l-amber-500'
                 : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-emerald-500'
             }`}
           >
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
               {t('inspections.stats.average')}
             </p>
-            <div className="flex items-baseline justify-between gap-1 mt-1">
-              <p className={`text-2xl font-bold tabular-nums ${avgScoreStyles.textClass}`}>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-1 gap-y-0.5 mt-0.5 sm:mt-1">
+              <p className={`text-lg sm:text-2xl font-bold tabular-nums ${avgScoreStyles.textClass}`}>
                 {stats.total > 0 ? `${stats.avgScore}%` : '—'}
               </p>
               {stats.below87 > 0 && (
@@ -1100,16 +1114,16 @@ function InspeccionesContent() {
               setStatusFilter((prev) => (prev === 'action_required' ? 'all' : 'action_required'))
               setActiveTab('history')
             }}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-3.5 shadow-2xs transition-all cursor-pointer ${
+            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
               statusFilter === 'action_required'
                 ? 'border-amber-400 dark:border-amber-600 ring-1 ring-amber-500/30 border-l-4 border-l-amber-500'
                 : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-amber-500'
             }`}
           >
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
               {t('inspections.stats.action_required')}
             </p>
-            <p className="text-2xl font-bold text-amber-700 dark:text-amber-400 mt-1 tabular-nums">
+            <p className="text-lg sm:text-2xl font-bold text-amber-700 dark:text-amber-400 mt-0.5 sm:mt-1 tabular-nums">
               {stats.actionRequired.toLocaleString('en-US')}
             </p>
           </button>
@@ -1121,16 +1135,16 @@ function InspeccionesContent() {
               setStatusFilter((prev) => (prev === 'corrected' ? 'all' : 'corrected'))
               setActiveTab('history')
             }}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-3.5 shadow-2xs transition-all cursor-pointer ${
+            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
               statusFilter === 'corrected'
                 ? 'border-blue-400 dark:border-blue-600 ring-1 ring-blue-500/30 border-l-4 border-l-blue-500'
                 : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-blue-500'
             }`}
           >
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
               {t('inspections.stats.corrected')}
             </p>
-            <p className="text-2xl font-bold text-blue-700 dark:text-blue-400 mt-1 tabular-nums">
+            <p className="text-lg sm:text-2xl font-bold text-blue-700 dark:text-blue-400 mt-0.5 sm:mt-1 tabular-nums">
               {stats.corrected.toLocaleString('en-US')}
             </p>
           </button>
@@ -1142,16 +1156,16 @@ function InspeccionesContent() {
               setStatusFilter((prev) => (prev === 'aprobado' ? 'all' : 'aprobado'))
               setActiveTab('history')
             }}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-3.5 shadow-2xs transition-all cursor-pointer ${
+            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
               statusFilter === 'aprobado'
                 ? 'border-emerald-400 dark:border-emerald-600 ring-1 ring-emerald-500/30 border-l-4 border-l-emerald-600'
                 : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-emerald-500'
             }`}
           >
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
               {t('inspections.stats.completed')}
             </p>
-            <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">
+            <p className="text-lg sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 sm:mt-1 tabular-nums">
               {stats.completed.toLocaleString('en-US')}
             </p>
           </button>
@@ -1163,74 +1177,77 @@ function InspeccionesContent() {
               setStatusFilter((prev) => (prev === 'rechazado' ? 'all' : 'rechazado'))
               setActiveTab('history')
             }}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-3.5 shadow-2xs transition-all cursor-pointer ${
+            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
               statusFilter === 'rechazado'
                 ? 'border-red-400 dark:border-red-600 ring-1 ring-red-500/30 border-l-4 border-l-red-600'
                 : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-red-500'
             }`}
           >
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
               {t('inspections.stats.rejected')}
             </p>
-            <p className="text-2xl font-bold text-red-700 dark:text-red-400 mt-1 tabular-nums">
+            <p className="text-lg sm:text-2xl font-bold text-red-700 dark:text-red-400 mt-0.5 sm:mt-1 tabular-nums">
               {stats.rejected.toLocaleString('en-US')}
             </p>
           </button>
         </section>
 
-        {/* 3. PESTAÑAS LIMPIAS + INTERRUPTOR TERRITORIAL SUPERVISOR (Mis tiendas / Todas) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 print:hidden">
-          <nav className="flex items-center gap-1 overflow-x-auto no-scrollbar -mb-px" aria-label="Tabs">
+        {/* 3. PESTAÑAS LIMPIAS (3 columnas 100% visibles en móvil sin recortes) + TOGGLE TERRITORIAL */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 border-b border-slate-200 dark:border-slate-800 print:hidden">
+          <nav className="grid grid-cols-3 sm:flex sm:items-center sm:gap-1 -mb-px w-full sm:w-auto" aria-label="Tabs">
             <button
               type="button"
               onClick={() => setActiveTab('history')}
-              className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-bold whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
+              className={`min-h-[44px] inline-flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 px-1.5 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'history'
                   ? 'border-red-600 text-red-600 dark:text-red-400'
                   : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
-              <History className="w-4 h-4" />
-              <span>{t('inspections.tabs.history')}</span>
+              <History className="w-4 h-4 shrink-0" />
+              <span className="sm:hidden">{t('inspections.tabs.history_short')}</span>
+              <span className="hidden sm:inline">{t('inspections.tabs.history')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('coverage')}
-              className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-bold whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
+              className={`min-h-[44px] inline-flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 px-1.5 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'coverage'
                   ? 'border-red-600 text-red-600 dark:text-red-400'
                   : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
-              <MapPin className="w-4 h-4" />
-              <span>{t('inspections.tabs.coverage')}</span>
+              <MapPin className="w-4 h-4 shrink-0" />
+              <span className="sm:hidden">{t('inspections.tabs.coverage_short')}</span>
+              <span className="hidden sm:inline">{t('inspections.tabs.coverage')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('summary')}
-              className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-bold whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
+              className={`min-h-[44px] inline-flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 px-1.5 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'summary'
                   ? 'border-red-600 text-red-600 dark:text-red-400'
                   : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
-              <BarChart3 className="w-4 h-4" />
-              <span>{t('inspections.tabs.summary')}</span>
+              <BarChart3 className="w-4 h-4 shrink-0" />
+              <span className="sm:hidden">{t('inspections.tabs.summary_short')}</span>
+              <span className="hidden sm:inline">{t('inspections.tabs.summary')}</span>
             </button>
           </nav>
 
           {/* Toggle territorial exclusivo para supervisores (confirmado por Carlos) */}
           {isSupervisor && (
-            <div className="inline-flex items-center p-1 mb-2 sm:mb-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xs self-start sm:self-auto">
+            <div className="grid grid-cols-2 sm:inline-flex items-center p-1 mb-2 sm:mb-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xs w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => {
                   setScope('mine')
                   setStoreFilter('all')
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                   scope === 'mine'
                     ? 'bg-red-600 text-white shadow-2xs'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1244,7 +1261,7 @@ function InspeccionesContent() {
               <button
                 type="button"
                 onClick={() => setScope('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                   scope === 'all'
                     ? 'bg-red-600 text-white shadow-2xs'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1256,176 +1273,54 @@ function InspeccionesContent() {
           )}
         </div>
 
-        {/* 4. BARRA DE FILTROS BLANCA SM TEG (Visible en Historial y Resumen — también para supervisores) */}
+        {/* 4. BARRA DE FILTROS BLANCA SM TEG (Colapsable en móvil < md, siempre abierta en md+) */}
         {(activeTab === 'history' || activeTab === 'summary') && (
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs space-y-3.5 print:hidden">
-            {/* Fila 1: Búsqueda + Selectores */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-              {/* Buscador */}
-              <div className="lg:col-span-2">
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  {t('common.search')}
-                </label>
-                <div className="relative">
+          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 shadow-2xs space-y-3 print:hidden">
+            {/* Barra compacta móvil (< md): Buscador + Botón Filtros (N) + Presets deslizable */}
+            <div className="md:hidden space-y-2.5">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     placeholder={t('inspections.filters.search_placeholder')}
-                    className="w-full pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                    className="w-full min-h-[44px] pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
                   />
                   {searchInput && (
                     <button
                       type="button"
                       onClick={() => setSearchInput('')}
                       aria-label={t('common.clear')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-4 h-4" />
                     </button>
                   )}
                 </div>
-              </div>
 
-              {/* Sucursal */}
-              {showStoreSelect && (
-                <div className="lg:col-span-2">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                    {t('inspections.table.store')}
-                  </label>
-                  <div className="relative">
-                    <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <select
-                      value={storeFilter}
-                      onChange={(e) => setStoreFilter(e.target.value)}
-                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
-                    >
-                      <option value="all">{t('inspections.filters.all_stores')}</option>
-                      {storesOptions
-                        .filter((st) =>
-                          !isSupervisor ||
-                          scope === 'all' ||
-                          !meta?.assignedStoreIds?.length ||
-                          meta.assignedStoreIds.includes(st.id)
-                        )
-                        .map((st) => (
-                          <option key={st.id} value={st.id}>
-                            {st.name}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                </div>
-              )}
-
-              {/* Supervisor */}
-              <div className={showStoreSelect ? 'lg:col-span-2' : 'lg:col-span-3'}>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  {t('inspections.table.supervisor')}
-                </label>
-                <div className="relative">
-                  <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <select
-                    value={supervisorFilter}
-                    onChange={(e) => setSupervisorFilter(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
-                  >
-                    <option value="all">{t('inspections.filters.all_supervisors')}</option>
-                    {supervisorsOptions.map((sup) => (
-                      <option key={sup.id} value={sup.id}>
-                        {sup.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Turno */}
-              <div className="lg:col-span-2">
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  {t('inspections.table.shift')}
-                </label>
-                <select
-                  value={shiftFilter}
-                  onChange={(e) => setShiftFilter(e.target.value)}
-                  className="w-full min-w-[108px] pl-3 pr-8 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                <button
+                  type="button"
+                  onClick={() => setMobileFiltersOpen((v) => !v)}
+                  aria-expanded={mobileFiltersOpen}
+                  className={`shrink-0 min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    mobileFiltersOpen || activeAdvancedFiltersCount > 0
+                      ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-300 dark:border-red-800'
+                      : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                  }`}
                 >
-                  <option value="all">{t('inspections.filters.all')}</option>
-                  <option value="AM">AM</option>
-                  <option value="PM">PM</option>
-                </select>
+                  <SlidersHorizontal className="w-4 h-4 shrink-0" />
+                  <span>{t('inspections.filters.toggle_btn')}</span>
+                  {activeAdvancedFiltersCount > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
+                      {activeAdvancedFiltersCount}
+                    </span>
+                  )}
+                </button>
               </div>
 
-              {/* Estado / Seguimiento */}
-              <div className="lg:col-span-2">
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  {t('inspections.table.status')}
-                </label>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
-                >
-                  <option value="all">{t('inspections.filters.all')}</option>
-                  <option value="action_required">{t('inspections.filters.action_required')}</option>
-                  <option value="corrected">{t('inspections.filters.corrected')}</option>
-                  <option value="verified">{t('inspections.filters.verified')}</option>
-                  <option value="aprobado">{t('inspections.stats.completed')}</option>
-                  <option value="pendiente">{t('inspections.filters.pending')}</option>
-                  <option value="rechazado">{t('inspections.filters.rejected')}</option>
-                </select>
-              </div>
-
-              {/* Calificación / Hallazgos */}
-              <div className={showStoreSelect ? 'lg:col-span-2' : 'lg:col-span-3'}>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  {t('inspections.table.score')}
-                </label>
-                <select
-                  value={scoreBandFilter}
-                  onChange={(e) => setScoreBandFilter(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
-                >
-                  <option value="all">{t('inspections.filters.all')}</option>
-                  <option value="findings">{t('inspections.filters.with_findings')}</option>
-                  <option value="below87">{t('inspections.filters.below_87')}</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Fila 2: Rango de fechas UsDateInput + Presets rápidos + Limpiar */}
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="grid grid-cols-2 sm:flex sm:items-end gap-2.5">
-                <div className="sm:w-40">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                    {t('inspections.filters.start_date')}
-                  </label>
-                  <UsDateInput
-                    value={startDateFilter}
-                    maxDate={endDateFilter || todayLA}
-                    onChange={setStartDateFilter}
-                    ariaLabel={t('inspections.filters.start_date')}
-                    inputClassName="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
-                  />
-                </div>
-                <div className="sm:w-40">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                    {t('inspections.filters.end_date')}
-                  </label>
-                  <UsDateInput
-                    value={endDateFilter}
-                    minDate={startDateFilter || undefined}
-                    maxDate={todayLA}
-                    onChange={setEndDateFilter}
-                    ariaLabel={t('inspections.filters.end_date')}
-                    popoverAlign="right"
-                    inputClassName="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {(
                   [
                     { id: 'today', label: t('inspections.filters.preset_today') },
@@ -1439,7 +1334,7 @@ function InspeccionesContent() {
                     key={preset.id}
                     type="button"
                     onClick={() => applyDatePreset(preset.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                    className={`shrink-0 min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                       activeDatePreset === preset.id
                         ? 'bg-red-600 text-white border-red-600 shadow-2xs'
                         : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -1448,17 +1343,246 @@ function InspeccionesContent() {
                     {preset.label}
                   </button>
                 ))}
-
                 {hasActiveFilters && (
                   <button
                     type="button"
                     onClick={handleClearFilters}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 hover:bg-red-100 dark:hover:bg-red-950/50 transition-colors cursor-pointer ml-1"
+                    className="shrink-0 min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 cursor-pointer whitespace-nowrap"
                   >
                     <X className="w-3.5 h-3.5" />
-                    <span>{t('inspections.filters.clear_filters')}</span>
+                    <span>{t('common.clear')}</span>
                   </button>
                 )}
+              </div>
+            </div>
+
+            {/* Panel completo de filtros (oculto por defecto en < md, siempre visible en md+) */}
+            <div className={`${mobileFiltersOpen ? 'block' : 'hidden'} md:block space-y-3.5 pt-2.5 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800`}>
+              {/* Fila 1: Búsqueda (desktop) + Selectores */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                {/* Buscador desktop */}
+                <div className="hidden md:block lg:col-span-2 min-w-0">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                    {t('common.search')}
+                  </label>
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchInput}
+                      onChange={(e) => setSearchInput(e.target.value)}
+                      placeholder={t('inspections.filters.search_placeholder')}
+                      className="w-full pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-red-500"
+                    />
+                    {searchInput && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchInput('')}
+                        aria-label={t('common.clear')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Sucursal */}
+                {showStoreSelect && (
+                  <div className="lg:col-span-2 min-w-0">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                      {t('inspections.table.store')}
+                    </label>
+                    <div className="relative">
+                      <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <select
+                        value={storeFilter}
+                        onChange={(e) => setStoreFilter(e.target.value)}
+                        className="w-full pl-9 pr-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                      >
+                        <option value="all">{t('inspections.filters.all_stores')}</option>
+                        {storesOptions
+                          .filter((st) =>
+                            !isSupervisor ||
+                            scope === 'all' ||
+                            !meta?.assignedStoreIds?.length ||
+                            meta.assignedStoreIds.includes(st.id)
+                          )
+                          .map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {/* Supervisor */}
+                <div className={`min-w-0 ${showStoreSelect ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                    {t('inspections.table.supervisor')}
+                  </label>
+                  <div className="relative">
+                    <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <select
+                      value={supervisorFilter}
+                      onChange={(e) => setSupervisorFilter(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                    >
+                      <option value="all">{t('inspections.filters.all_supervisors')}</option>
+                      {supervisorsOptions.map((sup) => (
+                        <option key={sup.id} value={sup.id}>
+                          {sup.full_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Turno */}
+                <div className="lg:col-span-2 min-w-0">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                    {t('inspections.table.shift')}
+                  </label>
+                  <select
+                    value={shiftFilter}
+                    onChange={(e) => setShiftFilter(e.target.value)}
+                    className="w-full pl-3 pr-8 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                  >
+                    <option value="all">{t('inspections.filters.all')}</option>
+                    <option value="AM">AM</option>
+                    <option value="PM">PM</option>
+                  </select>
+                </div>
+
+                {/* Estado / Seguimiento */}
+                <div className="lg:col-span-2 min-w-0">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                    {t('inspections.table.status')}
+                  </label>
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                  >
+                    <option value="all">{t('inspections.filters.all')}</option>
+                    <option value="action_required">{t('inspections.filters.action_required')}</option>
+                    <option value="corrected">{t('inspections.filters.corrected')}</option>
+                    <option value="verified">{t('inspections.filters.verified')}</option>
+                    <option value="aprobado">{t('inspections.stats.completed')}</option>
+                    <option value="pendiente">{t('inspections.filters.pending')}</option>
+                    <option value="rechazado">{t('inspections.filters.rejected')}</option>
+                  </select>
+                </div>
+
+                {/* Calificación / Hallazgos */}
+                <div className={`min-w-0 ${showStoreSelect ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                    {t('inspections.table.score')}
+                  </label>
+                  <select
+                    value={scoreBandFilter}
+                    onChange={(e) => setScoreBandFilter(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
+                  >
+                    <option value="all">{t('inspections.filters.all')}</option>
+                    <option value="findings">{t('inspections.filters.with_findings')}</option>
+                    <option value="below87">{t('inspections.filters.below_87')}</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Fila 2: Rango de fechas UsDateInput (1 col <420px -> 0 recorte MM/DD/YYYY) + Presets desktop */}
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:flex sm:items-end gap-2.5">
+                  <div className="min-w-0 sm:w-40">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                      {t('inspections.filters.start_date')}
+                    </label>
+                    <UsDateInput
+                      value={startDateFilter}
+                      maxDate={endDateFilter || todayLA}
+                      onChange={setStartDateFilter}
+                      ariaLabel={t('inspections.filters.start_date')}
+                      inputClassName="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+                    />
+                  </div>
+                  <div className="min-w-0 sm:w-40">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                      {t('inspections.filters.end_date')}
+                    </label>
+                    <UsDateInput
+                      value={endDateFilter}
+                      minDate={startDateFilter || undefined}
+                      maxDate={todayLA}
+                      onChange={setEndDateFilter}
+                      ariaLabel={t('inspections.filters.end_date')}
+                      popoverAlign="right"
+                      inputClassName="w-full pl-3 pr-9 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="hidden md:flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'today', label: t('inspections.filters.preset_today') },
+                      { id: '7d', label: t('inspections.filters.preset_7d') },
+                      { id: '14d', label: t('inspections.filters.preset_14d') },
+                      { id: '30d', label: t('inspections.filters.preset_30d') },
+                      { id: 'month', label: t('inspections.filters.preset_month') },
+                    ] as const
+                  ).map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyDatePreset(preset.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                        activeDatePreset === preset.id
+                          ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                          : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={handleClearFilters}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 hover:bg-red-100 dark:hover:bg-red-950/50 transition-colors cursor-pointer ml-1"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>{t('inspections.filters.clear_filters')}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Acciones de pie del acordeón móvil */}
+                <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 md:hidden">
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClearFilters()
+                        setMobileFiltersOpen(false)
+                      }}
+                      className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>{t('inspections.filters.clear_filters')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMobileFiltersOpen(false)}
+                    className="flex-1 min-h-[42px] inline-flex items-center justify-center px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs cursor-pointer"
+                  >
+                    {t('inspections.filters.apply_btn')}
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -1912,7 +2036,35 @@ function InspeccionesContent() {
                   {t('inspections.records_label')}
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                {/* Móvil (< sm): compacto sin desborde en 360px */}
+                <div className="flex sm:hidden items-center justify-between gap-2 w-full">
+                  <button
+                    type="button"
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    disabled={pagination.page <= 1}
+                    className="min-h-[44px] inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>{t('common.previous')}</span>
+                  </button>
+
+                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums whitespace-nowrap">
+                    {pagination.page} / {pagination.totalPages}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+                    disabled={pagination.page >= pagination.totalPages}
+                    className="min-h-[44px] inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <span>{t('common.next')}</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Tablet / Desktop (sm+): botones numéricos */}
+                <div className="hidden sm:flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setPage((p) => Math.max(1, p - 1))}
@@ -1920,7 +2072,7 @@ function InspeccionesContent() {
                     className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" />
-                    <span className="hidden sm:inline">{t('common.previous')}</span>
+                    <span>{t('common.previous')}</span>
                   </button>
 
                   <div className="flex items-center gap-1">
@@ -1946,7 +2098,7 @@ function InspeccionesContent() {
                     disabled={pagination.page >= pagination.totalPages}
                     className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
-                    <span className="hidden sm:inline">{t('common.next')}</span>
+                    <span>{t('common.next')}</span>
                     <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -2030,9 +2182,9 @@ function InspeccionesContent() {
                       }`}
                     >
                       <div className="space-y-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                        <div className="flex flex-wrap items-start justify-between gap-1.5">
+                          <div className="min-w-0 flex-1">
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
                               {st.storeName}
                             </h3>
                             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
@@ -2113,14 +2265,14 @@ function InspeccionesContent() {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
+                      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 print:hidden">
                         {effectiveCanCreate && (
                           <button
                             type="button"
                             onClick={() => router.push(`/inspecciones/nueva?storeId=${st.storeId}`)}
-                            className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                            className="col-span-2 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
                           >
-                            <ClipboardCheck className="w-3.5 h-3.5" />
+                            <ClipboardCheck className="w-4 h-4 shrink-0" />
                             <span>{t('inspections.coverage.start_visit')}</span>
                           </button>
                         )}
@@ -2129,10 +2281,10 @@ function InspeccionesContent() {
                             type="button"
                             onClick={() => router.push(`/miles?quickDrive=1&storeId=${st.storeId}`)}
                             title={t('inspections.miles_shortcut_drive')}
-                            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+                            className="min-w-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer"
                           >
-                            <Navigation className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                            <span>{t('inspections.miles_shortcut_drive')}</span>
+                            <Navigation className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                            <span className="truncate">{t('inspections.miles_shortcut_drive')}</span>
                           </button>
                         )}
                         <button
@@ -2143,11 +2295,11 @@ function InspeccionesContent() {
                             setActiveTab('history')
                           }}
                           className={`${
-                            effectiveCanCreate ? '' : 'flex-1'
-                          } inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer`}
+                            canAccessMilesIQ ? '' : 'col-span-2'
+                          } min-w-0 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition-colors cursor-pointer`}
                         >
-                          <History className="w-3.5 h-3.5" />
-                          <span>{t('inspections.coverage.view_history')}</span>
+                          <History className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{t('inspections.coverage.view_history')}</span>
                         </button>
                       </div>
                     </div>
@@ -2194,7 +2346,81 @@ function InspeccionesContent() {
                   {t('inspections.summary.empty')}
                 </div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                  {/* Tarjetas Móviles (< lg) — Resumen por Sucursal */}
+                  <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                    {summary.byStore.map((row) => {
+                      const avgSt = getInspectionScoreStyles(row.avgScore)
+                      return (
+                        <button
+                          key={row.id}
+                          type="button"
+                          onClick={() => {
+                            setStoreFilter(String(row.id))
+                            setPage(1)
+                            setActiveTab('history')
+                          }}
+                          className="w-full text-left p-4 space-y-2.5 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 active:bg-slate-100/80 dark:active:bg-slate-800/60 transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                                {row.name}
+                              </h3>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                                <span>
+                                  {t('inspections.summary.visits')}:{' '}
+                                  <strong className="text-slate-800 dark:text-slate-200">{row.visits}</strong>
+                                </span>
+                                <span>•</span>
+                                <span>{formatDurationMinutesLabel(row.avgDurationMin)}</span>
+                                {row.openActions > 0 && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="font-bold text-amber-700 dark:text-amber-400">
+                                      {row.openActions} {t('inspections.summary.open_findings')}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 px-2.5 py-1 rounded-lg border text-sm font-bold tabular-nums ${avgSt.badgeClass}`}
+                            >
+                              {row.avgScore !== null ? `${row.avgScore}%` : '—'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {SECTION_COLUMNS.map((col) => {
+                              const val = row.sectionAverages?.[col.key] ?? null
+                              const sStyle = getInspectionScoreStyles(val)
+                              return (
+                                <div
+                                  key={col.key}
+                                  className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 text-[11px]"
+                                >
+                                  <span className="text-slate-600 dark:text-slate-300 font-medium truncate">
+                                    {language === 'en' ? col.shortEn : col.shortEs}
+                                  </span>
+                                  <span
+                                    className={`font-bold tabular-nums shrink-0 ${
+                                      val !== null ? sStyle.textClass : 'text-slate-400 dark:text-slate-600'
+                                    }`}
+                                  >
+                                    {val !== null ? `${val}%` : '—'}
+                                  </span>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Tabla Desktop (hidden lg:block) — 13 columnas */}
+                  <div className="hidden lg:block overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold">
                       <tr>
@@ -2270,7 +2496,8 @@ function InspeccionesContent() {
                       })}
                     </tbody>
                   </table>
-                </div>
+                  </div>
+                </>
               )}
             </section>
 
@@ -2305,7 +2532,81 @@ function InspeccionesContent() {
                   {t('inspections.summary.empty')}
                 </div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                  {/* Tarjetas Móviles (< lg) — Resumen por Supervisor */}
+                  <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                    {summary.bySupervisor.map((row) => {
+                      const avgSt = getInspectionScoreStyles(row.avgScore)
+                      return (
+                        <button
+                          key={row.id}
+                          type="button"
+                          onClick={() => {
+                            setSupervisorFilter(String(row.id))
+                            setPage(1)
+                            setActiveTab('history')
+                          }}
+                          className="w-full text-left p-4 space-y-2.5 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 active:bg-slate-100/80 dark:active:bg-slate-800/60 transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                                {row.name}
+                              </h3>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                                <span>
+                                  {t('inspections.summary.visits')}:{' '}
+                                  <strong className="text-slate-800 dark:text-slate-200">{row.visits}</strong>
+                                </span>
+                                <span>•</span>
+                                <span>{formatDurationMinutesLabel(row.avgDurationMin)}</span>
+                                {row.openActions > 0 && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="font-bold text-amber-700 dark:text-amber-400">
+                                      {row.openActions} {t('inspections.summary.open_findings')}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 px-2.5 py-1 rounded-lg border text-sm font-bold tabular-nums ${avgSt.badgeClass}`}
+                            >
+                              {row.avgScore !== null ? `${row.avgScore}%` : '—'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {SECTION_COLUMNS.map((col) => {
+                              const val = row.sectionAverages?.[col.key] ?? null
+                              const sStyle = getInspectionScoreStyles(val)
+                              return (
+                                <div
+                                  key={col.key}
+                                  className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 text-[11px]"
+                                >
+                                  <span className="text-slate-600 dark:text-slate-300 font-medium truncate">
+                                    {language === 'en' ? col.shortEn : col.shortEs}
+                                  </span>
+                                  <span
+                                    className={`font-bold tabular-nums shrink-0 ${
+                                      val !== null ? sStyle.textClass : 'text-slate-400 dark:text-slate-600'
+                                    }`}
+                                  >
+                                    {val !== null ? `${val}%` : '—'}
+                                  </span>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Tabla Desktop (hidden lg:block) — 13 columnas */}
+                  <div className="hidden lg:block overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold">
                       <tr>
@@ -2381,7 +2682,8 @@ function InspeccionesContent() {
                       })}
                     </tbody>
                   </table>
-                </div>
+                  </div>
+                </>
               )}
             </section>
           </div>

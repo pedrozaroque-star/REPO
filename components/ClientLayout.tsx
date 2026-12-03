@@ -17,6 +17,9 @@
  * - En `/inicio` cuando `homeViewMode === 'os'` (`< lg`), elimina los márgenes web móviles (`pt-0 lg:pt-14`, `px-0 lg:px-8`)
  *   mediante `ProtectedMainContent` para que `MobileOSHome` ocupe el viewport de borde a borde, preservando Desktop (`lg:`)
  *   y `homeViewMode === 'web'` (`pt-14 px-4`) intactos.
+ * - [2026-12-03] Blindaje móvil integral: `overflow-x-clip` en raíz, `ml-0 lg:transition-[margin] duration-200` en `<main>`
+ *   wrapper, full-bleed móvil limpio (`p-0`, sin `cubes.png`) en `/inspecciones`, `/miles` y `/admin/plantillas`,
+ *   y ocultamiento móvil de `SupportChatWidget` en `/inspecciones/nueva` y `/inspecciones/editar/*`.
  */
 
 'use client'
@@ -56,25 +59,37 @@ function ProtectedMainContent({
             pathname === '/planificador'
         )
     )
+    const isModernFullBleedMobile = Boolean(
+        pathname && (
+            pathname === '/inspecciones' ||
+            pathname.startsWith('/inspecciones/') ||
+            pathname === '/miles' ||
+            pathname.startsWith('/miles/') ||
+            pathname === '/admin/plantillas' ||
+            pathname.startsWith('/admin/plantillas/')
+        )
+    )
 
     return (
         <>
-            {/* Background pattern (hidden on mobile OS Home wallpaper, intact on web & desktop) */}
+            {/* Background pattern (hidden on mobile OS Home & modern full-bleed mobile routes, intact on desktop) */}
             <div
-                className={`${isMobileOSHome ? 'hidden lg:block ' : ''}fixed inset-0 z-0 opacity-[0.2] dark:opacity-[0.4] invert dark:invert-0 pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] print:hidden`}
+                className={`${isMobileOSHome || isModernFullBleedMobile ? 'hidden lg:block ' : ''}fixed inset-0 z-0 opacity-[0.2] dark:opacity-[0.4] invert dark:invert-0 pointer-events-none bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] print:hidden`}
                 aria-hidden="true"
             />
 
             {/* Main Content Area */}
             <div
-                className={`relative min-h-screen overflow-x-clip transition-all duration-300 ease-in-out print:ml-0! print:pt-0! print:pb-0! ${
+                className={`relative min-h-screen overflow-x-clip ml-0 lg:transition-[margin] duration-200 ease-in-out print:ml-0! print:pt-0! print:pb-0! ${
                     /* Desktop: offset by sidebar width */
                     isCollapsed ? 'lg:ml-[64px]' : 'lg:ml-[276px]'
                 } ${
-                    /* Mobile: full-bleed on OS Home, offset by top bar + bottom dock otherwise */
+                    /* Mobile: full-bleed on OS Home & modern routes, offset by top bar + bottom dock otherwise */
                     isMobileOSHome
                         ? 'pt-0 pb-0 lg:pt-14 lg:pb-0'
-                        : 'pt-14 pb-[calc(102px+env(safe-area-inset-bottom))] lg:pt-14 lg:pb-0'
+                        : isModernFullBleedMobile
+                            ? 'pt-14 lg:pt-0 pb-[calc(80px+env(safe-area-inset-bottom))] lg:pb-8 bg-slate-50 dark:bg-slate-950 lg:bg-transparent'
+                            : 'pt-14 pb-[calc(102px+env(safe-area-inset-bottom))] lg:pt-14 lg:pb-0'
                 }`}
             >
                 <main
@@ -85,9 +100,13 @@ function ProtectedMainContent({
                                 : 'max-w-[1720px] px-4 sm:px-6 lg:px-8 pt-2 pb-6'
                             : isKitchenFullBleed
                                 ? 'max-w-full p-0'
-                                : isFullWidth
-                                    ? 'max-w-full px-2 sm:px-4 lg:px-5 py-3 lg:py-4'
-                                    : 'max-w-[1600px] p-4 sm:p-6 lg:p-8'
+                                : isModernFullBleedMobile
+                                    ? isFullWidth
+                                        ? 'max-w-full p-0 lg:px-6 lg:pb-6 lg:pt-14'
+                                        : 'max-w-[1600px] p-0 lg:px-6 lg:pb-6 lg:pt-14'
+                                    : isFullWidth
+                                        ? 'max-w-full px-2 sm:px-4 lg:px-5 py-3 lg:py-4'
+                                        : 'max-w-[1600px] p-4 sm:p-6 lg:p-8'
                     }`}
                 >
                     {children}
@@ -272,6 +291,9 @@ export default function ClientLayout({
     const shouldHideSupportChat = hideSupportChatRoutes.some(
         r => pathname === r || Boolean(pathname?.startsWith(r + '/'))
     )
+    const isInspectionFormRoute = Boolean(
+        pathname && (pathname === '/inspecciones/nueva' || pathname.startsWith('/inspecciones/editar/'))
+    )
 
     // Dedicated full-viewport workspace routes (REQUIRE login via ProtectedRoute, render their own 1:1 left rail & top bar)
     const dedicatedWorkspaceRoutes = [
@@ -308,7 +330,7 @@ export default function ClientLayout({
                 </ProtectedRoute>
             ) : (
                 <ProtectedRoute>
-                    <div className="min-h-screen bg-transparent relative transition-colors duration-300">
+                    <div className="min-h-screen bg-transparent relative overflow-x-clip transition-colors duration-300">
                         {/* Sidebar (desktop) + Mobile top bar + Mobile drawer (oculto al imprimir) */}
                         <div className="print:hidden">
                             <AppSidebar
@@ -334,8 +356,16 @@ export default function ClientLayout({
                                 isDrawerOpen={mobileDrawerOpen}
                             />
 
-                            {/* TEG Assistant Chat Widget */}
-                            {!shouldHideSupportChat && <SupportChatWidget />}
+                            {/* TEG Assistant Chat Widget (hidden on mobile during inspection form capture so Save/GPS buttons stay unobstructed) */}
+                            {!shouldHideSupportChat && (
+                                isInspectionFormRoute ? (
+                                    <div className="hidden lg:block">
+                                        <SupportChatWidget />
+                                    </div>
+                                ) : (
+                                    <SupportChatWidget />
+                                )
+                            )}
 
                             {/* Supervisor Smart Mileage Auto-Tracker */}
                             <SupervisorAutoTracker />
