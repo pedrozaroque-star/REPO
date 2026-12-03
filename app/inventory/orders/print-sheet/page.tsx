@@ -25,6 +25,7 @@ import { fetchOrderableItems, fetchWeeklyData } from '../actions'
 import { getMonday, addDays } from '../utils'
 import { createClient } from '@/lib/supabase-client'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import { useAuth } from '@/components/ProtectedRoute'
 import type { OrderableItem } from '../utils'
 
 /** Obtiene la fecha de negocio (día laboral empieza a las 6am) */
@@ -42,8 +43,10 @@ const DAY_LABELS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
 const DAY_FIELDS = ['mon_par', 'tue_par', 'wed_par', 'thu_par', 'fri_par', 'sat_par', 'sun_par']
 
 export default function PrintSheetPage() {
+    const { user, loading: authLoading } = useAuth()
     const searchParams = useSearchParams()
-    const storeIdParam = searchParams.get('storeId') || '14'
+    const explicitStoreParam = searchParams.get('storeId')
+    const storeIdParam = explicitStoreParam || (user?.store_id ? String(user.store_id) : '14')
     const orderTypeParam = (searchParams.get('orderType') || 'daily') as 'daily' | 'liquids' | 'uniforms'
     const weekParam = searchParams.get('week')
 
@@ -55,19 +58,25 @@ export default function PrintSheetPage() {
     const [loading, setLoading] = useState(true)
 
     useEffect(() => {
+        if (authLoading || (!explicitStoreParam && !user)) return
+        let cancelled = false
         async function load() {
             try {
-                const storeId = parseInt(storeIdParam)
+                const storeId = parseInt(storeIdParam, 10)
+                if (!Number.isFinite(storeId)) return
                 const monday = weekParam || getMonday(new Date(getLocalBusinessDate() + 'T12:00:00'))
 
+                if (cancelled) return
                 setWeekStart(monday)
 
                 // Fetch items del template en orden (sort_position)
                 const templateItems = await fetchOrderableItems(storeId, orderTypeParam)
+                if (cancelled) return
                 setItems(templateItems)
 
                 // Fetch PAR data
                 const weekData = await fetchWeeklyData(storeId, monday, orderTypeParam)
+                if (cancelled) return
                 setPars(weekData.bases)
                 setCounts(weekData.counts || {})
 
@@ -77,16 +86,18 @@ export default function PrintSheetPage() {
                     .from('stores')
                     .select('name')
                     .eq('id', storeId)
-                    .single()
+                    .maybeSingle()
+                if (cancelled) return
                 setStoreName(formatStoreDisplayName(storeData?.name || storeId) || 'Sucursal')
             } catch (err) {
                 console.error('Error loading print data:', err)
             } finally {
-                setLoading(false)
+                if (!cancelled) setLoading(false)
             }
         }
         load()
-    }, [storeIdParam, orderTypeParam, weekParam])
+        return () => { cancelled = true }
+    }, [authLoading, explicitStoreParam, user, storeIdParam, orderTypeParam, weekParam])
 
     // Auto-print cuando los datos estén listos
     useEffect(() => {

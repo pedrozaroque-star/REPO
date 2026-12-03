@@ -38,6 +38,7 @@ function getToastApiHost(): string {
 
 const DELIVERY_AUDIT_SELECT_COLUMNS =
   'id, store_id, toast_order_guid, status, order_opened_at, matched_items, match_completed, photo_open_url, photo_sealed_url, packer_ronos_name, packed_at, handed_by_ronos_name, handed_at, driver_name, driver_confirmed, quick_checks, expected_bag_count, confirmed_bag_count, catering_box_count, risk_level, risk_reasons, evidence_policy, courier_verification_method, courier_order_reference, live_pickup_confirmed'
+const DELIVERY_AUDIT_MUTATION_SELECT_COLUMNS = `${DELIVERY_AUDIT_SELECT_COLUMNS}, handed_by_ronos_user_id`
 const DELIVERY_AUDIT_IN_CHUNK_SIZE = 150
 const TOAST_ARMOR_FETCH_TIMEOUT_MS = 15_000
 
@@ -2179,7 +2180,7 @@ export async function saveAuditProgress(params: {
       .from('delivery_packing_audits')
       .update(payload)
       .eq('id', existing.id)
-      .select('*')
+      .select(DELIVERY_AUDIT_MUTATION_SELECT_COLUMNS)
       .single()
 
     if (error) throw new Error(`Error actualizando auditoría: ${error.message}`)
@@ -2191,7 +2192,7 @@ export async function saveAuditProgress(params: {
     const { data: inserted, error } = await supabaseAdmin
       .from('delivery_packing_audits')
       .insert(payload)
-      .select('*')
+      .select(DELIVERY_AUDIT_MUTATION_SELECT_COLUMNS)
       .single()
 
     if (error) {
@@ -2202,7 +2203,7 @@ export async function saveAuditProgress(params: {
       if (isUniqueConflict) {
         const { data: raceExisting } = await supabaseAdmin
           .from('delivery_packing_audits')
-          .select('*')
+          .select(DELIVERY_AUDIT_MUTATION_SELECT_COLUMNS)
           .eq('toast_order_guid', toastOrderGuid)
           .maybeSingle()
         if (raceExisting) {
@@ -2213,7 +2214,7 @@ export async function saveAuditProgress(params: {
             .from('delivery_packing_audits')
             .update(payload)
             .eq('id', raceExisting.id)
-            .select('*')
+            .select(DELIVERY_AUDIT_MUTATION_SELECT_COLUMNS)
             .single()
           if (!raceUpdateErr && raceUpdated) {
             if (raceUpdated.toast_order_guid) {
@@ -2327,7 +2328,7 @@ export async function confirmHandoffToDriver(params: {
     .update(payload)
     .eq('id', current.id)
     .in('status', ['PACKED_AND_SEALED', 'UNCLAIMED_2H'])
-    .select('*')
+    .select(DELIVERY_AUDIT_MUTATION_SELECT_COLUMNS)
     .maybeSingle()
 
   if (error) throw new Error(`Error confirmando entrega de orden: ${error.message}`)
@@ -2335,7 +2336,7 @@ export async function confirmHandoffToDriver(params: {
     // Protección idempotente ante double-tap concurrente desde tableta Android (evita PGRST116 -> HTTP 500)
     const { data: latestRow } = await supabaseAdmin
       .from('delivery_packing_audits')
-      .select('*')
+      .select(DELIVERY_AUDIT_MUTATION_SELECT_COLUMNS)
       .eq('id', current.id)
       .maybeSingle()
     if (latestRow?.status === 'DELIVERED') {
@@ -2430,7 +2431,7 @@ export async function reopenDeliveredAudit(params: {
       updated_at: nowIso
     })
     .eq('id', current.id)
-    .select('*')
+    .select(DELIVERY_AUDIT_MUTATION_SELECT_COLUMNS)
     .single()
 
   if (error) throw new Error(`Error reabriendo orden: ${error.message}`)

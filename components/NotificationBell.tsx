@@ -30,7 +30,8 @@
 import { useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { createPortal } from 'react-dom'
-import { getSupabaseClient, getValidBrowserTegToken } from '@/lib/supabase'
+import { getSupabaseClient, getValidBrowserTegToken, isSupabaseAuthError } from '@/lib/supabase'
+import { ensureFreshTabletAuth } from '@/lib/tablet-cache-cleaner'
 
 interface Notification {
   id: number
@@ -95,28 +96,15 @@ function isDeadHoursLA(): boolean {
   }
 }
 
-function isAuth401Error(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false
-  const obj = err as { status?: unknown; code?: unknown; message?: unknown }
-  const status = Number(obj.status)
-  const code = typeof obj.code === 'string' ? obj.code : ''
-  const msg = typeof obj.message === 'string' ? obj.message : ''
-  return (
-    status === 401 ||
-    status === 403 ||
-    code === 'PGRST301' ||
-    code === 'PGRST302' ||
-    /jwt|expired|unauthorized|invalid claim/i.test(msg)
-  )
-}
-
 export function isNotificationKioskRoute(pathname: string | null | undefined): boolean {
   if (!pathname) return false
   return (
     pathname === '/order-ready-board' ||
     pathname.startsWith('/order-ready-board/') ||
     pathname === '/inventory/preparador' ||
-    pathname.startsWith('/inventory/preparador/')
+    pathname.startsWith('/inventory/preparador/') ||
+    pathname === '/mis-horarios' ||
+    pathname.startsWith('/mis-horarios/')
   )
 }
 
@@ -229,22 +217,16 @@ async function fetchNotificationsShared(force = false): Promise<void> {
     }
   }
 
-  // Cortacircuito anti-401: si el JWT expiró o falta, no bombardear Supabase hasta que se renueve la sesión
-  const rawToken = (() => {
-    try {
-      return localStorage.getItem('teg_token')
-    } catch {
-      return null
-    }
-  })()
-  if (rawToken !== blockedTokenSnapshot) {
+  // Cortacircuito anti-401: validar JWT efectivo (localStorage/sessionStorage/cookie) y frenar reintentos por 10 min ante 401/403/42501
+  const validToken = getValidBrowserTegToken()
+  if (!validToken) {
+    return
+  }
+  if (validToken !== blockedTokenSnapshot) {
     authBlockedUntil = 0
     blockedTokenSnapshot = null
   }
   if (authBlockedUntil > nowMs) {
-    return
-  }
-  if (!getValidBrowserTegToken()) {
     return
   }
 
@@ -252,15 +234,18 @@ async function fetchNotificationsShared(force = false): Promise<void> {
     try {
       const userStr = localStorage.getItem('teg_user')
       if (!userStr) return
-      const user = JSON.parse(userStr) as { id?: string | number }
+      const user = JSON.parse(userStr) as { id?: string | number; role?: string; user_type?: string }
       if (!user?.id) return
+      if (user.user_type === 'employee' || String(user.role || '').trim().toLowerCase() === 'employee') {
+        return
+      }
 
       const supabase = await getSupabaseClient()
 
       // 🏁 FILTRO DE LUNES 6:00 AM (empujado directo a PostgreSQL)
       const monday6AM = getMonday6AM()
 
-      const { data, error } = await supabase
+      const { data, error, status } = await supabase
         .from('notifications')
         .select('id, title, message, link, created_at, is_read, type, reference_id')
         .eq('user_id', String(user.id))
@@ -268,7 +253,15 @@ async function fetchNotificationsShared(force = false): Promise<void> {
         .order('created_at', { ascending: false })
         .limit(20)
 
-      if (error) throw error
+      if (error) {
+        if (isSupabaseAuthError(error, status)) {
+          authBlockedUntil = Date.now() + AUTH_BACKOFF_MS
+          blockedTokenSnapshot = validToken
+          ensureFreshTabletAuth(true).catch(() => {})
+          return
+        }
+        throw error
+      }
 
       authBlockedUntil = 0
       blockedTokenSnapshot = null
@@ -301,13 +294,10 @@ async function fetchNotificationsShared(force = false): Promise<void> {
       }
       lastFetchCompletedAt = Date.now()
     } catch (error: unknown) {
-      if (isAuth401Error(error)) {
+      if (isSupabaseAuthError(error)) {
         authBlockedUntil = Date.now() + AUTH_BACKOFF_MS
-        try {
-          blockedTokenSnapshot = localStorage.getItem('teg_token')
-        } catch {
-          blockedTokenSnapshot = null
-        }
+        blockedTokenSnapshot = validToken
+        ensureFreshTabletAuth(true).catch(() => {})
         return
       }
       // 🛡️ Manejo de errores de red y PostgREST (incluye objetos planos sin prototype Error)
@@ -391,6 +381,7 @@ function releaseNotificationPoller() {
 
 async function markAllAsReadShared() {
   if (storeSnapshot.unreadCount === 0) return
+  if (!getValidBrowserTegToken()) return
 
   try {
     const unreadIds = storeSnapshot.notifications
@@ -400,12 +391,20 @@ async function markAllAsReadShared() {
     if (unreadIds.length > 0) {
       const supabase = await getSupabaseClient()
 
-      const { error } = await supabase
+      const { error, status } = await supabase
         .from('notifications')
         .update({ is_read: true, read: true })
         .in('id', unreadIds)
 
-      if (error) throw error
+      if (error) {
+        if (isSupabaseAuthError(error, status)) {
+          authBlockedUntil = Date.now() + AUTH_BACKOFF_MS
+          blockedTokenSnapshot = getValidBrowserTegToken()
+          ensureFreshTabletAuth(true).catch(() => {})
+          return
+        }
+        throw error
+      }
 
       emitStoreUpdate({
         ...storeSnapshot,

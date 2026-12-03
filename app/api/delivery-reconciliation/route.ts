@@ -75,6 +75,16 @@ import {
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
+// Proyección explícita de delivery_platform_orders (excluye 4 columnas no consumidas; mantiene items_summary y raw_payload)
+const DELIVERY_RECON_ORDER_SELECT_COLUMNS = [
+  'id, store_id, platform, business_date, placed_at, platform_order_id, platform_transaction_id, payout_reference_id, payout_date, transaction_type',
+  'platform_subtotal, platform_tax, platform_tax_withheld, platform_tax_paid_to_merchant, platform_gross_receivable',
+  'commission_fee, delivery_fee, processing_fee, marketing_fee, error_charge, adjustment_amount, tip_amount, net_payout',
+  'toast_order_guid, toast_display_number, toast_tab_name, toast_opened_at, toast_net_sales, toast_tax, toast_expected_gross',
+  'subtotal_diff, tax_diff, gross_diff, reconciliation_status, match_confidence',
+  'is_disputed, dispute_status, dispute_reason, dispute_amount, dispute_notes, updated_at, items_summary, raw_payload',
+].join(', ')
+
 export type ReconciliationActionGroup =
   | 'CONCILIATED_READY'
   | 'VARIANCE_INVESTIGATE'
@@ -926,14 +936,14 @@ export async function GET(req: NextRequest) {
     const deliveryLoadTasks: Array<() => Promise<any>> = [
       () => fetchAllSupabaseRows<any>(
         (from, to) => {
+          // Orden alineado con índices (store_id, business_date DESC, id) / (business_date DESC, id) / (payout_reference_id, business_date DESC, id) -> 0 Incremental Sort / 0 temp spill
           let q = supabaseAdmin
             .from('delivery_platform_orders')
-            .select('*')
+            .select(DELIVERY_RECON_ORDER_SELECT_COLUMNS)
             .order('business_date', { ascending: false })
-            .order('placed_at', { ascending: false })
             .order('id', { ascending: true })
           if (payoutRefParam) {
-            q = q.eq('payout_reference_id', payoutRefParam)
+            q = q.neq('match_confidence', 'TOAST_ONLY').eq('payout_reference_id', payoutRefParam)
           } else if (search && search.length >= 2) {
             // Keep bounded <= 95 day window during search instead of scanning all historical rows
             q = q.gte('business_date', searchWindowStart).lte('business_date', endDate)
@@ -961,7 +971,7 @@ export async function GET(req: NextRequest) {
               (from, to) => {
                 let q = supabaseAdmin
                   .from('delivery_platform_orders')
-                  .select('*')
+                  .select(DELIVERY_RECON_ORDER_SELECT_COLUMNS)
                   .eq('is_disputed', true)
                   .order('id', { ascending: true })
                 if (selectedStoreNum !== null && selectedStoreNum > 0) {
@@ -2384,14 +2394,17 @@ export async function GET(req: NextRequest) {
         const chunk = refArr.slice(i, i + 80)
         const chunkRows = await fetchAllSupabaseRows<any>(
           (from, to) => {
+            // Proyectar únicamente toast_voided de raw_payload y alinear ORDER BY con idx_deliv_orders_real_payout_bdate_id (0 Sort)
             let q = supabaseAdmin
               .from('delivery_platform_orders')
               .select(
-                'id, store_id, platform, business_date, placed_at, platform_order_id, toast_order_guid, toast_display_number, payout_reference_id, match_confidence, reconciliation_status, platform_subtotal, platform_tax_paid_to_merchant, platform_tax_withheld, platform_gross_receivable, toast_net_sales, toast_tax, toast_expected_gross, raw_payload'
+                'id, store_id, platform, business_date, placed_at, platform_order_id, toast_order_guid, toast_display_number, payout_reference_id, match_confidence, reconciliation_status, platform_subtotal, platform_tax_paid_to_merchant, platform_tax_withheld, platform_gross_receivable, toast_net_sales, toast_tax, toast_expected_gross, rp_toast_voided:raw_payload->toast_voided'
               )
+              .neq('match_confidence', 'TOAST_ONLY')
               .in('payout_reference_id', chunk)
               .or(`business_date.lt.${startDate},business_date.gt.${endDate},business_date.is.null`)
-              .order('placed_at', { ascending: true })
+              .order('payout_reference_id', { ascending: true })
+              .order('business_date', { ascending: false })
               .order('id', { ascending: true })
             if (selectedStoreNum !== null && selectedStoreNum > 0) {
               q = q.eq('store_id', selectedStoreNum)
@@ -2725,7 +2738,7 @@ export async function GET(req: NextRequest) {
               matchedExactCount++
               matchedExactGross = round2(matchedExactGross + pGross)
             }
-          } else if (r.raw_payload?.toast_voided) {
+          } else if (r.raw_payload?.toast_voided || r.rp_toast_voided) {
             pushToBucket(
               'VOIDED_IN_TOAST_PAID_IN_PAYOUT',
               sDelta,

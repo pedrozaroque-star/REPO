@@ -69,9 +69,9 @@
 
 'use server'
 
-import { createClient } from '@supabase/supabase-js'
 import { headers } from 'next/headers'
 import { revalidatePath } from 'next/cache'
+import { supabaseAdmin as supabase } from '@/lib/supabase'
 import {
     addDays,
     getBusinessDate,
@@ -112,10 +112,6 @@ import {
 } from '@/lib/inventory/automation-pilot'
 import { reconcileStoreOrdersWithQbInvoices } from '@/lib/inventory/qb-shipped-reconciliation'
 import { recalculateStoreParIdeal } from '@/lib/inventory/par-ideal-engine'
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-const supabase = createClient(supabaseUrl, supabaseKey)
 
 /** Tipos de orden soportados: diaria, líquidos, uniformes */
 export type OrderType = 'daily' | 'liquids' | 'uniforms'
@@ -250,7 +246,11 @@ async function assertUserStoreAccess(
             .eq('id', Number(targetStr))
             .maybeSingle()
         if (st) {
-            const storeAliases = [st.id, st.code, st.name, st.external_id]
+            const cleanName = String(st.name || '')
+                .replace(/tacos\s*gavilan\s*[-–]?\s*/i, '')
+                .trim()
+                .toLowerCase()
+            const storeAliases = [st.id, st.code, st.name, cleanName, st.external_id]
                 .filter(Boolean)
                 .map((v) => String(v).trim().toLowerCase())
             if (storeAliases.some((alias) => assignedTokens.includes(alias))) {
@@ -259,7 +259,11 @@ async function assertUserStoreAccess(
         }
     }
 
-    throw new Error('No tienes permiso para modificar datos de esta sucursal.')
+    throw new Error(
+        options?.allowReadRoles
+            ? 'No tienes permiso para consultar datos de esta sucursal.'
+            : 'No tienes permiso para modificar datos de esta sucursal.'
+    )
 }
 
 /** Aplica la regla de redondeo de un item */
@@ -305,22 +309,24 @@ export async function fetchOrderableItems(storeId: string | number, orderType: O
     let result: OrderableItem[] = []
 
     if (!templateError && template && template.length > 0) {
-        result = template.map(t => {
-            const item = t.inventory_items as any
-            const qbCleanName = t.qb_item_name ? t.qb_item_name.split(':').pop()?.trim() || '' : '';
-            return {
-                id: item.id,
-                name: item.name,
-                unit_type: item.unit_type,
-                excel_reference: item.excel_reference || qbCleanName || item.name,
-                order_unit_description: item.order_unit_description,
-                order_rounding_rule: item.order_rounding_rule || 'none',
-                order_sort_position: t.sort_position || 999,
-                qb_item_id: t.qb_item_id,
-                purchase_unit_cost: item.purchase_unit_cost,
-                unit_measure: item.unit_measure
-            }
-        }) as OrderableItem[]
+        result = template
+            .filter(t => Boolean((t.inventory_items as any)?.id))
+            .map(t => {
+                const item = t.inventory_items as any
+                const qbCleanName = t.qb_item_name ? t.qb_item_name.split(':').pop()?.trim() || '' : '';
+                return {
+                    id: item.id,
+                    name: item.name,
+                    unit_type: item.unit_type,
+                    excel_reference: item.excel_reference || qbCleanName || item.name,
+                    order_unit_description: item.order_unit_description,
+                    order_rounding_rule: item.order_rounding_rule || 'none',
+                    order_sort_position: t.sort_position || 999,
+                    qb_item_id: t.qb_item_id,
+                    purchase_unit_cost: item.purchase_unit_cost,
+                    unit_measure: item.unit_measure
+                }
+            }) as OrderableItem[]
     } else if (orderType === 'liquids' || orderType === 'uniforms') {
         // Fallback unificado para líquidos y uniformes: buscar el template de cualquier otra tienda ya que es compartido
         const { data: fallbackTemplate } = await supabase
@@ -339,7 +345,7 @@ export async function fetchOrderableItems(storeId: string | number, orderType: O
             const seenIds = new Set()
             const uniqueLines = []
             for (const t of fallbackTemplate) {
-                if (t.inventory_item_id && !seenIds.has(t.inventory_item_id)) {
+                if (t.inventory_item_id && (t.inventory_items as any)?.id && !seenIds.has(t.inventory_item_id)) {
                     seenIds.add(t.inventory_item_id)
                     uniqueLines.push(t)
                 }
@@ -1439,7 +1445,11 @@ export async function updateDailyLeftover(
 
 /** Clona las bases de la semana anterior a la semana objetivo */
 export async function clonePreviousWeekBases(storeId: string | number, targetMonday: string) {
-    await assertUserStoreAccess(storeId)
+    try {
+        await assertUserStoreAccess(storeId)
+    } catch (err: any) {
+        return { error: err instanceof Error ? err.message : 'No tienes permiso para modificar datos de esta sucursal.' }
+    }
     const lastWeekMonday = addDays(targetMonday, -7)
 
     // 1. Obtener bases de la semana anterior
@@ -1518,7 +1528,11 @@ export async function clonePreviousWeekBases(storeId: string | number, targetMon
 
 /** Copia los valores del PAR Ideal a la semana objetivo */
 export async function copyFromParIdeal(storeId: string | number, targetMonday: string) {
-    await assertUserStoreAccess(storeId)
+    try {
+        await assertUserStoreAccess(storeId)
+    } catch (err: any) {
+        return { error: err instanceof Error ? err.message : 'No tienes permiso para modificar datos de esta sucursal.' }
+    }
     const { data: parIdeal } = await supabase
         .from('inventory_par_ideal')
         .select('*')
@@ -1547,9 +1561,13 @@ export async function copyFromParIdeal(storeId: string | number, targetMonday: s
 
 /** Vincula un item de inventario con un nombre del Excel */
 export async function linkExcelItem(itemId: string, excelName: string) {
-    const ctx = await resolveVerifiedStaffActionContext()
-    if (ctx.profileRole !== 'admin') {
-        throw new Error('Solo un administrador puede cambiar los mapeos de inventario.')
+    try {
+        const ctx = await resolveVerifiedStaffActionContext()
+        if (ctx.profileRole !== 'admin') {
+            return { error: 'Solo un administrador puede cambiar los mapeos de inventario.' }
+        }
+    } catch (err: any) {
+        return { error: err instanceof Error ? err.message : 'Sesión no válida.' }
     }
     // Limpiar si otro item ya tenía este nombre
     await supabase.from('inventory_items').update({ excel_reference: null }).eq('excel_reference', excelName)
@@ -1579,7 +1597,12 @@ export async function saveOrderDraft(
     autoCountsFallback?: Array<{ inventory_item_id: string; quantity_on_hand: number }>,
     manualLeftoverUpdates?: Array<{ inventory_item_id: string; quantity_on_hand: number | null }>
 ) {
-    const user = await assertUserStoreAccess(storeId)
+    let user: ServerUser
+    try {
+        user = await assertUserStoreAccess(storeId)
+    } catch (err: any) {
+        return { error: err instanceof Error ? err.message : 'No tienes permiso para modificar datos de esta sucursal.' }
+    }
 
     // Si la orden ya existe y fue enviada o facturada en QB, proteger su integridad primero
     let preservedStatus: string | null = null
@@ -1779,7 +1802,11 @@ export async function saveOrderDraft(
  * 3. Recalcula PAR Ideal con promedio histórico + tendencia de ventas y clima
  */
 export async function executeWeekRollover(storeId: string | number, currentMonday: string) {
-    await assertUserStoreAccess(storeId)
+    try {
+        await assertUserStoreAccess(storeId)
+    } catch (err: any) {
+        return { error: err instanceof Error ? err.message : 'No tienes permiso para modificar datos de esta sucursal.' }
+    }
     const sundayDate = addDays(currentMonday, 6)
     const nextMonday = addDays(currentMonday, 7)
 

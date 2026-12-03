@@ -38,6 +38,7 @@ import { getOrderReadyAccess, canAccessStore } from '@/lib/order-ready-access'
 import { getCaliforniaBusinessDate, getBusinessDayStartMs, getCaliforniaShift } from '@/lib/business-date'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 const ORDER_READY_SELECT_COLUMNS =
   'id, created_at, business_date, store_id, store_code, store_name, order_number, order_guid, dining_option, customer_name, status, ready_at, announced, announced_at, items_summary'
@@ -131,6 +132,7 @@ export async function GET(request: Request) {
     const { data: orders, error } = await fetchRows()
 
     if (error) {
+      console.error(`[GET /api/order-ready/orders] Error DB store=${storeCode}:`, error.message)
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
@@ -161,6 +163,8 @@ export async function GET(request: Request) {
         .select('id, store_code, store_name, order_number, dining_option, announced_at')
         .eq('store_code', storeCode)
         .gte('announced_at', recentBeverageCutoff)
+        .order('announced_at', { ascending: false })
+        .limit(30)
       beverageCalls = bevData || []
     }
 
@@ -231,6 +235,7 @@ export async function GET(request: Request) {
       beverageCalls
     })
   } catch (err: any) {
+    console.error('[GET /api/order-ready/orders] Excepción no controlada:', err?.message || err)
     return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 })
   }
 }
@@ -270,7 +275,7 @@ export async function POST(request: Request) {
     if (body.orderGuid) {
       const { data: byGuid } = await supabaseAdmin
         .from('order_ready_announcements')
-        .select('*')
+        .select(ORDER_READY_SELECT_COLUMNS)
         .eq('order_guid', body.orderGuid)
         .order('created_at', { ascending: false })
         .limit(1)
@@ -281,7 +286,7 @@ export async function POST(request: Request) {
     if (!existing) {
       const { data: byNum } = await supabaseAdmin
         .from('order_ready_announcements')
-        .select('*')
+        .select(ORDER_READY_SELECT_COLUMNS)
         .eq('store_code', storeCode)
         .eq('business_date', currentBusinessDate)
         .eq('order_number', String(body.orderNumber))
@@ -328,17 +333,18 @@ export async function POST(request: Request) {
         .from('order_ready_announcements')
         .update(updateData)
         .eq('id', existing.id)
-        .select('*')
+        .select(ORDER_READY_SELECT_COLUMNS)
         .maybeSingle()
 
       if (updateErr) {
+        console.error(`[POST /api/order-ready/orders] Error update id=${existing.id}:`, updateErr.message)
         return NextResponse.json({ error: updateErr.message }, { status: 500 })
       }
 
       if (!updated) {
         const { data: currentRow } = await supabaseAdmin
           .from('order_ready_announcements')
-          .select('*')
+          .select(ORDER_READY_SELECT_COLUMNS)
           .eq('id', existing.id)
           .limit(1)
           .maybeSingle()
@@ -368,12 +374,13 @@ export async function POST(request: Request) {
     }
 
     const query = newRecord.order_guid
-      ? supabaseAdmin.from('order_ready_announcements').upsert(newRecord, { onConflict: 'order_guid' }).select('*').maybeSingle()
-      : supabaseAdmin.from('order_ready_announcements').insert(newRecord).select('*').maybeSingle()
+      ? supabaseAdmin.from('order_ready_announcements').upsert(newRecord, { onConflict: 'order_guid' }).select(ORDER_READY_SELECT_COLUMNS).maybeSingle()
+      : supabaseAdmin.from('order_ready_announcements').insert(newRecord).select(ORDER_READY_SELECT_COLUMNS).maybeSingle()
 
     const { data: inserted, error: insertErr } = await query
 
     if (insertErr) {
+      console.error(`[POST /api/order-ready/orders] Error insert store=${storeCode}:`, insertErr.message)
       return NextResponse.json({ error: insertErr.message }, { status: 500 })
     }
 
@@ -381,7 +388,7 @@ export async function POST(request: Request) {
     if (!finalOrder && newRecord.order_guid) {
       const { data: byGuidRow } = await supabaseAdmin
         .from('order_ready_announcements')
-        .select('*')
+        .select(ORDER_READY_SELECT_COLUMNS)
         .eq('order_guid', newRecord.order_guid)
         .limit(1)
         .maybeSingle()
@@ -394,6 +401,7 @@ export async function POST(request: Request) {
       action: inserted ? 'created' : 'noop'
     })
   } catch (err: any) {
+    console.error('[POST /api/order-ready/orders] Excepción no controlada:', err?.message || err)
     return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 })
   }
 }
@@ -470,6 +478,7 @@ export async function PATCH(request: Request) {
       .maybeSingle()
 
     if (error) {
+      console.error(`[PATCH /api/order-ready/orders] Error DB id=${id}:`, error.message)
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
@@ -485,6 +494,7 @@ export async function PATCH(request: Request) {
 
     return NextResponse.json({ success: true, order: data, action: 'updated' })
   } catch (err: any) {
+    console.error('[PATCH /api/order-ready/orders] Excepción no controlada:', err?.message || err)
     return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 })
   }
 }

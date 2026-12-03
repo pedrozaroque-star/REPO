@@ -640,7 +640,7 @@ async function querySupabaseTicketSources(
     candidates.length > 0
       ? supabaseAdmin
           .from('delivery_platform_orders')
-          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, customer_name, items_summary')
+          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
           .eq('store_id', store.id)
           .eq('business_date', businessDate)
           .in('toast_display_number', candidates)
@@ -649,7 +649,7 @@ async function querySupabaseTicketSources(
     canonicalTicket
       ? supabaseAdmin
           .from('delivery_platform_orders')
-          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, customer_name, items_summary')
+          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
           .eq('store_id', store.id)
           .eq('business_date', businessDate)
           .ilike('platform_order_id', canonicalTicket)
@@ -658,10 +658,10 @@ async function querySupabaseTicketSources(
     cleanCust.length >= 3
       ? supabaseAdmin
           .from('delivery_platform_orders')
-          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, customer_name, items_summary')
+          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
           .eq('store_id', store.id)
           .eq('business_date', businessDate)
-          .ilike('customer_name', `%${cleanCust}%`)
+          .ilike('toast_tab_name', `%${cleanCust}%`)
           .limit(5)
       : Promise.resolve({ data: null, error: null }),
     canonicalTicket && canonicalTicket.length >= 4
@@ -817,7 +817,7 @@ async function querySupabaseTicketSources(
       hit: {
         ticketNumber: String(dpo.toast_display_number || dpo.platform_order_id || canonicalTicket || 'DELIVERY').trim(),
         channel: formatFriendlyChannel(dpo.toast_dining_option || dpo.platform),
-        customerName: String(dpo.customer_name || '').trim() || undefined,
+        customerName: String(dpo.toast_tab_name || '').trim() || undefined,
         itemsSummary: summarizeOrderItems(dpo.items_summary),
         source: 'delivery_platform_orders'
       }

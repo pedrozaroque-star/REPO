@@ -190,7 +190,7 @@ function getTrafficLight(pct: number, isSaturday: boolean) {
 const supabase = createClient()
 
 export default function InventoryOrdersPage() {
-    const { user } = useAuth()
+    const { user, loading: authLoading } = useAuth()
     const { t, language } = useLanguage()
 
     // --- State ---
@@ -379,35 +379,83 @@ export default function InventoryOrdersPage() {
     // --- Load stores ---
     const isSuper = ['admin', 'supervisor'].includes(user?.role?.toLowerCase() || '')
     useEffect(() => {
+        if (authLoading || !user) return
+        let cancelled = false
+
+        const normalizeScopeToken = (raw: unknown) =>
+            String(raw ?? '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/tacos\s*gavilan\s*[-–]?\s*/gi, '')
+                .trim()
+                .toLowerCase()
+
         const fetchStores = async () => {
-            const { data } = await supabase.from('stores').select('id, name').eq('is_active', true).order('name')
-            if (data) {
-                // Admins/Supervisors ven todas las tiendas; managers/assistants solo ven su(s) tienda(s) asignada(s)
-                let filteredStores = data
-                if (!isSuper && user) {
-                    const userStoreIds: string[] = []
-                    if (user.store_id) userStoreIds.push(String(user.store_id))
-                    if (user.store_ids?.length) user.store_ids.forEach(sid => { if (!userStoreIds.includes(String(sid))) userStoreIds.push(String(sid)) })
-                    if (userStoreIds.length > 0) {
-                        filteredStores = data.filter(s => userStoreIds.includes(String(s.id)))
-                    }
+            const { data } = await supabase.from('stores').select('id, code, name').eq('is_active', true).order('name')
+            if (cancelled || !data) return
+
+            // Admins/Supervisors ven todas las tiendas; managers/assistants solo ven su(s) tienda(s) asignada(s)
+            let filteredStores = data
+            if (!isSuper) {
+                const userStoreTokens = new Set<string>()
+                if (user.store_id !== null && user.store_id !== undefined && String(user.store_id).trim() !== '') {
+                    userStoreTokens.add(normalizeScopeToken(user.store_id))
                 }
-                const sortedFiltered = sortStoresAlphabetically(
-                    filteredStores.map((s: any) => ({ ...s, name: formatStoreDisplayName(s.name) })),
-                    (s: any) => s.name
-                )
-                setStores(sortedFiltered)
-                if (!isSuper && user?.store_id) {
-                    setStoreId(user.store_id)
+                if (Array.isArray(user.store_ids)) {
+                    user.store_ids.forEach((sid: any) => {
+                        const tok = normalizeScopeToken(sid)
+                        if (tok) userStoreTokens.add(tok)
+                    })
+                }
+                const rawScope = (user as any)?.store_scope
+                if (Array.isArray(rawScope)) {
+                    rawScope.forEach((entry: any) => {
+                        const tok = normalizeScopeToken(entry)
+                        if (tok) userStoreTokens.add(tok)
+                    })
+                }
+                if (userStoreTokens.size > 0) {
+                    filteredStores = data.filter((s: any) => {
+                        const aliases = [s.id, s.code, s.name].map(normalizeScopeToken).filter(Boolean)
+                        return aliases.some((a) => userStoreTokens.has(a))
+                    })
                 } else {
-                    const saved = localStorage.getItem('teg_preparador_store')
-                    if (saved && filteredStores.find(s => s.id == saved)) setStoreId(saved)
-                    else if (filteredStores.length > 0) setStoreId(filteredStores[0].id)
+                    filteredStores = []
                 }
             }
+
+            const sortedFiltered = sortStoresAlphabetically(
+                filteredStores.map((s: any) => ({ ...s, name: formatStoreDisplayName(s.name) })),
+                (s: any) => s.name
+            )
+            if (cancelled) return
+            setStores(sortedFiltered)
+
+            if (!isSuper) {
+                const ownStore =
+                    user.store_id !== null && user.store_id !== undefined
+                        ? sortedFiltered.find((s: any) => String(s.id) === String(user.store_id))
+                        : null
+                if (ownStore) {
+                    setStoreId(String(ownStore.id))
+                } else if (sortedFiltered.length > 0) {
+                    setStoreId(String(sortedFiltered[0].id))
+                } else {
+                    setStoreId('')
+                }
+            } else {
+                const saved = localStorage.getItem('teg_preparador_store')
+                const savedMatch = saved ? sortedFiltered.find((s: any) => String(s.id) === String(saved)) : null
+                if (savedMatch) setStoreId(String(savedMatch.id))
+                else if (sortedFiltered.length > 0) setStoreId(String(sortedFiltered[0].id))
+            }
         }
-        if (user !== undefined) fetchStores()
-    }, [user])
+
+        fetchStores()
+        return () => {
+            cancelled = true
+        }
+    }, [authLoading, user, isSuper])
 
     const overrideDayFieldRef = useRef(overrideDayField)
     overrideDayFieldRef.current = overrideDayField
@@ -571,6 +619,8 @@ export default function InventoryOrdersPage() {
                     const prevExtraordinary = prev.filter(l => l.is_extraordinary)
                     return [...newLines, ...prevExtraordinary]
                 })
+            }).catch((err) => {
+                console.error('Error recalculando orden diaria:', err)
             })
         }
     }, [loading, overrideDayField, parBoostPercent])
@@ -578,7 +628,9 @@ export default function InventoryOrdersPage() {
     // Load analysis data when tab switches
     useEffect(() => {
         if (activeTab === 'analysis' && storeId && !analysisData) {
-            fetchAnalysisData(storeId).then(setAnalysisData)
+            fetchAnalysisData(storeId)
+                .then(setAnalysisData)
+                .catch((err) => console.error('Error loading analysis data:', err))
         }
     }, [activeTab, storeId, analysisData])
 
@@ -1582,19 +1634,29 @@ export default function InventoryOrdersPage() {
     async function handleCopyPreviousWeek() {
         if (!storeId || !confirm(t('bodegaOrders.confirmCopyPrev'))) return
         setLoading(true)
-        const res = await clonePreviousWeekBases(storeId, activeMonday)
-        if (res.error) alert(res.error)
-        else { alert(t('bodegaOrders.copied')); await loadData() }
-        setLoading(false)
+        try {
+            const res = await clonePreviousWeekBases(storeId, activeMonday)
+            if (res.error) alert(res.error)
+            else { alert(t('bodegaOrders.copied')); await loadData() }
+        } catch (err: any) {
+            alert(err?.message || 'Error al clonar bases de la semana anterior')
+        } finally {
+            setLoading(false)
+        }
     }
 
     async function handleCopyParIdeal() {
         if (!storeId || !confirm(t('bodegaOrders.confirmCopyPar'))) return
         setLoading(true)
-        const res = await copyFromParIdeal(storeId, activeMonday)
-        if (res.error) alert(res.error)
-        else { alert(t('bodegaOrders.copied')); await loadData() }
-        setLoading(false)
+        try {
+            const res = await copyFromParIdeal(storeId, activeMonday)
+            if (res.error) alert(res.error)
+            else { alert(t('bodegaOrders.copied')); await loadData() }
+        } catch (err: any) {
+            alert(err?.message || 'Error al copiar PAR Ideal')
+        } finally {
+            setLoading(false)
+        }
     }
 
     async function handleRecalcParIdeal() {
@@ -1670,10 +1732,15 @@ export default function InventoryOrdersPage() {
     async function handleSaveLink() {
         if (!selectedItemId) return
         setLoading(true)
-        const res = await linkExcelItem(selectedItemId, linkModal.excelName)
-        if (res.error) alert(res.error)
-        else { setLinkModal({ open: false, excelName: '' }); await loadData() }
-        setLoading(false)
+        try {
+            const res = await linkExcelItem(selectedItemId, linkModal.excelName)
+            if (res.error) alert(res.error)
+            else { setLinkModal({ open: false, excelName: '' }); await loadData() }
+        } catch (err: any) {
+            alert(err?.message || 'Error al guardar mapeo de inventario')
+        } finally {
+            setLoading(false)
+        }
     }
 
     function validateCompleteCounts(lines: CalculatedOrderLine[]): boolean {
@@ -1775,31 +1842,36 @@ export default function InventoryOrdersPage() {
         }
 
         setSaving(true)
-        const { persistableLines: lines } = buildPersistableOrderLines(orderLines, adjustments, orderType)
-        const autoFallback = buildAutoCountsFallback(orderLines)
+        try {
+            const { persistableLines: lines } = buildPersistableOrderLines(orderLines, adjustments, orderType)
+            const autoFallback = buildAutoCountsFallback(orderLines)
 
-        const res = await saveOrderDraft(
-            storeId,
-            selectedOrderDate,
-            activeMonday,
-            lines,
-            user?.name,
-            orderNotes || undefined,
-            orderType,
-            autoFallback
-        )
-        if (res.error) {
-            alert(res.error)
-        } else {
-            if (res.alreadySentToQb) {
-                alert(t('bodegaOrders.savedLocalPendingQbSync', { number: res.qbEstimateNumber || '' }))
+            const res = await saveOrderDraft(
+                storeId,
+                selectedOrderDate,
+                activeMonday,
+                lines,
+                user?.name,
+                orderNotes || undefined,
+                orderType,
+                autoFallback
+            )
+            if (res.error) {
+                alert(res.error)
             } else {
-                alert(t('bodegaOrders.saved'))
+                if (res.alreadySentToQb) {
+                    alert(t('bodegaOrders.savedLocalPendingQbSync', { number: res.qbEstimateNumber || '' }))
+                } else {
+                    alert(t('bodegaOrders.saved'))
+                }
+                loadedContextKeyRef.current = ''
+                await loadData()
             }
-            loadedContextKeyRef.current = ''
-            await loadData()
+        } catch (err: any) {
+            alert(err?.message || 'Error al guardar la orden')
+        } finally {
+            setSaving(false)
         }
-        setSaving(false)
     }
 
     async function handleClosePilotCount() {
@@ -1897,20 +1969,27 @@ export default function InventoryOrdersPage() {
             return
         }
 
-        const autoFallback = buildAutoCountsFallback(orderLines)
-        const saveRes = await saveOrderDraft(
-            storeId,
-            selectedOrderDate,
-            activeMonday,
-            lines,
-            user?.name,
-            orderNotes || undefined,
-            orderType,
-            autoFallback
-        )
-        if (saveRes.error) { alert(saveRes.error); setSaving(false); return }
-        const orderId = saveRes.orderId
-        setSaving(false)
+        let orderId: string | undefined
+        try {
+            const autoFallback = buildAutoCountsFallback(orderLines)
+            const saveRes = await saveOrderDraft(
+                storeId,
+                selectedOrderDate,
+                activeMonday,
+                lines,
+                user?.name,
+                orderNotes || undefined,
+                orderType,
+                autoFallback
+            )
+            if (saveRes.error) { alert(saveRes.error); return }
+            orderId = saveRes.orderId
+        } catch (err: any) {
+            alert(err?.message || 'Error al guardar el borrador de la orden')
+            return
+        } finally {
+            setSaving(false)
+        }
 
         setSendingToQb(true)
         try {
@@ -2068,14 +2147,19 @@ export default function InventoryOrdersPage() {
     async function handleCloseWeek() {
         if (!storeId || !confirm(t('bodegaOrders.closeWeekConfirm'))) return
         setLoading(true)
-        const res = await executeWeekRollover(storeId, activeMonday)
-        if (res.error) {
-            alert(res.error)
-        } else {
-            alert(t('bodegaOrders.weekClosed'))
-            setActiveMonday(res.nextMonday!)
+        try {
+            const res = await executeWeekRollover(storeId, activeMonday)
+            if (res.error) {
+                alert(res.error)
+            } else {
+                alert(t('bodegaOrders.weekClosed'))
+                setActiveMonday(res.nextMonday!)
+            }
+        } catch (err: any) {
+            alert(err?.message || 'Error al cerrar la semana')
+        } finally {
+            setLoading(false)
         }
-        setLoading(false)
     }
 
     // Grid keyboard navigation

@@ -6203,7 +6203,9 @@ export function buildStorePlatformCoverageMatrix(params: {
 
       // Verificar si algún payout o alguna orden carece de tax real verificado
       const unverifiedTaxPayouts = storePlatPayouts.filter((p) => p.raw_payload?.tax_breakdown_verified === false)
-      const unverifiedTaxOrders = realPlatOrders.filter((o) => o.raw_payload?.tax_breakdown_verified === false)
+      const unverifiedTaxOrders = realPlatOrders.filter(
+        (o) => (o.raw_payload?.tax_breakdown_verified ?? o.rp_tax_verified) === false
+      )
       if (unverifiedTaxPayouts.length > 0 || unverifiedTaxOrders.length > 0) {
         pushCoverageItem({
           store_id: storeId,
@@ -6912,14 +6914,22 @@ export async function reconcileAndPersistDeliveryData(params: {
       toastOrders = reconstructCachedToastOrdersForDates(new Set(storeBusinessDates))
     }
 
-    // Consultar evidencia de empaque (delivery_packing_audits) con paginación
-    const packingAudits = await fetchAllSupabaseRows<{ id: string; toast_order_guid: string }>((from, to) =>
-      supabaseAdmin
+    // Consultar evidencia de empaque (delivery_packing_audits) acotada al rango comercial y con orden determinista
+    const minAuditIso =
+      startDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate)
+        ? new Date(Date.parse(`${startDate}T12:00:00.000Z`) - 2 * 86400000).toISOString().slice(0, 10) + 'T00:00:00.000Z'
+        : null
+    const packingAudits = await fetchAllSupabaseRows<{ id: string; toast_order_guid: string }>((from, to) => {
+      let q = supabaseAdmin
         .from('delivery_packing_audits')
         .select('id, toast_order_guid')
         .eq('store_id', mapping.store_id)
-        .range(from, to)
-    )
+        .order('id', { ascending: true })
+      if (minAuditIso) {
+        q = q.gte('created_at', minAuditIso)
+      }
+      return q.range(from, to)
+    })
     const auditByToastGuid = new Map<string, string>()
     for (const pa of packingAudits || []) {
       if (pa.toast_order_guid && pa.id) {
@@ -7093,11 +7103,13 @@ export async function reconcileAndPersistDeliveryData(params: {
               supabaseAdmin
                 .from('delivery_platform_orders')
                 .select(
-                  'toast_net_sales, toast_tax, toast_expected_gross, toast_order_guid, payout_reference_id, business_date, platform_subtotal, platform_tax, platform_tax_paid_to_merchant, platform_gross_receivable, reconciliation_status, match_confidence, raw_payload'
+                  'toast_net_sales, toast_tax, toast_expected_gross, toast_order_guid, payout_reference_id, business_date, platform_subtotal, platform_tax, platform_tax_paid_to_merchant, platform_gross_receivable, reconciliation_status, match_confidence, rp_tax_verified:raw_payload->tax_breakdown_verified'
                 )
+                .neq('match_confidence', 'TOAST_ONLY')
                 .eq('store_id', mapping.store_id)
                 .eq('platform', payout.platform)
                 .eq('payout_reference_id', payout.payout_reference_id)
+                .order('business_date', { ascending: false })
                 .order('id', { ascending: true })
                 .range(from, to),
             1000,
@@ -7123,7 +7135,7 @@ export async function reconcileAndPersistDeliveryData(params: {
             if (po.reconciliation_status !== 'MATCHED') {
               hasUnresolvedOrder = true
             }
-            if (po.raw_payload?.tax_breakdown_verified === false) {
+            if ((po.raw_payload?.tax_breakdown_verified ?? po.rp_tax_verified) === false) {
               allOrdersTaxVerified = false
             }
             tNet += Number(po.toast_net_sales || 0)
@@ -7240,10 +7252,11 @@ export async function reconcileAndPersistDeliveryData(params: {
           supabaseAdmin
             .from('delivery_platform_orders')
             .select(
-              'store_id, platform, payout_reference_id, reconciliation_status, match_confidence, raw_payload'
+              'store_id, platform, payout_reference_id, reconciliation_status, match_confidence, rp_tax_verified:raw_payload->tax_breakdown_verified'
             )
             .in('store_id', targetStoreIds)
             .in('business_date', businessDates)
+            .order('id', { ascending: true })
             .range(from, to)
         )
       : []

@@ -30,7 +30,7 @@ import NotificationBell, { isNotificationKioskRoute } from './NotificationBell'
 import ThemeToggle from './ThemeToggle'
 import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { useAuth } from './ProtectedRoute'
-import { getSupabaseClient } from '@/lib/supabase'
+import { getSupabaseClient, getValidBrowserTegToken } from '@/lib/supabase'
 import { clearClientAuthSession } from '@/lib/tablet-cache-cleaner'
 import {
     LogOut, ChevronDown, ChevronRight, ChevronLeft, User, QrCode, ClipboardList,
@@ -943,6 +943,10 @@ export default function AppSidebar({ isCollapsed, setIsCollapsed, mobileDrawerOp
     useEffect(() => {
         const runWeeklyCleanup = async () => {
             if (!user) return
+            const isEmployeeUser =
+                (user as any).user_type === 'employee' ||
+                String(user.role || '').trim().toLowerCase() === 'employee'
+            if (isEmployeeUser || !getValidBrowserTegToken()) return
             const now = new Date()
             const isMonday = now.getDay() === 1
             const isAfter6AM = now.getHours() >= 6

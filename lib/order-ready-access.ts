@@ -64,17 +64,22 @@ async function getCachedActiveStores(): Promise<CachedOrderReadyStore[]> {
   }
 
   activeStoresInflight = (async () => {
-    const { data: stores, error } = await supabaseAdmin
-      .from('stores')
-      .select('id, code, name, supervisor_id, is_active')
-    if (error) {
+    try {
+      const { data: stores, error } = await supabaseAdmin
+        .from('stores')
+        .select('id, code, name, supervisor_id, is_active')
+      if (error) {
+        return activeStoresCache ? activeStoresCache.rows : []
+      }
+      const active = ((stores || []) as CachedOrderReadyStore[]).filter(
+        (s) => s.is_active !== false
+      )
+      activeStoresCache = { at: Date.now(), rows: active }
+      return active
+    } catch (err: any) {
+      console.error('[order-ready-access] Error transitorio consultando stores:', err?.message || err)
       return activeStoresCache ? activeStoresCache.rows : []
     }
-    const active = ((stores || []) as CachedOrderReadyStore[]).filter(
-      (s) => s.is_active !== false
-    )
-    activeStoresCache = { at: Date.now(), rows: active }
-    return active
   })().finally(() => {
     activeStoresInflight = null
   })
@@ -97,14 +102,21 @@ export async function resolveOrderReadyAccess(userId: string | number, tokenRole
   const hit = cache.get(key)
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value
 
-  const { data: u, error: userErr } = await supabaseAdmin
-    .from('users')
-    .select('id, role, store_id, store_scope, is_active')
-    .eq('id', userId)
-    .maybeSingle()
+  let u: any = null
+  try {
+    const { data, error: userErr } = await supabaseAdmin
+      .from('users')
+      .select('id, role, store_id, store_scope, is_active')
+      .eq('id', userId)
+      .maybeSingle()
 
-  if (userErr) {
-    return { all: false, codes: [] }
+    if (userErr) {
+      return hit ? hit.value : { all: false, codes: [] }
+    }
+    u = data
+  } catch (err: any) {
+    console.error('[order-ready-access] Error transitorio consultando usuario:', err?.message || err)
+    return hit ? hit.value : { all: false, codes: [] }
   }
 
   let value: OrderReadyAccess = { all: false, codes: [] }

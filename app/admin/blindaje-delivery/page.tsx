@@ -196,7 +196,7 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
 
-  // Cargar auditorías desde la API
+  // Cargar auditorías desde la API (empujando rango de fechas al backend para evitar bajar 5,000 filas históricas)
   const fetchAudits = useCallback(async () => {
     setLoading(true)
     setError(null)
@@ -204,6 +204,10 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
       const url = new URL('/api/delivery-armor/disputes', window.location.origin)
       if (selectedStoreId > 0) {
         url.searchParams.set('storeId', String(selectedStoreId))
+      }
+      if (datePreset !== 'ALL') {
+        if (startDate) url.searchParams.set('startDate', startDate)
+        if (endDate) url.searchParams.set('endDate', endDate)
       }
       const res = await fetch(url.toString())
       if (!res.ok) {
@@ -265,7 +269,7 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
     } finally {
       setLoading(false)
     }
-  }, [selectedStoreId, t])
+  }, [selectedStoreId, datePreset, startDate, endDate, t])
 
   useEffect(() => {
     fetchAudits()

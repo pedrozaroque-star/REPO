@@ -35,40 +35,106 @@ const isServerRuntime = typeof window === 'undefined'
 const supabaseServiceKey = isServerRuntime ? process.env.SUPABASE_SERVICE_ROLE_KEY : undefined
 
 /**
- * Lee y valida en memoria que `teg_token` en `localStorage` sea un JWT de 3 partes no expirado (+5s de margen).
- * Si expiró y no es empleado, dispara renovación silenciosa en background y retorna `null` para evitar `401 PGRST301`.
+ * Detecta de forma uniforme errores de autenticación/permiso de Supabase/PostgREST
+ * incluyendo el `status` HTTP devuelto por `@supabase/postgrest-js` (`401`/`403`) y
+ * códigos Postgres/PostgREST (`42501` permission denied, `PGRST301`/`PGRST302`).
+ */
+export function isSupabaseAuthError(err: unknown, httpStatus?: number | null): boolean {
+  if (httpStatus === 401 || httpStatus === 403) return true
+  if (!err || typeof err !== 'object') return false
+  const obj = err as { status?: unknown; code?: unknown; message?: unknown }
+  const status = Number(obj.status)
+  const code = typeof obj.code === 'string' ? obj.code : ''
+  const msg = typeof obj.message === 'string' ? obj.message : ''
+  return (
+    status === 401 ||
+    status === 403 ||
+    code === '42501' ||
+    code === 'PGRST301' ||
+    code === 'PGRST302' ||
+    /jwt|expired|unauthorized|invalid claim|permission denied/i.test(msg)
+  )
+}
+
+function readCookieTegToken(): string | null {
+  if (typeof document === 'undefined' || !document.cookie) return null
+  const m = document.cookie.match(/(?:^|;\s*)teg_token=([^;]+)/)
+  if (!m?.[1]) return null
+  try {
+    return decodeURIComponent(m[1].trim())
+  } catch {
+    return m[1].trim()
+  }
+}
+
+/**
+ * Lee y valida en memoria un JWT staff/usuario vigente (`exp * 1000 > Date.now() + 5000` y `role === 'authenticated'`).
+ * Evalúa múltiples fuentes (`localStorage.teg_token`, `sessionStorage.teg_tab_staff_token` y cookie `teg_token`) para que
+ * un token expirado o de empleado en otra pestaña nunca degrade a `anon` las tabletas 24/7 ni genere tormentas `401`.
+ * Si todos los candidatos staff expiraron, dispara renovación silenciosa en background y retorna `null`.
  */
 export function getValidBrowserTegToken(): string | null {
   if (typeof window === 'undefined') return null
   try {
-    let raw = window.localStorage.getItem('teg_token')
-    if (!raw && typeof document !== 'undefined' && document.cookie) {
-      const m = document.cookie.match(/(?:^|;\s*)teg_token=([^;]+)/)
-      if (m?.[1]) {
-        try {
-          raw = decodeURIComponent(m[1].trim())
-        } catch {
-          raw = m[1].trim()
+    const pathname = typeof window.location?.pathname === 'string' ? window.location.pathname : ''
+    const preferTabStaffToken =
+      pathname.startsWith('/inventory/preparador') ||
+      pathname.startsWith('/order-ready-board') ||
+      pathname.startsWith('/actividades')
+
+    let lsToken: string | null = null
+    let tabStaffToken: string | null = null
+    try {
+      lsToken = window.localStorage.getItem('teg_token')
+    } catch {
+      lsToken = null
+    }
+    try {
+      tabStaffToken = window.sessionStorage.getItem('teg_tab_staff_token')
+    } catch {
+      tabStaffToken = null
+    }
+    const cookieToken = readCookieTegToken()
+
+    const orderedCandidates = preferTabStaffToken
+      ? [tabStaffToken, lsToken, cookieToken]
+      : [lsToken, tabStaffToken, cookieToken]
+
+    const seen = new Set<string>()
+    let sawExpiredStaffToken = false
+
+    for (const raw of orderedCandidates) {
+      if (!raw) continue
+      const token = raw.trim()
+      if (!token || token === 'null' || token === 'undefined' || seen.has(token)) continue
+      seen.add(token)
+
+      const parts = token.split('.')
+      if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) continue
+
+      try {
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
+        const payload = JSON.parse(atob(padded))
+        if (!payload || typeof payload !== 'object') continue
+
+        const isAuthenticatedRole = payload.role === 'authenticated'
+        const hasValidExp = typeof payload.exp === 'number' && Number.isFinite(payload.exp)
+        if (!isAuthenticatedRole || !hasValidExp) continue
+
+        if (payload.exp * 1000 > Date.now() + 5000) {
+          return token
         }
+
+        if (payload.user_type !== 'employee') {
+          sawExpiredStaffToken = true
+        }
+      } catch {
+        continue
       }
     }
-    if (!raw) return null
-    const token = raw.trim()
-    const parts = token.split('.')
-    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
-      return null
-    }
 
-    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
-    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
-    const payload = JSON.parse(atob(padded))
-    if (!payload || typeof payload !== 'object') return null
-
-    if (!payload.exp || (typeof payload.exp === 'number' && payload.exp * 1000 > Date.now() + 5000)) {
-      return token
-    }
-
-    if (payload.user_type !== 'employee') {
+    if (sawExpiredStaffToken) {
       ensureFreshTabletAuth(true).catch(() => {})
     }
     return null

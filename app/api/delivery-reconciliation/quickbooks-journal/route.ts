@@ -77,6 +77,60 @@ const QBJ_DB_CONCURRENCY = 2
 const MAX_QB_BACKFILL_UPDATES_PER_GET = 15
 const QBO_FETCH_TIMEOUT_MS = 25_000
 
+// Proyección explícita de delivery_platform_orders sin items_summary ni blobs webhook de raw_payload (evita temp spill y reduce transferencia ~70%)
+const QBJ_ORDER_SELECT_COLUMNS = [
+  'id, store_id, platform, business_date, platform_order_id, payout_reference_id, payout_date, transaction_type',
+  'platform_subtotal, platform_tax_paid_to_merchant, platform_gross_receivable, commission_fee, delivery_fee, processing_fee, marketing_fee, error_charge, adjustment_amount, net_payout',
+  'toast_order_guid, toast_display_number, toast_tab_name, toast_net_sales, toast_tax, toast_expected_gross, gross_diff',
+  'reconciliation_status, match_confidence, is_disputed, dispute_status, dispute_reason, dispute_amount, dispute_notes',
+  'rp_variance_approval:raw_payload->variance_approval',
+  'rp_refund_tax_actual:raw_payload->refund_tax_actual',
+  'rp_missing_tax_breakdown:raw_payload->missing_tax_breakdown',
+  'rp_tax_breakdown_verified:raw_payload->tax_breakdown_verified',
+  'rp_explicit_review_decision:raw_payload->explicit_review_decision',
+  'rp_recovery_credits:raw_payload->recovery_credits',
+  'rp_reimbursement_payout_ref:raw_payload->reimbursement_payout_ref',
+  'rp_reimbursement_amount:raw_payload->reimbursement_amount',
+  'rp_reimbursement_deposit_date:raw_payload->reimbursement_deposit_date',
+  'rp_reimbursement_transaction_id:raw_payload->reimbursement_transaction_id',
+  'rp_reimbursement_description:raw_payload->reimbursement_description',
+  'rp_reimbursement_evidence:raw_payload->reimbursement_evidence',
+  'rp_original_disputed_amount:raw_payload->original_disputed_amount',
+  'rp_original_disputed_amount_source:raw_payload->original_disputed_amount_source',
+  'rp_original_error_charge_abs:raw_payload->original_error_charge_abs',
+].join(', ')
+
+const QBJ_RAW_PAYLOAD_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ['rp_variance_approval', 'variance_approval'],
+  ['rp_refund_tax_actual', 'refund_tax_actual'],
+  ['rp_missing_tax_breakdown', 'missing_tax_breakdown'],
+  ['rp_tax_breakdown_verified', 'tax_breakdown_verified'],
+  ['rp_explicit_review_decision', 'explicit_review_decision'],
+  ['rp_recovery_credits', 'recovery_credits'],
+  ['rp_reimbursement_payout_ref', 'reimbursement_payout_ref'],
+  ['rp_reimbursement_amount', 'reimbursement_amount'],
+  ['rp_reimbursement_deposit_date', 'reimbursement_deposit_date'],
+  ['rp_reimbursement_transaction_id', 'reimbursement_transaction_id'],
+  ['rp_reimbursement_description', 'reimbursement_description'],
+  ['rp_reimbursement_evidence', 'reimbursement_evidence'],
+  ['rp_original_disputed_amount', 'original_disputed_amount'],
+  ['rp_original_disputed_amount_source', 'original_disputed_amount_source'],
+  ['rp_original_error_charge_abs', 'original_error_charge_abs'],
+]
+
+function hydrateQbjOrderRow(row: any): any {
+  if (!row || typeof row !== 'object') return row
+  const rawPayload: Record<string, any> = row.raw_payload && typeof row.raw_payload === 'object' ? { ...row.raw_payload } : {}
+  for (const [alias, key] of QBJ_RAW_PAYLOAD_ALIASES) {
+    if (row[alias] !== undefined && row[alias] !== null) {
+      rawPayload[key] = row[alias]
+    }
+    if (alias in row) delete row[alias]
+  }
+  row.raw_payload = rawPayload
+  return row
+}
+
 function isValidIsoDate(val: unknown): val is string {
   return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())
 }
@@ -1530,7 +1584,7 @@ export async function GET(req: NextRequest) {
                 (from, to) => {
                   let q = supabaseAdmin
                     .from('delivery_platform_orders')
-                    .select('*')
+                    .select(QBJ_ORDER_SELECT_COLUMNS)
                     .neq('match_confidence', 'TOAST_ONLY')
                     .gte('business_date', minQbDateBuffered)
                     .lte('business_date', maxQbDateBuffered)
@@ -1554,11 +1608,13 @@ export async function GET(req: NextRequest) {
             const refChunk = activePayoutRefs.slice(i, i + QBJ_IN_CHUNK_SIZE)
             const rows = await fetchAllSupabaseRows<any>(
               (from, to) => {
+                // Orden alineado con idx_deliv_orders_real_payout_bdate_id (payout_reference_id, business_date DESC, id) -> 0 Sort / 0 temp spill
                 let q = supabaseAdmin
                   .from('delivery_platform_orders')
-                  .select('*')
+                  .select(QBJ_ORDER_SELECT_COLUMNS)
                   .neq('match_confidence', 'TOAST_ONLY')
                   .in('payout_reference_id', refChunk)
+                  .order('payout_reference_id', { ascending: true })
                   .order('business_date', { ascending: false })
                   .order('id', { ascending: true })
                 if (selectedStoreNum !== null && selectedStoreNum > 0) {
@@ -1584,10 +1640,10 @@ export async function GET(req: NextRequest) {
 
     const rawOrdersMap = new Map<string, any>()
     for (const o of ordersInDateRange || []) {
-      if (o?.id) rawOrdersMap.set(String(o.id), o)
+      if (o?.id) rawOrdersMap.set(String(o.id), hydrateQbjOrderRow(o))
     }
     for (const o of ordersByPayoutRef || []) {
-      if (o?.id) rawOrdersMap.set(String(o.id), o)
+      if (o?.id) rawOrdersMap.set(String(o.id), hydrateQbjOrderRow(o))
     }
     const rawOrders = Array.from(rawOrdersMap.values())
 
@@ -2693,20 +2749,72 @@ export async function POST(req: NextRequest) {
         { status: storeScopeAuth.status || 403 }
       )
     }
-    const storeOrdersAll = involvedStoreIds.length > 0
-      ? await fetchAllSupabaseRows<any>(
+    // Cargar solo las órdenes de los cortes a publicar (por payout_reference_id + ventana acotada de fecha) con proyección explícita (cero full-table scan por PK)
+    const targetPublishRefs = Array.from(
+      new Set(
+        payouts
+          .map((p: any) => String(p.payout_reference_id || '').trim())
+          .filter((r: string) => Boolean(r) && r !== '--')
+      )
+    )
+    const publishPeriodBounds = payouts
+      .map((p: any) => resolveEffectivePayoutPeriod(p))
+      .filter((per) => isValidIsoDate(per.period_start) && isValidIsoDate(per.period_end))
+    let minPublishDate: string | null = null
+    let maxPublishDate: string | null = null
+    for (const per of publishPeriodBounds) {
+      if (!minPublishDate || per.period_start < minPublishDate) minPublishDate = per.period_start
+      if (!maxPublishDate || per.period_end > maxPublishDate) maxPublishDate = per.period_end
+    }
+    const storeOrdersMap = new Map<string, any>()
+    if (involvedStoreIds.length > 0 && targetPublishRefs.length > 0) {
+      for (let i = 0; i < targetPublishRefs.length; i += QBJ_IN_CHUNK_SIZE) {
+        const refChunk = targetPublishRefs.slice(i, i + QBJ_IN_CHUNK_SIZE)
+        const refRows = await fetchAllSupabaseRows<any>(
           (from, to) =>
             supabaseAdmin
               .from('delivery_platform_orders')
-              .select('*')
+              .select(QBJ_ORDER_SELECT_COLUMNS)
               .neq('match_confidence', 'TOAST_ONLY')
+              .in('payout_reference_id', refChunk)
               .in('store_id', involvedStoreIds)
+              .order('payout_reference_id', { ascending: true })
+              .order('business_date', { ascending: false })
               .order('id', { ascending: true })
               .range(from, to),
           QBJ_PAGE_SIZE,
           QBJ_MAX_ROWS
         )
-      : []
+        for (const o of refRows) {
+          if (o?.id) storeOrdersMap.set(String(o.id), hydrateQbjOrderRow(o))
+        }
+      }
+    }
+    if (involvedStoreIds.length > 0 && minPublishDate && maxPublishDate) {
+      const dateMin = shiftIsoDateByDays(minPublishDate, -7)
+      const dateMax = shiftIsoDateByDays(maxPublishDate, 7)
+      const dateRows = await fetchAllSupabaseRows<any>(
+        (from, to) =>
+          supabaseAdmin
+            .from('delivery_platform_orders')
+            .select(QBJ_ORDER_SELECT_COLUMNS)
+            .neq('match_confidence', 'TOAST_ONLY')
+            .in('store_id', involvedStoreIds)
+            .gte('business_date', dateMin)
+            .lte('business_date', dateMax)
+            .order('business_date', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, to),
+        QBJ_PAGE_SIZE,
+        QBJ_MAX_ROWS
+      )
+      for (const o of dateRows) {
+        if (o?.id && !storeOrdersMap.has(String(o.id))) {
+          storeOrdersMap.set(String(o.id), hydrateQbjOrderRow(o))
+        }
+      }
+    }
+    const storeOrdersAll = Array.from(storeOrdersMap.values())
 
     const ordersByStore = new Map<number, any[]>()
     for (const o of storeOrdersAll) {

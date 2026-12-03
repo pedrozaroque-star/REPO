@@ -122,7 +122,7 @@ import PreparadorOrdersAndSupplies from '@/components/preparador/PreparadorOrder
 import PreparadorModals from '@/components/preparador/PreparadorModals'
 import { useAuth } from '@/components/ProtectedRoute'
 import { createClient } from '@/lib/supabase-client'
-import { getValidBrowserTegToken } from '@/lib/supabase'
+import { getValidBrowserTegToken, isSupabaseAuthError } from '@/lib/supabase'
 import { motion, AnimatePresence } from 'framer-motion'
 import { TOAST_STORE_MAP } from '@/lib/toast-stores'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
@@ -2304,19 +2304,28 @@ export default function PreparadorPage() {
                 const factor = Number(intelJson?.growth_factor || 1.0)
 
                 let wasteJwt = getValidBrowserTegToken()
-                if (!wasteJwt) {
+                if (!wasteJwt && realMeatAuthBackoffUntilRef.current <= Date.now()) {
                     await ensureFreshTabletAuth(true).catch(() => {})
                     wasteJwt = getValidBrowserTegToken()
                 }
                 let realData: any[] | null = null
-                if (wasteJwt) {
-                    const { data: queriedReal, error: dbErr } = await supabase
+                if (wasteJwt && (realMeatAuthBackoffUntilRef.current <= Date.now() || wasteJwt !== realMeatBlockedTokenRef.current)) {
+                    const { data: queriedReal, error: dbErr, status: dbStatus } = await supabase
                         .from('meat_consumption_history')
                         .select('interval_start, meat_type, raw_lbs')
                         .eq('store_id', storeId)
                         .eq('business_date', selectedWasteDate)
-                    if (dbErr) throw dbErr
-                    realData = queriedReal
+                    if (dbErr) {
+                        if (isSupabaseAuthError(dbErr, dbStatus)) {
+                            realMeatAuthBackoffUntilRef.current = Date.now() + 10 * 60 * 1000
+                            realMeatBlockedTokenRef.current = wasteJwt
+                            ensureFreshTabletAuth(true).catch(() => {})
+                        } else {
+                            throw dbErr
+                        }
+                    } else {
+                        realData = queriedReal
+                    }
                 }
 
                 const stats = proteins.map(proto => {
@@ -2537,54 +2546,65 @@ export default function PreparadorPage() {
 
     // Load Real Meat Consumptions (For TODAY or Selected Date)
     const realMeatAuthBackoffUntilRef = useRef<number>(0)
+    const realMeatBlockedTokenRef = useRef<string | null>(null)
     useEffect(() => {
         if (!storeId) return
         let cancelled = false
+        const hydrateCachedRealMeat = (datedCacheKey: string, targetIsToday: boolean) => {
+            if (cancelled || !targetIsToday) return
+            const cached = localStorage.getItem(datedCacheKey) || localStorage.getItem(`prep_real_meat_${storeId}`)
+            if (cached) {
+                try {
+                    const parsed = JSON.parse(cached)
+                    setRealMeatData(parsed.map((d: any) => ({
+                        interval_start: d.interval_start,
+                        meat_type: d.meat_type,
+                        real_lbs: d.raw_lbs
+                    })))
+                } catch {}
+            }
+        }
         const fetchRealD = async (overrideDate?: string) => {
             const targetDate = overrideDate || selectedDate
             const targetIsToday = targetDate === getLAEffectiveBusinessDate()
             const datedCacheKey = `prep_real_meat_${storeId}_${targetDate}`
             try {
+                const nowMs = Date.now()
                 let validJwt = getValidBrowserTegToken()
-                if (!validJwt) {
-                    const nowMs = Date.now()
-                    if (realMeatAuthBackoffUntilRef.current <= nowMs) {
-                        await ensureFreshTabletAuth(true).catch(() => {})
-                        validJwt = getValidBrowserTegToken()
-                        if (!validJwt) {
-                            realMeatAuthBackoffUntilRef.current = nowMs + 10 * 60 * 1000
-                        }
-                    }
+                if (validJwt && validJwt !== realMeatBlockedTokenRef.current) {
+                    realMeatAuthBackoffUntilRef.current = 0
+                    realMeatBlockedTokenRef.current = null
                 }
-                if (!validJwt) {
-                    if (!cancelled && targetIsToday) {
-                        const cached = localStorage.getItem(datedCacheKey) || localStorage.getItem(`prep_real_meat_${storeId}`)
-                        if (cached) {
-                            try {
-                                const parsed = JSON.parse(cached)
-                                setRealMeatData(parsed.map((d: any) => ({
-                                    interval_start: d.interval_start,
-                                    meat_type: d.meat_type,
-                                    real_lbs: d.raw_lbs
-                                })))
-                            } catch {}
-                        }
-                    }
+                if (realMeatAuthBackoffUntilRef.current > nowMs) {
+                    hydrateCachedRealMeat(datedCacheKey, targetIsToday)
                     return
                 }
-                const { data, error } = await supabase.from('meat_consumption_history')
+                if (!validJwt) {
+                    await ensureFreshTabletAuth(true).catch(() => {})
+                    validJwt = getValidBrowserTegToken()
+                    if (!validJwt) {
+                        realMeatAuthBackoffUntilRef.current = nowMs + 10 * 60 * 1000
+                        realMeatBlockedTokenRef.current = null
+                        hydrateCachedRealMeat(datedCacheKey, targetIsToday)
+                        return
+                    }
+                }
+                const { data, error, status } = await supabase.from('meat_consumption_history')
                     .select('interval_start, meat_type, raw_lbs')
                     .eq('store_id', storeId)
                     .eq('business_date', targetDate)
                 if (error) {
-                    const status = Number((error as any)?.status)
-                    const code = String((error as any)?.code || '')
-                    if (status === 401 || status === 403 || code === 'PGRST301' || code === 'PGRST302') {
+                    if (isSupabaseAuthError(error, status)) {
                         realMeatAuthBackoffUntilRef.current = Date.now() + 10 * 60 * 1000
+                        realMeatBlockedTokenRef.current = validJwt
+                        ensureFreshTabletAuth(true).catch(() => {})
+                        hydrateCachedRealMeat(datedCacheKey, targetIsToday)
+                        return
                     }
                     throw error
                 }
                 realMeatAuthBackoffUntilRef.current = 0
+                realMeatBlockedTokenRef.current = null
                 if (!cancelled && data) {
                     setRealMeatData(data.map(d => ({
                         interval_start: d.interval_start,

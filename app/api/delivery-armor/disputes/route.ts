@@ -20,7 +20,34 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { authorizeStoreScope, getServerUser, verifyStaffAuth } from '@/lib/auth-server'
 import { autoExpireUnclaimedAudits, formatDisputeStatement, getBusinessDateYmdLA } from '@/lib/delivery-armor'
 
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
 const GLOBAL_DISPUTE_ROLES = new Set(['admin', 'administrador', 'supervisor', 'accounting', 'contador', 'auditor'])
+
+// Proyección explícita sin JSONB pesado `items_json` (567 B/fila) para listados rápidos sin temp spill
+const DISPUTE_LIST_SELECT_COLUMNS =
+  'id, store_id, toast_order_guid, toast_display_number, dining_option_name, platform, customer_name, order_opened_at, packer_ronos_user_id, packer_ronos_name, handed_at, handed_by_ronos_user_id, handed_by_ronos_name, driver_name, driver_confirmed, status, dispute_status, dispute_notes, created_at, quick_checks, risk_level, evidence_policy, courier_verification_method, courier_order_reference, live_pickup_confirmed, confirmed_bag_count, catering_box_count, stores(id, name, code)'
+
+const DISPUTE_DOSSIER_SELECT_COLUMNS = `${DISPUTE_LIST_SELECT_COLUMNS}, items_json, packed_at, photo_sealed_url`
+
+/** Convierte YYYY-MM-DD comercial (6:00 AM America/Los_Angeles) a ventana UTC segura con holgura DST (±1h) para pushdown SQL. */
+function buildLaBusinessDateUtcBounds(startYmd: string | null, endYmd: string | null): { minIso?: string; maxIso?: string } {
+  const isoRe = /^\d{4}-\d{2}-\d{2}$/
+  const bounds: { minIso?: string; maxIso?: string } = {}
+  if (startYmd && isoRe.test(startYmd)) {
+    // 06:00 AM PDT = 13:00Z, 06:00 AM PST = 14:00Z; usar 12:00Z como cota inferior segura y refinar en JS con getBusinessDateYmdLA
+    bounds.minIso = `${startYmd}T12:00:00.000Z`
+  }
+  if (endYmd && isoRe.test(endYmd)) {
+    const endNext = new Date(`${endYmd}T12:00:00.000Z`)
+    endNext.setUTCDate(endNext.getUTCDate() + 1)
+    const nextYmd = endNext.toISOString().slice(0, 10)
+    // 05:59:59 AM PST del día siguiente = 13:59:59Z; usar 15:00:00Z como cota superior segura y refinar en JS
+    bounds.maxIso = `${nextYmd}T15:00:00.000Z`
+  }
+  return bounds
+}
 
 export async function GET(req: NextRequest) {
   const auth = await verifyStaffAuth(req, { allowCron: false })
@@ -98,6 +125,13 @@ export async function GET(req: NextRequest) {
 
     await autoExpireUnclaimedAudits(effectiveStoreId)
 
+    const includeDossier = searchParams.get('includeDossier') === '1' || searchParams.get('includeDossier') === 'true'
+    const selectColumns = includeDossier ? DISPUTE_DOSSIER_SELECT_COLUMNS : DISPUTE_LIST_SELECT_COLUMNS
+    const utcBounds = buildLaBusinessDateUtcBounds(
+      startDate && startDate !== 'ALL' ? startDate : null,
+      endDate && endDate !== 'ALL' ? endDate : null
+    )
+
     const PAGE_SIZE = 1000
     const allAudits: any[] = []
     let offset = 0
@@ -106,12 +140,20 @@ export async function GET(req: NextRequest) {
       const batchLimit = Math.min(PAGE_SIZE, limit - allAudits.length)
       let query = supabaseAdmin
         .from('delivery_packing_audits')
-        .select('*, stores(id, name, code)')
+        .select(selectColumns)
         .order('created_at', { ascending: false })
         .range(offset, offset + batchLimit - 1)
 
       if (effectiveStoreId) {
         query = query.eq('store_id', effectiveStoreId)
+      }
+
+      if (utcBounds.minIso) {
+        query = query.gte('created_at', utcBounds.minIso)
+      }
+
+      if (utcBounds.maxIso) {
+        query = query.lte('created_at', utcBounds.maxIso)
       }
 
       if (status && status !== 'ALL') {

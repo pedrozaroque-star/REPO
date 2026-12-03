@@ -17,49 +17,10 @@
  */
 
 import { createBrowserClient } from '@supabase/ssr'
-import { ensureFreshTabletAuth } from '@/lib/tablet-cache-cleaner'
+import { getValidBrowserTegToken } from '@/lib/supabase'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co'
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder'
-
-function readValidBrowserJwt(): string | null {
-  if (typeof window === 'undefined') return null
-  try {
-    let raw = window.localStorage.getItem('teg_token')
-    if (!raw && typeof document !== 'undefined' && document.cookie) {
-      const m = document.cookie.match(/(?:^|;\s*)teg_token=([^;]+)/)
-      if (m?.[1]) {
-        try {
-          raw = decodeURIComponent(m[1].trim())
-        } catch {
-          raw = m[1].trim()
-        }
-      }
-    }
-    if (!raw) return null
-    const token = raw.trim()
-    const parts = token.split('.')
-    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
-      return null
-    }
-
-    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
-    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
-    const payload = JSON.parse(atob(padded))
-    if (!payload || typeof payload !== 'object') return null
-
-    if (!payload.exp || (typeof payload.exp === 'number' && payload.exp * 1000 > Date.now() + 5000)) {
-      return token
-    }
-
-    if (payload.user_type !== 'employee') {
-      ensureFreshTabletAuth(true).catch(() => {})
-    }
-    return null
-  } catch {
-    return null
-  }
-}
 
 let lastSsrRealtimeToken: string | null = null
 let browserClientRef: ReturnType<typeof createBrowserClient> | null = null
@@ -86,7 +47,7 @@ const browserSsrAuthFetch: typeof fetch = (input, init) => {
     headers.set('apikey', supabaseAnonKey)
   }
 
-  const validToken = readValidBrowserJwt()
+  const validToken = getValidBrowserTegToken()
   syncSsrRealtimeAuth(validToken)
   headers.set('Authorization', `Bearer ${validToken || supabaseAnonKey}`)
 
@@ -111,7 +72,7 @@ export function createClient() {
 
   if (typeof window !== 'undefined') {
     browserClientRef = client
-    syncSsrRealtimeAuth(readValidBrowserJwt())
+    syncSsrRealtimeAuth(getValidBrowserTegToken())
   }
 
   return client
