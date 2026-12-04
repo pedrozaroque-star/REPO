@@ -20,20 +20,40 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.43.1',
-    versionNumber: '2.43.1',
+    version: 'v2.44.0',
+    versionNumber: '2.44.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.43.1',
-    labelEn: 'December 2026 • SM TEG v2.43.1',
+    labelEs: 'Diciembre 2026 • SM TEG v2.44.0',
+    labelEn: 'December 2026 • SM TEG v2.44.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-02'
+    lastUpdated: '2026-12-03'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.44.0',
+        date: '03-Dic-2026',
+        titleEs: 'Rediseño Integral Inspecciones Supervisor (39 Preguntas + Rotación Real Fotos 9 Áreas) & MilesIQ, Cron #44 Watchdog Uber Eats, Optimización DB/Auth/Delivery (0 Temp Spills), Homologación Global de Horarios 15 Tiendas (3 Repos), Política Correos Food Cost, Conciliar Delivery Chrome Bundle, Toast Delivery 15/15 & Estudio Rewards (29.0h)',
+        titleEn: 'Supervisor Inspections (39 Original Questions + Real 9-Area Photo Rotation) & MilesIQ Overhaul, Cron #44 Uber Eats Watchdog, Zero-Spill DB/Auth/Delivery Tuning, Global 15-Store Official Hours Sync (3 Repos), Food Cost Email Policy, Delivery Chrome Bundle, 15/15 Toast Delivery & Rewards Research (29.0h)',
+        highlightsEs: [
+            'Inspecciones de Supervisor, Plantillas & MilesIQ (commits b4dd0c2f, e9d6a83d, b2146ac9, ccb0742b y 0871a33a + 6 migraciones Supabase): rediseño integral SM TEG y móvil real (360-390px) con flujo guiado de 3 pasos, restauración exacta de las 39 preguntas originales del supervisor con motor real de rotación de fotos obligatorias en las 9 áreas físicas (caché v6), check-ins persistentes con trazabilidad inspection_id, inserción atómica de viajes y tabla PDF de Despacho a RRHH sin recorte en 1440px',
+            'Nuevo Cron #44 Watchdog Uber Eats (commit 9e560130 + migración 20261203201921) & Homologación Global de Horarios 15 Sucursales (tacosgavilan-web, gavilan-app, teg-modernizado + Toast Web 15/15 Full Publish): vigilancia horaria en :58 contra cierres no autorizados en Uber Eats con registro forense y auto-reparación; corrección unificada de las 6 sucursales con Drive-Thru, cierre de comedor LA Central, 5 festivos oficiales en Toast y sincronización total de web, apps, Kore y planificadores',
+            'Salud del Sistema, Rendimiento DB/Auth & Conciliar Delivery (commits 43debb20 y fd93e4da + migración 20261203111500): 5 índices en línea y RPC get_delivery_orders_sync_summary eliminando temp spills en Delivery, circuit breakers anti-401 JWT, fix de carreras HTTP 500 en /inventory/orders, y extensión Chrome embebida en bundle para el instalador de Conciliar Delivery en Vercel con fix CORS',
+            'Política Centralizada de Correos Food Cost (lib/inventory/food-cost-email-policy.ts + 8 archivos) & Kore Aprendizaje Continuo: exclusión estricta de raquel@, erick@ y eliseo@ (preservando a erik@ de LA Central) con copia obligatoria a roberto@, gonzalo@ y carlos@ en todos los reportes de Food Cost/Sobrantes/Porciones; limpieza de 10 propuestas ruido en Supabase, fix "La Puente" en phone-live-bridge y blindaje EBT/menú en lib/kore-shared-speech.ts',
+            'Toast Delivery Services 15/15 (DoorDash Drive, mín. $15.00), App Clientes V2 vc6 en revisión Google Play, Investigación Estratégica Rewards (docs/INVESTIGACION_REWARDS_TOAST_DOORDASH_APP_V2.md — 51,695 miembros Toast Loyalty), Bóveda Local Antigravity (+7.51 GB libres) y Diciembre 2026 en 29.0h (3 días, 17 migraciones, 223/223 tablas RLS, 44 crons)'
+        ],
+        highlightsEn: [
+            'Supervisor Inspections, Templates & MilesIQ (commits b4dd0c2f, e9d6a83d, b2146ac9, ccb0742b & 0871a33a + 6 Supabase migrations): full SM TEG & mobile (360-390px) redesign with 3-step guided flow, restored 39 original supervisor questions with real 9-area rotating photo engine (v6 client cache), persistent check-ins with inspection_id linkage, atomic trip inserts, and full 7-column HR PDF table at 1440px',
+            'New Cron #44 Uber Eats Watchdog (commit 9e560130 + migration 20261203201921) & Global 15-Store Official Hours Sync (tacosgavilan-web, gavilan-app, teg-modernizado + Toast Web 15/15 Full Publish): hourly :58 detection & auto-repair for unauthorized Uber Eats closures; unified 6 Drive-Thru stores list, LA Central dining-room close rules, 5 official Toast holidays, and synchronized web, mobile apps, Kore & scheduling APIs',
+            'System Health, DB/Auth Performance & Delivery Reconciliation (commits 43debb20 & fd93e4da + migration 20261203111500): 5 online indexes & get_delivery_orders_sync_summary RPC eliminating Delivery temp spills, anti-401 JWT circuit breakers, /inventory/orders 500 race fix, and embedded Chrome extension bundle for Vercel Delivery Reconciliation installer with CORS fix',
+            'Centralized Food Cost Email Policy (lib/inventory/food-cost-email-policy.ts + 8 files) & Kore Continuous Learning Hardening: strict exclusion of raquel@, erick@ & eliseo@ (preserving LA Central manager erik@) with mandatory roberto@, gonzalo@ & carlos@ copies across all Food Cost/Leftover/Portion alerts; 10 noisy learning items dismissed live, "La Puente" store-name fix in phone-live-bridge, and EBT/menu guards in lib/kore-shared-speech.ts',
+            '15/15 Toast Delivery Services standardization (DoorDash Drive, $15.00 min), Customer App V2 vc6 submitted to Google Play, Rewards Strategic Research (docs/INVESTIGACION_REWARDS_TOAST_DOORDASH_APP_V2.md — 51,695 Toast Loyalty members), Local Antigravity Vault (+7.51 GB reclaimed), and December 2026 at 29.0h (3 days, 17 migrations, 223/223 RLS tables, 44 crons)'
+        ]
+    },
     {
         version: 'v2.43.1',
         date: '02-Dic-2026',
