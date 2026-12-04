@@ -186,19 +186,43 @@ export function selectDailyRotatingPhotoQuestionIds(
         shuffled[j] = tmp
     }
 
-    // 3. Primera pasada: priorizar secciones distintas para cobertura multi-área
-    const seenSections = new Set<string>()
+    // 3. Primera pasada: diversidad multi-área sin clavar al 100% secciones de una sola pregunta
+    // Si hay más secciones que fotos objetivo (ej. 5+ para 4), maxPerSection=1 cubre 4 secciones distintas
+    // rotando las secciones. Si hay <= targetCount secciones (ej. 4 secciones donde Tortillas/Alimentos
+    // tienen 1 ítem rotativo), permitir hasta 2 por sección garantizando al menos min(distinct, targetCount-1)
+    // secciones distintas (3–4 áreas) para que TODAS las preguntas del pool roten de verdad.
+    const distinctSectionCount = new Set(
+        shuffled.map(item => item.sectionKey).filter((k): k is string => k !== null)
+    ).size
+    const maxPerSection = distinctSectionCount > targetCount ? 1 : 2
+    const minDistinctSections = Math.min(distinctSectionCount, Math.max(1, targetCount - 1))
+    const sectionCounts = new Map<string, number>()
+
     for (const item of shuffled) {
         if (selected.size >= targetCount) break
-        if (item.sectionKey === null || !seenSections.has(item.sectionKey)) {
-            selected.add(item.idNum)
-            if (item.sectionKey !== null) {
-                seenSections.add(item.sectionKey)
-            }
+        const sec = item.sectionKey
+        const currentSecCount = sec !== null ? (sectionCounts.get(sec) || 0) : 0
+        if (sec !== null && currentSecCount >= maxPerSection) continue
+
+        const slotsLeftAfterThis = targetCount - selected.size - 1
+        const distinctAfterThis = sec !== null && currentSecCount === 0
+            ? sectionCounts.size + 1
+            : sectionCounts.size
+        if (
+            sec !== null &&
+            currentSecCount > 0 &&
+            distinctAfterThis + slotsLeftAfterThis < minDistinctSections
+        ) {
+            continue
+        }
+
+        selected.add(item.idNum)
+        if (sec !== null) {
+            sectionCounts.set(sec, currentSecCount + 1)
         }
     }
 
-    // 4. Segunda pasada: completar si había menos secciones que `targetCount`
+    // 4. Segunda pasada: completar si había menos secciones/ítems elegibles que `targetCount`
     if (selected.size < targetCount) {
         for (const item of shuffled) {
             if (selected.size >= targetCount) break

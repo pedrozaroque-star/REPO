@@ -58,7 +58,7 @@ export interface Template {
     sections: Section[]
 }
 
-const CACHE_PREFIX = 'checklist_template_v5_'
+const CACHE_PREFIX = 'checklist_template_v6_'
 
 export function useDynamicChecklist(templateCode: string) {
     const { language } = useLanguage()

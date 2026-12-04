@@ -250,7 +250,7 @@ async function runWithConcurrency<T>(
 function clearTemplateClientCache(templateCode?: string | null) {
   if (typeof window === 'undefined' || !templateCode) return
   try {
-    const prefixes = ['checklist_template_v3_', 'checklist_template_v4_', 'checklist_template_v5_']
+    const prefixes = ['checklist_template_v3_', 'checklist_template_v4_', 'checklist_template_v5_', 'checklist_template_v6_']
     const langs = ['es', 'en']
     for (const prefix of prefixes) {
       for (const lang of langs) {
