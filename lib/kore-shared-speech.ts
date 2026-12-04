@@ -250,6 +250,7 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     // Auditoría v25: "super nachos pasta" / "tacos de pasta" -> pastor, "una cheta" -> horchata, "Taco's Galley" -> Tacos Gavilan
     .replace(/\b(super\s+nachos|nachos|tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|platos?)(\s+de)?\s+pasta\b/gi, '$1$2 pastor')
     .replace(/\b((?:una|un|falt[oó]\s+una|mi|la|con|agua\s+de)\s+)cheta(s?)\b/gi, '$1horchata$2')
+    .replace(/\b(?:san\s+purrado|porrado)\b/gi, 'champurrado')
     .replace(/\btaco['’]?s\s+galley\b/gi, 'Tacos Gavilan')
     .replace(/\badobadas?\b/gi, 'pastor')
     .replace(/\badobados?\b/gi, 'pastor')
@@ -2025,7 +2026,9 @@ export function shouldRejectCandidateLearningFinding(candidate: KoreCandidateQua
   }
   if (
     /\b(?:siempre\s+debes\s+preguntar|es\s+obligatorio\s+preguntar\s+siempre)[^.!?]{0,45}algo\s+mas\b/.test(normRule) ||
-    /\ben\s+lugar\s+de\s+intentar\s+transferir(?:\s+la\s+llamada)?\b/.test(normAll)
+    /\ben\s+lugar\s+de\s+intentar\s+transferir(?:\s+la\s+llamada)?\b/.test(normAll) ||
+    (/\btacos\s+gavilan\s+no\s+acepta(?:n)?\s+(?:tarjetas?\s+)?ebt\b|\bdo(?:es)?\s+not\s+accept\s+ebt\b/.test(normRule) &&
+      !/\b(?:rialto|santa\s+ana)\b/.test(normRule))
   ) {
     return true
   }
@@ -2035,6 +2038,7 @@ export function shouldRejectCandidateLearningFinding(candidate: KoreCandidateQua
       /\b(?:finalizar\s+(?:la\s+)?llamada|cerrar\s+(?:la\s+)?llamada|procede\s+a\s+cerrar|colgar\s+(?:la\s+)?llamada|end_call|hang\s+up)\b/.test(
         normRule
       ) ||
+      /\b(?:birria|menudo|pozole|churros?|suadero|tripa|pastel(?:es)?\s+de\s+cumpleanos)\b/.test(normRule) ||
       (/\bcheta\b/.test(normAll) && /\bmulita\b/.test(normRule)) ||
       (/\bpasta\b/.test(normAll) && !/\bpastor\b/.test(normRule)) ||
       (/\bno\s+esta\s+todo\b/.test(normAll) && /\bes\s+todo\b/.test(normRule))

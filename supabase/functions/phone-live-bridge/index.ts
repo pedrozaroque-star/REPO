@@ -310,7 +310,7 @@ function normalizeSearch(raw: string | null | undefined): string {
 function cleanInternalStoreName(name: string): string {
   return String(name || "")
     .replace(/^#\d+\s*/, "")
-    .replace(/^LA\s+/i, "")
+    .replace(/^LA\s+(?=(?:Broadway|Central|Slauson)\b)/i, "")
     .trim()
 }
 
@@ -6027,7 +6027,7 @@ function handleTwilioWebSocket(req: Request): Response {
     const abandonedDuringIntake =
       postGreetingAssistantTurns.length > 0 &&
       !latestDeliveryNoteSummary &&
-      /\b(?:me\s+compartes\s+tu\s+nombre|may\s+i\s+have\s+your\s+name|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing)\b/.test(
+      /\b(?:me\s+compartes\s+tu\s+nombre|may\s+i\s+have\s+your\s+name|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing|topic\s+or\s+reason|reason\s+for\s+your\s+call|motivo\s+de\s+tu\s+llamada|details\s+of\s+the\s+issue)\b/.test(
         lastAssistantReplyNorm
       ) &&
       !shouldAllowEndCall(
