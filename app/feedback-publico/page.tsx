@@ -258,10 +258,10 @@ export default function FeedbackPublicoPage() {
           </section>
 
           {checklistLoading ? (
-            <div className="py-20 flex flex-col items-center justify-center">
-              <SurpriseLoader />
-              <div className="text-[10px] font-black text-gray-400 dark:text-slate-500 uppercase tracking-[0.3em] -mt-10">Preparando tu encuesta...</div>
-            </div>
+            <SurpriseLoader
+              size="md"
+              message={lang === 'en' ? 'Preparing your survey...' : 'Preparando tu encuesta...'}
+            />
           ) : (
             <div className="space-y-8">
               {template?.sections[0]?.questions.map((q: any, idx: number) => (

@@ -936,9 +936,8 @@ function CajaFuerteContent() {
                   </div>
 
                   {reconciliationLoading ? (
-                    <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-                      <div className="w-4 h-4 border-2 border-purple-500 border-t-transparent rounded-full animate-spin"></div>
-                      {t('safe.reconciliation_querying')}
+                    <div className="flex-1">
+                      <SurpriseLoader size="sm" message={t('safe.reconciliation_querying')} className="min-h-[140px] py-2" />
                     </div>
                   ) : (reconciliationData && reconciliationData.totalCollected !== undefined) ? (
                     <div className="flex flex-col gap-2 flex-1">
@@ -1175,9 +1174,7 @@ function CajaFuerteContent() {
                 className="bg-white/70 dark:bg-gray-800/70 backdrop-blur-xl rounded-2xl border border-gray-200/50 dark:border-gray-700/50 shadow-lg overflow-hidden"
               >
                 {historyLoading ? (
-                  <div className="flex items-center justify-center py-20">
-                    <div className="w-8 h-8 border-3 border-emerald-200 border-t-emerald-600 rounded-full animate-spin" />
-                  </div>
+                  <SurpriseLoader size="md" />
                 ) : historyData.length === 0 ? (
                   <div className="text-center py-16 px-4">
                     <Shield className="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3" />
@@ -1564,7 +1561,7 @@ function CajaFuerteContent() {
 export default function CajaFuertePage() {
   return (
     <ProtectedRoute allowedRoles={['admin', 'supervisor', 'manager', 'asistente']}>
-      <Suspense fallback={<SurpriseLoader />}>
+      <Suspense fallback={<SurpriseLoader fullScreen />}>
         <CajaFuerteContent />
       </Suspense>
     </ProtectedRoute>

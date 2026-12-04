@@ -22,6 +22,7 @@ import { useLanguage } from '@/lib/i18n'
 import { useAuth } from '@/components/ProtectedRoute'
 import dynamic from 'next/dynamic'
 import ChecklistMode from '@/components/actividades/ChecklistMode'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 // Lazy load tabs for performance
 const CatalogoTab = dynamic(() => import('@/components/actividades/CatalogoTab'), {
@@ -38,11 +39,7 @@ const ReportesChecklistTab = dynamic(() => import('@/components/actividades/Repo
 })
 
 function TabSkeleton() {
-  return (
-    <div className="flex justify-center items-center h-64">
-      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500" />
-    </div>
-  )
+  return <SurpriseLoader size="md" />
 }
 
 type TabKey = 'catalogo' | 'configurar' | 'asignacion' | 'reportes'

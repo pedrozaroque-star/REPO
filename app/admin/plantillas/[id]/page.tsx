@@ -1036,7 +1036,7 @@ function TemplateEditorContent() {
     </div>
   )
 
-  if (loading) return <SurpriseLoader />
+  if (loading) return <SurpriseLoader fullScreen message={tx('Cargando plantilla...', 'Loading template...')} />
 
   if (errorMsg || !template) {
     return (

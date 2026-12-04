@@ -21,6 +21,7 @@ import { motion } from 'framer-motion'
 import { useSearchParams } from 'next/navigation'
 
 import { formatStoreName } from '@/lib/supabase'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import { formatCustomerStoreName, getCustomerStoreCrossStreets } from '@/lib/customer-store-names'
 type Language = 'es' | 'en'
@@ -679,7 +680,7 @@ function ClientesFeedbackContent() {
 
 export default function ClientesFeedbackPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<SurpriseLoader fullScreen />}>
       <ClientesFeedbackContent />
     </Suspense>
   )

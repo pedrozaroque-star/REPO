@@ -26,6 +26,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { Send, Clock, Loader2, Paperclip, PauseCircle, AlertCircle, X } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { stripTegAuthorBanner } from '@/lib/basecamp-person-resolver'
@@ -556,9 +557,7 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
             )}
 
             {loading ? (
-                <div className="flex justify-center py-12">
-                    <Loader2 className="w-8 h-8 text-[#1D7DB5] animate-spin" />
-                </div>
+                <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
             ) : (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6 min-w-0">
                     {/* Left Column: Questions List */}
@@ -663,9 +662,7 @@ export default function ToolCheckins({ project }: ToolCheckinsProps) {
 
                                     <div className="space-y-3">
                                         {answersLoading && answers.length === 0 ? (
-                                            <div className="flex justify-center py-6">
-                                                <Loader2 className="w-6 h-6 text-[#1D7DB5] animate-spin" />
-                                            </div>
+                                            <SurpriseLoader size="sm" className="min-h-[140px] py-3" />
                                         ) : answers.length > 0 ? (
                                             answers.map((ans) => {
                                                 const authorName = extractAuthorName(

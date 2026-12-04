@@ -40,6 +40,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import {
     parseAccountingDeepLink,
@@ -6102,11 +6103,7 @@ function ExternalAccountingContent() {
     }
 
     if (authLoading) {
-        return (
-            <div className="min-h-[80vh] flex items-center justify-center p-6">
-                <RefreshCw className="animate-spin text-emerald-600" size={28} />
-            </div>
-        )
+        return <SurpriseLoader fullScreen message={t('external_accounting.loading_data')} />
     }
 
     if (!isAuthorized) {
@@ -8213,7 +8210,10 @@ function ExternalAccountingContent() {
                 </button>
             )}
 
-            <div className={`flex-1 p-4 md:p-6 space-y-5 transition-all ${activeTab !== 'overview' && dockedAppSidebarOpen ? 'lg:pl-[225px]' : ''}`}>
+            <div className={`relative flex-1 p-4 md:p-6 space-y-5 transition-all ${activeTab !== 'overview' && dockedAppSidebarOpen ? 'lg:pl-[225px]' : ''}`}>
+            {loading && (
+                <SurpriseLoader overlay message={t('external_accounting.loading_data')} />
+            )}
             {/* ====================================================================
                 TAB 1: QBO EXECUTIVE HOMEPAGE (`Home`) + BUSINESS AT A GLANCE
                ==================================================================== */}
@@ -14356,7 +14356,7 @@ function ExternalAccountingContent() {
                     )}
 
                     {reportLoading ? (
-                        <div className="py-12 text-center text-sm text-slate-400">{t('external_accounting.loading_data')}</div>
+                        <SurpriseLoader size="md" message={t('external_accounting.loading_data')} />
                     ) : (
                         <div className="space-y-6">
                             {/* Report Header Banner */}
@@ -20216,8 +20216,11 @@ function ExternalAccountingContent() {
 
                             {/* Body: Loading / Empty State / Clean Transactions Table */}
                             {drilldownReportModal.loading ? (
-                                <div className="py-14 text-center text-sm font-semibold text-slate-500 dark:text-slate-400 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30">
-                                    Cargando movimientos de {drilldownReportModal.title}...
+                                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30">
+                                    <SurpriseLoader
+                                        size="sm"
+                                        message={`${t('external_accounting.loading_data')} — ${drilldownReportModal.title}`}
+                                    />
                                 </div>
                             ) : totalTxnsCount === 0 && !hasMeaningfulBegBal && Math.abs(totalEndingBalance) < 0.005 ? (
                                 <div className="py-12 px-6 text-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 space-y-1.5">
@@ -21883,9 +21886,7 @@ function ExternalAccountingContent() {
                                     QBO Email & Statement Preview
                                 </div>
                                 {invoiceEmailModal.loadingPreview ? (
-                                    <div className="py-20 text-center text-slate-400 font-semibold">
-                                        Generating QBO Statement Invoice Preview...
-                                    </div>
+                                    <SurpriseLoader size="sm" message="Generating QBO Statement Invoice Preview..." />
                                 ) : invoiceEmailModal.htmlPreview ? (
                                     <iframe
                                         title="QBO Email & Statement Preview"

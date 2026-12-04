@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { motion } from 'framer-motion'
 import { ChevronLeft, MessageSquare, Star, Info, AlertCircle } from 'lucide-react'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import { useDynamicChecklist } from '@/hooks/useDynamicChecklist'
@@ -232,9 +233,7 @@ function NuevoFeedbackContent() {
 
           {/* Dynamic Questions */}
           {templateLoading ? (
-            <div className="flex justify-center py-10">
-              <div className="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
-            </div>
+            <SurpriseLoader size="sm" />
           ) : templateError ? (
             <div className="bg-red-50 p-4 rounded-xl border border-red-200 text-red-700 flex items-center gap-3">
               <AlertCircle size={20} />

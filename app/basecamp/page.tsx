@@ -28,6 +28,7 @@ import { createPortal } from 'react-dom'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { useLanguage } from '@/lib/i18n'
 import { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import BasecampHome from '@/components/basecamp/BasecampHome'
 import BasecampProject from '@/components/basecamp/BasecampProject'
 import PingsDrawer from '@/components/basecamp/PingsDrawer'
@@ -1374,10 +1375,7 @@ function BasecampWorkspace() {
     if (loading || authLoading) {
         return (
             <div className="-mx-2 sm:mx-auto sm:w-full max-w-[1360px] min-h-[60vh] flex items-center justify-center bg-white dark:bg-slate-900 sm:bg-[#FAF9F6] sm:dark:bg-slate-950/90 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-sm">
-                <div className="text-center">
-                    <div className="animate-spin rounded-full h-9 w-9 border-2 border-slate-200 dark:border-slate-700 border-t-[#1D7DB5] mx-auto mb-3"></div>
-                    <p className="text-slate-600 dark:text-slate-400 text-sm font-semibold">{t('basecamp.loading_bc')}</p>
-                </div>
+                <SurpriseLoader size="lg" message={t('basecamp.loading_bc')} />
             </div>
         )
     }
@@ -1430,17 +1428,12 @@ function BasecampWorkspace() {
     if (syncing && allProjects.length === 0 && !isStandaloneMode) {
         return (
             <div className="-mx-2 sm:mx-auto sm:w-full max-w-[1360px] min-h-[70vh] bg-white dark:bg-slate-900 sm:bg-[#FAF9F6] sm:dark:bg-slate-950/90 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 rounded-2xl flex items-center justify-center font-sans shadow-sm">
-                <div className="max-w-md w-full bg-[#fffdf9] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 text-center shadow-xl">
-                    <div className="w-16 h-16 rounded-2xl bg-blue-100 dark:bg-blue-950/40 text-[#1D7DB5] flex items-center justify-center mx-auto mb-6 shadow-inner">
-                        <RefreshCw size={32} className="animate-spin" />
-                    </div>
-                    <h2 className="text-2xl font-extrabold text-slate-800 dark:text-slate-100 mb-2">{t('basecamp.syncing_title')}</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-                        {t('basecamp.syncing_desc')}
-                    </p>
-                    <div className="w-full bg-slate-200 dark:bg-slate-800 h-2.5 rounded-full overflow-hidden relative">
-                        <div className="bg-[#1D7DB5] h-full absolute inset-y-0 left-0 w-3/4 animate-pulse rounded-full"></div>
-                    </div>
+                <div className="max-w-md w-full bg-[#fffdf9] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 text-center shadow-xl">
+                    <SurpriseLoader
+                        size="md"
+                        message={t('basecamp.syncing_title')}
+                        subMessage={t('basecamp.syncing_desc')}
+                    />
                 </div>
             </div>
         )
@@ -1896,10 +1889,7 @@ function BasecampWorkspace() {
                         )}
 
                         {searchLoading && (
-                            <div className="flex items-center justify-center gap-2 py-8">
-                                <Loader2 size={18} className="animate-spin text-[#1D7DB5]" />
-                                <span className="text-sm text-slate-500 dark:text-slate-400 font-semibold">{t('basecamp.search_searching')}</span>
-                            </div>
+                            <SurpriseLoader size="sm" message={t('basecamp.search_searching')} />
                         )}
 
                         {!searchLoading && searchQuery.trim().length >= 3 && (
@@ -2366,10 +2356,7 @@ export default function BasecampPage() {
     return (
         <Suspense fallback={
             <div className="-mx-2 sm:mx-auto sm:w-full max-w-[1360px] min-h-[60vh] flex items-center justify-center bg-white dark:bg-slate-900 sm:bg-[#FAF9F6] sm:dark:bg-slate-950/90 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-sm">
-                <div className="text-center">
-                    <div className="animate-spin rounded-full h-9 w-9 border-2 border-slate-200 dark:border-slate-700 border-t-[#1D7DB5] mx-auto mb-3"></div>
-                    <p className="text-slate-600 dark:text-slate-400 text-sm font-semibold">{t('basecamp.loading_bc')}</p>
-                </div>
+                <SurpriseLoader size="lg" message={t('basecamp.loading_bc')} />
             </div>
         }>
             <BasecampWorkspace />

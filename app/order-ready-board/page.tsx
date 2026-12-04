@@ -83,6 +83,7 @@
 'use client'
 
 import React, { useState, useEffect, useRef, useCallback } from 'react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
   Volume2,
   VolumeX,
@@ -5276,7 +5277,7 @@ function OrderReadyBoardContent() {
               <div className="text-base tracking-wider uppercase">
                 {t('orderReadyBoard.receipt_ticket')} #{orderDetailData.checkId}
               </div>
-              {orderDetailData.loading && (
+              {orderDetailData.loading && orderDetailData.previewItems && orderDetailData.previewItems.length > 0 && (
                 <p className="text-slate-500 animate-pulse text-[11px] mt-1 font-normal">
                   {t('orderReadyBoard.connecting_virtual_cashier')}
                 </p>
@@ -5285,6 +5286,9 @@ function OrderReadyBoardContent() {
 
             {/* Contenido del Ticket */}
             <div className="p-4 overflow-y-auto flex-1 bg-[#fafafa]">
+              {orderDetailData.loading && !orderDetailData.data && !(orderDetailData.previewItems && orderDetailData.previewItems.length > 0) && (
+                <SurpriseLoader size="sm" message={t('orderReadyBoard.connecting_virtual_cashier')} />
+              )}
               {orderDetailData.error && (
                 <div className="text-rose-600 text-xs break-all bg-rose-50 p-3 rounded-lg border border-rose-200">
                   {orderDetailData.error}

@@ -17,7 +17,7 @@
 'use client'
 import { useEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Loader2 } from 'lucide-react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 function isValidThreePartJwt(candidate: string | null | undefined): candidate is string {
     if (!candidate || typeof candidate !== 'string') return false
@@ -118,18 +118,17 @@ function SSOHandler() {
     }, [searchParams, router])
 
     return (
-        <div className="flex flex-col items-center justify-center min-h-screen bg-neutral-900 text-white">
-            <div className="absolute inset-0 opacity-10 bg-[url('https://grainy-gradients.vercel.app/noise.svg')]"></div>
-            <Loader2 className="w-16 h-16 animate-spin text-red-600 mb-6 relative z-10" />
-            <h2 className="text-2xl font-bold relative z-10">Iniciando sesión segura...</h2>
-            <p className="text-gray-400 mt-2 relative z-10">Verificando credenciales corporativas</p>
-        </div>
+        <SurpriseLoader
+            fullScreen
+            message="Iniciando sesión segura..."
+            subMessage="Verificando credenciales corporativas"
+        />
     )
 }
 
 export default function SSOCallbackPage() {
     return (
-        <Suspense fallback={<div className="bg-neutral-900 h-screen w-screen" />}>
+        <Suspense fallback={<SurpriseLoader fullScreen />}>
             <SSOHandler />
         </Suspense>
     )

@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { useRouter } from 'next/navigation'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 export default function InventoryDashboard() {
     const router = useRouter()
@@ -9,9 +10,5 @@ export default function InventoryDashboard() {
         router.replace('/inventory/items')
     }, [router])
 
-    return (
-        <div className="p-8 text-center text-slate-500 font-sans">
-            Redireccionando...
-        </div>
-    )
+    return <SurpriseLoader fullScreen />
 }

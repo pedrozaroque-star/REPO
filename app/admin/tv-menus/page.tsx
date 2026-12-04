@@ -142,11 +142,7 @@ export default function TvMenusAdminPage() {
 
 
   if (loading) {
-    return (
-      <div className="min-h-screen bg-transparent dark:bg-neutral-900 flex items-center justify-center p-4 relative overflow-hidden">
-        <SurpriseLoader />
-      </div>
-    )
+    return <SurpriseLoader fullScreen />
   }
 
   const activeImages = images.filter(i => i.screen_number === activeTab)

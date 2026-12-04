@@ -454,7 +454,7 @@ function DashboardContent() {
         setAnomalyLoading(false)
     }
 
-    if (loading) return <SurpriseLoader />
+    if (loading) return <SurpriseLoader fullScreen />
 
 
     const getAuditsTitle = () => {
@@ -850,10 +850,7 @@ function DashboardContent() {
                         {/* Body */}
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
                             {anomalyLoading ? (
-                                <div className="flex items-center justify-center py-16">
-                                    <div className="w-6 h-6 border-2 border-red-400 border-t-transparent rounded-full animate-spin" />
-                                    <span className="ml-3 text-sm text-slate-400">{t('dashboard.loading_records')}</span>
-                                </div>
+                                <SurpriseLoader size="sm" message={t('dashboard.loading_records')} />
                             ) : anomalyDetails.length === 0 ? (
                                 <div className="flex flex-col items-center justify-center py-16 text-slate-300">
                                     <AlertTriangle size={32} className="mb-2" />
@@ -937,9 +934,9 @@ function DashboardContent() {
                     <div className="bg-white dark:bg-slate-900/90 rounded-none md:rounded-xl shadow-2xl w-full max-w-sm max-h-[90vh] flex flex-col font-mono text-sm border-2 border-slate-200 dark:border-slate-700" onClick={e => e.stopPropagation()}>
                         <div className="p-4 border-b-2 border-dashed border-slate-300 dark:border-slate-700 font-bold text-center bg-white dark:bg-slate-800 md:rounded-t-xl shrink-0">
                             {t('dashboard.receipt_title')} #{orderDetailData.checkId}
-                            {orderDetailData.loading && <p className="text-amber-500 animate-pulse text-xs mt-1">{t('dashboard.receipt_connecting')}</p>}
                         </div>
                         <div className="p-4 overflow-auto custom-scrollbar flex-1 bg-[#f9fafb] dark:bg-slate-900">
+                            {orderDetailData.loading && <SurpriseLoader size="sm" message={t('dashboard.receipt_connecting')} />}
                             {orderDetailData.error && <div className="text-red-500 text-xs break-all bg-red-50 p-2 rounded border border-red-200">{orderDetailData.error}</div>}
                             {orderDetailData.data && (() => {
                                 const allChecks: any[] = orderDetailData.data.checks || []

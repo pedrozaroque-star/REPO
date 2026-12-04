@@ -72,6 +72,7 @@ import { useDynamicChecklist } from '@/hooks/useDynamicChecklist'
 import DynamicQuestion from '@/components/checklists/DynamicQuestion'
 import { ImageViewer } from '@/components/checklists/ImageViewer'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import { uploadPhotos } from '@/lib/uploadPhotos'
 import {
@@ -1624,24 +1625,24 @@ export default function InspectionForm({
   if (loading) {
     return (
       <div className="fixed inset-0 z-[100] bg-white/95 dark:bg-slate-950/95 backdrop-blur-md flex flex-col items-center justify-center p-6">
-        <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-lg text-center space-y-5">
-          <div className="relative w-20 h-20 mx-auto">
-            <div className="absolute inset-0 border-4 border-red-100 dark:border-red-950/60 rounded-full" />
-            <div className="absolute inset-0 border-4 border-red-600 rounded-full border-t-transparent animate-spin" />
-            <div className="absolute inset-0 flex items-center justify-center">
-              <span className="text-base font-bold text-red-600 dark:text-red-400 tabular-nums">
-                {Math.round(uploadProgress)}%
-              </span>
-            </div>
-          </div>
+        <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-lg text-center space-y-4">
+          <SurpriseLoader
+            size="sm"
+            message={t('inspections.form.alerts.saving')}
+            subMessage={formSuccess || t('inspections.form.alerts.syncing')}
+            className="min-h-0 py-2"
+          />
 
-          <div className="space-y-1">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              {t('inspections.form.alerts.saving')}
-            </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              {formSuccess || t('inspections.form.alerts.syncing')}
-            </p>
+          <div className="space-y-1.5">
+            <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-red-600 transition-[width] duration-300"
+                style={{ width: `${Math.min(100, Math.max(0, Math.round(uploadProgress)))}%` }}
+              />
+            </div>
+            <span className="inline-block text-xs font-bold text-red-600 dark:text-red-400 tabular-nums">
+              {Math.round(uploadProgress)}%
+            </span>
           </div>
 
           {mileageSyncNotice && (
@@ -1711,11 +1712,8 @@ export default function InspectionForm({
   // Initial Template Loading
   if (checklistLoading && sections.length === 0) {
     return (
-      <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-6">
-        <Loader2 className="w-9 h-9 text-red-600 animate-spin" />
-        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-          {t('inspections.form.supervision_header')}...
-        </p>
+      <div className="min-h-[60vh] flex items-center justify-center p-6">
+        <SurpriseLoader size="md" message={`${t('inspections.form.supervision_header')}...`} />
       </div>
     )
   }

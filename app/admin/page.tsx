@@ -259,9 +259,7 @@ function AdminPanelContent() {
 
       <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 pb-24">
         {loading && (
-          <div className="py-20 flex justify-center scale-75">
-            <SurpriseLoader />
-          </div>
+          <SurpriseLoader size="md" />
         )}
 
         {!loading && view === 'leaderboard' && (

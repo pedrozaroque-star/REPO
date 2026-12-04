@@ -18,7 +18,8 @@ import { useEffect, useState, useMemo, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { useLanguage } from '@/lib/i18n';
-import { Loader2, Printer, ArrowLeft, Clock, Users, Calendar, Building2, Car } from 'lucide-react';
+import { Printer, ArrowLeft, Clock, Users, Calendar, Building2, Car } from 'lucide-react';
+import SurpriseLoader from '@/components/SurpriseLoader';
 
 interface Procedure {
   id: string;
@@ -146,12 +147,7 @@ function PrintProceduresContent() {
   };
 
   if (loading) {
-    return (
-      <div className="min-h-screen flex flex-col justify-center items-center bg-white text-slate-800 p-8">
-        <Loader2 className="animate-spin h-10 w-10 text-orange-500 mb-3" />
-        <p className="font-semibold text-sm">Generando vista de impresión...</p>
-      </div>
-    );
+    return <SurpriseLoader fullScreen message="Generando vista de impresión..." />;
   }
 
   return (
@@ -306,7 +302,7 @@ function PrintProceduresContent() {
 
 export default function PrintProceduresPage() {
   return (
-    <Suspense fallback={<div className="p-8 text-center text-slate-500 font-semibold">Cargando vista de impresión...</div>}>
+    <Suspense fallback={<SurpriseLoader fullScreen message="Cargando vista de impresión..." />}>
       <PrintProceduresContent />
     </Suspense>
   );

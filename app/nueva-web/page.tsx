@@ -32,6 +32,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
 import DateRangeFilter from '@/components/sales/DateRangeFilter'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     Globe,
     ExternalLink,
@@ -671,6 +672,12 @@ export default function NuevaWebPage() {
                     </div>
 
                     {/* 4 Big Executive KPI Cards */}
+                    {loadingAnalytics && !analytics ? (
+                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm">
+                            <SurpriseLoader size="md" message={t('sales.syncing_live')} />
+                        </div>
+                    ) : (
+                    <>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                         {/* KPI 1: Website Visits */}
                         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm">
@@ -1402,6 +1409,8 @@ export default function NuevaWebPage() {
                             )}
                         </div>
                     </div>
+                    </>
+                    )}
                 </div>
             )}
 
@@ -1454,7 +1463,11 @@ export default function NuevaWebPage() {
                         ))}
                     </div>
 
-                    {filteredFeedback.length === 0 ? (
+                    {loadingAnalytics && !analytics ? (
+                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm">
+                            <SurpriseLoader size="md" message={t('sales.syncing_live')} />
+                        </div>
+                    ) : filteredFeedback.length === 0 ? (
                         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 sm:p-12 text-center space-y-2 shadow-sm">
                             <Inbox className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                             <p className="text-sm font-semibold text-slate-900 dark:text-white">{t('new_website.empty_category_title')}</p>
@@ -1627,12 +1640,7 @@ export default function NuevaWebPage() {
                             }`}
                         >
                             {iframeLoading && (
-                                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/90 dark:bg-slate-950/90 backdrop-blur-sm rounded-2xl">
-                                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-red-600 to-amber-500 flex items-center justify-center shadow-xl shadow-red-600/30 animate-bounce mb-3">
-                                        <Globe className="w-6 h-6 text-white" />
-                                    </div>
-                                    <p className="text-sm font-semibold text-slate-900 dark:text-white">{t('new_website.loading_preview')}</p>
-                                </div>
+                                <SurpriseLoader overlay message={t('new_website.loading_preview')} />
                             )}
 
                             {/* Active Device Dimension Badge when in Tablet or Mobile Simulator */}

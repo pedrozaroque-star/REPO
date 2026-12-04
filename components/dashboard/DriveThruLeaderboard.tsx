@@ -25,6 +25,7 @@ import { useEffect, useState, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { Timer, ChevronLeft, ChevronRight, Trophy, Zap, Car, AlertTriangle, TrendingUp, Clock } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface LeaderboardEntry {
     store_id: string
@@ -222,9 +223,7 @@ export default function DriveThruLeaderboard({ selectedDate, startDate, endDate 
                         <p className="text-xs text-slate-500">{t('drive_thru.subtitle')}</p>
                     </div>
                 </div>
-                <div className="flex items-center justify-center h-40">
-                    <div className="animate-pulse text-slate-400 text-sm">{t('drive_thru.loading')}</div>
-                </div>
+                <SurpriseLoader size="sm" message={t('drive_thru.loading')} />
             </div>
         )
     }

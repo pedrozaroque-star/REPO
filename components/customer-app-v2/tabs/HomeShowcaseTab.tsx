@@ -23,6 +23,7 @@
 'use client'
 
 import React, { useMemo } from 'react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
   ArrowRight,
   ExternalLink,
@@ -319,8 +320,12 @@ export function HomeShowcaseTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
         </div>
 
         {menuLoading && (
-          <div className="p-4 rounded-2xl bg-[#18181b] border border-white/10 text-xs text-white/75 font-bold mb-3">
-            {t('mobile_legal.v2_home_menu_loading')}
+          <div className="rounded-2xl bg-[#18181b] border border-white/10 mb-3">
+            <SurpriseLoader
+              size="sm"
+              message={t('mobile_legal.v2_home_menu_loading')}
+              className="min-h-[150px] py-4 [&>p]:text-white/85"
+            />
           </div>
         )}
 

@@ -89,6 +89,7 @@ import {
     ChevronDown, ChevronUp, Search
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { CANONICAL_CUSTOMER_STORES_BY_ID, formatCustomerGreetingTarget, formatCustomerStoreName } from '@/lib/customer-store-names'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import {
@@ -5623,7 +5624,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 {historyError ? (
                     <p className="p-4 text-sm text-rose-600 dark:text-rose-400">{t('drive_thru.kore_history_error', { message: historyError })}</p>
                 ) : historyLoading && history.length === 0 ? (
-                    <p className="p-4 text-sm text-slate-400">{t('drive_thru.kore_history_loading')}</p>
+                    <SurpriseLoader size="sm" message={t('drive_thru.kore_history_loading')} />
                 ) : history.length === 0 ? (
                     <p className="p-4 text-sm text-slate-400">{t('drive_thru.kore_history_empty')}</p>
                 ) : (

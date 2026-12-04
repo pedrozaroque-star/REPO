@@ -42,6 +42,7 @@ import { VIELE_PUBLIC_STORES, formatUsDate, formatCurrency, formatNumber } from 
 import { formatDateObjToUs, formatIsoToUsDate } from '@/lib/us-date-format';
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import {
   ArrowLeft, History, Package, DollarSign, Search, Eye, X, CheckCircle, XCircle,
   FileText, Globe, Smartphone, Printer, BarChart3, ShoppingCart, Lock, AlertTriangle
@@ -482,7 +483,11 @@ function OrderHistoryContent() {
         {activeTab === 'web' && (
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
             {webLoading ? (
-              <div className="py-20 text-center"><History className="w-10 h-10 mx-auto animate-spin mb-3 text-blue-500" /><p className="font-bold text-slate-600">{t('viele.historial.loading_web')}</p><p className="text-xs text-slate-400 mt-1">{storeId === 'all' ? t('viele.historial.loading_all_stores') : ''}</p></div>
+              <SurpriseLoader
+                size="md"
+                message={t('viele.historial.loading_web')}
+                subMessage={storeId === 'all' ? t('viele.historial.loading_all_stores') : undefined}
+              />
             ) : webError ? (
               <div className="py-20 text-center"><X className="w-10 h-10 mx-auto mb-3 text-red-400" /><p className="font-bold text-red-600">Error: {webError}</p></div>
             ) : filteredWeb.length === 0 ? (
@@ -532,7 +537,7 @@ function OrderHistoryContent() {
         {activeTab === 'app' && (
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
             {appLoading ? (
-              <div className="py-20 text-center"><History className="w-10 h-10 mx-auto animate-spin mb-3 text-amber-500" /><p className="font-bold text-slate-600">{t('viele.historial.loading')}</p></div>
+              <SurpriseLoader size="md" message={t('viele.historial.loading')} />
             ) : filteredApp.length === 0 ? (
               <div className="py-20 text-center"><FileText className="w-12 h-12 mx-auto mb-3 text-slate-300" /><p className="font-bold text-slate-700">{t('viele.historial.no_orders')}</p><p className="text-xs text-slate-400 mt-1">{t('viele.historial.no_orders_hint')}</p></div>
             ) : (
@@ -654,7 +659,7 @@ function OrderHistoryContent() {
             {/* Modal Content */}
             <div className="p-5 overflow-y-auto flex-1 space-y-4">
               {detailLoading ? (
-                <div className="py-12 text-center text-slate-400"><div className="w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />{t('viele.historial.loading_detail')}</div>
+                <SurpriseLoader size="sm" message={t('viele.historial.loading_detail')} />
               ) : (
                 <div ref={printRef}>
                   {/* Print Header */}
@@ -746,7 +751,7 @@ function OrderHistoryContent() {
 export default function VieleHistoryPage() {
   return (
     <ProtectedRoute allowedRoles={['admin', 'administrador', 'supervisor', 'manager', 'gerente', 'general_manager', 'asistente', 'assistant']}>
-      <Suspense fallback={<div className="p-8 text-center text-slate-500">...</div>}>
+      <Suspense fallback={<SurpriseLoader fullScreen />}>
         <OrderHistoryContent />
       </Suspense>
     </ProtectedRoute>

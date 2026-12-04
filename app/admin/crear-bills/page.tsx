@@ -45,6 +45,7 @@ import { useLanguage } from '@/lib/i18n';
 import { WarehouseInvoiceRecord, STORE_QB_MAPPINGS } from '@/types/quickbooks-bills';
 import { compareStoreNamesAlphabetically, formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
 import VieleWholesailBillsTab from '@/components/quickbooks/VieleWholesailBillsTab';
+import SurpriseLoader from '@/components/SurpriseLoader';
 
 export type SortKey = 'docNumber' | 'txnDate' | 'dueDate' | 'storeName' | 'totalAmount' | 'hasBill';
 
@@ -1273,13 +1274,8 @@ export default function CrearBillsPage() {
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                             {isLoading ? (
                                 <tr>
-                                    <td colSpan={8} className="p-12 text-center text-slate-400">
-                                        <div className="flex flex-col items-center justify-center gap-3">
-                                            <RefreshCw className="w-8 h-8 animate-spin text-emerald-600" />
-                                            <p className="font-semibold text-slate-600 dark:text-slate-300">
-                                                {t('create_bills.loading_invoices')}
-                                            </p>
-                                        </div>
+                                    <td colSpan={8} className="p-6">
+                                        <SurpriseLoader size="md" message={t('create_bills.loading_invoices')} />
                                     </td>
                                 </tr>
                             ) : sortedInvoices.length === 0 ? (

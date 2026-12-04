@@ -47,6 +47,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { getFoodCostStatus } from '@/lib/inventory/food-cost-sales-resolver'
 import {
   openDockEditor,
@@ -285,6 +286,13 @@ export default function OSWidgetsStrip({
   return (
     <div className="flex flex-col items-center w-full">
       <div className="w-full rounded-[28px] bg-gradient-to-b from-[#2b2b2e] via-[#212124] to-[#1a1a1d] text-white shadow-[0_16px_36px_rgba(0,0,0,0.38)] border border-white/[0.08] p-4 relative overflow-hidden">
+        {isLoading && !summary && (
+          <SurpriseLoader
+            overlay
+            size="sm"
+            className="min-h-0 py-2 bg-black/55 dark:bg-black/60"
+          />
+        )}
         <div className="relative z-10 flex items-start justify-between gap-3">
           {/* Izquierda: Nombre + Barra tipo batería + Ventas/Turno + Dirección/Alcance */}
           <Link
@@ -298,10 +306,7 @@ export default function OSWidgetsStrip({
             </h2>
 
             {isLoading && !summary ? (
-              <div className="mt-2 space-y-1.5 animate-pulse">
-                <div className="h-4 w-32 rounded bg-white/15" />
-                <div className="h-3.5 w-44 rounded bg-white/10" />
-              </div>
+              <div className="mt-2 h-9" aria-hidden="true" />
             ) : financial ? (
               <div className="mt-1 space-y-0.5">
                 <div className="flex items-center gap-2 flex-wrap">

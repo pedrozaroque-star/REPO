@@ -405,9 +405,7 @@ export default function ChecklistForm({ user, initialData, type = 'daily' }: { u
 
         <div className="space-y-12">
           {checklistLoading && (
-            <div className="py-20 flex justify-center scale-75">
-              <SurpriseLoader />
-            </div>
+            <SurpriseLoader size="md" />
           )}
 
           {checklistError && (

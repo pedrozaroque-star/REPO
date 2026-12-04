@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react'
-import { UploadCloud, X, FileImage, Loader2 } from 'lucide-react'
+import { UploadCloud } from 'lucide-react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface ImageDropzoneProps {
     onUpload: (files: File[]) => Promise<void>
@@ -91,10 +92,7 @@ export default function ImageDropzone({ onUpload, disabled }: ImageDropzoneProps
             />
 
             {isUploading ? (
-                <div className="flex flex-col items-center text-indigo-500">
-                    <Loader2 className="w-10 h-10 mb-3 animate-spin" />
-                    <p className="font-bold tracking-tight">Subiendo imágenes...</p>
-                </div>
+                <SurpriseLoader size="sm" message="Subiendo imágenes..." className="min-h-[140px] py-3" />
             ) : (
                 <div className="flex flex-col items-center text-gray-500 dark:text-slate-400 pointer-events-none">
                     <div className={`p-4 rounded-full mb-3 ${isDragActive ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-400' : 'bg-white text-gray-400 dark:bg-slate-900 shadow-sm'}`}>

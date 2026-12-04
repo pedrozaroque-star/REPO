@@ -375,14 +375,7 @@ function StoreFoodCostDetailContent() {
     }
 
     if (!data && !errorMsg) return (
-        <div className="flex flex-col items-center justify-center min-h-screen gap-4">
-            <SurpriseLoader />
-            {loadingMessage && (
-                <p className="text-slate-500 dark:text-slate-400 text-sm animate-pulse">
-                    {loadingMessage}
-                </p>
-            )}
-        </div>
+        <SurpriseLoader fullScreen message={loadingMessage || t('food_cost.loading')} />
     )
 
     const subtotalSalesForTable = summaryData ? summaryData.totalSales : tablePmixSales
@@ -470,12 +463,14 @@ function StoreFoodCostDetailContent() {
                 )}
 
                 {loading && !(data && data.length) ? (
-                    <div className="mt-8 flex flex-col items-center justify-center gap-4">
-                        <SurpriseLoader />
-                        <p className="text-slate-500 dark:text-slate-400 text-sm animate-pulse">{loadingMessage}</p>
+                    <div className="mt-8">
+                        <SurpriseLoader size="md" message={loadingMessage || t('food_cost.loading')} />
                     </div>
                 ) : (
-                    <div className="mt-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
+                    <div className="relative mt-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
+                        {loading && (
+                            <SurpriseLoader overlay message={loadingMessage || t('food_cost.loading')} />
+                        )}
 
                         {/* Summary Widget */}
                         {summaryData && <FoodCostSummary data={summaryData} />}
@@ -922,11 +917,7 @@ function StoreFoodCostDetailContent() {
 }
 
 function StoreFoodCostDetailFallback() {
-    return (
-        <div className="flex flex-col items-center justify-center min-h-screen gap-4">
-            <SurpriseLoader />
-        </div>
-    )
+    return <SurpriseLoader fullScreen />
 }
 
 export default function StoreFoodCostDetail() {

@@ -20,6 +20,7 @@ import { X, RefreshCw, Sparkles, CheckCircle2, UserPlus, UserX, AlertTriangle, A
 import { useLanguage } from '@/lib/i18n'
 import { getValidBrowserTegToken } from '@/lib/supabase'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface ToastSyncModalProps {
     isOpen: boolean
@@ -238,11 +239,11 @@ export default function ToastSyncModal({ isOpen, onClose, onSuccess }: ToastSync
                 <div className="flex-1 overflow-y-auto p-5 md:p-6 space-y-6">
 
                     {loading ? (
-                        <div className="py-16 text-center space-y-3">
-                            <RefreshCw size={36} className="animate-spin text-amber-500 mx-auto" />
-                            <p className="font-bold text-gray-700 dark:text-slate-300">{t('usuarios.toast_sync.loading_title')}</p>
-                            <p className="text-xs text-gray-400">{t('usuarios.toast_sync.loading_subtitle')}</p>
-                        </div>
+                        <SurpriseLoader
+                            size="md"
+                            message={t('usuarios.toast_sync.loading_title')}
+                            subMessage={t('usuarios.toast_sync.loading_subtitle')}
+                        />
                     ) : (
                         <>
                             {/* SECTION 1: PROMOTIONS */}

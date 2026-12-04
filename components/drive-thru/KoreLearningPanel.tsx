@@ -35,6 +35,7 @@ import {
     AlertTriangle, Gauge, BookOpen, MessageSquareQuote, PhoneCall, Pencil, X
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { formatStoreDisplayName, stripStoreNumberTokensInText } from '@/lib/store-display'
 
 export type KoreAppliesToChannels = 'both' | 'drive_thru_only' | 'phone_only'
@@ -677,7 +678,7 @@ export default function KoreLearningPanel({ storeId, isGlobalScope, refreshKey =
             )}
 
             {loading && items.length === 0 ? (
-                <p className="text-sm text-slate-400 py-4">{t('drive_thru.kore_learn_loading')}</p>
+                <SurpriseLoader size="sm" message={t('drive_thru.kore_learn_loading')} />
             ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* Bandeja 1: Dudas para Definir Criterio */}

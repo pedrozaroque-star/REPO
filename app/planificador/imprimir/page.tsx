@@ -21,7 +21,8 @@ import { useEffect, useState, useMemo, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { getSupabaseClient } from '@/lib/supabase'
 import { addDays, formatDateISO, getLAHoursMinutes, getMonday, getRoleWeight, stringToColor } from '../lib/utils'
-import { Loader2, Printer } from 'lucide-react'
+import { Printer } from 'lucide-react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 // Force dynamic rendering
 export const dynamic = 'force-dynamic'
@@ -262,7 +263,7 @@ function PrintViewContent() {
         )
     }
 
-    if (loading) return <div className="p-10 flex text-gray-500"><Loader2 className="animate-spin mr-2" /> Generando vista de impresión...</div>
+    if (loading) return <SurpriseLoader fullScreen message="Generando vista de impresión..." />
 
     return (
         <div className="min-h-screen bg-white text-black p-4 print:p-0 font-sans">
@@ -303,7 +304,7 @@ function PrintViewContent() {
 
 export default function PrintPage() {
     return (
-        <Suspense fallback={<div>Loading...</div>}>
+        <Suspense fallback={<SurpriseLoader fullScreen />}>
             <PrintViewContent />
         </Suspense>
     )

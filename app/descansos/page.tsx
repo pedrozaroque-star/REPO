@@ -41,6 +41,7 @@ import { getSupabaseClient } from '@/lib/supabase'
 import { formatDateISO, formatStoreName, getMonday, addDays, getRoleWeight } from '@/app/planificador/lib/utils'
 import { Shift, Employee, Job } from '@/app/planificador/lib/types'
 import { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 import {
     scheduleBreaksWithDemand,
@@ -109,7 +110,7 @@ function getCurrentCaliforniaBusinessDateStr(now: Date = new Date()): string {
 export default function DescansosPage() {
     const { user } = useAuth()
     const searchParams = useSearchParams()
-    const { t } = useLanguage()
+    const { t, language } = useLanguage()
 
     const [mounted, setMounted] = useState(false)
     useEffect(() => setMounted(true), [])
@@ -1796,36 +1797,22 @@ export default function DescansosPage() {
     return (
         <div ref={containerRef} className={`font-sans selection:bg-indigo-500/30 transition-all ${isFullscreen ? 'fixed inset-0 z-[9999] bg-slate-50 h-[100dvh] w-[100vw] overflow-y-auto' : 'min-h-screen bg-slate-50 text-slate-800'}`}>
             {/* FULL SCREEN PROCESSING MODAL */}
-            <AnimatePresence>
-                {(loading || calculating) && (
-                    <motion.div
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        className="fixed inset-0 z-[99999] flex flex-col items-center justify-center bg-slate-900/60 backdrop-blur-md"
-                    >
-                        <motion.div
-                            initial={{ scale: 0.9, y: 20 }}
-                            animate={{ scale: 1, y: 0 }}
-                            exit={{ scale: 0.9, y: 20 }}
-                            className="bg-white p-8 rounded-2xl shadow-2xl flex flex-col items-center max-w-sm w-[90%] border-2 border-amber-400"
-                        >
-                            <div className="w-16 h-16 bg-amber-50 rounded-full flex items-center justify-center mb-6 shadow-inner ring-4 ring-amber-100">
-                                <Zap className="text-amber-500 animate-bounce" size={32} />
-                            </div>
-                            <h2 className="text-xl font-black text-slate-800 mb-2 uppercase tracking-tight text-center">
-                                {loading ? t('descansos.loading') : 'AI Processing'}
-                            </h2>
-                            <p className="text-sm font-medium text-slate-500 text-center mb-6 px-4">
-                                {loading
-                                    ? 'Loading shifts and configurations from the master Planner.'
-                                    : 'Calculating coverage and optimizing breaks in real time.'}
-                            </p>
-                            <Loader2 className="animate-spin text-amber-500" size={36} />
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+            {(loading || calculating) && (
+                <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm">
+                    <SurpriseLoader
+                        size="lg"
+                        message={loading ? t('descansos.loading') : (language === 'es' ? 'Procesando descansos con IA...' : 'AI Processing...')}
+                        subMessage={loading
+                            ? (language === 'es'
+                                ? 'Cargando turnos y configuraciones del Planificador maestro.'
+                                : 'Loading shifts and configurations from the master Planner.')
+                            : (language === 'es'
+                                ? 'Calculando cobertura y optimizando descansos en tiempo real.'
+                                : 'Calculating coverage and optimizing breaks in real time.')}
+                        className="[&_p]:text-white [&_p:last-child]:text-slate-200"
+                    />
+                </div>
+            )}
 
             <header className={`bg-white border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between shadow-sm sticky ${isFullscreen ? 'top-0 z-[100]' : 'top-16 z-50'} gap-4 transition-all duration-300`}>
                 <div className="flex items-center gap-6">

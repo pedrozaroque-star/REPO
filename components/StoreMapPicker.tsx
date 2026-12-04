@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface StoreMapPickerProps {
     initialLat?: number
@@ -119,8 +120,8 @@ export default function StoreMapPicker({ initialLat, initialLng, onChange, readO
 
     if (loadingKey) {
         return (
-            <div className="h-[300px] w-full bg-gray-150 dark:bg-slate-800 rounded-2xl flex items-center justify-center border border-gray-100 dark:border-slate-700 animate-pulse">
-                <span className="text-xs text-gray-400 font-bold">Cargando Google Maps...</span>
+            <div className="h-[300px] w-full bg-slate-50 dark:bg-slate-800/60 rounded-2xl flex items-center justify-center border border-slate-200 dark:border-slate-700">
+                <SurpriseLoader size="sm" message="Cargando Google Maps..." className="min-h-0 py-4" />
             </div>
         )
     }

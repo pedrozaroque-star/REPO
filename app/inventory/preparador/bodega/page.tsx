@@ -67,6 +67,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion'
 import { createClient } from '@/lib/supabase-client'
 import { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
@@ -1135,7 +1136,7 @@ export default function BodegaPWA() {
   if (!mounted || authLoading) {
     return (
       <div className="h-[calc(100dvh-56px)] bg-[#111214] flex items-center justify-center">
-        <Loader2 className="w-8 h-8 animate-spin text-[#EF4444]" />
+        <SurpriseLoader size="lg" className="[&>p]:text-slate-200" />
       </div>
     )
   }
@@ -1658,9 +1659,12 @@ export default function BodegaPWA() {
 
               {/* Cuadrícula 2×3 de 6 preparaciones lentas (legible a 3–4 metros en 15.6") */}
               {fetchingMeat && carouselBuckets.length === 0 ? (
-                <div className="flex-1 flex flex-col items-center justify-center gap-3 text-[#9CA3AF]">
-                  <Loader2 className="w-10 h-10 animate-spin text-[#EF4444]" />
-                  <p className="font-bold text-sm">{t('prep.calculatingProjections')}</p>
+                <div className="flex-1 flex items-center justify-center">
+                  <SurpriseLoader
+                    size="md"
+                    message={t('prep.calculatingProjections')}
+                    className="[&>p]:text-slate-200"
+                  />
                 </div>
               ) : (
                 <div

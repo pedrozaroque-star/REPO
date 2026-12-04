@@ -25,6 +25,7 @@
 
 import React, { useState, useEffect } from 'react'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import {
     Shield, RefreshCw, Mail, Database, Server, AlertTriangle,
@@ -99,12 +100,7 @@ function SystemHealthContent() {
     }, [])
 
     if (loading) {
-        return (
-            <div className="p-6 max-w-6xl mx-auto flex flex-col items-center justify-center min-h-[60vh] text-slate-500">
-                <RefreshCw className="animate-spin text-blue-600 mb-4" size={36} />
-                <p className="font-medium text-sm">{t('system_health.running')}</p>
-            </div>
-        )
+        return <SurpriseLoader fullScreen message={t('system_health.running')} />
     }
 
     if (!report) {
@@ -143,7 +139,8 @@ function SystemHealthContent() {
     const trend = report.storageTrend
 
     return (
-        <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
+        <div className="relative p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
+            {refreshing && <SurpriseLoader overlay message={t('system_health.running')} />}
             {/* Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm">
                 <div className="flex items-center gap-3.5">

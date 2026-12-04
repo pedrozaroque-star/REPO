@@ -1111,14 +1111,7 @@ function SalesPageContent() {
 
     // Early return for loading state
     if (!data) return (
-        <div className="flex flex-col items-center justify-center min-h-screen gap-4">
-            <SurpriseLoader />
-            {loadingMessage && (
-                <p className="text-slate-500 dark:text-slate-400 text-sm animate-pulse">
-                    {loadingMessage}
-                </p>
-            )}
-        </div>
+        <SurpriseLoader fullScreen message={loadingMessage || undefined} />
     )
 
     // Use filtered data for KPIs
@@ -1643,13 +1636,8 @@ function SalesPageContent() {
                 </div>
 
                 {loading ? (
-                    <div className="mt-4 animate-in fade-in duration-500 flex flex-col items-center gap-4">
-                        <SurpriseLoader />
-                        {loadingMessage && (
-                            <p className="text-slate-500 dark:text-slate-400 text-sm animate-pulse">
-                                {loadingMessage}
-                            </p>
-                        )}
+                    <div className="mt-4">
+                        <SurpriseLoader size="lg" message={loadingMessage || undefined} />
                     </div>
                 ) : (
                     <div className="mt-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
@@ -2043,7 +2031,7 @@ function SalesPageContent() {
 export default function SalesPage() {
     return (
         <ProtectedRoute allowedRoles={['admin', 'supervisor', 'manager']}>
-            <Suspense fallback={<SurpriseLoader />}>
+            <Suspense fallback={<SurpriseLoader fullScreen />}>
                 <SalesPageContent />
             </Suspense>
         </ProtectedRoute>

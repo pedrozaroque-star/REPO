@@ -31,6 +31,7 @@ import {
 } from '@/lib/inventory/food-cost-sales-resolver'
 import { formatIsoToUsDate } from '@/lib/us-date-format'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface RecipeBreakdownItem {
     inventoryItemId?: string
@@ -526,10 +527,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 </div>
 
                                 {loading ? (
-                                    <div className="flex items-center gap-3 py-6 text-slate-400 justify-center">
-                                        <div className="w-5 h-5 border-2 border-slate-300 border-t-sky-500 rounded-full animate-spin"></div>
-                                        <span className="text-sm font-medium">{t('food_cost.modal_loading_recipe')}</span>
-                                    </div>
+                                    <SurpriseLoader size="sm" message={t('food_cost.modal_loading_recipe')} />
                                 ) : recipeData?.has_recipe ? (
                                     <div className="space-y-4">
                                         {hasRecipeVsPmixDiff && (
@@ -676,11 +674,11 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
 
                                 <div className="divide-y divide-slate-100 dark:divide-slate-700/60 max-h-[50vh] overflow-y-auto styled-scrollbar">
                                     {loadingTickets ? (
-                                        <div className="flex flex-col items-center justify-center py-12 text-slate-400">
-                                            <div className="w-6 h-6 border-2 border-slate-300 border-t-sky-500 rounded-full animate-spin mb-3"></div>
-                                            <span className="text-xs font-bold text-slate-600 dark:text-slate-300">{t('food_cost.modal_tickets_searching')}</span>
-                                            <span className="text-[10px] opacity-70 mt-1">{t('food_cost.modal_tickets_connecting')}</span>
-                                        </div>
+                                        <SurpriseLoader
+                                            size="sm"
+                                            message={t('food_cost.modal_tickets_searching')}
+                                            subMessage={t('food_cost.modal_tickets_connecting')}
+                                        />
                                     ) : ticketsRangeBlocked ? (
                                         <div className="py-10 px-6 text-center text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30">
                                             {t('food_cost.tickets_range_limit')}
@@ -782,10 +780,10 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                         {/* Scrollable Receipt Body */}
                         <div className="p-5 overflow-y-auto custom-scrollbar flex-1 bg-[#f9fafb] dark:bg-slate-900">
                             {orderDetailData.loading && (
-                                <div className="flex flex-col items-center justify-center py-12 text-sky-500 animate-pulse">
-                                    <div className="w-7 h-7 border-2 border-sky-500 border-t-transparent rounded-full animate-spin mb-3"></div>
-                                    <p className="text-xs font-bold">{t('food_cost.modal_receipt_downloading')}</p>
-                                </div>
+                                <SurpriseLoader
+                                    size="sm"
+                                    message={t('food_cost.modal_receipt_downloading')}
+                                />
                             )}
 
                             {orderDetailData.error && (

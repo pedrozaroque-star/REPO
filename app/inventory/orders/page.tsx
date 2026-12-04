@@ -85,6 +85,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     Package, ClipboardList, ShoppingCart, BarChart3,
     ArrowLeft, ArrowRight, ArrowRightLeft, Copy, Save, Send, RefreshCcw,
@@ -2980,10 +2981,7 @@ export default function InventoryOrdersPage() {
             {/* ============ CONTENT ============ */}
             <div className="bg-white border border-slate-200 shadow-sm rounded-b-2xl rounded-tr-2xl min-h-[500px]">
                 {loading ? (
-                    <div className="p-16 text-center text-slate-400 flex flex-col items-center gap-3">
-                        <div className="w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin" />
-                        {t('bodegaOrders.loading')}
-                    </div>
+                    <SurpriseLoader size="lg" message={t('bodegaOrders.loading')} />
                 ) : (
                     <>
                         {/* ======================================================== */}
@@ -4486,10 +4484,10 @@ export default function InventoryOrdersPage() {
                                 </div>
 
                                 {historyLoading ? (
-                                    <div className="p-16 text-center text-slate-400 flex flex-col items-center gap-3">
-                                        <div className="w-8 h-8 border-4 border-amber-200 border-t-amber-600 rounded-full animate-spin" />
-                                        {language === 'es' ? 'Cargando historial...' : 'Loading history...'}
-                                    </div>
+                                    <SurpriseLoader
+                                        size="md"
+                                        message={language === 'es' ? 'Cargando historial...' : 'Loading history...'}
+                                    />
                                 ) : historyOrders.length > 0 ? (
                                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                                         {historyOrders.map((order: any) => {
@@ -4664,10 +4662,10 @@ export default function InventoryOrdersPage() {
                                     </div>
 
                                     {historyLoading ? (
-                                        <div className="p-16 text-center text-slate-400 flex flex-col items-center gap-3">
-                                            <div className="w-8 h-8 border-4 border-orange-200 border-t-orange-600 rounded-full animate-spin" />
-                                            {language === 'es' ? 'Cargando sobrantes...' : 'Loading leftovers...'}
-                                        </div>
+                                        <SurpriseLoader
+                                            size="md"
+                                            message={language === 'es' ? 'Cargando sobrantes...' : 'Loading leftovers...'}
+                                        />
                                     ) : allOrderableItems.length > 0 ? (
                                         <div className="overflow-x-auto border border-slate-200 rounded-2xl">
                                             <table className="w-full text-sm border-collapse">

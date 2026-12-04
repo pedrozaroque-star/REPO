@@ -18,8 +18,9 @@
 'use client'
 
 import React from 'react'
-import { ChevronLeft, ChevronRight, CloudRain, HelpCircle, Loader2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CloudRain, HelpCircle } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 export interface GrillMeatEditRequest {
   key: string
@@ -345,11 +346,8 @@ export default function PreparadorGrillPanel({
       {/* CUERPO PARRILLA: ASADA protagonista + 2×2 PASTOR/POLLO/CABEZA/LENGUA (0% recorte en 1024×640) */}
       <div ref={grillPanelRef} className="flex-1 min-h-0 px-2.5 py-2 flex flex-col gap-2 overflow-y-auto">
         {fetchingMeat && carouselBuckets.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center gap-2 opacity-70">
-            <Loader2 className="w-7 h-7 animate-spin text-[#C8371A]" />
-            <span className="text-xs font-extrabold uppercase tracking-wider">
-              {t('prep.calculatingHistory')}
-            </span>
+          <div className="flex-1 flex items-center justify-center">
+            <SurpriseLoader size="md" message={t('prep.calculatingHistory')} />
           </div>
         ) : (
           <>

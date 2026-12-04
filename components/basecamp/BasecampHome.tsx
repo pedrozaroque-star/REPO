@@ -20,6 +20,7 @@
 
 import React, { useState, useMemo, useEffect, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useAuth } from '@/components/ProtectedRoute'
 import { motion } from 'framer-motion'
 import {
@@ -796,9 +797,7 @@ export default function BasecampHome({
 
                                 <div className="max-h-44 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
                                     {loadingPeople ? (
-                                        <div className="flex items-center justify-center py-6">
-                                            <Loader2 size={18} className="animate-spin text-[#1D7DB5]" />
-                                        </div>
+                                        <SurpriseLoader size="sm" className="min-h-[140px] py-3" />
                                     ) : filteredManageablePeople.length === 0 ? (
                                         <p className="text-xs text-slate-400 text-center py-4 italic">
                                             {t('basecamp.no_people_found')}

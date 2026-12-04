@@ -921,11 +921,8 @@ function ExecutiveTheoreticalVsPhysicalContent() {
 
       {/* ESTADO DE CARGA O ERROR */}
       {loading && !report && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12 text-center">
-          <SurpriseLoader />
-          <p className="mt-4 text-sm font-bold text-slate-600 dark:text-slate-300">
-            {t('tvf.loading')}
-          </p>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+          <SurpriseLoader size="md" message={t('tvf.loading')} />
         </div>
       )}
 
@@ -962,7 +959,8 @@ function ExecutiveTheoreticalVsPhysicalContent() {
         const effectiveTab = isSingleStoreLocked && activeTab === 'stores' ? 'products' : activeTab
 
         return (
-          <>
+          <div className="relative">
+            {loading && <SurpriseLoader overlay message={t('tvf.loading')} />}
             {/* 4 MÉTRICAS EJECUTIVAS UNIFICADAS (CERO DUPLICACIÓN) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
               {/* 1. Ventas Netas TOAST */}
@@ -1603,7 +1601,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
             <div className={effectiveTab === 'dishes' ? 'block' : 'hidden print:block'}>
               <ExecutiveDishesPanel dishFamilies={report.dishFamilies} />
             </div>
-          </>
+          </div>
         )
       })()}
 

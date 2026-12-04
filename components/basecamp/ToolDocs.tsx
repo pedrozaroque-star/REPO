@@ -29,6 +29,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams } from 'next/navigation'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     FolderOpen,
     FileText,
@@ -1329,9 +1330,7 @@ export default function ToolDocs({
             {!showCreateForm && !showCreateFolderForm && !selectedDoc && (
                 <div className="flex flex-col">
                     {loading ? (
-                        <div className="flex justify-center py-10">
-                            <Loader2 className="w-8 h-8 text-[#1D7DB5] animate-spin" />
-                        </div>
+                        <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
                     ) : combinedItems.length > 0 ? (
                         <div className="flex flex-col border border-slate-200 dark:border-slate-800 rounded-2xl bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
                             {combinedItems.map((item, index) => {

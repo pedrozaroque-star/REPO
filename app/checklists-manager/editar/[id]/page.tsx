@@ -16,6 +16,7 @@ import { useRouter, useParams } from 'next/navigation'
 import { motion } from 'framer-motion'
 import { ChevronLeft } from 'lucide-react'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { canEditChecklist } from '@/lib/checklistPermissions'
 import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
 import { useDynamicChecklist } from '@/hooks/useDynamicChecklist'
@@ -211,7 +212,7 @@ function EditManagerChecklistContent() {
     }
   }
 
-  if (loading || checklistLoading) return <div className="min-h-screen grid place-items-center bg-gray-50"><div className="w-12 h-12 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin" /></div>
+  if (loading || checklistLoading) return <SurpriseLoader fullScreen />
 
   if (checklistError || errorMessage) {
     return (

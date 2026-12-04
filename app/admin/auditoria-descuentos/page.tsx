@@ -20,6 +20,7 @@ import { supabase, formatStoreName } from '@/lib/supabase'
 import { compareStoreNamesAlphabetically, sortStoresAlphabetically } from '@/lib/store-display'
 import { Calendar, Store, AlertTriangle, User, Filter, ChevronLeft, ChevronRight, ShieldAlert, Target, Info, X } from 'lucide-react'
 import DateRangeFilter from '@/components/sales/DateRangeFilter'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveContainer, Cell } from 'recharts'
 
 type DiscountRow = {
@@ -638,9 +639,7 @@ export default function AuditoriaDescuentos() {
                 </div>
 
                 {loading ? (
-                    <div className="flex justify-center py-20 text-emerald-500">
-                        <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-b-2 border-emerald-500"></div>
-                    </div>
+                    <SurpriseLoader size="md" message={t('descuentos.syncing')} />
                 ) : (
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                         
@@ -1125,10 +1124,12 @@ export default function AuditoriaDescuentos() {
                         
                         <div className="p-4 border-b-2 border-dashed border-slate-300 dark:border-slate-700 font-bold text-center bg-white dark:bg-slate-800 md:rounded-t-xl shrink-0">
                             {t('descuentos.receipt_ticket')} #{orderDetailData.checkId}
-                            {orderDetailData.loading && <p className="text-amber-500 animate-pulse text-xs mt-1">Conectando con cajero virtual...</p>}
                         </div>
                         
                         <div className="p-4 overflow-auto custom-scrollbar flex-1 bg-[#f9fafb] dark:bg-slate-900">
+                            {orderDetailData.loading && (
+                                <SurpriseLoader size="sm" message={t('descuentos.syncing')} />
+                            )}
                             {orderDetailData.error && <div className="text-red-500 text-xs break-all bg-red-50 p-2 rounded border border-red-200">{orderDetailData.error}</div>}
                             
                             {orderDetailData.data && (
@@ -1348,9 +1349,7 @@ export default function AuditoriaDescuentos() {
 
                                 <div className="flex-1 space-y-3">
                                     {riskAlerts.loading ? (
-                                        <div className="flex justify-center items-center h-full">
-                                            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-red-500"></div>
-                                        </div>
+                                        <SurpriseLoader size="sm" />
                                     ) : riskAlerts.data.length === 0 ? (
                                         <div className="bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 p-4 rounded-xl text-sm font-bold text-center border border-emerald-200 dark:border-emerald-800/50">
                                             ✅ No se detectaron perfiles altos de riesgo en este periodo de tiempo examinado.

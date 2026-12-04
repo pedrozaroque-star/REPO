@@ -10,6 +10,10 @@
  *
  * @dataFlow
  * - `localStorage` (`teg_token`, `teg_user`) -> validación JWT -> render de `children` o redirección.
+ *
+ * @notes
+ * - Mientras se valida la sesión/autenticación, muestra siempre `<SurpriseLoader fullScreen />`
+ *   (animación oficial GPU 60fps Logo Tacos Gavilan ↔ "¡Ya está!") conforme a `.agents/rules/mandatory-surprise-loader.md`.
  */
 
 'use client'
@@ -251,7 +255,7 @@ export default function ProtectedRoute({ children, allowedRoles, allowEmployee =
   }
 
   if (loading || !user) {
-    return <SurpriseLoader />
+    return <SurpriseLoader fullScreen />
   }
 
   return <>{children}</>

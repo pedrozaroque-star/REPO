@@ -14,7 +14,7 @@
 import { useEffect, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import DetailsModal from '@/components/DetailsModal'
-import LoadingSkeleton from '@/components/LoadingSkeleton'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { fetchWithAuth } from '@/lib/supabase'
 
 export default function VerManagerChecklistPage() {
@@ -64,11 +64,7 @@ export default function VerManagerChecklistPage() {
   }
 
   if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 p-8">
-        <LoadingSkeleton />
-      </div>
-    )
+    return <SurpriseLoader fullScreen />
   }
 
   if (!checklist) {

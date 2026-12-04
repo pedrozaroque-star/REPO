@@ -32,6 +32,7 @@ import {
     ExternalLink
 } from 'lucide-react'
 import { useDynamicChecklist, Question } from '@/hooks/useDynamicChecklist'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface FeedbackReviewModalProps {
     isOpen: boolean
@@ -483,7 +484,9 @@ export default function FeedbackReviewModal({
                             {/* Messages */}
                             <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-50 dark:bg-slate-950 custom-scrollbar" ref={chatContainerRef}>
                                 {/* ... map comments ... */}
-                                {comments.length === 0 ? (
+                                {loadingComments && comments.length === 0 ? (
+                                    <SurpriseLoader size="sm" className="min-h-[150px] py-4" />
+                                ) : comments.length === 0 ? (
                                     <div className="h-full flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 space-y-3 opacity-80">
                                         <MessageSquare size={40} strokeWidth={1.5} />
                                         <p className="text-sm font-bold uppercase tracking-widest text-center">Sin notas de revisión</p>

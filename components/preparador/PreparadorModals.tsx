@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import type { GrillMeatEditRequest } from './PreparadorGrillPanel'
 
 export interface PreparadorModalsProps {
@@ -533,10 +534,7 @@ export default function PreparadorModals({
                 {/* Tabla de máximos */}
                 <div className={`flex-1 min-h-0 overflow-auto rounded-xl ${subtleSurface}`}>
                   {guideModalLoading ? (
-                    <div className="h-48 flex items-center justify-center gap-2">
-                      <Loader2 className="w-5 h-5 animate-spin text-[#C8371A]" />
-                      <span className="text-xs font-bold">{t('prep.loadingTable')}</span>
-                    </div>
+                    <SurpriseLoader size="sm" message={t('prep.loadingTable')} />
                   ) : (
                     <table className="w-full text-left border-collapse text-xs sm:text-sm">
                       <thead className={`sticky top-0 z-10 ${modalHeader}`}>
@@ -724,10 +722,7 @@ export default function PreparadorModals({
                 )}
 
                 {loadingWasteData ? (
-                  <div className="h-44 flex items-center justify-center gap-2">
-                    <Loader2 className="w-5 h-5 animate-spin text-[#C8371A]" />
-                    <span className="text-xs font-bold">{t('prep.calculatingHistory')}</span>
-                  </div>
+                  <SurpriseLoader size="sm" message={t('prep.calculatingHistory')} />
                 ) : (
                   <div className={`rounded-xl overflow-x-auto ${subtleSurface}`}>
                     <table className="w-full text-left border-collapse text-xs sm:text-sm">

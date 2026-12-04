@@ -42,6 +42,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import { REMOTE_STORE_OPTIONS } from '@/lib/remote-control'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
@@ -1855,12 +1856,10 @@ function DevicesRegistryContent() {
 
         {/* Loading State */}
         {initialLoading ? (
-          <div className="flex flex-col items-center justify-center py-20 gap-3 text-slate-500 dark:text-slate-400">
-            <RefreshCw size={30} className="animate-spin text-sky-600 dark:text-sky-400" />
-            <p className="text-sm font-medium">{t('devices.table.loading')}</p>
-          </div>
+          <SurpriseLoader size="md" message={t('devices.table.loading')} />
         ) : (
-          <>
+          <div className="relative">
+            {fetching && <SurpriseLoader overlay message={t('devices.refreshing')} />}
             {/* ================================================================= */}
             {/* TAB 1: DEVICES DIRECTORY                                          */}
             {/* ================================================================= */}
@@ -2924,7 +2923,7 @@ function DevicesRegistryContent() {
                 </div>
               </div>
             )}
-          </>
+          </div>
         )}
       </div>
 

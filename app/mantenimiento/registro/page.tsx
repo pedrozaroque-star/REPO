@@ -40,6 +40,7 @@ import { useLanguage } from '@/lib/i18n'
 import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import SignaturePad from '@/components/maintenance/SignaturePad'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface Store {
   id: string
@@ -2590,9 +2591,8 @@ function MaintenanceFormContent() {
                       </div>
 
                       {loadingShiftLeaders ? (
-                        <div className="flex items-center gap-2 py-3 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400 font-semibold">
-                          <Loader2 size={15} className="animate-spin text-red-600 shrink-0" />
-                          <span>{t('maintenance.loading_shift_leaders')}</span>
+                        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700">
+                          <SurpriseLoader size="sm" message={t('maintenance.loading_shift_leaders')} />
                         </div>
                       ) : shiftLeaders.length > 0 ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-0.5">
@@ -2827,13 +2827,7 @@ function MaintenanceFormContent() {
 
 export default function MaintenanceRegistrationPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
-          <div className="w-10 h-10 border-4 border-red-600 border-t-transparent rounded-full animate-spin" />
-        </div>
-      }
-    >
+    <Suspense fallback={<SurpriseLoader fullScreen />}>
       <MaintenanceFormContent />
     </Suspense>
   )

@@ -8,6 +8,7 @@ import {
   Building, DollarSign, Activity, AlertCircle, Edit2, RotateCcw
 } from 'lucide-react';
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import { useLanguage } from '@/lib/i18n';
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
 import {
@@ -282,9 +283,7 @@ function UniformsContent() {
 
         {/* Content Body */}
         {loading ? (
-          <div className="flex items-center justify-center p-20">
-            <RefreshCw className="w-8 h-8 text-blue-500 animate-spin" />
-          </div>
+          <SurpriseLoader size="lg" />
         ) : needsSetup && selectedStoreId ? (
           <SetupWizard 
             storeId={selectedStoreId} 
@@ -3037,9 +3036,7 @@ function TabHistoryAndKardex({ storeId, showToast, onTransactionComplete }: any)
 
       <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 overflow-hidden shadow-sm">
         {loading ? (
-          <div className="p-12 text-center text-gray-500 flex justify-center items-center gap-2">
-            <RefreshCw className="w-5 h-5 animate-spin text-blue-500" />
-          </div>
+          <SurpriseLoader size="md" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left">

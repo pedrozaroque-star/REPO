@@ -28,6 +28,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     Star, MessageSquare, ClipboardList, FolderOpen, Calendar, HelpCircle,
     Mail, Users, FileText, CheckSquare, ArrowLeft, Settings, Search, Loader2, Check, X, Archive
@@ -1169,17 +1170,6 @@ export default function BasecampProject({
 
     void onOpenSearch
 
-    const renderToolSkeleton = (rows: number = 3) => (
-        <div className="space-y-2.5 py-1 flex-1" aria-hidden="true">
-            {Array.from({ length: rows }).map((_, idx) => (
-                <div key={idx} className="space-y-1.5">
-                    <div className={`animate-pulse bg-slate-100 dark:bg-slate-800 rounded h-3.5 ${idx % 2 === 0 ? 'w-4/5' : 'w-3/5'}`} />
-                    <div className="animate-pulse bg-slate-100/70 dark:bg-slate-800/70 rounded h-2.5 w-1/2" />
-                </div>
-            ))}
-        </div>
-    )
-
     if (replicateMessageId || selectedMessageId || latchedMessagesTool) {
         return (
             <div className="flex-1 flex flex-col gap-3">
@@ -1379,6 +1369,10 @@ export default function BasecampProject({
             {/* ════════════════════════════════════════════════
                 SECTION 4: TOOL CARDS GRID (filtered & ordered by Basecamp 3 enabled_tools)
             ════════════════════════════════════════════════ */}
+            {loadingPreviews ? (
+                <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
+            ) : (
+            <>
             <div
                 className={`grid gap-3.5 sm:gap-5 min-w-0 ${
                     visibleTools.length === 1
@@ -1406,9 +1400,7 @@ export default function BasecampProject({
                                         </h2>
                                     </div>
 
-                                    {loadingPreviews ? (
-                                        renderToolSkeleton(4)
-                                    ) : todoListsSummary.length > 0 ? (
+                                    {todoListsSummary.length > 0 ? (
                                         <div className="flex-1 space-y-3.5 min-w-0">
                                             {todoListsSummary.map((list) => (
                                                 <div
@@ -1522,9 +1514,7 @@ export default function BasecampProject({
                                     </div>
 
                                     <div className="space-y-3 flex-1 min-w-0 flex flex-col">
-                                        {loadingPreviews ? (
-                                            renderToolSkeleton(3)
-                                        ) : lastMessages.length > 0 ? (
+                                        {lastMessages.length > 0 ? (
                                             lastMessages.slice(0, 3).map((msg) => {
                                                 const msgAuthor = msg.author || t('basecamp.unknown_user')
                                                 const snippet = stripHtml(msg.content).slice(0, 120)
@@ -1609,9 +1599,7 @@ export default function BasecampProject({
                                     </div>
 
                                     <div className="space-y-2.5 flex-1 min-w-0 flex flex-col">
-                                        {loadingPreviews ? (
-                                            renderToolSkeleton(4)
-                                        ) : docsAndFiles.length > 0 ? (
+                                        {docsAndFiles.length > 0 ? (
                                             docsAndFiles.slice(0, 5).map((doc) => {
                                                 const typeInfo = getFileTypeIcon(doc.file_type)
                                                 const docAuthor =
@@ -1665,9 +1653,7 @@ export default function BasecampProject({
                                         </h2>
                                     </div>
                                     <div className="flex-1 space-y-2 min-w-0 flex flex-col">
-                                        {loadingPreviews ? (
-                                            renderToolSkeleton(3)
-                                        ) : lastChat && lastChat.length > 0 ? (
+                                        {lastChat && lastChat.length > 0 ? (
                                             lastChat.slice(0, 4).map((line: any) => {
                                                 const chatAuthor = line.author || t('basecamp.unknown_user')
                                                 const previewText =
@@ -1717,11 +1703,7 @@ export default function BasecampProject({
                                     </div>
                                     <div className="flex-1 space-y-2 min-w-0">
                                         <MiniCalendar events={calendarEvents} t={t} />
-                                        {loadingPreviews ? (
-                                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5" aria-hidden="true">
-                                                <div className="animate-pulse bg-slate-100 dark:bg-slate-800 rounded h-3 w-3/4" />
-                                            </div>
-                                        ) : calendarEvents && calendarEvents.length > 0 ? (
+                                        {calendarEvents && calendarEvents.length > 0 ? (
                                             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 min-w-0">
                                                 {calendarEvents.slice(0, 2).map((evt: any) => (
                                                     <div key={evt.id} className="flex items-center gap-2 text-xs min-w-0">
@@ -1786,19 +1768,7 @@ export default function BasecampProject({
                     <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
                 </div>
 
-                {loadingPreviews ? (
-                    <div className="space-y-3" aria-hidden="true">
-                        {[0, 1, 2].map((i) => (
-                            <div key={i} className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 flex items-start gap-3">
-                                <div className="w-8 h-8 rounded-full animate-pulse bg-slate-100 dark:bg-slate-800 shrink-0" />
-                                <div className="flex-1 space-y-2">
-                                    <div className="animate-pulse bg-slate-100 dark:bg-slate-800 rounded h-3.5 w-3/4" />
-                                    <div className="animate-pulse bg-slate-100/70 dark:bg-slate-800/70 rounded h-3 w-1/2" />
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                ) : groupedActivityByDay.length > 0 ? (
+                {groupedActivityByDay.length > 0 ? (
                     <div className="space-y-6">
                         {groupedActivityByDay.map((group) => (
                             <div key={group.dayKey} className="min-w-0">
@@ -1932,6 +1902,8 @@ export default function BasecampProject({
                     </p>
                 )}
             </div>
+            </>
+            )}
 
             {/* ════════════════════════════════════════════════
                 Modal para Ajustar Progreso de Aguja (z-[120])
@@ -2053,9 +2025,7 @@ export default function BasecampProject({
 
                             <div className="max-h-72 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
                                 {loadingPeople ? (
-                                    <div className="flex items-center justify-center py-8">
-                                        <Loader2 size={20} className="animate-spin text-[#1D7DB5]" />
-                                    </div>
+                                    <SurpriseLoader size="sm" className="min-h-[140px] py-3" />
                                 ) : filteredModalPeople.length === 0 ? (
                                     <p className="text-xs text-slate-400 text-center py-6 italic">
                                         {t('basecamp.no_people_found')}

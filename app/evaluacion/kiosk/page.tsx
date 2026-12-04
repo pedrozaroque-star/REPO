@@ -18,6 +18,7 @@
 import React, { Suspense } from 'react'
 import { motion } from 'framer-motion'
 import StaffEvaluationForm from '@/components/StaffEvaluationForm'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import { useSearchParams } from 'next/navigation'
 
@@ -83,7 +84,7 @@ export default function StaffEvaluationKioskPage() {
 
             {/* Contenedor del Formulario */}
             <main className="w-full max-w-3xl z-10 pb-12">
-                <Suspense fallback={null}>
+                <Suspense fallback={<SurpriseLoader size="md" />}>
                     <KioskFormContainer />
                 </Suspense>
             </main>

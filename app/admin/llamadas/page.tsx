@@ -61,6 +61,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import { normalizeTextForPhoneSpeech, pickStrictFemaleBrowserVoice } from '@/lib/phone-speech-format'
 import {
@@ -4199,6 +4200,13 @@ export default function ContestadoraIaPage() {
           </div>
         )}
 
+        {loading && stores.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+            <SurpriseLoader size="lg" message={t('phone_agent.refresh')} />
+          </div>
+        ) : (
+        <div className="relative space-y-6">
+          {loading && <SurpriseLoader overlay />}
         {/* KPI CARDS */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
@@ -5728,9 +5736,8 @@ export default function ContestadoraIaPage() {
               </div>
 
               {learningLoading && learningItems.length === 0 ? (
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 text-sm text-slate-500 flex items-center gap-2">
-                  <Loader2 size={16} className="animate-spin text-emerald-600" />
-                  <span>{t('phone_agent.learning_loading')}</span>
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+                  <SurpriseLoader size="sm" message={t('phone_agent.learning_loading')} />
                 </div>
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -7603,6 +7610,8 @@ export default function ContestadoraIaPage() {
               </div>
             )}
           </div>
+        )}
+        </div>
         )}
       </div>
     </ProtectedRoute>

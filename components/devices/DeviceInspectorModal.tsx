@@ -74,6 +74,7 @@ import {
   X,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { getValidBrowserTegToken } from '@/lib/supabase'
 import { formatStoreDisplayName } from '@/lib/store-display'
 import {
@@ -1230,10 +1231,7 @@ export default function DeviceInspectorModal({
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
           {loading && !device ? (
-            <div className="flex flex-col items-center justify-center py-20 text-slate-500 dark:text-slate-400 gap-3">
-              <RefreshCw size={28} className="animate-spin text-sky-600 dark:text-sky-400" />
-              <p className="text-sm font-medium">{t('devices.table.loading')}</p>
-            </div>
+            <SurpriseLoader size="md" message={t('devices.table.loading')} />
           ) : errorMsg && !device ? (
             <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl p-5 space-y-3">
               <div className="flex items-start gap-3 text-rose-700 dark:text-rose-300">

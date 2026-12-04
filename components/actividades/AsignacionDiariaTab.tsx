@@ -34,6 +34,7 @@
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -2418,12 +2419,7 @@ export default function AsignacionDiariaTab() {
 
       {/* ═══════════════ MAIN CONTENT: 2-column ═══════════════ */}
       {loading ? (
-        <div className="flex justify-center items-center h-64">
-          <div className="flex flex-col items-center gap-3">
-            <Loader2 className="w-10 h-10 animate-spin text-indigo-500" />
-            <span className="text-sm text-slate-500">{t('actividades.daily.loading')}</span>
-          </div>
-        </div>
+        <SurpriseLoader size="md" message={t('actividades.daily.loading')} />
       ) : (
         <div className="flex flex-col lg:flex-row gap-5">
           {/* ─── LEFT COLUMN: Disponibles Hoy ─── */}
@@ -4132,12 +4128,7 @@ export default function AsignacionDiariaTab() {
               </div>
 
               {publishPreviewLoading ? (
-                <div className="py-16 flex flex-col items-center justify-center gap-3">
-                  <Loader2 className="w-8 h-8 animate-spin text-indigo-500" />
-                  <p className="text-xs font-semibold text-slate-500">
-                    {t('actividades.daily.loading')}
-                  </p>
-                </div>
+                <SurpriseLoader size="sm" message={t('actividades.daily.loading')} />
               ) : publishPreviewData?.error ? (
                 <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-sm font-semibold">
                   {publishPreviewData.error}

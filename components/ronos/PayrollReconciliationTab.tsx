@@ -40,6 +40,7 @@ import {
   ShieldCheck
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { PayrollReportData, CingularEmployeeItem } from './types'
 import { formatCurrency } from './helpers'
 import { compareStoreNamesAlphabetically, formatStoreDisplayName } from '@/lib/store-display'
@@ -488,9 +489,11 @@ export default function PayrollReconciliationTab({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {payrollLoading ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-slate-400">
-                    <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-[#0288d1]" />
-                    <span>{t('ronos.payroll.calculating_payroll') || 'Calculando nómina...'}</span>
+                  <td colSpan={5} className="p-0">
+                    <SurpriseLoader
+                      size="md"
+                      message={t('ronos.payroll.calculating_payroll') || 'Calculando nómina...'}
+                    />
                   </td>
                 </tr>
               ) : !payrollData ? (
@@ -588,10 +591,10 @@ export default function PayrollReconciliationTab({
         {/* VISTA MÓVIL: TARJETAS LEGIBLES (CONTROLES >= 44px) */}
         <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
           {payrollLoading ? (
-            <div className="py-8 text-center text-slate-400">
-              <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-[#0288d1]" />
-              <span className="text-xs">{t('ronos.payroll.calculating_payroll') || 'Calculando nómina...'}</span>
-            </div>
+            <SurpriseLoader
+              size="sm"
+              message={t('ronos.payroll.calculating_payroll') || 'Calculando nómina...'}
+            />
           ) : !payrollData ? (
             <div className="py-8 text-center text-slate-400">
               <AlertCircle className="w-6 h-6 mx-auto mb-2 text-amber-500" />

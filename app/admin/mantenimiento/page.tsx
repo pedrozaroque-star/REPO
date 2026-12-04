@@ -29,6 +29,7 @@ import { useLanguage } from '@/lib/i18n'
 import { formatStoreName } from '@/lib/supabase'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import MaintenanceQRModal from '@/components/maintenance/MaintenanceQRModal'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface Store {
   id: string
@@ -919,10 +920,7 @@ export default function AdminMaintenanceDashboardPage() {
       {/* TABLA PRINCIPAL DE REGISTROS */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center text-slate-400">
-            <RefreshCw className="animate-spin mx-auto mb-2" size={24} />
-            <span className="text-xs font-semibold">{t('maintenance.loading_logs')}</span>
-          </div>
+          <SurpriseLoader size="md" message={t('maintenance.loading_logs')} />
         ) : filteredLogs.length === 0 ? (
           <div className="p-12 text-center text-slate-400">
             <Wrench className="mx-auto mb-2 opacity-30" size={36} />
@@ -1368,9 +1366,8 @@ export default function AdminMaintenanceDashboardPage() {
                       </label>
 
                       {loadingModalLeaders ? (
-                        <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400 font-semibold">
-                          <Loader2 size={14} className="animate-spin text-red-600 shrink-0" />
-                          <span>{t('maintenance.loading_shift_leaders')}</span>
+                        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                          <SurpriseLoader size="sm" message={t('maintenance.loading_shift_leaders')} />
                         </div>
                       ) : modalShiftLeaders.length > 0 ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 rounded-xl bg-white/60 dark:bg-slate-900/40 border border-slate-200/80 dark:border-slate-700/80">

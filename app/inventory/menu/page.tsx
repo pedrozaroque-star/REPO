@@ -40,6 +40,7 @@ import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import { formatSignedUSD, getFoodCostStatus } from '@/lib/inventory/food-cost-sales-resolver'
 import { getValidBrowserTegToken } from '@/lib/supabase'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 type StatusFilter = 'all' | 'configured' | 'pending' | 'high_fc' | 'products_only' | 'modifiers_only' | 'na_only'
 
@@ -939,8 +940,8 @@ export default function MenuCatalogPage() {
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-700 text-sm">
                         {loading ? (
                             <tr>
-                                <td colSpan={12} className="p-8 text-center text-slate-400">
-                                    {tr('menu_catalog.status.loading')}
+                                <td colSpan={12} className="p-0">
+                                    <SurpriseLoader size="md" message={tr('menu_catalog.status.loading')} />
                                 </td>
                             </tr>
                         ) : sortedItems.length === 0 ? (

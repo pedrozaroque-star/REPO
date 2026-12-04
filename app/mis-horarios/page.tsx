@@ -22,6 +22,7 @@ import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-di
 import { startOfWeek, addWeeks, addDays, format } from 'date-fns'
 import { es, enUS } from 'date-fns/locale'
 import { generateScheduleICS, CalendarShiftItem } from '@/lib/calendar-helper'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 // Helper to check if JWT is expired
 function isTokenExpired(token: string): boolean {
@@ -410,12 +411,10 @@ export default function MisHorariosPage() {
     // 🔒 STRICT: Don't render ANYTHING until authenticated
     if (!isAuthed) {
         return (
-            <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
-                <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-emerald-500 mx-auto mb-4"></div>
-                    <p className="text-zinc-400 text-sm">Verificando sesión...</p>
-                </div>
-            </div>
+            <SurpriseLoader
+                fullScreen
+                message={language === 'es' ? 'Verificando sesión...' : 'Verifying session...'}
+            />
         )
     }
 
@@ -690,9 +689,7 @@ export default function MisHorariosPage() {
                 )}
 
                 {isLoading ? (
-                    <div className="flex items-center justify-center py-20">
-                        <div className="animate-spin text-4xl">⏳</div>
-                    </div>
+                    <SurpriseLoader size="md" />
                 ) : shifts.length === 0 ? (
                     <div className="text-center py-20">
                         <div className="text-6xl mb-4">📭</div>

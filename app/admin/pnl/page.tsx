@@ -620,9 +620,11 @@ export default function PnLPage() {
 
           {/* MAIN SIDE-BY-SIDE MATRIX TABLE */}
           {loading ? (
-            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-12 flex flex-col items-center justify-center">
-              <SurpriseLoader />
-              <p className="text-sm font-semibold text-slate-500 mt-4">Calculando Estado de Resultados Multi-Sucursal...</p>
+            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+              <SurpriseLoader
+                size="md"
+                message={language === 'en' ? 'Calculating Multi-Store Profit & Loss...' : 'Calculando Estado de Resultados Multi-Sucursal...'}
+              />
             </div>
           ) : error ? (
             <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 p-6 rounded-xl text-center text-red-700 dark:text-red-300">

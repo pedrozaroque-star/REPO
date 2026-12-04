@@ -669,9 +669,7 @@ function UsuariosPage() {
 
           {/* Grid de Tarjetas o Tabla Lista */}
           {loading ? (
-            <div className="py-20 flex justify-center scale-75">
-              <SurpriseLoader />
-            </div>
+            <SurpriseLoader size="md" />
           ) : (
             <>
               {viewMode === 'list' ? (

@@ -21,7 +21,8 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
-import { Bell, BellOff, MessageSquare, ClipboardList, FolderOpen, Calendar, HelpCircle, Loader2 } from 'lucide-react'
+import { Bell, BellOff, MessageSquare, ClipboardList, FolderOpen, Calendar, HelpCircle } from 'lucide-react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
 import { resolveOrCreateTegPerson, stripTegAuthorBanner } from '@/lib/basecamp-person-resolver'
@@ -202,9 +203,7 @@ export default function HeyMenu({ navigateTo, clearCount }: HeyMenuProps) {
             </div>
 
             {loading ? (
-                <div className="flex justify-center py-12">
-                    <Loader2 className="w-8 h-8 text-[#1D7DB5] animate-spin" />
-                </div>
+                <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
             ) : notifications.length > 0 ? (
                 <div className="space-y-4">
                     {notifications.map((n) => {

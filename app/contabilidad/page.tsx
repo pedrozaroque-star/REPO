@@ -28,6 +28,7 @@ import { ChevronLeft, ChevronRight, CheckCircle2, CheckCircle, Circle, AlertCirc
 import { useLanguage } from '@/lib/i18n'
 import { createClient } from '@/lib/supabase-client'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface Store {
   id: string
@@ -383,9 +384,8 @@ export default function AccountingPage() {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-850">
               {isLoading ? (
                 <tr>
-                  <td colSpan={8} className="py-24 text-center text-slate-400">
-                    <Loader2 className="w-8 h-8 animate-spin mx-auto mb-3 text-blue-600 dark:text-blue-400" />
-                    <span className="font-semibold text-slate-500">{t('accounting.loading_grid') || 'Cargando cuadrícula de pólizas...'}</span>
+                  <td colSpan={8} className="py-6">
+                    <SurpriseLoader size="md" message={t('accounting.loading_grid') || 'Cargando cuadrícula de pólizas...'} />
                   </td>
                 </tr>
               ) : (

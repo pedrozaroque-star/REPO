@@ -21,6 +21,7 @@ import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useLanguage } from '@/lib/i18n'
 import { getQBStoreRefs } from '@/lib/qb-classes-locations'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { Loader2, ArrowLeft, Send, RefreshCw, CheckCircle2, AlertTriangle, AlertCircle, Download, Printer, RotateCcw } from 'lucide-react'
 import * as xlsx from 'xlsx'
 
@@ -359,11 +360,7 @@ export default function PacketDetailPage() {
   }
 
   if (loading) {
-    return (
-      <div className="flex h-96 items-center justify-center">
-        <Loader2 className="h-10 w-10 animate-spin text-blue-600 dark:text-blue-400" />
-      </div>
-    )
+    return <SurpriseLoader fullScreen />
   }
 
   if (error || !packet) {

@@ -311,10 +311,7 @@ function HistoryPageContent() {
                 )}
 
                 {loading ? (
-                    <div className="h-96 flex flex-col items-center justify-center">
-                        <SurpriseLoader />
-                        <p className="mt-4 text-slate-400 animate-pulse">{t('sales.history_page.loading')}</p>
-                    </div>
+                    <SurpriseLoader size="lg" message={t('sales.history_page.loading')} />
                 ) : data.length === 0 ? (
                     <div className="bg-white dark:bg-slate-900 border border-black/5 dark:border-slate-800 rounded-3xl p-12 text-center shadow-sm">
                         <Info size={32} className="mx-auto text-slate-400 mb-3" />
@@ -557,7 +554,7 @@ function AnalysisSection({ currentData, year, businessDateLA, currentBusinessYea
     }, [year, isCurrentYear, isJan1Building, lastClosedDate, currentData, t])
 
     if (loadingPrev) {
-        return <div className="text-slate-400 animate-pulse py-10">{t('sales.history_page.loading')}</div>
+        return <SurpriseLoader size="sm" message={t('sales.history_page.loading')} />
     }
 
     if (isJan1Building) {

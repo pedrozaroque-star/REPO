@@ -210,6 +210,10 @@ Cron sync-food-cost → pre-calcula cache mensual
 - Agregar TODAS las claves en ambos diccionarios (`es` y `en`) ANTES de usar `t('modulo.clave')`; prohibido dejar strings visibles hardcodeados en JSX.
 - Mantener intactos los valores persistidos en DB (ej. `'Apertura'`, `'Diario'`, `'REGULAR'`) y traducir únicamente el *label* (etiqueta visual) con `t()`.
 
+## ⏳ LOADER OFICIAL OBLIGATORIO (`SurpriseLoader`)
+- **Regla Permanente**: Ver `.agents/rules/mandatory-surprise-loader.md` (`always_on`).
+- TODO módulo, página, pestaña, tabla, modal de datos, `app/loading.tsx`, `ProtectedRoute` y `<Suspense>` DEBE usar `<SurpriseLoader />` (Logo ↔ `"¡Ya está!"`, 100% CSS GPU 60fps; props `size`, `message`, `subMessage`, `fullScreen`, `overlay`). Prohibido spinners genéricos o `"Cargando..."` para datos; `Loader2` pequeño solo dentro de botones.
+
 ## 🛡️ PROTECCIÓN DE SERVIDORES (SUPABASE `ci_small` 2 GB RAM + VERCEL)
 - **Reglas Completas Obligatorias**: Ver `.agents/rules/server-db-protection.md` (`always_on`) y `.agents/rules/api-cron-db-guardrails.md` (`glob`).
 - **Leyes Inquebrantables** (lección de caída total `2026-11-24`, `18:30–18:44 PST` por lectura `limit=1000` de `pmix_daily_cache` ~202.5 MB JSONB + reintentos sobre `service_role`):

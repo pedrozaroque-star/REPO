@@ -21,6 +21,7 @@ import { Clock, Users, Calendar, Filter, ChevronDown, ChevronRight, PlayCircle, 
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/components/ProtectedRoute';
 import { useLanguage } from '@/lib/i18n';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import {
   evaluateProcedureSafetyReview,
   extractCatalogProceduresPayload,
@@ -474,11 +475,7 @@ export default function ProceduresTimeline({ readOnly = false }: { readOnly?: bo
   // RENDER
   // ═══════════════════════════════════════
   if (loading) {
-    return (
-      <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500"></div>
-      </div>
-    );
+    return <SurpriseLoader size="md" />;
   }
 
   return (

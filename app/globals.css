@@ -116,6 +116,88 @@ a,
     animation: deliveryPhoneAlertBlinkRed 0.95s ease-in-out infinite;
 }
 
+/* ============================================================================
+ * SurpriseLoader — Animación Oficial Tacos Gavilan (Logo <-> "Ya está.")
+ * Fiel 100% al diseño original (transparente, scale 1.1 <-> 0.75 + rotate 12deg,
+ * órbita suave rojo/amarillo 3s), pero ejecutada 100% en el hilo compositor GPU
+ * (`transform: translate3d/scale/rotate` + `opacity`) sin `setInterval` ni `blur`.
+ * Mantiene 60fps fluidos en iPhone Safari y tablets 24/7 bajo carga pesada de CPU.
+ * ============================================================================ */
+@keyframes teg-loader-swap {
+    0%, 18% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1.1) rotate(0deg);
+    }
+    50%, 68% {
+        opacity: 0;
+        transform: translate3d(0, 0, 0) scale(0.75) rotate(12deg);
+    }
+    100% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1.1) rotate(0deg);
+    }
+}
+
+@keyframes teg-loader-orbit-spin {
+    0% {
+        transform: translate3d(0, 0, 0) rotate(0deg);
+    }
+    100% {
+        transform: translate3d(0, 0, 0) rotate(360deg);
+    }
+}
+
+.teg-loader-stage-logo {
+    will-change: transform, opacity;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    animation: teg-loader-swap 1.4s ease-in-out infinite;
+}
+
+.teg-loader-stage-yaesta {
+    will-change: transform, opacity;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    animation: teg-loader-swap 1.4s ease-in-out -0.7s infinite;
+}
+
+.teg-loader-orbit {
+    will-change: transform;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    animation: teg-loader-orbit-spin 3s linear infinite;
+}
+
+.teg-loader-orb-red {
+    background: radial-gradient(circle, rgba(239, 68, 68, 0.55) 0%, rgba(239, 68, 68, 0.25) 45%, rgba(239, 68, 68, 0) 75%);
+}
+
+.teg-loader-orb-yellow {
+    background: radial-gradient(circle, rgba(234, 179, 8, 0.55) 0%, rgba(234, 179, 8, 0.25) 45%, rgba(234, 179, 8, 0) 75%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .teg-loader-stage-logo {
+        animation: none;
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1.05);
+    }
+
+    .teg-loader-stage-yaesta {
+        animation: none;
+        opacity: 0;
+        transform: translate3d(0, 0, 0);
+    }
+
+    .teg-loader-orbit {
+        animation: none;
+        opacity: 0.45;
+    }
+}
+
 /* Impresión limpia con fidelidad cromática (Certificados SOP, Hoja de Control y Bitácoras) */
 @media print {
     html,

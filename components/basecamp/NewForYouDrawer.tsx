@@ -23,6 +23,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
 import {
@@ -631,7 +632,7 @@ export default function NewForYouDrawer({
 
                             {loading ? (
                                 <div className="flex-1 flex items-center justify-center">
-                                    <Loader2 className="w-6 h-6 text-[#1D7DB5] animate-spin" />
+                                    <SurpriseLoader size="sm" message={t('basecamp.loading_bc')} />
                                 </div>
                             ) : filteredNotifications.length === 0 ? (
                                 <div className="flex-1 flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 text-center py-12">

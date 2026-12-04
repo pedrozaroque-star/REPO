@@ -244,6 +244,13 @@ function BuscarContent() {
           </div>
         )}
 
+        {/* Cargando búsqueda */}
+        {loading && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs">
+            <SurpriseLoader size="md" message={isEn ? 'Searching...' : 'Buscando...'} />
+          </div>
+        )}
+
         {/* Resultados */}
         {searched && !loading && (
           <div className="space-y-5">
@@ -450,7 +457,7 @@ function BuscarContent() {
 export default function BuscarPage() {
   return (
     <ProtectedRoute>
-      <Suspense fallback={<SurpriseLoader />}>
+      <Suspense fallback={<SurpriseLoader fullScreen />}>
         <BuscarContent />
       </Suspense>
     </ProtectedRoute>

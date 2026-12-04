@@ -40,6 +40,7 @@ import { useLanguage } from '@/lib/i18n'
 import { formatStoreName } from '@/lib/supabase'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import { getQBStoreRefs, QBStoreRefs } from '@/lib/qb-classes-locations'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface SiteMapping {
   id: string
@@ -598,10 +599,7 @@ export default function AccountingConfigPage() {
 
       {/* ─── LOADING STATE ─── */}
       {isLoading ? (
-        <div className="flex flex-col items-center justify-center py-24 space-y-4">
-          <Loader2 className="w-10 h-10 animate-spin text-blue-600" />
-          <p className="text-sm font-bold text-slate-500">{t('accounting.loading_cohesion_settings') || 'Cargando configuración de Cohesion...'}</p>
-        </div>
+        <SurpriseLoader size="md" message={t('accounting.loading_cohesion_settings') || 'Cargando configuración de Cohesion...'} />
       ) : viewMode === 'stores' ? (
         /* ─── VIEW MODE: ALL STORES TABLE ─── */
         <div className="bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">

@@ -20,6 +20,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { ClipboardList, Calendar, History, FileText, CheckCircle2 } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
@@ -257,24 +258,7 @@ export default function MyStuffPage({
             </div>
 
             {loading ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5 min-w-0" aria-busy="true">
-                    {[0, 1, 2, 3].map((idx) => (
-                        <div
-                            key={idx}
-                            className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 rounded-2xl shadow-xs space-y-3 min-h-[220px]"
-                        >
-                            <div className="flex items-center gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
-                                <div className="w-7 h-7 rounded-lg animate-pulse bg-slate-100 dark:bg-slate-800" />
-                                <div className="h-4 w-36 rounded animate-pulse bg-slate-100 dark:bg-slate-800" />
-                            </div>
-                            <div className="space-y-2.5 pt-1">
-                                <div className="h-3.5 w-4/5 rounded animate-pulse bg-slate-100 dark:bg-slate-800" />
-                                <div className="h-3 w-3/5 rounded animate-pulse bg-slate-100/70 dark:bg-slate-800/70" />
-                                <div className="h-3.5 w-3/4 rounded animate-pulse bg-slate-100 dark:bg-slate-800" />
-                            </div>
-                        </div>
-                    ))}
-                </div>
+                <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
             ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5 min-w-0">
                     {/* 1. MIS ASIGNACIONES */}

@@ -24,6 +24,7 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { Send, ArrowLeft, MessageSquare, Loader2, Search, AlertCircle } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
@@ -417,9 +418,7 @@ export default function PingsDrawer({ activeUser, navigateTo, currentUserName }:
 
                 <div className="space-y-1 overflow-y-auto no-scrollbar flex-1 max-h-[64dvh] md:max-h-[520px] min-w-0">
                     {loading ? (
-                        <div className="flex justify-center py-6">
-                            <Loader2 className="w-6 h-6 text-[#1D7DB5] animate-spin" />
-                        </div>
+                        <SurpriseLoader size="sm" className="min-h-[140px] py-3" />
                     ) : chatPartners.length === 0 ? (
                         <p className="text-xs text-slate-400 dark:text-slate-500 italic text-center py-6">
                             {t('basecamp.no_collaborators')}
@@ -496,7 +495,7 @@ export default function PingsDrawer({ activeUser, navigateTo, currentUserName }:
                         <div className="flex-1 p-3 sm:p-4 overflow-y-auto overflow-x-hidden overscroll-contain space-y-3.5 max-h-[calc(100dvh-280px)] md:max-h-[460px] min-h-[150px] sm:min-h-[260px] no-scrollbar min-w-0">
                             {chatLoading && messages.length === 0 ? (
                                 <div className="flex justify-center items-center h-full">
-                                    <Loader2 className="w-6 h-6 text-[#1D7DB5] animate-spin" />
+                                    <SurpriseLoader size="sm" className="min-h-[140px] py-3" />
                                 </div>
                             ) : messages.length > 0 ? (
                                 messages.map((m) => {

@@ -24,6 +24,7 @@ import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-di
 import { startOfWeek, addWeeks, format, parseISO } from 'date-fns'
 import { es, enUS } from 'date-fns/locale'
 import { DemandMap } from '@/components/self-schedule/DemandMap'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface WeekStats {
     weekStart: string
@@ -386,12 +387,10 @@ export default function AdminAutoSchedulePage() {
     // 🔒 STRICT: Don't render until authorized
     if (!isAuthed) {
         return (
-            <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
-                <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4"></div>
-                    <p className="text-zinc-400 text-sm">Verificando permisos...</p>
-                </div>
-            </div>
+            <SurpriseLoader
+                fullScreen
+                message={language === 'es' ? 'Verificando permisos...' : 'Verifying permissions...'}
+            />
         )
     }
 
@@ -413,9 +412,7 @@ export default function AdminAutoSchedulePage() {
                 {/* Weeks Grid */}
                 <div className="grid gap-6">
                     {isLoading ? (
-                        <div className="text-center py-10">
-                            <div className="animate-spin text-4xl">⏳</div>
-                        </div>
+                        <SurpriseLoader size="md" />
                     ) : (
                         weekStats.map((week) => (
                             <div
@@ -608,12 +605,10 @@ export default function AdminAutoSchedulePage() {
                         {/* Modal Body */}
                         <div className="p-6">
                             {isLoadingDemand ? (
-                                <div className="text-center py-20">
-                                    <div className="animate-spin text-4xl mb-4">⏳</div>
-                                    <p className="text-zinc-500">
-                                        {language === 'es' ? 'Cargando proyecciones...' : 'Loading projections...'}
-                                    </p>
-                                </div>
+                                <SurpriseLoader
+                                    size="md"
+                                    message={language === 'es' ? 'Cargando proyecciones...' : 'Loading projections...'}
+                                />
                             ) : demandData ? (
                                 <DemandMap
                                     weekStart={parseISO(demandMapWeek!)}

@@ -28,6 +28,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLanguage } from '@/lib/i18n';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
 import type {
   TrainingSopModuleSpec,
@@ -1463,16 +1464,7 @@ function TraineePortalInner() {
 
 export default function TraineeKioskPortalPage() {
   return (
-    <Suspense
-      fallback={
-        <div
-          className="min-h-screen flex items-center justify-center text-[#0F172A] font-black"
-          style={{ backgroundColor: '#FFFAF5' }}
-        >
-          Tacos Gavilan...
-        </div>
-      }
-    >
+    <Suspense fallback={<SurpriseLoader fullScreen />}>
       <TraineePortalInner />
     </Suspense>
   );

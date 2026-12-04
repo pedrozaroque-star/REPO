@@ -30,6 +30,7 @@
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import { VIELE_PUBLIC_STORES, formatUsDate, formatUsFullDate } from '@/lib/viele-stores-public';
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
 
@@ -466,9 +467,7 @@ function PrintSheetContent() {
       {/* Espacio de trabajo de impresion */}
       <div className="print-workspace">
         {loading ? (
-          <div style={{ padding: '80px 0', textAlign: 'center', color: '#94a3b8' }}>
-            <p style={{ fontSize: 15, fontWeight: '700' }}>Cargando catalogo e inventario de Viele & Sons...</p>
-          </div>
+          <SurpriseLoader size="md" message="Cargando catálogo e inventario de Viele & Sons..." />
         ) : (
           pages.map((p, pageIdx) => (
             <div key={p.pageNum} style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
@@ -557,11 +556,7 @@ function PrintSheetContent() {
 export default function VielePrintSheetPage() {
   return (
     <ProtectedRoute allowedRoles={['admin', 'supervisor', 'manager', 'asistente']}>
-      <Suspense fallback={
-        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', color: '#ffffff', fontFamily: 'sans-serif', background: '#0f172a' }}>
-          Generando formato de impresion...
-        </div>
-      }>
+      <Suspense fallback={<SurpriseLoader fullScreen message="Generando formato de impresión..." />}>
         <PrintSheetContent />
       </Suspense>
     </ProtectedRoute>

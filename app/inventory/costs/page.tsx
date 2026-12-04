@@ -32,6 +32,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import FoodCostNavigationTabs from '@/components/food-cost/FoodCostNavigationTabs'
 import { getFoodCostStatus } from '@/lib/inventory/food-cost-sales-resolver'
 import {
@@ -474,12 +475,7 @@ function CostReportContent() {
                 {/* Mobile Card List (md:hidden) */}
                 <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
                     {loading ? (
-                        Array.from({ length: 5 }).map((_, i) => (
-                            <div key={i} className="p-4 space-y-2 animate-pulse">
-                                <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-2/3" />
-                                <div className="h-3 bg-slate-200 dark:bg-slate-700 rounded w-1/2" />
-                            </div>
-                        ))
+                        <SurpriseLoader size="md" />
                     ) : sortedItems.length === 0 ? (
                         <div className="p-10 text-center text-sm text-slate-500">{t('inventory_costs.no_data')}</div>
                     ) : (
@@ -650,37 +646,11 @@ function CostReportContent() {
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                             {loading ? (
-                                Array.from({ length: 5 }).map((_, i) => (
-                                    <tr key={i} className="animate-pulse">
-                                        <td className="px-4 py-4">
-                                            <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-48" />
-                                        </td>
-                                        <td className="px-4 py-4">
-                                            <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-16 ml-auto" />
-                                        </td>
-                                        <td className="px-4 py-4">
-                                            <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-16 ml-auto" />
-                                        </td>
-                                        <td className="px-4 py-4">
-                                            <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-16 ml-auto" />
-                                        </td>
-                                        <td className="px-4 py-4">
-                                            <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-36 mx-auto" />
-                                        </td>
-                                        <td className="px-4 py-4">
-                                            <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-16 ml-auto" />
-                                        </td>
-                                        <td className="px-4 py-4">
-                                            <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-12 mx-auto" />
-                                        </td>
-                                        <td className="px-4 py-4">
-                                            <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded w-12 mx-auto" />
-                                        </td>
-                                        <td className="px-4 py-4">
-                                            <div className="h-6 bg-slate-200 dark:bg-slate-700 rounded-full w-20 mx-auto" />
-                                        </td>
-                                    </tr>
-                                ))
+                                <tr>
+                                    <td colSpan={9} className="p-0">
+                                        <SurpriseLoader size="md" />
+                                    </td>
+                                </tr>
                             ) : sortedItems.length === 0 ? (
                                 <tr>
                                     <td colSpan={9} className="px-6 py-12 text-center text-slate-500">

@@ -65,6 +65,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     ClipboardList,
     Plus,
@@ -4737,10 +4738,11 @@ export default function ToolTodos({
                         {isExpanded && (
                             <div className="px-1.5 sm:px-2 pb-3 min-w-0">
                                 {loadingCompletedByList[list.id] && completedTasks.length === 0 && (
-                                    <div className="px-3.5 sm:px-4 py-2.5 flex items-center gap-2 text-slate-500 dark:text-slate-400 text-xs">
-                                        <Loader2 size={14} className="animate-spin text-[#1D7DB5]" />
-                                        <span>{t('basecamp.loading_bc')}</span>
-                                    </div>
+                                    <SurpriseLoader
+                                        size="sm"
+                                        message={t('basecamp.loading_bc')}
+                                        className="min-h-[140px] py-3"
+                                    />
                                 )}
                                 <div className="divide-y divide-slate-200/50 dark:divide-slate-800/60">
                                     {completedTasks.map((task: any) => (
@@ -5310,9 +5312,7 @@ export default function ToolTodos({
 
                     {/* Lists Grid / Stack */}
                     {loading && lists.length === 0 ? (
-                        <div className="flex justify-center py-12">
-                            <Loader2 className="animate-spin w-8 h-8 text-[#1D7DB5]" />
-                        </div>
+                        <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
                     ) : lists.length > 0 ? (
                         filteredLists.length === 0 && !historySearchLoading && visibleHistoryMatches.length === 0 ? (
                             <div className="py-12 px-4 text-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
@@ -6585,9 +6585,7 @@ export default function ToolTodos({
                                         </div>
 
                                         {commentsLoading ? (
-                                            <div className="text-center py-8 text-[#1D7DB5]">
-                                                <Loader2 className="animate-spin mx-auto w-6 h-6" />
-                                            </div>
+                                            <SurpriseLoader size="sm" className="min-h-[140px] py-3" />
                                         ) : taskComments && taskComments.length > 0 ? (
                                             <div className="space-y-4">
                                                 {taskComments.map((c: any, idx: number) => {

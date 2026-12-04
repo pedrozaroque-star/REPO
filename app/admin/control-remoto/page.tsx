@@ -24,6 +24,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import {
   Activity,
@@ -667,9 +668,7 @@ function RemoteControlContent() {
           </div>
 
           {loading ? (
-            <div className="flex items-center justify-center py-20 text-slate-400">
-              <RefreshCw className="w-6 h-6 animate-spin" />
-            </div>
+            <SurpriseLoader size="md" message={t('remoteControl.refreshing')} />
           ) : filteredDevices.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center text-sm text-slate-500">
               {t('remoteControl.empty_fleet')}

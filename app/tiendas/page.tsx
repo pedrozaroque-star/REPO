@@ -24,7 +24,11 @@ import dynamic from 'next/dynamic'
 // Carga dinámica del mapa (Leaflet no funciona en SSR)
 const MapPicker = dynamic(() => import('@/components/StoreMapPicker'), {
   ssr: false,
-  loading: () => <div className="h-[300px] w-full bg-slate-100 dark:bg-slate-800 animate-pulse rounded-xl flex items-center justify-center text-xs text-slate-400">Loading Map...</div>
+  loading: () => (
+    <div className="h-[300px] w-full bg-slate-50 dark:bg-slate-900 rounded-xl flex items-center justify-center">
+      <SurpriseLoader size="sm" />
+    </div>
+  )
 })
 
 // Helper to format time values for <input type="time">
@@ -259,7 +263,7 @@ export default function TiendasPage() {
   )
 
   if (loading) {
-    return <SurpriseLoader />
+    return <SurpriseLoader fullScreen />
   }
 
   return (

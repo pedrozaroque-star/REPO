@@ -36,6 +36,7 @@ import {
   RefreshCw
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { ChainAuditData, PayrollReportData, StoreAuditData, StoreOption } from './types'
 import { RonosTabId } from './RonosHeader'
 import { detectTodayAnomalies } from './helpers'
@@ -149,11 +150,11 @@ export default function RonosHomeTab({
 
   if (loading) {
     return (
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12 text-center shadow-xs">
-        <RefreshCw className="w-8 h-8 animate-spin mx-auto mb-3 text-[#0288d1]" />
-        <p className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-300">
-          {t('ronos.updating') || 'Actualizando información...'}
-        </p>
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
+        <SurpriseLoader
+          size="md"
+          message={t('ronos.updating') || 'Actualizando información...'}
+        />
       </div>
     )
   }

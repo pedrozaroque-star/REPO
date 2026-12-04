@@ -46,6 +46,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import * as XLSX from 'xlsx'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import DeliveryPeriodFilter, {
   classifyDeliveryPeriod,
@@ -4645,7 +4646,7 @@ export default function ConciliarDeliveryPage() {
           )}
 
           {loading ? (
-            <div className="p-12 text-center text-slate-500">{t('deliveryReconciliation.loading_records')}</div>
+            <SurpriseLoader size="md" message={t('deliveryReconciliation.loading_records')} />
           ) : displayedOrders.length === 0 ? (
             <div className="p-12 text-center text-slate-500">{t('deliveryReconciliation.empty_orders')}</div>
           ) : (
@@ -5074,7 +5075,7 @@ export default function ConciliarDeliveryPage() {
             </div>
           </div>
           {loading ? (
-            <div className="p-12 text-center text-slate-500">{t('deliveryReconciliation.loading_records')}</div>
+            <SurpriseLoader size="md" message={t('deliveryReconciliation.loading_records')} />
           ) : payouts.length === 0 ? (
             <div className="p-12 text-center text-slate-500">{t('deliveryReconciliation.empty_payouts')}</div>
           ) : (
@@ -5314,7 +5315,7 @@ export default function ConciliarDeliveryPage() {
             </div>
           )}
           {loading ? (
-            <div className="p-12 text-center text-slate-500">{t('deliveryReconciliation.loading_records')}</div>
+            <SurpriseLoader size="md" message={t('deliveryReconciliation.loading_records')} />
           ) : filteredDisputes.length === 0 ? (
             <div className="p-12 text-center text-emerald-600 dark:text-emerald-400 font-semibold">
               {t('deliveryReconciliation.empty_disputes')}
@@ -5772,7 +5773,7 @@ export default function ConciliarDeliveryPage() {
           </div>
 
           {qbLoading ? (
-            <div className="p-12 text-center text-slate-500">{t('deliveryReconciliation.loading_qb_records')}</div>
+            <SurpriseLoader size="md" message={t('deliveryReconciliation.loading_qb_records')} />
           ) : displayedQbRecords.length === 0 ? (
             <div className="p-12 text-center text-slate-500">{t('deliveryReconciliation.empty_payouts')}</div>
           ) : (
@@ -7832,9 +7833,8 @@ export default function ConciliarDeliveryPage() {
                 {t('deliveryReconciliation.ext_health_section_title')}
               </h4>
               {extensionLoading && !extensionHealth ? (
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 flex items-center gap-2">
-                  <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
-                  <span>{t('deliveryReconciliation.ext_loading_status')}</span>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+                  <SurpriseLoader size="sm" message={t('deliveryReconciliation.ext_loading_status')} />
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

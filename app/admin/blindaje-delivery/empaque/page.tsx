@@ -29,6 +29,7 @@ import { useLanguage } from '@/lib/i18n'
 import { useWakeLock } from '@/lib/use-wake-lock'
 import { purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
 import DuplicateTabBanner from '@/components/DuplicateTabBanner'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useTabLeaderGuard, claimCrossTabVoiceSlot } from '@/lib/tab-leader-guard'
 import { getFullscreenElement, requestNativeFullscreen } from '@/lib/tablet-fullscreen'
 import {
@@ -3152,6 +3153,11 @@ export default function BlindajeDeliveryEmpaquePage() {
                   </button>
                 )
               })}
+              {loading && visible.length === 0 && (
+                <div className="w-full py-2">
+                  <SurpriseLoader size="sm" message={t('blindaje_delivery.loading_records')} />
+                </div>
+              )}
               {!loading && visible.length === 0 && (
                 <p className="text-center text-slate-500 py-4 text-base font-semibold w-full">
                   {t('blindaje_delivery.no_active_orders')}

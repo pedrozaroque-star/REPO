@@ -26,6 +26,7 @@ import { getMonday, addDays } from '../utils'
 import { createClient } from '@/lib/supabase-client'
 import { formatStoreDisplayName } from '@/lib/store-display'
 import { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import type { OrderableItem } from '../utils'
 
 /** Obtiene la fecha de negocio (día laboral empieza a las 6am) */
@@ -107,11 +108,7 @@ export default function PrintSheetPage() {
     }, [loading, items])
 
     if (loading) {
-        return (
-            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', fontFamily: 'sans-serif' }}>
-                <p style={{ fontSize: 18, color: '#666' }}>Generando formato vertical...</p>
-            </div>
-        )
+        return <SurpriseLoader fullScreen message="Generando formato vertical..." />
     }
 
     const typeLabel = orderTypeParam === 'liquids' ? 'LÍQUIDOS' : orderTypeParam === 'uniforms' ? 'UNIFORMES' : 'DIARIO'

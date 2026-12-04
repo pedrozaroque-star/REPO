@@ -32,6 +32,7 @@ import { DOCK_UPDATED_EVENT, getOSUserStorageKey, type MobileHomeViewMode, type 
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import ChatAnimatedChart, { ChartConfig } from '@/components/ChatAnimatedChart'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 function subscribeSupportHomeMode(onStoreChange: () => void): () => void {
   if (typeof window === 'undefined') return () => {}
@@ -1741,10 +1742,12 @@ export default function SupportChatWidget() {
           <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1">
             <Clock size={10} /> {txt.earlier}
           </p>
-          {isLoadingHistory && <Loader2 size={10} className="animate-spin text-slate-400" />}
+          {isLoadingHistory && savedConversations.length > 0 && <Loader2 size={10} className="animate-spin text-slate-400" />}
         </div>
 
-        {savedConversations.length === 0 ? (
+        {isLoadingHistory && savedConversations.length === 0 ? (
+          <SurpriseLoader size="sm" className="min-h-[140px] py-4" />
+        ) : savedConversations.length === 0 ? (
           <p className="text-[11px] text-slate-400 dark:text-slate-500 py-3 text-center italic">
             {txt.noHistory}
           </p>

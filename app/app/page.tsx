@@ -27,6 +27,7 @@
 
 import React, { useState, useEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
   Smartphone,
   Sparkles,
@@ -1353,17 +1354,7 @@ function AppClientesWorkspaceContent() {
 
 export default function MobileAppPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="p-8 flex items-center justify-center">
-          <img
-            src="/logo.png?v=75"
-            alt="Tacos Gavilan"
-            className="w-16 h-16 object-contain animate-pulse"
-          />
-        </div>
-      }
-    >
+    <Suspense fallback={<SurpriseLoader fullScreen />}>
       <AppClientesWorkspaceContent />
     </Suspense>
   )

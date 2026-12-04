@@ -2513,10 +2513,7 @@ function ScheduleManager() {
                 {/* CONTENIDO PRINCIPAL SCROLLABLE */}
                 <div className={`flex-1 w-full relative transition-all duration-300 min-h-0 ${viewMode === 'dashboard' ? 'overflow-y-auto p-4 md:p-6' : 'overflow-hidden flex flex-col'}`}>
                     {loading ? (
-                        <div className="flex flex-col items-center justify-center h-64 gap-4">
-                            <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
-                            <p className="text-gray-400 dark:text-slate-500 font-medium">{t('schedule.syncing')}</p>
-                        </div>
+                        <SurpriseLoader size="lg" message={t('schedule.syncing')} />
                     ) : (
                         viewMode === 'dashboard' ? renderDashboard() : renderEditor()
                     )}
@@ -2774,7 +2771,7 @@ function ScheduleManager() {
 export default function HorariosPage() {
     return (
         <ProtectedRoute allowedRoles={['admin', 'supervisor']}>
-            <Suspense fallback={<SurpriseLoader />}>
+            <Suspense fallback={<SurpriseLoader fullScreen />}>
                 <ScheduleManager />
             </Suspense>
         </ProtectedRoute>

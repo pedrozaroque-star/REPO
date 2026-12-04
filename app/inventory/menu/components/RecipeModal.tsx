@@ -29,6 +29,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { X, Trash2, Save, Search, RefreshCw } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     calculateIngredientCost,
     detectMeasureFromUnitType,
@@ -1320,9 +1321,7 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
 
                             {/* Lista de ingredientes actuales */}
                             {loading ? (
-                                <div className="text-center py-8 text-slate-400 text-sm">
-                                    {tr('recipe_modal.loading_data')}
-                                </div>
+                                <SurpriseLoader size="sm" message={tr('recipe_modal.loading_data')} />
                             ) : isNa ? (
                                 <div className="text-center py-10 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl text-slate-400">
                                     <p className="text-sm">{tr('recipe_modal.na_notice')}</p>

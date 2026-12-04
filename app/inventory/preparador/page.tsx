@@ -121,6 +121,7 @@ import PreparadorGrillPanel, { type GrillMeatEditRequest } from '@/components/pr
 import PreparadorOrdersAndSupplies from '@/components/preparador/PreparadorOrdersAndSupplies'
 import PreparadorModals from '@/components/preparador/PreparadorModals'
 import { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { createClient } from '@/lib/supabase-client'
 import { getValidBrowserTegToken, isSupabaseAuthError } from '@/lib/supabase'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -3068,7 +3069,7 @@ export default function PreparadorPage() {
         setEditingMeatItem(null)
     }
 
-    if (!mounted || authLoading) return <div className="p-8 flex items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-blue-500" /></div>
+    if (!mounted || authLoading) return <SurpriseLoader fullScreen />
 
     if (!user || !['admin', 'manager', 'supervisor', 'asistente'].includes(user.role?.toLowerCase() || '')) {
         return <div className="p-8 text-center text-red-500 text-2xl font-bold">{t('prep.accessDenied')}</div>

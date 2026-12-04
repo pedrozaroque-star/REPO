@@ -30,6 +30,7 @@
 import React, { useState, useEffect } from 'react'
 import Link from 'next/link'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
   TrendingUp, AlertTriangle, CheckCircle2, ArrowUpRight, ArrowDownRight,
   ClipboardPaste, UploadCloud, RefreshCw, Layers,
@@ -887,6 +888,14 @@ export default function SupplierPricesPage() {
         {/* ═══════════════════════════════════════════════════════════
             CONTENIDO DE PESTAÑAS
         ═══════════════════════════════════════════════════════════ */}
+        {isLoadingInitial ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
+            <SurpriseLoader
+              size="md"
+              message={language === 'en' ? 'Loading supplier price radar...' : 'Cargando radar de precios de proveedores...'}
+            />
+          </div>
+        ) : (
         <AnimatePresence mode="wait">
 
           {/* ─── PESTAÑA 1: RADAR DE PRECIOS EN VIVO ─── */}
@@ -1025,7 +1034,13 @@ export default function SupplierPricesPage() {
               </div>
 
               {/* TABLA PRINCIPAL DE PRECIOS */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+              <div className="relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+                {isSyncingLive && (
+                  <SurpriseLoader
+                    overlay
+                    message={language === 'en' ? 'Extracting Live Prices...' : 'Extrayendo Precios en Vivo...'}
+                  />
+                )}
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 uppercase tracking-wider font-bold border-b border-slate-200 dark:border-slate-800">
@@ -1422,6 +1437,7 @@ export default function SupplierPricesPage() {
           )}
 
         </AnimatePresence>
+        )}
 
       </div>
 

@@ -22,6 +22,7 @@ import {
   CheckCircle2, XCircle, Flame, Eye, Scale
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface DailyDetail {
   date: string
@@ -161,11 +162,8 @@ export default function OperationsAlerts({ startDate, endDate }: Props) {
 
   if (loading) {
     return (
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 animate-pulse shadow-sm">
-        <div className="h-6 bg-slate-200 dark:bg-slate-800 rounded w-48 mb-4" />
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {[1, 2, 3, 4].map(i => <div key={i} className="h-24 bg-slate-100 dark:bg-slate-800 rounded-xl" />)}
-        </div>
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SurpriseLoader size="sm" />
       </div>
     )
   }

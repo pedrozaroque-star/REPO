@@ -54,6 +54,7 @@ import {
     Layers
 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import {
     compareStoreNamesAlphabetically,
     formatStoreDisplayName,
@@ -1466,13 +1467,11 @@ export default function VieleWholesailBillsTab({
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                             {isLoading ? (
                                 <tr>
-                                    <td colSpan={10} className="p-12 text-center text-slate-400">
-                                        <div className="flex flex-col items-center justify-center gap-3">
-                                            <RefreshCw className="w-8 h-8 animate-spin text-emerald-600" />
-                                            <p className="font-semibold text-slate-600 dark:text-slate-300">
-                                                {t('create_bills.loading_invoices')}
-                                            </p>
-                                        </div>
+                                    <td colSpan={10} className="p-0">
+                                        <SurpriseLoader
+                                            size="md"
+                                            message={t('create_bills.loading_invoices')}
+                                        />
                                     </td>
                                 </tr>
                             ) : sortedRecords.length === 0 ? (

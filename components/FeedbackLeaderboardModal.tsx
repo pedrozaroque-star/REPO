@@ -1,8 +1,9 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
-import { Star, X, Trophy, Medal, Award, Loader2 } from 'lucide-react'
+import { Star, X, Trophy, Medal, Award } from 'lucide-react'
 import { formatStoreName, getSupabaseClient } from '@/lib/supabase'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface LeaderboardProps {
     isOpen: boolean
@@ -73,10 +74,7 @@ export default function FeedbackLeaderboardModal({ isOpen, onClose }: Leaderboar
                 {/* Content */}
                 <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-4">
                     {loading ? (
-                        <div className="flex flex-col items-center justify-center py-20 text-gray-400">
-                            <Loader2 size={48} className="animate-spin mb-4 text-orange-500" />
-                            <p className="font-bold">Calculando Ranking...</p>
-                        </div>
+                        <SurpriseLoader size="md" message="Calculando Ranking..." />
                     ) : (
                         leaderboard.map((item: any, index: number) => {
                             // Top 3 Styling

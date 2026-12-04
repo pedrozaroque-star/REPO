@@ -27,6 +27,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { Send, MessageSquare, Loader2, Paperclip, AlertCircle, X } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
@@ -616,8 +617,8 @@ export default function ToolCampfire({ project, currentUserName }: ToolCampfireP
             {/* Panel de mensajes */}
             <div className="flex-1 p-3 sm:p-4 overflow-y-auto overflow-x-hidden overscroll-contain space-y-3.5 max-h-[calc(100dvh-290px)] sm:max-h-[500px] min-h-[150px] sm:min-h-[340px] no-scrollbar">
                 {loading ? (
-                    <div className="flex justify-center items-center h-full py-12">
-                        <Loader2 className="w-8 h-8 text-orange-500 animate-spin" />
+                    <div className="flex justify-center items-center h-full">
+                        <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
                     </div>
                 ) : messages.length > 0 ? (
                     messages.map((m) => {

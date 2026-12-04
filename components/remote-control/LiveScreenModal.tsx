@@ -40,6 +40,7 @@ import {
   X,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
   REMOTE_AGENT_LATEST_VERSION,
   type RemoteScreenHotkey,
@@ -695,27 +696,21 @@ export default function LiveScreenModal({
               </button>
             </div>
           ) : upgradeCountdown !== null ? (
-            <div className="text-center max-w-md space-y-3 p-6">
-              <RefreshCw className="w-10 h-10 text-indigo-400 animate-spin mx-auto" />
-              <p className="text-base font-black text-white">
-                {t('remoteControl.live_screen_upgrading_title')}
-              </p>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                {t('remoteControl.live_screen_upgrading_countdown')
-                  .replace('{latest}', REMOTE_AGENT_LATEST_VERSION)
-                  .replace('{sec}', String(upgradeCountdown))}
-              </p>
-            </div>
+            <SurpriseLoader
+              size="md"
+              message={t('remoteControl.live_screen_upgrading_title')}
+              subMessage={t('remoteControl.live_screen_upgrading_countdown')
+                .replace('{latest}', REMOTE_AGENT_LATEST_VERSION)
+                .replace('{sec}', String(upgradeCountdown))}
+              className="[&>p]:text-white [&>p+p]:text-slate-300"
+            />
           ) : !frame ? (
-            <div className="text-center max-w-md space-y-3 p-6">
-              <RefreshCw className="w-10 h-10 text-indigo-400 animate-spin mx-auto" />
-              <p className="text-base font-black text-white">
-                {t('remoteControl.live_screen_connecting')}
-              </p>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                {t('remoteControl.live_screen_connecting_hint')}
-              </p>
-            </div>
+            <SurpriseLoader
+              size="md"
+              message={t('remoteControl.live_screen_connecting')}
+              subMessage={t('remoteControl.live_screen_connecting_hint')}
+              className="[&>p]:text-white [&>p+p]:text-slate-400"
+            />
           ) : (
             <div className="relative inline-flex items-center justify-center max-w-full max-h-full">
               {/* eslint-disable-next-line @next/next/no-img-element */}

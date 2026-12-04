@@ -49,6 +49,7 @@ import {
 import imageCompression from 'browser-image-compression'
 import dynamic from 'next/dynamic'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import UsDateInput from '@/components/ui/UsDateInput'
 import { getCaliforniaBusinessDate, getCaliforniaTime } from '@/lib/business-date'
 import {
@@ -62,7 +63,9 @@ import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-di
 const RouteMap = dynamic(() => import('@/components/miles/RouteMap'), {
   ssr: false,
   loading: () => (
-    <div className="h-[180px] sm:h-[220px] w-full bg-slate-100 dark:bg-slate-800 rounded-xl animate-pulse" />
+    <div className="h-[180px] sm:h-[220px] w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center justify-center">
+      <SurpriseLoader size="sm" className="min-h-0 py-2" />
+    </div>
   ),
 })
 

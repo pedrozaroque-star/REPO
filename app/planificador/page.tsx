@@ -36,6 +36,7 @@ import { motion, AnimatePresence, Reorder } from 'framer-motion'
 import { Calendar, Users, Briefcase, Clock, Plus, Zap, Bot, LayoutTemplate, Trash2, ArrowDownAZ, RefreshCcw, LogOut, ChevronLeft, ChevronRight, Loader2, Save, X, AlertCircle, AlertTriangle, Copy, Sparkles, Mail, MailWarning, Filter } from 'lucide-react'
 import { getSupabaseClient } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useLanguage } from '@/lib/i18n'
 
@@ -97,21 +98,6 @@ function getPlannerAuthHeaders(): Record<string, string> {
         }
     }
     return headers
-}
-
-// --- LOADER COMPONENT ---
-function SurpriseLoader({ loadingText, syncingText }: { loadingText: string, syncingText: string }) {
-    return (
-        <div className="fixed inset-0 z-[250] flex flex-col items-center justify-center bg-white dark:bg-[#0B0F17]">
-            <Loader2 size={28} className="text-slate-700 dark:text-slate-300 animate-spin" />
-            <h2 className="mt-4 text-sm font-semibold text-slate-900 dark:text-white tracking-tight">
-                {loadingText}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {syncingText}
-            </p>
-        </div>
-    )
 }
 
 export default function SchedulePlanner() {
@@ -2382,7 +2368,7 @@ export default function SchedulePlanner() {
         setShowWelcomeModal(false)
     }
 
-    if (loading) return <SurpriseLoader loadingText={t('planner.loading')} syncingText={t('planner.syncing_toast')} />
+    if (loading) return <SurpriseLoader fullScreen message={t('planner.loading')} subMessage={t('planner.syncing_toast')} className="z-[250]" />
 
     return (
         <div className={isMobile ? 'flex flex-col min-h-[calc(100dvh-130px)] bg-slate-50 dark:bg-[#0B0F17]' : 'mt-[18px] flex flex-col h-[calc(100vh-74px)] border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F17] overflow-hidden'}>

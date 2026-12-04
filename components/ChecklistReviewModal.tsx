@@ -68,6 +68,7 @@ import { calculateInspectionScore, getNumericValue, getRawNumericValue } from '@
 import { getTempValidation } from '@/lib/checklistValidators'
 import { AnswerDisplay } from '@/components/checklists/AnswerDisplay'
 import { ImageViewer } from '@/components/checklists/ImageViewer'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { getEmbeddableImageUrl } from '@/lib/imageUtils'
 import { uploadPhotos } from '@/lib/uploadPhotos'
 import {
@@ -1246,18 +1247,8 @@ export default function ChecklistReviewModal({
                 </div>
               )}
 
-              {/* 8-Section Score Breakdown Strip (skeleton while loading detail; readable grid-cols-2 on mobile) */}
-              {isSupervisor && loadingDetail && !detailInspection ? (
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {Array.from({ length: 8 }).map((_, skIdx) => (
-                    <div
-                      key={skIdx}
-                      className="h-9 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse border border-slate-200/70 dark:border-slate-700/70"
-                    />
-                  ))}
-                </div>
-              ) : (
-                isSupervisor &&
+              {/* 8-Section Score Breakdown Strip (readable grid-cols-2 on mobile) */}
+              {isSupervisor &&
                 renderedSections.length > 0 && (
                   <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
                     {renderedSections.map(({ section, sectionAvg }) => {
@@ -1275,8 +1266,7 @@ export default function ChecklistReviewModal({
                       )
                     })}
                   </div>
-                )
-              )}
+                )}
             </section>
 
             {/* STORE CORRECTION & VERIFICATION SECTION (Regla #3 de Carlos — Supervisor Inspections) */}
@@ -1604,23 +1594,7 @@ export default function ChecklistReviewModal({
             {activeTab === 'answers' && (
               <>
                 {templateLoading || (isSupervisor && loadingDetail && !detailInspection) ? (
-                  <div className="space-y-3">
-                    {Array.from({ length: 4 }).map((_, skIdx) => (
-                      <div
-                        key={skIdx}
-                        className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 animate-pulse"
-                      >
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="h-5 w-44 rounded-lg bg-slate-200 dark:bg-slate-800" />
-                          <div className="h-6 w-14 rounded-lg bg-slate-200 dark:bg-slate-800" />
-                        </div>
-                        <div className="space-y-2">
-                          <div className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
-                          <div className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  <SurpriseLoader size="md" />
                 ) : (
                   renderedSections.map(({ section, items, sectionAvg }, sIdx) => {
                     const visibleItems = showFindingsOnly ? items.filter(i => i.isFinding) : items
@@ -1792,9 +1766,7 @@ export default function ChecklistReviewModal({
                   className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/60 dark:bg-slate-950 max-h-[50dvh]"
                 >
                   {loadingComments && comments.length === 0 ? (
-                    <div className="flex justify-center py-8">
-                      <Loader2 size={20} className="animate-spin text-red-600" />
-                    </div>
+                    <SurpriseLoader size="sm" className="min-h-[140px] py-4" />
                   ) : comments.length === 0 ? (
                     <p className="text-xs text-center text-slate-500 dark:text-slate-400 py-8">
                       {t('inspections.review.chat_empty')}
@@ -1989,9 +1961,7 @@ export default function ChecklistReviewModal({
             className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/60 dark:bg-slate-950"
           >
             {loadingComments && comments.length === 0 ? (
-              <div className="flex justify-center py-8">
-                <Loader2 size={20} className="animate-spin text-red-600" />
-              </div>
+              <SurpriseLoader size="sm" className="min-h-[140px] py-4" />
             ) : comments.length === 0 ? (
               <p className="text-xs text-center text-slate-500 dark:text-slate-400 py-8">
                 {t('inspections.review.chat_empty')}

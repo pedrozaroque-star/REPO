@@ -19,6 +19,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, Clock, Flame, Loader2, Minus, Plus, Save, X } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { ensureFreshTabletAuth, getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
 import {
   BeanProductKey,
@@ -243,10 +244,7 @@ export default function KitchenTimersSettingsModal({
           </p>
 
           {loading && (
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{t('common.loading') || '...'}</span>
-            </div>
+            <SurpriseLoader size="sm" className="min-h-[140px] py-3" />
           )}
 
           {errorMsg && (

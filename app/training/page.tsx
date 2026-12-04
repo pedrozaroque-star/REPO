@@ -80,11 +80,11 @@ import {
   Video,
   ShieldCheck,
   PlusCircle,
-  Loader2,
   AlertCircle,
   Sparkles,
   X,
 } from 'lucide-react';
+import SurpriseLoader from '@/components/SurpriseLoader';
 
 interface EnrichedPosition extends StationPositionMeta {
   activities?: {
@@ -2036,9 +2036,8 @@ export default function TrainingAcademyPage() {
           )}
 
           {loadingData && (
-            <div className="bg-white rounded-3xl border border-[#F1E4D8] p-12 flex flex-col items-center justify-center gap-3 text-slate-600 print:hidden">
-              <Loader2 className="w-8 h-8 animate-spin text-[#DA291C]" />
-              <span className="text-sm font-bold">{t('training.loading_training_data')}</span>
+            <div className="bg-white rounded-3xl border border-[#F1E4D8] print:hidden">
+              <SurpriseLoader size="lg" message={t('training.loading_training_data')} />
             </div>
           )}
 

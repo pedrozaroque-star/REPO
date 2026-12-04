@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useLanguage } from '@/lib/i18n'
 import { createBrowserClient } from '@supabase/ssr'
 import { Plus, Search, Tag, DollarSign, Scale, Box, Save, X, ArrowUpDown, ArrowUp, ArrowDown, RefreshCw } from 'lucide-react'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 export default function InventoryItemsPage() {
     const { t } = useLanguage()
@@ -277,11 +278,8 @@ export default function InventoryItemsPage() {
                         <tbody className="divide-y divide-slate-200 dark:divide-slate-700 text-sm">
                             {loading ? (
                                 <tr>
-                                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                                        <div className="flex flex-col items-center justify-center gap-2">
-                                            <div className="w-6 h-6 border-2 border-indigo-500/30 border-t-indigo-600 rounded-full animate-spin" />
-                                            <span>Loading items...</span>
-                                        </div>
+                                    <td colSpan={7} className="p-0">
+                                        <SurpriseLoader size="md" message="Loading items..." />
                                     </td>
                                 </tr>
                             ) : sortedItems.length === 0 ? (

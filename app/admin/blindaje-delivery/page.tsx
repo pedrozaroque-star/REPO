@@ -16,6 +16,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import Link from 'next/link'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
   ShieldCheck,
   CheckCircle2,
@@ -658,9 +659,8 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {loading && (
                   <tr>
-                    <td colSpan={6} className="py-16 text-center text-slate-500 dark:text-slate-400">
-                      <RefreshCw className="w-6 h-6 animate-spin mx-auto text-red-600 mb-2" />
-                      <span className="font-medium">{t('blindaje_delivery.loading_records')}</span>
+                    <td colSpan={6} className="py-6">
+                      <SurpriseLoader size="sm" message={t('blindaje_delivery.loading_records')} />
                     </td>
                   </tr>
                 )}

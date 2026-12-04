@@ -28,6 +28,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     Calendar as CalendarIcon,
     Plus,
@@ -1121,9 +1122,7 @@ export default function ToolSchedule({ project }: ToolScheduleProps) {
             {!showAddForm && (
                 <div>
                     {loading ? (
-                        <div className="flex justify-center py-12">
-                            <Loader2 className="w-8 h-8 text-purple-600 animate-spin" />
-                        </div>
+                        <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
                     ) : viewMode === 'calendar' ? (
                         renderCalendarGrid()
                     ) : (

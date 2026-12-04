@@ -46,6 +46,7 @@ import {
   X,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { formatIsoToUsDate } from '@/lib/us-date-format'
 import UsDateInput from '@/components/ui/UsDateInput'
@@ -1131,7 +1132,11 @@ export default function StoreTransferModal({
                 </button>
               </div>
 
-              {vouchers.length === 0 ? (
+              {loading && vouchers.length === 0 ? (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl">
+                  <SurpriseLoader size="sm" className="min-h-[150px] py-4" />
+                </div>
+              ) : vouchers.length === 0 ? (
                 <div className="text-center py-6 text-xs text-slate-500 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
                   {t('food_cost.store_transfers.empty_history')}
                 </div>

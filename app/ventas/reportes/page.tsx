@@ -21,6 +21,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { FileText, Calendar, Store, Calculator, Clock, Download, Printer, AlertCircle } from 'lucide-react'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { getSupabaseClient, formatStoreName } from '@/lib/supabase'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import { useSmartProjections } from '@/app/planificador/hooks/useSmartProjections'
@@ -1500,10 +1501,12 @@ function ReportesPageContent() {
                     )}
 
                     {loading ? (
-                        <div className="h-96 flex flex-col items-center justify-center text-slate-400 animate-pulse bg-white/50 dark:bg-slate-900/50 rounded-3xl border border-slate-200 dark:border-slate-800">
-                            <Clock size={48} className="mb-4 animate-spin" />
-                            <p className="font-bold">{t('sales.reports_page.controls.processing_data')}</p>
-                            <p className="text-xs">{t('sales.reports_page.controls.syncing_sales_labor')}</p>
+                        <div className="bg-white/50 dark:bg-slate-900/50 rounded-3xl border border-slate-200 dark:border-slate-800">
+                            <SurpriseLoader
+                                size="lg"
+                                message={t('sales.reports_page.controls.processing_data')}
+                                subMessage={t('sales.reports_page.controls.syncing_sales_labor')}
+                            />
                         </div>
                     ) : selectedStore && weekDate ? (
                         activeTab === 'ops' ? (

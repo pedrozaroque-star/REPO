@@ -14,8 +14,9 @@
 
 import React from 'react'
 import { motion } from 'framer-motion'
-import { AlertCircle, Loader2 } from 'lucide-react'
+import { AlertCircle } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 export function PremiumConfirmModal({ isOpen, onClose, onConfirm, title, message, type = 'primary', icon: Icon, count, generating }: any) {
     const { t } = useLanguage()
@@ -57,21 +58,27 @@ export function PremiumConfirmModal({ isOpen, onClose, onConfirm, title, message
                 className="bg-white dark:bg-[#0F172A] rounded-2xl shadow-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto border border-slate-200 dark:border-slate-800"
             >
                 <div className="p-6">
-                    <div className={`w-11 h-11 rounded-xl border ${iconStyles[type] || iconStyles.primary} flex items-center justify-center mb-4`}>
-                        {showLoading ? (
-                            <Loader2 size={20} className="animate-spin" />
-                        ) : (
-                            Icon ? <Icon size={20} /> : <AlertCircle size={20} />
-                        )}
-                    </div>
+                    {showLoading ? (
+                        <SurpriseLoader
+                            size="sm"
+                            message={t('planner.confirm_modal.processing_title')}
+                            subMessage={t('planner.confirm_modal.processing_desc')}
+                        />
+                    ) : (
+                        <>
+                            <div className={`w-11 h-11 rounded-xl border ${iconStyles[type] || iconStyles.primary} flex items-center justify-center mb-4`}>
+                                {Icon ? <Icon size={20} /> : <AlertCircle size={20} />}
+                            </div>
 
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-1.5 leading-snug">
-                        {showLoading ? t('planner.confirm_modal.processing_title') : effectiveTitle}
-                    </h3>
+                            <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-1.5 leading-snug">
+                                {effectiveTitle}
+                            </h3>
 
-                    <p className="text-slate-600 dark:text-slate-300 text-sm leading-relaxed whitespace-pre-line">
-                        {showLoading ? t('planner.confirm_modal.processing_desc') : effectiveMessage}
-                    </p>
+                            <p className="text-slate-600 dark:text-slate-300 text-sm leading-relaxed whitespace-pre-line">
+                                {effectiveMessage}
+                            </p>
+                        </>
+                    )}
                 </div>
 
                 {!showLoading && (

@@ -42,6 +42,7 @@ import {
 } from 'lucide-react'
 import DateRangeFilter from '@/components/sales/DateRangeFilter'
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import UsDateInput from '@/components/ui/UsDateInput'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { formatIsoToUsDate } from '@/lib/us-date-format'
@@ -925,21 +926,27 @@ function MeatAnalysisPageContent() {
       )}
 
       {(loading || !initialReady) && !data && !errorMsg && (
-        <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col items-center justify-center gap-3 text-center">
-          <Loader2 className="w-7 h-7 text-red-600 animate-spin" />
-          <div className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
-            {t('food_cost.loading') || (isEn ? 'Loading data...' : 'Cargando datos...')}
-          </div>
-          <p className="text-xs text-slate-500">
-            {isEn
-              ? 'Calculating physical bag mass-balance vs. Toast POS recipes and AM/PM shift attribution...'
-              : 'Calculando balance físico de bolsas vs. recetas Toast POS y atribución AM/PM...'}
-          </p>
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <SurpriseLoader
+            size="md"
+            message={t('food_cost.loading') || (isEn ? 'Loading data...' : 'Cargando datos...')}
+            subMessage={
+              isEn
+                ? 'Calculating physical bag mass-balance vs. Toast POS recipes and AM/PM shift attribution...'
+                : 'Calculando balance físico de bolsas vs. recetas Toast POS y atribución AM/PM...'
+            }
+          />
         </div>
       )}
 
       {data && (
-        <>
+        <div className="relative space-y-5">
+          {loading && (
+            <SurpriseLoader
+              overlay
+              message={t('food_cost.loading') || (isEn ? 'Loading data...' : 'Cargando datos...')}
+            />
+          )}
           {/* VISTA PRINCIPAL SIMPLE: CONTROL DE SOBRANTES VS. VENTAS TOAST */}
           <ToastVsFridgeMeterPanel
             ingredientName={data.ingredientName}
@@ -1497,7 +1504,7 @@ function MeatAnalysisPageContent() {
           </div>
             </>
           )}
-        </>
+        </div>
       )}
 
       {/* 4-Step Chain of Command (Escalera de Mando) Action Panel: Acknowledge / Coaching / Supervisor Verify */}
@@ -1692,12 +1699,7 @@ function MeatAnalysisPageContent() {
 
 function MeatPageSuspenseFallback() {
   const { t } = useLanguage()
-  return (
-    <div className="p-8 max-w-[1650px] mx-auto flex items-center justify-center gap-2 text-slate-500 text-sm font-bold">
-      <Loader2 className="w-5 h-5 text-red-600 animate-spin" />
-      <span>{t('food_cost.loading')}</span>
-    </div>
-  )
+  return <SurpriseLoader fullScreen message={t('food_cost.loading')} />
 }
 
 export default function MeatAnalysisPage() {

@@ -44,6 +44,7 @@ import {
   X,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
   FOOD_COST_MAX_RANGE_ALL_STORES_DAYS,
   formatSignedUSD,
@@ -1060,9 +1061,7 @@ export default function PortionControlAlertsPanel({
       {activeTab === 'alerts' ? (
         <div className="p-4 space-y-4">
           {loading ? (
-            <div className="py-10 text-center text-sm text-gray-500 dark:text-gray-400">
-              {t('portion_alerts.loading')}
-            </div>
+            <SurpriseLoader size="md" message={t('portion_alerts.loading')} />
           ) : alerts.length === 0 ? (
             <div className="py-10 px-4 text-center rounded-xl border border-dashed border-gray-200 dark:border-white/10">
               <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
@@ -1454,7 +1453,9 @@ export default function PortionControlAlertsPanel({
             </div>
           </div>
 
-          {filteredStrikes.length === 0 ? (
+          {loading ? (
+            <SurpriseLoader size="md" message={t('portion_alerts.loading')} />
+          ) : filteredStrikes.length === 0 ? (
             <div className="py-10 px-4 text-center rounded-xl border border-dashed border-gray-200 dark:border-white/10">
               <ShieldCheck className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
               <p className="text-sm font-bold text-gray-900 dark:text-white">

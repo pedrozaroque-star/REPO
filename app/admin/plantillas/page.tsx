@@ -237,7 +237,7 @@ function TemplatesCatalogContent() {
     }
   }
 
-  if (loading) return <SurpriseLoader />
+  if (loading) return <SurpriseLoader fullScreen message={tx('Cargando plantillas...', 'Loading templates...')} />
 
   return (
     <div className="w-full min-w-0 font-sans">

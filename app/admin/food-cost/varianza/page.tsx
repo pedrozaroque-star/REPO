@@ -1137,11 +1137,11 @@ function AvTVariancePageContent() {
 
       {/* Main AvT Table */}
       {loading ? (
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-12 flex flex-col items-center justify-center">
-          <SurpriseLoader />
-          <p className="text-sm font-semibold text-slate-500 mt-4">
-            {t('avt.loading') || (isEn ? 'Computing Telescoping Mass-Balance...' : 'Calculando Balance de Masas Real vs. Teórico...')}
-          </p>
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+          <SurpriseLoader
+            size="md"
+            message={t('avt.loading') || (isEn ? 'Computing Telescoping Mass-Balance...' : 'Calculando Balance de Masas Real vs. Teórico...')}
+          />
         </div>
       ) : error ? (
         <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 p-6 rounded-xl text-center text-red-700 dark:text-red-300 space-y-3">
@@ -1475,11 +1475,7 @@ function AvTVariancePageContent() {
 }
 
 function AvTVarianceFallback() {
-  return (
-    <div className="min-h-screen flex items-center justify-center p-8">
-      <SurpriseLoader />
-    </div>
-  )
+  return <SurpriseLoader fullScreen />
 }
 
 export default function AvTVariancePage() {

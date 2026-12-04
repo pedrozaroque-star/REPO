@@ -29,6 +29,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 import ProtectedRoute from '@/components/ProtectedRoute'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useLanguage } from '@/lib/i18n'
 import { AlertCircle } from 'lucide-react'
 
@@ -853,6 +854,14 @@ function RonosLaborAuditContent() {
         {/* ═══════════════════════════════════════════════════════════════════════ */}
         {/* CONTENIDO DE LA PESTAÑA ACTIVA (5 SECCIONES COMPACTAS)                  */}
         {/* ═══════════════════════════════════════════════════════════════════════ */}
+        <div className="relative">
+          {isUpdating &&
+            !(activeTab === 'summary' && summaryLoading && !storeData && !chainData) &&
+            !(activeTab === 'attendance' && attendanceLoading && !storeData) &&
+            !(activeTab === 'payroll' && payrollLoading) &&
+            !(activeTab === 'team' && teamLoading) && (
+              <SurpriseLoader overlay />
+            )}
 
         {/* PESTAÑA 1: RESUMEN (Requiere revisión, Todo en orden, Sin información) */}
         {activeTab === 'summary' && (
@@ -929,6 +938,7 @@ function RonosLaborAuditContent() {
             onSyncLive={handleSyncLive}
           />
         )}
+        </div>
       </main>
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}

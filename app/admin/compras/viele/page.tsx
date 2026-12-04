@@ -55,6 +55,7 @@ import { useState, useEffect, useMemo, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import ProtectedRoute, { useAuth } from '@/components/ProtectedRoute';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import { useLanguage } from '@/lib/i18n';
 import { VIELE_PUBLIC_STORES, matchStoreIdWithScope, formatUsDate, formatUsFullDate, formatCurrency, formatNumber } from '@/lib/viele-stores-public';
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display';
@@ -1088,10 +1089,10 @@ function VieleOrderContent() {
       {/* Tabla Interactiva de Insumos */}
       <div className="max-w-7xl mx-auto bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
         {loading ? (
-          <div className="py-24 text-center text-slate-400">
-            <Package className="w-12 h-12 mx-auto animate-bounce mb-3 text-amber-500" />
-            <p className="text-base font-bold text-slate-700">Cargando catálogo maestro y niveles PAR de {currentStoreAccount?.storeName}...</p>
-          </div>
+          <SurpriseLoader
+            size="md"
+            message={`Cargando catálogo maestro y niveles PAR de ${currentStoreAccount?.storeName || ''}...`}
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -1904,7 +1905,7 @@ function VieleOrderContent() {
 export default function VieleOrderPage() {
   return (
     <ProtectedRoute allowedRoles={['admin', 'supervisor', 'manager', 'asistente']}>
-      <Suspense fallback={<div className="p-8 text-center text-slate-500">Cargando pedido...</div>}>
+      <Suspense fallback={<SurpriseLoader fullScreen />}>
         <VieleOrderContent />
       </Suspense>
     </ProtectedRoute>

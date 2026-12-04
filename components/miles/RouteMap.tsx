@@ -23,6 +23,7 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { CANONICAL_STORE_COORDINATES, normalizeStoreName } from '@/lib/store-coordinates'
 import { formatStoreDisplayName } from '@/lib/store-display'
 
@@ -372,8 +373,8 @@ export default function RouteMap({ originName, destinationName, distanceMiles }:
 
   if (loadingKey) {
     return (
-      <div className="h-[180px] sm:h-[220px] w-full bg-slate-100 dark:bg-slate-800 rounded-xl animate-pulse flex items-center justify-center">
-        <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">{t('miles.loading_map')}</span>
+      <div className="h-[180px] sm:h-[220px] w-full bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center justify-center">
+        <SurpriseLoader size="sm" message={t('miles.loading_map')} className="min-h-0 py-2" />
       </div>
     )
   }

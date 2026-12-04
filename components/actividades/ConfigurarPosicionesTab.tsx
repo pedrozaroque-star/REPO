@@ -43,6 +43,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
+import SurpriseLoader from '@/components/SurpriseLoader';
 import { createClient } from '@/lib/supabase-client';
 import {
   extractCatalogProceduresPayload,
@@ -481,14 +482,7 @@ export default function ConfigurarPosicionesTab({ readOnly = false }: { readOnly
 
   // ═══════════════ Loading State ═══════════════
   if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center h-96 gap-4">
-        <Loader2 className="w-10 h-10 text-indigo-500 animate-spin" />
-        <p className="text-slate-500 dark:text-slate-400 text-sm font-medium">
-          {t('actividades.config.loading')}
-        </p>
-      </div>
-    );
+    return <SurpriseLoader size="md" message={t('actividades.config.loading')} />;
   }
 
   // ═══════════════ Render ═══════════════

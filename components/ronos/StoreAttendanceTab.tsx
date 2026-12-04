@@ -51,6 +51,7 @@ import {
   X
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import {
   StoreAuditData,
@@ -722,6 +723,17 @@ export default function StoreAttendanceTab({
   // ═══════════════════════════════════════════════════════════════════════════
   // VISTA DE TIENDA ESPECÍFICA (CHEQUEO EN VIVO O HISTORIAL SEMANAL)
   // ═══════════════════════════════════════════════════════════════════════════
+  if (loading) {
+    return (
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
+        <SurpriseLoader
+          size="md"
+          message={t('ronos.updating') || 'Actualizando información...'}
+        />
+      </div>
+    )
+  }
+
   const todayTotalPunchesCount =
     todayLiveRoster.inShift.length +
     todayLiveRoster.onLunch.length +

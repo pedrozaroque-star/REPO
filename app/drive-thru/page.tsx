@@ -43,6 +43,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import dynamic from 'next/dynamic'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import { useLanguage } from '@/lib/i18n'
@@ -167,7 +168,7 @@ type TabId = 'leaderboard' | 'timeline' | 'lookup' | 'reports' | 'kore'
 function KoreLoadingFallback() {
     const { t } = useLanguage()
     return (
-        <div className="p-10 text-center text-sm text-slate-400 animate-pulse">{t('drive_thru.kore_loading')}</div>
+        <SurpriseLoader size="md" message={t('drive_thru.kore_loading')} />
     )
 }
 
@@ -980,10 +981,8 @@ function DriveThruContent() {
 
                         {/* Loading */}
                         {lbLoading && (
-                            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12">
-                                <div className="flex items-center justify-center">
-                                    <div className="animate-pulse text-slate-400 text-sm">{t('drive_thru.loading')}</div>
-                                </div>
+                            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+                                <SurpriseLoader size="md" message={t('drive_thru.loading')} />
                             </div>
                         )}
 
@@ -1220,10 +1219,8 @@ function DriveThruContent() {
 
                         {/* Loading */}
                         {tlStoreId && tlLoading && (
-                            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12">
-                                <div className="flex items-center justify-center">
-                                    <div className="animate-pulse text-slate-400 text-sm">{t('drive_thru.loading')}</div>
-                                </div>
+                            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+                                <SurpriseLoader size="md" message={t('drive_thru.loading')} />
                             </div>
                         )}
 
@@ -1420,10 +1417,8 @@ function DriveThruContent() {
 
                         {/* Loading */}
                         {luLoading && (
-                            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12">
-                                <div className="flex items-center justify-center">
-                                    <div className="animate-pulse text-slate-400 text-sm">{t('drive_thru.loading')}</div>
-                                </div>
+                            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+                                <SurpriseLoader size="md" message={t('drive_thru.loading')} />
                             </div>
                         )}
 
@@ -1692,10 +1687,8 @@ function DriveThruContent() {
 
                         {/* Loading */}
                         {rpLoading && (
-                            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12">
-                                <div className="flex items-center justify-center">
-                                    <div className="animate-pulse text-slate-400 text-sm">{t('drive_thru.loading')}</div>
-                                </div>
+                            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+                                <SurpriseLoader size="md" message={t('drive_thru.loading')} />
                             </div>
                         )}
 
@@ -1844,9 +1837,7 @@ function DriveThruContent() {
                                         </div>
 
                                         {itLoading && (
-                                            <div className="p-8 text-center">
-                                                <div className="animate-pulse text-slate-400 text-sm">{t('drive_thru.loading')}</div>
-                                            </div>
+                                            <SurpriseLoader size="sm" message={t('drive_thru.loading')} />
                                         )}
 
                                         {!itLoading && itData && (
@@ -1924,10 +1915,10 @@ function DriveThruContent() {
                             
                             <div className="p-4 border-b-2 border-dashed border-slate-300 dark:border-slate-700 font-bold text-center bg-white dark:bg-slate-800 md:rounded-t-xl shrink-0">
                                 RECIBO TICKET #{orderDetailData.checkId}
-                                {orderDetailData.loading && <p className="text-amber-500 animate-pulse text-xs mt-1">Conectando con cajero virtual...</p>}
                             </div>
                             
                             <div className="p-4 overflow-auto custom-scrollbar flex-1 bg-[#f9fafb] dark:bg-slate-900">
+                                {orderDetailData.loading && <SurpriseLoader size="sm" message={t('dashboard.receipt_connecting')} />}
                                 {orderDetailData.error && <div className="text-red-500 text-xs break-all bg-red-50 p-2 rounded border border-red-200">{orderDetailData.error}</div>}
                                 
                                 {orderDetailData.data && (

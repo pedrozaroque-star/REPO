@@ -36,6 +36,7 @@ import {
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import type { StoreTelemetryItem } from '@/app/api/order-ready/telemetry/route'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 interface TelemetryResponse {
   success: boolean
@@ -251,6 +252,10 @@ export default function OrderReadyVoiceAuditModal({
           )}
 
           {/* Muted warning banner */}
+          {loading && !summary ? (
+            <SurpriseLoader size="md" />
+          ) : (
+            <>
           {mutedStores.length > 0 && (
             <div className="rounded-xl border border-rose-500/50 bg-rose-500/15 px-4 py-3 flex items-center gap-3 text-rose-700 dark:text-rose-200">
               <AlertTriangle className="w-5 h-5 shrink-0 text-rose-500" />
@@ -569,6 +574,8 @@ export default function OrderReadyVoiceAuditModal({
           <p className={`text-[11px] leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
             {t('orderReadyBoard.audit_footer_note')}
           </p>
+            </>
+          )}
         </div>
 
         {/* Footer */}

@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 
 import { useAuth } from '@/components/ProtectedRoute'
 import {
@@ -616,9 +617,7 @@ export default function ReportesChecklistTab() {
       )}
 
       {loading ? (
-        <div style={{ textAlign: 'center', color: '#94a3b8', padding: '60px 0', fontSize: '16px' }}>
-          {t('actividades.reports.loading')}
-        </div>
+        <SurpriseLoader size="md" message={t('actividades.reports.loading')} />
       ) : viewMode === 'day' ? (
         /* ═══════════════ DAY VIEW ═══════════════ */
         <>

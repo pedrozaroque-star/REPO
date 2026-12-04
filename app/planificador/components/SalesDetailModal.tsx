@@ -219,10 +219,7 @@ export function SalesDetailModal({ isOpen, onClose, storeGuid, date, storeName, 
                 {/* Content */}
                 <div className="p-5 overflow-y-auto flex-1">
                     {loading ? (
-                        <div className="h-64 flex flex-col items-center justify-center gap-3 text-slate-500 text-xs">
-                            <SurpriseLoader />
-                            <p>{t('sales.loading_fetching')}</p>
-                        </div>
+                        <SurpriseLoader size="sm" message={t('sales.loading_fetching')} />
                     ) : data && data.length > 0 ? (
                         <div>
                             <SalesCharts trendData={data} period={chartPeriod} />

@@ -44,6 +44,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     Mail, Plus, MessageSquare, Trash2, Loader2, FileText, Paperclip,
     Pencil, MoreHorizontal, Reply, Rocket, Link2, Check, Download, Pin, Search, X, Users,
@@ -2882,9 +2883,7 @@ export default function ToolMessages({
 
                             <div className="space-y-3">
                                 {commentsLoading && selectedMessageComments.length === 0 ? (
-                                    <div className="flex justify-center py-6">
-                                        <Loader2 className="w-6 h-6 text-[#1D7DB5] animate-spin" />
-                                    </div>
+                                    <SurpriseLoader size="sm" className="min-h-[140px] py-3" />
                                 ) : selectedMessageComments.length > 0 ? (
                                     selectedMessageComments.map((c: any, idx: number) => {
                                         const commentAuthor = getAuthorObj(c.author)?.name || t('basecamp.unknown_user')
@@ -3269,9 +3268,7 @@ export default function ToolMessages({
             {!showCreateForm && !selectedMessage && (
                 <div className={`relative ${openRowMenuId ? 'z-30' : 'z-10'} flex flex-col gap-2.5 w-full min-w-0`}>
                     {loading ? (
-                        <div className="flex justify-center py-12">
-                            <Loader2 className="w-8 h-8 text-[#1D7DB5] animate-spin" />
-                        </div>
+                        <SurpriseLoader size="md" message={t('basecamp.loading_bc')} />
                     ) : filteredMessages.length > 0 ? (
                         filteredMessages.map((m) => {
                             const authorName = getAuthorObj(m.author)?.name || t('basecamp.unknown_user')

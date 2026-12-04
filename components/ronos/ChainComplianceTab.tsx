@@ -34,6 +34,7 @@ import {
   RefreshCw
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { ChainAuditData, WorkWeekOption } from './types'
 import { formatCurrency, formatUsaDate } from './helpers'
 import { compareStoreNamesAlphabetically, formatStoreDisplayName } from '@/lib/store-display'
@@ -243,9 +244,11 @@ export default function ChainComplianceTab({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-16 text-center text-slate-400">
-                    <RefreshCw className="w-8 h-8 animate-spin mx-auto mb-3 text-[#0288d1]" />
-                    <span className="font-bold text-sm">Auditando el cumplimiento de las 16 sucursales...</span>
+                  <td colSpan={9} className="p-0">
+                    <SurpriseLoader
+                      size="md"
+                      message={t('ronos.updating') || 'Auditando el cumplimiento de las 16 sucursales...'}
+                    />
                   </td>
                 </tr>
               ) : sortedStores.length === 0 ? (

@@ -36,6 +36,7 @@ import {
   RotateCcw
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { MappedEmployeeItem, ToastCandidate } from './types'
 
 interface PeopleMappingTabProps {
@@ -366,9 +367,11 @@ export default function PeopleMappingTab({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-slate-400">
-                    <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-[#0288d1]" />
-                    <span>Cargando directorio...</span>
+                  <td colSpan={5} className="p-0">
+                    <SurpriseLoader
+                      size="md"
+                      message={t('ronos.updating') || 'Cargando directorio...'}
+                    />
                   </td>
                 </tr>
               ) : filteredList.length === 0 ? (

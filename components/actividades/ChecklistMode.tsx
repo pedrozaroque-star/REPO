@@ -33,6 +33,7 @@ import { X, Check, Clock, AlertTriangle, ChevronDown, Store, RefreshCw, CheckCir
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/components/ProtectedRoute'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { useWakeLock } from '@/lib/use-wake-lock'
 import { purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
 import { calculateStoreOffsetsForDate, type StoreOffsets } from '@/lib/store-time-offset'
@@ -861,9 +862,7 @@ export default function ChecklistMode({ onClose }: ChecklistModeProps) {
         }}
       >
         {loading ? (
-          <div style={{ textAlign: 'center', color: '#94a3b8', paddingTop: '60px', fontSize: '16px' }}>
-            {t('actividades.checklist.loading')}
-          </div>
+          <SurpriseLoader size="md" message={t('actividades.checklist.loading')} />
         ) : filteredProcedures.length === 0 ? (
           <div style={{ textAlign: 'center', color: '#94a3b8', paddingTop: '60px', fontSize: '16px' }}>
             {t('actividades.checklist.no_activities')}
