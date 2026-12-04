@@ -42,7 +42,11 @@ import {
 } from 'lucide-react'
 import type { CustomerAppV2Controller } from '../hooks/useCustomerAppV2'
 import { formatCustomerStoreName, getCustomerStoreCrossStreets } from '@/lib/customer-store-names'
-import { buildPlatformDirectionsUrl } from '../data/stores'
+import {
+  buildBranchFiestaPlatterUrl,
+  buildPlatformDirectionsUrl,
+  isAllowedExternalOrderUrl,
+} from '../data/stores'
 
 export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
   const {
@@ -308,7 +312,14 @@ export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
             <div className="space-y-2">
               {recentOrderSessions.map((sess) => {
                 const st = stores.find((s) => s.id === sess.storeId) || currentStore
-                const sessionHref = buildBranchOrderUrl(st, sess.mode)
+                const isToastFiesta =
+                  sess.provider === 'toast_online' ||
+                  (typeof sess.url === 'string' && sess.url.includes('order.toasttab.com'))
+                const sessionHref = isToastFiesta
+                  ? isAllowedExternalOrderUrl(sess.url)
+                    ? sess.url
+                    : buildBranchFiestaPlatterUrl(st)
+                  : buildBranchOrderUrl(st, sess.mode)
                 return (
                   <div
                     key={sess.id}
@@ -317,9 +328,11 @@ export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                     <div className="min-w-0">
                       <p className="text-xs font-black text-white truncate">
                         {formatCustomerStoreName(st, lang)} ·{' '}
-                        {sess.mode === 'delivery'
-                          ? t('mobile_legal.v2_delivery_short')
-                          : t('mobile_legal.v2_pickup_short')}
+                        {isToastFiesta
+                          ? 'Fiesta Platters'
+                          : sess.mode === 'delivery'
+                            ? t('mobile_legal.v2_delivery_short')
+                            : t('mobile_legal.v2_pickup_short')}
                       </p>
                       <p className="text-[10px] text-white/55 truncate">
                         {t('mobile_legal.v2_orders_session_opened_at')} {formatSessionTime(sess.openedAt)}
@@ -329,7 +342,15 @@ export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                       href={sessionHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      onClick={() => recordOrderHandoff(st, sess.mode)}
+                      onClick={() =>
+                        recordOrderHandoff(
+                          st,
+                          sess.mode,
+                          isToastFiesta
+                            ? { provider: 'toast_online', overrideUrl: sessionHref }
+                            : { provider: 'order_online', overrideUrl: sessionHref }
+                        )
+                      }
                       className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#DA291C] hover:bg-[#b81d13] text-white text-[10px] font-black uppercase"
                     >
                       <span>{t('mobile_legal.v2_order_again_btn')}</span>

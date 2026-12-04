@@ -479,13 +479,22 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
   }, [])
 
   const recordOrderHandoff = useCallback(
-    (overrideStore?: V2AuthoritativeStore, overrideMode?: FulfillmentMode) => {
+    (
+      overrideStore?: V2AuthoritativeStore,
+      overrideMode?: FulfillmentMode,
+      options?: {
+        provider?: 'order_online' | 'toast_online'
+        overrideUrl?: string
+      }
+    ) => {
       const targetStore =
         overrideStore && typeof overrideStore === 'object' && 'toastOrderingUrl' in overrideStore
           ? overrideStore
           : currentStore
       const targetMode: FulfillmentMode =
         overrideMode === 'pickup' || overrideMode === 'delivery' ? overrideMode : fulfillmentMode
+      const provider: 'order_online' | 'toast_online' =
+        options?.provider === 'toast_online' ? 'toast_online' : 'order_online'
 
       if (targetStore.id !== selectedStoreId) {
         selectStoreSafely(targetStore.id)
@@ -494,7 +503,12 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
         setFulfillmentMode(targetMode)
       }
 
-      const targetUrl = buildBranchOrderUrl(targetStore, targetMode)
+      const targetUrl =
+        options?.overrideUrl && isAllowedExternalOrderUrl(options.overrideUrl)
+          ? options.overrideUrl
+          : provider === 'toast_online'
+            ? buildBranchFiestaPlatterUrl(targetStore)
+            : buildBranchOrderUrl(targetStore, targetMode)
       if (!isAllowedExternalOrderUrl(targetUrl)) {
         showTransientWrapperWarning(
           `${t('mobile_legal.v2_toast_scope_blocked_title')}: ${t('mobile_legal.v2_toast_scope_blocked_desc')}`
@@ -511,13 +525,19 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
         address: targetStore.address,
         phone: targetStore.phone,
         mode: targetMode,
+        provider,
         url: targetUrl,
         openedAt: new Date().toISOString(),
       }
       setRecentOrderSessions((prev) => {
         const next = [
           entry,
-          ...prev.filter((item) => item.storeId !== targetStore.id || item.mode !== targetMode),
+          ...prev.filter(
+            (item) =>
+              item.storeId !== targetStore.id ||
+              item.mode !== targetMode ||
+              (item.provider ?? 'order_online') !== provider
+          ),
         ].slice(0, 6)
         if (!isDemoPreview) {
           try {

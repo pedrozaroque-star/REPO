@@ -46,15 +46,12 @@
                 allowMkt = true; allowAna = true;
             } else if (raw && raw.charAt(0) === '{') {
                 var parsed = JSON.parse(raw);
-                if (gpc) {
+                if (parsed.doNotSell || gpc) {
                     allowMkt = false;
-                    allowAna = false;
-                } else if (parsed.doNotSell) {
-                    allowMkt = false;
-                    allowAna = parsed.analytics === true;
+                    allowAna = !!parsed.analytics;
                 } else {
-                    allowMkt = parsed.marketing === true;
-                    allowAna = parsed.analytics === true;
+                    allowMkt = !!parsed.marketing;
+                    allowAna = !!parsed.analytics;
                 }
             }
         } catch (e) {}
@@ -68,8 +65,9 @@
             'security_storage': 'granted',
             'wait_for_update': 500
         });
-        window.__tgLoadGTMIfConsented = function(ana, mkt) {
-            if (gpc || (!ana && !mkt) || window.__tgGtmLoaded) return;
+        window.__tgLoadGTMIfConsented = function(anaGranted, mktGranted) {
+            if (!anaGranted && !mktGranted) return;
+            if (window.__tgGtmLoaded) return;
             window.__tgGtmLoaded = true;
             (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
             new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
@@ -83,7 +81,7 @@
     })();
     </script>
 
-    <link rel="stylesheet" href="../../css/style.css?v=120">
+    <link rel="stylesheet" href="../../css/style.css?v=118">
     <link rel="stylesheet" href="../../css/compliance-a11y.css?v=36">
     <style>
         .page-content-wrapper {
@@ -543,7 +541,7 @@
         </svg>
     </button>
 
-    <script src="../../js/main.js?v=121" defer></script>
+    <script src="../../js/main.js?v=120" defer></script>
     <script src="../../js/compliance-a11y.js?v=36" defer></script>
 </body>
 </html>

@@ -21,6 +21,7 @@
 import React from 'react'
 import { AlertTriangle, ExternalLink, Heart, ShoppingBag, Trash2 } from 'lucide-react'
 import { SIGNATURE_DISHES } from '../data/catalog'
+import { isFiestaPlatterLiveItem } from '../data/stores'
 import { renderWebsiteLockup } from '../styles/V2BrandChrome'
 import type { CustomerAppV2Controller } from '../hooks/useCustomerAppV2'
 
@@ -39,6 +40,7 @@ export function FavoritesTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
     currentStore,
     fulfillmentMode,
     currentOrderOnlineUrl,
+    buildBranchFiestaPlatterUrl,
     recordOrderHandoff,
     v2AccessToken,
     isDemoPreview,
@@ -127,7 +129,14 @@ export function FavoritesTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
       {/* Server-Synced Cloud Favorites from /api/mobile/favorites */}
       {serverFavorites.length > 0 && (
         <div className="space-y-2">
-          {serverFavorites.map((fav) => (
+          {serverFavorites.map((fav) => {
+            const fiestaFavItem = fav.items.find((it) =>
+              isFiestaPlatterLiveItem({ guid: it.itemGuid, name: it.name })
+            )
+            const favOrderHref = fiestaFavItem
+              ? buildBranchFiestaPlatterUrl(currentStore, fiestaFavItem.itemGuid)
+              : currentOrderOnlineUrl
+            return (
             <div
               key={fav.id}
               className="p-3 rounded-xl bg-[#18181b] border border-[#FDC82F]/35 flex items-center justify-between gap-2"
@@ -142,10 +151,18 @@ export function FavoritesTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <a
-                  href={currentOrderOnlineUrl}
+                  href={favOrderHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={() => recordOrderHandoff(currentStore, fulfillmentMode)}
+                  onClick={() =>
+                    recordOrderHandoff(
+                      currentStore,
+                      fulfillmentMode,
+                      fiestaFavItem
+                        ? { provider: 'toast_online', overrideUrl: favOrderHref }
+                        : { provider: 'order_online', overrideUrl: favOrderHref }
+                    )
+                  }
                   className="px-2.5 py-1.5 rounded-lg bg-[#DA291C] hover:bg-[#b81d13] text-white text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
                 >
                   <span>{t('mobile_legal.v2_tab_order')}</span>
@@ -161,7 +178,8 @@ export function FavoritesTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                 </button>
               </div>
             </div>
-          ))}
+            )
+          })}
         </div>
       )}
 

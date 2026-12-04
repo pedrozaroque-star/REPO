@@ -46,15 +46,12 @@
                 allowMkt = true; allowAna = true;
             } else if (raw && raw.charAt(0) === '{') {
                 var parsed = JSON.parse(raw);
-                if (gpc) {
+                if (parsed.doNotSell || gpc) {
                     allowMkt = false;
-                    allowAna = false;
-                } else if (parsed.doNotSell) {
-                    allowMkt = false;
-                    allowAna = parsed.analytics === true;
+                    allowAna = !!parsed.analytics;
                 } else {
-                    allowMkt = parsed.marketing === true;
-                    allowAna = parsed.analytics === true;
+                    allowMkt = !!parsed.marketing;
+                    allowAna = !!parsed.analytics;
                 }
             }
         } catch (e) {}
@@ -68,8 +65,9 @@
             'security_storage': 'granted',
             'wait_for_update': 500
         });
-        window.__tgLoadGTMIfConsented = function(ana, mkt) {
-            if (gpc || (!ana && !mkt) || window.__tgGtmLoaded) return;
+        window.__tgLoadGTMIfConsented = function(anaGranted, mktGranted) {
+            if (!anaGranted && !mktGranted) return;
+            if (window.__tgGtmLoaded) return;
             window.__tgGtmLoaded = true;
             (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
             new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
@@ -83,7 +81,7 @@
     })();
     </script>
 
-    <link rel="stylesheet" href="../../css/style.css?v=120">
+    <link rel="stylesheet" href="../../css/style.css?v=118">
     <link rel="stylesheet" href="../../css/compliance-a11y.css?v=36">
     <style>
         .page-content-wrapper {
@@ -344,7 +342,7 @@
 
 
 
-<p >There are Tacos Gavilan branches in<strong><em> </em></strong><a href="../../locations/la-central/"><strong><em>Los Angeles (Central &amp; Washington)</em></strong></a><strong><em>, </em></strong><a href="../../locations/la-broadway/"><strong><em>Los Angeles (Vernon &amp; Broadway)</em></strong></a><strong><em>, </em></strong><a href="../../locations/slauson/"><strong><em>Los Angeles (Slauson &amp; Broadway)</em></strong></a><strong><em>, </em></strong><a href="../../locations/huntington-park/"><strong><em>Huntington Park</em></strong></a><strong><em>, </em></strong><a href="../../locations/bell/"><strong><em>Bell</em></strong></a><strong><em>, </em></strong><a href="../../locations/hollywood/"><strong><em>Hollywood</em></strong></a><strong><em>, </em></strong><a href="../../locations/south-gate/"><strong><em>Southgate</em></strong></a><strong><em>, </em></strong><a href="../../locations/lynwood/"><strong><em>Lynwood</em></strong></a><strong><em>, </em></strong><a href="../../locations/downey/"><strong><em>Downey</em></strong></a><strong><em>, </em></strong><a href="../../locations/norwalk/"><strong><em>Norwalk</em></strong></a><strong><em>, </em></strong><a href="../../locations/la-puente/"><strong><em>La Puente</em></strong></a><strong><em>, </em></strong><a href="../../locations/west-covina/"><strong><em>West Covina</em></strong></a><strong><em>, </em></strong><a href="../../locations/azusa/"><strong><em>Azusa</em></strong></a><strong><em>, </em></strong><a href="../../locations/santa-ana/"><strong><em>Santa Ana</em></strong></a><strong><em>, </em></strong>and<strong><em> </em></strong><a href="../../locations/rialto/"><strong><em>Rialto</em></strong></a>&#8211; all with the options of also drive through and online pick-up order, making it easy, user friendly, with quality and fast food! </p>
+<p >There are Tacos Gavilan branches in<strong><em> </em></strong><a href="../../locations/la-central/"><strong><em>Los Angeles Central</em></strong></a><strong><em>, </em></strong><a href="../../locations/la-broadway/"><strong><em>Los Angeles Broadway</em></strong></a><strong><em>, </em></strong><a href="../../locations/slauson/"><strong><em>Los Angeles Slauson</em></strong></a><strong><em>, </em></strong><a href="../../locations/huntington-park/"><strong><em>Huntington Park</em></strong></a><strong><em>, </em></strong><a href="../../locations/bell/"><strong><em>Bell</em></strong></a><strong><em>, </em></strong><a href="../../locations/hollywood/"><strong><em>Hollywood</em></strong></a><strong><em>, </em></strong><a href="../../locations/south-gate/"><strong><em>Southgate</em></strong></a><strong><em>, </em></strong><a href="../../locations/lynwood/"><strong><em>Lynwood</em></strong></a><strong><em>, </em></strong><a href="../../locations/downey/"><strong><em>Downey</em></strong></a><strong><em>, </em></strong><a href="../../locations/norwalk/"><strong><em>Norwalk</em></strong></a><strong><em>, </em></strong><a href="../../locations/la-puente/"><strong><em>La Puente</em></strong></a><strong><em>, </em></strong><a href="../../locations/west-covina/"><strong><em>West Covina</em></strong></a><strong><em>, </em></strong><a href="../../locations/azusa/"><strong><em>Azusa</em></strong></a><strong><em>, </em></strong><a href="../../locations/santa-ana/"><strong><em>Santa Ana</em></strong></a><strong><em>, </em></strong>and<strong><em> </em></strong><a href="../../locations/rialto/"><strong><em>Rialto</em></strong></a>&#8211; all with the options of also drive through and online pick-up order, making it easy, user friendly, with quality and fast food! </p>
 
 
 
@@ -535,7 +533,7 @@
         </svg>
     </button>
 
-    <script src="../../js/main.js?v=121" defer></script>
+    <script src="../../js/main.js?v=120" defer></script>
     <script src="../../js/compliance-a11y.js?v=36" defer></script>
 </body>
 </html>

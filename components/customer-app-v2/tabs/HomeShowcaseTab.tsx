@@ -561,7 +561,12 @@ export function HomeShowcaseTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
               href={currentFiestaPlatterUrl}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={() => recordOrderHandoff(currentStore, fulfillmentMode)}
+              onClick={() =>
+                recordOrderHandoff(currentStore, fulfillmentMode, {
+                  provider: 'toast_online',
+                  overrideUrl: currentFiestaPlatterUrl,
+                })
+              }
               className="w-full py-2.5 rounded-xl bg-[#DA291C] hover:bg-[#b81d13] text-white text-xs font-black uppercase tracking-wider border border-[#FDC82F]/50 flex items-center justify-center gap-1.5 transition-colors"
             >
               <span>{t('mobile_legal.v2_home_catering_cta')}</span>

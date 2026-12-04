@@ -259,6 +259,7 @@ export interface OrderSessionRecord {
   address: string
   phone: string
   mode: FulfillmentMode
+  provider?: 'order_online' | 'toast_online'
   url: string
   openedAt: string
 }

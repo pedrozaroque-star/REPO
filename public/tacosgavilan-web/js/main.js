@@ -5,13 +5,11 @@
  * accessible dialog overlays (WCAG 2.2 AA compliant focus traps), and live serverless contact pipeline.
  *
  * @businessRules
- *   1. DoorDash Storefront (order.online synced to Toast POS) is the exclusive transactional ordering
- *      destination for Tacos Gavilan. Progressive-enhancement corporate CTAs open our branded 15-store
- *      Order Online selector modal (Pickup/Delivery toggle, GPS nearest sort, live America/Los_Angeles
- *      hours, canonical customer-facing LA cross-street names) linking via target="_blank" rel="noopener noreferrer"
- *      with ?hideModal=true&pickup=true or &delivery=true.
- *   2. Exactly 15 active Southern California locations (including Norwalk 1327857, Slauson 23989119,
- *      Los Angeles Vernon & Broadway 260769, Los Angeles Central & Washington 260847, West Covina 725035).
+ *   1. Toast POS (order.online) is the exclusive transactional ordering system for Tacos Gavilan.
+ *      All corporate CTAs (Header, Hero, Mobile Drawer, Sticky Bottom Bar, Footer) route to the
+ *      corporate selector: https://order.online/business/-137616.
+ *   2. Exactly 15 active Southern California locations. Slauson maps to Store ID 23989119, LA Broadway
+ *      to 260769, and West Covina to canonical 725035.
  *   3. Strict brand name: strictly "Tacos Gavilan" (zero "El Gavilan", zero emojis).
  *   4. Full bilingual support (EN/ES) persisted via safeStorage['tacosgavilan_lang'].
  *   5. Contact form routes asynchronously to Vercel Serverless /api/contact, guarded with
@@ -24,14 +22,12 @@
  *     (descending) applied automatically to #locations-grid, #locations-list, store <select> dropdowns,
  *     and gavilanLocations.
  *   - #contact-form -> POST /api/contact -> Supabase public.customer_feedback.
- *   - Google Maps API -> Interactive locator with dark/light/satellite themes, first-party `/api/geo` IP fallback, and 15-store fallback card.
+ *   - Google Maps API -> Interactive locator with dark/light/satellite themes and 15-store fallback card.
  *
  * @notes
  *   - Slauson / LA Broadway store ID collision resolved (Slauson assigned 23989119).
  *   - Automatic monthly store ordering (initLiveStoreRanking) syncs store card positions with the
  *     VENTAS monitoring module (6:00 AM America/Los_Angeles business day boundary).
- *   - Hardened in 2026-11 security pass: replaced third-party `geojs.io`/`ipapi.co` with first-party `/api/geo`,
- *     and guarded `legalDialogTriggers` and `storeCatalogBySlug` lookups with `Object.prototype.hasOwnProperty.call`.
  *   - Fixed translation text node replacement to prevent destroying child SVGs.
  *   - Enhanced keyboard accessibility (WCAG 2.2 AA) with roving tabindex and focus traps.
  *   - Protected storage access with safeStorage helper against Private Browsing exceptions.
@@ -59,7 +55,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const savedLang = safeStorage.getItem('tacosgavilan_lang');
     let currentLang = (savedLang === 'es' || savedLang === 'en') ? savedLang : 'en';
-    let syncOrderExperienceUI = null;
     const isDesktop = window.matchMedia('(pointer: fine)').matches;
 
     // Focus trap manager for WCAG 2.2 AA modal and drawer compliance
@@ -870,21 +865,21 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.f1':               'Serves 15 to 40 people with generous portions',
             'fiesta.f2':               'Choice of traditional meats, rice, beans & fresh salsas',
             'fiesta.f3':               'Warm handmade corn tortillas included with every order',
-            'fiesta.f4':               'Ready for pickup in under 1 hour at your nearest location',
+            'fiesta.f4':               'Ready for pickup or delivery in under 1 hour from your nearest location',
             'fiesta.btn':              'Explore Fiesta Platters',
             'fiesta.heroTitle':        'Our Famous <span>Fiesta Platter</span>',
-            'fiesta.heroLead':         'Authentic Mexican taquiza catering made simple! Same-day ordering is available for pickup at all 15 locations. Order as little as 1 hour in advance for group sizes from 15 to 40 people.',
+            'fiesta.heroLead':         'Authentic Mexican taquiza catering made simple! Same-day ordering is available for pickup or delivery at all 15 locations. Order as little as 1 hour in advance for group sizes from 15 to 40 people.',
             'fiesta.orderToastBtn':    'Order Online',
             'fiesta.packagesTitle':    'Catering Packages by Group Size',
             'fiesta.packagesSubtitle': 'Each package includes your choice of meats, Mexican rice, refried pinto beans, Agua Fresca, corn or flour tortillas, red & green salsas, condiments, and utensils.',
             'fiesta.pkg15Title':       '15 – 20 People',
-            'fiesta.pkg15Desc':        '6 lbs Meat · 3 lbs Rice & Beans · 3 Gallons Agua Fresca',
+            'fiesta.pkg15Desc':        '6 lbs Meat · Medium Rice & Beans · 3 Gallons Agua Fresca',
             'fiesta.pkg20Title':       '20 – 25 People',
-            'fiesta.pkg20Desc':        '7.5 lbs Meat · 4 lbs Rice & Beans · 4 Gallons Agua Fresca',
+            'fiesta.pkg20Desc':        '7.5 lbs Meat · 1/2 Tray Rice & Beans · 4 Gallons Agua Fresca',
             'fiesta.pkg25Title':       '25 – 30 People',
-            'fiesta.pkg25Desc':        '10 lbs Meat · 6 lbs Rice & Beans · 5 Gallons Agua Fresca',
+            'fiesta.pkg25Desc':        '10 lbs Meat · 3/4 Tray Rice & Beans · 5 Gallons Agua Fresca',
             'fiesta.pkg30Title':       '30 – 40 People',
-            'fiesta.pkg30Desc':        '12 lbs Meat · 10 lbs Rice & Beans · 6 Gallons Agua Fresca',
+            'fiesta.pkg30Desc':        '12 lbs Meat · Full Tray Rice & Beans · 6 Gallons Agua Fresca',
             'fiesta.orderBtn':         'Order Online',
             'fiesta.whatsIncludedTitle': 'What\'s Included in Every Fiesta Platter',
             'fiesta.incMeatsTitle':    'Meat of Choice (6 to 12 lbs)',
@@ -892,7 +887,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.incSidesTitle':    'Mexican Rice & Pinto Beans',
             'fiesta.incSidesDesc':     '3 to 10 lbs of seasoned Mexican rice and 3 to 10 lbs of slow-cooked refried pinto beans.',
             'fiesta.incTortillasTitle':'Corn or Flour Tortillas',
-            'fiesta.incTortillasDesc': '2 to 5 packs of Corn Tortillas (10 to 25 Dozen) or 5 to 12 packs of Flour Tortillas (5 to 12 Dozen).',
+            'fiesta.incTortillasDesc': '2 to 5 packs of Corn Tortillas (10 to 20 Dozen) or 5 to 12 packs of Flour Tortillas (5 to 10 Dozen).',
             'fiesta.incGarnishTitle':  'Salsas & Condiments',
             'fiesta.incGarnishDesc':   'Red & green salsa packets, chopped cilantro & onion packets, limes, and pickled carrots & jalapeños.',
             'fiesta.incUtensilsTitle': 'Plates, Forks, Spoons, Cups & Napkins',
@@ -901,13 +896,13 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.incChipsDesc':     '3 to 6 gallons of Agua Fresca of your choice: Jamaica, Horchata, Piña, or Tamarindo.',
             'fiesta.stepsH2': '5 Easy Steps to Order Your Taquiza',
             'fiesta.s1Title': 'Choose Store',
-            'fiesta.s1Desc': 'Select your nearest Tacos Gavilan location for pickup.',
+            'fiesta.s1Desc': 'Select your nearest Tacos Gavilan location for pickup or delivery.',
             'fiesta.s2Title': 'Group Size',
             'fiesta.s2Desc': 'Pick the package that matches your guest count (15 to 40+).',
             'fiesta.s3Title': 'Choose Meats',
             'fiesta.s3Desc': 'Select Carne Asada, Pollo (Chicken), or Al Pastor.',
-            'fiesta.s4Title': 'Pick Up',
-            'fiesta.s4Desc': 'Hot, freshly prepared food ready in as little as 1 hour.',
+            'fiesta.s4Title': 'Pickup or Delivery',
+            'fiesta.s4Desc': 'Hot, freshly prepared food ready for pickup or delivery in as little as 1 hour.',
             'fiesta.s5Title': '¡Disfruta!',
             'fiesta.s5Desc': 'Authentic street taco experience at your event!',
             'fiesta.incTag': 'EVERYTHING INCLUDED',
@@ -922,7 +917,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.boxDrinksH': 'Aguas Frescas & Utensils',
             'fiesta.boxDrinksP': '3 to 6 Gallons of Agua Fresca (Jamaica, Horchata, Piña, or Tamarindo) plus plates, forks, spoons, cups, and napkins.',
             'fiesta.exclusiveH3': 'Online Ordering Exclusively',
-            'fiesta.exclusiveP': 'To guarantee fast preparation and accurate scheduling, all catering and Fiesta Platter orders are placed exclusively through our official online ordering platform. Select your nearest restaurant, configure your party size, and schedule pickup directly.',
+            'fiesta.exclusiveP': 'To guarantee fast preparation and accurate scheduling, all catering and Fiesta Platter orders are placed exclusively through our official online ordering platform. Select your nearest restaurant, configure your party size, and schedule pickup or delivery directly.',
             'fiesta.contactBtn': 'Questions? Contact Us',
             'fiesta.stepsTitle':       'How to Order Your Fiesta Platter in 5 Easy Steps',
             'fiesta.step1Title':       'Choose Your Package Size',
@@ -930,11 +925,11 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.step2Title':       'Pick Your Meats & Fixings',
             'fiesta.step2Desc':        'Select your protein combinations and let us know your tortilla preferences.',
             'fiesta.step3Title':       'Select Your Nearest Store',
-            'fiesta.step3Desc':        'Pick from any of our 15 Southern California locations for fast pickup.',
+            'fiesta.step3Desc':        'Pick from any of our 15 Southern California locations for fast pickup or delivery.',
             'fiesta.step4Title':       'Place Order Online',
             'fiesta.step4Desc':        'Order directly online with as little as 1 hour advance notice.',
-            'fiesta.step5Title':       'Pickup Hot & Fresh',
-            'fiesta.step5Desc':        'Arrive at your chosen location, pick up your packaged trays, and enjoy the party!',
+            'fiesta.step5Title':       'Pickup or Delivery Hot & Fresh',
+            'fiesta.step5Desc':        'Pick up your packaged trays or receive them via delivery, hot and ready for the party!',
 
             // Locations (Homepage & Directory)
             'locations.tag':          '15 SOUTHERN CALIFORNIA RESTAURANTS',
@@ -949,21 +944,6 @@ document.addEventListener('DOMContentLoaded', () => {
             'locations.hoursBadge':   '15 Southern California Locations',
             'locations.hoursOpenDaily': 'Open Daily',
             'locations.searchPlaceholder': 'Search by city, address or zip...',
-            'order.pickup':           'Pickup',
-            'order.delivery':         'Delivery',
-            'order.modalKicker':      'TACOS GAVILAN · 15 LOCATIONS',
-            'order.modalTitle':       'Order Online',
-            'order.modalSubtitle':    'Choose Pickup or Delivery and select your restaurant.',
-            'order.searchPlaceholder': 'Search by city, cross streets, or ZIP...',
-            'order.nearestBtn':       'Nearest Location',
-            'order.locating':         'Locating...',
-            'order.orderPickup':      'Order Pickup',
-            'order.orderDelivery':    'Order Delivery',
-            'order.openUntil':        'Open until',
-            'order.opensAt':          'Opens at',
-            'order.opensTomorrowAt':  'Opens tomorrow at',
-            'order.noMatches':        'No locations match your search.',
-            'order.geoUnavailable':   'Location unavailable — select any restaurant below.',
 
             // Interactive Map
             'map.findMe':          'Find Me',
@@ -1111,7 +1091,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'privacy.title':        'Privacy Policy & California Notice at Collection (CCPA/CPRA)',
             'privacy.intro':        'Effective Date: October 16, 2026 · Last Updated: October 16, 2026 · Version: 2.1. Tacos Gavilan explains here what information this website collects, how it is protected, and how California residents can exercise their CCPA/CPRA privacy rights. Read the complete policy and Category Retention Table at /privacy/.',
             'privacy.h1':           '1. Information We Collect & Location Data',
-            'privacy.p1':           'Our hosting and database infrastructure (Vercel, Supabase) processes technical request data (IP address, browser User-Agent, timestamp, language/accessibility preferences, and—only when Analytics consent is granted—anonymous first-party session telemetry). If you click the optional "Near Me" store locator button, your browser calculates distance to our 15 locations locally without transmitting or storing GPS coordinates on our servers. Online food orders and payments are processed on order.online (operated by DoorDash, Inc., integrated with Toast POS); we never collect payment card numbers on this website.',
+            'privacy.p1':           'Our hosting and database infrastructure (Vercel, Supabase) processes technical request data (IP address, browser User-Agent, timestamp, language/accessibility preferences, and—only when Analytics consent is granted—anonymous first-party session telemetry). If you click the optional "Near Me" store locator button, your browser calculates distance to our 15 locations locally without transmitting or storing GPS coordinates on our servers. Regular online food orders and payments are processed on order.online (DoorDash Storefront, operated by DoorDash, Inc., integrated with Toast POS), and Fiesta Platter orders are processed on order.toasttab.com (Toast Online Ordering, operated by Toast, Inc.); we never collect payment card numbers on this website.',
             'privacy.formFieldsH':  '2. Contact, Catering, Employment & Privacy Requests (Notice at Collection)',
             'privacy.formFieldsP':  'When you submit our form, we collect your name, email, optional phone number, store preference, topic/request type, and message solely to respond to your inquiry or fulfill your CCPA request. We do not operate an automated marketing newsletter or resume upload portal on this site. Please do not submit sensitive personal information (SSN, payment cards, health data). See /privacy/#notice-at-collection.',
             'privacy.retentionH':   '3. Data Retention, Security Safeguards & Breach Notification',
@@ -1123,8 +1103,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
             'terms.title': 'Terms of Use & Ordering Disclosures',
             'terms.intro': 'Effective Date: October 16, 2026 · Last Updated: October 16, 2026 · Version: 2.1. By accessing or using https://tacosgavilan.com, operated by Tacos Gavilan across our 15 Southern California restaurant locations, you agree to these Terms of Use. Full Terms of Use available at /terms/.',
-            'terms.h1':    '1. Online Ordering (order.online / DoorDash & Toast POS), Pricing & Refunds',
-            'terms.p1':    'Online ordering links direct you to order.online (operated by DoorDash, Inc.) integrated with our Toast POS system. Payment processing and delivery dispatch are handled by DoorDash/Toast; food preparation is performed by the selected Tacos Gavilan restaurant. Prices, Fiesta Platter packages, and availability may vary by store and between in-store and delivery platforms. When a store is closed, ordering is disabled for that store. For order issues or refund requests, contact the fulfilling restaurant directly by telephone or via /contact/.',
+            'terms.h1':    '1. Online Ordering (order.online / DoorDash Storefront & order.toasttab.com / Toast Online), Pricing & Refunds',
+            'terms.p1':    'Regular online ordering links direct you to order.online (DoorDash Storefront, operated by DoorDash, Inc.) integrated with our Toast POS system, while Fiesta Platter orders direct you to order.toasttab.com (Toast Online Ordering, operated by Toast, Inc.). Payment processing and delivery dispatch are handled by the respective ordering platform; food preparation is performed by the selected Tacos Gavilan restaurant. Prices, Fiesta Platter packages, and availability may vary by store and between in-store and delivery platforms. When a store is closed, ordering is disabled for that store. For order issues or refund requests, contact the fulfilling restaurant directly by telephone or via /contact/.',
             'terms.h2':    '2. Food Allergen & Shared Kitchen Cross-Contact Notice',
             'terms.p2':    'Menu items and ingredients may change without notice. Food is prepared in shared commercial kitchens handling wheat/gluten, milk/dairy, eggs, soy, sesame, and meats. Because of shared cooking equipment and prep surfaces, Tacos Gavilan cannot guarantee that any menu item is 100% free of allergens. Guests with severe allergies must consult the restaurant before ordering.',
             'terms.h3':    '3. Intellectual Property, Disclaimers & Governing Law',
@@ -1312,21 +1292,21 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.f1':               'Para 15 a 40 personas con porciones muy generosas',
             'fiesta.f2':               'Elección de carnes tradicionales, arroz, frijoles y salsas',
             'fiesta.f3':               'Tortillas de maíz hechas a mano incluidas en cada orden',
-            'fiesta.f4':               'Lista para recoger en menos de 1 hora en tu sucursal más cercana',
+            'fiesta.f4':               'Lista para recoger o a domicilio en menos de 1 hora desde tu sucursal más cercana',
             'fiesta.btn':              'Ver Charolas para Fiestas',
             'fiesta.heroTitle':        'Nuestras Famosas <span>Charolas para Fiesta</span>',
-            'fiesta.heroLead':         '¡Auténtica taquiza mexicana fácil y rápida! Disponible para recoger el mismo día en nuestras 15 sucursales. Ordena con solo 1 hora de anticipación para grupos de 15 a 40 personas.',
+            'fiesta.heroLead':         '¡Auténtica taquiza mexicana fácil y rápida! Disponible el mismo día para recoger o a domicilio en nuestras 15 sucursales. Ordena con solo 1 hora de anticipación para grupos de 15 a 40 personas.',
             'fiesta.orderToastBtn':    'Ordenar en Línea',
             'fiesta.packagesTitle':    'Paquetes de Banquete por Tamaño de Grupo',
             'fiesta.packagesSubtitle': 'Cada paquete incluye tu elección de carnes, arroz mexicano, frijoles pintos refritos, Agua Fresca, tortillas de maíz o harina, salsas roja y verde, condimentos y utensilios.',
             'fiesta.pkg15Title':       '15 a 20 Personas',
-            'fiesta.pkg15Desc':        '6 lbs de Carne · 3 lbs de Arroz y Frijol · 3 Galones de Agua Fresca',
+            'fiesta.pkg15Desc':        '6 lbs de Carne · Arroz y Frijol Mediano · 3 Galones de Agua Fresca',
             'fiesta.pkg20Title':       '20 a 25 Personas',
-            'fiesta.pkg20Desc':        '7.5 lbs de Carne · 4 lbs de Arroz y Frijol · 4 Galones de Agua Fresca',
+            'fiesta.pkg20Desc':        '7.5 lbs de Carne · 1/2 Charola Arroz y Frijol · 4 Galones de Agua Fresca',
             'fiesta.pkg25Title':       '25 a 30 Personas',
-            'fiesta.pkg25Desc':        '10 lbs de Carne · 6 lbs de Arroz y Frijol · 5 Galones de Agua Fresca',
+            'fiesta.pkg25Desc':        '10 lbs de Carne · 3/4 Charola Arroz y Frijol · 5 Galones de Agua Fresca',
             'fiesta.pkg30Title':       '30 a 40 Personas',
-            'fiesta.pkg30Desc':        '12 lbs de Carne · 10 lbs de Arroz y Frijol · 6 Galones de Agua Fresca',
+            'fiesta.pkg30Desc':        '12 lbs de Carne · Charola Completa Arroz y Frijol · 6 Galones de Agua Fresca',
             'fiesta.orderBtn':         'Ordenar en Línea',
             'fiesta.whatsIncludedTitle': 'Qué Incluye Cada Charola Fiesta Platter',
             'fiesta.incMeatsTitle':    'Carne a Elegir (6 a 12 lbs)',
@@ -1334,7 +1314,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.incSidesTitle':    'Arroz Mexicano y Frijoles Pintos',
             'fiesta.incSidesDesc':     'De 3 a 10 lbs de arroz rojo mexicano sazonado y de 3 a 10 lbs de frijoles pintos refritos.',
             'fiesta.incTortillasTitle':'Tortillas de Maíz o Harina',
-            'fiesta.incTortillasDesc': 'De 2 a 5 paquetes de tortilla de maíz (10 a 25 docenas) o de 5 a 12 paquetes de harina (5 a 12 docenas).',
+            'fiesta.incTortillasDesc': 'De 2 a 5 paquetes de tortilla de maíz (10 a 20 docenas) o de 5 a 12 paquetes de harina (5 a 10 docenas).',
             'fiesta.incGarnishTitle':  'Salsas y Condimentos',
             'fiesta.incGarnishDesc':   'Sobres de salsa roja y verde, bolsitas de cebolla con cilantro fresco, limones y zanahorias con jalapeños.',
             'fiesta.incUtensilsTitle': 'Platos, Tenedores, Cucharas, Vasos y Servilletas',
@@ -1343,13 +1323,13 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.incChipsDesc':     'De 3 a 6 galones de Agua Fresca a elegir: Jamaica, Horchata, Piña o Tamarindo.',
             'fiesta.stepsH2': '5 Pasos Sencillos para Ordenar tu Taquiza',
             'fiesta.s1Title': 'Elige Sucursal',
-            'fiesta.s1Desc': 'Selecciona tu sucursal más cercana para recoger.',
+            'fiesta.s1Desc': 'Selecciona tu sucursal de Tacos Gavilan más cercana para recoger o a domicilio.',
             'fiesta.s2Title': 'Tamaño de Grupo',
             'fiesta.s2Desc': 'Elige el paquete según tu número de invitados (15 a 40+ personas).',
             'fiesta.s3Title': 'Elige tus Carnes',
             'fiesta.s3Desc': 'Elige Carne Asada, Pollo o Al Pastor.',
-            'fiesta.s4Title': 'Recoge en Tienda',
-            'fiesta.s4Desc': 'Comida caliente y recién hecha lista en tan solo 1 hora.',
+            'fiesta.s4Title': 'Recoge o a Domicilio',
+            'fiesta.s4Desc': 'Comida caliente y recién hecha lista para recoger o a domicilio en tan solo 1 hora.',
             'fiesta.s5Title': '¡Disfruta!',
             'fiesta.s5Desc': '¡Auténtica experiencia taquera en tu evento!',
             'fiesta.incTag': 'TODO INCLUIDO',
@@ -1364,7 +1344,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.boxDrinksH': 'Aguas Frescas y Utensilios',
             'fiesta.boxDrinksP': 'De 3 a 6 galones de Agua Fresca (Jamaica, Horchata, Piña o Tamarindo), además de platos, tenedores, cucharas, vasos y servilletas.',
             'fiesta.exclusiveH3': 'Pedidos Exclusivamente en Línea',
-            'fiesta.exclusiveP': 'Para garantizar una preparación rápida y puntualidad exacta, todos los pedidos de banquetes y Fiesta Platters se realizan exclusivamente a través de nuestra plataforma oficial de pedidos en línea. Selecciona tu sucursal más cercana, configura el tamaño de tu paquete y programa tu recolección directamente.',
+            'fiesta.exclusiveP': 'Para garantizar una preparación rápida y puntualidad exacta, todos los pedidos de banquetes y Fiesta Platters se realizan exclusivamente a través de nuestra plataforma oficial de pedidos en línea. Selecciona tu sucursal más cercana, configura el tamaño de tu paquete y programa tu pedido para recoger o a domicilio directamente.',
             'fiesta.contactBtn': '¿Preguntas? Contáctanos',
             'fiesta.stepsTitle':       'Cómo Ordenar tu Charola en 5 Pasos Sencillos',
             'fiesta.step1Title':       'Elige el Tamaño del Paquete',
@@ -1372,11 +1352,11 @@ document.addEventListener('DOMContentLoaded', () => {
             'fiesta.step2Title':       'Elige tus Carnes y Complementos',
             'fiesta.step2Desc':        'Selecciona tus combinaciones de carne y especifica tus preferencias de tortilla.',
             'fiesta.step3Title':       'Selecciona tu Sucursal Más Cercana',
-            'fiesta.step3Desc':        'Elige cualquiera de nuestras 15 sucursales del Sur de California para recoger rápidamente.',
+            'fiesta.step3Desc':        'Elige cualquiera de nuestras 15 sucursales del Sur de California para recoger o a domicilio.',
             'fiesta.step4Title':       'Realiza tu Pedido en Línea',
             'fiesta.step4Desc':        'Ordena directamente en línea con tan solo 1 hora de anticipación.',
-            'fiesta.step5Title':       'Recoge Caliente y Fresco',
-            'fiesta.step5Desc':        'Llega a tu sucursal seleccionada, recoge tus charolas empaquetadas ¡y a disfrutar la fiesta!',
+            'fiesta.step5Title':       'Recoge o Recibe Caliente y Fresco',
+            'fiesta.step5Desc':        'Recoge tus charolas empaquetadas o recíbelas a domicilio, ¡calientes y listas para disfrutar la fiesta!',
 
             // Ubicaciones
             'locations.tag':          '15 RESTAURANTES EN EL SUR DE CALIFORNIA',
@@ -1391,21 +1371,6 @@ document.addEventListener('DOMContentLoaded', () => {
             'locations.hoursBadge':   '15 Sucursales en el Sur de California',
             'locations.hoursOpenDaily': 'Abierto Diario',
             'locations.searchPlaceholder': 'Buscar por ciudad, dirección o código postal...',
-            'order.pickup':           'Para Recoger',
-            'order.delivery':         'A Domicilio',
-            'order.modalKicker':      'TACOS GAVILAN · 15 SUCURSALES',
-            'order.modalTitle':       'Ordenar en Línea',
-            'order.modalSubtitle':    'Elige Para Recoger o A Domicilio y selecciona tu sucursal.',
-            'order.searchPlaceholder': 'Buscar por ciudad, entrecalles o código postal...',
-            'order.nearestBtn':       'Sucursal Más Cercana',
-            'order.locating':         'Ubicando...',
-            'order.orderPickup':      'Ordenar Pickup',
-            'order.orderDelivery':    'Ordenar Delivery',
-            'order.openUntil':        'Abierto hasta',
-            'order.opensAt':          'Abre a las',
-            'order.opensTomorrowAt':  'Abre mañana a las',
-            'order.noMatches':        'No encontramos sucursales con esa búsqueda.',
-            'order.geoUnavailable':   'Ubicación no disponible — elige cualquier sucursal abajo.',
 
             // Mapa Interactivo
             'map.findMe':          'Ubicarme',
@@ -1553,7 +1518,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'privacy.title':        'Política de Privacidad y Aviso de Recopilación de California (CCPA/CPRA)',
             'privacy.intro':        'Fecha de Entrada en Vigor: 16 de octubre de 2026 · Última Actualización: 16 de octubre de 2026 · Versión: 2.1. Tacos Gavilan explica aquí qué información recopila este sitio web, cómo se protege y cómo los residentes de California pueden ejercer sus derechos CCPA/CPRA. Consulte la política completa y la Tabla de Retención en /privacy/.',
             'privacy.h1':           '1. Información que Recopilamos y Datos de Ubicación',
-            'privacy.p1':           'Nuestra infraestructura de alojamiento y base de datos (Vercel, Supabase) procesa datos técnicos de solicitudes (dirección IP, navegador User-Agent, fecha/hora, preferencias de idioma/accesibilidad y—únicamente con consentimiento de Analítica—telemetría anónima de sesión propia). Si utiliza el botón opcional "Cerca de Mí" en las sucursales, su navegador calcula la distancia hacia nuestras 15 sucursales localmente sin transmitir ni almacenar coordenadas GPS en nuestros servidores. Los pedidos de comida y pagos en línea se procesan en order.online (operado por DoorDash, Inc., integrado con Toast POS); nunca recopilamos números de tarjetas de pago en este sitio.',
+            'privacy.p1':           'Nuestra infraestructura de alojamiento y base de datos (Vercel, Supabase) procesa datos técnicos de solicitudes (dirección IP, navegador User-Agent, fecha/hora, preferencias de idioma/accesibilidad y—únicamente con consentimiento de Analítica—telemetría anónima de sesión propia). Si utiliza el botón opcional "Cerca de Mí" en las sucursales, su navegador calcula la distancia hacia nuestras 15 sucursales localmente sin transmitir ni almacenar coordenadas GPS en nuestros servidores. Los pedidos regulares de comida y pagos en línea se procesan en order.online (DoorDash Storefront, operado por DoorDash, Inc., integrado con Toast POS), y los pedidos de Fiesta Platter se procesan en order.toasttab.com (Toast Online Ordering, operado por Toast, Inc.); nunca recopilamos números de tarjetas de pago en este sitio.',
             'privacy.formFieldsH':  '2. Contacto, Banquetes, Empleo y Solicitudes de Privacidad (Notice at Collection)',
             'privacy.formFieldsP':  'Al enviar nuestro formulario, recopilamos su nombre, correo electrónico, teléfono opcional, sucursal seleccionada, motivo/tipo de solicitud y mensaje únicamente para responder su consulta o procesar su solicitud CCPA. No operamos un boletín automatizado de marketing ni un portal de carga de currículums en este sitio. Por favor no envíe información personal sensible (Seguro Social, tarjetas de pago, datos médicos). Consulte /privacy/#notice-at-collection.',
             'privacy.retentionH':   '3. Retención de Datos, Salvaguardas de Seguridad y Notificación de Incidentes',
@@ -1565,8 +1530,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
             'terms.title': 'Términos de Uso y Avisos de Pedidos',
             'terms.intro': 'Fecha de Entrada en Vigor: 16 de octubre de 2026 · Última Actualización: 16 de octubre de 2026 · Versión: 2.1. Al acceder o utilizar https://tacosgavilan.com, operado por Tacos Gavilan en nuestras 15 sucursales del sur de California, usted acepta estos Términos de Uso. Consulte los Términos de Uso completos en /terms/.',
-            'terms.h1':    '1. Pedidos en Línea (order.online / DoorDash y Toast POS), Precios y Reembolsos',
-            'terms.p1':    'Los enlaces de pedidos en línea dirigen a order.online (operado por DoorDash, Inc.) integrado con nuestro sistema Toast POS. El procesamiento del pago y el despacho de entrega son gestionados por DoorDash/Toast; la preparación de alimentos la realiza la sucursal de Tacos Gavilan seleccionada. Los precios, paquetes Fiesta Platter y disponibilidad pueden variar por sucursal y entre restaurante y plataformas de entrega. Cuando una sucursal está cerrada, los pedidos se deshabilitan para esa tienda. Para problemas con pedidos o reembolsos, comuníquese por teléfono con el restaurante correspondiente o mediante /contact/.',
+            'terms.h1':    '1. Pedidos en Línea (order.online / DoorDash Storefront y order.toasttab.com / Toast Online), Precios y Reembolsos',
+            'terms.p1':    'Los enlaces de pedidos regulares en línea dirigen a order.online (DoorDash Storefront, operado por DoorDash, Inc.) integrado con nuestro sistema Toast POS, mientras que los pedidos de Fiesta Platter dirigen a order.toasttab.com (Toast Online Ordering, operado por Toast, Inc.). El procesamiento del pago y el despacho de entrega son gestionados por la plataforma de pedidos correspondiente; la preparación de alimentos la realiza la sucursal de Tacos Gavilan seleccionada. Los precios, paquetes Fiesta Platter y disponibilidad pueden variar por sucursal y entre restaurante y plataformas de entrega. Cuando una sucursal está cerrada, los pedidos se deshabilitan para esa tienda. Para problemas con pedidos o reembolsos, comuníquese por teléfono con el restaurante correspondiente o mediante /contact/.',
             'terms.h2':    '2. Aviso sobre Alérgenos Alimentarios y Contacto Cruzado en Cocina Compartida',
             'terms.p2':    'Los platillos e ingredientes pueden cambiar sin previo aviso. Los alimentos se preparan en cocinas comerciales compartidas que manejan trigo/gluten, leche/lácteos, huevo, soya, ajonjolí y carnes. Debido al uso de equipos y superficies compartidas, Tacos Gavilan no puede garantizar que ningún platillo esté 100% libre de alérgenos. Los clientes con alergias severas deben consultar al restaurante antes de ordenar.',
             'terms.h3':    '3. Propiedad Intelectual, Exención de Garantías y Ley Aplicable',
@@ -1669,11 +1634,6 @@ document.addEventListener('DOMContentLoaded', () => {
             renderMapFallback();
         }
 
-        // Live sync branded order controls, live Open/Closed badges, and Order Online modal
-        if (typeof syncOrderExperienceUI === 'function') {
-            syncOrderExperienceUI();
-        }
-
         // Live update holiday banner & per-store holiday schedule rows
         if (window.__tgHolidayEngine && typeof window.__tgHolidayEngine.syncUI === 'function') {
             window.__tgHolidayEngine.syncUI();
@@ -1753,7 +1713,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(213) 742-6677',
                 lat: 34.023884,
                 lng: -118.250561,
-                order: 'https://order.online/store/tacos-gavilan-los-angeles-260847'
+                order: 'https://order.online/store/tacos-gavilan-los-angeles-260847',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-la-central-1900-s-central-ave'
             },
             {
                 id: '80a1ec95-bc73-402e-8884-e5abbe9343e6',
@@ -1766,7 +1727,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(424) 785-5535',
                 lat: 33.930001,
                 lng: -118.21232,
-                order: 'https://order.online/store/tacos-gavilan-lynwood-727877'
+                order: 'https://order.online/store/tacos-gavilan-lynwood-727877',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-lynwood-3220-e-imperial-hwy'
             },
             {
                 id: '475bc112-187d-4b9c-884d-1f6a041698ce',
@@ -1779,7 +1741,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(323) 233-2302',
                 lat: 34.004005,
                 lng: -118.278106,
-                order: 'https://order.online/store/tacos-gavilan-los-angeles-260769'
+                order: 'https://order.online/store/tacos-gavilan-los-angeles-260769',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-la-broadway-4380-s-broadway-ave'
             },
             {
                 id: '42ed15a6-106b-466a-9076-1e8f72451f6b',
@@ -1792,7 +1755,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(562) 651-0045',
                 lat: 33.90181,
                 lng: -118.100403,
-                order: 'https://order.online/store/tacos-gavilan-norwalk-1327857'
+                order: 'https://order.online/store/tacos-gavilan-norwalk-1327857',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-norwalk-10968-rosecrans-ave'
             },
             {
                 id: '9625621e-1b5e-48d7-87ae-7094fab5a4fd',
@@ -1805,7 +1769,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(323) 615-0084',
                 lat: 33.98894,
                 lng: -118.278609,
-                order: 'https://order.online/store/tacos-gavilan-slauson-broadway-23989119'
+                order: 'https://order.online/store/tacos-gavilan-slauson-broadway-23989119',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-slauson-5833-s-broadway'
             },
             {
                 id: '5f4a006e-9a6e-4bcf-b5bd-7f5e9d801a02',
@@ -1818,7 +1783,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(626) 917-2662',
                 lat: 34.070966,
                 lng: -117.90815,
-                order: 'https://order.online/store/tacos-gavilan-west-covina-725035'
+                order: 'https://order.online/store/tacos-gavilan-west-covina-725035',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-west-covina'
             },
             {
                 id: 'acf15327-54c8-4da4-8d0d-3ac0544dc422',
@@ -1831,7 +1797,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(909) 562-0430',
                 lat: 34.1211,
                 lng: -117.370048,
-                order: 'https://order.online/store/tacos-gavilan-rialto-841931'
+                order: 'https://order.online/store/tacos-gavilan-rialto-841931',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-rialto-115-e-baseline-road'
             },
             {
                 id: '95866cfc-eeb8-4af9-9586-f78931e1ea04',
@@ -1844,7 +1811,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(562) 806-1200',
                 lat: 33.948795,
                 lng: -118.164767,
-                order: 'https://order.online/store/tacos-gavilan-south-gate-846517'
+                order: 'https://order.online/store/tacos-gavilan-south-gate-846517',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-south-gate-5800-firestone-blvd'
             },
             {
                 id: 'b7f63b01-f089-4ad7-a346-afdb1803dc1a',
@@ -1857,7 +1825,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(562) 927-7486',
                 lat: 33.953703,
                 lng: -118.130299,
-                order: 'https://order.online/store/tacos-gavilan-downey-302620'
+                order: 'https://order.online/store/tacos-gavilan-downey-302620',
+                toastOnline: 'https://order.toasttab.com/online/tegdowney'
             },
             {
                 id: '5fbb58f5-283c-4ea4-9415-04100ee6978b',
@@ -1870,7 +1839,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(323) 963-7993',
                 lat: 34.097757,
                 lng: -118.34389,
-                order: 'https://order.online/store/tacos-gavilan-los-angeles-551916'
+                order: 'https://order.online/store/tacos-gavilan-los-angeles-551916',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-hollywood-7070-sunset-blvd'
             },
             {
                 id: '3c2d8251-c43c-43b8-8306-387e0a4ed7c2',
@@ -1883,7 +1853,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(714) 480-0713',
                 lat: 33.759621,
                 lng: -117.852252,
-                order: 'https://order.online/store/tacos-gavilan-santa-ana-724574'
+                order: 'https://order.online/store/tacos-gavilan-santa-ana-724574',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-santa-ana-1258-e-17th-st'
             },
             {
                 id: '47256ade-2cd4-4073-9632-84567ad9e2c8',
@@ -1896,7 +1867,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(323) 581-7309',
                 lat: 33.975055,
                 lng: -118.229235,
-                order: 'https://order.online/store/tacos-gavilan-huntington-park-260849'
+                order: 'https://order.online/store/tacos-gavilan-huntington-park-260849',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-huntington-park-2425-e-florence'
             },
             {
                 id: '3a803939-eb13-4def-a1a4-462df8e90623',
@@ -1909,7 +1881,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(626) 336-3000',
                 lat: 34.053251,
                 lng: -118.001777,
-                order: 'https://order.online/store/tacos-gavilan-la-puente-963464'
+                order: 'https://order.online/store/tacos-gavilan-la-puente-963464',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-la-puente-13009-valley-blvd'
             },
             {
                 id: 'e0345b1f-d6d6-40b2-bd06-5f9f4fd944e8',
@@ -1922,7 +1895,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(626) 969-1011',
                 lat: 34.107074,
                 lng: -117.908194,
-                order: 'https://order.online/store/tacos-gavilan-azusa-718169'
+                order: 'https://order.online/store/tacos-gavilan-azusa-718169',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-azusa-887-s-azusa'
             },
             {
                 id: 'a83901db-2431-4283-834e-9502a2ba4b3b',
@@ -1935,283 +1909,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 phone: '(323) 771-1722',
                 lat: 33.970395,
                 lng: -118.188871,
-                order: 'https://order.online/store/tacos-gavilan-bell-260912'
+                order: 'https://order.online/store/tacos-gavilan-bell-260912',
+                toastOnline: 'https://order.toasttab.com/online/tacos-el-gavilan-bell-4406-e-florence-ave'
             }
     ];
-
-    /* ==========================================================
-       12a. CANONICAL ORDERING ENGINE (URLs, LA CROSS-STREETS, LIVE HOURS & FULFILLMENT)
-       ========================================================== */
-    const ORDER_MODE_STORAGE_KEY = 'tacosgavilan_order_mode';
-    const savedOrderMode = safeStorage.getItem(ORDER_MODE_STORAGE_KEY);
-    let currentOrderMode = (savedOrderMode === 'delivery' || savedOrderMode === 'pickup') ? savedOrderMode : 'pickup';
-    let userSortedByDistance = false;
-    let lastUserCoords = null;
-
-    const STORE_CUSTOMER_NAMES_MAP = {
-        'la-central':      { cityEn: 'Los Angeles',     cityEs: 'Los Ángeles',     crossEn: 'Central & Washington',    crossEs: 'Central y Washington',    isLA: true },
-        'lynwood':         { cityEn: 'Lynwood',         cityEs: 'Lynwood',         crossEn: 'Imperial & Long Beach',   crossEs: 'Imperial y Long Beach',   isLA: false },
-        'la-broadway':     { cityEn: 'Los Angeles',     cityEs: 'Los Ángeles',     crossEn: 'Vernon & Broadway',       crossEs: 'Vernon y Broadway',       isLA: true },
-        'norwalk':         { cityEn: 'Norwalk',         cityEs: 'Norwalk',         crossEn: 'Rosecrans & Studebaker',  crossEs: 'Rosecrans y Studebaker',  isLA: false },
-        'slauson':         { cityEn: 'Los Angeles',     cityEs: 'Los Ángeles',     crossEn: 'Slauson & Broadway',      crossEs: 'Slauson y Broadway',      isLA: true },
-        'west-covina':     { cityEn: 'West Covina',     cityEs: 'West Covina',     crossEn: '10 FWY & Azusa',          crossEs: '10 Freeway y Azusa',      isLA: false },
-        'rialto':          { cityEn: 'Rialto',          cityEs: 'Rialto',          crossEn: 'Baseline & Riverside',    crossEs: 'Baseline y Riverside',    isLA: false },
-        'south-gate':      { cityEn: 'South Gate',      cityEs: 'South Gate',      crossEn: 'Firestone & Garfield',    crossEs: 'Firestone y Garfield',    isLA: false },
-        'downey':          { cityEn: 'Downey',          cityEs: 'Downey',          crossEn: 'Florence & Paramount',    crossEs: 'Florence y Paramount',    isLA: false },
-        'hollywood':       { cityEn: 'Hollywood',       cityEs: 'Hollywood',       crossEn: 'Sunset & La Brea',        crossEs: 'Sunset y La Brea',        isLA: false },
-        'santa-ana':       { cityEn: 'Santa Ana',       cityEs: 'Santa Ana',       crossEn: '17th & Grand',            crossEs: '17th y Grand',            isLA: false },
-        'huntington-park': { cityEn: 'Huntington Park', cityEs: 'Huntington Park', crossEn: 'Florence & Santa Fe',     crossEs: 'Florence y Santa Fe',     isLA: false },
-        'la-puente':       { cityEn: 'La Puente',       cityEs: 'La Puente',       crossEn: '605 FWY & Valley',        crossEs: '605 Freeway y Valley',    isLA: false },
-        'azusa':           { cityEn: 'Azusa',           cityEs: 'Azusa',           crossEn: 'Azusa & Arrow',           crossEs: 'Azusa y Arrow',           isLA: false },
-        'bell':            { cityEn: 'Bell',            cityEs: 'Bell',            crossEn: 'Florence & Atlantic',     crossEs: 'Florence y Atlantic',     isLA: false }
-    };
-
-    // Weekly hours (0=Sun .. 6=Sat) in America/Los_Angeles; closeHour > 24 = next-day AM closing
-    const STORE_WEEKLY_SCHEDULES = {
-        'la-central':      { 0:[8,26], 1:[8,26], 2:[8,26], 3:[8,26], 4:[8,27], 5:[8,28], 6:[8,28] },
-        'lynwood':         { 0:[10,25],1:[10,25],2:[10,25],3:[10,25],4:[10,26],5:[10,27],6:[10,27] },
-        'la-broadway':     { 0:[8,26], 1:[8,25], 2:[8,25], 3:[8,25], 4:[8,26], 5:[8,28], 6:[8,28] },
-        'norwalk':         { 0:[10,25],1:[10,25],2:[10,25],3:[10,25],4:[10,25],5:[10,27],6:[10,27] },
-        'slauson':         { 0:[10,25],1:[10,25],2:[10,25],3:[10,25],4:[10,25],5:[10,27],6:[10,27] },
-        'west-covina':     { 0:[10,25],1:[10,25],2:[10,25],3:[10,25],4:[10,25],5:[10,27],6:[10,27] },
-        'rialto':          { 0:[10,24],1:[10,24],2:[10,24],3:[10,24],4:[10,24],5:[10,26],6:[10,26] },
-        'south-gate':      { 0:[10,24],1:[10,24],2:[10,24],3:[10,24],4:[10,24],5:[10,27],6:[10,27] },
-        'downey':          { 0:[10,24],1:[10,24],2:[10,24],3:[10,24],4:[10,25],5:[10,27],6:[10,27] },
-        'hollywood':       { 0:[9,24], 1:[9,24], 2:[9,24], 3:[9,24], 4:[9,24], 5:[9,27], 6:[9,27] },
-        'santa-ana':       { 0:[10,24],1:[10,24],2:[10,24],3:[10,24],4:[10,24],5:[10,26],6:[10,26] },
-        'huntington-park': { 0:[10,24],1:[10,24],2:[10,24],3:[10,24],4:[10,25],5:[10,27],6:[10,27] },
-        'la-puente':       { 0:[10,24],1:[10,24],2:[10,24],3:[10,24],4:[10,24],5:[10,26],6:[10,26] },
-        'azusa':           { 0:[10,23],1:[10,23],2:[10,23],3:[10,23],4:[10,23],5:[10,24],6:[10,24] },
-        'bell':            { 0:[10,24],1:[10,24],2:[10,24],3:[10,24],4:[10,24],5:[10,26],6:[10,26] }
-    };
-
-    const haversineMiles = (lat1, lon1, lat2, lon2) => {
-        const R = 3958.8;
-        const dLat = (lat2 - lat1) * Math.PI / 180;
-        const dLon = (lon2 - lon1) * Math.PI / 180;
-        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-            Math.sin(dLon / 2) * Math.sin(dLon / 2);
-        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    };
-
-    const buildStorefrontOrderUrl = (baseUrl, mode = currentOrderMode) => {
-        const raw = String(baseUrl || '').split('?')[0].replace(/\/+$/, '');
-        if (!raw) return 'https://order.online/business/-137616';
-        const param = mode === 'delivery' ? 'delivery=true' : 'pickup=true';
-        return raw + '/?hideModal=true&' + param;
-    };
-
-    const getLocalizedStoreParts = (locOrSlug, lang = currentLang) => {
-        const slug = typeof locOrSlug === 'string' ? locOrSlug : (locOrSlug && locOrSlug.slug);
-        const isEs = lang === 'es';
-        const mapped = (slug && Object.prototype.hasOwnProperty.call(STORE_CUSTOMER_NAMES_MAP, slug))
-            ? STORE_CUSTOMER_NAMES_MAP[slug]
-            : null;
-        if (mapped) {
-            const city = isEs ? mapped.cityEs : mapped.cityEn;
-            const cross = isEs ? mapped.crossEs : mapped.crossEn;
-            const full = mapped.isLA ? (city + ' (' + cross + ')') : (city + ' · ' + cross);
-            return { city, cross, full, isLA: mapped.isLA };
-        }
-        const city = (locOrSlug && (locOrSlug.city || locOrSlug.name)) || '';
-        const cross = (locOrSlug && locOrSlug.crossStreets) || '';
-        return { city, cross, full: cross ? (city + ' (' + cross + ')') : city, isLA: false };
-    };
-
-    const formatHour12 = (hour24) => {
-        const h = ((hour24 % 24) + 24) % 24;
-        if (h === 0) return '12:00 AM';
-        if (h === 12) return '12:00 PM';
-        if (h < 12) return h + ':00 AM';
-        return (h - 12) + ':00 PM';
-    };
-
-    // Multi-year 7 Official Tacos Gavilan Store Holidays (exact parity with lib/holidays.ts)
-    const getOfficialHolidayRuleForDate = (dateStr) => {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
-        const year = Number(dateStr.slice(0, 4));
-        if (!Number.isInteger(year) || year < 2020 || year > 2100) return null;
-        // Meeus/Jones/Butcher Gregorian Easter -> Good Friday (-2 days)
-        const a = year % 19;
-        const b = Math.floor(year / 100);
-        const c = year % 100;
-        const d = Math.floor(b / 4);
-        const e = b % 4;
-        const f = Math.floor((b + 8) / 25);
-        const g = Math.floor((b - f + 1) / 3);
-        const h = (19 * a + b - d - g + 15) % 30;
-        const i = Math.floor(c / 4);
-        const k = c % 4;
-        const l = (32 + 2 * e + 2 * i - h - k) % 7;
-        const m = Math.floor((a + 11 * h + 22 * l) / 451);
-        const easterMonth = Math.floor((h + l - 7 * m + 114) / 31);
-        const easterDay = ((h + l - 7 * m + 114) % 31) + 1;
-        const gfUtc = new Date(Date.UTC(year, easterMonth - 1, easterDay - 2, 12, 0, 0));
-        const goodFriday = gfUtc.toISOString().slice(0, 10);
-        // 4th Thursday of November (Thanksgiving) + Day After (Black Friday)
-        const nov1Dow = new Date(Date.UTC(year, 10, 1, 12, 0, 0)).getUTCDay();
-        const fourthThuDay = 1 + ((4 - nov1Dow + 7) % 7) + 21;
-        const thanksgiving = new Date(Date.UTC(year, 10, fourthThuDay, 12, 0, 0)).toISOString().slice(0, 10);
-        const blackFriday = new Date(Date.UTC(year, 10, fourthThuDay + 1, 12, 0, 0)).toISOString().slice(0, 10);
-
-        if (dateStr === year + '-01-01') return { key: 'new_years_day', isClosed: false, openHour: 11, closeHour: null, nameEn: "New Year's Day", nameEs: 'Año Nuevo' };
-        if (dateStr === goodFriday) return { key: 'good_friday', isClosed: true, openHour: null, closeHour: null, nameEn: 'Good Friday', nameEs: 'Viernes Santo' };
-        if (dateStr === thanksgiving) return { key: 'thanksgiving', isClosed: false, openHour: null, closeHour: 16, nameEn: 'Thanksgiving', nameEs: 'Día de Acción de Gracias' };
-        if (dateStr === blackFriday) return { key: 'day_after_thanksgiving', isClosed: false, openHour: 11, closeHour: null, nameEn: 'Black Friday', nameEs: 'Horario Especial' };
-        if (dateStr === year + '-12-24') return { key: 'christmas_eve', isClosed: false, openHour: null, closeHour: 16, nameEn: 'Christmas Eve', nameEs: 'Nochebuena' };
-        if (dateStr === year + '-12-25') return { key: 'christmas_day', isClosed: true, openHour: null, closeHour: null, nameEn: 'Christmas Day', nameEs: 'Navidad' };
-        if (dateStr === year + '-12-31') return { key: 'new_years_eve', isClosed: false, openHour: null, closeHour: 16, nameEn: "New Year's Eve", nameEs: 'Fin de Año' };
-        return null;
-    };
-
-    const shiftDateStrUTC = (dateStr, deltaDays) => {
-        const segs = dateStr.split('-').map(Number);
-        return new Date(Date.UTC(segs[0], segs[1] - 1, segs[2] + deltaDays, 12, 0, 0)).toISOString().slice(0, 10);
-    };
-
-    const resolveEffectiveDayWindowLA = (regWin, dateStr) => {
-        const rule = getOfficialHolidayRuleForDate(dateStr);
-        if (!rule) {
-            return { isClosedAllDay: false, openHour: regWin[0], closeHour: regWin[1], isEarlyClose: false, isLateOpen: false, rule: null };
-        }
-        if (rule.isClosed) {
-            return { isClosedAllDay: true, openHour: 0, closeHour: 0, isEarlyClose: false, isLateOpen: false, rule };
-        }
-        const openHour = rule.openHour != null ? rule.openHour : regWin[0];
-        const closeHour = rule.closeHour != null ? rule.closeHour : regWin[1];
-        return {
-            isClosedAllDay: false,
-            openHour,
-            closeHour,
-            isEarlyClose: rule.closeHour != null && closeHour < regWin[1],
-            isLateOpen: rule.openHour != null && openHour > regWin[0],
-            rule
-        };
-    };
-
-    const getStoreLiveStatusLA = (slug, lang = currentLang, nowDate = new Date()) => {
-        const sched = (slug && Object.prototype.hasOwnProperty.call(STORE_WEEKLY_SCHEDULES, slug))
-            ? STORE_WEEKLY_SCHEDULES[slug]
-            : null;
-        if (!sched) return null;
-
-        const isEs = lang === 'es';
-        const weekdayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-        const parts = new Intl.DateTimeFormat('en-US', {
-            timeZone: 'America/Los_Angeles',
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            weekday: 'short',
-            hour: 'numeric',
-            minute: 'numeric',
-            hour12: false
-        }).formatToParts(nowDate);
-
-        const yearStr = parts.find(p => p.type === 'year')?.value || '2026';
-        const monthStr = parts.find(p => p.type === 'month')?.value || '01';
-        const dayStr = parts.find(p => p.type === 'day')?.value || '01';
-        const wdStr = parts.find(p => p.type === 'weekday')?.value || 'Mon';
-        const rawHour = Number(parts.find(p => p.type === 'hour')?.value ?? '12');
-        const minute = Number(parts.find(p => p.type === 'minute')?.value ?? '0');
-        const hour = rawHour === 24 ? 0 : rawHour;
-        const dayIdx = Object.prototype.hasOwnProperty.call(weekdayMap, wdStr) ? weekdayMap[wdStr] : 1;
-        const prevIdx = (dayIdx + 6) % 7;
-        const nextIdx = (dayIdx + 1) % 7;
-        const nowMins = hour * 60 + minute;
-
-        const todayDateStr = yearStr + '-' + monthStr + '-' + dayStr;
-        const prevDateStr = shiftDateStrUTC(todayDateStr, -1);
-        const nextDateStr = shiftDateStrUTC(todayDateStr, 1);
-
-        const prevEff = resolveEffectiveDayWindowLA(sched[prevIdx], prevDateStr);
-        const todayEff = resolveEffectiveDayWindowLA(sched[dayIdx], todayDateStr);
-        const nextEff = resolveEffectiveDayWindowLA(sched[nextIdx], nextDateStr);
-
-        // 1. Previous day's overnight shift (zero spillover if yesterday closed early at 4 PM or was closed all day)
-        if (!prevEff.isClosedAllDay && prevEff.closeHour > 24 && nowMins < (prevEff.closeHour - 24) * 60) {
-            const closeStr = formatHour12(prevEff.closeHour);
-            return {
-                isOpen: true,
-                label: isEs ? ('Abierto hasta ' + closeStr) : ('Open until ' + closeStr),
-                activeHours: formatHour12(prevEff.openHour) + ' – ' + closeStr
-            };
-        }
-
-        // 2. Closed all day for official holiday (Christmas Day / Good Friday)
-        if (todayEff.isClosedAllDay) {
-            const hName = isEs ? todayEff.rule.nameEs : todayEff.rule.nameEn;
-            return {
-                isOpen: false,
-                label: isEs ? ('Cerrado por Día Festivo (' + hName + ')') : ('Closed for Holiday (' + hName + ')'),
-                activeHours: isEs ? 'Cerrado todo el día' : 'Closed All Day'
-            };
-        }
-
-        // 3. Open during today's window (regular or holiday-adjusted)
-        if (nowMins >= todayEff.openHour * 60 && nowMins < todayEff.closeHour * 60) {
-            const closeStr = formatHour12(todayEff.closeHour);
-            return {
-                isOpen: true,
-                label: todayEff.isEarlyClose
-                    ? (isEs ? ('Abierto · Cierre temprano ' + closeStr) : ('Open · Closes early ' + closeStr))
-                    : (isEs ? ('Abierto hasta ' + closeStr) : ('Open until ' + closeStr)),
-                activeHours: formatHour12(todayEff.openHour) + ' – ' + closeStr
-            };
-        }
-
-        // 4. Closed before today's opening
-        if (nowMins < todayEff.openHour * 60) {
-            const openStr = formatHour12(todayEff.openHour);
-            return {
-                isOpen: false,
-                label: todayEff.isLateOpen
-                    ? (isEs ? ('Horario festivo · Abre a las ' + openStr) : ('Holiday hours · Opens at ' + openStr))
-                    : (isEs ? ('Abre a las ' + openStr) : ('Opens at ' + openStr)),
-                activeHours: openStr + ' – ' + formatHour12(todayEff.closeHour)
-            };
-        }
-
-        // 5. Closed after today's closing
-        if (nextEff.isClosedAllDay) {
-            const nh = isEs ? nextEff.rule.nameEs : nextEff.rule.nameEn;
-            return {
-                isOpen: false,
-                label: todayEff.isEarlyClose
-                    ? (isEs ? ('Cerrado · Festivo (' + formatHour12(todayEff.closeHour) + ')') : ('Closed · Holiday (' + formatHour12(todayEff.closeHour) + ')'))
-                    : (isEs ? ('Cerrado · Mañana cerrado (' + nh + ')') : ('Closed · Closed tomorrow (' + nh + ')')),
-                activeHours: isEs ? ('Cerrado mañana (' + nh + ')') : ('Closed tomorrow (' + nh + ')')
-            };
-        }
-
-        const nextOpenStr = formatHour12(nextEff.openHour);
-        return {
-            isOpen: false,
-            label: todayEff.isEarlyClose
-                ? (isEs ? ('Cerrado · Abre mañana ' + nextOpenStr) : ('Closed · Opens tomorrow ' + nextOpenStr))
-                : (isEs ? ('Abre mañana ' + nextOpenStr) : ('Opens tomorrow ' + nextOpenStr)),
-            activeHours: nextOpenStr + ' – ' + formatHour12(nextEff.closeHour)
-        };
-    };
-    window.__tgGetStoreLiveStatusLA = getStoreLiveStatusLA;
-
-    const getOrderCtaLabel = (mode = currentOrderMode, lang = currentLang) => {
-        const isEs = lang === 'es';
-        if (mode === 'delivery') {
-            return isEs ? 'Ordenar Delivery' : 'Order Delivery';
-        }
-        return isEs ? 'Ordenar Pickup' : 'Order Pickup';
-    };
-
-    const setOrderFulfillmentMode = (mode) => {
-        const next = mode === 'delivery' ? 'delivery' : 'pickup';
-        currentOrderMode = next;
-        safeStorage.setItem(ORDER_MODE_STORAGE_KEY, next);
-        if (typeof syncOrderExperienceUI === 'function') {
-            syncOrderExperienceUI();
-        }
-    };
 
     const buildPopupContent = (loc, distance) => {
         const isEs = currentLang === 'es';
@@ -2236,17 +1937,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const dirUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(loc.address)}`;
-        const orderUrl = buildStorefrontOrderUrl(loc.order, currentOrderMode);
-        const orderText = getOrderCtaLabel(currentOrderMode, currentLang);
-        const liveStatus = getStoreLiveStatusLA(loc.slug, currentLang);
-        const statusHtml = liveStatus
-            ? `<div style="margin:0.35rem 0 0.45rem;"><span class="tg-live-status-pill ${liveStatus.isOpen ? 'is-open' : 'is-closed'}"><span class="tg-live-status-dot" aria-hidden="true"></span><span>${liveStatus.label}</span></span></div>`
-            : '';
+        const orderUrl = loc.order.includes('?') ? loc.order : `${loc.order}/?hideModal=true&pickup=true`;
+        const orderText = isEs ? 'Ordenar Ahora' : 'Order Online';
         const dirText = isEs ? 'Cómo llegar' : 'Directions';
         const phoneE164 = loc.phone ? `+1${loc.phone.replace(/\D/g, '')}` : '';
 
         // Pull store schedule rows if available in storeCatalogBySlug
-        const catalogMeta = (typeof storeCatalogBySlug !== 'undefined' && loc.slug && Object.prototype.hasOwnProperty.call(storeCatalogBySlug, loc.slug))
+        const catalogMeta = (typeof storeCatalogBySlug !== 'undefined' && loc.slug && storeCatalogBySlug[loc.slug])
             ? storeCatalogBySlug[loc.slug]
             : null;
         let hoursHtml = '';
@@ -2281,20 +1978,18 @@ document.addEventListener('DOMContentLoaded', () => {
                </div>`
             : '';
 
-        const localizedParts = getLocalizedStoreParts(loc, currentLang);
-        const titleHtml = localizedParts.cross
+        const titleHtml = loc.crossStreets
             ? `<div class="map-popup-header">
-                <div class="map-popup-city">${localizedParts.city}</div>
-                <div class="map-popup-cross">${localizedParts.cross}</div>
+                <div class="map-popup-city">${loc.city || loc.name}</div>
+                <div class="map-popup-cross">${loc.crossStreets}</div>
                </div>`
-            : `<div class="map-popup-header"><div class="map-popup-city">${localizedParts.city}</div></div>`;
+            : `<div class="map-popup-header"><div class="map-popup-city">${loc.name}</div></div>`;
 
         return `<div class="map-popup">
             <div class="map-popup-top">
                 ${badgeHtml}
             </div>
             ${titleHtml}
-            ${statusHtml}
             <div class="map-popup-meta">
                 <div class="map-popup-row">
                     <svg class="map-popup-row-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
@@ -2327,33 +2022,26 @@ document.addEventListener('DOMContentLoaded', () => {
             : 'We were unable to load the interactive map right now. You can still access direct directions and online ordering for all 15 locations below.';
         const retryText = isEs ? 'Intentar de nuevo' : 'Try Again';
         const dirText = isEs ? 'Cómo llegar' : 'Directions';
-        const orderText = getOrderCtaLabel(currentOrderMode, currentLang);
+        const orderText = isEs ? 'Ordenar en Línea' : 'Order Online';
 
         const itemsHtml = gavilanLocations.map(loc => {
             const dest = encodeURIComponent(loc.address);
             const dirUrl = `https://www.google.com/maps/dir/?api=1&destination=${dest}`;
-            const orderUrl = buildStorefrontOrderUrl(loc.order, currentOrderMode);
-            const localizedParts = getLocalizedStoreParts(loc, currentLang);
-            const liveStatus = getStoreLiveStatusLA(loc.slug, currentLang);
-            const statusPill = liveStatus
-                ? `<span class="tg-live-status-pill ${liveStatus.isOpen ? 'is-open' : 'is-closed'}" style="margin-top:0.25rem;"><span class="tg-live-status-dot" aria-hidden="true"></span><span>${liveStatus.label}</span></span>`
-                : '';
-            const headerHtml = localizedParts.cross
-                ? `<h4>${localizedParts.city} <span style="color: #FFC72C; font-weight: 700; font-size: 0.88em;">${localizedParts.cross}</span></h4>`
-                : `<h4>${localizedParts.city}</h4>`;
+            const headerHtml = loc.crossStreets
+                ? `<h4>${loc.city || loc.name} <span style="color: #FFC72C; font-weight: 700; font-size: 0.88em;">${loc.crossStreets}</span></h4>`
+                : `<h4>${loc.name}</h4>`;
             return `
                 <div class="map-fallback-item">
                     <div class="map-fallback-item-info">
                         ${headerHtml}
                         <p>${loc.address} · ${loc.phone}</p>
-                        ${statusPill}
                     </div>
                     <div class="map-fallback-item-actions">
                         <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" class="map-fallback-btn-dir">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
                             ${dirText}
                         </a>
-                        <a href="${orderUrl}" target="_blank" rel="noopener noreferrer" class="map-fallback-btn-order">
+                        <a href="${loc.order}" target="_blank" rel="noopener noreferrer" class="map-fallback-btn-order">
                             ${orderText}
                         </a>
                     </div>
@@ -2683,17 +2371,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
 
                     if (nearest && nearestInfo && nearestText) {
-                        const conciseNameMap = currentLang === 'es'
-                            ? {
-                                'la-central': 'Los Ángeles (Central y Washington)',
-                                'la-broadway': 'Los Ángeles (Vernon y Broadway)',
-                                'slauson': 'Los Ángeles (Slauson y Broadway)'
-                            }
-                            : {
-                                'la-central': 'Los Angeles (Central & Washington)',
-                                'la-broadway': 'Los Angeles (Vernon & Broadway)',
-                                'slauson': 'Los Angeles (Slauson & Broadway)'
-                            };
+                        const conciseNameMap = {
+                            'la-central': 'LA Central',
+                            'la-broadway': 'LA Broadway',
+                            'slauson': 'LA Slauson'
+                        };
                         const shortLabel = conciseNameMap[nearest.slug] || nearest.city || nearest.name;
                         nearestText.textContent = currentLang === 'es'
                             ? `Más cercano: ${shortLabel} (${minDist.toFixed(1)} mi)`
@@ -2708,25 +2390,25 @@ document.addEventListener('DOMContentLoaded', () => {
                 };
 
                 const fetchIpGeoFallback = async () => {
-                    try {
-                        const ctrl = new AbortController();
-                        const tid = setTimeout(() => ctrl.abort(), 3500);
-                        const r = await fetch('/api/geo/', {
-                            method: 'GET',
-                            credentials: 'same-origin',
-                            signal: ctrl.signal,
-                            headers: { 'Accept': 'application/json' }
-                        });
-                        clearTimeout(tid);
-                        if (!r.ok) return null;
-                        const d = await r.json();
-                        if (!d || d.ok !== true) return null;
-                        const lat = parseFloat(d.lat);
-                        const lng = parseFloat(d.lng);
-                        if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-                            return { lat, lng };
-                        }
-                    } catch (_) {}
+                    const endpoints = [
+                        'https://get.geojs.io/v1/ip/geo.json',
+                        'https://ipapi.co/json/'
+                    ];
+                    for (const url of endpoints) {
+                        try {
+                            const ctrl = new AbortController();
+                            const tid = setTimeout(() => ctrl.abort(), 3500);
+                            const r = await fetch(url, { signal: ctrl.signal, headers: { 'Accept': 'application/json' } });
+                            clearTimeout(tid);
+                            if (!r.ok) continue;
+                            const d = await r.json();
+                            const lat = parseFloat(d.latitude);
+                            const lng = parseFloat(d.longitude);
+                            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                                return { lat, lng };
+                            }
+                        } catch (_) {}
+                    }
                     return null;
                 };
 
@@ -3097,7 +2779,7 @@ document.addEventListener('DOMContentLoaded', () => {
         terms: 'open-terms-btn',
         accessibility: 'open-accessibility-btn'
     };
-    if (requestedLegalDialog && Object.prototype.hasOwnProperty.call(legalDialogTriggers, requestedLegalDialog)) {
+    if (legalDialogTriggers[requestedLegalDialog]) {
         document.getElementById(legalDialogTriggers[requestedLegalDialog])?.click();
     }
 
@@ -3120,7 +2802,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const isMenuOpen = document.body.classList.contains('menu-open');
         const isCookieOpen = document.body.classList.contains('has-cookie-banner');
-        const isModalOpen = document.querySelector('.map-modal-overlay.is-open, .lightbox-modal-overlay.is-open, .privacy-modal-overlay.is-open, .store-details-modal-overlay.is-open, .tg-order-modal-overlay.is-open');
+        const isModalOpen = document.querySelector('.map-modal-overlay.is-open, .lightbox-modal-overlay.is-open, .privacy-modal-overlay.is-open');
 
         if (isMenuOpen || isModalOpen || isCookieOpen) {
             mobileStickyBar.classList.remove('is-visible');
@@ -3998,7 +3680,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     const renderStoreDetailsModalContent = (slug) => {
-        const meta = (slug && Object.prototype.hasOwnProperty.call(storeCatalogBySlug, slug)) ? storeCatalogBySlug[slug] : null;
+        const meta = storeCatalogBySlug[slug];
         if (!meta) return false;
         const loc = gavilanLocations.find(l => l.code === meta.code);
         if (!loc) return false;
@@ -4006,19 +3688,11 @@ document.addEventListener('DOMContentLoaded', () => {
         const isEs = currentLang === 'es';
         const phoneE164 = `+1${loc.phone.replace(/\D/g, '')}`;
         const dirUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(loc.address)}`;
-        const orderUrl = buildStorefrontOrderUrl(loc.order, currentOrderMode);
-        const localizedParts = getLocalizedStoreParts(loc, currentLang);
-        const liveStatus = getStoreLiveStatusLA(loc.slug, currentLang);
         const tagText = isEs ? 'Tacos Gavilan · Detalles de Sucursal' : 'Tacos Gavilan · Store Details';
         const hoursTitle = isEs ? 'Horarios' : 'Hours';
-        const orderBtnText = getOrderCtaLabel(currentOrderMode, currentLang);
-        const pickupLabel = isEs ? 'Para Recoger' : 'Pickup';
-        const deliveryLabel = isEs ? 'A Domicilio' : 'Delivery';
+        const orderBtnText = isEs ? 'Ordenar en Línea' : 'Order Online';
         const dirBtnText = isEs ? 'Cómo llegar en Google Maps' : 'Get Directions in Google Maps';
         const closeLabel = isEs ? 'Cerrar detalles de sucursal' : 'Close store details';
-        const livePillHtml = liveStatus
-            ? `<span class="tg-live-status-pill ${liveStatus.isOpen ? 'is-open' : 'is-closed'}"><span class="tg-live-status-dot" aria-hidden="true"></span><span>${liveStatus.label}</span></span>`
-            : '';
 
         const modalHoliday = window.__tgHolidayEngine
             ? window.__tgHolidayEngine.getStoreHolidayInfo(slug, currentLang)
@@ -4049,16 +3723,9 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="store-modal-body">
                 <span class="store-modal-tag">${tagText}</span>
                 <h2 class="store-modal-title" id="store-modal-title">
-                    <span class="store-modal-city">${localizedParts.city}</span>
-                    <span class="store-modal-cross">${localizedParts.cross}</span>
+                    <span class="store-modal-city">${loc.city}</span>
+                    <span class="store-modal-cross">${loc.crossStreets}</span>
                 </h2>
-                <div class="store-modal-mode-wrap">
-                    ${livePillHtml}
-                    <div class="tg-fulfillment-toggle" role="radiogroup" aria-label="${isEs ? 'Modalidad de pedido' : 'Order type'}">
-                        <button type="button" class="tg-mode-btn ${currentOrderMode === 'pickup' ? 'is-active' : ''}" data-tg-mode="pickup" role="radio" aria-checked="${currentOrderMode === 'pickup'}">${pickupLabel}</button>
-                        <button type="button" class="tg-mode-btn ${currentOrderMode === 'delivery' ? 'is-active' : ''}" data-tg-mode="delivery" role="radio" aria-checked="${currentOrderMode === 'delivery'}">${deliveryLabel}</button>
-                    </div>
-                </div>
                 <div class="store-modal-info-list">
                     <div class="store-modal-info-item">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
@@ -4079,7 +3746,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
                 </div>
                 <div class="store-modal-actions">
-                    <a href="${orderUrl}" target="_blank" rel="noopener noreferrer" class="store-modal-btn-order" data-tg-store-slug="${loc.slug}">${orderBtnText}</a>
+                    <a href="${loc.order}" target="_blank" rel="noopener noreferrer" class="store-modal-btn-order">${orderBtnText}</a>
                     <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" class="store-modal-btn-directions">${dirBtnText}</a>
                 </div>
             </div>
@@ -4091,7 +3758,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     const openStoreDetailsModal = (slug) => {
-        if (!slug || !Object.prototype.hasOwnProperty.call(storeCatalogBySlug, slug)) return;
+        if (!storeCatalogBySlug[slug]) return;
         activeStoreSlug = slug;
         const overlay = ensureStoreDetailsModalDom();
         if (!renderStoreDetailsModalContent(slug)) return;
@@ -4134,7 +3801,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const rawHref = link.getAttribute('href') || '';
         // Match /locations/{slug}/ or ./{slug}/
         const match = rawHref.match(/(?:^\/locations\/|^\.\/)([a-z0-9-]+)\/?$/i);
-        if (match && Object.prototype.hasOwnProperty.call(storeCatalogBySlug, match[1])) {
+        if (match && storeCatalogBySlug[match[1]]) {
             e.preventDefault();
             openStoreDetailsModal(match[1]);
         }
@@ -4151,7 +3818,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Auto-open modal if URL has ?store={slug}
     const initialStoreSlug = new URLSearchParams(window.location.search).get('store');
-    if (initialStoreSlug && Object.prototype.hasOwnProperty.call(storeCatalogBySlug, initialStoreSlug)) {
+    if (initialStoreSlug && storeCatalogBySlug[initialStoreSlug]) {
         openStoreDetailsModal(initialStoreSlug);
     }
 
@@ -4216,7 +3883,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const applyStoreOrderToDom = (orderedSlugs) => {
         if (!Array.isArray(orderedSlugs) || orderedSlugs.length === 0) return false;
-        if (userSortedByDistance) return false;
 
         const rankMap = {};
         orderedSlugs.forEach((slug, idx) => {
@@ -4309,447 +3975,6 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     initLiveStoreRanking();
-
-    /* ==========================================================
-       20. BRANDED ORDER ONLINE EXPERIENCE (15-STORE MODAL,
-           PICKUP / DELIVERY TOGGLE, GPS SORT & LIVE LA HOURS)
-       ========================================================== */
-    const getStoreBaseOrderUrlBySlug = (slug) => {
-        const found = gavilanLocations.find(l => l.slug === slug);
-        return found ? found.order : null;
-    };
-
-    const requestCustomerCoordsInRam = async () => {
-        const tryGeo = (opts) => new Promise((resolve, reject) => {
-            if (!navigator.geolocation) {
-                reject(new Error('Geolocation unavailable'));
-                return;
-            }
-            navigator.geolocation.getCurrentPosition(
-                (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, source: 'gps' }),
-                reject,
-                opts
-            );
-        });
-
-        try {
-            return await tryGeo({ enableHighAccuracy: false, timeout: 6000, maximumAge: 180000 });
-        } catch (_) {
-            try {
-                const ctrl = new AbortController();
-                const tid = setTimeout(() => ctrl.abort(), 3500);
-                const r = await fetch('/api/geo/', {
-                    method: 'GET',
-                    credentials: 'same-origin',
-                    signal: ctrl.signal,
-                    headers: { 'Accept': 'application/json' }
-                });
-                clearTimeout(tid);
-                if (r.ok) {
-                    const d = await r.json();
-                    const lat = parseFloat(d && d.lat);
-                    const lng = parseFloat(d && d.lng);
-                    if (d && d.ok === true && Number.isFinite(lat) && Number.isFinite(lng)) {
-                        return { lat, lng, source: 'ip' };
-                    }
-                }
-            } catch (_) {}
-            return null;
-        }
-    };
-
-    const applyDistanceSortingToStores = (coords) => {
-        if (!coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) return null;
-        lastUserCoords = coords;
-        userSortedByDistance = true;
-
-        let nearestLoc = null;
-        let minDist = Infinity;
-        gavilanLocations.forEach(loc => {
-            const dist = haversineMiles(coords.lat, coords.lng, loc.lat, loc.lng);
-            loc._lastDistance = dist;
-            loc._isNearest = false;
-            if (dist < minDist) {
-                minDist = dist;
-                nearestLoc = loc;
-            }
-        });
-        if (nearestLoc) nearestLoc._isNearest = true;
-
-        gavilanLocations.sort((a, b) => (a._lastDistance ?? 999) - (b._lastDistance ?? 999));
-
-        const rankMap = {};
-        gavilanLocations.forEach((loc, idx) => {
-            rankMap[loc.slug] = idx;
-        });
-
-        reorderContainerBySlug(document.getElementById('locations-grid'), '.location-card[data-store]', rankMap);
-        reorderContainerBySlug(document.getElementById('locations-list'), '.store-card[data-store]', rankMap);
-        reorderSelectOptionsBySlug(document.getElementById('store'), rankMap);
-        reorderSelectOptionsBySlug(document.getElementById('contact-store'), rankMap);
-
-        return nearestLoc;
-    };
-
-    const mountInlineLocationControls = (gridEl) => {
-        if (!gridEl || gridEl.previousElementSibling?.classList.contains('tg-order-controls-bar')) return;
-        const bar = document.createElement('div');
-        bar.className = 'tg-order-controls-bar';
-        bar.setAttribute('data-tg-order-bar', 'true');
-        bar.innerHTML = `
-            <div class="tg-fulfillment-toggle" role="radiogroup" aria-label="Order Type">
-                <button type="button" class="tg-mode-btn" data-tg-mode="pickup" role="radio" aria-checked="true">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
-                    <span data-tg-mode-label="pickup">Pickup</span>
-                </button>
-                <button type="button" class="tg-mode-btn" data-tg-mode="delivery" role="radio" aria-checked="false">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
-                    <span data-tg-mode-label="delivery">Delivery</span>
-                </button>
-            </div>
-            <button type="button" class="tg-locate-stores-btn" data-tg-locate-stores="true">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
-                <span data-tg-locate-label="true">Nearest Location</span>
-            </button>
-            <div class="tg-order-controls-status" data-tg-geo-status="true" role="status" aria-live="polite"></div>
-        `;
-        gridEl.parentNode.insertBefore(bar, gridEl);
-    };
-
-    const ensureOrderOnlineModalDom = () => {
-        let overlay = document.getElementById('tg-order-modal-overlay');
-        if (overlay) return overlay;
-
-        overlay = document.createElement('div');
-        overlay.id = 'tg-order-modal-overlay';
-        overlay.className = 'tg-order-modal-overlay';
-        overlay.setAttribute('role', 'dialog');
-        overlay.setAttribute('aria-modal', 'true');
-        overlay.setAttribute('aria-labelledby', 'tg-order-modal-title');
-        overlay.innerHTML = `
-            <div class="tg-order-modal">
-                <div class="tg-order-modal-header">
-                    <div class="tg-order-modal-heading-wrap">
-                        <span class="tg-order-modal-kicker" id="tg-order-modal-kicker">TACOS GAVILAN · 15 LOCATIONS</span>
-                        <h2 class="tg-order-modal-title" id="tg-order-modal-title">Order Online</h2>
-                        <p class="tg-order-modal-subtitle" id="tg-order-modal-subtitle">Choose Pickup or Delivery and select your restaurant.</p>
-                    </div>
-                    <button type="button" class="tg-order-modal-close" id="tg-order-modal-close" aria-label="Close order dialog">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                    </button>
-                </div>
-                <div class="tg-order-modal-toolbar">
-                    <div class="tg-order-modal-toolbar-row">
-                        <div class="tg-fulfillment-toggle" role="radiogroup" aria-label="Order Type">
-                            <button type="button" class="tg-mode-btn" data-tg-mode="pickup" role="radio" aria-checked="true">
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
-                                <span data-tg-mode-label="pickup">Pickup</span>
-                            </button>
-                            <button type="button" class="tg-mode-btn" data-tg-mode="delivery" role="radio" aria-checked="false">
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
-                                <span data-tg-mode-label="delivery">Delivery</span>
-                            </button>
-                        </div>
-                        <button type="button" class="tg-locate-stores-btn" data-tg-locate-stores="true">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
-                            <span data-tg-locate-label="true">Nearest Location</span>
-                        </button>
-                    </div>
-                    <div class="tg-order-modal-search-wrap">
-                        <svg class="tg-order-modal-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                        <input type="search" id="tg-order-modal-search" class="tg-order-modal-search" autocomplete="off" placeholder="Search by city, cross streets, or ZIP..." aria-label="Search locations">
-                    </div>
-                    <div class="tg-order-modal-geo-status" data-tg-geo-status="true" role="status" aria-live="polite"></div>
-                </div>
-                <div class="tg-order-modal-list" id="tg-order-modal-list"></div>
-            </div>
-        `;
-        document.body.appendChild(overlay);
-
-        overlay.addEventListener('click', (e) => {
-            if (e.target === overlay) closeOrderOnlineModal();
-        });
-
-        const closeBtn = document.getElementById('tg-order-modal-close');
-        if (closeBtn) closeBtn.addEventListener('click', closeOrderOnlineModal);
-
-        const searchInput = document.getElementById('tg-order-modal-search');
-        if (searchInput) {
-            searchInput.addEventListener('input', () => renderOrderOnlineModalList());
-        }
-
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && overlay.classList.contains('is-open')) {
-                closeOrderOnlineModal();
-            }
-        });
-
-        return overlay;
-    };
-
-    const renderOrderOnlineModalList = () => {
-        const listEl = document.getElementById('tg-order-modal-list');
-        if (!listEl) return;
-
-        const isEs = currentLang === 'es';
-        const searchInput = document.getElementById('tg-order-modal-search');
-        const q = (searchInput ? searchInput.value : '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-
-        const filtered = gavilanLocations.filter(loc => {
-            if (!q) return true;
-            const parts = getLocalizedStoreParts(loc, currentLang);
-            const haystack = [loc.city, loc.crossStreets, loc.name, loc.address, parts.city, parts.cross, parts.full]
-                .join(' ')
-                .toLowerCase()
-                .normalize('NFD')
-                .replace(/[\u0300-\u036f]/g, '');
-            return haystack.includes(q);
-        });
-
-        if (filtered.length === 0) {
-            listEl.innerHTML = `<div class="tg-order-modal-empty">${isEs ? 'No encontramos sucursales con esa búsqueda.' : 'No locations match your search.'}</div>`;
-            return;
-        }
-
-        const ctaLabel = getOrderCtaLabel(currentOrderMode, currentLang);
-        listEl.innerHTML = filtered.map(loc => {
-            const parts = getLocalizedStoreParts(loc, currentLang);
-            const liveStatus = getStoreLiveStatusLA(loc.slug, currentLang);
-            const orderUrl = buildStorefrontOrderUrl(loc.order, currentOrderMode);
-            const phoneE164 = '+1' + String(loc.phone || '').replace(/\D/g, '');
-            const hasDist = Number.isFinite(loc._lastDistance);
-            const isNearest = Boolean(loc._isNearest && hasDist);
-
-            const statusPill = liveStatus
-                ? `<span class="tg-live-status-pill ${liveStatus.isOpen ? 'is-open' : 'is-closed'}"><span class="tg-live-status-dot" aria-hidden="true"></span><span>${liveStatus.label}</span></span>`
-                : '';
-
-            const distPill = hasDist
-                ? `<span class="tg-distance-pill ${isNearest ? 'is-nearest' : ''}">${isNearest ? (isEs ? 'MÁS CERCANA · ' : 'NEAREST · ') : ''}${loc._lastDistance.toFixed(1)} mi</span>`
-                : '';
-
-            return `
-                <div class="tg-order-store-row ${isNearest ? 'is-nearest' : ''}" data-store="${loc.slug}">
-                    <div class="tg-order-store-info">
-                        <h3 class="tg-order-store-name">
-                            ${parts.city}
-                            <span class="tg-order-store-cross"> · ${parts.cross}</span>
-                        </h3>
-                        <div class="tg-card-status-row" style="margin:0.15rem 0 0.25rem;">
-                            ${statusPill}
-                            ${distPill}
-                        </div>
-                        <div class="tg-order-store-meta">
-                            ${loc.address} · <a href="tel:${phoneE164}">${loc.phone}</a>
-                        </div>
-                    </div>
-                    <a href="${orderUrl}" target="_blank" rel="noopener noreferrer" class="tg-order-store-cta" data-tg-store-slug="${loc.slug}">
-                        <span>${ctaLabel}</span>
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-                    </a>
-                </div>
-            `;
-        }).join('');
-    };
-
-    const openOrderOnlineModal = () => {
-        const overlay = ensureOrderOnlineModalDom();
-        if (typeof syncOrderExperienceUI === 'function') syncOrderExperienceUI();
-        overlay.style.display = 'flex';
-        overlay.offsetHeight;
-        overlay.classList.add('is-open');
-        document.body.style.overflow = 'hidden';
-        if (typeof updateStickyBar === 'function') updateStickyBar();
-        trapFocus(overlay);
-    };
-
-    const closeOrderOnlineModal = () => {
-        const overlay = document.getElementById('tg-order-modal-overlay');
-        if (!overlay || !overlay.classList.contains('is-open')) return;
-        overlay.classList.remove('is-open');
-        setTimeout(() => {
-            overlay.style.display = 'none';
-            document.body.style.overflow = '';
-            if (typeof updateStickyBar === 'function') updateStickyBar();
-        }, 240);
-        releaseFocus();
-    };
-
-    syncOrderExperienceUI = () => {
-        const isEs = currentLang === 'es';
-        const pickupText = isEs ? 'Para Recoger' : 'Pickup';
-        const deliveryText = isEs ? 'A Domicilio' : 'Delivery';
-        const nearestBtnText = isEs ? 'Sucursal Más Cercana' : 'Nearest Location';
-        const ctaLabel = getOrderCtaLabel(currentOrderMode, currentLang);
-
-        // 1. Update all Pickup / Delivery toggle buttons across page & modals
-        document.querySelectorAll('.tg-mode-btn[data-tg-mode]').forEach(btn => {
-            const btnMode = btn.getAttribute('data-tg-mode');
-            const active = btnMode === currentOrderMode;
-            btn.classList.toggle('is-active', active);
-            btn.setAttribute('aria-checked', active ? 'true' : 'false');
-            const labelEl = btn.querySelector('[data-tg-mode-label]');
-            if (labelEl) {
-                labelEl.textContent = btnMode === 'delivery' ? deliveryText : pickupText;
-            }
-        });
-
-        // 2. Update Locate Nearest buttons
-        document.querySelectorAll('.tg-locate-stores-btn').forEach(btn => {
-            btn.classList.toggle('is-active', userSortedByDistance);
-            const labelEl = btn.querySelector('[data-tg-locate-label]');
-            if (labelEl && !btn.disabled) {
-                labelEl.textContent = nearestBtnText;
-            }
-        });
-
-        // 3. Update Order Online modal static header/placeholder copy
-        const kickerEl = document.getElementById('tg-order-modal-kicker');
-        const titleEl = document.getElementById('tg-order-modal-title');
-        const subEl = document.getElementById('tg-order-modal-subtitle');
-        const searchEl = document.getElementById('tg-order-modal-search');
-        const closeEl = document.getElementById('tg-order-modal-close');
-        if (kickerEl) kickerEl.textContent = isEs ? 'TACOS GAVILAN · 15 SUCURSALES' : 'TACOS GAVILAN · 15 LOCATIONS';
-        if (titleEl) titleEl.textContent = isEs ? 'Ordenar en Línea' : 'Order Online';
-        if (subEl) subEl.textContent = isEs ? 'Elige Para Recoger o A Domicilio y selecciona tu sucursal.' : 'Choose Pickup or Delivery and select your restaurant.';
-        if (searchEl) {
-            searchEl.placeholder = isEs ? 'Buscar por ciudad, entrecalles o código postal...' : 'Search by city, cross streets, or ZIP...';
-            searchEl.setAttribute('aria-label', isEs ? 'Buscar sucursales' : 'Search locations');
-        }
-        if (closeEl) closeEl.setAttribute('aria-label', isEs ? 'Cerrar selector de pedidos' : 'Close order dialog');
-
-        // 4. Update all static location cards (.location-card & .store-card) with live Open/Closed status, distance pills & dynamic order URLs
-        document.querySelectorAll('.location-card[data-store], .store-card[data-store]').forEach(card => {
-            const slug = card.getAttribute('data-store');
-            const baseOrder = getStoreBaseOrderUrlBySlug(slug);
-            const loc = gavilanLocations.find(l => l.slug === slug);
-            if (!slug || !baseOrder) return;
-
-            // Update card Order Online <a> link & label
-            const orderLink = card.querySelector('a.btn-location-order, a.btn-store-order, a[href*="order.online/store/"]');
-            if (orderLink) {
-                orderLink.href = buildStorefrontOrderUrl(baseOrder, currentOrderMode);
-                const innerSpan = orderLink.querySelector('span');
-                if (innerSpan) innerSpan.textContent = ctaLabel;
-                else orderLink.textContent = ctaLabel;
-            }
-
-            // Inject or update live status + distance row
-            const liveStatus = getStoreLiveStatusLA(slug, currentLang);
-            const hasDist = loc && Number.isFinite(loc._lastDistance);
-            const isNearest = Boolean(loc && loc._isNearest && hasDist);
-            let statusRow = card.querySelector('.tg-card-status-row');
-            if (!statusRow) {
-                statusRow = document.createElement('div');
-                statusRow.className = 'tg-card-status-row';
-                const heading = card.querySelector('.location-name, .store-card-name');
-                if (heading && heading.parentNode) {
-                    heading.parentNode.insertBefore(statusRow, heading.nextSibling);
-                }
-            }
-            if (statusRow) {
-                const statusHtml = liveStatus
-                    ? `<span class="tg-live-status-pill ${liveStatus.isOpen ? 'is-open' : 'is-closed'}"><span class="tg-live-status-dot" aria-hidden="true"></span><span>${liveStatus.label}</span></span>`
-                    : '';
-                const distHtml = hasDist
-                    ? `<span class="tg-distance-pill ${isNearest ? 'is-nearest' : ''}">${isNearest ? (isEs ? 'MÁS CERCANA · ' : 'NEAREST · ') : ''}${loc._lastDistance.toFixed(1)} mi</span>`
-                    : '';
-                statusRow.innerHTML = statusHtml + distHtml;
-            }
-        });
-
-        // 5. Update active Map popup / Map fallback / Store Details Modal / Order Online Modal
-        if (window._gavilanInfoWindow && window._activeGavilanMarker && window._activeGavilanMarker._gavilanData) {
-            const loc = window._activeGavilanMarker._gavilanData;
-            window._gavilanInfoWindow.setContent(buildPopupContent(loc, loc._lastDistance || null));
-        }
-        if (document.querySelector('.map-fallback-card')) {
-            renderMapFallback();
-        }
-        if (activeStoreSlug) {
-            renderStoreDetailsModalContent(activeStoreSlug);
-        }
-        renderOrderOnlineModalList();
-    };
-
-    // Global click delegation for Pickup/Delivery toggle, Nearest Location GPS sort, and Corporate Order CTAs
-    document.addEventListener('click', async (e) => {
-        const modeBtn = e.target.closest('.tg-mode-btn[data-tg-mode]');
-        if (modeBtn) {
-            e.preventDefault();
-            setOrderFulfillmentMode(modeBtn.getAttribute('data-tg-mode'));
-            return;
-        }
-
-        const locateBtn = e.target.closest('.tg-locate-stores-btn[data-tg-locate-stores]');
-        if (locateBtn) {
-            e.preventDefault();
-            const isEs = currentLang === 'es';
-            const allLocateBtns = document.querySelectorAll('.tg-locate-stores-btn');
-            const allStatusEls = document.querySelectorAll('[data-tg-geo-status]');
-            allLocateBtns.forEach(b => {
-                b.disabled = true;
-                const sp = b.querySelector('[data-tg-locate-label]');
-                if (sp) sp.textContent = isEs ? 'Ubicando...' : 'Locating...';
-            });
-
-            const coords = await requestCustomerCoordsInRam();
-            allLocateBtns.forEach(b => { b.disabled = false; });
-
-            if (coords) {
-                const nearest = applyDistanceSortingToStores(coords);
-                if (nearest) {
-                    const parts = getLocalizedStoreParts(nearest, currentLang);
-                    const msg = isEs
-                        ? `Más cercana: ${parts.full} (${nearest._lastDistance.toFixed(1)} mi)`
-                        : `Nearest: ${parts.full} (${nearest._lastDistance.toFixed(1)} mi)`;
-                    allStatusEls.forEach(el => { el.textContent = msg; });
-                }
-            } else {
-                const errMsg = isEs
-                    ? 'Ubicación no disponible — elige cualquier sucursal abajo.'
-                    : 'Location unavailable — select any restaurant below.';
-                allStatusEls.forEach(el => { el.textContent = errMsg; });
-            }
-            syncOrderExperienceUI();
-            return;
-        }
-
-        // Intercept corporate business order CTAs (excluding legal disclosures) to open our branded 15-store selector
-        const bizLink = e.target.closest('a[href*="order.online/business/-137616"]');
-        if (bizLink && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-            if (bizLink.closest('.privacy-modal-body, .legal-page, .privacy-section')) return;
-            e.preventDefault();
-            // Close mobile nav drawer or lightbox cleanly before opening Order modal
-            if (typeof closeLightbox === 'function') {
-                const lb = document.getElementById('lightbox-modal-overlay');
-                if (lb && lb.classList.contains('is-open')) closeLightbox();
-            }
-            openOrderOnlineModal();
-        }
-    });
-
-    // Mount inline controls above homepage #locations-grid and /locations/ #locations-list
-    mountInlineLocationControls(document.getElementById('locations-grid'));
-    mountInlineLocationControls(document.getElementById('locations-list'));
-    syncOrderExperienceUI();
-
-    // Refresh live Open/Closed badges every 60 seconds
-    setInterval(() => {
-        if (!document.hidden) syncOrderExperienceUI();
-    }, 60000);
-
-    // Expose pure engine helpers for verification & diagnostics
-    window.__tgOrderEngine = {
-        buildStorefrontOrderUrl,
-        getLocalizedStoreParts,
-        getStoreLiveStatusLA,
-        haversineMiles,
-        getFulfillmentMode: () => currentOrderMode,
-        setFulfillmentMode: setOrderFulfillmentMode,
-        openOrderOnlineModal,
-        locations: gavilanLocations
-    };
 
     /* ==========================================================
        20. OFFICIAL HOLIDAY HOURS LIVE NOTICE & SCHEDULE ENGINE
@@ -5386,7 +4611,26 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
-        // 3. Individual Store Landing Page (/locations/<slug>/index.html)
+        // 3. Per-Store Holiday Pill on Homepage #locations-grid (.location-card[data-store])
+        document.querySelectorAll('.location-card[data-store]').forEach((card) => {
+            const slug = card.getAttribute('data-store');
+            const nameEl = card.querySelector('.location-name');
+            if (!slug || !nameEl) return;
+            card.querySelectorAll('[data-tg-holiday-injected="1"]').forEach(el => el.remove());
+            const info = tgGetStoreHolidayInfo(slug, lang, nowDate);
+            if (info) {
+                const pill = document.createElement('div');
+                pill.className = 'tg-home-holiday-pill' + (info.isOpen ? '' : ' is-closed');
+                pill.setAttribute('data-tg-holiday-injected', '1');
+                const pillText = info.isClosedAllDay
+                    ? (info.dayLabel + ': ' + info.timeRange)
+                    : (info.dayLabel + ': ' + info.timeRange + ' · ' + info.statusLabel);
+                pill.innerHTML = '<span class="tg-holiday-status-dot" aria-hidden="true"></span><span>' + pillText + '</span>';
+                nameEl.insertAdjacentElement('afterend', pill);
+            }
+        });
+
+        // 4. Individual Store Landing Page (/locations/<slug>/index.html)
         const detailsCardEl = document.querySelector('.location-details-card');
         if (detailsCardEl) {
             const pathMatch = window.location.pathname.match(/\/locations\/([a-z0-9-]+)\/?/i);

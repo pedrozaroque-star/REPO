@@ -46,15 +46,12 @@
                 allowMkt = true; allowAna = true;
             } else if (raw && raw.charAt(0) === '{') {
                 var parsed = JSON.parse(raw);
-                if (gpc) {
+                if (parsed.doNotSell || gpc) {
                     allowMkt = false;
-                    allowAna = false;
-                } else if (parsed.doNotSell) {
-                    allowMkt = false;
-                    allowAna = parsed.analytics === true;
+                    allowAna = !!parsed.analytics;
                 } else {
-                    allowMkt = parsed.marketing === true;
-                    allowAna = parsed.analytics === true;
+                    allowMkt = !!parsed.marketing;
+                    allowAna = !!parsed.analytics;
                 }
             }
         } catch (e) {}
@@ -68,8 +65,9 @@
             'security_storage': 'granted',
             'wait_for_update': 500
         });
-        window.__tgLoadGTMIfConsented = function(ana, mkt) {
-            if (gpc || (!ana && !mkt) || window.__tgGtmLoaded) return;
+        window.__tgLoadGTMIfConsented = function(anaGranted, mktGranted) {
+            if (!anaGranted && !mktGranted) return;
+            if (window.__tgGtmLoaded) return;
             window.__tgGtmLoaded = true;
             (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
             new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
@@ -83,7 +81,7 @@
     })();
     </script>
 
-    <link rel="stylesheet" href="../../css/style.css?v=120">
+    <link rel="stylesheet" href="../../css/style.css?v=118">
     <link rel="stylesheet" href="../../css/compliance-a11y.css?v=36">
     <style>
         .page-content-wrapper {
@@ -356,11 +354,11 @@
 
 
 
-<p >Furthermore, setting Tacos Gavilan apart from other multi-location Mexican restaurants is an understanding of and ability to cater to the Mexican traditions of celebrations with food. Whether celebrating with family, friends, co-workers, neighbours, teammates or any group, Tacos Gavilan can cater Fiesta Platters in the Mexican tradition of Taquiza for 15 to 40 people, ready to pick up within the hour. For more than 40 guests, contact a Tacos Gavilan location manager to arrange quick, fresh Fiesta Platter catering at a low price.</p>
+<p >Furthermore, setting Tacos Gavilan apart from other multi-location Mexican restaurants is an understanding of and ability to cater to the Mexican traditions of celebrations with food. Whether celebrating with family, friends, co-workers, neighbours, teammates or any group, Tacos Gavilan can cater Fiesta Platters in the Mexican tradition of Taquiza for 15 to 40 people for under $300, ready to pick up within the hour. For more than 40 guests, contact a Tacos Gavilan location manager to arrange quick, fresh Fiesta Platter catering at a low price.</p>
 
 
 
-<p >Only the growing locations of Tacos Gavilan, currently with 15 establishments throughout Los Angeles and the surrounding area can cater a fresh Taquiza Fiesta Platter like the local taquerias in Mexico.</p>
+<p >Only the growing locations of Tacos Gavilan, currently with 14 establishments throughout Los Angeles and the surrounding area can cater a fresh Taquiza Fiesta Platter like the local taquerias in Mexico.</p>
 
 
 
@@ -376,7 +374,7 @@
 
 
 
-<p >Throughout Southern California, the 15 locations of Tacos Gavilan offer the Fiesta Platter in the tradition of a Taquiza. Serving from 15 to 40 people within an hour, the Fiesta Platter is a buffet-style Mexican feast with all the ingredients and fixings to build your own tacos at home. It even includes a traditional Mexican beverage.</p>
+<p >Throughout the Greater Los Angeles area, the 14 locations of Tacos Gavilan offer the Fiesta Platter in the tradition of a Taquiza. Serving from 15 to 40 people within an hour, the Fiesta Platter is a buffet-style Mexican feast with all the ingredients and fixings to build your own tacos at home. It even includes a traditional Mexican beverage.</p>
 
 
 
@@ -559,7 +557,7 @@
         </svg>
     </button>
 
-    <script src="../../js/main.js?v=121" defer></script>
+    <script src="../../js/main.js?v=120" defer></script>
     <script src="../../js/compliance-a11y.js?v=36" defer></script>
 </body>
 </html>

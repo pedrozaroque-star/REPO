@@ -46,15 +46,12 @@
                 allowMkt = true; allowAna = true;
             } else if (raw && raw.charAt(0) === '{') {
                 var parsed = JSON.parse(raw);
-                if (gpc) {
+                if (parsed.doNotSell || gpc) {
                     allowMkt = false;
-                    allowAna = false;
-                } else if (parsed.doNotSell) {
-                    allowMkt = false;
-                    allowAna = parsed.analytics === true;
+                    allowAna = !!parsed.analytics;
                 } else {
-                    allowMkt = parsed.marketing === true;
-                    allowAna = parsed.analytics === true;
+                    allowMkt = !!parsed.marketing;
+                    allowAna = !!parsed.analytics;
                 }
             }
         } catch (e) {}
@@ -68,8 +65,9 @@
             'security_storage': 'granted',
             'wait_for_update': 500
         });
-        window.__tgLoadGTMIfConsented = function(ana, mkt) {
-            if (gpc || (!ana && !mkt) || window.__tgGtmLoaded) return;
+        window.__tgLoadGTMIfConsented = function(anaGranted, mktGranted) {
+            if (!anaGranted && !mktGranted) return;
+            if (window.__tgGtmLoaded) return;
             window.__tgGtmLoaded = true;
             (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
             new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
@@ -83,7 +81,7 @@
     })();
     </script>
 
-    <link rel="stylesheet" href="../../css/style.css?v=120">
+    <link rel="stylesheet" href="../../css/style.css?v=118">
     <link rel="stylesheet" href="../../css/compliance-a11y.css?v=36">
     <style>
         .page-content-wrapper {
@@ -328,7 +326,7 @@
 
 
 
-<p >No time to cook? With same-day pickup by Tacos Gavilan, Fiesta Platters are a quick, easy, affordable solution to feed hungry guests. Tacos Gavilan Fiesta Platters are family-style servings of all the fixings to create authentic homestyle tacos. Tortillas, meats, veggies, salsas and traditional aguas frescas are all included in a Tacos Gavilan Fiesta Platter for Thanksgiving weekend. These authentic Fiesta Platters can be ready within an hour at any one of the 15 Tacos Gavilan locations throughout the Greater Los Angeles, Orange County, and Inland Empire areas for 15-40+ guests. For groups larger than 40 people, contact your nearest local Tacos Gavilan location manager for a customized quote and Fiesta Platter sizes.&nbsp;</p>
+<p >No time to cook? With same-day pickup by Tacos Gavilan, Fiesta Platters are a quick, easy, affordable solution to feed hungry guests. Tacos Gavilan Fiesta Platters are family-style servings of all the fixings to create authentic homestyle tacos. Tortillas, meats, veggies, salsas and traditional aguas frescas are all included in a Tacos Gavilan Fiesta Platter for Thanksgiving weekend. These authentic Fiesta Platters can be ready within an hour at any one of the 14 Taco Gavilan locations throughout the Greater Los Angeles and Orange County Area for 15-40+ guests, starting at ONLY $149.99. For groups larger than 40 people, contact your nearest local Tacos Gavilan location manager for a customized quote and Fiesta Platter sizes.&nbsp;</p>
 
 
 
@@ -356,7 +354,7 @@
 
 
 
-<p >When guests arrive early and the serving time of the Thanksgiving feast is hours away, take the pressure off preparing more food. Let Tacos Gavilan take the heat. The Tacos Gavilan Thanksgiving Fiesta Platter is a family friendly, buffet style takeout that will feed 15-40 guests. This family style taco party is perfect for pre-turkey munching when dinner is hours away. A great advantage to the taco Fiesta Platter is that it is ready to order online and pick up almost instantly. Select any of the Tacos Gavilan locations to&nbsp;<a href="https://order.online/business/-137616" target="_blank" rel="noreferrer noopener">order online</a>, and pickup a full taco buffet with all the fixings in as soon as one hour. For larger gatherings, more than 40 guests, call and speak to a location manager at the Tacos Gavilan nearest to you for a customized quote, and pickup the Thanksgiving Fiesta Platter for large parties.&nbsp;</p>
+<p >When guests arrive early and the serving time of the Thanksgiving feast is hours away, take the pressure off preparing more food. Let Tacos Gavilan take the heat. The Tacos Gavilan Thanksgiving Fiesta Platter is a family friendly, buffet style takeout that will feed 15-40 guests. This family style taco party is perfect for pre-turkey munching when dinner is hours away. A great advantage to the taco Fiesta Platter is that it is ready to order online and pick up almost instantly. Select any of the Tacos Gavilan locations to&nbsp;<a href="../../fiesta-platter/#packages">order online</a>, and pickup a full taco buffet with all the fixings in as soon as one hour. For larger gatherings, more than 40 guests, call and speak to a location manager at the Tacos Gavilan nearest to you for a customized quote, and pickup the Thanksgiving Fiesta Platter for large parties.&nbsp;</p>
 
 
 
@@ -372,7 +370,7 @@
 
 
 
-<p >Thanksgiving Friday, also known as&nbsp;<a href="https://en.wikipedia.org/wiki/Black_Friday_(shopping)" target="_blank" rel="noreferrer noopener">Black Friday</a>&nbsp;is one of the busiest days for take-out pizza of the year. This year don’t make that call to the already overburdened pizzeria on Thanksgiving Friday, instead order the Tacos Gavilan Fiesta Platter. Head to our Order Online page to choose one of Tacos Gavilan&#8217;s 15 locations throughout Southern California, and pick up a complete feast in about an hour for 15-40 people.&nbsp;</p>
+<p >Thanksgiving Friday, also known as&nbsp;<a href="https://en.wikipedia.org/wiki/Black_Friday_(shopping)" target="_blank" rel="noreferrer noopener">Black Friday</a>&nbsp;is one of the busiest days for take-out pizza of the year. This year don’t make that call to the already overburdened pizzeria on Thanksgiving Friday, instead order the Tacos Gavilan Fiesta Platter. Head to our Order Online page to choose one of Tacos Gavilan&#8217;s 14 locations throughout the Los Angeles and Orange County area, and pick up a complete feast in about an hour for 15-40 people.&nbsp;</p>
 
 
 
@@ -571,7 +569,7 @@
         </svg>
     </button>
 
-    <script src="../../js/main.js?v=121" defer></script>
+    <script src="../../js/main.js?v=120" defer></script>
     <script src="../../js/compliance-a11y.js?v=36" defer></script>
 </body>
 </html>

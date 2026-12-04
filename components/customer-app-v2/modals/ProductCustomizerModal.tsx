@@ -85,6 +85,10 @@ export function ProductCustomizerModal({ ctrl }: { ctrl: CustomerAppV2Controller
   const isFavoriteActive = isLocallySaved || isServerSaved
 
   const branchName = formatCustomerStoreName(currentStore, lang)
+  const isFiestaItem = isFiestaPlatterLiveItem(customizingItem)
+  const targetOrderUrl = isFiestaItem
+    ? buildBranchFiestaPlatterUrl(currentStore, customizingItem.guid)
+    : currentOrderOnlineUrl
 
   const toggleOption = (group: LiveModifierGroup, opt: LiveModifierOption) => {
     const choice: SelectedModifierChoice = {
@@ -294,15 +298,14 @@ export function ProductCustomizerModal({ ctrl }: { ctrl: CustomerAppV2Controller
             </div>
 
             <a
-              href={
-                isFiestaPlatterLiveItem(customizingItem)
-                  ? buildBranchFiestaPlatterUrl(currentStore, customizingItem.guid)
-                  : currentOrderOnlineUrl
-              }
+              href={targetOrderUrl}
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => {
-                recordOrderHandoff(currentStore, fulfillmentMode)
+                recordOrderHandoff(currentStore, fulfillmentMode, {
+                  provider: isFiestaItem ? 'toast_online' : 'order_online',
+                  overrideUrl: targetOrderUrl,
+                })
                 setCustomizingItem(null)
               }}
               className="flex-1 py-3 px-3 rounded-xl bg-gradient-to-r from-[#DA291C] to-[#b81d13] hover:from-[#e63225] hover:to-[#c92015] text-white text-xs font-black uppercase tracking-wider border border-[#FDC82F]/55 flex items-center justify-center gap-1.5 text-center"

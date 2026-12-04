@@ -66,6 +66,27 @@
     "latitude": 34.023884,
     "longitude": -118.250561
   },
+  "potentialAction": {
+    "@type": "OrderAction",
+    "target": {
+      "@type": "EntryPoint",
+      "urlTemplate": "https://order.online/store/tacos-gavilan-los-angeles-260847",
+      "inLanguage": [
+        "en",
+        "es"
+      ],
+      "actionPlatform": [
+        "http://schema.org/DesktopWebPlatform",
+        "http://schema.org/MobileWebPlatform"
+      ]
+    },
+    "deliveryMethod": [
+      "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+      "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+    ]
+  },
+  "image": "https://tacosgavilan.com/img/hero-bg-1200.webp",
+  "hasMap": "https://www.google.com/maps/dir/?api=1&destination=1900%20S.%20Central%20Ave%2C%20Los%20Angeles%2C%20CA%2090011",
   "openingHoursSpecification": [
     {
       "@type": "OpeningHoursSpecification",
@@ -96,27 +117,6 @@
       "closes": "04:00"
     }
   ],
-  "potentialAction": {
-    "@type": "OrderAction",
-    "target": {
-      "@type": "EntryPoint",
-      "urlTemplate": "https://order.online/store/tacos-gavilan-los-angeles-260847",
-      "inLanguage": [
-        "en",
-        "es"
-      ],
-      "actionPlatform": [
-        "http://schema.org/DesktopWebPlatform",
-        "http://schema.org/MobileWebPlatform"
-      ]
-    },
-    "deliveryMethod": [
-      "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-      "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-    ]
-  },
-  "image": "https://tacosgavilan.com/img/hero-bg-1200.webp",
-  "hasMap": "https://www.google.com/maps/dir/?api=1&destination=1900%20S.%20Central%20Ave%2C%20Los%20Angeles%2C%20CA%2090011",
   "specialOpeningHoursSpecification": [
     {
       "@type": "OpeningHoursSpecification",
@@ -171,7 +171,7 @@
 }
     </script>
 
-    <link rel="stylesheet" href="../../css/style.css?v=120">    <link rel="stylesheet" href="../../css/compliance-a11y.css?v=36">
+    <link rel="stylesheet" href="../../css/style.css?v=118">    <link rel="stylesheet" href="../../css/compliance-a11y.css?v=36">
 
     <style>
         .location-page-hero {
@@ -307,15 +307,12 @@
                 allowMkt = true; allowAna = true;
             } else if (raw && raw.charAt(0) === '{') {
                 var parsed = JSON.parse(raw);
-                if (gpc) {
+                if (parsed.doNotSell || gpc) {
                     allowMkt = false;
-                    allowAna = false;
-                } else if (parsed.doNotSell) {
-                    allowMkt = false;
-                    allowAna = parsed.analytics === true;
+                    allowAna = !!parsed.analytics;
                 } else {
-                    allowMkt = parsed.marketing === true;
-                    allowAna = parsed.analytics === true;
+                    allowMkt = !!parsed.marketing;
+                    allowAna = !!parsed.analytics;
                 }
             }
         } catch (e) {}
@@ -329,8 +326,9 @@
             'security_storage': 'granted',
             'wait_for_update': 500
         });
-        window.__tgLoadGTMIfConsented = function(ana, mkt) {
-            if (gpc || (!ana && !mkt) || window.__tgGtmLoaded) return;
+        window.__tgLoadGTMIfConsented = function(anaGranted, mktGranted) {
+            if (!anaGranted && !mktGranted) return;
+            if (window.__tgGtmLoaded) return;
             window.__tgGtmLoaded = true;
             (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
             new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
@@ -373,7 +371,7 @@
                     <li><a href="../" class="nav-link" data-i18n="nav.hours" data-en="Hours" data-es="Horas">Hours</a></li>
                 </ul>
                 <div class="nav-drawer-footer">
-                    <a href="https://order.online/store/tacos-gavilan-los-angeles-260847/?hideModal=true&pickup=true" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-drawer-order btn-drawer-cta">
+                    <a href="https://order.online/store/tacos-gavilan-los-angeles-260847" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-drawer-order btn-drawer-cta">
                         <span data-i18n="hero.orderBtn" data-en="Order Online" data-es="Ordenar en Línea">Order Online</span>
                     </a>
                     <a href="tel:+12137426677" class="drawer-contact-link drawer-phone-link">
@@ -390,7 +388,7 @@
             <!-- Header Actions (right) -->
             <div class="header-actions">
                 <button id="lang-toggle" class="lang-toggle" aria-label="Switch language to Spanish" type="button">ES</button>
-                <a href="https://order.online/store/tacos-gavilan-los-angeles-260847/?hideModal=true&pickup=true" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-header-cta">
+                <a href="https://order.online/store/tacos-gavilan-los-angeles-260847" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-header-cta">
                     <span data-i18n="nav.order" data-en="Order Now" data-es="Ordenar">Order Now</span>
                 </a>
                 <button class="mobile-menu-toggle" id="mobile-menu-toggle" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobile-navigation" type="button">
@@ -405,14 +403,14 @@
     <main id="main-content">
         <div class="location-page-hero">
             <div class="container">
-                <h1 class="hero-title" style="font-size: clamp(1.8rem, 5vw, 3rem);" data-en="Tacos Gavilan · Los Angeles (Central &lt;span class=&quot;amp&quot;&gt;&amp;amp;&lt;/span&gt; Washington)" data-es="Tacos Gavilan · Los Ángeles (Central y Washington)">Tacos Gavilan · Los Angeles (Central <span class="amp">&amp;</span> Washington)</h1>
+                <h1 class="hero-title" style="font-size: clamp(1.8rem, 5vw, 3rem);">Tacos Gavilan · Los Angeles Central <span class="amp">&amp;</span> Washington</h1>
                 <p class="hero-subtitle" data-en="Authentic Mexican Flavor Since 1992" data-es="Auténtico sabor mexicano desde 1992">Authentic Mexican Flavor Since 1992</p>
             </div>
         </div>
 
         <div class="container">
             <div class="location-details-card">
-                <h2 data-en="Visit or Order from Los Angeles (Central &amp; Washington)" data-es="Visita u ordena en Los Ángeles (Central y Washington)">Visit or Order from Los Angeles (Central &amp; Washington)</h2>
+                <h2 data-en="Visit or Order from Los Angeles" data-es="Visita u ordena en Los Angeles">Visit or Order from Los Angeles</h2>
                 
                 <div class="location-info-row">
                     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
@@ -447,7 +445,7 @@
                 </div>
 
                 <div class="location-cta-group">
-                    <a href="https://order.online/store/tacos-gavilan-los-angeles-260847/?hideModal=true&pickup=true" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg" data-en="Order Online" data-es="Ordenar en Línea">Order Online</a>
+                    <a href="https://order.online/store/tacos-gavilan-los-angeles-260847" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg" data-en="Order Online" data-es="Ordenar en Línea">Order Online</a>
                     <a href="https://maps.google.com/?q=34.023884,-118.250561" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" data-en="Get Directions in Google Maps" data-es="Cómo llegar en Google Maps">Get Directions in Google Maps</a>
                 </div>
 
@@ -614,7 +612,7 @@
             </div>
         </div>
     </footer>
-    <script src="../../js/location-page.js?v=38"></script>
+    <script src="../../js/location-page.js?v=37"></script>
     <script src="../../js/compliance-a11y.js?v=36" defer></script>
 </body>
 </html>
