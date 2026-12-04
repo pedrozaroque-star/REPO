@@ -5,14 +5,14 @@
  *   y `laHour === 10`) que audita la semana completa inmediata anterior (**Lunes a Domingo**) en las
  *   15 sucursales de Tacos Gavilan y despacha desde `noreply@tacosgavilan.com`:
  *   1) **1 correo semanal por Supervisor Regional** (únicamente sus 3–4 tiendas; Estefani Duran en **EN**,
- *      Javier / Ricardo / Willian en **ES**). Si hay exceso en su zona, copia (`CC`) a los Managers involucrados +
- *      `roberto@tacosgavilan.com` + `gonzalo@tacosgavilan.com` + `raquel@tacosgavilan.com` (`BCC: carlos@`).
- *   2) **1 Resumen Ejecutivo Consolidado de las 15 sucursales (`ES`)** `To: carlos@tacosgavilan.com`. Si hay
- *      exceso en la cadena, copia (`CC`) a todos los Managers y Supervisores involucrados + `roberto@` +
- *      `gonzalo@` + `raquel@`.
+ *      Javier / Ricardo / Willian en **ES**). Siempre incluye `CC: roberto@tacosgavilan.com, gonzalo@tacosgavilan.com`
+ *      (más los Managers involucrados si hay exceso en su zona) y `BCC: carlos@tacosgavilan.com` (jamás Raquel, Erick Velazquez ni Eliseo).
+ *   2) **1 Resumen Ejecutivo Consolidado de las 15 sucursales (`ES`)** `To: carlos@tacosgavilan.com`. Siempre incluye
+ *      `CC: roberto@tacosgavilan.com, gonzalo@tacosgavilan.com` (más los Managers y Supervisores involucrados si hay
+ *      exceso en la cadena; jamás Raquel, Erick Velazquez ni Eliseo).
  *   3) **1 cierre semanal individual por cada General Manager (`mgr:<storeId>`, `ES`)** con únicamente su propia
- *      sucursal (`To`: Manager + Asistentes entregables vía `email-recipient-guard`, `CC`: Supervisor Regional;
- *      si su tienda tiene exceso, suma `CC: roberto@, gonzalo@, raquel@` y `BCC: carlos@`).
+ *      sucursal (`To`: Manager + Asistentes entregables vía `email-recipient-guard`, siempre `CC`: Supervisor Regional +
+ *      `roberto@tacosgavilan.com` + `gonzalo@tacosgavilan.com` y siempre `BCC: carlos@tacosgavilan.com`; jamás Raquel, Erick Velazquez ni Eliseo).
  *   - Todos los correos semanales destacan en banner rojo superior el **Monitoreo Diario Activo** (`±1.0%`, 24h SLA).
  *
  * @businessRules

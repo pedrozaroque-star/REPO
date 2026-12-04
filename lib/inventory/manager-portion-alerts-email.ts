@@ -10,7 +10,8 @@
  *   - **Destinatarios obligatorios (Escalera de Mando)**:
  *     * `To`: General Manager (`manager`) + Asistentes (`asistente`) activos de la sucursal (resueltos vía
  *       `loadEmailDeliverabilityContext` + `resolveDeliverableUserEmail` para 0 rebotes).
- *     * `CC`: Supervisor Regional asignado a la sucursal + `gonzalo@tacosgavilan.com`.
+ *     * `CC`: Supervisor Regional asignado a la sucursal + `roberto@tacosgavilan.com` + `gonzalo@tacosgavilan.com`
+ *       (jamás Raquel, Erick Velazquez ni Eliseo).
  *     * `BCC`: `carlos@tacosgavilan.com` (si no figura ya en `To`/`CC`).
  *   - **Transparencia de precios de tienda**: muestra exclusivamente impacto a **Precio Tienda (USD)**
  *     (nunca expone el margen interno de La Bodega a personal de sucursal).
@@ -52,10 +53,14 @@ import {
   getProteinScoopSpec,
   type CalibratedProteinKey,
 } from '@/lib/inventory/scoop-weights'
+import {
+  FOOD_COST_CARLOS_EMAIL,
+  FOOD_COST_LEADERSHIP_CC,
+  sanitizeFoodCostRecipientList,
+} from '@/lib/inventory/food-cost-email-policy'
 
 const DAILY_MANAGER_STATE_SERVICE = 'daily_manager_portion_alerts_state'
-const GONZALO_CC_EMAIL = 'gonzalo@tacosgavilan.com'
-const CARLOS_BCC_EMAIL = 'carlos@tacosgavilan.com'
+const CARLOS_BCC_EMAIL = FOOD_COST_CARLOS_EMAIL
 
 interface DailyManagerStatePayload {
   lastPeriodEnd?: string
@@ -617,23 +622,13 @@ export async function dispatchConsolidatedDailyManagerPortionAlerts(params: {
       storeAlerts[0].period_end
     )
 
-    const effectiveTo = isTestPreview ? [safeTestTo!] : rec.toEmails
-    const ccSet = new Set<string>()
-    if (!isTestPreview) {
-      if (rec.supervisorEmail && !effectiveTo.includes(rec.supervisorEmail)) {
-        ccSet.add(rec.supervisorEmail)
-      }
-      if (!effectiveTo.includes(GONZALO_CC_EMAIL)) {
-        ccSet.add(GONZALO_CC_EMAIL)
-      }
-    }
-    const effectiveCc = Array.from(ccSet)
-    const effectiveBcc =
-      !isTestPreview &&
-      !effectiveTo.includes(CARLOS_BCC_EMAIL) &&
-      !effectiveCc.includes(CARLOS_BCC_EMAIL)
-        ? [CARLOS_BCC_EMAIL]
-        : []
+    const effectiveTo = sanitizeFoodCostRecipientList(isTestPreview ? [safeTestTo!] : rec.toEmails)
+    const effectiveCc = isTestPreview
+      ? []
+      : sanitizeFoodCostRecipientList([rec.supervisorEmail, ...FOOD_COST_LEADERSHIP_CC], effectiveTo)
+    const effectiveBcc = isTestPreview
+      ? []
+      : sanitizeFoodCostRecipientList([CARLOS_BCC_EMAIL], [...effectiveTo, ...effectiveCc])
 
     const built = buildConsolidatedDailyManagerAlertHtml({
       storeId,

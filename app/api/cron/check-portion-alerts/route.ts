@@ -4,8 +4,8 @@
  *   `/api/cron/sync-pmix` y `/api/cron/sync-food-cost`) que ejecuta el Balance de Masas Telescópico de 7 días
  *   en las 15 sucursales para Carne Asada (prioridad #1) y las otras 7 proteínas activas, persiste alertas
  *   idempotentes en `public.portion_control_alerts`, marca vencimientos SLA (>24h) y despacha **1 único correo
- *   diario consolidado por sucursal con exceso** hacia su General Manager + Asistentes (`CC`: Supervisor + Gonzalo,
- *   `BCC`: Carlos).
+ *   diario consolidado por sucursal con exceso** hacia su General Manager + Asistentes (`CC`: Supervisor + Roberto + Gonzalo,
+ *   `BCC`: Carlos; jamás Raquel, Erick Velazquez ni Eliseo).
  *
  * @businessRules
  *   - **Política Obligatoria Sin Saturación (2026-11-30)**:

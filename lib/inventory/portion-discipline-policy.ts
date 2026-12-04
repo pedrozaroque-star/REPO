@@ -9,10 +9,10 @@
  *     1. `offense_number = 1` (`strike_1_warning`): **1ª Amonestación Escrita Obligatoria + Re-calibración Presencial en Báscula**
  *        (peso real cocido calibrado por proteína vía `getProteinScoopSpec`: cuchara `1.5 fl oz` = `1.0–1.4 oz` taco / cuchara `6 fl oz` = `4.2–5.1 oz` burrito).
  *     2. `offense_number = 2` (`strike_2_final_suspension`): **2ª Reincidencia: Acta Administrativa Final + Suspensión sin Goce
- *        (Advertencia Previa a Baja)**. Escala de inmediato a Supervisor Regional + Directiva Ejecutiva (`DEFAULT_LEADERSHIP_CC`).
+ *        (Advertencia Previa a Baja)**. Escala de inmediato a Supervisor Regional + Directiva Food Cost (`FOOD_COST_LEADERSHIP_CC`: Roberto y Gonzalo; jamás Raquel, Erick Velazquez ni Eliseo).
  *     3. `offense_number >= 3` (`strike_3_expulsion`): **3ª Reincidencia: EXPULSIÓN / BAJA DEFINITIVA OBLIGATORIA POR REINCIDENCIA**
  *        (`expulsion_status = 'pending_mandatory_expulsion'`). Despacha alerta urgente `[URGENTE — BAJA OBLIGATORIA POR REINCIDENCIA]`
- *        a Directiva (`raquel@`, `gonzalo@`, `roberto@`, `carlos@`), RRHH (`stephany@cingularhr.com`), Supervisor Regional y Gerente,
+ *        a Directiva Food Cost (`roberto@`, `gonzalo@`, `carlos@` — jamás Raquel, Erick Velazquez ni Eliseo), RRHH (`stephany@cingularhr.com`), Supervisor Regional y Gerente,
  *        más aviso formal al empleado si `validateEmployeeViolationEmail` aprueba su correo.
  *   - **Cálculo Estricto en Servidor**: `offense_number` y `disciplinary_stage` se calculan exclusivamente en servidor consultando
  *     `public.portion_disciplinary_actions`; jamás se confía en valores enviados por el cliente.
@@ -28,13 +28,17 @@
  *
  * @notes
  *   - Respeta rigurosamente `dryRun: boolean` (cero correos reales ni notificaciones de campana durante pruebas).
- *   - Reutiliza `DEFAULT_LEADERSHIP_CC` (`lib/ronos-email.ts`) y `validateEmployeeViolationEmail` / `escapeHtmlSafe` (`lib/break-violations-policy.ts`).
+ *   - Reutiliza `FOOD_COST_LEADERSHIP_CC` (`lib/inventory/food-cost-email-policy.ts`: Roberto y Gonzalo; jamás Raquel, Erick Velazquez ni Eliseo) y `validateEmployeeViolationEmail` / `escapeHtmlSafe` (`lib/break-violations-policy.ts`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { sendSystemEmail } from '@/lib/system-mailer'
 import { formatStoreDisplayName } from '@/lib/store-display'
-import { DEFAULT_LEADERSHIP_CC } from '@/lib/ronos-email'
+import {
+  FOOD_COST_DIRECTIVA_EXPULSION_EMAILS,
+  FOOD_COST_LEADERSHIP_CC,
+  sanitizeFoodCostRecipientList,
+} from '@/lib/inventory/food-cost-email-policy'
 import { resolveAppBaseUrl } from '@/lib/basecamp-todo-email'
 import { escapeHtmlSafe, validateEmployeeViolationEmail } from '@/lib/break-violations-policy'
 import { formatSignedUSD } from '@/lib/inventory/food-cost-sales-resolver'
@@ -73,12 +77,7 @@ export const STRIKE_LOOKBACK_DAYS = 180
 export const MANAGER_SLA_HOURS = 24
 export const HR_MANDATORY_EXPULSION_EMAIL = 'stephany@cingularhr.com'
 
-export const DIRECTIVA_EXPULSION_EMAILS: readonly string[] = [
-  'raquel@tacosgavilan.com',
-  'gonzalo@tacosgavilan.com',
-  'roberto@tacosgavilan.com',
-  'carlos@tacosgavilan.com',
-] as const
+export const DIRECTIVA_EXPULSION_EMAILS: readonly string[] = FOOD_COST_DIRECTIVA_EXPULSION_EMAILS
 
 export const ALLOWED_DISCIPLINARY_ROLES = [
   'Taquero',
@@ -638,7 +637,7 @@ export function buildStrikeEscalationEmailHtml(params: {
                 <strong>Escalera de Mando Notificada (Tacos Gavilan):</strong><br/>
                 • Gerente de Sucursal: ${escapeHtmlSafe(contacts.managerName || 'Gerencia')} (${escapeHtmlSafe(contacts.managerEmail || 'No asignado')})<br/>
                 • Supervisor Regional: ${escapeHtmlSafe(contacts.supervisorName || 'Supervisión')} (${escapeHtmlSafe(contacts.supervisorEmail || 'No asignado')})<br/>
-                • Directiva Ejecutiva: ${escapeHtmlSafe(DEFAULT_LEADERSHIP_CC.join(', '))}${isExpulsion ? `<br/>• Recursos Humanos (Baja Obligatoria): ${escapeHtmlSafe(HR_MANDATORY_EXPULSION_EMAIL)}` : ''}
+                • Directiva Ejecutiva: ${escapeHtmlSafe(FOOD_COST_LEADERSHIP_CC.join(', '))}${isExpulsion ? `<br/>• Recursos Humanos (Baja Obligatoria): ${escapeHtmlSafe(HR_MANDATORY_EXPULSION_EMAIL)}` : ''}
               </div>
             </td>
           </tr>
@@ -918,13 +917,16 @@ export async function recordMandatoryPortionCorrectionAndStrike(
 
     const rawCc = isExpulsion
       ? contacts.assistantEmails
-      : [...DEFAULT_LEADERSHIP_CC, ...contacts.assistantEmails]
+      : [...FOOD_COST_LEADERSHIP_CC, ...contacts.assistantEmails]
 
-    const finalTo = testCheck.email ? [testCheck.email] : Array.from(new Set(rawTo.filter(Boolean)))
+    const finalTo = sanitizeFoodCostRecipientList(testCheck.email ? [testCheck.email] : rawTo)
     const finalCc = testCheck.email
       ? []
-      : Array.from(new Set(rawCc.filter((e) => Boolean(e) && !finalTo.includes(e))))
-    const finalBcc = testCheck.email || finalTo.includes('carlos@tacosgavilan.com') ? [] : ['carlos@tacosgavilan.com']
+      : sanitizeFoodCostRecipientList(rawCc, finalTo)
+    const finalBcc =
+      testCheck.email || finalTo.includes('carlos@tacosgavilan.com')
+        ? []
+        : sanitizeFoodCostRecipientList(['carlos@tacosgavilan.com'], [...finalTo, ...finalCc])
 
     const { subject, html } = buildStrikeEscalationEmailHtml({
       action: persistedAction,
@@ -1029,16 +1031,17 @@ export async function recordMandatoryPortionCorrectionAndStrike(
       skippedReason: `employee_email_${empEmailValidation.reason}`,
     })
   } else {
-    const empTo = testCheck.email ? [testCheck.email] : [empEmailValidation.cleanEmail]
+    const empTo = sanitizeFoodCostRecipientList(testCheck.email ? [testCheck.email] : [empEmailValidation.cleanEmail])
     const empCc = testCheck.email
       ? []
-      : Array.from(
-          new Set([
-            ...(contacts.managerEmail ? [contacts.managerEmail] : []),
-            ...(contacts.supervisorEmail ? [contacts.supervisorEmail] : []),
-            ...(stageInfo.offenseNumber >= 2 ? DEFAULT_LEADERSHIP_CC : []),
-          ])
-        ).filter((e) => !empTo.includes(e))
+      : sanitizeFoodCostRecipientList(
+          [
+            contacts.managerEmail,
+            contacts.supervisorEmail,
+            ...FOOD_COST_LEADERSHIP_CC,
+          ],
+          empTo
+        )
 
     if (dryRun) {
       emailsDispatched.push({
@@ -1286,13 +1289,16 @@ export async function enforceOverduePortionAlerts(options?: {
       ...(contacts.supervisorEmail ? [contacts.supervisorEmail] : []),
       ...(contacts.managerEmail ? [contacts.managerEmail] : []),
     ]
-    const finalTo = testCheck.email
-      ? [testCheck.email]
-      : Array.from(new Set((rawTo.length > 0 ? rawTo : DEFAULT_LEADERSHIP_CC).filter(Boolean)))
+    const finalTo = sanitizeFoodCostRecipientList(
+      testCheck.email ? [testCheck.email] : rawTo.length > 0 ? rawTo : [...FOOD_COST_LEADERSHIP_CC]
+    )
     const finalCc = testCheck.email
       ? []
-      : Array.from(new Set(DEFAULT_LEADERSHIP_CC.filter((e) => !finalTo.includes(e))))
-    const finalBcc = testCheck.email || finalTo.includes('carlos@tacosgavilan.com') ? [] : ['carlos@tacosgavilan.com']
+      : sanitizeFoodCostRecipientList([...FOOD_COST_LEADERSHIP_CC], finalTo)
+    const finalBcc =
+      testCheck.email || finalTo.includes('carlos@tacosgavilan.com')
+        ? []
+        : sanitizeFoodCostRecipientList(['carlos@tacosgavilan.com'], [...finalTo, ...finalCc])
 
     const cleanOverdueStore = formatStoreDisplayName({ id: storeId, name: alert.store_name || contacts.storeName }) || contacts.storeName
     const baseSubject = `⏰ [INCUMPLIMIENTO GERENCIAL >24H] ${cleanOverdueStore} — Sin Corrección de Báscula ni Strike (${alert.meat_name} +${Number(alert.variance_bags || 0).toFixed(1)} bolsas)`

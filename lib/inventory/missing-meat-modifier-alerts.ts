@@ -65,6 +65,7 @@ import {
   resolveDeliverableUserEmail,
   resolveSingleRecipientEmail,
 } from '@/lib/email-recipient-guard'
+import { sanitizeFoodCostRecipientList } from '@/lib/inventory/food-cost-email-policy'
 
 const TOAST_API_HOST = process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
 const EXEC_COPY_EMAIL = 'carlos@tacosgavilan.com'
@@ -1020,27 +1021,12 @@ export async function scanAndNotifyMissingMeatModifiers(
 
       const managerEmail = esc?.managerEmail || null
       const supervisorEmail = esc?.supervisorEmail || null
-      const liveTo: string[] = Array.from(
-        new Set(
-          [managerEmail || supervisorEmail || EXEC_COPY_EMAIL].filter(
-            (e): e is string => typeof e === 'string' && e.length > 0
-          )
-        )
-      )
-      const liveCc: string[] = Array.from(
-        new Set(
-          [
-            supervisorEmail,
-            ...shiftAsst.emails,
-            ...cashierEmails,
-          ].filter(
-            (e): e is string =>
-              typeof e === 'string' &&
-              e.length > 0 &&
-              e.toLowerCase() !== EXEC_COPY_EMAIL &&
-              !liveTo.includes(e)
-          )
-        )
+      const liveTo: string[] = sanitizeFoodCostRecipientList([
+        managerEmail || supervisorEmail || EXEC_COPY_EMAIL,
+      ])
+      const liveCc: string[] = sanitizeFoodCostRecipientList(
+        [supervisorEmail, ...shiftAsst.emails, ...cashierEmails],
+        [EXEC_COPY_EMAIL, ...liveTo]
       )
 
       groupsDetected.push({
@@ -1104,20 +1090,13 @@ export async function scanAndNotifyMissingMeatModifiers(
     }
 
     if (deliveryMode === 'preview_carlos') {
-      const validPreviewTo = Array.from(
-        new Set(
-          (options.previewTo || [EXEC_COPY_EMAIL])
-            .map((e) => normalizeCorporateEmail(e))
-            .filter((e): e is string => typeof e === 'string' && e.length > 0)
-        )
+      const validPreviewTo = sanitizeFoodCostRecipientList(
+        (options.previewTo || [EXEC_COPY_EMAIL]).map((e) => normalizeCorporateEmail(e))
       )
       const finalPreviewTo = validPreviewTo.length > 0 ? validPreviewTo : [EXEC_COPY_EMAIL]
-      const finalPreviewCc = Array.from(
-        new Set(
-          (options.previewCc || [])
-            .map((e) => normalizeCorporateEmail(e))
-            .filter((e): e is string => typeof e === 'string' && e.length > 0 && !finalPreviewTo.includes(e))
-        )
+      const finalPreviewCc = sanitizeFoodCostRecipientList(
+        (options.previewCc || []).map((e) => normalizeCorporateEmail(e)),
+        finalPreviewTo
       )
       const allPreviewRecipients = [...finalPreviewTo, ...finalPreviewCc]
       const preview = buildPreviewDigestForCarlosHtml(businessDate, groupsDetected, allPreviewRecipients)

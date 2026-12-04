@@ -56,6 +56,10 @@ import {
   CALIBRATED_SIDE_SCOOPS,
   type CalibratedProteinKey,
 } from '@/lib/inventory/scoop-weights'
+import {
+  FOOD_COST_LEADERSHIP_CC,
+  sanitizeFoodCostRecipientList,
+} from '@/lib/inventory/food-cost-email-policy'
 
 export interface StoreCoachingMeatRow {
   proteinKey: ActiveProteinKey
@@ -256,23 +260,17 @@ export async function buildAndSendStorePortionCoachingEmail(
     ...escalera.assistantNames.map((n) => n.split(' ')[0]),
   ].filter((v): v is string => Boolean(v))
 
-  // Construir destinatarios oficiales de Escalera de Mando + Supervisor + Gonzalo (Carlos siempre en BCC oculto)
-  const liveTo = Array.from(new Set(escalera.toEmails))
-  const liveCcSet = new Set<string>()
-  if (escalera.supervisorEmail) liveCcSet.add(escalera.supervisorEmail)
-  liveCcSet.add('gonzalo@tacosgavilan.com')
-  for (const extra of extraCc) {
-    const clean = normalizeCorporateEmail(extra)
-    if (clean && clean !== 'carlos@tacosgavilan.com' && clean !== 'roque@tacosgavilan.com') {
-      liveCcSet.add(clean)
-    }
-  }
-  for (const tEmail of liveTo) {
-    liveCcSet.delete(tEmail)
-  }
-  liveCcSet.delete('carlos@tacosgavilan.com')
-  liveCcSet.delete('roque@tacosgavilan.com')
-  const liveCc = Array.from(liveCcSet)
+  // Construir destinatarios oficiales de Escalera de Mando + Supervisor + Roberto + Gonzalo (Carlos siempre en BCC oculto; jamás Raquel, Erick Velazquez ni Eliseo)
+  const liveTo = sanitizeFoodCostRecipientList(escalera.toEmails)
+  const liveCc = sanitizeFoodCostRecipientList(
+    [
+      escalera.supervisorEmail,
+      ...FOOD_COST_LEADERSHIP_CC,
+      ...extraCc.map((extra) => normalizeCorporateEmail(extra)),
+    ],
+    [...liveTo, 'carlos@tacosgavilan.com', 'roque@tacosgavilan.com']
+  )
+  const safePreviewRecipients = sanitizeFoodCostRecipientList(previewRecipients)
 
   const baseUrl = resolveAppBaseUrl()
   const storeActionUrl = `${baseUrl}/admin/food-cost/meats?storeId=${encodeURIComponent(String(storeId))}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&meat=asada`
@@ -529,7 +527,7 @@ export async function buildAndSendStorePortionCoachingEmail(
 </body>
 </html>`
 
-  const finalTo = isLive ? liveTo : previewRecipients
+  const finalTo = isLive ? liveTo : safePreviewRecipients
   const finalCc = isLive ? liveCc : undefined
   const finalSubject = isLive ? liveSubject : previewSubject
 

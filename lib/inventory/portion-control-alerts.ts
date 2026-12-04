@@ -26,7 +26,7 @@
  *     * Si aún no hay conteo 5:00 PM, pondera la exposición AM vs PM según `meat_consumption_history` y adjunta el personal real en turno.
  *   - **Escalera de Mando**:
  *     * `to`: Gerente (`manager`) + Asistentes (`asistente`) activos de la sucursal (normalizando `roque@ -> carlos@`).
- *     * `cc`: Supervisor Regional (`stores.supervisor_id -> users.email`) + Directiva Ejecutiva (`DEFAULT_LEADERSHIP_CC` + `bcc: carlos@`)
+ *     * `cc`: Supervisor Regional (`stores.supervisor_id -> users.email`) + Directiva Food Cost (`FOOD_COST_LEADERSHIP_CC`: Roberto y Gonzalo + `bcc: carlos@`; jamás Raquel, Erick Velazquez ni Eliseo)
  *       cuando `severity === 'critical'` y (`dollar_loss_store >= 500` o reincidencia abierta en los últimos 14 días).
  *
  * @dataFlow
@@ -43,7 +43,11 @@
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { sendSystemEmail } from '@/lib/system-mailer'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
-import { DEFAULT_LEADERSHIP_CC } from '@/lib/ronos-email'
+import {
+  FOOD_COST_LEADERSHIP_CC,
+  isExcludedFromFoodCostEmails,
+  sanitizeFoodCostRecipientList,
+} from '@/lib/inventory/food-cost-email-policy'
 import { resolveAppBaseUrl } from '@/lib/basecamp-todo-email'
 import {
   ACTIVE_PROTEIN_IDS,
@@ -392,6 +396,13 @@ export function validateTestToEmail(testTo?: string | null): { valid: boolean; e
     }
   }
   const normalized = normalizeCorporateEmail(clean)
+  if (normalized && isExcludedFromFoodCostEmails(normalized)) {
+    return {
+      valid: false,
+      email: null,
+      error: `El correo ${normalized} está excluido de reportes de Food Cost (no copiar a Raquel, Erick Velazquez ni Eliseo).`,
+    }
+  }
   if (weeklyTestLock) {
     return { valid: true, email: 'carlos@tacosgavilan.com' }
   }
@@ -1756,21 +1767,17 @@ export async function scanPortionControlAlerts(
 
   for (const alert of triggeredAlerts) {
     const escalera = escaleraMap.get(alert.store_id)!
-    const effectiveTo = safeTestTo ? [safeTestTo] : escalera.toEmails
+    const effectiveTo = sanitizeFoodCostRecipientList(safeTestTo ? [safeTestTo] : escalera.toEmails)
 
-    const ccSet = new Set<string>()
-    if (!safeTestTo) {
-      if (escalera.supervisorEmail && !effectiveTo.includes(escalera.supervisorEmail)) {
-        ccSet.add(escalera.supervisorEmail)
-      }
-      if (alert.escalated_to_execs) {
-        for (const execEmail of DEFAULT_LEADERSHIP_CC) {
-          if (!effectiveTo.includes(execEmail)) ccSet.add(execEmail)
-        }
-      }
-    }
-    const effectiveCc = Array.from(ccSet)
-    const effectiveBcc = !safeTestTo && alert.escalated_to_execs ? ['carlos@tacosgavilan.com'] : []
+    const effectiveCc = safeTestTo
+      ? []
+      : sanitizeFoodCostRecipientList(
+          [escalera.supervisorEmail, ...FOOD_COST_LEADERSHIP_CC],
+          effectiveTo
+        )
+    const effectiveBcc = !safeTestTo
+      ? sanitizeFoodCostRecipientList(['carlos@tacosgavilan.com'], [...effectiveTo, ...effectiveCc])
+      : []
     const { subject, html } = buildPortionControlEmailHtml(alert, escalera, Boolean(safeTestTo))
 
     if (dryRun) {
@@ -2058,20 +2065,16 @@ export async function sendExistingPortionAlertById(params: {
   }
 
   const safeTestTo = testCheck.email
-  const effectiveTo = safeTestTo ? [safeTestTo] : escalera.toEmails
-  const ccSet = new Set<string>()
-  if (!safeTestTo) {
-    if (escalera.supervisorEmail && !effectiveTo.includes(escalera.supervisorEmail)) {
-      ccSet.add(escalera.supervisorEmail)
-    }
-    if (alertObj.escalated_to_execs) {
-      for (const execEmail of DEFAULT_LEADERSHIP_CC) {
-        if (!effectiveTo.includes(execEmail)) ccSet.add(execEmail)
-      }
-    }
-  }
-  const effectiveCc = Array.from(ccSet)
-  const effectiveBcc = !safeTestTo && alertObj.escalated_to_execs ? ['carlos@tacosgavilan.com'] : []
+  const effectiveTo = sanitizeFoodCostRecipientList(safeTestTo ? [safeTestTo] : escalera.toEmails)
+  const effectiveCc = safeTestTo
+    ? []
+    : sanitizeFoodCostRecipientList(
+        [escalera.supervisorEmail, ...FOOD_COST_LEADERSHIP_CC],
+        effectiveTo
+      )
+  const effectiveBcc = !safeTestTo
+    ? sanitizeFoodCostRecipientList(['carlos@tacosgavilan.com'], [...effectiveTo, ...effectiveCc])
+    : []
   const { subject, html } = buildPortionControlEmailHtml(alertObj, escalera, Boolean(safeTestTo))
 
   if (params.dryRun) {

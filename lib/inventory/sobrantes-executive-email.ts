@@ -73,15 +73,23 @@ import {
   normalizeCorporateEmail,
 } from '@/lib/inventory/portion-control-alerts'
 import type { SecondaryWeeklyShortageItem } from '@/lib/inventory/sobrantes-other-shortages'
+import {
+  FOOD_COST_CARLOS_EMAIL,
+  FOOD_COST_GONZALO_EMAIL,
+  FOOD_COST_LEADERSHIP_CC,
+  FOOD_COST_ROBERTO_EMAIL,
+  isExcludedFromFoodCostEmails,
+  sanitizeFoodCostRecipientList,
+} from '@/lib/inventory/food-cost-email-policy'
 
 export type UnifiedMeterResult = Awaited<ReturnType<typeof computeToastVsFridgeForIngredient>>
 export type SobrantesEmailLang = 'es' | 'en'
 
-export const CARLOS_EXEC_EMAIL = 'carlos@tacosgavilan.com'
-export const GONZALO_CC_EMAIL = 'gonzalo@tacosgavilan.com'
-export const ROBERTO_EXEC_EMAIL = 'roberto@tacosgavilan.com'
-export const RAQUEL_EXEC_EMAIL = 'raquel@tacosgavilan.com'
-export const EXCESS_LEADERSHIP_CC = [ROBERTO_EXEC_EMAIL, GONZALO_CC_EMAIL, RAQUEL_EXEC_EMAIL] as const
+export const CARLOS_EXEC_EMAIL = FOOD_COST_CARLOS_EMAIL
+export const GONZALO_CC_EMAIL = FOOD_COST_GONZALO_EMAIL
+export const ROBERTO_EXEC_EMAIL = FOOD_COST_ROBERTO_EMAIL
+/** Política Food Cost (2026-12-03): jamás copiar a Raquel (`raquel@`), Erick Velazquez (`erick@`) ni Eliseo (`eliseo@`). */
+export const EXCESS_LEADERSHIP_CC = FOOD_COST_LEADERSHIP_CC
 
 /** Destinatarios corporativos cuya preferencia oficial de correo es Inglés (`en`). */
 export const ENGLISH_PREFERRED_RECIPIENT_EMAILS = new Set<string>([
@@ -136,6 +144,13 @@ export function validateWeeklyDigestTestTo(rawTestTo?: string | null): {
   const normalized = normalizeCorporateEmail(clean)
   if (!normalized) {
     return { valid: false, email: null, error: 'Correo corporativo inválido en test_to' }
+  }
+  if (isExcludedFromFoodCostEmails(normalized)) {
+    return {
+      valid: false,
+      email: null,
+      error: `El correo ${normalized} está excluido de reportes de Food Cost (no copiar a Raquel, Erick Velazquez ni Eliseo).`,
+    }
   }
   return { valid: true, email: normalized }
 }
@@ -830,19 +845,19 @@ export async function sendSobrantesExecutiveDigest(params: {
     throw new Error(recipientCheck.error || 'Correo corporativo inválido en test_to')
   }
   const targetEmail = recipientCheck.email || CARLOS_EXEC_EMAIL
+  if (isExcludedFromFoodCostEmails(targetEmail)) {
+    throw new Error(
+      `Destinatario excluido de reportes de Food Cost (${targetEmail}): no se envía ni copia a Raquel, Erick Velazquez ni Eliseo.`
+    )
+  }
   const resolvedLang = resolveSobrantesEmailLang(targetEmail, params.lang)
   const built = buildSobrantesExecutiveEmailHtml({
     ...params,
     recipientEmail: targetEmail,
     lang: resolvedLang,
   })
-  const cleanCc = (params.cc || []).filter((e) => e && e.toLowerCase() !== targetEmail.toLowerCase())
-  const cleanBcc = (params.bcc || []).filter(
-    (e) =>
-      e &&
-      e.toLowerCase() !== targetEmail.toLowerCase() &&
-      !cleanCc.some((c) => c.toLowerCase() === e.toLowerCase())
-  )
+  const cleanCc = sanitizeFoodCostRecipientList(params.cc || [], [targetEmail])
+  const cleanBcc = sanitizeFoodCostRecipientList(params.bcc || [], [targetEmail, ...cleanCc])
   const mailRes = await sendSystemEmail({
     fromName: resolvedLang === 'en' ? 'Monitoring System' : 'Sistema de Monitoreo',
     to: [targetEmail],
@@ -960,23 +975,13 @@ export async function sendWeeklySobrantesFullDistribution(params: {
     .filter((id) => Number.isFinite(id) && id > 0)
   const storeMgrRecipientsMap = await resolveStoreManagerRecipientsMap(allStoreNumericIds)
 
-  const dedupeCc = (emails: Array<string | null | undefined>, excludeEmails: string[]): string[] => {
-    const excluded = new Set(excludeEmails.map((e) => e.toLowerCase()))
-    const seen = new Set<string>()
-    const out: string[] = []
-    for (const raw of emails) {
-      const clean = String(raw || '').trim().toLowerCase()
-      if (!clean || excluded.has(clean) || seen.has(clean)) continue
-      seen.add(clean)
-      out.push(clean)
-    }
-    return out
-  }
+  const dedupeCc = (emails: Array<string | null | undefined>, excludeEmails: string[]): string[] =>
+    sanitizeFoodCostRecipientList(emails, excludeEmails)
 
   const dispatches: SupervisorWeeklyDispatchItem[] = []
   const newlySentScopes: string[] = []
 
-  // 1. Correos individuales por Supervisor (si hay exceso en su zona: CC Managers involucrados + Roberto + Gonzalo + Raquel; BCC Carlos)
+  // 1. Correos individuales por Supervisor (si hay exceso en su zona: CC Managers involucrados + Roberto + Gonzalo; BCC Carlos; jamás Raquel, Erick Velazquez ni Eliseo)
   for (const [supId, grp] of orderedSupervisors) {
     const scopeKey = `sup:${supId}`
     const lang = resolveSobrantesEmailLang(grp.email)
@@ -1003,7 +1008,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
     }
     const cc = hasZoneExcess
       ? dedupeCc([...zoneInvolvedManagerEmails, ...EXCESS_LEADERSHIP_CC], [grp.email])
-      : dedupeCc([GONZALO_CC_EMAIL], [grp.email])
+      : dedupeCc([...EXCESS_LEADERSHIP_CC], [grp.email])
     const bcc = dedupeCc([CARLOS_EXEC_EMAIL], [grp.email, ...cc])
 
     if (!forceResend && alreadySent.has(scopeKey)) {
@@ -1098,7 +1103,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
     }
   }
 
-  // 2. Resumen Ejecutivo Consolidado de las 15 sucursales (To: Carlos; si hay exceso: CC Managers y Supervisores involucrados + Roberto + Gonzalo + Raquel)
+  // 2. Resumen Ejecutivo Consolidado de las 15 sucursales (To: Carlos; si hay exceso: CC Managers y Supervisores involucrados + Roberto + Gonzalo; jamás Raquel, Erick Velazquez ni Eliseo)
   {
     const scopeKey = 'exec:all'
     const execTo = CARLOS_EXEC_EMAIL
@@ -1122,7 +1127,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
     }
     const execCc = hasChainExcess
       ? dedupeCc([...chainInvolvedEmails, ...EXCESS_LEADERSHIP_CC], [execTo])
-      : dedupeCc([GONZALO_CC_EMAIL], [execTo])
+      : dedupeCc([...EXCESS_LEADERSHIP_CC], [execTo])
 
     if (!forceResend && alreadySent.has(scopeKey)) {
       dispatches.push({
@@ -1210,7 +1215,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
     }
   }
 
-  // 3. Cierre semanal individual por sucursal hacia cada General Manager (+ Asistentes; si hay exceso: CC Supervisor + Roberto + Gonzalo + Raquel, BCC Carlos)
+  // 3. Cierre semanal individual por sucursal hacia cada General Manager (+ Asistentes; si hay exceso: CC Supervisor + Roberto + Gonzalo, BCC Carlos; jamás Raquel, Erick Velazquez ni Eliseo)
   const orderedStores = [...meter.storesSummaries].sort((a, b) =>
     compareStoreNamesAlphabetically(
       formatStoreDisplayName({ id: a.storeId, name: a.storeName }) || a.storeName,
@@ -1227,7 +1232,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
       rec?.storeName ||
       formatStoreDisplayName({ id: sid, name: storeSummary.storeName }) ||
       storeSummary.storeName
-    const toList = rec?.toEmails || []
+    const toList = sanitizeFoodCostRecipientList(rec?.toEmails || [])
     const primaryTo = toList[0] || ''
 
     const built = buildSobrantesExecutiveEmailHtml({
@@ -1242,11 +1247,9 @@ export async function sendWeeklySobrantesFullDistribution(params: {
       otherMajorShortages: params.otherMajorShortages,
     })
 
-    const hasStoreExcess = built.involvedExcessStoreIds.length > 0
-    const ccList = hasStoreExcess
-      ? dedupeCc([rec?.supervisorEmail, ...EXCESS_LEADERSHIP_CC], toList)
-      : dedupeCc([rec?.supervisorEmail], toList)
-    const bccList = hasStoreExcess ? dedupeCc([CARLOS_EXEC_EMAIL], [...toList, ...ccList]) : []
+    // Política Food Cost: SIEMPRE copiar a Roberto y Gonzalo en CC y a Carlos en BCC (haya o no exceso)
+    const ccList = dedupeCc([rec?.supervisorEmail, ...EXCESS_LEADERSHIP_CC], toList)
+    const bccList = dedupeCc([CARLOS_EXEC_EMAIL], [...toList, ...ccList])
 
     if (!forceResend && alreadySent.has(scopeKey)) {
       dispatches.push({
