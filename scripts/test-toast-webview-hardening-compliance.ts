@@ -46,8 +46,17 @@ import {
 import {
   STOREFRONT_THEME_STYLE_ID,
   STOREFRONT_BRAND_CSS,
+  TOAST_ONLINE_THEME_STYLE_ID,
+  TOAST_ONLINE_FIESTA_STYLE_ID,
+  TOAST_ONLINE_BRAND_CSS,
+  TOAST_ONLINE_FIESTA_FOCUS_CSS,
   STOREFRONT_THEME_INJECTION_SCRIPT,
 } from '../../gavilan-app/lib/storefront-theme-css'
+import {
+  buildFiestaPlattersFocusRequest,
+  buildRegularMenuFocusRequest,
+  buildToastOnlineFiestaSyncScript,
+} from '../../gavilan-app/lib/storefront-item-focus'
 
 // Registro de llamadas a Linking.openURL para demostrar que URLs bloqueadas NUNCA abren el navegador externo
 const openedExternalUrls: string[] = []
@@ -92,8 +101,12 @@ const {
 
 const {
   TOAST_ONLINE_STORE_URLS,
+  TOAST_FIESTA_PLATTERS_GROUP_GUID,
+  TOAST_FIESTA_PLATTERS_GROUP_HASH,
+  TOAST_FIESTA_PACKAGE_PATHS,
   getToastOnlineStoreConfig,
   getToastOnlineStoreUrl,
+  getToastDirectFiestaPlatterUrl,
 } = require('../../gavilan-app/lib/toast-ordering') as typeof import('../../gavilan-app/lib/toast-ordering')
 
 const GAVILAN_APP_ROOT = 'C:/Users/pedro/Desktop/gavilan-app'
@@ -594,15 +607,182 @@ async function runComplianceSuite(): Promise<void> {
     'https://order.online/store/tacos-gavilan-lynwood-727877/checkout',
     'https://order.online/checkout',
     'https://order.online/business/-137616',
+    'https://order.toasttab.com/online/tacos-el-gavilan-lynwood-3220-e-imperial-hwy/checkout',
     'https://checkout.stripe.com/c/pay/cs_live_test123',
     'https://challenges.cloudflare.com/cdn-cgi/challenge-platform',
     'http://order.online/store/tacos-gavilan-lynwood-727877',
+    'http://order.toasttab.com/online/tacos-el-gavilan-lynwood-3220-e-imperial-hwy',
     '',
   ]
   for (const url of menuNegativeCases) {
     check(
       isStorefrontMenuUrl(url) === false,
       `isStorefrontMenuUrl("${url}") debe devolver false`
+    )
+  }
+
+  // (f) Verificación completa de Fiesta Platters en Toast Online (`order.toasttab.com`) para 15/15 tiendas,
+  //     seguridad WebView (sin comodines), envoltura CSS Tacos Gavilan `#DA291C`, y sitio web tacosgavilan-web.
+  const uniqueDirectUrls = new Set(ALL_STORES.map((s) => s.toastDirectOrderingUrl))
+  check(
+    uniqueDirectUrls.size === 15,
+    'Las 15 sucursales en ALL_STORES deben tener URLs únicas de Toast Online (order.toasttab.com/online/...)'
+  )
+  check(
+    TOAST_FIESTA_PLATTERS_GROUP_GUID === '825ea368-39dc-4679-b3d8-dcaa52c6b540' &&
+      TOAST_FIESTA_PLATTERS_GROUP_HASH === '#menuGroup-825ea368-39dc-4679-b3d8-dcaa52c6b540',
+    'TOAST_FIESTA_PLATTERS_GROUP_GUID/HASH deben coincidir con el grupo verificado 15/15 en Toast Menus API'
+  )
+
+  for (const store of ALL_STORES) {
+    const fiestaUrl = getToastDirectFiestaPlatterUrl(store.id)
+    check(
+      fiestaUrl.startsWith('https://order.toasttab.com/online/') &&
+        fiestaUrl.endsWith(TOAST_FIESTA_PLATTERS_GROUP_HASH),
+      `getToastDirectFiestaPlatterUrl(${store.id}) debe apuntar a Fiesta Platters exacto en Toast Online: ${fiestaUrl}`
+    )
+    const dFiesta = evaluateWebViewNavigationRequest(fiestaUrl)
+    check(
+      dFiesta.allowInWebView === true && dFiesta.action === 'ALLOW_IN_WEBVIEW',
+      `URL Toast Online Fiesta Platter de ${store.name} debe permitirse en WebView`
+    )
+    check(
+      isStorefrontMenuUrl(fiestaUrl) === true && isStorefrontCheckoutUrl(fiestaUrl) === false,
+      `URL Toast Online Fiesta Platter de ${store.name} debe clasificarse como menú y no checkout`
+    )
+    const checkoutToastUrl = `${store.toastDirectOrderingUrl}/checkout`
+    check(
+      isStorefrontCheckoutUrl(checkoutToastUrl) === true &&
+        isStorefrontMenuUrl(checkoutToastUrl) === false,
+      `Checkout Toast Online de ${store.name} debe activar la barra in-flow de Pago Seguro`
+    )
+  }
+
+  for (const pkgKey of ['15-20', '20-25', '25-30', '30-40'] as const) {
+    const pkgUrl = getToastDirectFiestaPlatterUrl(14, pkgKey)
+    check(
+      pkgUrl.endsWith(TOAST_FIESTA_PACKAGE_PATHS[pkgKey]) &&
+        isStorefrontMenuUrl(pkgUrl) === true &&
+        evaluateWebViewNavigationRequest(pkgUrl).action === 'ALLOW_IN_WEBVIEW',
+      `Permalink de paquete Fiesta Platter ${pkgKey} en Toast Online debe ser válido y permitido en WebView`
+    )
+  }
+
+  for (const invalidId of [999, 2, 0, -1]) {
+    let threwFiesta = false
+    try {
+      getToastDirectFiestaPlatterUrl(invalidId)
+    } catch {
+      threwFiesta = true
+    }
+    check(
+      threwFiesta,
+      `getToastDirectFiestaPlatterUrl(${invalidId}) debe lanzar error explícito sin fallback silencioso`
+    )
+  }
+
+  for (const toastAllowedUrl of [
+    'https://payments.toasttab.com/assets/checkout.production.384.0.0.html',
+    'https://ws-api.toasttab.com/sites-api/v1/api/map?address=Lynwood',
+    'https://auth.toasttab.com/u/login',
+  ]) {
+    const d = evaluateWebViewNavigationRequest(toastAllowedUrl)
+    check(
+      d.allowInWebView === true && d.action === 'ALLOW_IN_WEBVIEW',
+      `Host exacto de pago/mapa/auth de Toast Online debe permitirse en WebView: ${toastAllowedUrl}`
+    )
+  }
+  for (const toastExternalUrl of [
+    'https://pos.toasttab.com/privacy',
+    'https://pos.toasttab.com/terms-of-service/#diner-tos',
+    'https://toast.app/',
+    'https://google.com/maps/place?q=Tacos+Gavilan',
+  ]) {
+    const d = evaluateWebViewNavigationRequest(toastExternalUrl)
+    check(
+      d.allowInWebView === false && d.action === 'OPEN_EXTERNAL',
+      `Enlace legal/mapa de Toast Online debe abrir externamente (OPEN_EXTERNAL): ${toastExternalUrl}`
+    )
+  }
+  check(
+    evaluateWebViewNavigationRequest('http://order.toasttab.com/online/tegdowney').reason ===
+      'BLOCKED_INSECURE_HTTP' &&
+      evaluateWebViewNavigationRequest('https://evil.toasttab.com/online/tegdowney').reason ===
+        'BLOCKED_UNKNOWN_HOST',
+    'HTTP inseguro y subdominios no autorizados de toasttab.com deben bloquearse estrictamente'
+  )
+
+  check(
+    TOAST_ONLINE_THEME_STYLE_ID === 'tg-toast-online-brand-theme' &&
+      TOAST_ONLINE_FIESTA_STYLE_ID === 'tg-toast-online-fiesta-focus' &&
+      TOAST_ONLINE_BRAND_CSS.includes('--tsw-primary-color: #DA291C !important;') &&
+      TOAST_ONLINE_BRAND_CSS.includes('--tsw-primary-hover-color: #B71000 !important;') &&
+      TOAST_ONLINE_FIESTA_FOCUS_CSS.includes('menuGroup-825ea368-39dc-4679-b3d8-dcaa52c6b540') &&
+      !/\.sc-[a-z0-9_-]*/i.test(TOAST_ONLINE_BRAND_CSS) &&
+      !/\.sc-[a-z0-9_-]*/i.test(TOAST_ONLINE_FIESTA_FOCUS_CSS),
+    'TOAST_ONLINE_BRAND_CSS y TOAST_ONLINE_FIESTA_FOCUS_CSS deben aplicar #DA291C y aislar Fiesta Platters sin selectores .sc-*'
+  )
+
+  const fiestaReq = buildFiestaPlattersFocusRequest('es')
+  const regularReq = buildRegularMenuFocusRequest('es')
+  const toastSyncScript = buildToastOnlineFiestaSyncScript('delivery')
+  check(
+    fiestaReq.targetProvider === 'toast_online' &&
+      regularReq.targetProvider === 'order_online' &&
+      toastSyncScript.includes('order.toasttab.com') &&
+      toastSyncScript.includes('menuGroup-825ea368-39dc-4679-b3d8-dcaa52c6b540') &&
+      toastSyncScript.trim().endsWith('true;'),
+    'buildFiestaPlattersFocusRequest debe apuntar a toast_online y buildToastOnlineFiestaSyncScript debe terminar en true;'
+  )
+  for (const api of forbiddenThemeApis) {
+    check(
+      !toastSyncScript.includes(api),
+      `buildToastOnlineFiestaSyncScript no debe contener "${api}"`
+    )
+  }
+
+  // Verificar sincronización en tacosgavilan-web (si está presente en el entorno local)
+  const webRoot = 'C:/Users/pedro/Desktop/tacosgavilan-web'
+  if (fs.existsSync(path.join(webRoot, 'data/stores.json'))) {
+    const webStores = JSON.parse(
+      fs.readFileSync(path.join(webRoot, 'data/stores.json'), 'utf8')
+    ) as Array<{ slug: string; toastOnlineUrl?: string; fiestaPlatterUrl?: string }>
+    check(
+      webStores.length === 15 &&
+        webStores.every(
+          (s) =>
+            typeof s.toastOnlineUrl === 'string' &&
+            s.toastOnlineUrl.startsWith('https://order.toasttab.com/online/') &&
+            s.fiestaPlatterUrl === `${s.toastOnlineUrl}${TOAST_FIESTA_PLATTERS_GROUP_HASH}`
+        ),
+      'tacosgavilan-web/data/stores.json debe incluir toastOnlineUrl y fiestaPlatterUrl exactos para las 15 tiendas'
+    )
+    const webFiestaHtml = fs.readFileSync(
+      path.join(webRoot, 'fiesta-platter/index.html'),
+      'utf8'
+    )
+    check(
+      webFiestaHtml.includes('data-fiesta-order="menu"') &&
+        webFiestaHtml.includes('data-fiesta-order="15-20"') &&
+        webFiestaHtml.includes('data-fiesta-order="20-25"') &&
+        webFiestaHtml.includes('data-fiesta-order="25-30"') &&
+        webFiestaHtml.includes('data-fiesta-order="30-40"') &&
+        webFiestaHtml.includes('js/fiesta-platter-order.js'),
+      'tacosgavilan-web/fiesta-platter/index.html debe conectar los 6 CTAs de Fiesta Platter al selector Toast Online'
+    )
+    const webFiestaJs = fs.readFileSync(
+      path.join(webRoot, 'js/fiesta-platter-order.js'),
+      'utf8'
+    )
+    check(
+      webFiestaJs.includes('Los Angeles (Vernon & Broadway)') &&
+        webFiestaJs.includes('Los Ángeles (Vernon y Broadway)') &&
+        webFiestaJs.includes('Los Angeles (Central & Washington)') &&
+        webFiestaJs.includes('Los Ángeles (Central y Washington)') &&
+        webFiestaJs.includes('Los Angeles (Slauson & Broadway)') &&
+        webFiestaJs.includes('Los Ángeles (Slauson y Broadway)') &&
+        webFiestaJs.includes('#menuGroup-825ea368-39dc-4679-b3d8-dcaa52c6b540'),
+      'tacosgavilan-web/js/fiesta-platter-order.js debe respetar nombres oficiales de Los Ángeles (#5/#6/#7) y deep-link exacto'
     )
   }
 

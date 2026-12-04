@@ -23,6 +23,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Check, ExternalLink, Heart, Minus, Plus, X } from 'lucide-react'
 import { matchShowcaseDishForLiveItem } from '../data/catalog'
+import { isFiestaPlatterLiveItem } from '../data/stores'
 import type { CustomerAppV2Controller } from '../hooks/useCustomerAppV2'
 import type { LiveModifierGroup, LiveModifierOption, SelectedModifierChoice } from '../types'
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
@@ -35,6 +36,7 @@ export function ProductCustomizerModal({ ctrl }: { ctrl: CustomerAppV2Controller
     currentStore,
     fulfillmentMode,
     currentOrderOnlineUrl,
+    buildBranchFiestaPlatterUrl,
     recordOrderHandoff,
     v2AccessToken,
     isDemoPreview,
@@ -292,7 +294,11 @@ export function ProductCustomizerModal({ ctrl }: { ctrl: CustomerAppV2Controller
             </div>
 
             <a
-              href={currentOrderOnlineUrl}
+              href={
+                isFiestaPlatterLiveItem(customizingItem)
+                  ? buildBranchFiestaPlatterUrl(currentStore, customizingItem.guid)
+                  : currentOrderOnlineUrl
+              }
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => {

@@ -73,6 +73,7 @@ export function HomeShowcaseTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
     v2AccessToken,
     handleSelectShowcaseDish,
     currentOrderOnlineUrl,
+    currentFiestaPlatterUrl,
     recordOrderHandoff,
   } = ctrl
 
@@ -557,7 +558,7 @@ export function HomeShowcaseTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
               {t('mobile_legal.v2_home_catering_sub')}
             </p>
             <a
-              href={currentOrderOnlineUrl}
+              href={currentFiestaPlatterUrl}
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => recordOrderHandoff(currentStore, fulfillmentMode)}

@@ -8,7 +8,7 @@
  * - Día operativo real en America/Los_Angeles: horas menores a 5:00 AM pertenecen a la ventana del día anterior
  *   y cuando `isOpen` es verdadero bajo esa ventana se muestra el horario de la jornada en curso (`prevWindow`).
  * - Normaliza `hour === 24 -> 0` para relojes Intl en medianoche.
- * - Lista blanca HTTPS estricta (`order.online`, `tacosgavilan.com`, `doordash.com`, Google/Apple Maps).
+ * - Lista blanca HTTPS estricta (`order.online`, `order.toasttab.com`, `tacosgavilan.com`, `doordash.com`, Google/Apple Maps).
  *
  * @dataFlow
  * - Importado por `useCustomerAppV2`, `StoresTab`, `OrderHubTab` y `StoreAndMapModals`.
@@ -64,6 +64,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 34.023884,
     longitude: -118.250561,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-los-angeles-260847',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-la-central-1900-s-central-ave',
     hoursEn: 'Sun–Wed: 8:00 AM – 2:00 AM | Thu: 8:00 AM – 3:00 AM | Fri–Sat: 8:00 AM – 4:00 AM (Dining Room closes 1 hr earlier; Drive-Thru open until close)',
     hoursEs: 'Dom–Mié: 8:00 AM – 2:00 AM | Jue: 8:00 AM – 3:00 AM | Vie–Sáb: 8:00 AM – 4:00 AM (Comedor cierra 1 h antes; Drive-Thru abierto hasta el cierre)',
     weeklySchedule: buildSchedule({
@@ -84,6 +85,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 33.930001,
     longitude: -118.21232,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-lynwood-727877',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-lynwood-3220-e-imperial-hwy',
     hoursEn: 'Sun–Wed: 10:00 AM – 1:00 AM | Thu: 10:00 AM – 2:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Mié: 10:00 AM – 1:00 AM | Jue: 10:00 AM – 2:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
     weeklySchedule: buildSchedule({
@@ -104,6 +106,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 34.004005,
     longitude: -118.278106,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-los-angeles-260769',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-la-broadway-4380-s-broadway-ave',
     hoursEn: 'Mon–Wed: 8:00 AM – 1:00 AM | Thu & Sun: 8:00 AM – 2:00 AM | Fri–Sat: 8:00 AM – 4:00 AM',
     hoursEs: 'Lun–Mié: 8:00 AM – 1:00 AM | Jue y Dom: 8:00 AM – 2:00 AM | Vie–Sáb: 8:00 AM – 4:00 AM',
     weeklySchedule: buildSchedule({
@@ -124,6 +127,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 33.90181,
     longitude: -118.100403,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-norwalk-1327857',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-norwalk-10968-rosecrans-ave',
     hoursEn: 'Sun–Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
     weeklySchedule: buildSchedule({
@@ -144,6 +148,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 33.98894,
     longitude: -118.278609,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-slauson-broadway-23989119',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-slauson-5833-s-broadway',
     hoursEn: 'Sun–Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
     weeklySchedule: buildSchedule({
@@ -164,6 +169,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 34.1211,
     longitude: -117.370048,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-rialto-841931',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-rialto-115-e-baseline-road',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 2:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 2:00 AM',
     weeklySchedule: buildSchedule({
@@ -184,6 +190,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 34.070966,
     longitude: -117.90815,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-west-covina-725035',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-west-covina',
     hoursEn: 'Sun–Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
     weeklySchedule: buildSchedule({
@@ -204,6 +211,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 33.948795,
     longitude: -118.164767,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-south-gate-846517',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-south-gate-5800-firestone-blvd',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
     weeklySchedule: buildSchedule({
@@ -224,6 +232,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 33.953703,
     longitude: -118.130299,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-downey-302620',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tegdowney',
     hoursEn: 'Sun–Wed: 10:00 AM – 12:00 AM | Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Mié: 10:00 AM – 12:00 AM | Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
     weeklySchedule: buildSchedule({
@@ -244,6 +253,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 34.097757,
     longitude: -118.34389,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-los-angeles-551916',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-hollywood-7070-sunset-blvd',
     hoursEn: 'Sun–Thu: 9:00 AM – 12:00 AM | Fri–Sat: 9:00 AM – 3:00 AM',
     hoursEs: 'Dom–Jue: 9:00 AM – 12:00 AM | Vie–Sáb: 9:00 AM – 3:00 AM',
     weeklySchedule: buildSchedule({
@@ -264,6 +274,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 33.759621,
     longitude: -117.852252,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-santa-ana-724574',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-santa-ana-1258-e-17th-st',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 2:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 2:00 AM',
     weeklySchedule: buildSchedule({
@@ -284,6 +295,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 33.975055,
     longitude: -118.229235,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-huntington-park-260849',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-huntington-park-2425-e-florence',
     hoursEn: 'Sun–Wed: 10:00 AM – 12:00 AM | Thu: 10:00 AM – 1:00 AM | Fri–Sat: 10:00 AM – 3:00 AM',
     hoursEs: 'Dom–Mié: 10:00 AM – 12:00 AM | Jue: 10:00 AM – 1:00 AM | Vie–Sáb: 10:00 AM – 3:00 AM',
     weeklySchedule: buildSchedule({
@@ -304,6 +316,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 34.053251,
     longitude: -118.001777,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-la-puente-963464',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-la-puente-13009-valley-blvd',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 2:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 2:00 AM',
     weeklySchedule: buildSchedule({
@@ -324,6 +337,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 34.107074,
     longitude: -117.908194,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-azusa-718169',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-azusa-887-s-azusa',
     hoursEn: 'Sun–Thu: 10:00 AM – 11:00 PM | Fri–Sat: 10:00 AM – 12:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 11:00 PM | Vie–Sáb: 10:00 AM – 12:00 AM',
     weeklySchedule: buildSchedule({
@@ -344,6 +358,7 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 33.970395,
     longitude: -118.188871,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-bell-260912',
+    toastDirectOrderingUrl: 'https://order.toasttab.com/online/tacos-el-gavilan-bell-4406-e-florence-ave',
     hoursEn: 'Sun–Thu: 10:00 AM – 12:00 AM | Fri–Sat: 10:00 AM – 2:00 AM',
     hoursEs: 'Dom–Jue: 10:00 AM – 12:00 AM | Vie–Sáb: 10:00 AM – 2:00 AM',
     weeklySchedule: buildSchedule({
@@ -640,9 +655,42 @@ export function calculateDistanceMiles(
   return R * c
 }
 
+export const TOAST_FIESTA_PLATTERS_GROUP_GUID = '825ea368-39dc-4679-b3d8-dcaa52c6b540'
+export const TOAST_FIESTA_PLATTERS_GROUP_HASH = `#menuGroup-${TOAST_FIESTA_PLATTERS_GROUP_GUID}`
+
+export const TOAST_FIESTA_ITEM_PERMALINKS: Record<string, string> = {
+  'd9f81551-b3a5-48df-b4ee-3aa9e670bf0e': '/item-15-20-people_d9f81551-b3a5-48df-b4ee-3aa9e670bf0e',
+  'ae79ea50-d835-44b3-92a2-4e746e03fb10': '/item-20-25-people_ae79ea50-d835-44b3-92a2-4e746e03fb10',
+  'e99e2f29-75d6-46e8-99e0-1cf072b636e5': '/item-25-30-people_e99e2f29-75d6-46e8-99e0-1cf072b636e5',
+  '81e1e9f7-de80-4f50-80ef-5e3d76541ef0': '/item-30-40-people_81e1e9f7-de80-4f50-80ef-5e3d76541ef0',
+}
+
+export function isFiestaPlatterLiveItem(item: { guid?: string; name?: string } | null | undefined): boolean {
+  if (!item) return false
+  if (item.guid && Object.prototype.hasOwnProperty.call(TOAST_FIESTA_ITEM_PERMALINKS, item.guid)) {
+    return true
+  }
+  const n = (item.name || '').toLowerCase()
+  return /fiesta\s*platter|party\s*tray|\b(?:15\s*-\s*20|20\s*-\s*25|25\s*-\s*30|30\s*-\s*40)\s*people\b/i.test(n)
+}
+
+export function buildBranchFiestaPlatterUrl(
+  store: Pick<V2AuthoritativeStore, 'toastDirectOrderingUrl'>,
+  itemGuid?: string | null
+): string {
+  const base = store.toastDirectOrderingUrl.replace(/\/+$/, '')
+  const itemPath = itemGuid ? TOAST_FIESTA_ITEM_PERMALINKS[itemGuid] : undefined
+  const candidate = itemPath ? `${base}${itemPath}` : `${base}${TOAST_FIESTA_PLATTERS_GROUP_HASH}`
+  if (isAllowedExternalOrderUrl(candidate)) {
+    return candidate
+  }
+  return `https://order.toasttab.com/online/tacos-el-gavilan-lynwood-3220-e-imperial-hwy${TOAST_FIESTA_PLATTERS_GROUP_HASH}`
+}
+
 const ALLOWED_ORDER_HOSTS = [
   'order.online',
   'www.order.online',
+  'order.toasttab.com',
   'tacosgavilan.com',
   'www.tacosgavilan.com',
   'doordash.com',

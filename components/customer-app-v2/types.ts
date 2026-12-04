@@ -39,6 +39,7 @@ export interface V2AuthoritativeStore {
   latitude: number
   longitude: number
   toastOrderingUrl: string
+  toastDirectOrderingUrl: string
   onlineOrderingUrl?: string
   hoursEn: string
   hoursEs: string

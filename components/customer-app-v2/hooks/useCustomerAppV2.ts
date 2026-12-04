@@ -34,6 +34,7 @@ import { formatCustomerStoreName } from '@/lib/customer-store-names'
 import { sortStoresAlphabetically } from '@/lib/store-display'
 import {
   V2_STORES,
+  buildBranchFiestaPlatterUrl,
   calculateDistanceMiles,
   formatUsPhoneDisplay,
   getLaStatusClock,
@@ -369,6 +370,11 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
   const currentOrderOnlineUrl = useMemo(
     () => buildBranchOrderUrl(currentStore, fulfillmentMode),
     [buildBranchOrderUrl, currentStore, fulfillmentMode]
+  )
+
+  const currentFiestaPlatterUrl = useMemo(
+    () => buildBranchFiestaPlatterUrl(currentStore),
+    [currentStore]
   )
 
   // Fetch live branch menu whenever active store or mode changes
@@ -1068,7 +1074,9 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
     customizingItem,
     setCustomizingItem,
     buildBranchOrderUrl,
+    buildBranchFiestaPlatterUrl,
     currentOrderOnlineUrl,
+    currentFiestaPlatterUrl,
     wrapperNotice,
     wrapperWarning,
     recentOrderSessions,
