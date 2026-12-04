@@ -12,12 +12,18 @@
  *
  * @notes
  *   - [2026-11-20] FIX CRÍTICO: Agregada validación obligatoria `verifyStaffAuth` + aislamiento `authorizeStoreScope`.
+ *   - [2026-12-03] FIX CRÍTICO: Corregido bug de zona horaria UTC vs America/Los_Angeles en cortes de festivos (`combine()`),
+ *     agregado soporte de Day After Thanksgiving (Black Friday 11:00 AM), overrides de `phone_special_hours` y manejo de turnos nocturnos (`finalEnd <= finalStart`).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseClient, getSupabaseAdminClient } from '@/lib/supabase'
 import { verifyStaffAuth, getServerUser, authorizeStoreScope } from '@/lib/auth-server'
 import { syncToastEmployees, syncToastJobs, syncToastPunches } from '@/lib/toast-labor'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 const SCHEDULER_WRITE_ROLES = [
     'admin',
@@ -130,6 +136,48 @@ export async function POST(req: NextRequest) {
         const jobGuidToId: Record<string, string> = {}
         jobs.forEach(j => { jobGuidToId[j.guid] = j.id })
 
+        // 2.2c Load store numeric ID & active special holiday overrides for the requested week
+        const { data: storeRow } = await supabaseAdmin
+            .from('stores')
+            .select('id')
+            .eq('external_id', storeId)
+            .maybeSingle()
+        const numericStoreId: number | null = typeof storeRow?.id === 'number' ? storeRow.id : null
+
+        const { data: specialHoursRows } = await supabaseAdmin
+            .from('phone_special_hours')
+            .select('store_id, event_date, is_closed, open_time, close_time')
+            .eq('is_active', true)
+            .gte('event_date', startDate)
+            .lte('event_date', endDate)
+
+        const resolveSpecialHolidayRule = (targetDateStr: string): {
+            isClosed: boolean
+            openTime: string | null
+            closeTime: string | null
+        } | null => {
+            const rows = (specialHoursRows || []).filter((r: any) => r.event_date === targetDateStr)
+            const storeOverride = numericStoreId !== null ? rows.find((r: any) => r.store_id === numericStoreId) : null
+            const globalOverride = rows.find((r: any) => r.store_id === null)
+            const dbRule = storeOverride || globalOverride
+            if (dbRule) {
+                return {
+                    isClosed: Boolean(dbRule.is_closed),
+                    openTime: typeof dbRule.open_time === 'string' && dbRule.open_time.trim() ? dbRule.open_time.trim().slice(0, 5) : null,
+                    closeTime: typeof dbRule.close_time === 'string' && dbRule.close_time.trim() ? dbRule.close_time.trim().slice(0, 5) : null
+                }
+            }
+            const official = getOfficialStoreHolidaySchedule(targetDateStr)
+            if (official) {
+                return {
+                    isClosed: official.is_closed,
+                    openTime: official.open_time,
+                    closeTime: official.close_time
+                }
+            }
+            return null
+        }
+
         const empProfileMap: Record<string, any> = {}
         emps.forEach(e => {
             const profile = {
@@ -225,32 +273,45 @@ export async function POST(req: NextRequest) {
                 if (bestPattern) {
                     const [s, e] = bestPattern.split('|')
 
-                    // --- HOLIDAY RULES ---
+                    // --- HOLIDAY RULES (America/Los_Angeles TZ-safe) ---
                     let finalStart = combine(dateStr, s)
                     let finalEnd = combine(dateStr, e)
+                    // Overnight shifts (e.g. 17:00 -> 01:00) end on the next calendar day
+                    if (new Date(finalEnd).getTime() <= new Date(finalStart).getTime()) {
+                        finalEnd = new Date(new Date(finalEnd).getTime() + 24 * 3600 * 1000).toISOString()
+                    }
                     let skipShift = false
 
-                    const holiday = checkHoliday(new Date(dateStr + 'T12:00:00')) // Use noon
+                    const officialOrDbHoliday = resolveSpecialHolidayRule(dateStr)
+                    const holiday = checkHoliday(new Date(dateStr + 'T12:00:00Z'))
 
-                    if (holiday.factor === 0.0) {
-                        // Closed Days (Christmas, Good Friday)
+                    const isClosedDay = officialOrDbHoliday ? officialOrDbHoliday.isClosed : Boolean(holiday.closed || holiday.factor === 0.0)
+                    const earlyCloseTime = officialOrDbHoliday?.closeTime || (holiday.closeEarly ? '16:00' : null)
+                    const lateOpenTime = officialOrDbHoliday?.openTime || (holiday.openLate ? '11:00' : null)
+
+                    if (isClosedDay) {
+                        // Closed Days (Christmas Day Dec 25, Good Friday, or DB override)
                         skipShift = true
-                    } else if (holiday.closeEarly) {
-                        // Cap end time at 16:00 (4pm)
-                        const closure = new Date(dateStr + 'T16:00:00')
-                        if (new Date(finalEnd) > closure) {
-                            finalEnd = closure.toISOString()
-                            // If shift becomes too short (<3h), check if we skip
+                    } else {
+                        if (lateOpenTime) {
+                            // Start no earlier than holiday opening time in America/Los_Angeles (e.g. 11:00 AM on Jan 1 / Black Friday)
+                            const opening = new Date(combine(dateStr, lateOpenTime))
+                            if (new Date(finalStart) < opening) {
+                                finalStart = opening.toISOString()
+                            }
+                        }
+                        if (earlyCloseTime) {
+                            // Cap end time at holiday early close in America/Los_Angeles (e.g. 16:00 / 4:00 PM on Thanksgiving / Dec 24 / Dec 31)
+                            const closure = new Date(combine(dateStr, earlyCloseTime))
+                            if (new Date(finalStart) >= closure) {
+                                skipShift = true
+                            } else if (new Date(finalEnd) > closure) {
+                                finalEnd = closure.toISOString()
+                            }
+                        }
+                        if (!skipShift) {
                             const duration = (new Date(finalEnd).getTime() - new Date(finalStart).getTime()) / 3600000
                             if (duration < 3) skipShift = true
-                        }
-                    } else if (holiday.openLate) {
-                        // Start no earlier than 11:00
-                        const opening = new Date(dateStr + 'T11:00:00')
-                        if (new Date(finalStart) < opening) {
-                            finalStart = opening.toISOString()
-                            // Sanity check invalid shifts (end < start)
-                            if (new Date(finalEnd) <= new Date(finalStart)) skipShift = true
                         }
                     }
 
@@ -399,10 +460,11 @@ function checkHoliday(d: Date) {
 
     // --- 2. MOBILE DATES ---
 
-    // Thanksgiving (4th Thu Nov) - Close 4pm
+    // Thanksgiving (4th Thu Nov) - Close 4pm & Day After Thanksgiving (Black Friday) - Open 11am
     if (m === 10) {
         const date4thThu = getNthWeekday(10, 4, 4)
         if (date === date4thThu) return { factor: 0.4, closeEarly: true }
+        if (date === date4thThu + 1) return { factor: 0.9, openLate: true }
     }
 
     // Memorial Day (Last Mon May)

@@ -18,8 +18,8 @@
     "lng": -118.250561,
     "toastUrl": "https://order.online/store/tacos-gavilan-los-angeles-260847",
     "hours": {
-      "en": "Sun – Wed: 8:00 AM – 2:00 AM | Thu: 8:00 AM – 3:00 AM | Fri – Sat: 8:00 AM – 4:00 AM",
-      "es": "Dom – Mié: 8:00 AM – 2:00 AM | Jue: 8:00 AM – 3:00 AM | Vie – Sáb: 8:00 AM – 4:00 AM"
+      "en": "Sun – Wed: 8:00 AM – 2:00 AM | Thu: 8:00 AM – 3:00 AM | Fri – Sat: 8:00 AM – 4:00 AM (Dining Room closes 1 hr earlier; Drive-Thru open until listed close)",
+      "es": "Dom – Mié: 8:00 AM – 2:00 AM | Jue: 8:00 AM – 3:00 AM | Vie – Sáb: 8:00 AM – 4:00 AM (Comedor cierra 1 h antes; Drive-Thru abierto hasta el cierre)"
     },
     "isActive": true
   },

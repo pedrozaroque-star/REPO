@@ -1,9 +1,34 @@
+/**
+ * @module app/api/self-schedule/admin/generate/route
+ * @description Generador administrativo de turnos semanales (`open_shifts`) para el módulo de Auto-Programación,
+ *   combinando configuración de headcount por tienda, proyecciones horarias de Intelligence y reglas oficiales de días festivos.
+ *
+ * @businessRules
+ * - Acceso exclusivo para Admin y Supervisor (`verifyAuthTokenAsync`).
+ * - Aplica horarios diarios reales desde `stores.weekly_hours` (`normalizeWeeklyHours`) + overrides de `phone_special_hours`
+ *   y calendario perpetuo oficial (`getOfficialStoreHolidaySchedule` de `lib/holidays.ts`):
+ *   - Cierres totales (Navidad, Viernes Santo): 0 turnos generados.
+ *   - Cierres tempranos a las 4:00 PM (Thanksgiving, Nochebuena, Fin de Año): recorta AM al cierre (+1h lavado cocina) y omite turnos PM.
+ *   - Aperturas tarde a las 11:00 AM (Año Nuevo, Black Friday): desplaza inicio de preparación (10 AM) y cajeros/cocina (>=11 AM).
+ *
+ * @dataFlow
+ *   Admin Self-Schedule -> `POST /api/self-schedule/admin/generate` -> `stores` + `phone_special_hours` + `generateSmartForecast` -> `open_shifts`.
+ *
+ * @notes
+ * - [2026-12-03] FIX CRÍTICO: Integración completa de festivos oficiales + `phone_special_hours`, soporte de `weekly_hours` objeto/array
+ *   y eliminación del inicio fijo de 10:00 AM en cajeros durante aperturas tarde de 11:00 AM.
+ */
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAuthTokenAsync } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { generateSmartForecast, CAPACITY_RULES } from '@/lib/intelligence'
 import { addDays, format } from 'date-fns'
 import { getLeadershipAvailability, getLeadersForDay, LeadershipByShift, getDefaultLeadership } from '@/lib/leadership-availability'
+import { getOfficialStoreHolidaySchedule } from '@/lib/holidays'
+import { normalizeWeeklyHours } from '@/lib/phone-agent'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 /**
  * POST /api/self-schedule/admin/generate
@@ -53,6 +78,7 @@ export async function POST(request: NextRequest) {
         const storeMap = new Map<string, any>()
 
         let stores: {
+            id: number;
             external_id: string;
             name: string;
             opening_time: string;
@@ -63,15 +89,48 @@ export async function POST(request: NextRequest) {
         if (targetStoreIds && targetStoreIds.length > 0) {
             const { data } = await supabaseAdmin
                 .from('stores')
-                .select('external_id, name, opening_time, closing_time, weekly_hours')
+                .select('id, external_id, name, opening_time, closing_time, weekly_hours')
                 .in('external_id', targetStoreIds)
             stores = data || []
         } else {
             const { data } = await supabaseAdmin
                 .from('stores')
-                .select('external_id, name, opening_time, closing_time, weekly_hours')
+                .select('id, external_id, name, opening_time, closing_time, weekly_hours')
                 .eq('is_active', true)
             stores = data || []
+        }
+
+        // Load active special holiday overrides for the requested 7-day week
+        const { data: weekSpecialHoursRows } = await supabaseAdmin
+            .from('phone_special_hours')
+            .select('store_id, event_date, is_closed, open_time, close_time, holiday_name')
+            .eq('is_active', true)
+            .gte('event_date', dates[0])
+            .lte('event_date', dates[dates.length - 1])
+
+        const resolveEffectiveHoliday = (numericStoreId: number | undefined, dateStr: string) => {
+            const rows = (weekSpecialHoursRows || []).filter((r: any) => r.event_date === dateStr)
+            const storeRule = numericStoreId !== undefined ? rows.find((r: any) => r.store_id === numericStoreId) : null
+            const globalRule = rows.find((r: any) => r.store_id === null)
+            const dbRule = storeRule || globalRule
+            if (dbRule) {
+                return {
+                    isClosed: Boolean(dbRule.is_closed),
+                    openTime: typeof dbRule.open_time === 'string' && dbRule.open_time.trim() ? dbRule.open_time.trim().slice(0, 5) : null,
+                    closeTime: typeof dbRule.close_time === 'string' && dbRule.close_time.trim() ? dbRule.close_time.trim().slice(0, 5) : null,
+                    name: dbRule.holiday_name || 'Holiday Override'
+                }
+            }
+            const official = getOfficialStoreHolidaySchedule(dateStr)
+            if (official) {
+                return {
+                    isClosed: official.is_closed,
+                    openTime: official.open_time,
+                    closeTime: official.close_time,
+                    name: official.holiday_name_en
+                }
+            }
+            return null
         }
 
         // Index stores for helper functions
@@ -184,45 +243,54 @@ export async function POST(request: NextRequest) {
             // ========== AM SHIFTS ==========
             const amKitchenCount = staffingConfig.kitchen.am
             const amCashierCount = staffingConfig.cashier.am
+            const isEarlyCloseDay = closingHour <= PM_START // e.g., 16:00 (4:00 PM) on Thanksgiving / Dec 24 / Dec 31
+            const isLateOpenDay = storeOpeningHour >= 11    // e.g., 11:00 AM on Jan 1 / Black Friday
 
             // Check transition demand (4pm-6pm) to decide if AM should extend
             const transitionDemandAM = getPeakDemand(PM_EARLY_START, 18, 'kitchen')
-            const amNeedsExtension = transitionDemandAM >= 3  // Extend AM if high transition demand
+            const amNeedsExtension = !isEarlyCloseDay && transitionDemandAM >= 3  // Extend AM if high transition demand
             const amEnd = amNeedsExtension ? AM_EXTENDED_END : PM_START  // 6pm or 5pm
+            const amEndKitchen = isEarlyCloseDay ? Math.min(closingHour + 1, PM_START) : amEnd
+            const amEndCashier = isEarlyCloseDay ? closingHour : amEnd
 
-            // Determine AM rush hour (usually 11am-1pm for lunch)
-            const amRushStart = 11
+            // Determine AM rush hour (usually 11am-1pm for lunch; never before store opening)
+            const amRushStart = Math.max(11, storeOpeningHour)
             const amRushPeakKitchen = getPeakDemand(amRushStart, 14, 'kitchen')
             const amRushPeakCashier = getPeakDemand(amRushStart, 14, 'foh')
 
-            // Create AM Kitchen shifts - all exactly 7 hours
+            // Create AM Kitchen shifts
             const amKitchenShifts: { start: number; end: number; count: number }[] = []
             let kitchenAssigned = 0
 
             // First person: PREP - starts 1 hour before opening for preparation
             if (kitchenAssigned < amKitchenCount) {
-                const prepStart = storeOpeningHour - 1  // 8am for 9am opening
-                amKitchenShifts.push({ start: prepStart, end: Math.min(prepStart + KITCHEN_SHIFT_HOURS, amEnd), count: 1 })
+                const prepStart = storeOpeningHour - 1  // 8am for 9am opening; 10am for 11am holiday opening
+                amKitchenShifts.push({ start: prepStart, end: Math.min(prepStart + KITCHEN_SHIFT_HOURS, amEndKitchen), count: 1 })
                 kitchenAssigned++
             }
 
             // Second person: starts at store opening
             if (kitchenAssigned < amKitchenCount) {
-                amKitchenShifts.push({ start: storeOpeningHour, end: Math.min(storeOpeningHour + KITCHEN_SHIFT_HOURS, amEnd), count: 1 })
+                amKitchenShifts.push({ start: storeOpeningHour, end: Math.min(storeOpeningHour + KITCHEN_SHIFT_HOURS, amEndKitchen), count: 1 })
                 kitchenAssigned++
             }
 
-            // Third person: staggered +1 hour
+            // Third person: staggered +1 hour (pulled earlier on early-close holidays so they reach minimum hours)
             if (kitchenAssigned < amKitchenCount) {
-                amKitchenShifts.push({ start: storeOpeningHour + 1, end: Math.min(storeOpeningHour + 1 + KITCHEN_SHIFT_HOURS, amEnd), count: 1 })
+                const thirdStart = isEarlyCloseDay
+                    ? Math.min(storeOpeningHour + 1, Math.max(storeOpeningHour, amEndKitchen - MIN_SHIFT_HOURS))
+                    : storeOpeningHour + 1
+                amKitchenShifts.push({ start: thirdStart, end: Math.min(thirdStart + KITCHEN_SHIFT_HOURS, amEndKitchen), count: 1 })
                 kitchenAssigned++
             }
 
-            // Bridge crew: remaining staff work until PM takes over
+            // Bridge crew: remaining staff work until PM takes over (or early close + wash)
             const bridgeCrewSize = Math.max(0, amKitchenCount - kitchenAssigned)
             if (bridgeCrewSize > 0) {
-                const bridgeStart = storeOpeningHour + 2  // 11am for 9am opening
-                const bridgeEnd = Math.min(bridgeStart + KITCHEN_SHIFT_HOURS, amEnd)
+                const bridgeStart = isEarlyCloseDay
+                    ? Math.min(storeOpeningHour + 2, Math.max(storeOpeningHour, amEndKitchen - MIN_SHIFT_HOURS))
+                    : (isLateOpenDay ? Math.min(storeOpeningHour + 1, amEndKitchen - 5) : storeOpeningHour + 2)
+                const bridgeEnd = Math.min(bridgeStart + KITCHEN_SHIFT_HOURS, amEndKitchen)
                 amKitchenShifts.push({ start: bridgeStart, end: bridgeEnd, count: bridgeCrewSize })
                 kitchenAssigned += bridgeCrewSize
             }
@@ -238,8 +306,7 @@ export async function POST(request: NextRequest) {
                 })
             }
 
-            // AM Cashiers: Improved stagger for better coverage
-            // 1 cashier opens at 9am, then stagger 10am, 11am for lunch rush
+            // AM Cashiers: Improved stagger for better coverage (never before storeOpeningHour)
             // WEEKEND BOOST: +1 extra cashier on Fri/Sat/Sun
             const isWeekend = dayOfWeek !== undefined && (dayOfWeek === 0 || dayOfWeek === 5 || dayOfWeek === 6)
             const weekendExtraCashier = isWeekend ? 1 : 0
@@ -249,18 +316,20 @@ export async function POST(request: NextRequest) {
             for (let i = 0; i < totalAmCashiers; i++) {
                 let start: number
                 if (i === 0) {
-                    // First cashier: OPENING at store opening (9am)
+                    // First cashier: OPENING at store opening
                     start = storeOpeningHour
                 } else if (i === 1) {
-                    // Second cashier: 10am
-                    start = 10
+                    // Second cashier: 10am (or storeOpeningHour on 11am late-open holidays)
+                    start = Math.max(10, storeOpeningHour)
                 } else {
-                    // Rest: 11am for lunch rush (including weekend extra)
-                    start = amRushStart  // 11am
+                    // Rest: 11am for lunch rush (pulled earlier on early-close holidays if needed)
+                    start = isEarlyCloseDay
+                        ? Math.min(amRushStart, Math.max(storeOpeningHour, amEndCashier - 5))
+                        : amRushStart
                 }
                 shifts.push({
                     startHour: start,
-                    endHour: Math.min(start + MIN_SHIFT_HOURS, amEnd),
+                    endHour: Math.min(start + (isEarlyCloseDay ? MAX_SHIFT_HOURS : MIN_SHIFT_HOURS), amEndCashier),
                     requiredKitchen: 0,
                     requiredFoh: 1,
                     shiftType: 'AM'
@@ -268,7 +337,8 @@ export async function POST(request: NextRequest) {
                 cashierAssigned++
             }
 
-            // ========== PM SHIFTS ==========
+            // ========== PM SHIFTS (Skipped completely on early-close holidays closing <= 5:00 PM) ==========
+            if (!isEarlyCloseDay) {
             const pmKitchenCount = staffingConfig.kitchen.pm
             const pmCashierCount = staffingConfig.cashier.pm
 
@@ -370,9 +440,11 @@ export async function POST(request: NextRequest) {
                     shiftType: 'PM'
                 })
             }
+            } // end if (!isEarlyCloseDay)
 
-            // Filter out any shifts that are too short
-            return shifts.filter(s => s.endHour - s.startHour >= MIN_SHIFT_HOURS)
+            // Filter out any shifts that are too short (allow 4h on early-close holidays, 5h on 11am late-open holidays)
+            const effectiveMinHours = isEarlyCloseDay ? 4 : (isLateOpenDay ? 5 : MIN_SHIFT_HOURS)
+            return shifts.filter(s => s.endHour - s.startHour >= effectiveMinHours)
         }
 
         // Generate SHIFTS using Intelligence Engine with DEMAND ZONES
@@ -411,18 +483,16 @@ export async function POST(request: NextRequest) {
 
         /**
          * Get closing hour from STORE DATA (DB) instead of hardcoded Map
+         * Supports both object-keyed and array-based weekly_hours via normalizeWeeklyHours.
          */
         function getStoreClosingHour(storeName: string, dayOfWeek: number): number {
-            // Retrieve store object from our pre-fetched map
-            // We search by name because the legacy logic passed storeName often
             const store = Array.from(storeMap.values()).find(s => s.name === storeName)
             if (!store) return 25; // Default safety 1 AM
 
-            if (store.weekly_hours && Array.isArray(store.weekly_hours)) {
-                const dayConfig = store.weekly_hours.find((d: any) => d.day === dayOfWeek)
-                if (dayConfig && dayConfig.close) {
-                    return parseTimeUnbounded(dayConfig.close)
-                }
+            const weeklyNorm = normalizeWeeklyHours(store.weekly_hours)
+            const daySlot = weeklyNorm[String(dayOfWeek)]
+            if (daySlot && daySlot.close && daySlot.close !== 'CLOSED') {
+                return parseTimeUnbounded(daySlot.close)
             }
 
             // Fallback to general closing time
@@ -430,11 +500,20 @@ export async function POST(request: NextRequest) {
         }
 
         /**
-         * Get opening hour from STORE DATA (DB)
+         * Get opening hour from STORE DATA (DB) for a specific day of week.
          */
-        function getStoreOpeningHour(storeName: string): number {
+        function getStoreOpeningHour(storeName: string, dayOfWeek?: number): number {
             const store = Array.from(storeMap.values()).find(s => s.name === storeName)
             if (!store) return 9; // Default 9 AM
+
+            if (dayOfWeek !== undefined) {
+                const weeklyNorm = normalizeWeeklyHours(store.weekly_hours)
+                const daySlot = weeklyNorm[String(dayOfWeek)]
+                if (daySlot && daySlot.open && daySlot.open !== 'CLOSED') {
+                    const parsed = parseTimeUnbounded(daySlot.open)
+                    return parsed > 24 ? parsed - 24 : parsed
+                }
+            }
 
             return parseTimeUnbounded(store.opening_time) > 24
                 ? parseTimeUnbounded(store.opening_time) - 24
@@ -787,11 +866,16 @@ export async function POST(request: NextRequest) {
         }
 
         for (const store of stores) {
-            // Get store opening hour from config (more reliable than DB parsing)
-            const storeOpeningHour = getStoreOpeningHour(store.name)
-
             for (const dateStr of dates) {
                 try {
+                    // Check official 7-holiday schedule & phone_special_hours overrides first
+                    const holidayRule = resolveEffectiveHoliday(store.id, dateStr)
+                    if (holidayRule?.isClosed) {
+                        console.log(`📅 ${store.name} ${dateStr}: Closed holiday (${holidayRule.name}) — 0 shifts generated`)
+                        processedCount++
+                        continue
+                    }
+
                     // Get Intelligence forecast for this store/date
                     const forecast = await generateSmartForecast(store.external_id, dateStr)
 
@@ -800,11 +884,24 @@ export async function POST(request: NextRequest) {
                     }
 
                     // Get day of week (0=Sun, 1=Mon, etc.)
-                    const dateObj = new Date(dateStr + 'T12:00:00')
-                    const dayOfWeek = dateObj.getDay()
+                    const dateObj = new Date(dateStr + 'T12:00:00Z')
+                    const dayOfWeek = dateObj.getUTCDay()
 
-                    // Get closing hour for this store/day
-                    const closingHour = getStoreClosingHour(store.name, dayOfWeek)
+                    // Resolve daily open/close hours with holiday late-open / early-close overrides
+                    let storeOpeningHour = getStoreOpeningHour(store.name, dayOfWeek)
+                    let closingHour = getStoreClosingHour(store.name, dayOfWeek)
+                    if (holidayRule?.openTime) {
+                        const parsedOpen = parseTimeUnbounded(holidayRule.openTime)
+                        storeOpeningHour = parsedOpen > 24 ? parsedOpen - 24 : parsedOpen
+                    }
+                    if (holidayRule?.closeTime) {
+                        closingHour = parseTimeUnbounded(holidayRule.closeTime)
+                    }
+
+                    // Filter forecast hours to the effective operating window (prevents post-4PM demand on early-close holidays)
+                    const effectiveForecastHours = forecast.hours.filter(
+                        (h) => h.hour >= storeOpeningHour && h.hour < closingHour
+                    )
 
                     // Get staffing config for this store (or use defaults)
                     const staffingConfig = staffingByStore.get(store.external_id) || {
@@ -819,8 +916,8 @@ export async function POST(request: NextRequest) {
                         storeOpeningHour,
                         closingHour,
                         staffingConfig,
-                        forecast.hours,  // Pass forecast for rush hour detection
-                        dayOfWeek        // Pass day for weekend extra staff
+                        effectiveForecastHours,  // Clamped to effective open..close window
+                        dayOfWeek                // Pass day for weekend extra staff
                     )
 
                     console.log(`📅 ${store.name} ${dateStr}: Hybrid shifts generated (${staggeredShifts.length} blocks, ${staffingConfig.kitchen.am}+${staffingConfig.kitchen.pm} kitchen, ${staffingConfig.cashier.am}+${staffingConfig.cashier.pm} cashier)`)

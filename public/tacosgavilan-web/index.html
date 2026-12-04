@@ -142,1135 +142,1908 @@
     <!-- JSON-LD Structured Data -->
     <script type="application/ld+json">
 {
-    "@context": "https://schema.org",
-    "@graph": [
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://tacosgavilan.com/#organization",
+      "name": "Tacos Gavilan",
+      "url": "https://tacosgavilan.com",
+      "logo": "https://tacosgavilan.com/img/logo.png?v=75",
+      "image": "https://tacosgavilan.com/img/hero-bg.webp?v=114",
+      "description": "Authentic Mexican food serving Los Angeles and surrounding Southern California communities since 1992. Tacos, burritos, quesadillas, mulitas, sopes, tortas, platos, nachos, and fiesta catering platters across 15 locations.",
+      "foundingDate": "1992",
+      "email": "support@tacosgavilan.com",
+      "sameAs": [
+        "https://www.facebook.com/TacosGavilan/",
+        "https://www.instagram.com/tacosgavilan/",
+        "https://www.tiktok.com/@tacos.gavilan",
+        "https://www.youtube.com/channel/UCrEA_8rVxr7hcIvf-Hy6bMg"
+      ],
+      "contactPoint": {
+        "@type": "ContactPoint",
+        "email": "support@tacosgavilan.com",
+        "contactType": "customer service",
+        "availableLanguage": [
+          "English",
+          "Spanish"
+        ]
+      }
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://tacosgavilan.com/#website",
+      "url": "https://tacosgavilan.com",
+      "name": "Tacos Gavilan",
+      "publisher": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "inLanguage": [
+        "en-US",
+        "es-MX"
+      ]
+    },
+    {
+      "@type": "Menu",
+      "@id": "https://tacosgavilan.com/#menu",
+      "name": "Tacos Gavilan Menu",
+      "url": "https://tacosgavilan.com/#menu",
+      "inLanguage": [
+        "en",
+        "es"
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/azusa/#restaurant",
+      "name": "Tacos Gavilan Azusa",
+      "url": "https://tacosgavilan.com/locations/azusa/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=887%20S.%20Azusa%20Ave%2C%20Azusa%2C%20CA%2091702",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+16269691011",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "887 S. Azusa Ave",
+        "addressLocality": "Azusa",
+        "addressRegion": "CA",
+        "postalCode": "91702",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 34.107074,
+        "longitude": -117.908194
+      },
+      "openingHoursSpecification": [
         {
-            "@type": "Organization",
-            "@id": "https://tacosgavilan.com/#organization",
-            "name": "Tacos Gavilan",
-            "url": "https://tacosgavilan.com",
-            "logo": "https://tacosgavilan.com/img/logo.png?v=75",
-            "image": "https://tacosgavilan.com/img/hero-bg.webp?v=114",
-            "description": "Authentic Mexican food serving Los Angeles and surrounding Southern California communities since 1992. Tacos, burritos, quesadillas, mulitas, sopes, tortas, platos, nachos, and fiesta catering platters across 15 locations.",
-            "foundingDate": "1992",
-            "email": "support@tacosgavilan.com",
-            "sameAs": [
-                "https://www.facebook.com/TacosGavilan/",
-                "https://www.instagram.com/tacosgavilan/",
-                "https://www.tiktok.com/@tacos.gavilan",
-                "https://www.youtube.com/channel/UCrEA_8rVxr7hcIvf-Hy6bMg"
-            ],
-            "contactPoint": {
-                "@type": "ContactPoint",
-                "email": "support@tacosgavilan.com",
-                "contactType": "customer service",
-                "availableLanguage": [
-                    "English",
-                    "Spanish"
-                ]
-            }
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "23:00"
         },
         {
-            "@type": "WebSite",
-            "@id": "https://tacosgavilan.com/#website",
-            "url": "https://tacosgavilan.com",
-            "name": "Tacos Gavilan",
-            "publisher": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "inLanguage": [
-                "en-US",
-                "es-MX"
-            ]
-        },
-        {
-            "@type": "Menu",
-            "@id": "https://tacosgavilan.com/#menu",
-            "name": "Tacos Gavilan Menu",
-            "url": "https://tacosgavilan.com/#menu",
-            "inLanguage": [
-                "en",
-                "es"
-            ]
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/azusa/#restaurant",
-            "name": "Tacos Gavilan Azusa",
-            "url": "https://tacosgavilan.com/locations/azusa/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=887%20S.%20Azusa%20Ave%2C%20Azusa%2C%20CA%2091702",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+16269691011",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "887 S. Azusa Ave",
-                "addressLocality": "Azusa",
-                "addressRegion": "CA",
-                "postalCode": "91702",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 34.107074,
-                "longitude": -117.908194
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "23:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "00:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-azusa-718169",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/bell/#restaurant",
-            "name": "Tacos Gavilan Bell",
-            "url": "https://tacosgavilan.com/locations/bell/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=4406%20E%20Florence%20Ave%2C%20Bell%2C%20CA%2090201",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+13237711722",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "4406 E Florence Ave",
-                "addressLocality": "Bell",
-                "addressRegion": "CA",
-                "postalCode": "90201",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 33.970395,
-                "longitude": -118.188871
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "00:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "02:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-bell-260912",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/downey/#restaurant",
-            "name": "Tacos Gavilan Downey",
-            "url": "https://tacosgavilan.com/locations/downey/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=7947%20E.%20Florence%20Ave%2C%20Downey%2C%20CA%2090240",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+15629277486",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "7947 E. Florence Ave",
-                "addressLocality": "Downey",
-                "addressRegion": "CA",
-                "postalCode": "90240",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 33.953703,
-                "longitude": -118.130299
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "00:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": "Thursday",
-                    "opens": "10:00",
-                    "closes": "01:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "03:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-downey-302620",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/hollywood/#restaurant",
-            "name": "Tacos Gavilan Hollywood",
-            "url": "https://tacosgavilan.com/locations/hollywood/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=7070%20Sunset%20Blvd%2C%20Los%20Angeles%2C%20CA%2090028",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+13239637993",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "7070 Sunset Blvd",
-                "addressLocality": "Los Angeles",
-                "addressRegion": "CA",
-                "postalCode": "90028",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 34.097757,
-                "longitude": -118.34389
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "09:00",
-                    "closes": "00:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "09:00",
-                    "closes": "03:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-los-angeles-551916",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/huntington-park/#restaurant",
-            "name": "Tacos Gavilan Huntington Park",
-            "url": "https://tacosgavilan.com/locations/huntington-park/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=2425%20E.%20Florence%20Ave%2C%20Huntington%20Park%2C%20CA%2090255",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+13235817309",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "2425 E. Florence Ave",
-                "addressLocality": "Huntington Park",
-                "addressRegion": "CA",
-                "postalCode": "90255",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 33.975055,
-                "longitude": -118.229235
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "00:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": "Thursday",
-                    "opens": "10:00",
-                    "closes": "01:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "03:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-huntington-park-260849",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/la-puente/#restaurant",
-            "name": "Tacos Gavilan La Puente",
-            "url": "https://tacosgavilan.com/locations/la-puente/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=13009%20Valley%20Blvd%2C%20La%20Puente%2C%20CA%2091746",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+16263363000",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "13009 Valley Blvd",
-                "addressLocality": "La Puente",
-                "addressRegion": "CA",
-                "postalCode": "91746",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 34.053251,
-                "longitude": -118.001777
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "00:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "02:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-la-puente-963464",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/la-broadway/#restaurant",
-            "name": "Tacos Gavilan Los Angeles Vernon & Broadway",
-            "url": "https://tacosgavilan.com/locations/la-broadway/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=4380%20S.%20Broadway%2C%20Los%20Angeles%2C%20CA%2090037",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+13232332302",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "4380 S. Broadway",
-                "addressLocality": "Los Angeles",
-                "addressRegion": "CA",
-                "postalCode": "90037",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 34.004005,
-                "longitude": -118.278106
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday"
-                    ],
-                    "opens": "08:00",
-                    "closes": "01:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Thursday",
-                        "Sunday"
-                    ],
-                    "opens": "08:00",
-                    "closes": "02:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "08:00",
-                    "closes": "04:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-los-angeles-260769",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/la-central/#restaurant",
-            "name": "Tacos Gavilan Los Angeles Central & Washington",
-            "url": "https://tacosgavilan.com/locations/la-central/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=1900%20S.%20Central%20Ave%2C%20Los%20Angeles%2C%20CA%2090011",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+12137426677",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "1900 S. Central Ave",
-                "addressLocality": "Los Angeles",
-                "addressRegion": "CA",
-                "postalCode": "90011",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 34.023884,
-                "longitude": -118.250561
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday"
-                    ],
-                    "opens": "08:00",
-                    "closes": "02:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": "Thursday",
-                    "opens": "08:00",
-                    "closes": "03:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "08:00",
-                    "closes": "04:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-los-angeles-260847",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/lynwood/#restaurant",
-            "name": "Tacos Gavilan Lynwood",
-            "url": "https://tacosgavilan.com/locations/lynwood/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=3220%20E.%20Imperial%20Hwy%2C%20Lynwood%2C%20CA%2090262",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+14247855535",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "3220 E. Imperial Hwy",
-                "addressLocality": "Lynwood",
-                "addressRegion": "CA",
-                "postalCode": "90262",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 33.930001,
-                "longitude": -118.21232
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "01:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": "Thursday",
-                    "opens": "10:00",
-                    "closes": "02:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "03:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-lynwood-727877",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/norwalk/#restaurant",
-            "name": "Tacos Gavilan Norwalk",
-            "url": "https://tacosgavilan.com/locations/norwalk/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=10968%20Rosecrans%20Ave%2C%20Norwalk%2C%20CA%2090650",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+15626510045",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "10968 Rosecrans Ave",
-                "addressLocality": "Norwalk",
-                "addressRegion": "CA",
-                "postalCode": "90650",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 33.90181,
-                "longitude": -118.100403
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "01:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "03:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-norwalk-1327857",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/rialto/#restaurant",
-            "name": "Tacos Gavilan Rialto",
-            "url": "https://tacosgavilan.com/locations/rialto/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=115%20E.%20Baseline%20Rd%2C%20Rialto%2C%20CA%2092376",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+19095620430",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "115 E. Baseline Rd",
-                "addressLocality": "Rialto",
-                "addressRegion": "CA",
-                "postalCode": "92376",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 34.1211,
-                "longitude": -117.370048
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "00:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "02:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-rialto-841931",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/santa-ana/#restaurant",
-            "name": "Tacos Gavilan Santa Ana",
-            "url": "https://tacosgavilan.com/locations/santa-ana/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=1258%20E.%2017th%20St%2C%20Santa%20Ana%2C%20CA%2092701",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+17144800713",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "1258 E. 17th St",
-                "addressLocality": "Santa Ana",
-                "addressRegion": "CA",
-                "postalCode": "92701",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 33.759621,
-                "longitude": -117.852252
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "00:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "02:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-santa-ana-724574",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/slauson/#restaurant",
-            "name": "Tacos Gavilan Los Angeles Slauson & Broadway",
-            "url": "https://tacosgavilan.com/locations/slauson/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=5833%20S.%20Broadway%2C%20Los%20Angeles%2C%20CA%2090003",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+13236150084",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "5833 S. Broadway",
-                "addressLocality": "Los Angeles",
-                "addressRegion": "CA",
-                "postalCode": "90003",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 33.98894,
-                "longitude": -118.278609
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "01:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "03:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-slauson-broadway-23989119",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/south-gate/#restaurant",
-            "name": "Tacos Gavilan South Gate",
-            "url": "https://tacosgavilan.com/locations/south-gate/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=5800%20Firestone%20Blvd%2C%20South%20Gate%2C%20CA%2090280",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+15628061200",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "5800 Firestone Blvd",
-                "addressLocality": "South Gate",
-                "addressRegion": "CA",
-                "postalCode": "90280",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 33.948795,
-                "longitude": -118.164767
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "00:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "03:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-south-gate-846517",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
-        },
-        {
-            "@type": "FastFoodRestaurant",
-            "@id": "https://tacosgavilan.com/locations/west-covina/#restaurant",
-            "name": "Tacos Gavilan West Covina",
-            "url": "https://tacosgavilan.com/locations/west-covina/",
-            "parentOrganization": {
-                "@id": "https://tacosgavilan.com/#organization"
-            },
-            "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
-            "hasMap": "https://www.google.com/maps/dir/?api=1&destination=101%20S.%20Azusa%20Ave%2C%20West%20Covina%2C%20CA%2091791",
-            "hasMenu": "https://tacosgavilan.com/#menu",
-            "telephone": "+16269172662",
-            "priceRange": "$",
-            "servesCuisine": "Mexican",
-            "address": {
-                "@type": "PostalAddress",
-                "streetAddress": "101 S. Azusa Ave",
-                "addressLocality": "West Covina",
-                "addressRegion": "CA",
-                "postalCode": "91791",
-                "addressCountry": "US"
-            },
-            "geo": {
-                "@type": "GeoCoordinates",
-                "latitude": 34.070966,
-                "longitude": -117.90815
-            },
-            "openingHoursSpecification": [
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "01:00"
-                },
-                {
-                    "@type": "OpeningHoursSpecification",
-                    "dayOfWeek": [
-                        "Friday",
-                        "Saturday"
-                    ],
-                    "opens": "10:00",
-                    "closes": "03:00"
-                }
-            ],
-            "potentialAction": {
-                "@type": "OrderAction",
-                "target": {
-                    "@type": "EntryPoint",
-                    "urlTemplate": "https://order.online/store/tacos-gavilan-west-covina-725035",
-                    "inLanguage": [
-                        "en",
-                        "es"
-                    ],
-                    "actionPlatform": [
-                        "http://schema.org/DesktopWebPlatform",
-                        "http://schema.org/MobileWebPlatform"
-                    ]
-                },
-                "deliveryMethod": [
-                    "http://purl.org/goodrelations/v1#DeliveryModePickUp",
-                    "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
-                ]
-            }
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "00:00"
         }
-    ]
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-azusa-718169",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/bell/#restaurant",
+      "name": "Tacos Gavilan Bell",
+      "url": "https://tacosgavilan.com/locations/bell/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=4406%20E%20Florence%20Ave%2C%20Bell%2C%20CA%2090201",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+13237711722",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "4406 E Florence Ave",
+        "addressLocality": "Bell",
+        "addressRegion": "CA",
+        "postalCode": "90201",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 33.970395,
+        "longitude": -118.188871
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "02:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-bell-260912",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/downey/#restaurant",
+      "name": "Tacos Gavilan Downey",
+      "url": "https://tacosgavilan.com/locations/downey/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=7947%20E.%20Florence%20Ave%2C%20Downey%2C%20CA%2090240",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+15629277486",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "7947 E. Florence Ave",
+        "addressLocality": "Downey",
+        "addressRegion": "CA",
+        "postalCode": "90240",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 33.953703,
+        "longitude": -118.130299
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday"
+          ],
+          "opens": "10:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "01:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "03:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-downey-302620",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/hollywood/#restaurant",
+      "name": "Tacos Gavilan Hollywood",
+      "url": "https://tacosgavilan.com/locations/hollywood/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=7070%20Sunset%20Blvd%2C%20Los%20Angeles%2C%20CA%2090028",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+13239637993",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "7070 Sunset Blvd",
+        "addressLocality": "Los Angeles",
+        "addressRegion": "CA",
+        "postalCode": "90028",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 34.097757,
+        "longitude": -118.34389
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "09:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "09:00",
+          "closes": "03:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-los-angeles-551916",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "09:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "09:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "09:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/huntington-park/#restaurant",
+      "name": "Tacos Gavilan Huntington Park",
+      "url": "https://tacosgavilan.com/locations/huntington-park/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=2425%20E.%20Florence%20Ave%2C%20Huntington%20Park%2C%20CA%2090255",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+13235817309",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "2425 E. Florence Ave",
+        "addressLocality": "Huntington Park",
+        "addressRegion": "CA",
+        "postalCode": "90255",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 33.975055,
+        "longitude": -118.229235
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday"
+          ],
+          "opens": "10:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "01:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "03:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-huntington-park-260849",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/la-puente/#restaurant",
+      "name": "Tacos Gavilan La Puente",
+      "url": "https://tacosgavilan.com/locations/la-puente/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=13009%20Valley%20Blvd%2C%20La%20Puente%2C%20CA%2091746",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+16263363000",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "13009 Valley Blvd",
+        "addressLocality": "La Puente",
+        "addressRegion": "CA",
+        "postalCode": "91746",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 34.053251,
+        "longitude": -118.001777
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "02:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-la-puente-963464",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/la-broadway/#restaurant",
+      "name": "Tacos Gavilan Los Angeles Vernon & Broadway",
+      "url": "https://tacosgavilan.com/locations/la-broadway/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=4380%20S.%20Broadway%2C%20Los%20Angeles%2C%20CA%2090037",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+13232332302",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "4380 S. Broadway",
+        "addressLocality": "Los Angeles",
+        "addressRegion": "CA",
+        "postalCode": "90037",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 34.004005,
+        "longitude": -118.278106
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Thursday"
+          ],
+          "opens": "08:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Monday",
+            "Tuesday",
+            "Wednesday"
+          ],
+          "opens": "08:00",
+          "closes": "01:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "08:00",
+          "closes": "04:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-los-angeles-260769",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "08:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "04:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "08:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "08:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "04:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/la-central/#restaurant",
+      "name": "Tacos Gavilan Los Angeles Central & Washington",
+      "url": "https://tacosgavilan.com/locations/la-central/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=1900%20S.%20Central%20Ave%2C%20Los%20Angeles%2C%20CA%2090011",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+12137426677",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "1900 S. Central Ave",
+        "addressLocality": "Los Angeles",
+        "addressRegion": "CA",
+        "postalCode": "90011",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 34.023884,
+        "longitude": -118.250561
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday"
+          ],
+          "opens": "08:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Thursday"
+          ],
+          "opens": "08:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "08:00",
+          "closes": "04:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-los-angeles-260847",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "08:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "04:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "08:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "08:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "04:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/lynwood/#restaurant",
+      "name": "Tacos Gavilan Lynwood",
+      "url": "https://tacosgavilan.com/locations/lynwood/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=3220%20E.%20Imperial%20Hwy%2C%20Lynwood%2C%20CA%2090262",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+14247855535",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "3220 E. Imperial Hwy",
+        "addressLocality": "Lynwood",
+        "addressRegion": "CA",
+        "postalCode": "90262",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 33.930001,
+        "longitude": -118.21232
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday"
+          ],
+          "opens": "10:00",
+          "closes": "01:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "03:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-lynwood-727877",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/norwalk/#restaurant",
+      "name": "Tacos Gavilan Norwalk",
+      "url": "https://tacosgavilan.com/locations/norwalk/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=10968%20Rosecrans%20Ave%2C%20Norwalk%2C%20CA%2090650",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+15626510045",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "10968 Rosecrans Ave",
+        "addressLocality": "Norwalk",
+        "addressRegion": "CA",
+        "postalCode": "90650",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 33.90181,
+        "longitude": -118.100403
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "01:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "03:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-norwalk-1327857",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/rialto/#restaurant",
+      "name": "Tacos Gavilan Rialto",
+      "url": "https://tacosgavilan.com/locations/rialto/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=115%20E.%20Baseline%20Rd%2C%20Rialto%2C%20CA%2092376",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+19095620430",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "115 E. Baseline Rd",
+        "addressLocality": "Rialto",
+        "addressRegion": "CA",
+        "postalCode": "92376",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 34.1211,
+        "longitude": -117.370048
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "02:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-rialto-841931",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/santa-ana/#restaurant",
+      "name": "Tacos Gavilan Santa Ana",
+      "url": "https://tacosgavilan.com/locations/santa-ana/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=1258%20E.%2017th%20St%2C%20Santa%20Ana%2C%20CA%2092701",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+17144800713",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "1258 E. 17th St",
+        "addressLocality": "Santa Ana",
+        "addressRegion": "CA",
+        "postalCode": "92701",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 33.759621,
+        "longitude": -117.852252
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "02:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-santa-ana-724574",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "02:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/slauson/#restaurant",
+      "name": "Tacos Gavilan Los Angeles Slauson & Broadway",
+      "url": "https://tacosgavilan.com/locations/slauson/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=5833%20S.%20Broadway%2C%20Los%20Angeles%2C%20CA%2090003",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+13236150084",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "5833 S. Broadway",
+        "addressLocality": "Los Angeles",
+        "addressRegion": "CA",
+        "postalCode": "90003",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 33.98894,
+        "longitude": -118.278609
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "01:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "03:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-slauson-broadway-23989119",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/south-gate/#restaurant",
+      "name": "Tacos Gavilan South Gate",
+      "url": "https://tacosgavilan.com/locations/south-gate/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=5800%20Firestone%20Blvd%2C%20South%20Gate%2C%20CA%2090280",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+15628061200",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "5800 Firestone Blvd",
+        "addressLocality": "South Gate",
+        "addressRegion": "CA",
+        "postalCode": "90280",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 33.948795,
+        "longitude": -118.164767
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "03:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-south-gate-846517",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    },
+    {
+      "@type": "FastFoodRestaurant",
+      "@id": "https://tacosgavilan.com/locations/west-covina/#restaurant",
+      "name": "Tacos Gavilan West Covina",
+      "url": "https://tacosgavilan.com/locations/west-covina/",
+      "parentOrganization": {
+        "@id": "https://tacosgavilan.com/#organization"
+      },
+      "image": "https://tacosgavilan.com/img/hero-bg-1200.webp?v=96",
+      "hasMap": "https://www.google.com/maps/dir/?api=1&destination=101%20S.%20Azusa%20Ave%2C%20West%20Covina%2C%20CA%2091791",
+      "hasMenu": "https://tacosgavilan.com/#menu",
+      "telephone": "+16269172662",
+      "priceRange": "$",
+      "servesCuisine": "Mexican",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "101 S. Azusa Ave",
+        "addressLocality": "West Covina",
+        "addressRegion": "CA",
+        "postalCode": "91791",
+        "addressCountry": "US"
+      },
+      "geo": {
+        "@type": "GeoCoordinates",
+        "latitude": 34.070966,
+        "longitude": -117.90815
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday"
+          ],
+          "opens": "10:00",
+          "closes": "01:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Friday",
+            "Saturday"
+          ],
+          "opens": "10:00",
+          "closes": "03:00"
+        }
+      ],
+      "potentialAction": {
+        "@type": "OrderAction",
+        "target": {
+          "@type": "EntryPoint",
+          "urlTemplate": "https://order.online/store/tacos-gavilan-west-covina-725035",
+          "inLanguage": [
+            "en",
+            "es"
+          ],
+          "actionPlatform": [
+            "http://schema.org/DesktopWebPlatform",
+            "http://schema.org/MobileWebPlatform"
+          ]
+        },
+        "deliveryMethod": [
+          "http://purl.org/goodrelations/v1#DeliveryModePickUp",
+          "http://purl.org/goodrelations/v1#DeliveryModeOwnFleet"
+        ]
+      },
+      "specialOpeningHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-26",
+          "validThrough": "2026-11-26",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-11-27",
+          "validThrough": "2026-11-27",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-24",
+          "validThrough": "2026-12-24",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-25",
+          "validThrough": "2026-12-25",
+          "opens": "00:00",
+          "closes": "00:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2026-12-31",
+          "validThrough": "2026-12-31",
+          "opens": "10:00",
+          "closes": "16:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-01-01",
+          "validThrough": "2027-01-01",
+          "opens": "11:00",
+          "closes": "03:00"
+        },
+        {
+          "@type": "OpeningHoursSpecification",
+          "validFrom": "2027-03-26",
+          "validThrough": "2027-03-26",
+          "opens": "00:00",
+          "closes": "00:00"
+        }
+      ]
+    }
+  ]
 }
     </script>
 </head>

@@ -2476,7 +2476,7 @@ export default function PreparadorPage() {
     // Load Stores
     useEffect(() => {
         const fetchStores = async () => {
-            const { data } = await supabase.from('stores').select('id, name, code, external_id, opening_time, closing_time').eq('is_active', true).order('name')
+            const { data } = await supabase.from('stores').select('id, name, code, external_id, opening_time, closing_time, weekly_hours').eq('is_active', true).order('name')
             if (data) {
                 const sorted = sortStoresAlphabetically(
                     data.map((s: any) => ({ ...s, name: formatStoreDisplayName(s.name) })),

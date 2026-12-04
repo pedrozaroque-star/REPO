@@ -2,7 +2,7 @@
  * @module api/stores/route
  * @description API endpoint para consultar y administrar las sucursales de Tacos Gavilan.
  * @businessRules
- * - `GET` sin sesión autenticada devuelve únicamente columnas públicas de tiendas activas (`id, code, name, address, phone, external_id, has_drive_thru, opening_time, closing_time, is_active, latitude, longitude`).
+ * - `GET` sin sesión autenticada devuelve únicamente columnas públicas de tiendas activas (`id, code, name, address, phone, external_id, has_drive_thru, opening_time, closing_time, weekly_hours, is_active, latitude, longitude`).
  * - `GET` con sesión autenticada (`getServerUser(request)`) devuelve las columnas completas del registro con `Cache-Control: private, no-store`.
  * - `POST` y `PUT` requieren JWT corporativo TEG válido (`getServerUser`) con rol `admin` o `supervisor`.
  * @dataFlow Client -> GET/POST/PUT `/api/stores` -> `getServerUser` -> `supabaseAdmin` ('stores') -> JSON Response.
@@ -11,18 +11,20 @@
  * - [2026-11-19] Invalidación inmediata de cachés RAM (`invalidateStoreLookupCache`, `clearOrderReadyStoresCache`) tras POST/PUT.
  * - [2026-11-21] Separación estricta de columnas públicas vs columnas internas según autenticación (`getServerUser(request)`) + `Vary: Authorization, Cookie`.
  * - [2026-11-24] Sanitización de `name` sin prefijos `#` (`formatStoreDisplayName`) y ordenamiento alfabético A–Z (`sortStoresAlphabetically`).
+ * - [2026-12-03] Incluido `weekly_hours` en columnas públicas de `GET` e invalidación inmediata de cachés de Contestadora IA (`invalidateStorePhoneContextCache`, `invalidatePhoneRoutingDirectoryCache`) tras POST/PUT.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerUser, invalidateStoreLookupCache } from '@/lib/auth-server'
 import { clearOrderReadyStoresCache } from '@/lib/order-ready-access'
+import { invalidatePhoneRoutingDirectoryCache, invalidateStorePhoneContextCache } from '@/lib/phone-agent'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import { supabaseAdmin } from '@/lib/supabase'
 
 const STORE_MANAGE_ROLES = new Set(['admin', 'administrador', 'supervisor'])
 
 const PUBLIC_STORE_SELECT_COLUMNS =
-  'id, code, name, address, phone, external_id, has_drive_thru, opening_time, closing_time, is_active, latitude, longitude'
+  'id, code, name, address, phone, external_id, has_drive_thru, opening_time, closing_time, weekly_hours, is_active, latitude, longitude'
 
 function normalizeStoreResponseRow<T extends { id?: number | string | null; code?: string | null; name?: string | null }>(
   row: T
@@ -45,7 +47,10 @@ function pickStorePayload(body: Record<string, unknown>) {
     is_active: Boolean(body.is_active),
     opening_time: body.opening_time ? String(body.opening_time).trim() : null,
     closing_time: body.closing_time ? String(body.closing_time).trim() : null,
-    weekly_hours: Array.isArray(body.weekly_hours) ? body.weekly_hours : null,
+    weekly_hours:
+      Array.isArray(body.weekly_hours) || (body.weekly_hours && typeof body.weekly_hours === 'object')
+        ? body.weekly_hours
+        : null,
     latitude:
       body.latitude !== null && body.latitude !== undefined && body.latitude !== ''
         ? Number(body.latitude)
@@ -137,6 +142,8 @@ export async function POST(req: NextRequest) {
     if (error) throw error
     invalidateStoreLookupCache()
     clearOrderReadyStoresCache()
+    invalidateStorePhoneContextCache(typeof data?.id === 'number' ? data.id : undefined)
+    invalidatePhoneRoutingDirectoryCache()
     return NextResponse.json({ success: true, store: normalizeStoreResponseRow(data) }, { status: 201 })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : 'Error creando tienda'
@@ -174,6 +181,8 @@ export async function PUT(req: NextRequest) {
     if (error) throw error
     invalidateStoreLookupCache()
     clearOrderReadyStoresCache()
+    invalidateStorePhoneContextCache(typeof data?.id === 'number' ? data.id : Number(storeId) || undefined)
+    invalidatePhoneRoutingDirectoryCache()
     return NextResponse.json({ success: true, store: normalizeStoreResponseRow(data) })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : 'Error actualizando tienda'

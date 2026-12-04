@@ -8273,16 +8273,26 @@ export function resolveCanonicalPreparedReply(params: {
       }
     }
     case 'holidays': {
-      const holMatchRe: Array<{ re: RegExp; keyRe: RegExp }> = [
-        { re: /\b(thanksgiving|accion de gracias)\b/i, keyRe: /thanksgiving/i },
-        { re: /\bblack friday\b/i, keyRe: /black friday/i },
+      const dayAfterThanksgivingPhraseRe =
+        /\b(black friday|(?:day|friday|viernes|dia)\s+(?:after|despues\s+de|siguiente(?:\s+a|\s+de)?)\s+(?:thanksgiving|accion de gracias))\b/gi
+      const normUserNoDayAfter = normUser.replace(dayAfterThanksgivingPhraseRe, ' ')
+      const holMatchRe: Array<{ re: RegExp; keyRe: RegExp; useStripped?: boolean }> = [
+        {
+          re: /\b(black friday|(?:day|friday|viernes|dia)\s+(?:after|despues\s+de|siguiente(?:\s+a|\s+de)?)\s+(?:thanksgiving|accion de gracias))\b/i,
+          keyRe: /black friday|day after thanksgiving|despues de (?:accion de gracias|thanksgiving)/i
+        },
+        {
+          re: /\b(thanksgiving|accion de gracias)\b/i,
+          keyRe: /^(?!.*(black friday|day after|despues de)).*(thanksgiving|accion de gracias)/i,
+          useStripped: true
+        },
         { re: /\b(nochebuena|christmas eve|24 de diciembre|dec\w* 24)\b/i, keyRe: /nochebuena|christmas eve/i },
         { re: /\b(navidad|christmas(?! eve)|25 de diciembre|dec\w* 25)\b/i, keyRe: /navidad|christmas day/i },
         { re: /\b(fin de ano|new year.?s eve|31 de diciembre|dec\w* 31)\b/i, keyRe: /fin de|new year.?s eve/i },
         { re: /\b(ano nuevo|new year.?s day|1 de enero|primero de enero|first of january|jan\w* 1)\b/i, keyRe: /ano nuevo|new year.?s day/i },
         { re: /\b(viernes santo|good friday)\b/i, keyRe: /viernes santo|good friday/i }
       ]
-      const matchedHols = holMatchRe.filter((h) => h.re.test(normUser))
+      const matchedHols = holMatchRe.filter((h) => h.re.test(h.useStripped ? normUserNoDayAfter : normUser))
       if (matchedHols.length >= 2 && matchedHols.length <= 3) {
         const resolvedMulti = matchedHols
           .map((mh) =>

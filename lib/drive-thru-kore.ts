@@ -242,7 +242,7 @@ export function extractCityFromStoreAddress(address: unknown, fallbackName = '',
   if (storeId && [5, 6, 7, 8].includes(storeId)) return 'Los Angeles'
   return String(fallbackName || '')
     .replace(/^#\d+\s*/, '')
-    .replace(/^LA\s+/i, 'Los Angeles ')
+    .replace(/^LA\s+(?=(?:Broadway|Central|Slauson)\b)/i, 'Los Angeles ')
     .trim()
 }
 
@@ -958,7 +958,7 @@ export function buildKoreSystemPrompt(params: {
   const ptDateIso = formatPacificDateIso(effectiveNow)
   const liveScheduleSummary = (() => {
     if (!params.weeklyHours) {
-      return 'Annual holiday rules (all 15 stores): Closed all day ONLY Easter Sunday & Christmas Dec 25; Thanksgiving -> early close 4:00 PM; Day after Thanksgiving & Jan 1 -> late open 11:00 AM; Dec 24 & Dec 31 -> early close 6:00 PM. Call search_menu("hours") for branch hours — NEVER say you lack store hours!'
+      return 'Annual holiday rules (all 15 stores): Closed all day ONLY Good Friday & Christmas Day (Dec 25); Thanksgiving, Dec 24 & Dec 31 -> early close 4:00 PM; Day after Thanksgiving (Black Friday) & Jan 1 -> late open 11:00 AM. Call search_menu("hours") for branch hours — NEVER say you lack store hours!'
     }
     const evalNow = evaluateStoreSchedulePure({
       storeId,

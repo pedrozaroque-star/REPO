@@ -64,8 +64,8 @@ const RAW_V2_STORES: V2AuthoritativeStore[] = [
     latitude: 34.023884,
     longitude: -118.250561,
     toastOrderingUrl: 'https://order.online/store/tacos-gavilan-los-angeles-260847',
-    hoursEn: 'Sun–Wed: 8:00 AM – 2:00 AM | Thu: 8:00 AM – 3:00 AM | Fri–Sat: 8:00 AM – 4:00 AM',
-    hoursEs: 'Dom–Mié: 8:00 AM – 2:00 AM | Jue: 8:00 AM – 3:00 AM | Vie–Sáb: 8:00 AM – 4:00 AM',
+    hoursEn: 'Sun–Wed: 8:00 AM – 2:00 AM | Thu: 8:00 AM – 3:00 AM | Fri–Sat: 8:00 AM – 4:00 AM (Dining Room closes 1 hr earlier; Drive-Thru open until close)',
+    hoursEs: 'Dom–Mié: 8:00 AM – 2:00 AM | Jue: 8:00 AM – 3:00 AM | Vie–Sáb: 8:00 AM – 4:00 AM (Comedor cierra 1 h antes; Drive-Thru abierto hasta el cierre)',
     weeklySchedule: buildSchedule({
       0: W_8AM_2AM, 1: W_8AM_2AM, 2: W_8AM_2AM, 3: W_8AM_2AM, 4: W_8AM_3AM, 5: W_8AM_4AM, 6: W_8AM_4AM,
     }),

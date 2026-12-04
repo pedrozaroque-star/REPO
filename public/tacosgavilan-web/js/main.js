@@ -3598,6 +3598,8 @@ document.addEventListener('DOMContentLoaded', () => {
         'la-central': {
             code: 'LACENTRAL',
             thumb: '/img/Central_Gavilan_small-600.jpg',
+            noteEn: 'Dining Room closes 1 hr earlier (1 AM / 2 AM / 3 AM); Drive-Thru open until listed close.',
+            noteEs: 'El comedor cierra 1 h antes (1 AM / 2 AM / 3 AM); el Drive-Thru permanece abierto hasta el cierre.',
             rows: [
                 { dayEn: 'Sun – Wed', dayEs: 'Dom – Mié', time: '8:00 AM – 2:00 AM', highlight: false },
                 { dayEn: 'Thursday', dayEs: 'Jueves', time: '8:00 AM – 3:00 AM', highlight: false },
@@ -4024,12 +4026,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const modalHolidayHtml = modalHoliday && window.__tgHolidayEngine
             ? window.__tgHolidayEngine.renderScheduleRowHtml(modalHoliday)
             : '';
+        const scheduleNoteHtml = (meta.noteEn || meta.noteEs)
+            ? `<div style="margin-top:0.5rem;padding-top:0.45rem;border-top:1px solid rgba(255,255,255,0.08);font-size:0.78rem;line-height:1.4;color:rgba(255,255,255,0.75);">${isEs ? (meta.noteEs || meta.noteEn) : (meta.noteEn || meta.noteEs)}</div>`
+            : '';
         const scheduleRowsHtml = modalHolidayHtml + meta.rows.map(r => `
             <div class="store-modal-schedule-row${r.highlight ? ' is-highlight' : ''}">
                 <span class="store-modal-schedule-day">${isEs ? r.dayEs : r.dayEn}</span>
                 <span class="store-modal-schedule-time">${r.time}</span>
             </div>
-        `).join('');
+        `).join('') + scheduleNoteHtml;
 
         const container = document.getElementById('store-details-modal-content');
         if (!container) return false;
@@ -4771,12 +4776,12 @@ document.addEventListener('DOMContentLoaded', () => {
         'bell':            { 0:[10,24],1:[10,24],2:[10,24],3:[10,24],4:[10,24],5:[10,26],6:[10,26] }
     };
     const TG_DRIVE_THRU_SLUGS = {
-        'la-central': true,
-        'lynwood': true,
-        'downey': true,
         'west-covina': true,
-        'rialto': true,
-        'azusa': true
+        'la-central': true,
+        'la-puente': true,
+        'norwalk': true,
+        'lynwood': true,
+        'south-gate': true
     };
 
     const tgFormatHour12 = (hour24) => {
@@ -4902,16 +4907,40 @@ document.addEventListener('DOMContentLoaded', () => {
         let messageHtml = '';
 
         if (rule.isClosed) {
-            badge = isEs ? 'CERRADO HOY' : 'CLOSED TODAY';
-            tone = 'red';
-            if (rule.key === 'good_friday') {
+            const prevDateStr = tgShiftDateUTC(la.dateStr, -1);
+            const prevDayIdx = (la.dayIdx + 6) % 7;
+            let openOvernightCount = 0;
+            let latestOvernightClose = 0;
+            if (la.nowMins < 6 * 60) {
+                Object.keys(TG_STORE_WEEKLY_HOURS).forEach((s) => {
+                    const prevEff = tgResolveEffectiveWindow(TG_STORE_WEEKLY_HOURS[s][prevDayIdx], prevDateStr);
+                    if (!prevEff.isClosedAllDay && prevEff.closeHour > 24 && la.nowMins < (prevEff.closeHour - 24) * 60) {
+                        openOvernightCount += 1;
+                        if (prevEff.closeHour > latestOvernightClose) latestOvernightClose = prevEff.closeHour;
+                    }
+                });
+            }
+            if (openOvernightCount > 0) {
+                const latestStr = tgFormatHour12(latestOvernightClose);
+                const hNameEs = rule.key === 'good_friday' ? 'Viernes Santo' : 'Navidad';
+                const hNameEn = rule.key === 'good_friday' ? 'Good Friday' : 'Christmas Day';
+                badge = isEs ? 'HORARIO FESTIVO' : 'HOLIDAY HOURS';
+                tone = 'gold';
                 messageHtml = isEs
-                    ? '<strong>Viernes Santo:</strong> Las 15 sucursales de Tacos Gavilan permanecen <strong>cerradas hoy</strong>. Reabrimos mañana en horario regular.'
-                    : '<strong>Good Friday:</strong> All 15 Tacos Gavilan locations are <strong>closed today</strong>. We reopen tomorrow at regular hours.';
+                    ? ('<strong>' + hNameEs + ':</strong> Algunas sucursales siguen abiertas del turno nocturno hasta las <strong>' + latestStr + '</strong>; después, las 15 sucursales permanecerán <strong>cerradas hoy</strong> y reabrimos mañana en horario regular.')
+                    : ('<strong>' + hNameEn + ':</strong> Select locations remain open from last night until <strong>' + latestStr + '</strong>; afterward, all 15 locations are <strong>closed today</strong> and reopen tomorrow at regular hours.');
             } else {
-                messageHtml = isEs
-                    ? '<strong>Navidad:</strong> Las 15 sucursales de Tacos Gavilan permanecen <strong>cerradas hoy</strong>. Reabrimos mañana en horario regular.'
-                    : '<strong>Christmas Day:</strong> All 15 Tacos Gavilan locations are <strong>closed today</strong>. We reopen tomorrow at regular hours.';
+                badge = isEs ? 'CERRADO HOY' : 'CLOSED TODAY';
+                tone = 'red';
+                if (rule.key === 'good_friday') {
+                    messageHtml = isEs
+                        ? '<strong>Viernes Santo:</strong> Las 15 sucursales de Tacos Gavilan permanecen <strong>cerradas hoy</strong>. Reabrimos mañana en horario regular.'
+                        : '<strong>Good Friday:</strong> All 15 Tacos Gavilan locations are <strong>closed today</strong>. We reopen tomorrow at regular hours.';
+                } else {
+                    messageHtml = isEs
+                        ? '<strong>Navidad:</strong> Las 15 sucursales de Tacos Gavilan permanecen <strong>cerradas hoy</strong>. Reabrimos mañana en horario regular.'
+                        : '<strong>Christmas Day:</strong> All 15 Tacos Gavilan locations are <strong>closed today</strong>. We reopen tomorrow at regular hours.';
+                }
             }
         } else if (rule.closeHour != null) {
             if (pastEarlyClose) {
