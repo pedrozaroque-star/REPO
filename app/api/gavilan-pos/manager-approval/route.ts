@@ -21,7 +21,9 @@ import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { getServerUser } from '@/lib/auth-server'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
+import { verifyRonosPin } from '@/lib/delivery-armor'
 import { isAllowedDiscount } from '@/lib/gavilan-pos/register-layout'
+import type { PosJobCode } from '@/lib/gavilan-pos/pos-engine'
 import {
     MANAGER_ROLES,
     clearAttempts,
@@ -34,6 +36,27 @@ import {
 } from '@/lib/gavilan-pos/manager-pin'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
+function mapRonosJobTitleToPosJobCode(jobTitle: string | null | undefined): { jobCode: PosJobCode; isManager: boolean } {
+    const n = String(jobTitle || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+    if (/(owner|admin|director|supervisor|general\s*manager|\bgm\b|gerente\s*general|manager|gerente)/.test(n) && !/(asst|assistant|asistente)/.test(n)) {
+        return { jobCode: 'MANAGER', isManager: true }
+    }
+    if (/(asst|assistant|asistente)/.test(n)) {
+        return { jobCode: 'ASST_MANAGER', isManager: true }
+    }
+    if (/(shift\s*lead|leader|lider|encargad|pic)/.test(n)) {
+        return { jobCode: 'SHIFT_LEADER', isManager: true }
+    }
+    if (/(cook|cocin|taquer|parrill|prep|kitchen|bodega)/.test(n)) {
+        return { jobCode: 'COOK', isManager: false }
+    }
+    return { jobCode: 'CASHIER', isManager: false }
+}
 
 export async function POST(req: Request) {
     const user = await getServerUser(req)
@@ -93,7 +116,72 @@ export async function POST(req: Request) {
             return NextResponse.json({ ok: true, approverName: user.name || email })
         }
 
+        if (action === 'RESOLVE_PIN') {
+            if (!user) {
+                return NextResponse.json({ ok: false, error: 'No autenticado. Inicia sesión nuevamente.' }, { status: 401 })
+            }
+            const forwardedFor = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || 'pos-lan'
+            const requesterEmail = user?.email ? String(user.email).trim().toLowerCase() : null
+            const requesterKey = requesterEmail || `pos-ip:${forwardedFor}`
+            if (isRateLimited(requesterKey)) {
+                return NextResponse.json({ ok: false, error: 'Demasiados intentos. Espera 5 minutos.' }, { status: 429 })
+            }
+            const pin = String(body?.pin || '').trim()
+            if (!isValidPinFormat(pin)) {
+                registerFailedAttempt(requesterKey)
+                return NextResponse.json({ ok: false, error: 'El PIN debe tener de 4 a 8 dígitos.' }, { status: 400 })
+            }
+            const storeNumber = Number.isFinite(Number(body?.storeNumber)) && Number(body.storeNumber) > 0
+                ? Number(body.storeNumber)
+                : 14
+
+            // 1) Check dedicated Gavilan POS scrypt manager PINs first
+            const { data: mgrPins } = await supabaseAdmin
+                .from('gavilan_pos_manager_pins')
+                .select('id, approver_name, approver_role, pin_salt, pin_hash')
+                .eq('is_active', true)
+            const mgrMatch = (mgrPins || []).find((p: any) => verifyPin(pin, p.pin_salt, p.pin_hash))
+            if (mgrMatch) {
+                clearAttempts(requesterKey)
+                const mapped = mapRonosJobTitleToPosJobCode(mgrMatch.approver_role || 'Manager')
+                return NextResponse.json({
+                    ok: true,
+                    employeeName: mgrMatch.approver_name,
+                    jobCode: mapped.isManager ? mapped.jobCode : 'MANAGER',
+                    jobTitle: mgrMatch.approver_role || 'Manager',
+                    isManager: true,
+                    source: 'MANAGER_PIN',
+                })
+            }
+
+            // 2) Resolve live against real active Tacos Gavilan RONOS roster (546+ active staff & managers)
+            if (/^\d{4}$/.test(pin)) {
+                const ronosRes = await verifyRonosPin(storeNumber, pin)
+                if (ronosRes.valid && ronosRes.fullName) {
+                    clearAttempts(requesterKey)
+                    const mapped = mapRonosJobTitleToPosJobCode(ronosRes.jobTitle)
+                    return NextResponse.json({
+                        ok: true,
+                        employeeName: ronosRes.fullName,
+                        jobCode: mapped.jobCode,
+                        jobTitle: ronosRes.jobTitle || 'Colaborador',
+                        isManager: mapped.isManager,
+                        source: 'RONOS',
+                    })
+                }
+            }
+
+            registerFailedAttempt(requesterKey)
+            return NextResponse.json(
+                { ok: false, error: 'PIN no encontrado en RONOS ni en PINs de gerente.' },
+                { status: 401 }
+            )
+        }
+
         if (action === 'VERIFY') {
+            if (!user) {
+                return NextResponse.json({ ok: false, error: 'No autenticado. Inicia sesión nuevamente.' }, { status: 401 })
+            }
             const forwardedFor = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || 'pos-lan'
             const requesterEmail = user?.email ? String(user.email).trim().toLowerCase() : null
             const requesterKey = requesterEmail || `pos-ip:${forwardedFor}`
@@ -108,7 +196,18 @@ export async function POST(req: Request) {
                 return NextResponse.json({ ok: false, error: 'PIN inválido.' }, { status: 400 })
             }
             const isVoid = approvalType === 'VOID_ORDER'
-            if (!isVoid && !isAllowedDiscount(approvalType, discountPct)) {
+            const isDirectManagerVerify =
+                approvalType === 'TERMINAL_UNLOCK' ||
+                approvalType === 'NO_SALE' ||
+                approvalType === 'CASH_DRAWER' ||
+                approvalType === 'TOGGLE_86' ||
+                approvalType === 'TIP_OVERRIDE' ||
+                approvalType === 'SAF_OVERRIDE' ||
+                approvalType === 'OPEN_PRICE' ||
+                approvalType === 'REFUND_ORDER' ||
+                approvalType === 'Z_REPORT' ||
+                approvalType === 'EARLY_LUNCH_OVERRIDE'
+            if (!isVoid && !isDirectManagerVerify && !isAllowedDiscount(approvalType, discountPct)) {
                 return NextResponse.json({ ok: false, error: 'Tipo o porcentaje de descuento no permitido.' }, { status: 400 })
             }
 
@@ -117,7 +216,28 @@ export async function POST(req: Request) {
                 .select('id, approver_name, approver_email, pin_salt, pin_hash')
                 .eq('is_active', true)
             if (pinsErr) throw pinsErr
-            const match = (pins || []).find((p: any) => verifyPin(pin, p.pin_salt, p.pin_hash))
+            let match: { id?: string; approver_name: string; approver_email: string; jobCode?: PosJobCode; isRonosFallback?: boolean } | undefined =
+                (pins || []).find((p: any) => verifyPin(pin, p.pin_salt, p.pin_hash))
+
+            // Fallback to live active RONOS roster when no scrypt manager PIN matches (e.g., 4-digit RONOS PIN of active manager/supervisor/GM)
+            if (!match && /^\d{4}$/.test(String(pin || '').trim())) {
+                const verifyStoreNum = Number.isFinite(Number(body?.storeNumber)) && Number(body.storeNumber) > 0
+                    ? Number(body.storeNumber)
+                    : 14
+                const ronosCheck = await verifyRonosPin(verifyStoreNum, String(pin).trim())
+                if (ronosCheck.valid && ronosCheck.fullName) {
+                    const mapped = mapRonosJobTitleToPosJobCode(ronosCheck.jobTitle)
+                    if (mapped.isManager || approvalType === 'TERMINAL_UNLOCK') {
+                        match = {
+                            approver_name: ronosCheck.fullName,
+                            approver_email: requesterEmail || 'ronos-pin@tacosgavilan.com',
+                            jobCode: mapped.jobCode,
+                            isRonosFallback: true,
+                        }
+                    }
+                }
+            }
+
             if (!match) {
                 registerFailedAttempt(requesterKey)
                 return NextResponse.json({ ok: false, error: 'PIN incorrecto.' }, { status: 401 })
@@ -125,7 +245,12 @@ export async function POST(req: Request) {
             clearAttempts(requesterKey)
 
             const nowIso = new Date().toISOString()
-            await supabaseAdmin.from('gavilan_pos_manager_pins').update({ last_used_at: nowIso, updated_at: nowIso }).eq('id', match.id)
+            if (match.id && !match.isRonosFallback) {
+                await supabaseAdmin.from('gavilan_pos_manager_pins').update({ last_used_at: nowIso, updated_at: nowIso }).eq('id', match.id)
+            }
+            if (isDirectManagerVerify) {
+                return NextResponse.json({ ok: true, approverName: match.approver_name, jobCode: match.jobCode || 'MANAGER' })
+            }
             const storeNumber = Number.isFinite(Number(body?.storeNumber)) ? Number(body.storeNumber) : null
             const { data: logRow, error: logErr } = await supabaseAdmin
                 .from('gavilan_pos_discount_approvals')

@@ -6,8 +6,8 @@
  *              enviados desde `/admin/control-remoto` sin requerir visitar la tienda.
  *
  * @businessRules
- * - Soporta roles `'prep_tablet'` y `'delivery_tablet'`.
- * - Para `'prep_tablet'` exige sesión staff autenticada (`verifyStaffAuth`) con acceso a la sucursal.
+ * - Soporta roles `'prep_tablet'`, `'delivery_tablet'`, `'pos_terminal'`, `'kds_display'`, `'cfd_display'` y `'self_kiosk'`.
+ * - Para `'prep_tablet'`, `'pos_terminal'`, `'kds_display'`, `'cfd_display'` y `'self_kiosk'` exige sesión staff o empleado (`allowEmployee: true`) con acceso a la sucursal (`authorizeStoreScope` con `allowEmployeeRead: true`).
  * - Para `'delivery_tablet'` (kiosco público con PIN RONOS) aplica rate limiting estricto y valida `storeCode`
  *   contra el catálogo oficial de sucursales.
  * - Nunca sobrescribe configuraciones guardadas por Admin (`remote_tool_url`, `remote_tool_provider`, `notes`, `display_name`).
@@ -46,7 +46,8 @@ import {
 export const dynamic = 'force-dynamic'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const ALLOWED_ROLES = new Set(['prep_tablet', 'delivery_tablet'])
+const ALLOWED_ROLES = new Set(['prep_tablet', 'delivery_tablet', 'pos_terminal', 'kds_display', 'cfd_display', 'self_kiosk'])
+const STAFF_AUTH_ROLES = new Set(['prep_tablet', 'pos_terminal', 'kds_display', 'cfd_display', 'self_kiosk'])
 const ALLOWED_TABLET_CMD_SET = new Set<string>(TABLET_COMMANDS)
 
 export async function POST(request: Request) {
@@ -72,17 +73,43 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'storeCode inválido' }, { status: 400 })
     }
 
-    // Seguridad por rol: prep_tablet exige JWT staff válido con alcance a esa sucursal
+    // Seguridad por rol: tabletas POS/KDS/CFD/Kiosco/Preparador exigen JWT válido (incluye empleados de sucursal) con alcance a esa sucursal
     let authenticatedActor: AuthenticatedActorSnapshot | null = null
-    if (deviceRole === 'prep_tablet') {
-      const staff = await verifyStaffAuth(request)
+    if (STAFF_AUTH_ROLES.has(deviceRole)) {
+      const staff = await verifyStaffAuth(request, { allowCron: false, allowEmployee: true })
       if (!staff.authorized) {
         return staff.response || NextResponse.json({ error: 'No autorizado' }, { status: 401 })
       }
-      const user = await getServerUser(request)
+      const baseUser = await getServerUser(request)
+      const tokenAny = staff.user as any
+      const rawEmpStores: string[] = Array.isArray(baseUser?.store_ids) && baseUser.store_ids.length > 0
+        ? baseUser.store_ids.map(String)
+        : Array.isArray(tokenAny?.user_metadata?.store_ids) && tokenAny.user_metadata.store_ids.length > 0
+          ? tokenAny.user_metadata.store_ids.map(String)
+          : Array.isArray(tokenAny?.store_ids) && tokenAny.store_ids.length > 0
+            ? tokenAny.store_ids.map(String)
+            : baseUser?.store_id !== undefined && baseUser?.store_id !== null
+              ? [String(baseUser.store_id)]
+              : []
+      const hydratedEmpStores = Array.from(
+        new Set(
+          rawEmpStores.flatMap((entry) => {
+            const normCode = normalizeRemoteStoreCode(entry)
+            const guid = normCode ? STORE_GUID_BY_CODE[normCode] : null
+            return guid ? [entry, guid] : [entry]
+          })
+        )
+      )
+      const user = baseUser
+        ? {
+            ...baseUser,
+            store_ids: hydratedEmpStores.length > 0 ? hydratedEmpStores : undefined,
+          }
+        : null
       const targetStoreRef = STORE_GUID_BY_CODE[storeCode] || storeCode
       const scope = await authorizeStoreScope(user, targetStoreRef, supabaseAdmin, {
         action: 'view',
+        allowEmployeeRead: true,
       })
       if (!scope.authorized) {
         return NextResponse.json(
@@ -96,13 +123,16 @@ export async function POST(request: Request) {
           userEmail: user.email,
           userName: user.name,
           userRole: user.role,
-          userType: 'staff',
+          userType: String(user.role || '').toLowerCase() === 'employee' ? 'employee' : 'staff',
           storeCode,
         }
       }
     }
 
-    const deviceKey = buildDeviceKey(storeCode, 'android_tablet', deviceRole)
+    const rawStationId = typeof body?.stationId === 'string' ? body.stationId : ''
+    const cleanStationId = rawStationId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)
+    const baseDeviceKey = buildDeviceKey(storeCode, 'android_tablet', deviceRole)
+    const deviceKey = cleanStationId ? `${baseDeviceKey}:${cleanStationId}` : baseDeviceKey
     const nowIso = new Date().toISOString()
 
     // Buscar o crear el registro preservando configuraciones administrativas existentes (proyección explícita, cero SELECT *)
@@ -158,13 +188,24 @@ export async function POST(request: Request) {
     if (!device) {
       const storeName = getRemoteStoreDisplayName(storeCode)
       const roleLabel =
-        deviceRole === 'prep_tablet' ? 'Tableta Preparador Cocina' : 'Tableta Blindaje Delivery'
+        deviceRole === 'pos_terminal'
+          ? 'Terminal Caja POS'
+          : deviceRole === 'kds_display'
+            ? 'Pantalla Cocina KDS'
+            : deviceRole === 'cfd_display'
+              ? 'Pantalla Cliente CFD'
+              : deviceRole === 'self_kiosk'
+                ? 'Kiosco Auto-Servicio'
+                : deviceRole === 'prep_tablet'
+                  ? 'Tableta Preparador Cocina'
+                  : 'Tableta Blindaje Delivery'
       const autoPhoto = await resolveAutoInternetDevicePhoto({
         deviceType: 'android_tablet',
         brand: inferredHw.brand,
         model: inferredHw.model,
       })
 
+      const stationSuffix = cleanStationId ? ` (${cleanStationId})` : ''
       const { data: created, error: insErr } = await supabaseAdmin
         .from('remote_fleet_devices')
         .insert({
@@ -172,7 +213,7 @@ export async function POST(request: Request) {
           device_type: 'android_tablet',
           device_role: deviceRole,
           device_key: deviceKey,
-          display_name: `${storeName} — ${roleLabel}`,
+          display_name: `${storeName} — ${roleLabel}${stationSuffix}`,
           enrollment_status: 'enrolled',
           remote_tool_provider: 'rustdesk',
           hardware_brand: inferredHw.brand,
@@ -241,11 +282,36 @@ export async function POST(request: Request) {
     if (action === 'sync') {
       const storeName = getRemoteStoreDisplayName(storeCode)
       const isPrepTablet = deviceRole === 'prep_tablet'
-      const roleLabel = isPrepTablet ? 'Tableta Preparador Cocina' : 'Tableta Blindaje Delivery'
-      const displayName = device.display_name || `${storeName} — ${roleLabel}`
+      const isPosTerminal = deviceRole === 'pos_terminal'
+      const isKdsDisplay = deviceRole === 'kds_display'
+      const isCfdDisplay = deviceRole === 'cfd_display'
+      const isSelfKiosk = deviceRole === 'self_kiosk'
+      const roleLabel = isPosTerminal
+        ? 'Terminal Caja POS'
+        : isKdsDisplay
+          ? 'Pantalla Cocina KDS'
+          : isCfdDisplay
+            ? 'Pantalla Cliente CFD'
+            : isSelfKiosk
+              ? 'Kiosco Auto-Servicio'
+              : isPrepTablet
+                ? 'Tableta Preparador Cocina'
+                : 'Tableta Blindaje Delivery'
+      const stationSuffix = cleanStationId ? ` (${cleanStationId})` : ''
+      const displayName = device.display_name || `${storeName} — ${roleLabel}${stationSuffix}`
       const effectivePath =
         safeTelemetry.route ||
-        (isPrepTablet ? '/inventory/preparador' : '/tablet/blindaje-delivery')
+        (isPosTerminal
+          ? '/gavilan-pos/terminal'
+          : isKdsDisplay
+            ? '/gavilan-pos/kds'
+            : isCfdDisplay
+              ? '/gavilan-pos/cfd'
+              : isSelfKiosk
+                ? '/gavilan-pos/kiosk'
+                : isPrepTablet
+                  ? '/inventory/preparador'
+                  : '/tablet/blindaje-delivery')
       // Align pre-deploy prep_tablet UID & cooldown key with /api/order-ready/telemetry so
       // both endpoints enrich the exact same device row and share the 5-minute cooldown.
       const passiveDedupeKey = isPrepTablet

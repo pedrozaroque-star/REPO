@@ -25,7 +25,9 @@ import {
     REGISTER_FAMILIES,
     familyFromToastGroup,
     hiddenReasonFor,
+    isMeatOnlyBurrito,
     isSecondaryItem,
+    normalizeText,
     proteinOf,
     proteinSortKey,
     beverageSortKey,
@@ -36,6 +38,7 @@ import {
 } from '@/lib/gavilan-pos/register-layout'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 const VALID_STATIONS: PrepStation[] = ['PARRILLA', 'LINEA', 'TORTILLAS', 'BEBIDAS', 'NONE']
 
@@ -92,6 +95,28 @@ export async function GET(req: Request) {
                 inStock: pos ? !pos.is_86ed : true,
             })
         }
+        const cateringSortRank = (name: string): number => {
+            const n = normalizeText(name)
+            const people = n.match(/^(\d+)\s*-\s*\d+\s*people$/)
+            if (people) return 100 + Number(people[1])
+            const lbs = n.match(/^(\d+)\s*lb\s*meat$/)
+            if (lbs) return 200 + Number(lbs[1])
+            if (/^full tray/.test(n)) return 310
+            if (/^half tray/.test(n)) return 320
+            if (/^gallon agua/.test(n)) return 330
+            if (/guacamole/.test(n)) return 340
+            if (/salsa/.test(n)) return 350
+            if (/tortillas/.test(n)) return 360
+            return 400
+        }
+        const desayunosSortRank = (name: string): number => {
+            const n = normalizeText(name)
+            if (/^huevos\b/.test(n)) return 1
+            if (/^burrito\b/.test(n)) return 2
+            if (/^torta\b/.test(n)) return 3
+            return 4
+        }
+
         items.sort((a, b) => {
             if (a.family !== b.family) return a.family.localeCompare(b.family)
             if (a.secondary !== b.secondary) return a.secondary ? 1 : -1
@@ -99,6 +124,32 @@ export async function GET(req: Request) {
                 const ba = beverageSortKey(a.name)
                 const bb = beverageSortKey(b.name)
                 if (ba !== bb) return ba - bb
+            }
+            // In burritos & super_burritos: ALWAYS keep regular items strictly before Meat Only items
+            if (a.family === 'burritos' || a.family === 'super_burritos') {
+                const ma = isMeatOnlyBurrito(a.name) ? 1 : 0
+                const mb = isMeatOnlyBurrito(b.name) ? 1 : 0
+                if (ma !== mb) return ma - mb
+            }
+            if (a.family === 'desayunos') {
+                const da = desayunosSortRank(a.name)
+                const db = desayunosSortRank(b.name)
+                if (da !== db) return da - db
+            }
+            if (a.family === 'catering') {
+                const ca = cateringSortRank(a.name)
+                const cb = cateringSortRank(b.name)
+                if (ca !== cb) return ca - cb
+            }
+            if (a.family === 'tortas') {
+                const panA = /^pan tostado\b/.test(normalizeText(a.name)) ? 1 : 0
+                const panB = /^pan tostado\b/.test(normalizeText(b.name)) ? 1 : 0
+                if (panA !== panB) return panA - panB
+            }
+            if (a.family === 'platos') {
+                const tpA = normalizeText(a.name) === 'taco plate' ? 1 : 0
+                const tpB = normalizeText(b.name) === 'taco plate' ? 1 : 0
+                if (tpA !== tpB) return tpA - tpB
             }
             const pa = proteinSortKey(a.name)
             const pb = proteinSortKey(b.name)

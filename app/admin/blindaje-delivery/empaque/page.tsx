@@ -32,6 +32,7 @@ import DuplicateTabBanner from '@/components/DuplicateTabBanner'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { useTabLeaderGuard, claimCrossTabVoiceSlot } from '@/lib/tab-leader-guard'
 import { getFullscreenElement, requestNativeFullscreen } from '@/lib/tablet-fullscreen'
+import { evaluateBulkPrepTimePolicy } from '@/lib/gavilan-pos/pos-engine'
 import {
   AlertTriangle,
   BellRing,
@@ -3105,6 +3106,26 @@ export default function BlindajeDeliveryEmpaquePage() {
                         </span>
                       </div>
                     )}
+                    {(() => {
+                      const cardBulkPolicy = evaluateBulkPrepTimePolicy(
+                        (value.items || []).map(it => ({ name: it.name, qty: it.quantity })),
+                        'DELIVERY'
+                      )
+                      if (!cardBulkPolicy.requiresBulkSizeAlarm || value.audit?.status === 'released') return null
+                      return (
+                        <div className="mt-2 px-3 py-1.5 rounded-xl bg-purple-700 border-2 border-purple-900 text-white text-xs sm:text-sm font-black flex items-center gap-1.5 animate-pulse shadow-sm">
+                          <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+                          <span className="truncate">
+                            {cardBulkPolicy.bulkOllasQty >= 2
+                              ? t('blindaje_delivery.bulk_olla_card_40min', {
+                                  qty: cardBulkPolicy.bulkOllasQty,
+                                  oz: cardBulkPolicy.bulkOllasTotalOz
+                                })
+                              : t('blindaje_delivery.bulk_olla_card_single')}
+                          </span>
+                        </div>
+                      )
+                    })()}
                     {value.audit?.packedBy && value.audit?.status !== 'released' && (
                       <small className="text-emerald-800 text-xs font-black block mt-1 truncate">
                         ✓ {t('blindaje_delivery.packed_by_staff')} {value.audit.packedBy} •{' '}
@@ -3451,6 +3472,45 @@ export default function BlindajeDeliveryEmpaquePage() {
                       {t('blindaje_delivery.with_drinks_badge')}
                     </div>
                   )}
+
+                  {(() => {
+                    const orderBulkPolicy = evaluateBulkPrepTimePolicy(
+                      (order.items || []).map(it => ({ name: it.name, qty: it.quantity })),
+                      'DELIVERY'
+                    )
+                    if (!orderBulkPolicy.requiresBulkSizeAlarm) return null
+                    return (
+                      <div className="mt-4 rounded-2xl border-4 border-purple-700 bg-purple-50 overflow-hidden shadow-md">
+                        <div className="bg-purple-700 text-white px-4 py-3 flex items-center gap-3 animate-pulse">
+                          <AlertTriangle className="w-7 h-7 flex-shrink-0" />
+                          <div className="font-black text-lg sm:text-xl uppercase tracking-tight leading-tight">
+                            {t('blindaje_delivery.bulk_olla_banner_title')}
+                            {orderBulkPolicy.bulkOllasQty >= 2 ? ` · ${orderBulkPolicy.estimatedPrepMinutes} MIN PREP` : ''}
+                          </div>
+                        </div>
+                        <div className="p-4 space-y-2">
+                          <p className="text-base sm:text-lg font-extrabold text-purple-950 leading-snug">
+                            {orderBulkPolicy.bulkOllasQty >= 2
+                              ? t('blindaje_delivery.bulk_olla_banner_desc_40min', {
+                                  qty: orderBulkPolicy.bulkOllasQty,
+                                  oz: orderBulkPolicy.bulkOllasTotalOz
+                                })
+                              : t('blindaje_delivery.bulk_olla_banner_desc_single')}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {orderBulkPolicy.bulkItemNames.map((itemLabel, idx) => (
+                              <span
+                                key={idx}
+                                className="px-3 py-1 rounded-xl bg-white border-2 border-purple-400 text-purple-950 text-base font-black"
+                              >
+                                {itemLabel}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })()}
                 </section>
 
                 {/* 3. CONFIRMAR ORDEN COMPLETA Y SELLADA + BLINDAR LA ENTREGA */}

@@ -39,6 +39,7 @@ import {
 import { checkRateLimit, getClientIp } from '@/lib/storefront/rate-limit'
 import { calculateToastPrices } from '@/lib/toast/prices-client'
 import { formatCustomerStoreName, getCustomerStoreCrossStreets } from '@/lib/customer-store-names'
+import { evaluateBulkPrepTimePolicy } from '@/lib/gavilan-pos/pos-engine'
 import {
   UUID_REGEX,
   validateCartLineAgainstMenuV3,
@@ -602,6 +603,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       )
     }
 
+    const prepTimePolicy = evaluateBulkPrepTimePolicy(
+      validatedItems.map((it) => ({ name: it.name, qty: it.qty })),
+      channel === 'DELIVERY' ? 'DELIVERY' : 'PICKUP'
+    )
+
     return jsonOk({
       ok: true,
       quoteId: savedQuote.id,
@@ -618,6 +624,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       channel,
       pickupSubType: channel === 'PICKUP' ? pickupSubType : null,
       items: validatedItems,
+      prepTimePolicy: {
+        estimatedPrepMinutes: prepTimePolicy.estimatedPrepMinutes,
+        driverDispatchHoldMinutes: prepTimePolicy.driverDispatchHoldMinutes,
+        requiresExtendedPrep: prepTimePolicy.requiresExtendedPrep,
+        bulkOllasQty: prepTimePolicy.bulkOllasQty,
+        bulkOllasTotalOz: prepTimePolicy.bulkOllasTotalOz,
+        reasonCode: prepTimePolicy.reasonCode,
+        message: lang === 'es' ? prepTimePolicy.warningEs : prepTimePolicy.warningEn,
+      },
       financials: {
         subtotal: authResult.subtotal,
         taxAmount: authResult.taxTotal,

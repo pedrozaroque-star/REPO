@@ -1,7 +1,8 @@
 /**
  * @module components/RemoteDeviceBridge
  * @description Bridge remoto ligero del lado del cliente para tabletas Android de sucursal
- *              (`/inventory/preparador` y `/tablet/blindaje-delivery` / `/admin/blindaje-delivery/empaque`).
+ *              (`/inventory/preparador`, `/tablet/blindaje-delivery`, `/admin/blindaje-delivery/empaque`,
+ *              `/gavilan-pos/terminal`, `/gavilan-pos/kds`, `/gavilan-pos/cfd` y `/gavilan-pos/kiosk`).
  *              Auto-registra la tableta en `/admin/control-remoto`, reporta telemetría (batería, resolución,
  *              fullscreen, ruta activa) cada 45s y ejecuta comandos seguros enviados por Admin sin ir a la tienda.
  *
@@ -53,8 +54,28 @@ interface RemoteBannerState {
   expiresAtMs: number | null
 }
 
-function detectTabletRole(pathname: string | null): 'prep_tablet' | 'delivery_tablet' | null {
+type TabletBridgeRole =
+  | 'prep_tablet'
+  | 'delivery_tablet'
+  | 'pos_terminal'
+  | 'kds_display'
+  | 'cfd_display'
+  | 'self_kiosk'
+
+function detectTabletRole(pathname: string | null): TabletBridgeRole | null {
   if (!pathname) return null
+  if (pathname === '/gavilan-pos/terminal' || pathname.startsWith('/gavilan-pos/terminal/')) {
+    return 'pos_terminal'
+  }
+  if (pathname === '/gavilan-pos/kds' || pathname.startsWith('/gavilan-pos/kds/')) {
+    return 'kds_display'
+  }
+  if (pathname === '/gavilan-pos/cfd' || pathname.startsWith('/gavilan-pos/cfd/')) {
+    return 'cfd_display'
+  }
+  if (pathname === '/gavilan-pos/kiosk' || pathname.startsWith('/gavilan-pos/kiosk/')) {
+    return 'self_kiosk'
+  }
   if (pathname === '/inventory/preparador' || pathname.startsWith('/inventory/preparador/')) {
     return 'prep_tablet'
   }
@@ -69,17 +90,35 @@ function detectTabletRole(pathname: string | null): 'prep_tablet' | 'delivery_ta
   return null
 }
 
-function resolveCurrentTabletStoreCode(role: 'prep_tablet' | 'delivery_tablet'): string | null {
+function resolveCurrentTabletStoreCode(role: TabletBridgeRole): string | null {
   if (typeof window === 'undefined') return null
   try {
     const params = new URLSearchParams(window.location.search)
-    const fromUrl = params.get('store') || params.get('storeId') || params.get('store_id')
+    const fromUrl = params.get('store') || params.get('storeId') || params.get('store_id') || params.get('storeNumber')
     if (fromUrl) {
       const norm = normalizeRemoteStoreCode(fromUrl)
       if (norm) return norm
     }
 
-    if (role === 'prep_tablet') {
+    if (role === 'pos_terminal' || role === 'cfd_display') {
+      const posCfgRaw = localStorage.getItem('gavilan_pos_terminal_config_v1')
+      if (posCfgRaw) {
+        const parsed = JSON.parse(posCfgRaw)
+        const normPos = normalizeRemoteStoreCode(parsed?.storeNumber)
+        if (normPos) return normPos
+      }
+    } else if (role === 'self_kiosk') {
+      const kioskStoreRaw = localStorage.getItem('gavilan_pos_kiosk_store_v1')
+      const normKiosk = normalizeRemoteStoreCode(kioskStoreRaw)
+      if (normKiosk) return normKiosk
+    } else if (role === 'kds_display') {
+      const kdsCfgRaw = localStorage.getItem('gavilan_pos_kds_config_v1')
+      if (kdsCfgRaw) {
+        const parsed = JSON.parse(kdsCfgRaw)
+        const normKds = normalizeRemoteStoreCode(parsed?.storeNumber)
+        if (normKds) return normKds
+      }
+    } else if (role === 'prep_tablet') {
       const prepSaved = localStorage.getItem('teg_preparador_store')
       const normPrep = normalizeRemoteStoreCode(prepSaved)
       if (normPrep) return normPrep
@@ -93,12 +132,58 @@ function resolveCurrentTabletStoreCode(role: 'prep_tablet' | 'delivery_tablet'):
     if (rawUser) {
       const parsed = JSON.parse(rawUser)
       const normUser = normalizeRemoteStoreCode(
-        parsed?.store_id ?? parsed?.storeId ?? parsed?.store_code ?? parsed?.store_name
+        parsed?.store_id ??
+          parsed?.storeId ??
+          parsed?.store_code ??
+          parsed?.store_name ??
+          (Array.isArray(parsed?.store_ids) ? parsed.store_ids[0] : null)
       )
       if (normUser) return normUser
     }
   } catch {
     // ignore storage errors
+  }
+  return null
+}
+
+function resolveCurrentTabletStationId(role: TabletBridgeRole): string | null {
+  if (typeof window === 'undefined') return null
+  if (role !== 'pos_terminal' && role !== 'kds_display' && role !== 'cfd_display' && role !== 'self_kiosk') return null
+  const sanitize = (raw: unknown): string | null => {
+    const clean = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)
+    return clean || null
+  }
+  try {
+    const params = new URLSearchParams(window.location.search)
+    const fromUrl = sanitize(
+      params.get('station') || params.get('terminal') || params.get('kds_station') || params.get('stationId')
+    )
+    if (fromUrl) return fromUrl
+
+    if (role === 'pos_terminal' || role === 'cfd_display') {
+      const raw = localStorage.getItem('gavilan_pos_terminal_config_v1')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        const s = sanitize(parsed?.terminalId)
+        if (s) return s
+      }
+    } else if (role === 'kds_display') {
+      const raw = localStorage.getItem('gavilan_pos_kds_config_v1')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        const s = sanitize(parsed?.station)
+        if (s) return s
+      }
+    }
+
+    const nativeBridge = (window as any)?.GavilanHardware
+    if (nativeBridge && typeof nativeBridge.getDeviceInfo === 'function') {
+      const info = JSON.parse(nativeBridge.getDeviceInfo())
+      const s = sanitize(role === 'kds_display' ? info?.kdsStation : info?.stationId)
+      if (s) return s
+    }
+  } catch {
+    // ignore storage/bridge errors
   }
   return null
 }
@@ -140,6 +225,22 @@ async function collectClientTelemetry(pathname: string): Promise<Record<string, 
     }
   } catch {
     // UA Client Hints API not supported
+  }
+
+  try {
+    const nativeBridge = (window as any)?.GavilanHardware
+    if (nativeBridge && typeof nativeBridge.getDeviceInfo === 'function') {
+      const info = JSON.parse(nativeBridge.getDeviceInfo())
+      if (info?.model && typeof info.model === 'string') {
+        clientHintsModel = info.model.trim().slice(0, 80)
+      }
+      if (!clientHintsPlatform) clientHintsPlatform = 'Android'
+      if (info?.androidRelease) {
+        clientHintsPlatformVersion = String(info.androidRelease).trim().slice(0, 40)
+      }
+    }
+  } catch {
+    // Native Android bridge not present
   }
 
   return {
@@ -283,6 +384,7 @@ export default function RemoteDeviceBridge() {
       errorMessage?: string
     ) => {
       try {
+        const stationId = resolveCurrentTabletStationId(role)
         await fetch('/api/remote-control/web-bridge', {
           method: 'POST',
           headers: buildHeaders(),
@@ -292,6 +394,7 @@ export default function RemoteDeviceBridge() {
             action: 'ack',
             storeCode,
             deviceRole: role,
+            ...(stationId ? { stationId } : {}),
             commandId,
             status,
             output,
@@ -413,8 +516,8 @@ export default function RemoteDeviceBridge() {
 
       ensureRealtimeChannel(storeCode)
 
-      // Si prep_tablet tiene sesión vencida, no desperdiciar invocaciones en Vercel hasta que renueve token
-      if (role === 'prep_tablet') {
+      // Si el rol exige sesión autenticada y el token expiró, no desperdiciar invocaciones en Vercel hasta que renueve token
+      if (role !== 'delivery_tablet') {
         const currentTok = (() => {
           try {
             return localStorage.getItem('teg_token')
@@ -443,6 +546,7 @@ export default function RemoteDeviceBridge() {
       inFlightRef.current = true
       try {
         const telemetry = await collectClientTelemetry(pathname)
+        const stationId = resolveCurrentTabletStationId(role)
         const res = await fetch('/api/remote-control/web-bridge', {
           method: 'POST',
           headers: buildHeaders(),
@@ -453,6 +557,7 @@ export default function RemoteDeviceBridge() {
             action: 'sync',
             storeCode,
             deviceRole: role,
+            ...(stationId ? { stationId } : {}),
             telemetry,
           }),
         })

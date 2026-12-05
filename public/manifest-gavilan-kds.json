@@ -1,0 +1,18 @@
+{
+    "name": "Tacos Gavilan KDS — Pantalla Cocina",
+    "short_name": "Gavilan KDS",
+    "description": "Pantalla Dedicada de Cocina KDS Sin Papel — Tacos Gavilan",
+    "start_url": "/gavilan-pos/kds?station=ALL_EXPO",
+    "scope": "/gavilan-pos",
+    "display": "fullscreen",
+    "orientation": "landscape",
+    "background_color": "#f8fafc",
+    "theme_color": "#dc2626",
+    "icons": [
+        {
+            "src": "/logo.png",
+            "sizes": "192x192 512x512",
+            "type": "image/png"
+        }
+    ]
+}

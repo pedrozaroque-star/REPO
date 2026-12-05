@@ -37,7 +37,7 @@ export type DiningMode = 'FOR HERE' | 'TO GO' | 'DRIVE-THRU'
 export type RegisterFamilyKey =
     | 'tacos' | 'bebidas' | 'burritos' | 'tortas' | 'super_burritos' | 'sopes' | 'mulitas' | 'quesadillas'
     | 'sides' | 'super_mulitas' | 'super_quesadillas' | 'platos' | 'super_nachos' | 'postres' | 'desayunos'
-    | 'combos' | 'pura_carne' | 'catering' | 'dt_condiments'
+    | 'catering' | 'dt_condiments'
 
 export interface RegisterFamily {
     key: RegisterFamilyKey
@@ -58,21 +58,19 @@ export interface RegisterFamily {
 export const REGISTER_FAMILIES: RegisterFamily[] = [
     { key: 'tacos', labelKey: 'tacos', toastGroups: ['tacos'], prepStation: 'PARRILLA', tile: 'bg-red-50 border-red-200', accent: 'bg-red-600', units349d: 6505698 },
     { key: 'bebidas', labelKey: 'bebidas', toastGroups: ['lg. fountain drinks', 'md. fountain drinks', 'misc. drinks'], prepStation: 'BEBIDAS', tile: 'bg-sky-50 border-sky-200', accent: 'bg-sky-600', units349d: 2539658 },
-    { key: 'burritos', labelKey: 'burritos', toastGroups: ['burritos'], prepStation: 'LINEA', tile: 'bg-emerald-50 border-emerald-200', accent: 'bg-emerald-600', units349d: 933979 },
+    { key: 'burritos', labelKey: 'burritos', toastGroups: ['burritos', 'pura carne burritos'], prepStation: 'LINEA', tile: 'bg-emerald-50 border-emerald-200', accent: 'bg-emerald-600', units349d: 959000 },
     { key: 'tortas', labelKey: 'tortas', toastGroups: ['tortas'], prepStation: 'LINEA', tile: 'bg-amber-50 border-amber-200', accent: 'bg-amber-600', units349d: 467201 },
-    { key: 'super_burritos', labelKey: 'super_burritos', toastGroups: ['super burritos'], prepStation: 'LINEA', tile: 'bg-green-50 border-green-200', accent: 'bg-green-700', units349d: 410461 },
+    { key: 'super_burritos', labelKey: 'super_burritos', toastGroups: ['super burritos', 'super pc burritos'], prepStation: 'LINEA', tile: 'bg-green-50 border-green-200', accent: 'bg-green-700', units349d: 423048 },
     { key: 'sopes', labelKey: 'sopes', toastGroups: ['sopes'], prepStation: 'PARRILLA', tile: 'bg-orange-50 border-orange-200', accent: 'bg-orange-600', units349d: 379905 },
     { key: 'mulitas', labelKey: 'mulitas', toastGroups: ['mulitas'], prepStation: 'PARRILLA', tile: 'bg-yellow-50 border-yellow-200', accent: 'bg-yellow-600', units349d: 362146 },
     { key: 'quesadillas', labelKey: 'quesadillas', toastGroups: ['quesadillas'], prepStation: 'PARRILLA', tile: 'bg-lime-50 border-lime-200', accent: 'bg-lime-700', units349d: 241802 },
     { key: 'sides', labelKey: 'sides', toastGroups: ['side orders'], prepStation: 'LINEA', tile: 'bg-stone-50 border-stone-200', accent: 'bg-stone-600', units349d: 192993 },
     { key: 'super_mulitas', labelKey: 'super_mulitas', toastGroups: ['super mulitas'], prepStation: 'PARRILLA', tile: 'bg-yellow-50 border-yellow-300', accent: 'bg-yellow-700', units349d: 185272 },
     { key: 'super_quesadillas', labelKey: 'super_quesadillas', toastGroups: ['super quesadillas'], prepStation: 'PARRILLA', tile: 'bg-lime-50 border-lime-300', accent: 'bg-lime-800', units349d: 153157 },
-    { key: 'platos', labelKey: 'platos', toastGroups: ['platos'], prepStation: 'LINEA', tile: 'bg-teal-50 border-teal-200', accent: 'bg-teal-600', units349d: 145045 },
+    { key: 'platos', labelKey: 'platos', toastGroups: ['platos', 'combos'], prepStation: 'LINEA', tile: 'bg-teal-50 border-teal-200', accent: 'bg-teal-600', units349d: 209197 },
     { key: 'super_nachos', labelKey: 'super_nachos', toastGroups: ['super nachos'], prepStation: 'LINEA', tile: 'bg-rose-50 border-rose-200', accent: 'bg-rose-600', units349d: 106984 },
     { key: 'postres', labelKey: 'postres', toastGroups: ['desserts'], prepStation: 'NONE', tile: 'bg-pink-50 border-pink-200', accent: 'bg-pink-600', units349d: 75136 },
     { key: 'desayunos', labelKey: 'desayunos', toastGroups: ['desayunos'], prepStation: 'LINEA', tile: 'bg-indigo-50 border-indigo-200', accent: 'bg-indigo-600', units349d: 68647 },
-    { key: 'combos', labelKey: 'combos', toastGroups: ['combos'], prepStation: 'PARRILLA', tile: 'bg-blue-50 border-blue-200', accent: 'bg-blue-600', units349d: 64152 },
-    { key: 'pura_carne', labelKey: 'pura_carne', toastGroups: ['pura carne burritos', 'super pc burritos'], prepStation: 'LINEA', tile: 'bg-emerald-50 border-emerald-300', accent: 'bg-emerald-800', units349d: 37608 },
     { key: 'catering', labelKey: 'catering', toastGroups: ['catering'], prepStation: 'LINEA', tile: 'bg-purple-50 border-purple-200', accent: 'bg-purple-600', units349d: 7411 },
     { key: 'dt_condiments', labelKey: 'dt_condiments', toastGroups: ['dt condiments'], prepStation: 'NONE', tile: 'bg-slate-50 border-slate-300', accent: 'bg-slate-700', units349d: 72271, driveThruOnly: true },
 ]
@@ -144,11 +142,36 @@ export const DUPLICATE_GUIDS_TO_HIDE: Record<string, string> = {
 /** < 0.15 units/day chain-wide in 349 days → shown under "Más…" at the end of the family grid. */
 export const SECONDARY_ITEMS = new Set([
     'taco tripa', 'plato jamon', 'mulita jamon', 'full flan', 'full cheesecake',
-    'meat only super burrito chorizo', 'meat only super burrito buche',
 ])
 
 export function isSecondaryItem(itemName: string): boolean {
     return SECONDARY_ITEMS.has(normalizeText(itemName))
+}
+
+/** True when a Burrito or Super Burrito is the "Meat Only / Pura Carne" variant ($11.19 / $12.89). */
+export function isMeatOnlyBurrito(itemName: string | null | undefined): boolean {
+    const n = normalizeText(itemName)
+    return /^(meat only\b|burrito pc\b|super burrito pc\b)/.test(n) || /\bpura carne\b/.test(n)
+}
+
+/**
+ * Given a Burrito or Super Burrito with one of the 8 core proteins (`Burrito Asada` ↔ `Meat Only Burrito Asada`,
+ * `Super Burrito Asada` ↔ `Meat Only Super Burrito Asada`), returns its opposite Regular / Meat Only counterpart
+ * preserving exact real Toast GUID and price ($9.19 ↔ $11.19; $11.69 ↔ $12.89).
+ * Excludes vegetarian / beans & cheese and breakfast burritos (`Burrito Huevos *`).
+ */
+export function findCounterpartBurritoMeatOnly(
+    currentItemName: string,
+    burritoItems: RegisterCatalogItem[]
+): RegisterCatalogItem | null {
+    const n = normalizeText(currentItemName)
+    const m = n.match(/^(meat only )?(super )?burrito (asada|pastor|pollo|cabeza|lengua|carnitas|buche|chorizo)$/)
+    if (!m) return null
+    const isCurrentlyMeatOnly = Boolean(m[1])
+    const isSuper = Boolean(m[2])
+    const protein = m[3]
+    const targetName = `${isCurrentlyMeatOnly ? '' : 'meat only '}${isSuper ? 'super ' : ''}burrito ${protein}`
+    return burritoItems.find(it => normalizeText(it.name) === targetName) || null
 }
 
 // -----------------------------------------------------------------------------
@@ -177,12 +200,12 @@ export interface RequiredGroupRule {
  * - Carne por libra: se elige 1 carne por libra (las cajeras escribían "2 Pastor 2 Pollo 2 Lengua" en 6 lb).
  */
 export const REQUIRED_GROUP_RULES: RequiredGroupRule[] = [
-    { groupKey: 'tortilla', optionGroup: 'tortilla', labelKey: 'tortilla', family: 'platos', appliesTo: null, min: 1, max: 1, allowRepeat: false },
+    { groupKey: 'tortilla', optionGroup: 'tortilla', labelKey: 'tortilla', family: 'platos', appliesTo: /^plato\b/, min: 1, max: 1, allowRepeat: false },
+    { groupKey: 'taco_pick', optionGroup: 'taco_pick', labelKey: 'taco_pick', family: 'platos', appliesTo: /^taco plate$/, min: 3, max: 3, allowRepeat: true },
     { groupKey: 'tortilla', optionGroup: 'tortilla', labelKey: 'tortilla', family: 'desayunos', appliesTo: /^huevos\b/, min: 1, max: 1, allowRepeat: false },
     { groupKey: 'egg_style', optionGroup: 'egg_style', labelKey: 'egg_style', family: 'desayunos', appliesTo: /^huevos rancheros$/, min: 1, max: 1, allowRepeat: false },
     { groupKey: 'egg_style', optionGroup: 'egg_style', labelKey: 'egg_style', family: 'sides', appliesTo: /^egg$/, min: 1, max: 1, allowRepeat: false },
     { groupKey: 'queso_nachos', optionGroup: 'queso_nachos', labelKey: 'queso_nachos', family: 'super_nachos', appliesTo: null, min: 1, max: 1, allowRepeat: false },
-    { groupKey: 'taco_pick', optionGroup: 'taco_pick', labelKey: 'taco_pick', family: 'combos', appliesTo: /^taco plate$/, min: 3, max: 3, allowRepeat: true },
     { groupKey: 'meat_pick', optionGroup: 'meat_pick', labelKey: 'meat_pick', family: 'sides', appliesTo: /^side order carne$/, min: 1, max: 1, allowRepeat: false },
     { groupKey: 'meat_lbs', optionGroup: 'meat_pick', labelKey: 'meat_lbs', family: 'catering', appliesTo: /^2 lb meat$/, min: 2, max: 2, allowRepeat: true },
     { groupKey: 'meat_lbs', optionGroup: 'meat_pick', labelKey: 'meat_lbs', family: 'catering', appliesTo: /^6 lb meat$/, min: 6, max: 6, allowRepeat: true },
@@ -244,6 +267,39 @@ export interface RegisterModifierOption {
     sortOrder: number
 }
 
+export type PreModifierCode = 'NO' | 'POCO' | 'EXTRA' | 'SEPARADO' | 'SOLO' | 'CON' | 'SUB'
+
+export interface PreModifierMeta {
+    code: PreModifierCode
+    labelEs: string
+    labelEn: string
+    prefixEs: string
+    prefixEn: string
+    isAlert: boolean
+}
+
+/** Exact live Tacos Gavilan / Toast Spanish Pre-Modifiers (`NO`, `POCO`, `EXTRA`, `SEPARADO`, `SOLO`, `CON`, `CAMBIAR`) available across 100% of modifier groups. */
+export const PRE_MODIFIER_OPTIONS: PreModifierMeta[] = [
+    { code: 'NO', labelEs: 'NO / SIN', labelEn: 'NO', prefixEs: 'NO', prefixEn: 'NO', isAlert: true },
+    { code: 'POCO', labelEs: 'POCO', labelEn: 'LIGHT', prefixEs: 'POCO', prefixEn: 'LIGHT', isAlert: true },
+    { code: 'EXTRA', labelEs: 'EXTRA', labelEn: 'EXTRA', prefixEs: 'EXTRA', prefixEn: 'EXTRA', isAlert: true },
+    { code: 'SEPARADO', labelEs: 'SEPARADO', labelEn: 'ON SIDE', prefixEs: 'SEPARADO', prefixEn: 'ON SIDE', isAlert: true },
+    { code: 'SOLO', labelEs: 'SOLO', labelEn: 'ONLY', prefixEs: 'SOLO', prefixEn: 'ONLY', isAlert: true },
+    { code: 'CON', labelEs: 'CON', labelEn: 'WITH', prefixEs: 'CON', prefixEn: 'WITH', isAlert: false },
+    { code: 'SUB', labelEs: 'CAMBIAR', labelEn: 'SUB', prefixEs: 'CAMBIAR', prefixEn: 'SUB', isAlert: true },
+]
+
+/** Formats a base modifier label with a Toast-style Pre-Modifier prefix without double-prefixing. */
+export function applyPreModifierToLabel(code: PreModifierCode, baseLabel: string, isEs: boolean): string {
+    const cleanBase = String(baseLabel || '')
+        .trim()
+        .replace(/^(sin|no|extra|poco|light|aparte|separado|on\s+side|solo|only|con|with|cambiar|sub)\s*[:\-]?\s+/i, '')
+        .trim() || String(baseLabel || '').trim()
+    const meta = PRE_MODIFIER_OPTIONS.find(p => p.code === code)
+    const prefix = meta ? (isEs ? meta.prefixEs : meta.prefixEn) : code
+    return `${prefix}: ${cleanBase}`
+}
+
 export interface RegisterLineModifier {
     name: string
     price: number
@@ -253,6 +309,8 @@ export interface RegisterLineModifier {
     groupKey?: string
     /** For repeatable required options (e.g. 2× Taco Asada in Taco Plate) */
     count?: number
+    /** Optional Toast-style Pre-Modifier applied (`NO` | `EXTRA` | `LIGHT` | `ON_SIDE` | `SUB`) */
+    preModifier?: PreModifierCode
 }
 
 export interface RegisterCartLine {
@@ -264,8 +322,10 @@ export interface RegisterCartLine {
     prepStation: PrepStation
     modifiers: RegisterLineModifier[]
     family?: RegisterFamilyKey
-    /** Plate / bag number (1-based). "Separar plato/bolsa" increments it. */
+    /** Plate / bag number (1-based). "Nueva Bolsa" / "Separar Plato" increments it. */
     plate?: number
+    /** Separator / container subgroup inside a bag or plate (1-based). "Separador" increments it. */
+    separatorGroup?: number
 }
 
 const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100
@@ -306,16 +366,79 @@ export function groupLinesByPlate(lines: RegisterCartLine[]): { plate: number; l
     return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([plate, ls]) => ({ plate, lines: ls }))
 }
 
+/** Lines inside a single bag/plate grouped by separator subgroup (1-based), preserving order. */
+export function groupLinesBySeparator(
+    lines: RegisterCartLine[]
+): { separatorGroup: number; lines: RegisterCartLine[] }[] {
+    const map = new Map<number, RegisterCartLine[]>()
+    for (const l of lines) {
+        const s = Math.max(1, Number(l.separatorGroup || 1))
+        if (!map.has(s)) map.set(s, [])
+        map.get(s)!.push(l)
+    }
+    return [...map.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([separatorGroup, ls]) => ({ separatorGroup, lines: ls }))
+}
+
 /** Plate word by dining mode: For Here → PLATO, To Go / Drive-Thru → BOLSA. */
 export function plateWord(mode: DiningMode, isEs: boolean): string {
     if (mode === 'FOR HERE') return isEs ? 'PLATO' : 'PLATE'
     return isEs ? 'BOLSA' : 'BAG'
 }
 
-/** Kitchen/KDS modifier labels (repeat counts expanded, plate header when the order has >1 plate). */
-export function kitchenModifierLabels(line: RegisterCartLine, plateCount: number, mode: DiningMode): string[] {
+/** Detects legacy Toast separator placeholder items (e.g. `------- Taco Separator-------`, `-------`). */
+export function isSeparatorLineName(rawName: string): boolean {
+    const clean = String(rawName || '').trim()
+    if (!clean) return false
+    if (/^-{3,}$/.test(clean)) return true
+    if (/^[-=*_]{2,}.*separat(or|e|ed)?.*[-=*_]{0,}$/i.test(clean)) return true
+    if (/^separat(or|e)(\s+\d+)?$/i.test(clean)) return true
+    if (/^separador(\s+\d+)?$/i.test(clean)) return true
+    return false
+}
+
+export interface ParsedContainerModifier {
+    kind: 'BAG' | 'PLATE' | 'SEPARATOR'
+    index: number
+}
+
+/** Parses bag/plate/separator tags from kitchen modifier strings (e.g. `BOLSA 4`, `PLATO 2`, `SEPARADOR 2`). */
+export function parseContainerModifier(rawLabel: string): ParsedContainerModifier | null {
+    const clean = String(rawLabel || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\*{2,}/g, '')
+        .trim()
+        .toUpperCase()
+    if (!clean) return null
+
+    const bagMatch = /^(?:BOLSA|BAG)\s*#?\s*(\d+)$/.exec(clean)
+    if (bagMatch) return { kind: 'BAG', index: Math.max(1, Number(bagMatch[1])) }
+
+    const plateMatch = /^(?:PLATO|PLATE)\s*#?\s*(\d+)$/.exec(clean)
+    if (plateMatch) return { kind: 'PLATE', index: Math.max(1, Number(plateMatch[1])) }
+
+    const sepMatch = /^(?:SEPARADOR|SEPARADO|SEPARATOR|GRUPO|GROUP|CONTENEDOR|CONTAINER)\s*#?\s*(\d+)$/.exec(clean)
+    if (sepMatch) return { kind: 'SEPARATOR', index: Math.max(1, Number(sepMatch[1])) }
+
+    return null
+}
+
+export function isContainerTagModifier(rawLabel: string): boolean {
+    return parseContainerModifier(rawLabel) !== null
+}
+
+/** Kitchen/KDS modifier labels (repeat counts expanded, bag/plate & separator headers when split). */
+export function kitchenModifierLabels(
+    line: RegisterCartLine,
+    plateCount: number,
+    mode: DiningMode,
+    separatorGroupCount = 1
+): string[] {
     const labels: string[] = []
     if (plateCount > 1) labels.push(`${plateWord(mode, true)} ${Math.max(1, Number(line.plate || 1))}`)
+    if (separatorGroupCount > 1) labels.push(`SEPARADOR ${Math.max(1, Number(line.separatorGroup || 1))}`)
     for (const m of line.modifiers) {
         const c = Math.max(1, Number(m.count || 1))
         labels.push(c > 1 ? `${c}× ${m.name}` : m.name)
@@ -325,6 +448,14 @@ export function kitchenModifierLabels(line: RegisterCartLine, plateCount: number
 
 export function nextPlateNumber(lines: RegisterCartLine[]): number {
     return lines.reduce((max, l) => Math.max(max, Number(l.plate || 1)), 1) + 1
+}
+
+export function nextSeparatorGroupForPlate(lines: RegisterCartLine[], plate: number): number {
+    return (
+        lines
+            .filter(l => Math.max(1, Number(l.plate || 1)) === plate)
+            .reduce((max, l) => Math.max(max, Number(l.separatorGroup || 1)), 1) + 1
+    )
 }
 
 // -----------------------------------------------------------------------------
@@ -411,12 +542,12 @@ export function itemVisualStyle(item: Pick<RegisterCatalogItem, 'name' | 'family
         return PROTEIN_VISUAL_STYLES[item.protein]
     }
     const n = normalizeText(item.name)
-    if (/\b(vegetariano|no carne|frijol y queso|queso)\b/.test(n)) {
+    if (/\b(vegetariano|no carne|frijol|beans\/cheese|beans\/rice|rice\/beans|queso)\b/.test(n)) {
         return {
             cardCls: 'bg-emerald-50/70 border-emerald-200/90 border-l-4 border-l-emerald-500 hover:bg-emerald-50',
             badgeCls: 'bg-emerald-700 text-white',
             dotCls: 'bg-emerald-500',
-            tagLabel: /\bqueso\b/.test(n) && !/\bno carne\b/.test(n) ? 'QUESO' : 'VEGETARIANO',
+            tagLabel: /\b(queso|cheese)\b/.test(n) && !/\b(no carne|frijol|beans|rice)\b/.test(n) ? 'QUESO' : 'VEGETARIANO',
             priceCls: 'text-slate-700',
         }
     }
@@ -517,15 +648,19 @@ export function formatRegisterCardLabels(
     }
 
     const prefixPatterns: { re: RegExp; subEs: string; subEn: string }[] = [
-        { re: /^Meat Only Super Burrito\s+/i, subEs: 'S. Burrito Pura Carne', subEn: 'Meat Only S. Burrito' },
+        { re: /^Meat Only Super Burrito\s+/i, subEs: 'Pura Carne', subEn: 'Meat Only' },
+        { re: /^Meat Only Burrito\s+/i, subEs: 'Pura Carne', subEn: 'Meat Only' },
         { re: /^Super Burrito\s+/i, subEs: 'Super Burrito', subEn: 'Super Burrito' },
+        { re: /^Burrito Huevos\s+/i, subEs: 'Burrito Desayuno', subEn: 'Breakfast Burrito' },
         { re: /^Burrito\s+/i, subEs: 'Burrito', subEn: 'Burrito' },
         { re: /^Super Quesadilla\s+/i, subEs: 'Super Quesadilla', subEn: 'Super Quesadilla' },
         { re: /^Quesadilla\s+/i, subEs: 'Quesadilla', subEn: 'Quesadilla' },
         { re: /^Super Mulita\s+/i, subEs: 'Super Mulita', subEn: 'Super Mulita' },
         { re: /^Mulita\s+/i, subEs: 'Mulita', subEn: 'Mulita' },
         { re: /^Super Nachos\s+/i, subEs: 'Super Nachos', subEn: 'Super Nachos' },
-        { re: /^Taco\s+/i, subEs: 'Taco', subEn: 'Taco' },
+        { re: /^Taco\s+(?!Plate\b)/i, subEs: 'Taco', subEn: 'Taco' },
+        { re: /^Torta de\s+/i, subEs: 'Torta Desayuno', subEn: 'Breakfast Torta' },
+        { re: /^Torta Huevos\s+/i, subEs: 'Torta Desayuno', subEn: 'Breakfast Torta' },
         { re: /^Torta\s+/i, subEs: 'Torta', subEn: 'Torta' },
         { re: /^Sope\s+/i, subEs: 'Sope', subEn: 'Sope' },
         { re: /^Plato\s+/i, subEs: 'Plato', subEn: 'Plate' },
@@ -543,11 +678,73 @@ export function formatRegisterCardLabels(
         }
     }
 
-    const fam = REGISTER_FAMILIES.find(f => f.key === item.family)
+    const FAMILY_SUBTITLE_MAP: Record<RegisterFamilyKey, { es: string; en: string }> = {
+        tacos: { es: 'Taco', en: 'Taco' },
+        bebidas: { es: 'Bebida', en: 'Drink' },
+        burritos: { es: 'Burrito', en: 'Burrito' },
+        tortas: { es: 'Torta', en: 'Torta' },
+        super_burritos: { es: 'Super Burrito', en: 'Super Burrito' },
+        sopes: { es: 'Sope', en: 'Sope' },
+        mulitas: { es: 'Mulita', en: 'Mulita' },
+        quesadillas: { es: 'Quesadilla', en: 'Quesadilla' },
+        sides: { es: 'Complemento', en: 'Side Order' },
+        super_mulitas: { es: 'Super Mulita', en: 'Super Mulita' },
+        super_quesadillas: { es: 'Super Quesadilla', en: 'Super Quesadilla' },
+        platos: { es: 'Plato / Combo', en: 'Plate / Combo' },
+        super_nachos: { es: 'Super Nachos', en: 'Super Nachos' },
+        postres: { es: 'Postre', en: 'Dessert' },
+        desayunos: { es: 'Desayuno', en: 'Breakfast' },
+        catering: { es: 'Fiesta Tray', en: 'Party Tray' },
+        dt_condiments: { es: 'Drive-Thru', en: 'Drive-Thru' },
+    }
+    const famSub = item.family ? FAMILY_SUBTITLE_MAP[item.family] : null
     return {
-        subtitle: fam ? (isEs ? fam.labelKey.replace(/_/g, ' ') : fam.labelKey.replace(/_/g, ' ')) : 'Platillo',
+        subtitle: famSub ? (isEs ? famSub.es : famSub.en) : (isEs ? 'Platillo' : 'Item'),
         primaryTitle: clean,
     }
+}
+
+/**
+ * Filters family-level optional modifiers (`CHIP` / `NOTE`) so nonsensical options are hidden
+ * for specific items (e.g. `No Arroz`/`No Frijol` on Meat Only burritos, `No Yolk` on Chips/Guac,
+ * `No Ice` on hot coffee/champurrado, `Double Meat`/`Half *` on cheese/vegetarian items,
+ * and salad/tortilla modifiers on `Taco Plate`).
+ */
+export function filterModifiersForItem(
+    mods: RegisterModifierOption[],
+    itemName: string,
+    family: RegisterFamilyKey | undefined
+): RegisterModifierOption[] {
+    if (!mods.length) return mods
+    const n = normalizeText(itemName)
+    const meatOnly = isMeatOnlyBurrito(n)
+    const isTacoPlate = n === 'taco plate'
+    const isEggSide = family === 'sides' && n === 'egg'
+    const isCheeseOrVegOnly =
+        !proteinOf(n) &&
+        /\b(queso|frijol|beans\/cheese|beans\/rice|rice\/beans|vegetariano|no carne|pan tostado)\b/.test(n)
+    const isHotDrink =
+        family === 'bebidas' && /\b(champurrado|cafe|coffee|olla)\b/.test(n)
+    const isColdDrink =
+        family === 'bebidas' && !isHotDrink
+
+    return mods.filter(m => {
+        if (m.kind === 'REQUIRED') return true
+        const ml = normalizeText(m.label)
+        if (meatOnly && /^(no|poco)\s+(arroz|frijol|rice|beans)\b/.test(ml)) return false
+        if (family === 'sides' && !isEggSide && /\b(yolk|eggs?)\b/.test(ml)) return false
+        if (isHotDrink && /\b(ice|hielo)\b/.test(ml)) return false
+        if (isColdDrink && /\b(creamer|splenda|sugar|coffee mate)\b/.test(ml)) return false
+        if (isCheeseOrVegOnly) {
+            if (m.groupKey === 'half') return false
+            if (/\b(double meat|double carne|extra carne|carne dorada|carne aparte|solo carne|no salchicha)\b/.test(ml)) return false
+        }
+        if (isTacoPlate) {
+            if (m.groupKey === 'half') return false
+            if (/\b(verdura|lechuga|tomate|cotija|aguacate|queso|tortilla|ensalada|carne)\b/.test(ml)) return false
+        }
+        return true
+    })
 }
 
 export type ModifierSemanticBucket = 'NO' | 'EXTRA' | 'PREP'
@@ -1173,8 +1370,8 @@ const BEVERAGE_FLAVOR_DEFINITIONS: FlavorDefinition[] = [
         flavorKey: 'olla_champurrado',
         match: /\bolla champurrado\b/,
         category: 'HOT_BOTTLED_OLLA',
-        displayEs: 'Olla Champurrado',
-        displayEn: 'Champurrado Pot (Olla)',
+        displayEs: 'Olla Champurrado (96oz · Caja)',
+        displayEn: 'Champurrado Box (96oz · Olla)',
         emoji: '',
         accentBorderCls: 'border-l-purple-700',
         cardTintCls: 'bg-purple-50/80 border-purple-200',
@@ -1185,8 +1382,8 @@ const BEVERAGE_FLAVOR_DEFINITIONS: FlavorDefinition[] = [
         flavorKey: 'olla_cafe_de_olla',
         match: /\bolla cafe de olla\b/,
         category: 'HOT_BOTTLED_OLLA',
-        displayEs: 'Olla Café de Olla',
-        displayEn: 'Café de Olla Pot (Olla)',
+        displayEs: 'Olla Café de Olla (96oz · Caja)',
+        displayEn: 'Café de Olla Box (96oz · Olla)',
         emoji: '',
         accentBorderCls: 'border-l-purple-700',
         cardTintCls: 'bg-purple-50/80 border-purple-200',

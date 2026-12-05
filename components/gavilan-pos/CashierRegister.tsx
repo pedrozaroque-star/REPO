@@ -33,26 +33,75 @@
  */
 'use client'
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
     Zap, Plus, Minus, Trash2, Copy, Scissors, ShoppingBag, UtensilsCrossed, Car, StickyNote, BadgePercent,
     KeyRound, Maximize2, Minimize2, CheckCircle2, AlertTriangle, X, RefreshCw, Lock, Ban, Delete, Search,
-    Banknote, CreditCard, Landmark, Hash, Sparkles,
+    Banknote, CreditCard, Landmark, Hash, Flame, PauseCircle, Send, Gift, Phone, Filter, Layers, DollarSign,
+    SlidersHorizontal, Check, MoreHorizontal,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import { playPosItemTap, playPosKeyTap } from '@/lib/gavilan-pos/pos-audio'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
-    REGISTER_FAMILIES, MATRIX_COLUMNS, PROTEIN_ORDER, DISCOUNT_PRESETS,
-    requiredRulesFor, requiredStatusForLine, cartHasUnmetRequired, groupLinesByPlate, plateWord,
-    lineUnitPrice, lineTotal, nextPlateNumber, normalizeText, itemVisualStyle, formatRegisterCardLabels, classifyModifierBucket,
+    isStoreEbtEnabled,
+    validateEbtEligibility,
+    computeDiscountableCartSplit,
+    consolidateCartLines,
+    filterModifiersForDisplay,
+    evaluateSpecialRequestPrice,
+    SPECIAL_REQUEST_PIN_THRESHOLD_USD,
+    evaluateBulkPrepTimePolicy,
+} from '@/lib/gavilan-pos/pos-engine'
+import {
+    REGISTER_FAMILIES, MATRIX_COLUMNS, PROTEIN_ORDER, DISCOUNT_PRESETS, PRE_MODIFIER_OPTIONS, applyPreModifierToLabel,
+    requiredRulesFor, requiredStatusForLine, cartHasUnmetRequired, groupLinesByPlate, groupLinesBySeparator, plateWord,
+    lineUnitPrice, lineTotal, nextPlateNumber, nextSeparatorGroupForPlate, normalizeText, itemVisualStyle, formatRegisterCardLabels, classifyModifierBucket,
     smartCashDenominations, classifyBeverageItem, groupBeveragesByFlavor, findCounterpartBeverageSize,
+    isMeatOnlyBurrito, findCounterpartBurritoMeatOnly, filterModifiersForItem,
     type RegisterCartLine, type RegisterCatalogItem, type RegisterModifierOption, type RegisterFamilyKey,
-    type DiningMode, type DiscountType, type RegisterLineModifier, type BeverageViewFilter, type BeverageFlavorPair,
+    type DiningMode, type DiscountType, type RegisterLineModifier, type BeverageViewFilter, type BeverageFlavorPair, type PreModifierCode,
 } from '@/lib/gavilan-pos/register-layout'
 
-const CATALOG_CACHE_KEY = 'gavilan_pos_register_catalog_v1'
+const CATALOG_CACHE_KEY = 'gavilan_pos_register_catalog_v2'
 const QTY_PRESETS = [2, 3, 4, 5, 6, 8, 10, 12]
 const VEHICLE_COLORS = ['white', 'black', 'gray', 'silver', 'red', 'blue'] as const
 const VEHICLE_TYPES = ['sedan', 'suv', 'truck', 'van'] as const
+
+const FAMILY_TOAST_STRIPE: Record<RegisterFamilyKey, { leftBorder: string; topBar: string; activeTint: string }> = {
+    tacos: { leftBorder: 'border-l-red-600', topBar: 'bg-red-600', activeTint: 'bg-red-50 border-red-400 text-red-950' },
+    bebidas: { leftBorder: 'border-l-sky-600', topBar: 'bg-sky-600', activeTint: 'bg-sky-50 border-sky-400 text-sky-950' },
+    burritos: { leftBorder: 'border-l-emerald-600', topBar: 'bg-emerald-600', activeTint: 'bg-emerald-50 border-emerald-400 text-emerald-950' },
+    tortas: { leftBorder: 'border-l-amber-600', topBar: 'bg-amber-600', activeTint: 'bg-amber-50 border-amber-400 text-amber-950' },
+    super_burritos: { leftBorder: 'border-l-green-700', topBar: 'bg-green-700', activeTint: 'bg-green-50 border-green-500 text-green-950' },
+    sopes: { leftBorder: 'border-l-orange-600', topBar: 'bg-orange-600', activeTint: 'bg-orange-50 border-orange-400 text-orange-950' },
+    mulitas: { leftBorder: 'border-l-yellow-600', topBar: 'bg-yellow-600', activeTint: 'bg-yellow-50 border-yellow-400 text-yellow-950' },
+    quesadillas: { leftBorder: 'border-l-lime-700', topBar: 'bg-lime-700', activeTint: 'bg-lime-50 border-lime-500 text-lime-950' },
+    sides: { leftBorder: 'border-l-stone-600', topBar: 'bg-stone-600', activeTint: 'bg-stone-100 border-stone-400 text-stone-950' },
+    super_mulitas: { leftBorder: 'border-l-yellow-700', topBar: 'bg-yellow-700', activeTint: 'bg-yellow-50 border-yellow-500 text-yellow-950' },
+    super_quesadillas: { leftBorder: 'border-l-lime-800', topBar: 'bg-lime-800', activeTint: 'bg-lime-50 border-lime-600 text-lime-950' },
+    platos: { leftBorder: 'border-l-teal-600', topBar: 'bg-teal-600', activeTint: 'bg-teal-50 border-teal-400 text-teal-950' },
+    super_nachos: { leftBorder: 'border-l-rose-600', topBar: 'bg-rose-600', activeTint: 'bg-rose-50 border-rose-400 text-rose-950' },
+    postres: { leftBorder: 'border-l-pink-600', topBar: 'bg-pink-600', activeTint: 'bg-pink-50 border-pink-400 text-pink-950' },
+    desayunos: { leftBorder: 'border-l-indigo-600', topBar: 'bg-indigo-600', activeTint: 'bg-indigo-50 border-indigo-400 text-indigo-950' },
+    catering: { leftBorder: 'border-l-purple-600', topBar: 'bg-purple-600', activeTint: 'bg-purple-50 border-purple-400 text-purple-950' },
+    dt_condiments: { leftBorder: 'border-l-slate-600', topBar: 'bg-slate-600', activeTint: 'bg-slate-100 border-slate-400 text-slate-950' },
+}
+
+function classifyTicketModTone(m: RegisterLineModifier): 'NO' | 'EXTRA' | 'SIDE' | 'NOTE' | 'DEFAULT' {
+    const n = normalizeText(m.name)
+    if (m.preModifier === 'SEPARADO' || /^(separado|aparte|on side)\b/.test(n) || /\bon\s+side\b|\baparte\b|\bseparado\b/.test(n)) {
+        return 'SIDE'
+    }
+    if (m.preModifier === 'EXTRA' || m.price > 0 || /^extra\b/.test(n)) {
+        return 'EXTRA'
+    }
+    if (m.preModifier === 'NO' || m.isAlert || /^(no|sin|only|solo|poco|light)\b/.test(n)) {
+        return 'NO'
+    }
+    if (m.kind === 'NOTE') return 'NOTE'
+    return 'DEFAULT'
+}
 
 /** High-frequency cross-sell drinks & sides (by normalized name) surfaced below food grids so cashiers don't switch tabs */
 const QUICK_COMPLEMENT_NAMES = [
@@ -111,6 +160,23 @@ export interface CashierRegisterProps {
     chargeBusy?: boolean
     onVoidLastOrder?: (approverName: string, isWaste: boolean) => Promise<void> | void
     canVoidLastOrder?: boolean
+    embeddedInTerminal?: boolean
+    isRush?: boolean
+    onToggleRush?: () => void
+    onSendDriveThruToWindow?: () => void
+    onSendToKitchen?: () => void
+    onHoldOrder?: () => void
+    heldOrdersCount?: number
+    onOpenHeldOrders?: () => void
+    onOpenStock86?: () => void
+    stockOverrides?: Record<string, boolean>
+    onCatalogLoaded?: (items: RegisterCatalogItem[]) => void
+    isOnline?: boolean
+    loyaltyPhone?: string
+    onLoyaltyPhoneChange?: (phone: string) => void
+    onItemRemoved?: (line: RegisterCartLine) => void
+    canOpenPriceWithoutPin?: boolean
+    onOpenGiftCardModal?: () => void
 }
 
 type ApprovalMode = { kind: 'DISCOUNT'; type: DiscountType; pct: number } | { kind: 'VOID'; isWaste: boolean }
@@ -126,6 +192,11 @@ export default function CashierRegister(props: CashierRegisterProps) {
         vehicleColor, setVehicleColor, vehicleType, setVehicleType,
         orderNumber, storeNumber, taxRatePct, totals, appliedDiscount, onApplyDiscount, onClearDiscount,
         onCharge, onOpenSplitPayment, onQuickTender, chargeBusy, onVoidLastOrder, canVoidLastOrder,
+        embeddedInTerminal = false,
+        isRush = false, onToggleRush, onSendDriveThruToWindow, onSendToKitchen, onHoldOrder,
+        heldOrdersCount = 0, onOpenHeldOrders, onOpenStock86, stockOverrides, onCatalogLoaded,
+        isOnline = true, loyaltyPhone = '', onLoyaltyPhoneChange, onItemRemoved,
+        canOpenPriceWithoutPin = false, onOpenGiftCardModal,
     } = props
     const { t, language } = useLanguage()
     const isEs = language === 'es'
@@ -140,18 +211,33 @@ export default function CashierRegister(props: CashierRegisterProps) {
     const loadCatalog = useCallback(async () => {
         setCatalogState('loading')
         try {
-            const res = await fetch('/api/gavilan-pos/register-catalog', { cache: 'no-store' })
+            const headers: Record<string, string> = {}
+            try {
+                const tok = window.localStorage.getItem('teg_token')
+                if (tok && tok !== 'null' && tok !== 'undefined') {
+                    headers['Authorization'] = `Bearer ${tok}`
+                }
+            } catch { /* ignore */ }
+            const res = await fetch('/api/gavilan-pos/register-catalog', {
+                cache: 'no-store',
+                credentials: 'include',
+                headers,
+                signal: AbortSignal.timeout(15_000),
+            })
             const data = await res.json()
             if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-            setItems(data.items || [])
+            const loadedItems: RegisterCatalogItem[] = data.items || []
+            setItems(loadedItems)
+            onCatalogLoaded?.(loadedItems)
             setModifiers(data.modifiers || [])
             setCatalogState('live')
-            try { window.localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ items: data.items, modifiers: data.modifiers, savedAt: data.generatedAt })) } catch { /* storage full */ }
+            try { window.localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ items: loadedItems, modifiers: data.modifiers, savedAt: data.generatedAt })) } catch { /* storage full */ }
         } catch (err: any) {
             try {
                 const cached = JSON.parse(window.localStorage.getItem(CATALOG_CACHE_KEY) || 'null')
                 if (cached?.items?.length) {
                     setItems(cached.items)
+                    onCatalogLoaded?.(cached.items)
                     setModifiers(cached.modifiers || [])
                     setCatalogState('cache')
                     return
@@ -160,19 +246,26 @@ export default function CashierRegister(props: CashierRegisterProps) {
             setCatalogError(err?.message || 'error')
             setCatalogState('error')
         }
-    }, [])
+    }, [onCatalogLoaded])
 
     useEffect(() => { loadCatalog() }, [loadCatalog])
 
     // ------------------------------------------------------------------ ui state
     const [activeTab, setActiveTab] = useState<'quick' | RegisterFamilyKey>('tacos')
     const [beverageViewFilter, setBeverageViewFilter] = useState<BeverageViewFilter>('PAIRED')
+    const [burritoMeatFilter, setBurritoMeatFilter] = useState<'REGULAR' | 'MEAT_ONLY'>('REGULAR')
+    const [lastFoodTab, setLastFoodTab] = useState<RegisterFamilyKey>('tacos')
+    const [orderOptionsOpen, setOrderOptionsOpen] = useState(false)
+    const menuGridScrollRef = useRef<HTMLDivElement | null>(null)
     const [pendingQty, setPendingQty] = useState<number | null>(null)
     const [customQtyOpen, setCustomQtyOpen] = useState(false)
     const [customQtyDraft, setCustomQtyDraft] = useState('')
     const [searchQuery, setSearchQuery] = useState('')
     const [currentPlate, setCurrentPlate] = useState(1)
+    const [currentSeparatorGroup, setCurrentSeparatorGroup] = useState(1)
     const [selectedLineId, setSelectedLineId] = useState<string | null>(null)
+    const [modifierSheetOpen, setModifierSheetOpen] = useState(false)
+    const [activePreMod, setActivePreMod] = useState<PreModifierCode | null>(null)
     const [showMore, setShowMore] = useState(false)
     const [fullscreen, setFullscreen] = useState(false)
     const [noteOpen, setNoteOpen] = useState(false)
@@ -194,28 +287,47 @@ export default function CashierRegister(props: CashierRegisterProps) {
         return () => clearTimeout(id)
     }, [lastCashChangeBanner])
 
-    // Reset plate counter when the ticket is emptied (e.g. after payment)
+    // Reset plate & separator counters when the ticket is emptied (e.g. after payment)
     useEffect(() => {
-        if (cart.length === 0) { setCurrentPlate(1); setSelectedLineId(null) }
+        if (cart.length === 0) { setCurrentPlate(1); setCurrentSeparatorGroup(1); setSelectedLineId(null); setModifierSheetOpen(false) }
     }, [cart.length])
+
+    // Prevent armed pre-modifier from leaking across ticket lines
+    useEffect(() => {
+        setActivePreMod(null)
+    }, [selectedLineId])
+
+    // Always scroll the dish grid back to top when switching categories or sub-filters
+    useEffect(() => {
+        menuGridScrollRef.current?.scrollTo({ top: 0 })
+    }, [activeTab, burritoMeatFilter, beverageViewFilter])
 
     // If the cashier leaves Drive-Thru while on the DT Condiments tab, go back to Tacos
     useEffect(() => {
         if (diningOption !== 'DRIVE-THRU' && activeTab === 'dt_condiments') setActiveTab('tacos')
     }, [diningOption, activeTab])
 
+    // Rail shows ONLY In-Store Food categories (Bebidas, Desayunos, Fiesta Trays live in the 4 top menu switches — zero duplicates, zero scroll)
+    const TOP_MENU_FAMILIES = useMemo(() => new Set<RegisterFamilyKey>(['bebidas', 'desayunos', 'catering']), [])
     const visibleFamilies = useMemo(
-        () => REGISTER_FAMILIES.filter(f => !f.driveThruOnly || diningOption === 'DRIVE-THRU'),
-        [diningOption]
+        () => REGISTER_FAMILIES.filter(f => !TOP_MENU_FAMILIES.has(f.key) && (!f.driveThruOnly || diningOption === 'DRIVE-THRU')),
+        [diningOption, TOP_MENU_FAMILIES]
     )
+    const effectiveItems = useMemo(() => {
+        if (!stockOverrides || Object.keys(stockOverrides).length === 0) return items
+        return items.map(it =>
+            stockOverrides[it.guid] !== undefined ? { ...it, inStock: stockOverrides[it.guid] } : it
+        )
+    }, [items, stockOverrides])
+
     const itemsByFamily = useMemo(() => {
         const m = new Map<RegisterFamilyKey, RegisterCatalogItem[]>()
-        for (const it of items) {
+        for (const it of effectiveItems) {
             if (!m.has(it.family)) m.set(it.family, [])
             m.get(it.family)!.push(it)
         }
         return m
-    }, [items])
+    }, [effectiveItems])
     const modsByFamily = useMemo(() => {
         const m = new Map<RegisterFamilyKey, RegisterModifierOption[]>()
         for (const md of modifiers) {
@@ -228,7 +340,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
     // 1-Tap cross-sell drinks & sides to fill lower canvas space productively
     const quickComplementItems = useMemo(() => {
         const byNorm = new Map<string, RegisterCatalogItem>()
-        for (const it of items) {
+        for (const it of effectiveItems) {
             byNorm.set(normalizeText(it.name), it)
         }
         const out: RegisterCatalogItem[] = []
@@ -237,14 +349,14 @@ export default function CashierRegister(props: CashierRegisterProps) {
             if (match) out.push(match)
         }
         return out
-    }, [items])
+    }, [effectiveItems])
 
     // Live instant search across all families
     const searchResults = useMemo(() => {
         const q = normalizeText(searchQuery)
         if (!q) return []
-        return items.filter(it => normalizeText(it.name).includes(q)).slice(0, 20)
-    }, [items, searchQuery])
+        return effectiveItems.filter(it => normalizeText(it.name).includes(q)).slice(0, 20)
+    }, [effectiveItems, searchQuery])
 
     const selectedLine = cart.find(l => l.id === selectedLineId) || null
     const plateGroups = useMemo(() => groupLinesByPlate(cart), [cart])
@@ -253,6 +365,10 @@ export default function CashierRegister(props: CashierRegisterProps) {
     const unmetRequired = cartHasUnmetRequired(cart)
     const cashDenominations = useMemo(() => smartCashDenominations(totals.total), [totals.total])
     const bebidasItems = useMemo(() => itemsByFamily.get('bebidas') || [], [itemsByFamily])
+    const burritoItems = useMemo(
+        () => [...(itemsByFamily.get('burritos') || []), ...(itemsByFamily.get('super_burritos') || [])],
+        [itemsByFamily]
+    )
     const groupedBeverages = useMemo(() => groupBeveragesByFlavor(bebidasItems), [bebidasItems])
 
     // ------------------------------------------------------------------ cart operations
@@ -272,25 +388,34 @@ export default function CashierRegister(props: CashierRegisterProps) {
 
     const addItem = useCallback((item: RegisterCatalogItem) => {
         if (!item.inStock) return
+        playPosItemTap()
         const qty = pendingQty || 1
         const defaults = defaultRequiredMods(item)
-        setCart(prev => {
-            const matchingInTargetPlate = [...prev].reverse().find(
-                l => l.guid === item.guid && (l.plate || 1) === currentPlate && sameMods(l.modifiers, defaults)
-            )
-            if (matchingInTargetPlate) {
-                setSelectedLineId(matchingInTargetPlate.id)
-                return prev.map(l => (l.id === matchingInTargetPlate.id ? { ...l, qty: l.qty + qty } : l))
-            }
+        const matchingInTargetPlate = [...cart].reverse().find(
+            l =>
+                l.guid === item.guid &&
+                (l.plate || 1) === currentPlate &&
+                (l.separatorGroup || 1) === currentSeparatorGroup &&
+                sameMods(l.modifiers, defaults)
+        )
+        if (matchingInTargetPlate) {
+            setCart(prev => prev.map(l => (l.id === matchingInTargetPlate.id ? { ...l, qty: l.qty + qty } : l)))
+            setSelectedLineId(matchingInTargetPlate.id)
+        } else {
             const id = newId()
-            setSelectedLineId(id)
-            return [...prev, {
+            const newLine: RegisterCartLine = {
                 id, guid: item.guid, name: item.name, unitPrice: item.price, qty,
-                prepStation: item.prepStation, modifiers: defaults, family: item.family, plate: currentPlate,
-            }]
-        })
+                prepStation: item.prepStation, modifiers: defaults, family: item.family,
+                plate: currentPlate, separatorGroup: currentSeparatorGroup,
+            }
+            setCart(prev => [...prev, newLine])
+            setSelectedLineId(id)
+            if (requiredStatusForLine(newLine).some(s => !s.satisfied)) {
+                setModifierSheetOpen(true)
+            }
+        }
         setPendingQty(null)
-    }, [pendingQty, currentPlate, defaultRequiredMods, setCart])
+    }, [cart, pendingQty, currentPlate, currentSeparatorGroup, defaultRequiredMods, setCart])
 
     const updateLine = useCallback((id: string, fn: (l: RegisterCartLine) => RegisterCartLine | null) => {
         setCart(prev => prev.flatMap(l => {
@@ -300,7 +425,131 @@ export default function CashierRegister(props: CashierRegisterProps) {
         }))
     }, [setCart])
 
-    const changeQty = (id: string, delta: number) => updateLine(id, l => (l.qty + delta <= 0 ? null : { ...l, qty: l.qty + delta }))
+    const [removalsOnlyMode, setRemovalsOnlyMode] = useState(false)
+    const [specialReqOpen, setSpecialReqOpen] = useState(false)
+    const [specialReqName, setSpecialReqName] = useState('')
+    const [specialReqPrice, setSpecialReqPrice] = useState('')
+    const [specialReqQty, setSpecialReqQty] = useState('1')
+    const [specialReqPin, setSpecialReqPin] = useState('')
+    const [specialReqBusy, setSpecialReqBusy] = useState(false)
+    const [specialReqError, setSpecialReqError] = useState('')
+
+    const ebtStoreEnabled = useMemo(() => isStoreEbtEnabled(storeNumber), [storeNumber])
+    const ebtEligibility = useMemo(() => validateEbtEligibility(storeNumber, isOnline), [storeNumber, isOnline])
+    const giftCardSplit = useMemo(() => computeDiscountableCartSplit(cart), [cart])
+    const cartOnlyGiftCards = giftCardSplit.hasGiftCards && giftCardSplit.foodSubtotal <= 0
+    const bulkPrepPolicy = useMemo(
+        () =>
+            evaluateBulkPrepTimePolicy(
+                cart.map(l => ({ name: l.name, qty: l.qty })),
+                diningOption === 'DRIVE-THRU' ? 'DRIVE_THRU' : diningOption === 'TO GO' ? 'PICKUP' : 'IN_STORE'
+            ),
+        [cart, diningOption]
+    )
+
+    const handleConsolidateCart = () => {
+        if (cart.length < 2) return
+        setCart(prev => consolidateCartLines(prev))
+        setFlash({ tone: 'ok', text: tr('items_consolidated_msg') })
+    }
+
+    const handleSubmitSpecialRequest = async () => {
+        const cleanDesc = specialReqName.trim().slice(0, 60)
+        const parsedPrice = Number(specialReqPrice)
+        const parsedQty = Math.max(1, Math.min(50, Math.floor(Number(specialReqQty) || 1)))
+        if (!cleanDesc) {
+            setSpecialReqError(tr('special_req_name_err'))
+            return
+        }
+        const evalRes = evaluateSpecialRequestPrice(parsedPrice, SPECIAL_REQUEST_PIN_THRESHOLD_USD, parsedQty)
+        if (!evalRes.valid) {
+            setSpecialReqError(tr('special_req_price_err'))
+            return
+        }
+        let pinApproved = false
+        if (evalRes.requiresManagerPin && !canOpenPriceWithoutPin) {
+            const cleanPin = specialReqPin.trim()
+            if (!/^\d{4,8}$/.test(cleanPin)) {
+                setSpecialReqError(tr('special_req_pin_needed', { cap: `$${SPECIAL_REQUEST_PIN_THRESHOLD_USD.toFixed(2)}` }))
+                return
+            }
+            setSpecialReqBusy(true)
+            setSpecialReqError('')
+            try {
+                const token = typeof window !== 'undefined' ? window.localStorage.getItem('teg_token') : null
+                const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+                if (token && token !== 'null' && token !== 'undefined') headers.Authorization = `Bearer ${token}`
+                const res = await fetch('/api/gavilan-pos/manager-approval', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers,
+                    signal: AbortSignal.timeout(12_000),
+                    body: JSON.stringify({
+                        action: 'VERIFY',
+                        pin: cleanPin,
+                        approvalType: 'OPEN_PRICE',
+                        storeNumber,
+                        note: `Special Request: ${evalRes.qty}x ${cleanDesc} ($${evalRes.lineTotalUsd.toFixed(2)})`,
+                    }),
+                })
+                const data = await res.json().catch(() => ({}))
+                if (!res.ok || !data?.ok) {
+                    setSpecialReqError(data?.error || tr('pin_invalid'))
+                    return
+                }
+                pinApproved = true
+            } catch (err: any) {
+                setSpecialReqError(err?.message || tr('pin_invalid'))
+                return
+            } finally {
+                setSpecialReqBusy(false)
+            }
+        }
+        const newLine: RegisterCartLine = {
+            id: newId(),
+            guid: `special-req-${Date.now()}`,
+            name: `PETICIÓN ESPECIAL: ${cleanDesc}`,
+            unitPrice: evalRes.priceUsd,
+            qty: evalRes.qty,
+            prepStation: 'PARRILLA',
+            modifiers: [
+                { name: pinApproved ? `OPEN PRICE (PIN OK x${evalRes.qty})` : 'OPEN PRICE', price: 0, kind: 'NOTE', groupKey: 'special', isAlert: true },
+            ],
+            plate: currentPlate,
+            separatorGroup: currentSeparatorGroup,
+        }
+        setCart(prev => [...prev, newLine])
+        setSelectedLineId(newLine.id)
+        setSpecialReqName('')
+        setSpecialReqPrice('')
+        setSpecialReqQty('1')
+        setSpecialReqPin('')
+        setSpecialReqError('')
+        setSpecialReqOpen(false)
+    }
+
+    const changeQty = (id: string, delta: number) => {
+        const target = cart.find(l => l.id === id)
+        if (target && delta > 0 && target.guid.startsWith('special-req-') && !canOpenPriceWithoutPin) {
+            const nextQty = target.qty + delta
+            const evalNext = evaluateSpecialRequestPrice(target.unitPrice, SPECIAL_REQUEST_PIN_THRESHOLD_USD, nextQty)
+            const approvedMatch = target.modifiers
+                .map(m => m.name.match(/PIN OK x(\d+)/))
+                .find(Boolean)
+            const approvedMaxQty = approvedMatch ? Math.max(1, parseInt(approvedMatch[1], 10)) : 0
+            if (evalNext.requiresManagerPin && nextQty > approvedMaxQty) {
+                setFlash({
+                    tone: 'error',
+                    text: tr('special_req_pin_needed', { cap: `$${SPECIAL_REQUEST_PIN_THRESHOLD_USD.toFixed(2)}` }),
+                })
+                return
+            }
+        }
+        if (target && delta < 0 && target.qty + delta <= 0) {
+            onItemRemoved?.(target)
+        }
+        updateLine(id, l => (l.qty + delta <= 0 ? null : { ...l, qty: l.qty + delta }))
+    }
 
     const removeModifierAtIndex = (lineId: string, modIdx: number) => {
         updateLine(lineId, l => ({
@@ -311,6 +560,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
 
     const removeSelected = () => {
         if (!selectedLine) return
+        onItemRemoved?.(selectedLine)
         updateLine(selectedLine.id, () => null)
         setSelectedLineId(null)
     }
@@ -335,23 +585,59 @@ export default function CashierRegister(props: CashierRegisterProps) {
         }))
     }, [cart, bebidasItems, updateLine])
 
+    /** 1-Tap Regular ⇄ Pura Carne (Meat Only) swap preserving exact Toast GUID, price ($9.19⇄$11.19 / $11.69⇄$12.89), qty, plate & valid modifiers */
+    const swapBurritoLineMeatOnly = useCallback((lineId: string) => {
+        const line = cart.find(l => l.id === lineId)
+        if (!line) return
+        const counterpart = findCounterpartBurritoMeatOnly(line.name, burritoItems)
+        if (!counterpart || !counterpart.inStock) return
+        const becomingMeatOnly = isMeatOnlyBurrito(counterpart.name)
+        updateLine(lineId, l => ({
+            ...l,
+            guid: counterpart.guid,
+            name: counterpart.name,
+            unitPrice: counterpart.price,
+            family: counterpart.family,
+            modifiers: becomingMeatOnly
+                ? l.modifiers.filter(m => !/^(no|poco)s+(arroz|frijol|rice|beans)/i.test(normalizeText(m.name)))
+                : l.modifiers,
+        }))
+    }, [cart, burritoItems, updateLine])
+
     const toggleChip = (opt: RegisterModifierOption) => {
         if (!selectedLine) return
         const isIce = (label: string) => /\b(ice|hielo)\b/i.test(label)
+        const pre = activePreMod
+        const resolvedLabel = pre ? applyPreModifierToLabel(pre, opt.label, isEs) : opt.label
+        const resolvedAlert = pre ? pre !== 'CON' : opt.isAlert
+        const resolvedPrice = pre === 'NO' ? 0 : opt.price
+
         updateLine(selectedLine.id, l => {
-            const exists = l.modifiers.some(m => m.kind === opt.kind && m.groupKey === opt.groupKey && m.name === opt.label)
+            const exists = l.modifiers.some(m => m.kind === opt.kind && m.groupKey === opt.groupKey && m.name === resolvedLabel)
             let mods = exists
-                ? l.modifiers.filter(m => !(m.kind === opt.kind && m.groupKey === opt.groupKey && m.name === opt.label))
-                : [...l.modifiers, { name: opt.label, price: opt.price, guid: opt.toastGuid, kind: opt.kind, groupKey: opt.groupKey, isAlert: opt.isAlert }]
+                ? l.modifiers.filter(m => !(m.kind === opt.kind && m.groupKey === opt.groupKey && m.name === resolvedLabel))
+                : [
+                    ...l.modifiers,
+                    {
+                        name: resolvedLabel,
+                        price: resolvedPrice,
+                        guid: opt.toastGuid,
+                        kind: opt.kind,
+                        groupKey: opt.groupKey,
+                        isAlert: resolvedAlert,
+                        ...(pre ? { preModifier: pre } : {}),
+                    },
+                ]
             // "Half" is a single choice per line; ice level is a single choice per drink
             if (!exists && opt.groupKey === 'half') {
-                mods = mods.filter(m => !(m.groupKey === 'half' && m.name !== opt.label))
+                mods = mods.filter(m => !(m.groupKey === 'half' && m.name !== resolvedLabel))
             }
-            if (!exists && opt.family === 'bebidas' && isIce(opt.label)) {
-                mods = mods.filter(m => !(m.kind === 'CHIP' && isIce(m.name) && m.name !== opt.label))
+            if (!exists && opt.family === 'bebidas' && isIce(resolvedLabel)) {
+                mods = mods.filter(m => !(m.kind === 'CHIP' && isIce(m.name) && m.name !== resolvedLabel))
             }
             return { ...l, modifiers: mods }
         })
+        if (pre) setActivePreMod(null)
     }
 
     const pickRequired = (ruleGroupKey: string, max: number, allowRepeat: boolean, opt: RegisterModifierOption, delta: 1 | -1) => {
@@ -413,7 +699,23 @@ export default function CashierRegister(props: CashierRegisterProps) {
             setFlash({ tone: 'error', text: tr('plate_empty', { word: plateWord(diningOption, isEs), n: currentPlate }) })
             return
         }
+        playPosKeyTap()
         setCurrentPlate(nextPlateNumber(cart))
+        setCurrentSeparatorGroup(1)
+        setSelectedLineId(null)
+    }
+
+    const separateSubGroup = () => {
+        if (cart.length === 0) return
+        const hasLinesInCurrentGroup = cart.some(
+            l => (l.plate || 1) === currentPlate && (l.separatorGroup || 1) === currentSeparatorGroup
+        )
+        if (!hasLinesInCurrentGroup) {
+            setFlash({ tone: 'error', text: tr('separator_empty') })
+            return
+        }
+        playPosKeyTap()
+        setCurrentSeparatorGroup(nextSeparatorGroupForPlate(cart, currentPlate))
         setSelectedLineId(null)
     }
 
@@ -426,6 +728,10 @@ export default function CashierRegister(props: CashierRegisterProps) {
 
     const triggerQuickTender = (method: QuickTenderMethod, cashReceived?: number) => {
         if (cart.length === 0 || chargeBusy) return
+        if (method === 'EBT_FOOD' && giftCardSplit.hasGiftCards) {
+            setFlash({ tone: 'error', text: tr('ebt_giftcard_blocked') })
+            return
+        }
         if (unmetRequired) {
             setFlash({ tone: 'error', text: tr('cannot_charge_required') })
             return
@@ -445,9 +751,12 @@ export default function CashierRegister(props: CashierRegisterProps) {
     }
 
     // ------------------------------------------------------------------ rendering helpers
-    const renderItemButton = (item: RegisterCatalogItem, compactLabel?: string, compactHeight?: boolean) => {
-        const vStyle = itemVisualStyle(item)
+    const renderItemButton = (item: RegisterCatalogItem, compactLabel?: string, compactHeight?: boolean, hideSubtitle?: boolean) => {
         const cardLabels = formatRegisterCardLabels(item, isEs)
+        const normName = normalizeText(item.name)
+        const isOlla96 = item.family === 'bebidas' && /^olla\s+/.test(normName)
+        const isHot16Cup = item.family === 'bebidas' && !isOlla96 && /^(champurrado|cafe de olla|coffee)$/.test(normName)
+        const isMeatOnly = isMeatOnlyBurrito(item.name)
         return (
             <button
                 key={item.guid}
@@ -455,67 +764,107 @@ export default function CashierRegister(props: CashierRegisterProps) {
                 disabled={!item.inStock}
                 onClick={() => addItem(item)}
                 aria-label={`${item.name} ${money(item.price)}`}
-                className={`relative ${compactHeight ? 'min-h-[68px] px-3 py-2' : 'min-h-[82px] px-3.5 py-2.5'} rounded-xl border text-left flex flex-col justify-between transition active:scale-[0.98] active:brightness-96 select-none shadow-2xs ${
-                    item.inStock ? `${vStyle.cardCls} hover:shadow-sm cursor-pointer` : 'bg-slate-100 border-slate-200 opacity-50 cursor-not-allowed'
+                className={`relative overflow-hidden touch-manipulation ${compactHeight ? 'min-h-[60px] px-2.5 py-1.5' : 'min-h-[92px] px-3.5 py-3'} rounded-xl border text-left flex flex-col justify-between ${compactHeight ? 'gap-0.5' : 'gap-2'} transition active:scale-[0.98] select-none ${
+                    item.inStock
+                        ? isOlla96
+                            ? 'bg-purple-50/60 border-purple-300 hover:border-purple-500 cursor-pointer'
+                            : 'bg-white border-slate-200 hover:border-slate-400 active:bg-slate-50 cursor-pointer'
+                        : 'bg-slate-100 border-slate-200 opacity-60 cursor-not-allowed'
                 }`}
             >
-                <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 truncate">
-                        <span className={`h-2 w-2 rounded-full shrink-0 ${vStyle.dotCls || 'bg-slate-400'}`} aria-hidden />
-                        <span className="truncate">{cardLabels.subtitle}</span>
+                {!item.inStock && (
+                    <span
+                        aria-hidden
+                        className="pointer-events-none absolute inset-x-[-20%] top-1/2 -translate-y-1/2 -rotate-12 bg-red-600/95 text-white text-[10px] font-bold tracking-widest uppercase text-center py-0.5 z-10"
+                    >
+                        {tr('sold_out_badge')}
                     </span>
-                    <div className="flex items-center gap-1 shrink-0">
-                        {pendingQty && item.inStock && (
-                            <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-semibold leading-none">
-                                ×{pendingQty}
-                            </span>
-                        )}
-                        <span className={`text-[13px] font-medium tabular-nums ${vStyle.priceCls}`}>
-                            {money(item.price)}
+                )}
+
+                <div className="flex items-start justify-between gap-1.5 w-full">
+                    <span className={`${compactHeight ? 'text-[13px]' : 'text-[16px]'} font-bold tracking-tight leading-tight text-slate-900 line-clamp-2`}>
+                        {compactLabel || cardLabels.primaryTitle}
+                    </span>
+                    {pendingQty && item.inStock && (
+                        <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[11px] font-bold leading-none shrink-0">
+                            ×{pendingQty}
                         </span>
-                        {!item.inStock && <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold">86</span>}
-                    </div>
+                    )}
                 </div>
-                <span className={`${compactHeight ? 'text-[14px]' : 'text-[15.5px]'} font-semibold tracking-tight leading-snug text-slate-900 line-clamp-2 mt-1`}>
-                    {compactLabel || cardLabels.primaryTitle}
-                </span>
+
+                <div className="flex items-center justify-between gap-2 w-full">
+                    {isOlla96 ? (
+                        <span className="px-1.5 py-0.5 rounded bg-purple-700 text-white text-[10px] font-bold tracking-wide uppercase shrink-0">
+                            {tr('olla_box_badge')}
+                        </span>
+                    ) : isHot16Cup ? (
+                        <span className="text-[11px] font-semibold text-slate-500 uppercase shrink-0">
+                            {tr('cup_16oz_badge')}
+                        </span>
+                    ) : hideSubtitle ? (
+                        <span />
+                    ) : isMeatOnly ? (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10.5px] font-bold shrink-0">
+                            {cardLabels.subtitle}
+                        </span>
+                    ) : (
+                        <span className="text-[12px] font-medium text-slate-400 truncate">
+                            {cardLabels.subtitle}
+                        </span>
+                    )}
+                    <span className={`text-[14.5px] font-bold tabular-nums shrink-0 ${isOlla96 ? 'text-purple-900' : 'text-slate-700'}`}>
+                        {money(item.price)}
+                    </span>
+                </div>
             </button>
         )
     }
 
     const proteinLabel = (p: string) => tr(`proteins.${p}`)
 
-    const renderQuickMatrix = () => (
-        <div className="overflow-auto">
-            <table className="w-full border-separate" style={{ borderSpacing: 6 }}>
-                <thead>
-                    <tr>
-                        <th className="w-24" />
-                        {MATRIX_COLUMNS.map(col => (
-                            <th key={col} className="text-[11.5px] font-semibold uppercase tracking-wide text-slate-600 bg-slate-100 rounded-lg py-1.5 px-2">
-                                {tr(`families.${col}`)}
-                            </th>
-                        ))}
-                    </tr>
-                </thead>
-                <tbody>
-                    {PROTEIN_ORDER.map(p => (
-                        <tr key={p}>
-                            <th className="text-left text-[12.5px] font-semibold uppercase tracking-wide text-slate-700 pr-1">{proteinLabel(p)}</th>
-                            {MATRIX_COLUMNS.map(col => {
-                                const it = (itemsByFamily.get(col) || []).find(i => i.protein === p && !i.secondary)
-                                return (
-                                    <td key={col} className="align-top">
-                                        {it ? renderItemButton(it, `${tr(`families_singular.${col}`)} ${proteinLabel(p)}`, true) : <div className="min-h-[68px] rounded-xl border border-dashed border-slate-200" />}
-                                    </td>
-                                )
-                            })}
+    const renderQuickMatrix = () => {
+        const compactColPrefix: Partial<Record<RegisterFamilyKey, string>> = {
+            tacos: 'Taco',
+            burritos: 'Burrito',
+            super_burritos: 'Super',
+            tortas: 'Torta',
+            sopes: 'Sope',
+            mulitas: 'Mulita',
+            quesadillas: 'Quesa.',
+        }
+        return (
+            <div className="overflow-auto">
+                <table className="w-full border-separate" style={{ borderSpacing: 4 }}>
+                    <thead>
+                        <tr>
+                            <th className="w-20" />
+                            {MATRIX_COLUMNS.map(col => (
+                                <th key={col} className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 bg-slate-100 rounded-lg py-1 px-1.5">
+                                    {tr(`families.${col}`)}
+                                </th>
+                            ))}
                         </tr>
-                    ))}
-                </tbody>
-            </table>
-        </div>
-    )
+                    </thead>
+                    <tbody>
+                        {PROTEIN_ORDER.map(p => (
+                            <tr key={p}>
+                                <th className="text-left text-[11.5px] font-bold uppercase tracking-wide text-slate-700 pr-1">{proteinLabel(p)}</th>
+                                {MATRIX_COLUMNS.map(col => {
+                                    const it = (itemsByFamily.get(col) || []).find(i => i.protein === p && !i.secondary && !isMeatOnlyBurrito(i.name))
+                                    const shortTitle = `${compactColPrefix[col] || tr(`families_singular.${col}`)} ${proteinLabel(p)}`
+                                    return (
+                                        <td key={col} className="align-top">
+                                            {it ? renderItemButton(it, shortTitle, true, true) : <div className="min-h-[60px] rounded-xl border border-dashed border-slate-200" />}
+                                        </td>
+                                    )
+                                })}
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+        )
+    }
 
     const renderPairedFlavorCard = (pair: BeverageFlavorPair) => {
         if (pair.singleItem && !pair.mediumItem && !pair.largeItem) {
@@ -524,9 +873,9 @@ export default function CashierRegister(props: CashierRegisterProps) {
         return (
             <div
                 key={pair.flavorKey}
-                className={`rounded-xl border border-l-4 p-2.5 flex flex-col justify-between gap-2 shadow-2xs ${pair.cardTintCls} ${pair.accentBorderCls}`}
+                className="rounded-xl border border-slate-200 bg-white p-3 flex flex-col justify-between gap-2.5"
             >
-                <span className="text-[15px] font-semibold text-slate-900 leading-tight truncate">
+                <span className="text-[15px] font-bold text-slate-900 leading-tight truncate">
                     {isEs ? pair.displayEs : pair.displayEn}
                 </span>
 
@@ -537,9 +886,9 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             disabled={!pair.mediumItem.inStock}
                             onClick={() => addItem(pair.mediumItem!)}
                             title={`${pair.mediumItem.name} (${money(pair.mediumItem.price)})`}
-                            className="min-h-[42px] rounded-lg border border-sky-300 bg-white/95 hover:bg-sky-50 active:scale-[0.98] px-2 flex items-center justify-center transition cursor-pointer disabled:opacity-40"
+                            className="min-h-[42px] rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 active:scale-[0.98] px-2 flex items-center justify-center transition cursor-pointer disabled:opacity-40"
                         >
-                            <span className="text-[16px] font-semibold text-sky-900 leading-none">M</span>
+                            <span className="text-[15px] font-bold text-slate-800 leading-none">M</span>
                         </button>
                     ) : (
                         <div className="min-h-[42px] rounded-lg border border-dashed border-slate-200" />
@@ -551,9 +900,9 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             disabled={!pair.largeItem.inStock}
                             onClick={() => addItem(pair.largeItem!)}
                             title={`${pair.largeItem.name} (${money(pair.largeItem.price)})`}
-                            className="min-h-[42px] rounded-lg border border-blue-600 bg-blue-600 hover:bg-blue-700 active:scale-[0.98] px-2 flex items-center justify-center text-white shadow-2xs transition cursor-pointer disabled:opacity-40"
+                            className="min-h-[42px] rounded-lg border border-slate-900 bg-slate-900 hover:bg-slate-800 active:scale-[0.98] px-2 flex items-center justify-center text-white transition cursor-pointer disabled:opacity-40"
                         >
-                            <span className="text-[16px] font-semibold text-white leading-none">L</span>
+                            <span className="text-[15px] font-bold text-white leading-none">L</span>
                         </button>
                     ) : (
                         <div className="min-h-[42px] rounded-lg border border-dashed border-slate-200" />
@@ -566,10 +915,10 @@ export default function CashierRegister(props: CashierRegisterProps) {
     const renderBeveragesStation = () => {
         const { aguasFrescas, sodasFountain, hotAndBottled } = groupedBeverages
         const filterOpts: { key: BeverageViewFilter; label: string; activeCls: string }[] = [
-            { key: 'PAIRED', label: tr('bev_filter_paired'), activeCls: 'bg-slate-900 border-slate-900 text-white font-semibold' },
-            { key: 'LARGE_ONLY', label: tr('bev_filter_large'), activeCls: 'bg-blue-600 border-blue-700 text-white font-semibold' },
-            { key: 'MEDIUM_ONLY', label: tr('bev_filter_medium'), activeCls: 'bg-sky-600 border-sky-700 text-white font-semibold' },
-            { key: 'HOT_ONLY', label: tr('bev_filter_hot'), activeCls: 'bg-amber-800 border-amber-900 text-white font-semibold' },
+            { key: 'PAIRED', label: tr('bev_filter_paired'), activeCls: 'bg-slate-900 border-slate-900 text-white font-bold' },
+            { key: 'LARGE_ONLY', label: tr('bev_filter_large'), activeCls: 'bg-slate-900 border-slate-900 text-white font-bold' },
+            { key: 'MEDIUM_ONLY', label: tr('bev_filter_medium'), activeCls: 'bg-slate-900 border-slate-900 text-white font-bold' },
+            { key: 'HOT_ONLY', label: tr('bev_filter_hot'), activeCls: 'bg-slate-900 border-slate-900 text-white font-bold' },
         ]
 
         const pickSingleSize = (pairs: BeverageFlavorPair[], size: 'LARGE' | 'MEDIUM') =>
@@ -608,7 +957,13 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                 {tr('bev_sec_aguas')}
                             </span>
                             <span className="text-[11.5px] font-normal text-slate-500 tabular-nums">
-                                {beverageViewFilter === 'PAIRED' ? 'M $3.59  ·  L $4.09' : ''}
+                                {beverageViewFilter === 'PAIRED'
+                                    ? (() => {
+                                        const sampleM = aguasFrescas.find(p => p.mediumItem)?.mediumItem?.price ?? sodasFountain.find(p => p.mediumItem)?.mediumItem?.price
+                                        const sampleL = aguasFrescas.find(p => p.largeItem)?.largeItem?.price ?? sodasFountain.find(p => p.largeItem)?.largeItem?.price
+                                        return sampleM && sampleL ? `M ${money(sampleM)}  ·  L ${money(sampleL)}` : ''
+                                    })()
+                                    : ''}
                             </span>
                         </div>
                         {beverageViewFilter === 'PAIRED' ? (
@@ -663,9 +1018,9 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                 {tr('bev_sec_hot')}
                             </span>
                         </div>
-                        <div className="grid grid-cols-3 lg:grid-cols-6 gap-2">
+                        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
                             {hotAndBottled.map(pair =>
-                                pair.singleItem ? renderItemButton(pair.singleItem, isEs ? pair.displayEs : pair.displayEn, true) : null
+                                pair.singleItem ? renderItemButton(pair.singleItem, isEs ? pair.displayEs : pair.displayEn, false) : null
                             )}
                         </div>
                     </div>
@@ -681,37 +1036,95 @@ export default function CashierRegister(props: CashierRegisterProps) {
         const list = itemsByFamily.get(family) || []
         const primary = list.filter(i => !i.secondary)
         const secondary = list.filter(i => i.secondary)
-        const showComplementStrip = family !== 'sides' && family !== 'postres' && quickComplementItems.length > 0
+
+        const isBurritoFamily = family === 'burritos' || family === 'super_burritos'
+        const regularBurritos = isBurritoFamily ? primary.filter(i => !isMeatOnlyBurrito(i.name)) : []
+        const meatOnlyBurritos = isBurritoFamily ? primary.filter(i => isMeatOnlyBurrito(i.name)) : []
+        const regSamplePrice = regularBurritos.find(i => i.protein)?.price
+        const meatOnlySamplePrice = meatOnlyBurritos.find(i => i.protein)?.price
+        const meatOnlyDelta =
+            regSamplePrice !== undefined && meatOnlySamplePrice !== undefined && meatOnlySamplePrice > regSamplePrice
+                ? `+${money(meatOnlySamplePrice - regSamplePrice)}`
+                : ''
+
+        const isDesayunos = family === 'desayunos'
+        const desHuevos = isDesayunos ? primary.filter(i => /^huevos\b/i.test(normalizeText(i.name))) : []
+        const desBurritos = isDesayunos ? primary.filter(i => /^burrito\b/i.test(normalizeText(i.name))) : []
+        const desTortas = isDesayunos ? primary.filter(i => /^torta\b/i.test(normalizeText(i.name))) : []
+        const desOther = isDesayunos
+            ? primary.filter(i => !/^(huevos|burrito|torta)\b/i.test(normalizeText(i.name)))
+            : []
 
         return (
             <div className="space-y-4">
-                <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
-                    {primary.map(it => renderItemButton(it))}
-                </div>
+                {isBurritoFamily && meatOnlyBurritos.length > 0 ? (
+                    <div className="space-y-3">
+                        {/* Clean 2-Way Mode Switcher inside Burritos & Super Burritos (Default: Regular only — zero double-grid clutter) */}
+                        <div className="inline-flex items-center gap-1 bg-slate-200/70 p-1 rounded-xl">
+                            <button
+                                type="button"
+                                aria-pressed={burritoMeatFilter === 'REGULAR'}
+                                onClick={() => setBurritoMeatFilter('REGULAR')}
+                                className={`min-h-[38px] px-4 rounded-lg text-[13px] font-bold transition cursor-pointer ${
+                                    burritoMeatFilter === 'REGULAR'
+                                        ? 'bg-white text-slate-900 shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                            >
+                                {regSamplePrice ? `${tr('burrito_filter_regular')} · ${money(regSamplePrice)}` : tr('burrito_filter_regular')}
+                            </button>
+                            <button
+                                type="button"
+                                aria-pressed={burritoMeatFilter === 'MEAT_ONLY'}
+                                onClick={() => setBurritoMeatFilter('MEAT_ONLY')}
+                                className={`min-h-[38px] px-4 rounded-lg text-[13px] font-bold transition cursor-pointer ${
+                                    burritoMeatFilter === 'MEAT_ONLY'
+                                        ? 'bg-slate-900 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                            >
+                                {meatOnlySamplePrice
+                                    ? `${tr('burrito_filter_meat_only')} · ${money(meatOnlySamplePrice)}${meatOnlyDelta ? ` (${meatOnlyDelta})` : ''}`
+                                    : tr('burrito_filter_meat_only')}
+                            </button>
+                        </div>
+
+                        <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
+                            {(burritoMeatFilter === 'MEAT_ONLY' ? meatOnlyBurritos : regularBurritos).map(it => renderItemButton(it))}
+                        </div>
+                    </div>
+                ) : isDesayunos ? (
+                    <div className="space-y-3.5">
+                        {[
+                            { key: 'huevos', label: tr('desayuno_sec_huevos'), items: desHuevos },
+                            { key: 'burritos', label: tr('desayuno_sec_burritos'), items: desBurritos },
+                            { key: 'tortas', label: tr('desayuno_sec_tortas'), items: desTortas },
+                            ...(desOther.length > 0 ? [{ key: 'other', label: tr('families.desayunos'), items: desOther }] : []),
+                        ].filter(sec => sec.items.length > 0).map((sec, idx) => (
+                            <div key={sec.key} className={`space-y-2 ${idx > 0 ? 'pt-2 border-t border-slate-200/80' : ''}`}>
+                                <span className="px-1 text-[11.5px] font-bold uppercase tracking-wide text-slate-500 block">
+                                    {sec.label}
+                                </span>
+                                <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
+                                    {sec.items.map(it => renderItemButton(it))}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
+                        {primary.map(it => renderItemButton(it))}
+                    </div>
+                )}
                 {secondary.length > 0 && (
                     <div>
-                        <button type="button" onClick={() => setShowMore(s => !s)} className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-[12.5px] font-medium text-slate-600 hover:bg-slate-50">
+                        <button type="button" onClick={() => setShowMore(s => !s)} className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-[12.5px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer">
                             {showMore ? tr('less') : tr('more', { count: secondary.length })}
                         </button>
                         {showMore && <div className="mt-2.5 grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">{secondary.map(it => renderItemButton(it))}</div>}
                     </div>
                 )}
                 {list.length === 0 && catalogState !== 'loading' && <p className="text-sm text-slate-500">{tr('empty_family')}</p>}
-
-                {/* 1-Tap Cross-Sell Drinks & Sides Strip (eliminates empty white canvas and saves tab switches) */}
-                {showComplementStrip && (
-                    <div className="pt-3 border-t border-slate-200/80">
-                        <div className="flex items-center gap-1.5 mb-2">
-                            <Sparkles size={14} className="text-sky-600" />
-                            <span className="text-[11.5px] font-semibold uppercase tracking-wide text-slate-500">
-                                {tr('quick_sides_drinks')}
-                            </span>
-                        </div>
-                        <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">
-                            {quickComplementItems.slice(0, 10).map(it => renderItemButton(it, undefined, true))}
-                        </div>
-                    </div>
-                )}
             </div>
         )
     }
@@ -721,7 +1134,8 @@ export default function CashierRegister(props: CashierRegisterProps) {
             return <p className="text-[13.5px] font-normal text-slate-500 py-1.5">{tr('select_line_hint')}</p>
         }
         const fam = selectedLine.family
-        const famMods = fam ? (modsByFamily.get(fam) || []) : []
+        const rawFamMods = fam ? (modsByFamily.get(fam) || []) : []
+        const famMods = filterModifiersForItem(rawFamMods, selectedLine.name, fam)
         const statuses = requiredStatusForLine(selectedLine)
         const chips = famMods.filter(m => m.kind === 'CHIP' && m.groupKey === 'chips')
         const noChips = chips.filter(m => classifyModifierBucket(m) === 'NO')
@@ -729,56 +1143,116 @@ export default function CashierRegister(props: CashierRegisterProps) {
         const prepChips = chips.filter(m => classifyModifierBucket(m) === 'PREP')
         const half = famMods.filter(m => m.kind === 'CHIP' && m.groupKey === 'half')
         const notes = famMods.filter(m => m.kind === 'NOTE')
-        const isOn = (m: RegisterModifierOption) => selectedLine.modifiers.some(x => x.kind === m.kind && x.groupKey === m.groupKey && x.name === m.label)
+        const hasOptionalMods = chips.length > 0 || half.length > 0 || notes.length > 0
+        const isOn = (m: RegisterModifierOption) => selectedLine.modifiers.some(x =>
+            x.kind === m.kind && x.groupKey === m.groupKey && (
+                x.name === m.label ||
+                (m.toastGuid && x.guid === m.toastGuid)
+            )
+        )
 
         const bucketChipCls = (bucket: 'NO' | 'EXTRA' | 'PREP' | 'HALF' | 'NOTE', on: boolean) => {
-            const base = `min-h-[42px] px-3 rounded-xl border text-[13px] ${on ? 'font-semibold' : 'font-medium'} transition active:scale-[0.98] select-none cursor-pointer`
+            const base = `min-h-[42px] px-3.5 rounded-xl border text-[13px] ${on ? 'font-bold' : 'font-medium'} transition active:scale-[0.98] select-none cursor-pointer`
             if (bucket === 'NO') {
-                return `${base} ${on ? 'bg-red-600 border-red-700 text-white shadow-2xs' : 'bg-red-50/70 border-red-200 text-red-900 hover:bg-red-100/70'}`
+                return `${base} ${on ? 'bg-red-600 border-red-700 text-white' : 'bg-white border-red-200 text-red-800 hover:bg-red-50'}`
             }
-            if (bucket === 'EXTRA') {
-                return `${base} ${on ? 'bg-emerald-700 border-emerald-800 text-white shadow-2xs' : 'bg-emerald-50/70 border-emerald-200 text-emerald-950 hover:bg-emerald-100/70'}`
-            }
-            if (bucket === 'HALF') {
-                return `${base} ${on ? 'bg-purple-700 border-purple-800 text-white shadow-2xs' : 'bg-purple-50/60 border-purple-200 text-purple-950 hover:bg-purple-100/60'}`
-            }
-            if (bucket === 'NOTE') {
-                return `${base} border-dashed ${on ? 'bg-indigo-700 border-indigo-800 text-white' : 'bg-indigo-50/50 border-indigo-200 text-indigo-950 hover:bg-indigo-100/60'}`
-            }
-            return `${base} ${on ? 'bg-slate-900 border-slate-900 text-white shadow-2xs' : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'}`
+            return `${base} ${on ? 'bg-slate-900 border-slate-900 text-white' : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'}`
         }
 
         const beverageCounterpart = findCounterpartBeverageSize(selectedLine.name, bebidasItems)
         const selectedBevMeta = classifyBeverageItem(selectedLine.name)
+        const burritoCounterpart = findCounterpartBurritoMeatOnly(selectedLine.name, burritoItems)
+        const selectedIsMeatOnly = isMeatOnlyBurrito(selectedLine.name)
+
+        const preModIdleCls = (code: PreModifierCode) => {
+            if (code === 'NO') return 'bg-red-50 border-red-300 text-red-800 hover:bg-red-100'
+            if (code === 'EXTRA') return 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+            if (code === 'SEPARADO') return 'bg-blue-50 border-blue-300 text-blue-800 hover:bg-blue-100'
+            return 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+        }
 
         return (
-            <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+            <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
                     <div className="flex items-center gap-2 min-w-0">
-                        <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[12px] font-semibold tabular-nums">
+                        <span className="px-2.5 py-0.5 rounded-md bg-red-600 text-white text-[13px] font-bold tabular-nums">
                             {selectedLine.qty}×
                         </span>
-                        <p className="text-[15px] font-semibold text-slate-900 truncate">{selectedLine.name}</p>
+                        <div className="min-w-0">
+                            <p className="text-[16px] font-bold text-slate-900 truncate">{selectedLine.name}</p>
+                            <p className="text-[11.5px] font-medium text-slate-500 tabular-nums">{money(lineUnitPrice(selectedLine))} {tr('each_short')} · {tr('mod_sheet_title')}</p>
+                        </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                        {burritoCounterpart && burritoCounterpart.inStock && (
+                            <button
+                                type="button"
+                                onClick={() => swapBurritoLineMeatOnly(selectedLine.id)}
+                                className="min-h-[40px] px-3.5 rounded-xl border border-slate-900 bg-slate-900 hover:bg-slate-800 text-white text-[12.5px] font-bold transition active:scale-[0.98] cursor-pointer"
+                            >
+                                {!selectedIsMeatOnly
+                                    ? tr('swap_to_meat_only', { price: money(burritoCounterpart.price) })
+                                    : tr('swap_to_regular_burrito', { price: money(burritoCounterpart.price) })}
+                            </button>
+                        )}
                         {beverageCounterpart && beverageCounterpart.inStock && (
                             <button
                                 type="button"
                                 onClick={() => swapBeverageLineSize(selectedLine.id)}
-                                className={`min-h-[34px] px-3 rounded-lg border text-[12px] font-semibold transition active:scale-[0.98] cursor-pointer ${
-                                    selectedBevMeta.size === 'MEDIUM'
-                                        ? 'bg-blue-600 border-blue-700 text-white hover:bg-blue-700 shadow-2xs'
-                                        : 'bg-sky-50 border-sky-300 text-sky-900 hover:bg-sky-100'
-                                }`}
+                                className="min-h-[40px] px-3.5 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-900 text-[12.5px] font-bold transition active:scale-[0.98] cursor-pointer"
                             >
                                 {selectedBevMeta.size === 'MEDIUM'
                                     ? tr('bev_swap_to_large', { price: money(beverageCounterpart.price) })
                                     : tr('bev_swap_to_medium', { price: money(beverageCounterpart.price) })}
                             </button>
                         )}
-                        <span className="text-[13px] font-medium text-slate-600 tabular-nums">{money(lineUnitPrice(selectedLine))} c/u</span>
+                        <button
+                            type="button"
+                            onClick={() => setModifierSheetOpen(false)}
+                            aria-label={tr('mod_sheet_done')}
+                            className="h-10 w-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
+                        >
+                            <X size={18} />
+                        </button>
                     </div>
                 </div>
+
+                {/* Toast-Parity Pre-Modifiers Ribbon — only shown when optional CHIP/NOTE modifiers exist */}
+                {hasOptionalMods && (
+                <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="px-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                        {tr('pre_mod_label')}
+                    </span>
+                    {PRE_MODIFIER_OPTIONS.map(pm => {
+                        const selected = activePreMod === pm.code
+                        return (
+                            <button
+                                key={pm.code}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() => setActivePreMod(selected ? null : pm.code)}
+                                className={`min-h-[38px] px-3 rounded-lg border text-[12px] font-bold transition cursor-pointer ${
+                                    selected
+                                        ? 'bg-red-600 border-red-700 text-white shadow-xs'
+                                        : preModIdleCls(pm.code)
+                                }`}
+                            >
+                                {isEs ? pm.labelEs : pm.labelEn}
+                            </button>
+                        )
+                    })}
+                    {activePreMod && (
+                        <span className="ml-auto text-[11.5px] font-bold text-red-700">
+                            {tr('pre_mod_active_hint', {
+                                prefix: (() => {
+                                    const found = PRE_MODIFIER_OPTIONS.find(p => p.code === activePreMod)
+                                    return found ? (isEs ? found.prefixEs : found.prefixEn) : activePreMod
+                                })(),
+                            })}
+                        </span>
+                    )}
+                </div>
+                )}
 
                 {/* Required modifier groups */}
                 {statuses.map(st => {
@@ -889,91 +1363,14 @@ export default function CashierRegister(props: CashierRegisterProps) {
     // ------------------------------------------------------------------ layout
     const wrapperCls = fullscreen
         ? 'fixed inset-0 z-[60] bg-slate-100 flex flex-col overflow-hidden'
-        : 'bg-slate-100 rounded-2xl border border-slate-200 flex flex-col h-[calc(100vh-116px)] max-h-[calc(100vh-116px)] overflow-hidden'
+        : embeddedInTerminal
+            ? 'bg-slate-100 flex-1 min-h-0 flex flex-col overflow-hidden'
+            : 'bg-slate-100 rounded-2xl border border-slate-200 flex flex-col h-[calc(100vh-116px)] max-h-[calc(100vh-116px)] overflow-hidden'
     const flagLabel = diningOption === 'FOR HERE' ? tr('flag_to_go') : tr('flag_for_here')
     const pWord = plateWord(diningOption, isEs)
 
     return (
         <div className={wrapperCls}>
-            {/* ===== HEADER ===== */}
-            <div className="flex flex-wrap items-center gap-2 px-3 py-2 bg-white border-b border-slate-200">
-                {(['FOR HERE', 'TO GO', 'DRIVE-THRU'] as DiningMode[]).map(mode => (
-                    <button
-                        key={mode}
-                        type="button"
-                        aria-pressed={diningOption === mode}
-                        onClick={() => setDiningOption(mode)}
-                        className={`min-h-[46px] px-3.5 rounded-xl border text-[13.5px] flex items-center gap-1.5 cursor-pointer transition ${
-                            diningOption === mode ? 'bg-red-600 border-red-700 text-white font-semibold shadow-xs' : 'bg-white border-slate-200 text-slate-700 font-medium hover:bg-slate-50'
-                        }`}
-                    >
-                        {mode === 'FOR HERE' ? <UtensilsCrossed size={16} /> : mode === 'TO GO' ? <ShoppingBag size={16} /> : <Car size={16} />}
-                        {tr(`mode_${mode === 'FOR HERE' ? 'for_here' : mode === 'TO GO' ? 'to_go' : 'drive_thru'}`)}
-                    </button>
-                ))}
-                <span className="px-3 py-2 rounded-xl bg-slate-900 text-white text-[14px] font-semibold tabular-nums">#{orderNumber}</span>
-                <input
-                    value={customerName}
-                    onChange={e => setCustomerName(e.target.value.slice(0, 40))}
-                    placeholder={diningOption === 'DRIVE-THRU' ? tr('car_or_name_placeholder') : tr('name_placeholder')}
-                    className="min-h-[44px] w-44 px-3 rounded-xl border border-slate-200 text-[13.5px] font-normal text-slate-900 placeholder:text-slate-400 bg-slate-50 focus:bg-white focus:border-slate-400 outline-none"
-                    aria-label={tr('name_placeholder')}
-                />
-
-                {/* Instant PLU / Dish Search Bar */}
-                <div className="relative flex-1 min-w-[200px] max-w-xs">
-                    <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    <input
-                        value={searchQuery}
-                        onChange={e => setSearchQuery(e.target.value)}
-                        placeholder={tr('search_placeholder')}
-                        className="w-full min-h-[44px] pl-9 pr-8 rounded-xl border border-slate-200 text-[13.5px] font-normal text-slate-900 placeholder:text-slate-400 bg-slate-50 focus:bg-white focus:border-slate-400 outline-none"
-                        aria-label={tr('search_placeholder')}
-                    />
-                    {searchQuery && (
-                        <button
-                            type="button"
-                            onClick={() => setSearchQuery('')}
-                            aria-label={tr('clear_search')}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 rounded-lg bg-slate-200 text-slate-700 flex items-center justify-center"
-                        >
-                            <X size={14} />
-                        </button>
-                    )}
-                </div>
-
-                {diningOption === 'DRIVE-THRU' && (
-                    <div className="flex flex-wrap items-center gap-1">
-                        {VEHICLE_COLORS.map(c => (
-                            <button key={c} type="button" aria-pressed={vehicleColor === c} onClick={() => setVehicleColor(vehicleColor === c ? '' : c)}
-                                className={`min-h-[40px] px-2.5 rounded-lg border text-[12px] font-medium ${vehicleColor === c ? 'bg-slate-900 text-white border-slate-900 font-semibold' : 'bg-white border-slate-200 text-slate-700'}`}>
-                                {tr(`vehicle_colors.${c}`)}
-                            </button>
-                        ))}
-                        {VEHICLE_TYPES.map(v => (
-                            <button key={v} type="button" aria-pressed={vehicleType === v} onClick={() => setVehicleType(vehicleType === v ? '' : v)}
-                                className={`min-h-[40px] px-2.5 rounded-lg border text-[12px] font-medium ${vehicleType === v ? 'bg-slate-900 text-white border-slate-900 font-semibold' : 'bg-white border-slate-200 text-slate-700'}`}>
-                                {tr(`vehicle_types.${v}`)}
-                            </button>
-                        ))}
-                    </div>
-                )}
-                <div className="ml-auto flex items-center gap-1.5">
-                    {catalogState === 'cache' && <span className="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 text-[12px] font-semibold">{tr('catalog_offline')}</span>}
-                    {canVoidLastOrder && onVoidLastOrder && (
-                        <button type="button" onClick={() => setApproval({ kind: 'VOID', isWaste: true })} className="min-h-[44px] px-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-[13px] font-medium flex items-center gap-1.5 cursor-pointer hover:bg-rose-100">
-                            <Ban size={15} /> {tr('void_last_order')}
-                        </button>
-                    )}
-                    <button type="button" onClick={() => setPinSetupOpen(true)} className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 text-[13px] font-medium flex items-center gap-1.5 cursor-pointer hover:bg-slate-50" aria-label={tr('pin_setup_title')}>
-                        <KeyRound size={15} /> {tr('my_pin')}
-                    </button>
-                    <button type="button" onClick={() => setFullscreen(f => !f)} className="min-h-[44px] w-11 rounded-xl border border-slate-200 bg-white flex items-center justify-center cursor-pointer hover:bg-slate-50" aria-label={fullscreen ? tr('exit_fullscreen') : tr('fullscreen')}>
-                        {fullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
-                    </button>
-                </div>
-            </div>
-
             {flash && (
                 <div className={`mx-3 mt-1.5 px-3 py-1.5 rounded-xl text-[13px] font-medium ${flash.tone === 'ok' ? 'bg-emerald-50 text-emerald-900 border border-emerald-200' : 'bg-rose-50 text-rose-900 border border-rose-200'}`} role="status">
                     {flash.text}
@@ -983,215 +1380,539 @@ export default function CashierRegister(props: CashierRegisterProps) {
             {lastCashChangeBanner && (
                 <div className="mx-3 mt-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-[14.5px] font-semibold flex items-center justify-between shadow-sm" role="status">
                     <span>{tr('change_due_banner', { tendered: money(lastCashChangeBanner.tendered), change: money(lastCashChangeBanner.change) })}</span>
-                    <button type="button" onClick={() => setLastCashChangeBanner(null)} className="h-7 w-7 rounded-lg bg-emerald-700 flex items-center justify-center">
+                    <button type="button" onClick={() => setLastCashChangeBanner(null)} className="h-7 w-7 rounded-lg bg-emerald-700 flex items-center justify-center cursor-pointer">
                         <X size={15} />
                     </button>
                 </div>
             )}
 
-            {/* ===== BODY (3 Ergonomic Zones: Ticket 30% | 2-Col Zero-Scroll Category Rail 224px | Items + Conversational Modifiers) ===== */}
-            <div className="flex-1 min-h-0 grid grid-cols-[minmax(320px,29%)_224px_1fr] gap-0">
-                {/* ---- ZONE 1: TICKET (left) ---- */}
+            {/* ===== BODY (Toast Quick Order ON STEROIDS: 30% Check Ticket | 17% Color-Coded Category Rail | 53% Flat Item Tiles + Slide-Over Modifier Sheet) ===== */}
+            <div className="flex-1 min-h-0 grid grid-cols-[minmax(328px,30%)_minmax(188px,17%)_1fr] gap-0">
+                {/* ---- COLUMN 1 (~30%): TOAST CHECK TICKET PANEL ---- */}
                 <section className="min-h-0 flex flex-col bg-white border-r border-slate-200" aria-label={tr('ticket')}>
-                    {/* Ticket Summary Header */}
-                    {cart.length > 0 && (
-                        <div className="px-3 py-1.5 bg-slate-900 text-white flex items-center justify-between text-[12px] font-medium uppercase tracking-wider">
-                            <span>{tr('items_count_summary', { items: totalItemUnits, plates: Math.max(1, plateCount), plateWord: pWord })}</span>
-                            <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-semibold">
-                                {pWord} #{currentPlate}
-                            </span>
+                    {/* Clean Toast Receipt Header (#Order, Dining Option Pills, Guest/Car Input) */}
+                    <div className="px-2.5 py-2 bg-white border-b border-slate-200 space-y-1.5 shrink-0">
+                        <div className="flex items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[13px] font-extrabold tabular-nums shrink-0">
+                                    #{orderNumber}
+                                </span>
+                                {isRush && (
+                                    <span className="px-1.5 py-0.5 rounded bg-red-100 border border-red-300 text-red-800 text-[10px] font-bold inline-flex items-center gap-0.5 shrink-0">
+                                        <Flame size={10} /> {tr('rush_active_badge')}
+                                    </span>
+                                )}
+                                {cart.length > 0 && (
+                                    <span className="text-[11px] font-semibold text-slate-600 truncate">
+                                        {tr('items_count_summary', { items: totalItemUnits, plates: Math.max(1, plateCount), plateWord: pWord })}
+                                    </span>
+                                )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                                {cart.length > 0 && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => setRemovalsOnlyMode(v => !v)}
+                                            title={tr('removals_only_tooltip')}
+                                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer ${
+                                                removalsOnlyMode
+                                                    ? 'bg-red-600 text-white border-red-600'
+                                                    : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            <Filter size={10} /> {tr('removals_only_short')}
+                                        </button>
+                                        {cart.length > 1 && (
+                                            <button
+                                                type="button"
+                                                onClick={handleConsolidateCart}
+                                                title={tr('consolidate_items_tooltip')}
+                                                className="px-1.5 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
+                                            >
+                                                <Layers size={10} />
+                                            </button>
+                                        )}
+                                    </>
+                                )}
+                                <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-800 text-[10.5px] font-bold">
+                                    {pWord} #{currentPlate}
+                                </span>
+                            </div>
                         </div>
-                    )}
+
+                        {/* Dining Option Segmented Pills (To Go / For Here / Drive-Thru) */}
+                        <div className="grid grid-cols-3 gap-1">
+                            {(['TO GO', 'FOR HERE', 'DRIVE-THRU'] as DiningMode[]).map(mode => (
+                                <button
+                                    key={mode}
+                                    type="button"
+                                    aria-pressed={diningOption === mode}
+                                    onClick={() => setDiningOption(mode)}
+                                    className={`min-h-[34px] px-1.5 rounded-lg border text-[11.5px] flex items-center justify-center gap-1 cursor-pointer transition ${
+                                        diningOption === mode
+                                            ? 'bg-red-600 border-red-700 text-white font-bold shadow-2xs'
+                                            : 'bg-slate-50 border-slate-200 text-slate-700 font-semibold hover:bg-slate-100'
+                                    }`}
+                                >
+                                    {mode === 'FOR HERE' ? <UtensilsCrossed size={13} /> : mode === 'TO GO' ? <ShoppingBag size={13} /> : <Car size={13} />}
+                                    <span className="truncate">{tr(`mode_${mode === 'FOR HERE' ? 'for_here' : mode === 'TO GO' ? 'to_go' : 'drive_thru'}`)}</span>
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Guest / Car Input + Optional Drive-Thru Vehicle Tags */}
+                        <div className="flex items-center gap-1.5">
+                            <input
+                                value={customerName}
+                                onChange={e => setCustomerName(e.target.value.slice(0, 40))}
+                                placeholder={diningOption === 'DRIVE-THRU' ? tr('car_or_name_placeholder') : tr('name_placeholder')}
+                                className="flex-1 min-h-[36px] px-2.5 rounded-lg border border-slate-300 text-[12.5px] font-medium text-slate-900 placeholder:text-slate-400 bg-white focus:border-red-500 outline-none"
+                                aria-label={tr('name_placeholder')}
+                            />
+                            {cart.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={clearTicket}
+                                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 text-[11.5px] font-semibold text-slate-600 cursor-pointer shrink-0"
+                                >
+                                    {tr('clear')}
+                                </button>
+                            )}
+                        </div>
+
+                        {diningOption === 'DRIVE-THRU' && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                {VEHICLE_COLORS.map(c => (
+                                    <button key={c} type="button" aria-pressed={vehicleColor === c} onClick={() => setVehicleColor(vehicleColor === c ? '' : c)}
+                                        className={`min-h-[26px] px-2 rounded-md border text-[10.5px] font-semibold cursor-pointer ${vehicleColor === c ? 'bg-red-600 text-white border-red-600' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
+                                        {tr(`vehicle_colors.${c}`)}
+                                    </button>
+                                ))}
+                                {VEHICLE_TYPES.map(v => (
+                                    <button key={v} type="button" aria-pressed={vehicleType === v} onClick={() => setVehicleType(vehicleType === v ? '' : v)}
+                                        className={`min-h-[26px] px-2 rounded-md border text-[10.5px] font-semibold cursor-pointer ${vehicleType === v ? 'bg-red-600 text-white border-red-600' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
+                                        {tr(`vehicle_types.${v}`)}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
 
                     <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
                         {cart.length === 0 && <p className="py-10 text-center text-[14px] font-normal text-slate-400">{tr('empty_ticket')}</p>}
                         {plateGroups.map(group => {
                             const isTargetPlate = group.plate === currentPlate
+                            const sepGroups = groupLinesBySeparator(group.lines)
+                            const showSepHeaders = sepGroups.length > 1 || (isTargetPlate && currentSeparatorGroup > 1)
+                            const groupUnits = group.lines.reduce((s, l) => s + l.qty, 0)
                             return (
-                                <div key={group.plate} className="space-y-1">
+                                <div key={group.plate} className={`space-y-1.5 ${(plateCount > 1 || currentPlate > 1) ? 'p-1.5 rounded-xl bg-slate-50 border border-slate-200' : ''}`}>
                                     {(plateCount > 1 || currentPlate > 1) && (
                                         <button
                                             type="button"
-                                            onClick={() => setCurrentPlate(group.plate)}
-                                            className={`w-full px-2.5 py-1 rounded-lg text-[12px] font-semibold tracking-wide flex items-center justify-between cursor-pointer transition ${
-                                                isTargetPlate ? 'bg-red-600 text-white shadow-2xs' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                            onClick={() => {
+                                                setCurrentPlate(group.plate)
+                                                setCurrentSeparatorGroup(sepGroups[sepGroups.length - 1]?.separatorGroup || 1)
+                                            }}
+                                            className={`w-full px-2.5 py-1.5 rounded-lg text-[12px] font-bold tracking-wide flex items-center justify-between cursor-pointer transition ${
+                                                isTargetPlate ? 'bg-slate-900 text-white shadow-2xs' : 'bg-slate-200/80 text-slate-800 hover:bg-slate-200'
                                             }`}
                                         >
-                                            <span>{pWord} {group.plate}</span>
+                                            <span className="inline-flex items-center gap-1.5">
+                                                {diningOption === 'FOR HERE' ? <UtensilsCrossed size={12} /> : <ShoppingBag size={12} />}
+                                                <span>{pWord} {group.plate}</span>
+                                                <span className={`px-1.5 py-0.2 rounded text-[10.5px] font-bold tabular-nums ${isTargetPlate ? 'bg-white/20 text-white' : 'bg-white text-slate-700'}`}>
+                                                    {groupUnits}
+                                                </span>
+                                            </span>
                                             {isTargetPlate && <span className="text-[11px] font-medium opacity-95">{tr('active_plate_badge')}</span>}
                                         </button>
                                     )}
-                                    {group.lines.map(line => {
-                                        const sel = line.id === selectedLineId
-                                        const unmet = requiredStatusForLine(line).some(s => !s.satisfied)
-                                        const lineBevCounterpart = findCounterpartBeverageSize(line.name, bebidasItems)
-                                        const lineBevMeta = lineBevCounterpart ? classifyBeverageItem(line.name) : null
+                                    {sepGroups.map((sg, sgIdx) => {
+                                        const isTargetSep = isTargetPlate && sg.separatorGroup === currentSeparatorGroup
                                         return (
-                                            <div key={line.id} onClick={() => { setSelectedLineId(line.id); setCurrentPlate(line.plate || 1) }}
-                                                className={`rounded-xl border p-2 cursor-pointer transition ${sel ? 'border-blue-600 bg-blue-50/60 shadow-2xs ring-1 ring-blue-500/20' : unmet ? 'border-amber-400 bg-amber-50' : 'border-slate-200/80 hover:bg-slate-50'}`}>
-                                                <div className="flex items-center gap-2">
-                                                    <div className="flex items-center rounded-lg border border-slate-300 bg-white">
-                                                        <button type="button" aria-label={tr('qty_minus')} onClick={e => { e.stopPropagation(); changeQty(line.id, -1) }} className="h-8 w-8 flex items-center justify-center hover:bg-slate-100 text-slate-600"><Minus size={14} /></button>
-                                                        <span className="w-7 text-center text-[14px] font-semibold tabular-nums text-slate-900">{line.qty}</span>
-                                                        <button type="button" aria-label={tr('qty_plus')} onClick={e => { e.stopPropagation(); changeQty(line.id, 1) }} className="h-8 w-8 flex items-center justify-center hover:bg-slate-100 text-slate-600"><Plus size={14} /></button>
+                                            <div key={`${group.plate}-sep-${sg.separatorGroup}`} className="space-y-1">
+                                                {showSepHeaders && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { setCurrentPlate(group.plate); setCurrentSeparatorGroup(sg.separatorGroup) }}
+                                                        className={`w-full px-2 py-1 rounded-md border border-dashed text-[11px] font-bold tracking-wide flex items-center justify-between cursor-pointer transition ${
+                                                            isTargetSep
+                                                                ? 'border-red-500 bg-red-50 text-red-800'
+                                                                : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                                                        }`}
+                                                    >
+                                                        <span className="inline-flex items-center gap-1">
+                                                            <Scissors size={11} />
+                                                            <span>{tr('separator_badge', { n: sgIdx + 1 })}</span>
+                                                        </span>
+                                                        {isTargetSep && <span className="text-[10px] font-semibold">{tr('active_plate_badge')}</span>}
+                                                    </button>
+                                                )}
+                                                {sg.lines.map(line => {
+                                                    const sel = line.id === selectedLineId
+                                                    const unmet = requiredStatusForLine(line).some(s => !s.satisfied)
+                                                    const lineBevCounterpart = findCounterpartBeverageSize(line.name, bebidasItems)
+                                                    const lineBevMeta = lineBevCounterpart ? classifyBeverageItem(line.name) : null
+                                                    const lineBurritoCounterpart = findCounterpartBurritoMeatOnly(line.name, burritoItems)
+                                                    const lineIsMeatOnly = isMeatOnlyBurrito(line.name)
+                                                    return (
+                                                        <div key={line.id} onClick={() => { setSelectedLineId(line.id); setCurrentPlate(line.plate || 1); setCurrentSeparatorGroup(line.separatorGroup || 1); setModifierSheetOpen(true) }}
+                                                            className={`rounded-xl border p-2 cursor-pointer transition bg-white ${sel ? 'border-red-500 bg-red-50/40 shadow-2xs ring-1 ring-red-500/20' : unmet ? 'border-amber-400 bg-amber-50' : 'border-slate-200/90 hover:bg-slate-50'}`}>
+                                                <div className="flex items-center gap-1.5">
+                                                    <div className="flex items-center rounded-lg border border-slate-300 bg-white shrink-0">
+                                                        <button type="button" aria-label={tr('qty_minus')} onClick={e => { e.stopPropagation(); changeQty(line.id, -1) }} className="h-8 w-8 flex items-center justify-center hover:bg-slate-100 text-slate-700 cursor-pointer"><Minus size={14} /></button>
+                                                        <span className="w-6 text-center text-[14px] font-bold tabular-nums text-slate-900">{line.qty}</span>
+                                                        <button type="button" aria-label={tr('qty_plus')} onClick={e => { e.stopPropagation(); changeQty(line.id, 1) }} className="h-8 w-8 flex items-center justify-center hover:bg-slate-100 text-slate-700 cursor-pointer"><Plus size={14} /></button>
                                                     </div>
-                                                    <span className="flex-1 text-[14.5px] font-semibold text-slate-900 leading-tight">{line.name}</span>
-                                                    {lineBevCounterpart && lineBevCounterpart.inStock && lineBevMeta && (
+                                                    <span className="flex-1 text-[14px] font-semibold text-slate-900 leading-tight">{line.name}</span>
+                                                    {sel && lineBurritoCounterpart && lineBurritoCounterpart.inStock && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={e => { e.stopPropagation(); swapBurritoLineMeatOnly(line.id) }}
+                                                            title={!lineIsMeatOnly
+                                                                ? tr('swap_to_meat_only', { price: money(lineBurritoCounterpart.price) })
+                                                                : tr('swap_to_regular_burrito', { price: money(lineBurritoCounterpart.price) })}
+                                                            className="min-h-[28px] px-2 py-0.5 rounded-md border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold shrink-0 cursor-pointer transition"
+                                                        >
+                                                            {!lineIsMeatOnly ? tr('swap_meat_only_pill') : tr('swap_regular_pill')}
+                                                        </button>
+                                                    )}
+                                                    {sel && lineBevCounterpart && lineBevCounterpart.inStock && lineBevMeta && (
                                                         <button
                                                             type="button"
                                                             onClick={e => { e.stopPropagation(); swapBeverageLineSize(line.id) }}
                                                             title={lineBevMeta.size === 'MEDIUM'
                                                                 ? tr('bev_swap_to_large', { price: money(lineBevCounterpart.price) })
                                                                 : tr('bev_swap_to_medium', { price: money(lineBevCounterpart.price) })}
-                                                            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold shrink-0 cursor-pointer transition active:scale-[0.96] ${
-                                                                lineBevMeta.size === 'MEDIUM'
-                                                                    ? 'bg-blue-600 border-blue-700 text-white hover:bg-blue-700'
-                                                                    : 'bg-sky-100 border-sky-400 text-sky-950 hover:bg-sky-200'
-                                                            }`}
+                                                            className="min-h-[28px] px-2 py-0.5 rounded-md border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold shrink-0 cursor-pointer transition"
                                                         >
                                                             {lineBevMeta.size === 'MEDIUM' ? tr('bev_swap_short_l') : tr('bev_swap_short_m')}
                                                         </button>
                                                     )}
-                                                    <span className="text-[14.5px] font-semibold tabular-nums text-slate-900">{money(lineTotal(line))}</span>
+                                                    <span className="text-[14px] font-bold tabular-nums text-slate-900 shrink-0">{money(lineTotal(line))}</span>
                                                 </div>
                                                 {line.modifiers.length > 0 && (
-                                                    <div className="mt-1.5 pl-2 flex flex-wrap gap-1">
-                                                        {line.modifiers.map((m, i) => (
-                                                            <span
-                                                                key={`${m.name}-${i}`}
-                                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[12px] font-medium border ${
-                                                                    m.isAlert
-                                                                        ? 'bg-red-50 border-red-200 text-red-800'
-                                                                        : m.price > 0
-                                                                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                                                                            : m.kind === 'NOTE'
-                                                                                ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
-                                                                                : 'bg-white border-slate-200 text-slate-700'
-                                                                }`}
-                                                            >
-                                                                <span>{(m.count || 1) > 1 ? `${m.count}× ` : ''}{m.name}{m.price > 0 ? ` +${money(m.price * (m.count || 1))}` : ''}</span>
-                                                                <button
-                                                                    type="button"
-                                                                    aria-label={tr('remove_modifier')}
-                                                                    onClick={e => { e.stopPropagation(); removeModifierAtIndex(line.id, i) }}
-                                                                    className="ml-0.5 text-slate-400 hover:text-rose-600"
-                                                                >
-                                                                    <X size={12} />
-                                                                </button>
-                                                            </span>
-                                                        ))}
+                                                    <div className="mt-1.5 pl-4 border-l-2 border-slate-200 ml-2 flex flex-wrap gap-1">
+                                                        {line.modifiers
+                                                            .map((m, origIdx) => ({ m, origIdx }))
+                                                            .filter(({ m }) => filterModifiersForDisplay([m], removalsOnlyMode).length > 0)
+                                                            .map(({ m, origIdx }) => {
+                                                                const modTone = classifyTicketModTone(m)
+                                                                const toneCls =
+                                                                    modTone === 'NO'
+                                                                        ? 'bg-red-50 border-red-200 text-red-700 font-semibold'
+                                                                        : 'bg-slate-50 border-slate-200 text-slate-700 font-medium'
+                                                                return (
+                                                                    <span
+                                                                        key={`${m.name}-${origIdx}`}
+                                                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11.5px] border ${toneCls}`}
+                                                                    >
+                                                                        <span>{(m.count || 1) > 1 ? `${m.count}× ` : ''}{m.name}{m.price > 0 ? ` +${money(m.price * (m.count || 1))}` : ''}</span>
+                                                                        <button
+                                                                            type="button"
+                                                                            aria-label={tr('remove_modifier')}
+                                                                            onClick={e => { e.stopPropagation(); removeModifierAtIndex(line.id, origIdx) }}
+                                                                            className="ml-0.5 -mr-1 p-1 rounded opacity-70 hover:opacity-100 hover:bg-rose-100 hover:text-rose-700 cursor-pointer"
+                                                                        >
+                                                                            <X size={13} />
+                                                                        </button>
+                                                                    </span>
+                                                                )
+                                                            })}
                                                     </div>
                                                 )}
-                                                {unmet && <p className="mt-1 pl-2 text-[12px] font-semibold text-amber-700">{tr('needs_required')}</p>}
+                                                    {unmet && <p className="mt-1 pl-2 text-[12px] font-semibold text-amber-700">{tr('needs_required')}</p>}
+                                                </div>
+                                                    )
+                                                })}
                                             </div>
                                         )
                                     })}
+                                    {isTargetPlate && currentSeparatorGroup > (sepGroups[sepGroups.length - 1]?.separatorGroup || 1) && (
+                                        <div className="px-2 py-1 rounded-md border border-dashed border-red-500 bg-red-50 text-red-800 text-[11px] font-bold flex items-center justify-between">
+                                            <span className="inline-flex items-center gap-1">
+                                                <Scissors size={11} />
+                                                <span>{tr('separator_badge', { n: sepGroups.length + 1 })}</span>
+                                            </span>
+                                            <span className="text-[10px] font-semibold">{tr('active_plate_badge')}</span>
+                                        </div>
+                                    )}
                                 </div>
                             )
                         })}
-                    </div>
-
-                    {/* line actions */}
-                    <div className="grid grid-cols-4 gap-1.5 px-2 py-1.5 border-t border-slate-200 bg-slate-50/50">
-                        <button type="button" disabled={!selectedLine} onClick={repeatSelected} className="min-h-[44px] rounded-xl border border-slate-200 bg-white text-[12px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex flex-col items-center justify-center gap-0.5 cursor-pointer"><Copy size={14} />{tr('repeat')}</button>
-                        <button type="button" disabled={!selectedLine || diningOption === 'DRIVE-THRU'} onClick={toggleToGoFlag} className="min-h-[44px] rounded-xl border border-slate-200 bg-white text-[12px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex flex-col items-center justify-center gap-0.5 cursor-pointer"><ShoppingBag size={14} />{flagLabel}</button>
-                        <button type="button" disabled={!selectedLine} onClick={() => setNoteOpen(true)} className="min-h-[44px] rounded-xl border border-slate-200 bg-white text-[12px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex flex-col items-center justify-center gap-0.5 cursor-pointer"><StickyNote size={14} />{tr('note')}</button>
-                        <button type="button" disabled={!selectedLine} onClick={removeSelected} className="min-h-[44px] rounded-xl border border-rose-200 bg-rose-50 text-[12px] font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-40 flex flex-col items-center justify-center gap-0.5 cursor-pointer"><Trash2 size={14} />{tr('remove')}</button>
-                    </div>
-
-                    {/* discounts */}
-                    <div className="px-2 pb-1.5 flex flex-wrap items-center gap-1.5 bg-slate-50/50">
-                        {appliedDiscount ? (
-                            <div className="flex-1 flex items-center justify-between gap-2 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-1.5">
-                                <span className="text-[12.5px] font-semibold text-indigo-900">
-                                    <BadgePercent size={15} className="inline mr-1" />
-                                    {tr(`discount_${appliedDiscount.type.toLowerCase()}`)} {appliedDiscount.pct}% · {tr('approved_by', { name: appliedDiscount.approverName })}
-                                </span>
-                                <button type="button" onClick={onClearDiscount} className="h-8 w-8 rounded-lg bg-white border border-indigo-200 flex items-center justify-center" aria-label={tr('remove_discount')}><X size={15} /></button>
+                        {cart.length > 0 && currentPlate > (plateGroups[plateGroups.length - 1]?.plate || 1) && (
+                            <div className="p-1.5 rounded-xl bg-slate-50 border border-slate-300">
+                                <div className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[12px] font-bold tracking-wide flex items-center justify-between">
+                                    <span className="inline-flex items-center gap-1.5">
+                                        {diningOption === 'FOR HERE' ? <UtensilsCrossed size={12} /> : <ShoppingBag size={12} />}
+                                        <span>{pWord} {currentPlate}</span>
+                                    </span>
+                                    <span className="text-[11px] font-medium opacity-95">{tr('active_plate_badge')}</span>
+                                </div>
                             </div>
-                        ) : (
-                            <>
-                                <button type="button" disabled={cart.length === 0} onClick={() => setApproval({ kind: 'DISCOUNT', type: 'EMPLEADO', pct: DISCOUNT_PRESETS.EMPLEADO.defaultPct })} className="flex-1 min-h-[40px] rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-900 text-[12.5px] font-medium disabled:opacity-40 cursor-pointer">
-                                    {tr('discount_empleado')} {DISCOUNT_PRESETS.EMPLEADO.defaultPct}%
-                                </button>
-                                <button type="button" disabled={cart.length === 0} onClick={() => setApproval({ kind: 'DISCOUNT', type: 'POLICIA', pct: DISCOUNT_PRESETS.POLICIA.defaultPct })} className="flex-1 min-h-[40px] rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-900 text-[12.5px] font-medium disabled:opacity-40 cursor-pointer">
-                                    {tr('discount_policia')}
-                                </button>
-                            </>
                         )}
                     </div>
 
-                    {/* totals + 1-Tap Fast Cash / Quick Tender + Charge */}
-                    <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 space-y-1.5">
-                        <div className="flex justify-between text-[12.5px] font-medium text-slate-600 tabular-nums">
-                            <span>{tr('subtotal')} { money(totals.rawSubtotal) } · {tr('tax', { rate: taxRatePct })} { money(totals.tax) }</span>
-                            {totals.totalDiscount > 0 && <span className="text-emerald-700 font-semibold">−{money(totals.totalDiscount)}</span>}
+                    {/* Active Order Badges (only shown when actually active: RUSH / Discount / Rewards) */}
+                    {(isRush || appliedDiscount || loyaltyPhone.replace(/\D/g, '').length >= 10 || giftCardSplit.hasGiftCards) && (
+                        <div className="px-2.5 py-1.5 border-t border-slate-100 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
+                            {isRush && (
+                                <span className="px-2 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-bold inline-flex items-center gap-1">
+                                    <Flame size={11} /> {tr('rush_toggle_btn')}
+                                </span>
+                            )}
+                            {appliedDiscount && (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-900 text-[11px] font-semibold inline-flex items-center gap-1">
+                                    <BadgePercent size={12} />
+                                    {tr(`discount_${appliedDiscount.type.toLowerCase()}`)} {appliedDiscount.pct}%
+                                    <button type="button" onClick={onClearDiscount} aria-label={tr('remove_discount')} className="ml-0.5 hover:text-red-600 cursor-pointer"><X size={12} /></button>
+                                </span>
+                            )}
+                            {loyaltyPhone.replace(/\D/g, '').length >= 10 && (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-800 text-[11px] font-semibold inline-flex items-center gap-1">
+                                    <Phone size={11} /> {loyaltyPhone}
+                                </span>
+                            )}
+                            {giftCardSplit.hasGiftCards && (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-700 text-[10.5px] font-medium">
+                                    {tr('gift_card_no_discount_notice')}
+                                </span>
+                            )}
+                        </div>
+                    )}
+
+                    {/* SINGLE CALM 4-BUTTON LINE / ORDER ACTION BAR (replaces 6 noisy stacked rows — doubles receipt visibility!) */}
+                    <div className="relative grid grid-cols-4 gap-1.5 px-2.5 py-2 border-t border-slate-200 bg-white">
+                        <button type="button" disabled={!selectedLine} onClick={repeatSelected} className="min-h-[40px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[12px] font-semibold text-slate-700 disabled:opacity-35 inline-flex items-center justify-center gap-1 cursor-pointer">
+                            <Copy size={13} /><span>{tr('repeat')}</span>
+                        </button>
+                        <button type="button" disabled={!selectedLine} onClick={() => setNoteOpen(true)} className="min-h-[40px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[12px] font-semibold text-slate-700 disabled:opacity-35 inline-flex items-center justify-center gap-1 cursor-pointer">
+                            <StickyNote size={13} /><span>{tr('note')}</span>
+                        </button>
+                        <button type="button" disabled={!selectedLine} onClick={removeSelected} className="min-h-[40px] rounded-lg border border-slate-200 bg-white hover:bg-red-50 text-[12px] font-semibold text-red-700 disabled:opacity-35 inline-flex items-center justify-center gap-1 cursor-pointer">
+                            <Trash2 size={13} /><span>{tr('remove')}</span>
+                        </button>
+                        <button
+                            type="button"
+                            aria-expanded={orderOptionsOpen}
+                            onClick={() => setOrderOptionsOpen(o => !o)}
+                            className={`min-h-[40px] rounded-lg border text-[12px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition ${
+                                orderOptionsOpen
+                                    ? 'bg-slate-900 border-slate-900 text-white'
+                                    : 'border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800'
+                            }`}
+                        >
+                            <MoreHorizontal size={14} /><span>{tr('order_options_btn')}</span>
+                        </button>
+
+                        {/* Clean Order Extras Popover (Special Request, Gift Card, Discounts, Rewards, RUSH, Hold, Separate Bag, Void/PIN) */}
+                        {orderOptionsOpen && (
+                            <div
+                                className="absolute bottom-full left-2.5 right-2.5 mb-2 z-[65] bg-white rounded-2xl border border-slate-200 shadow-2xl p-3 space-y-2.5"
+                                role="dialog"
+                                aria-label={tr('order_options_title')}
+                            >
+                                <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                                    <span className="text-[11.5px] font-bold uppercase tracking-wide text-slate-500">{tr('order_options_title')}</span>
+                                    <button type="button" onClick={() => setOrderOptionsOpen(false)} className="h-7 w-7 rounded-lg hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer"><X size={15} /></button>
+                                </div>
+
+                                {onLoyaltyPhoneChange && (
+                                    <div className="flex items-center gap-2 px-2.5 h-10 rounded-xl border border-slate-200 bg-slate-50">
+                                        <Phone size={13} className="text-slate-500 shrink-0" />
+                                        <input
+                                            type="tel"
+                                            inputMode="tel"
+                                            value={loyaltyPhone}
+                                            onChange={e => onLoyaltyPhoneChange(e.target.value.replace(/[^\d-]/g, '').slice(0, 14))}
+                                            placeholder={tr('loyalty_early_placeholder')}
+                                            className="flex-1 min-w-0 bg-transparent text-[12px] font-medium text-slate-900 placeholder:text-slate-400 outline-none"
+                                        />
+                                    </div>
+                                )}
+
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => { setOrderOptionsOpen(false); setSpecialReqError(''); setSpecialReqOpen(true) }}
+                                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                        <DollarSign size={13} className="text-slate-500 shrink-0" />
+                                        <span className="truncate">{tr('special_req_btn')}</span>
+                                    </button>
+
+                                    {onOpenGiftCardModal && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { setOrderOptionsOpen(false); onOpenGiftCardModal() }}
+                                            className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                            <Gift size={13} className="text-slate-500 shrink-0" />
+                                            <span className="truncate">{tr('gift_card_btn')}</span>
+                                        </button>
+                                    )}
+
+                                    <button
+                                        type="button"
+                                        disabled={cart.length === 0 || cartOnlyGiftCards}
+                                        onClick={() => { setOrderOptionsOpen(false); setApproval({ kind: 'DISCOUNT', type: 'EMPLEADO', pct: DISCOUNT_PRESETS.EMPLEADO.defaultPct }) }}
+                                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                                    >
+                                        <BadgePercent size={13} className="text-slate-500 shrink-0" />
+                                        <span className="truncate">{tr('discount_empleado')} {DISCOUNT_PRESETS.EMPLEADO.defaultPct}%</span>
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        disabled={cart.length === 0 || cartOnlyGiftCards}
+                                        onClick={() => { setOrderOptionsOpen(false); setApproval({ kind: 'DISCOUNT', type: 'POLICIA', pct: DISCOUNT_PRESETS.POLICIA.defaultPct }) }}
+                                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                                    >
+                                        <BadgePercent size={13} className="text-slate-500 shrink-0" />
+                                        <span className="truncate">{tr('discount_policia')}</span>
+                                    </button>
+
+                                    {onToggleRush && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { onToggleRush(); setOrderOptionsOpen(false) }}
+                                            className={`min-h-[40px] px-2.5 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${isRush ? 'bg-red-600 border-red-600 text-white' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800'}`}
+                                        >
+                                            <Flame size={13} className="shrink-0" />
+                                            <span className="truncate">{tr('rush_toggle_btn')}</span>
+                                        </button>
+                                    )}
+
+                                    {onHoldOrder && (
+                                        <button
+                                            type="button"
+                                            disabled={cart.length === 0 || chargeBusy}
+                                            onClick={() => {
+                                                setOrderOptionsOpen(false)
+                                                if (unmetRequired) { setFlash({ tone: 'error', text: tr('cannot_charge_required') }); return }
+                                                onHoldOrder()
+                                            }}
+                                            className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                                        >
+                                            <PauseCircle size={13} className="text-slate-500 shrink-0" />
+                                            <span className="truncate">{tr('hold_order_btn')}</span>
+                                        </button>
+                                    )}
+
+                                    {onOpenSplitPayment && (
+                                        <button
+                                            type="button"
+                                            disabled={cart.length === 0 || chargeBusy}
+                                            onClick={() => {
+                                                setOrderOptionsOpen(false)
+                                                if (unmetRequired) { setFlash({ tone: 'error', text: tr('cannot_charge_required') }); return }
+                                                onOpenSplitPayment()
+                                            }}
+                                            className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                                        >
+                                            <Layers size={13} className="text-slate-500 shrink-0" />
+                                            <span className="truncate">{tr('fast_split')}</span>
+                                        </button>
+                                    )}
+
+                                    {ebtStoreEnabled && (
+                                        <button
+                                            type="button"
+                                            disabled={cart.length === 0 || chargeBusy || !ebtEligibility.allowed || giftCardSplit.hasGiftCards}
+                                            onClick={() => { setOrderOptionsOpen(false); triggerQuickTender('EBT_FOOD') }}
+                                            className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                                        >
+                                            <Landmark size={13} className="text-slate-500 shrink-0" />
+                                            <span className="truncate">{tr('fast_ebt')}</span>
+                                        </button>
+                                    )}
+
+                                    {selectedLine && diningOption !== 'DRIVE-THRU' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { toggleToGoFlag(); setOrderOptionsOpen(false) }}
+                                            className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                            <ShoppingBag size={13} className="text-slate-500 shrink-0" />
+                                            <span className="truncate">{flagLabel}</span>
+                                        </button>
+                                    )}
+
+                                    {canVoidLastOrder && onVoidLastOrder && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { setOrderOptionsOpen(false); setApproval({ kind: 'VOID', isWaste: true }) }}
+                                            className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-red-50 text-red-700 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                            <Ban size={13} className="shrink-0" />
+                                            <span className="truncate">{tr('void_last_order')}</span>
+                                        </button>
+                                    )}
+
+                                    <button
+                                        type="button"
+                                        onClick={() => { setOrderOptionsOpen(false); setPinSetupOpen(true) }}
+                                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                        <KeyRound size={13} className="text-slate-500 shrink-0" />
+                                        <span className="truncate">{tr('my_pin')}</span>
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* CLEAN TOTAL + CALM 3-BUTTON PAYMENT DOCK (Enviar | Efectivo | Cobrar Red — ZERO RAINBOW!) */}
+                    <div className="px-3 py-2.5 border-t border-slate-200 bg-slate-50 space-y-2">
+                        {bulkPrepPolicy.requiresBulkSizeAlarm && (
+                            <div className="px-2.5 py-1.5 rounded-lg border border-purple-300 bg-purple-50 text-purple-950 text-[11.5px] font-bold leading-snug flex items-start gap-1.5">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-purple-700" />
+                                <span>{language === 'es' ? bulkPrepPolicy.warningEs : bulkPrepPolicy.warningEn}</span>
+                            </div>
+                        )}
+                        <div className="flex justify-between text-[12px] font-medium text-slate-500 tabular-nums">
+                            <span>{tr('subtotal')} {money(totals.rawSubtotal)} · {tr('tax', { rate: taxRatePct })} {money(totals.tax)}</span>
+                            {totals.totalDiscount > 0 && <span className="text-slate-900 font-bold">−{money(totals.totalDiscount)}</span>}
                         </div>
                         <div className="flex justify-between items-baseline">
-                            <span className="text-[20px] font-bold text-slate-900 leading-none">{tr('total')}</span>
-                            <span className="text-[28px] font-bold tabular-nums text-red-600 leading-none">{money(totals.total)}</span>
+                            <span className="text-[18px] font-bold text-slate-900 leading-none">{tr('total')}</span>
+                            <span className="text-[28px] font-extrabold tabular-nums text-slate-950 leading-none">{money(totals.total)}</span>
                         </div>
 
-                        {/* 1-Tap Fast Cash & Quick Tender Strip (Toast Quick Order / Square Fast Cash standard) */}
-                        {cart.length > 0 && !unmetRequired && (
-                            <div className="grid grid-cols-5 gap-1 pt-0.5">
-                                <button
-                                    type="button"
-                                    disabled={chargeBusy}
-                                    onClick={() => triggerQuickTender('CASH', totals.total)}
-                                    className="min-h-[42px] rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 text-[11px] font-semibold flex flex-col items-center justify-center leading-tight cursor-pointer"
-                                >
-                                    <span className="flex items-center gap-0.5"><Banknote size={12} /> {tr('fast_exact')}</span>
-                                    <span className="tabular-nums text-[12px] font-medium">{money(totals.total)}</span>
-                                </button>
-                                {cashDenominations.slice(0, 2).map(bill => (
-                                    <button
-                                        key={bill}
-                                        type="button"
-                                        disabled={chargeBusy}
-                                        onClick={() => triggerQuickTender('CASH', bill)}
-                                        className="min-h-[42px] rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 text-[12px] font-semibold flex flex-col items-center justify-center leading-tight cursor-pointer"
-                                    >
-                                        <span className="text-[10px] font-medium text-emerald-700">CASH</span>
-                                        <span className="tabular-nums text-[13px]">${bill}</span>
-                                    </button>
-                                ))}
-                                <button
-                                    type="button"
-                                    disabled={chargeBusy}
-                                    onClick={() => triggerQuickTender('CARD')}
-                                    className="min-h-[42px] rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-950 text-[11px] font-semibold flex flex-col items-center justify-center leading-tight cursor-pointer"
-                                >
-                                    <CreditCard size={13} />
-                                    <span>{tr('fast_card')}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={chargeBusy}
-                                    onClick={() => triggerQuickTender('EBT_FOOD')}
-                                    className="min-h-[42px] rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-950 text-[11px] font-semibold flex flex-col items-center justify-center leading-tight cursor-pointer"
-                                >
-                                    <Landmark size={13} />
-                                    <span>{tr('fast_ebt')}</span>
-                                </button>
-                            </div>
-                        )}
-
-                        <div className="grid grid-cols-[1fr_1fr_2.4fr] gap-1.5 pt-0.5">
-                            <button type="button" onClick={clearTicket} disabled={cart.length === 0} className="min-h-[52px] rounded-xl border border-slate-300 bg-white text-[12.5px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer">{tr('clear')}</button>
+                        <div className="grid grid-cols-[0.85fr_1fr_1.55fr] gap-2 pt-0.5">
                             <button
                                 type="button"
+                                disabled={cart.length === 0 || chargeBusy}
                                 onClick={() => {
                                     if (unmetRequired) { setFlash({ tone: 'error', text: tr('cannot_charge_required') }); return }
-                                    if (onOpenSplitPayment) onOpenSplitPayment()
-                                    else onCharge()
+                                    if (diningOption === 'DRIVE-THRU' && onSendDriveThruToWindow) {
+                                        onSendDriveThruToWindow()
+                                    } else if (onSendToKitchen) {
+                                        onSendToKitchen()
+                                    } else if (onHoldOrder) {
+                                        onHoldOrder()
+                                    } else {
+                                        onCharge()
+                                    }
                                 }}
-                                disabled={cart.length === 0 || chargeBusy}
-                                className="min-h-[52px] rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-[12px] font-semibold text-indigo-950 disabled:opacity-40 cursor-pointer flex flex-col items-center justify-center leading-tight"
+                                className="min-h-[54px] px-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[13px] font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer transition"
                             >
-                                <span>{tr('fast_split')}</span>
-                                <span className="text-[10px] font-normal text-indigo-700">Multi-Método</span>
+                                <Send size={14} className="text-slate-600" />
+                                <span>{tr('dock_send')}</span>
                             </button>
+
+                            <button
+                                type="button"
+                                disabled={cart.length === 0 || chargeBusy}
+                                onClick={() => triggerQuickTender('CASH', totals.total)}
+                                className="min-h-[54px] px-2 rounded-xl border border-slate-900 bg-slate-900 hover:bg-slate-800 text-white text-[13px] font-bold flex flex-col items-center justify-center leading-tight disabled:bg-slate-300 disabled:border-slate-300 cursor-pointer transition"
+                            >
+                                <span>{tr('cash_exact_short')}</span>
+                                <span className="tabular-nums text-[12px] font-semibold opacity-90">{money(totals.total)}</span>
+                            </button>
+
                             <button
                                 type="button"
                                 onClick={() => {
@@ -1199,31 +1920,55 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                     onCharge()
                                 }}
                                 disabled={cart.length === 0 || chargeBusy}
-                                className={`min-h-[52px] rounded-xl text-[16.5px] font-bold text-white shadow-sm disabled:bg-slate-300 cursor-pointer ${unmetRequired ? 'bg-amber-500' : 'bg-emerald-600 hover:bg-emerald-700'}`}
+                                className={`min-h-[54px] px-3 rounded-xl text-[15px] font-extrabold text-white shadow-xs disabled:bg-slate-300 cursor-pointer transition flex items-center justify-center leading-tight ${unmetRequired ? 'bg-amber-600 hover:bg-amber-700' : 'bg-[#DC2626] hover:bg-red-700'}`}
                             >
-                                {unmetRequired ? tr('complete_required') : tr('charge', { total: money(totals.total) })}
+                                {unmetRequired ? tr('complete_required') : tr('dock_pay', { total: money(totals.total) })}
                             </button>
                         </div>
                     </div>
                 </section>
 
-                {/* ---- ZONE 2: 2-COLUMN ZERO-SCROLL CATEGORY RAIL ---- */}
+                {/* ---- COLUMN 2 (~17%): TOAST COLOR-CODED CATEGORY RAIL ---- */}
                 <nav className="min-h-0 overflow-y-auto bg-slate-100 border-r border-slate-200 p-1.5 flex flex-col gap-1.5" aria-label={tr('categories')}>
+                    {/* Menu Group Quick Tabs (In Store / Drinks / Breakfast / Fiesta Trays) */}
+                    <div className="grid grid-cols-2 gap-1 bg-white p-1 rounded-xl border border-slate-200 shrink-0">
+                        {[
+                            { key: 'instore', label: tr('menu_tab_instore'), target: lastFoodTab, active: activeTab !== 'bebidas' && activeTab !== 'desayunos' && activeTab !== 'catering' && activeTab !== 'quick' },
+                            { key: 'drinks', label: tr('menu_tab_drinks'), target: 'bebidas' as const, active: activeTab === 'bebidas' },
+                            { key: 'breakfast', label: tr('menu_tab_breakfast'), target: 'desayunos' as const, active: activeTab === 'desayunos' },
+                            { key: 'fiesta', label: tr('menu_tab_fiesta'), target: 'catering' as const, active: activeTab === 'catering' },
+                        ].map(tab => (
+                            <button
+                                key={tab.key}
+                                type="button"
+                                onClick={() => { setActiveTab(tab.target); setShowMore(false); setSearchQuery(''); setModifierSheetOpen(false) }}
+                                className={`min-h-[34px] px-1.5 rounded-lg text-[11.5px] font-bold transition cursor-pointer truncate ${
+                                    tab.active && !searchQuery
+                                        ? 'bg-red-600 text-white shadow-2xs'
+                                        : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                }`}
+                            >
+                                {tab.label}
+                            </button>
+                        ))}
+                    </div>
+
                     <button
                         type="button"
                         aria-pressed={activeTab === 'quick'}
-                        onClick={() => { setActiveTab('quick'); setSearchQuery('') }}
-                        className={`w-full min-h-[44px] rounded-xl px-2.5 text-left text-[13px] flex items-center justify-center gap-1.5 border transition cursor-pointer ${
+                        onClick={() => { setActiveTab('quick'); setSearchQuery(''); setModifierSheetOpen(false) }}
+                        className={`w-full min-h-[38px] shrink-0 rounded-lg px-2.5 text-left text-[12px] flex items-center justify-center gap-1.5 border transition cursor-pointer ${
                             activeTab === 'quick' && !searchQuery
-                                ? 'bg-slate-900 border-slate-900 text-white font-semibold shadow-xs'
-                                : 'bg-white border-slate-200 text-slate-700 font-medium hover:bg-slate-50'
+                                ? 'bg-slate-900 border-slate-900 text-white font-bold'
+                                : 'bg-white border-slate-200 text-slate-700 font-semibold hover:bg-slate-50'
                         }`}
                     >
-                        <Zap size={14} className={activeTab === 'quick' && !searchQuery ? 'text-amber-400' : 'text-amber-500'} />
-                        <span>{tr('tab_quick')} (8×7)</span>
+                        <Zap size={13} className="shrink-0" />
+                        <span className="truncate">{tr('tab_quick')} ({PROTEIN_ORDER.length}×{MATRIX_COLUMNS.length})</span>
                     </button>
 
-                    <div className="grid grid-cols-2 gap-1.5 flex-1 content-start">
+                    {/* Calm Monochrome Zero-Scroll In-Store Food Categories (active = Tacos Gavilan Red, zero rainbow stripes) */}
+                    <div className="flex flex-col gap-1 flex-1 content-start">
                         {visibleFamilies.map(f => {
                             const isActive = activeTab === f.key && !searchQuery
                             return (
@@ -1231,66 +1976,100 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                     key={f.key}
                                     type="button"
                                     aria-pressed={isActive}
-                                    onClick={() => { setActiveTab(f.key); setShowMore(false); setSearchQuery('') }}
-                                    className={`min-h-[48px] rounded-xl px-2 py-1.5 text-left text-[12.5px] flex items-center gap-1.5 border transition cursor-pointer ${
+                                    onClick={() => { setActiveTab(f.key); setLastFoodTab(f.key); setBurritoMeatFilter('REGULAR'); setShowMore(false); setSearchQuery(''); setModifierSheetOpen(false) }}
+                                    className={`w-full min-h-[38px] rounded-lg px-3 py-1 text-left text-[13px] flex items-center justify-between gap-1.5 border transition cursor-pointer ${
                                         isActive
-                                            ? 'bg-slate-900 border-slate-900 text-white font-semibold shadow-xs'
-                                            : 'bg-white border-slate-200 text-slate-700 font-medium hover:border-slate-300 hover:bg-slate-50'
+                                            ? 'bg-red-600 border-red-600 text-white font-bold shadow-2xs'
+                                            : 'bg-white border-slate-200 text-slate-800 font-medium hover:border-slate-300 hover:bg-slate-50'
                                     }`}
                                 >
-                                    <span className={`h-6 w-1.5 rounded-full shrink-0 ${f.accent}`} aria-hidden />
-                                    <span className="leading-snug line-clamp-2">{tr(`families.${f.labelKey}`)}</span>
+                                    <span className="leading-snug truncate">{tr(`families.${f.labelKey}`)}</span>
                                 </button>
                             )
                         })}
                     </div>
                 </nav>
 
-                {/* ---- ZONE 3: ITEMS + CONVERSATIONAL MODIFIERS ---- */}
-                <section className="min-h-0 flex flex-col bg-slate-50/60">
-                    {/* Quantity Multiplier Bar + Custom Qty + Separate Plate/Bag */}
-                    <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-white border-b border-slate-200">
-                        <span className="text-[11.5px] font-medium uppercase tracking-wide text-slate-500 mr-0.5">{tr('qty_label')}</span>
-                        {QTY_PRESETS.map(q => (
-                            <button key={q} type="button" aria-pressed={pendingQty === q} onClick={() => setPendingQty(pendingQty === q ? null : q)}
-                                className={`min-h-[40px] min-w-[42px] px-2 rounded-xl border text-[14px] tabular-nums cursor-pointer transition ${pendingQty === q ? 'bg-blue-600 border-blue-700 text-white font-semibold shadow-xs' : 'bg-white border-slate-200 text-slate-700 font-medium hover:bg-slate-50'}`}>
-                                ×{q}
-                            </button>
-                        ))}
-                        {pendingQty && !QTY_PRESETS.includes(pendingQty) && (
+                {/* ---- COLUMN 3 (~53%): TOAST FLAT COLOR-CODED ITEM TILES + SLIDE-OVER MODIFIER SHEET ---- */}
+                <section className="relative min-h-0 flex flex-col bg-slate-50/70 overflow-hidden">
+                    {/* Single-Row Calm Search + Qty + Separate Bag Bar (never wraps onto 2 rows) */}
+                    <div className="flex items-center gap-1.5 px-3 py-2 bg-white border-b border-slate-200 shrink-0">
+                        <div className="relative flex-1 max-w-[240px]">
+                            <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                            <input
+                                value={searchQuery}
+                                onChange={e => setSearchQuery(e.target.value)}
+                                placeholder={tr('search_placeholder')}
+                                className="w-full h-9 pl-8 pr-7 rounded-lg border border-slate-200 text-[12.5px] font-medium text-slate-900 placeholder:text-slate-400 bg-slate-50 focus:bg-white focus:border-slate-400 outline-none"
+                                aria-label={tr('search_placeholder')}
+                            />
+                            {searchQuery && (
+                                <button
+                                    type="button"
+                                    onClick={() => setSearchQuery('')}
+                                    aria-label={tr('clear_search')}
+                                    className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded-md bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                                >
+                                    <X size={13} />
+                                </button>
+                            )}
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                            {[2, 3, 4, 5].map(q => (
+                                <button key={q} type="button" aria-pressed={pendingQty === q} onClick={() => setPendingQty(pendingQty === q ? null : q)}
+                                    className={`h-9 min-w-[36px] px-2 rounded-lg border text-[12.5px] tabular-nums cursor-pointer transition ${pendingQty === q ? 'bg-slate-900 border-slate-900 text-white font-bold' : 'bg-white border-slate-200 text-slate-700 font-semibold hover:bg-slate-50'}`}>
+                                    ×{q}
+                                </button>
+                            ))}
+                            {pendingQty && ![2, 3, 4, 5].includes(pendingQty) && (
+                                <button
+                                    type="button"
+                                    onClick={() => setPendingQty(null)}
+                                    className="h-9 px-2.5 rounded-lg bg-slate-900 text-white text-[12.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                    <span>×{pendingQty}</span>
+                                    <X size={12} />
+                                </button>
+                            )}
                             <button
                                 type="button"
-                                onClick={() => setPendingQty(null)}
-                                className="min-h-[40px] px-3 rounded-xl border bg-blue-600 border-blue-700 text-white text-[14px] font-semibold"
+                                onClick={() => { setCustomQtyDraft(pendingQty ? String(pendingQty) : ''); setCustomQtyOpen(true) }}
+                                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
-                                ×{pendingQty} ✕
+                                <Hash size={12} /><span>{tr('custom_qty')}</span>
                             </button>
-                        )}
-                        <button
-                            type="button"
-                            onClick={() => { setCustomQtyDraft(pendingQty ? String(pendingQty) : ''); setCustomQtyOpen(true) }}
-                            className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[12.5px] font-medium flex items-center gap-1 cursor-pointer"
-                        >
-                            <Hash size={13} /> {tr('custom_qty')}
-                        </button>
+                        </div>
 
-                        <button type="button" onClick={separatePlate} disabled={cart.length === 0}
-                            className="ml-auto min-h-[42px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-900 text-[13px] font-semibold flex items-center gap-2 disabled:opacity-40 cursor-pointer">
-                            <Scissors size={15} /> {tr('separate_plate', { word: pWord })}
-                            <span className="px-2 py-0.5 rounded-lg bg-red-600 text-white text-[11.5px] font-semibold">{currentPlate}</span>
-                        </button>
+                        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+                            {catalogState === 'cache' && <span className="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-bold">{tr('catalog_offline')}</span>}
+                            <button type="button" onClick={separateSubGroup} disabled={cart.length === 0}
+                                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold flex items-center gap-1.5 disabled:opacity-35 cursor-pointer">
+                                <Scissors size={13} className="text-slate-600" />
+                                <span>{tr('separate_group')}</span>
+                                {currentSeparatorGroup > 1 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10.5px] font-bold">{currentSeparatorGroup}</span>
+                                )}
+                            </button>
+                            <button type="button" onClick={separatePlate} disabled={cart.length === 0}
+                                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold flex items-center gap-1.5 disabled:opacity-35 cursor-pointer">
+                                {diningOption === 'FOR HERE' ? <UtensilsCrossed size={13} className="text-slate-600" /> : <ShoppingBag size={13} className="text-slate-600" />}
+                                <span>{diningOption === 'FOR HERE' ? tr('separate_plate', { word: pWord }) : tr('new_bag', { word: pWord })}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10.5px] font-bold">{currentPlate}</span>
+                            </button>
+                        </div>
                     </div>
 
-                    {/* Main Item Grid / Search Results / Quick Matrix */}
-                    <div className="flex-1 min-h-0 overflow-y-auto p-3">
+                    {/* Main Flat Color-Coded Item Grid / Search Results / Quick Matrix */}
+                    <div ref={menuGridScrollRef} className="flex-1 min-h-0 overflow-y-auto p-3">
                         {catalogState === 'loading' && (
-                            <div className="flex items-center gap-2 text-slate-500 text-[14px] font-medium"><RefreshCw size={16} className="animate-spin" /> {tr('loading_catalog')}</div>
+                            <SurpriseLoader size="md" message={tr('loading_catalog')} />
                         )}
                         {catalogState === 'error' && (
                             <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900">
                                 <p className="font-semibold">{tr('catalog_error')}</p>
                                 <p className="text-sm mt-1">{catalogError}</p>
-                                <button type="button" onClick={loadCatalog} className="mt-3 min-h-[44px] px-4 rounded-xl bg-rose-600 text-white font-semibold">{tr('retry')}</button>
+                                <button type="button" onClick={loadCatalog} className="mt-3 min-h-[44px] px-4 rounded-xl bg-rose-600 text-white font-semibold cursor-pointer">{tr('retry')}</button>
                             </div>
                         )}
                         {(catalogState === 'live' || catalogState === 'cache') && (
@@ -1313,10 +2092,31 @@ export default function CashierRegister(props: CashierRegisterProps) {
                         )}
                     </div>
 
-                    {/* Semantic Conversational Modifier Tray */}
-                    <div className="max-h-[44%] overflow-y-auto border-t-2 border-slate-200 bg-white px-3 py-2.5 shadow-inner" aria-label={tr('modifiers')}>
-                        {renderModifierPanel()}
-                    </div>
+                    {/* ===== TOAST INSTANT SLIDE-OVER MODIFIER SHEET (with Top Pre-Modifier Ribbon & Green DONE Button) ===== */}
+                    {modifierSheetOpen && selectedLine && (
+                        <div
+                            className="absolute inset-0 z-30 bg-white flex flex-col shadow-2xl border-l border-slate-200"
+                            role="region"
+                            aria-label={tr('modifiers')}
+                        >
+                            <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                                {renderModifierPanel()}
+                            </div>
+                            <div className="shrink-0 px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                                <span className="text-[12px] font-semibold text-slate-600 truncate">
+                                    {selectedLine.qty}× {selectedLine.name} · {money(lineTotal(selectedLine))}
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setModifierSheetOpen(false)}
+                                    className="min-h-[44px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[14px] font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer"
+                                >
+                                    <Check size={17} />
+                                    <span>{tr('mod_sheet_done')}</span>
+                                </button>
+                            </div>
+                        </div>
+                    )}
                 </section>
             </div>
 
@@ -1346,6 +2146,18 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                 onClick={() => {
                                     const n = Math.max(1, Math.min(200, Number(customQtyDraft) || 1))
                                     if (selectedLine) {
+                                        if (
+                                            selectedLine.guid.startsWith('special-req-') &&
+                                            !canOpenPriceWithoutPin &&
+                                            selectedLine.unitPrice * n > SPECIAL_REQUEST_PIN_THRESHOLD_USD
+                                        ) {
+                                            setFlash({
+                                                tone: 'error',
+                                                text: tr('special_req_qty_pin_err', { cap: `$${SPECIAL_REQUEST_PIN_THRESHOLD_USD.toFixed(2)}` }),
+                                            })
+                                            setCustomQtyOpen(false)
+                                            return
+                                        }
                                         updateLine(selectedLine.id, l => ({ ...l, qty: n }))
                                     } else {
                                         setPendingQty(n)
@@ -1361,6 +2173,105 @@ export default function CashierRegister(props: CashierRegisterProps) {
                 </div>
             )}
 
+            {/* ===== SPECIAL REQUEST (OPEN PRICE ENTRY) MODAL ===== */}
+            {specialReqOpen && (
+                <div className="fixed inset-0 z-[82] bg-slate-900/45 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+                    <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-5 space-y-3.5 shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
+                            <div className="flex items-center gap-2">
+                                <span className="p-1.5 rounded-lg bg-red-50 border border-red-200 text-red-600"><DollarSign size={16} /></span>
+                                <div>
+                                    <p className="text-sm font-bold text-slate-900">{tr('special_req_modal_title')}</p>
+                                    <p className="text-[11px] text-slate-500">{tr('special_req_modal_sub', { cap: `$${SPECIAL_REQUEST_PIN_THRESHOLD_USD.toFixed(2)}` })}</p>
+                                </div>
+                            </div>
+                            <button type="button" onClick={() => setSpecialReqOpen(false)} className="h-8 w-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-50 cursor-pointer"><X size={15} /></button>
+                        </div>
+
+                        <div className="space-y-2.5">
+                            <div>
+                                <label className="block text-xs font-semibold text-slate-700 mb-1">{tr('special_req_desc_label')}</label>
+                                <input
+                                    type="text"
+                                    value={specialReqName}
+                                    onChange={e => setSpecialReqName(e.target.value)}
+                                    placeholder={tr('special_req_desc_placeholder')}
+                                    className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900"
+                                />
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                                <div className="col-span-2">
+                                    <label className="block text-xs font-semibold text-slate-700 mb-1">{tr('special_req_price_label')}</label>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        max="500"
+                                        value={specialReqPrice}
+                                        onChange={e => setSpecialReqPrice(e.target.value)}
+                                        placeholder="0.00"
+                                        className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums text-slate-900"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-semibold text-slate-700 mb-1">{isEs ? 'Cantidad' : 'Qty'}</label>
+                                    <input
+                                        type="number"
+                                        step="1"
+                                        min="1"
+                                        max="50"
+                                        value={specialReqQty}
+                                        onChange={e => setSpecialReqQty(e.target.value.replace(/\D/g, '').slice(0, 2) || '1')}
+                                        className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums text-slate-900"
+                                    />
+                                </div>
+                            </div>
+                            {Number(specialReqPrice) > 0 && (
+                                <div className="flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-700">
+                                    <span>{isEs ? 'Total línea:' : 'Line total:'}</span>
+                                    <span className="font-bold tabular-nums">
+                                        {money(Number(specialReqPrice) * Math.max(1, Math.floor(Number(specialReqQty) || 1)))}
+                                    </span>
+                                </div>
+                            )}
+                            {Number(specialReqPrice) * Math.max(1, Math.floor(Number(specialReqQty) || 1)) > SPECIAL_REQUEST_PIN_THRESHOLD_USD && !canOpenPriceWithoutPin && (
+                                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-1.5">
+                                    <label className="block text-xs font-bold text-amber-950 flex items-center gap-1">
+                                        <KeyRound size={13} className="text-red-600" />
+                                        {tr('special_req_pin_needed', { cap: `$${SPECIAL_REQUEST_PIN_THRESHOLD_USD.toFixed(2)}` })}
+                                    </label>
+                                    <input
+                                        type="password"
+                                        inputMode="numeric"
+                                        value={specialReqPin}
+                                        onChange={e => setSpecialReqPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                                        placeholder="••••"
+                                        className="w-full h-9 px-3 rounded-lg border border-amber-300 bg-white text-sm tracking-widest text-slate-900"
+                                    />
+                                </div>
+                            )}
+                            {specialReqError && (
+                                <p className="text-xs font-semibold text-rose-700">{specialReqError}</p>
+                            )}
+                        </div>
+
+                        <div className="flex gap-2 pt-1">
+                            <button type="button" onClick={() => setSpecialReqOpen(false)} className="flex-1 h-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+                                {tr('cancel')}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={specialReqBusy}
+                                onClick={() => void handleSubmitSpecialRequest()}
+                                className="flex-1 h-10 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                                {specialReqBusy ? tr('verifying') : tr('special_req_add_btn')}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* ===== FREE NOTE MODAL ===== */}
             {noteOpen && (
                 <div className="fixed inset-0 z-[80] bg-slate-900/40 flex items-center justify-center p-4" role="dialog" aria-modal="true">
@@ -1370,7 +2281,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             className="w-full min-h-[56px] px-3 rounded-xl border-2 border-slate-300 text-[17px] font-bold" placeholder={tr('note_placeholder')} />
                         <div className="flex justify-end gap-2">
                             <button type="button" onClick={() => { setNoteOpen(false); setNoteText('') }} className="min-h-[52px] px-5 rounded-xl border-2 border-slate-200 font-black">{tr('cancel')}</button>
-                            <button type="button" onClick={addFreeNote} disabled={!noteText.trim()} className="min-h-[52px] px-5 rounded-xl bg-slate-900 text-white font-black disabled:opacity-40">{tr('add')}</button>
+                            <button type="button" onClick={addFreeNote} disabled={!noteText.trim()} className="min-h-[52px] px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black disabled:opacity-40 cursor-pointer">{tr('add')}</button>
                         </div>
                     </div>
                 </div>
@@ -1452,6 +2363,7 @@ function ManagerPinModal(props: {
                 method: 'POST',
                 credentials: 'include',
                 headers: authHeaders,
+                signal: AbortSignal.timeout(15_000),
                 body: JSON.stringify({
                     action: 'VERIFY',
                     pin,
@@ -1505,7 +2417,7 @@ function ManagerPinModal(props: {
                 {error && <p className="text-[14px] font-bold text-rose-700" role="alert">{error}</p>}
                 <div className="flex gap-2">
                     <button type="button" onClick={onCancel} className="flex-1 min-h-[56px] rounded-xl border-2 border-slate-200 font-black">{tr('cancel')}</button>
-                    <button type="button" onClick={submit} disabled={pin.length < 4 || busy} className="flex-1 min-h-[56px] rounded-xl bg-slate-900 text-white font-black disabled:opacity-40">
+                    <button type="button" onClick={submit} disabled={pin.length < 4 || busy} className="flex-1 min-h-[56px] rounded-xl bg-red-600 hover:bg-red-700 text-white font-black disabled:opacity-40 cursor-pointer">
                         {busy ? tr('verifying') : tr('authorize')}
                     </button>
                 </div>
@@ -1533,6 +2445,7 @@ function PinSetupModal({ tr, onClose, onSaved }: { tr: (k: string, o?: Record<st
                 method: 'POST',
                 credentials: 'include',
                 headers: authHeaders,
+                signal: AbortSignal.timeout(15_000),
                 body: JSON.stringify({ action: 'SET_PIN', pin: first }),
             })
             const data = await res.json().catch(() => ({}))
@@ -1556,9 +2469,9 @@ function PinSetupModal({ tr, onClose, onSaved }: { tr: (k: string, o?: Record<st
                 <div className="flex gap-2">
                     <button type="button" onClick={onClose} className="flex-1 min-h-[56px] rounded-xl border-2 border-slate-200 font-black">{tr('cancel')}</button>
                     {step === 1 ? (
-                        <button type="button" onClick={() => setStep(2)} disabled={first.length < 4} className="flex-1 min-h-[56px] rounded-xl bg-slate-900 text-white font-black disabled:opacity-40">{tr('next')}</button>
+                        <button type="button" onClick={() => setStep(2)} disabled={first.length < 4} className="flex-1 min-h-[56px] rounded-xl bg-red-600 hover:bg-red-700 text-white font-black disabled:opacity-40 cursor-pointer">{tr('next')}</button>
                     ) : (
-                        <button type="button" onClick={save} disabled={second.length < 4 || busy} className="flex-1 min-h-[56px] rounded-xl bg-slate-900 text-white font-black disabled:opacity-40">{busy ? tr('verifying') : tr('save_pin')}</button>
+                        <button type="button" onClick={save} disabled={second.length < 4 || busy} className="flex-1 min-h-[56px] rounded-xl bg-red-600 hover:bg-red-700 text-white font-black disabled:opacity-40 cursor-pointer">{busy ? tr('verifying') : tr('save_pin')}</button>
                     )}
                 </div>
             </div>

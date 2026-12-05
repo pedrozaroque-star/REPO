@@ -196,6 +196,26 @@ a,
         animation: none;
         opacity: 0.45;
     }
+
+    .kds-overdue-blink {
+        animation: none !important;
+        background-color: #dc2626 !important;
+    }
+}
+
+/* Gavilan KDS: >= 5 min overdue ticket header blinks cleanly between RED and BLACK */
+@keyframes kds-overdue-red-black {
+    0%, 49% {
+        background-color: #dc2626;
+    }
+    50%, 100% {
+        background-color: #111827;
+    }
+}
+
+.kds-overdue-blink {
+    background-color: #dc2626;
+    animation: kds-overdue-red-black 1s linear infinite;
 }
 
 /* Impresión limpia con fidelidad cromática (Certificados SOP, Hoja de Control y Bitácoras) */

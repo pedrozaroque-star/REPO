@@ -26,6 +26,54 @@ import os from 'os'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { authorizeStoreScope, getServerUser, verifyStaffAuth } from '@/lib/auth-server'
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
+import { getStoreTaxRatePct, normalizeItemPrepStation } from '@/lib/gavilan-pos/kds-drivethru'
+import { isValidPinFormat, verifyPin } from '@/lib/gavilan-pos/manager-pin'
+import {
+    CA_LUNCH_MIN_MINUTES,
+    CA_MEAL_PENALTY_MINUTES,
+    evaluateBulkPrepTimePolicy,
+    isCanonicalTimeclockPunchType,
+    isGiftCardCartLine,
+    isStoreEbtEnabled,
+    normalizeEmployeeNameKey,
+    validateEbtGiftCardCompliance,
+} from '@/lib/gavilan-pos/pos-engine'
+
+class PosValidationError extends Error {
+    status: number
+    constructor(message: string, status = 400) {
+        super(message)
+        this.name = 'PosValidationError'
+        this.status = status
+    }
+}
+
+function maskPinIfNumeric(val: unknown): string | null {
+    if (val === null || val === undefined) return null
+    const clean = String(val).trim()
+    if (!clean) return null
+    return /^\d{4,8}$/.test(clean) ? '****' : clean
+}
+
+function defaultReceiptFooterForStore(storeNumber: number, rawFooter?: string | null): string {
+    const base = String(rawFooter || '').trim()
+    if (!isStoreEbtEnabled(storeNumber)) {
+        const cleaned = base.replace(/\s*CALFRESH\s+EBT\s+RMP\s+ACCEPTED\s*/gi, '').trim()
+        return cleaned || '¡GRACIAS POR SU VISITA!'
+    }
+    return base || '¡GRACIAS POR SU VISITA! CALFRESH EBT RMP ACCEPTED'
+}
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
+const STORE_CONFIG_COLS = 'store_number, store_id, quote_minutes, receipt_header, receipt_footer, print_red_modifiers, printer_receipt_ip, printer_kitchen_ip, offline_saf_limit_usd, ups_battery_model, cellular_failover_model, updated_at'
+const MENU_ITEM_COLS = 'id, name, category, base_price, delivery_markup_pct, station_code, is_86ed, tax_exempt_ebt, modifier_groups, updated_at'
+const ORDER_COLS = 'id, client_order_id, order_number, store_number, business_date, dining_option, customer_name, items, subtotal, tax_rate, tax_amount, total_amount, payment_method, payment_capture_mode, kds_status, station_code, prep_seconds, created_offline, power_source_mode, drive_thru_lane, vehicle_type, vehicle_color, drive_thru_stage, sos_speaker_sec, sos_window_sec, is_scheduled_catering, scheduled_pickup_time, prep_lead_time_mins, split_ebt_amount, split_secondary_amount, split_secondary_method, discount_amount, discount_reason, is_voided, void_reason, is_waste, manager_pin_used, loyalty_phone, created_at, bumped_at, synced_at'
+const CLOSEOUT_COLS = 'id, store_number, business_date, expected_cash, counted_cash, variance, closed_by, created_offline, created_at'
+const CASH_EVENT_COLS = 'id, store_number, business_date, terminal_id, event_type, amount, reason, performed_by, manager_pin_used, created_offline, created_at'
+const TIMECLOCK_COLS = 'id, store_number, business_date, employee_name, employee_role, passcode, punch_type, shift_elapsed_minutes, meal_penalty_warning, california_attestation_signed, ronos_synced, created_at'
+const LOYALTY_COLS = 'id, phone, customer_name, points_balance, giftcard_balance_usd, lifetime_spent_usd, visits_count, updated_at'
 
 function getLocalLanAddresses() {
     const nets = os.networkInterfaces()
@@ -132,10 +180,18 @@ const STORE_SCOPED_PAYLOAD_POS_ACTIONS = new Set([
 
 const ORDER_TARGETED_POS_ACTIONS = new Set([
     'UPDATE_DRIVETHRU_ORDER',
+    'SET_DT_STAGE',
     'FIRE_SCHEDULED_CATERING',
+    'FIRE_HELD_ORDER',
     'VOID_OR_COMP_ORDER',
+    'REFUND_ORDER',
     'BUMP_ORDER',
     'RECALL_ORDER',
+    'TOGGLE_KDS_ITEM_READY',
+    'MARK_STATION_ITEMS_READY',
+    'DT_PREP_READY',
+    'MARK_DT_PREP_READY',
+    'SET_ORDER_RUSH',
 ])
 
 const ALL_ALLOWED_POS_ACTIONS = new Set([
@@ -146,17 +202,40 @@ const ALL_ALLOWED_POS_ACTIONS = new Set([
     'TEST_TCP_PRINT',
 ])
 
+function resolveNumericStoreNumber(rawStore: unknown, scopeResolvedId?: number): number | null {
+    if (typeof scopeResolvedId === 'number' && Number.isInteger(scopeResolvedId) && scopeResolvedId >= 1 && scopeResolvedId <= 30) {
+        return scopeResolvedId
+    }
+    const asNum = Number(rawStore)
+    if (Number.isInteger(asNum) && asNum >= 1 && asNum <= 30) {
+        return asNum
+    }
+    const asStr = String(rawStore || '').trim()
+    if (asStr && TOAST_GUID_TO_NAME[asStr]) {
+        const num = STORE_NUMBER_BY_NAME[TOAST_GUID_TO_NAME[asStr]]
+        if (num) return num
+    }
+    return null
+}
+
 async function resolveHydratedPosUser(req: NextRequest, supabase: any, fallbackTokenUser: any) {
     const base = (await getServerUser(req)) || {
         id: String(fallbackTokenUser.id || fallbackTokenUser.sub || ''),
         email: String(fallbackTokenUser.email || ''),
         name: String(fallbackTokenUser.user_metadata?.full_name || fallbackTokenUser.email || ''),
         role: String(fallbackTokenUser.role || fallbackTokenUser.user_role || '').toLowerCase(),
-        store_id: fallbackTokenUser.user_metadata?.store_id,
-        store_ids: Array.isArray(fallbackTokenUser.user_metadata?.store_ids) ? fallbackTokenUser.user_metadata.store_ids : undefined,
+        store_id: fallbackTokenUser.user_metadata?.store_id ?? fallbackTokenUser.store_id,
+        store_ids: Array.isArray(fallbackTokenUser.user_metadata?.store_ids)
+            ? fallbackTokenUser.user_metadata.store_ids
+            : Array.isArray(fallbackTokenUser.store_ids)
+                ? fallbackTokenUser.store_ids
+                : undefined,
         store_scope: fallbackTokenUser.user_metadata?.store_scope,
     }
     const role = String(base.role || '').toLowerCase()
+    if (role === 'employee' && (!Array.isArray(base.store_ids) || base.store_ids.length === 0) && base.store_id !== undefined && base.store_id !== null) {
+        base.store_ids = [String(base.store_id)]
+    }
     if (role !== 'admin' && role !== 'administrador' && role !== 'supervisor' && role !== 'employee' && (base.store_id === undefined || base.store_id === null)) {
         const numericId = Number(base.id)
         if (Number.isFinite(numericId) && numericId > 0) {
@@ -181,9 +260,12 @@ async function authorizePosAction(
         return { authorized: false, status: 400, error: `Acción POS desconocida o no permitida: ${cleanAction || '(vacía)'}` }
     }
 
-    const requiresNonEmployeeStaff =
-        ADMIN_PROTECTED_POS_ACTIONS.has(cleanAction) ||
+    const pinGatedEmployeeAction =
         cleanAction === 'RECORD_CASH_EVENT' ||
+        cleanAction === 'TOGGLE_86' ||
+        cleanAction === 'REFUND_ORDER'
+    const requiresNonEmployeeStaff =
+        (ADMIN_PROTECTED_POS_ACTIONS.has(cleanAction) && !pinGatedEmployeeAction) ||
         cleanAction === 'CREATE_CLOSEOUT'
 
     const allowedRoles = GLOBAL_CATALOG_POS_ACTIONS.has(cleanAction)
@@ -206,6 +288,67 @@ async function authorizePosAction(
 
     const callerRole = String(auth.user.role || auth.user.user_role || '').toLowerCase()
     const isEmployeeCaller = auth.user.user_type === 'employee' || callerRole === 'employee'
+
+    if (payload && typeof payload === 'object' && '_earlyLunchOverrideApprovedBy' in payload) {
+        delete payload._earlyLunchOverrideApprovedBy
+    }
+
+    if (cleanAction === 'PUNCH_TIMECLOCK' && payload && typeof payload === 'object' && payload.managerPin !== undefined && payload.managerPin !== null && String(payload.managerPin).trim() !== '') {
+        const rawPin = String(payload.managerPin).trim()
+        delete payload.managerPin
+        if (!isValidPinFormat(rawPin)) {
+            return {
+                authorized: false,
+                status: 403,
+                error: 'Acceso denegado: formato de PIN de gerente inválido para anulación de Lunch CA §512.',
+            }
+        }
+        const { data: activePins } = await supabase
+            .from('gavilan_pos_manager_pins')
+            .select('id, approver_name, pin_salt, pin_hash')
+            .eq('is_active', true)
+        const matchedPin = (activePins || []).find((p: any) => verifyPin(rawPin, p.pin_salt, p.pin_hash))
+        if (!matchedPin) {
+            return {
+                authorized: false,
+                status: 403,
+                error: 'Acceso denegado: PIN de gerente inválido para regreso anticipado de Lunch (<30m).',
+            }
+        }
+        payload._earlyLunchOverrideApprovedBy = matchedPin.approver_name
+    }
+
+    if (pinGatedEmployeeAction && isEmployeeCaller) {
+        const rawPin = payload?.managerPin ? String(payload.managerPin).trim() : ''
+        if (!isValidPinFormat(rawPin)) {
+            return {
+                authorized: false,
+                status: 403,
+                error: 'Acceso denegado: esta acción desde sesión de cajero requiere PIN de gerente verificado.',
+            }
+        }
+        const { data: activePins } = await supabase
+            .from('gavilan_pos_manager_pins')
+            .select('id, approver_name, pin_salt, pin_hash')
+            .eq('is_active', true)
+        const matchedPin = (activePins || []).find((p: any) => verifyPin(rawPin, p.pin_salt, p.pin_hash))
+        if (!matchedPin) {
+            return {
+                authorized: false,
+                status: 403,
+                error: 'Acceso denegado: PIN de gerente inválido.',
+            }
+        }
+        if (payload && typeof payload === 'object') {
+            payload.managerPinUsed = matchedPin.approver_name
+            if (cleanAction === 'RECORD_CASH_EVENT') {
+                payload.performedBy = matchedPin.approver_name
+            }
+            delete payload.managerPin
+        }
+    } else if (payload && typeof payload === 'object' && 'managerPin' in payload) {
+        delete payload.managerPin
+    }
 
     if (cleanAction === 'VOID_OR_COMP_ORDER' && isEmployeeCaller) {
         const approverName = String(payload?.managerPinUsed || '').trim()
@@ -253,8 +396,9 @@ async function authorizePosAction(
         if (!scopeRes.authorized) {
             return { authorized: false, status: scopeRes.status, error: scopeRes.error }
         }
-        if (scopeRes.resolvedStoreId && payload && typeof payload === 'object') {
-            payload.storeNumber = scopeRes.resolvedStoreId
+        const resolvedStoreNum = resolveNumericStoreNumber(rawTargetStore, scopeRes.resolvedStoreId)
+        if (resolvedStoreNum && payload && typeof payload === 'object') {
+            payload.storeNumber = resolvedStoreNum
         }
         return { authorized: true }
     }
@@ -262,7 +406,8 @@ async function authorizePosAction(
     if (ORDER_TARGETED_POS_ACTIONS.has(cleanAction)) {
         const ownStoreCandidate = serverUser.store_id ?? serverUser.store_ids?.[0]
         const ownScope = await authorizeStoreScope(serverUser, ownStoreCandidate, supabase, { allowEmployeeRead: true })
-        if (!ownScope.authorized || !ownScope.resolvedStoreId) {
+        const resolvedOwnStoreId = resolveNumericStoreNumber(ownStoreCandidate, ownScope.resolvedStoreId)
+        if (!ownScope.authorized || !resolvedOwnStoreId) {
             return {
                 authorized: false,
                 status: ownScope.status || 403,
@@ -290,7 +435,7 @@ async function authorizePosAction(
             const { data } = await supabase
                 .from('gavilan_pos_orders')
                 .select('id, store_number')
-                .eq('store_number', ownScope.resolvedStoreId)
+                .eq('store_number', resolvedOwnStoreId)
                 .eq('order_number', orderNumber)
                 .order('synced_at', { ascending: false })
                 .limit(1)
@@ -300,8 +445,10 @@ async function authorizePosAction(
             const { data } = await supabase
                 .from('gavilan_pos_orders')
                 .select('id, store_number')
-                .eq('store_number', ownScope.resolvedStoreId)
+                .eq('store_number', resolvedOwnStoreId)
                 .eq('kds_status', 'BUMPED')
+                .eq('is_voided', false)
+                .or('void_reason.is.null,void_reason.not.ilike.REFUND%')
                 .order('bumped_at', { ascending: false })
                 .limit(1)
                 .maybeSingle()
@@ -436,16 +583,117 @@ function inferPrepStation(groupName: string, itemName: string): 'PARRILLA' | 'LI
 
 export async function GET(req: NextRequest) {
     try {
-        const staffAuth = await verifyStaffAuth(req, { allowCron: false })
-        const isStaffAuthenticated = staffAuth.authorized
+        const staffAuth = await verifyStaffAuth(req, { allowCron: false, allowEmployee: true })
+        const isStaffAuthenticated = Boolean(staffAuth.authorized && staffAuth.user)
+        const viewParam = req.nextUrl.searchParams.get('view')?.trim().toLowerCase() || ''
+        const storeParam = Number(req.nextUrl.searchParams.get('store') || 0)
+
+        // Short-circuit BEFORE running any Postgres queries when unauthenticated (protects Supabase ci_small)
+        if (!isStaffAuthenticated) {
+            return NextResponse.json(
+                {
+                    ok: false,
+                    error: viewParam === 'kds'
+                        ? 'Sesión expirada. Inicia sesión nuevamente.'
+                        : (staffAuth.error || 'No autenticado: se requiere sesión activa de personal POS.'),
+                    authRequired: true,
+                },
+                { status: staffAuth.status || 401 }
+            )
+        }
+
         const supabase = await getSupabaseAdminClient()
         const currentBusinessDate = getCurrentGavilanBusinessDate()
+        const callerRole = String(staffAuth.user?.role || staffAuth.user?.user_role || '').toLowerCase()
+        const isGlobalRole = callerRole === 'admin' || callerRole === 'administrador' || callerRole === 'supervisor'
 
-        // 1. Fetch stores
+        let effectiveStoreNumber: number | null =
+            Number.isInteger(storeParam) && storeParam >= 1 && storeParam <= 30 ? storeParam : null
+
+        if (!isGlobalRole) {
+            const serverUser = await resolveHydratedPosUser(req, supabase, staffAuth.user)
+            const requestedStore = effectiveStoreNumber ?? serverUser.store_id ?? serverUser.store_ids?.[0]
+            const scopeRes = await authorizeStoreScope(serverUser, requestedStore, supabase, {
+                action: 'view',
+                allowEmployeeRead: true,
+            })
+            if (!scopeRes.authorized) {
+                return NextResponse.json(
+                    { ok: false, error: scopeRes.error || 'Acceso denegado: sucursal fuera de tu alcance.' },
+                    { status: scopeRes.status || 403 }
+                )
+            }
+            effectiveStoreNumber = resolveNumericStoreNumber(requestedStore, scopeRes.resolvedStoreId) ?? effectiveStoreNumber
+        }
+
+        // 1. Fetch stores (explicit scalar columns only)
         const { data: storesData } = await supabase
             .from('stores')
             .select('id, name, external_id')
             .order('name', { ascending: true })
+
+        // Lightweight KDS fast-path (`?view=kds&store=<n>`): skips heavy non-KDS tables
+        if (viewParam === 'kds') {
+            const kdsStores = Object.entries(TOAST_GUID_TO_NAME).map(([toastGuid, cleanName], idx) => {
+                const dbStore = (storesData || []).find(
+                    s => s.external_id === toastGuid || s.name.toLowerCase() === cleanName.toLowerCase()
+                )
+                const storeNumber = (typeof dbStore?.id === 'number' ? dbStore.id : null) || STORE_NUMBER_BY_NAME[cleanName] || (idx + 1)
+                return {
+                    id: dbStore?.id || toastGuid,
+                    dbStoreId: typeof dbStore?.id === 'number' ? dbStore.id : null,
+                    toastGuid,
+                    storeNumber,
+                    name: cleanName,
+                    customerNameEs: formatCustomerStoreName({ id: storeNumber, name: cleanName }, 'es'),
+                    customerNameEn: formatCustomerStoreName({ id: storeNumber, name: cleanName }, 'en'),
+                    phone: STORE_PHONE_BY_ID[storeNumber] || '(424) 785-5535',
+                    taxRate: getStoreTaxRatePct(storeNumber),
+                    status: 'ONLINE' as const,
+                }
+            })
+
+            // Fetch ALL active non-bumped orders (limit 200) + last 20 bumped orders so rush queues never hide tickets
+            let activeOrdQuery = supabase
+                .from('gavilan_pos_orders')
+                .select(ORDER_COLS)
+                .neq('kds_status', 'BUMPED')
+                .eq('is_voided', false)
+                .order('created_at', { ascending: true })
+                .limit(200)
+            let bumpedOrdQuery = supabase
+                .from('gavilan_pos_orders')
+                .select(ORDER_COLS)
+                .eq('kds_status', 'BUMPED')
+                .eq('is_voided', false)
+                .order('bumped_at', { ascending: false })
+                .limit(20)
+            if (effectiveStoreNumber) {
+                activeOrdQuery = activeOrdQuery.eq('store_number', effectiveStoreNumber)
+                bumpedOrdQuery = bumpedOrdQuery.eq('store_number', effectiveStoreNumber)
+            }
+            const [{ data: activeOrdData }, { data: bumpedOrdData }] = await Promise.all([activeOrdQuery, bumpedOrdQuery])
+            const mergedMap = new Map<string, any>()
+            for (const o of [...(activeOrdData || []), ...(bumpedOrdData || [])]) {
+                const key = String(o.id || o.client_order_id)
+                if (!mergedMap.has(key)) {
+                    mergedMap.set(key, {
+                        ...o,
+                        manager_pin_used: maskPinIfNumeric(o.manager_pin_used),
+                    })
+                }
+            }
+            const kdsOrders = [...mergedMap.values()]
+
+            return NextResponse.json({
+                ok: true,
+                view: 'kds',
+                currentBusinessDate,
+                currentShift: getCurrentGavilanShift(),
+                stores: kdsStores,
+                orders: kdsOrders,
+            })
+        }
 
         // 2. Fetch latest available business_date in sales_daily_cache + 30-day aggregates
         const { data: recentSales } = await supabase
@@ -491,7 +739,7 @@ export async function GET(req: NextRequest) {
         // 3. Fetch or seed gavilan_pos_store_configs
         let { data: storeConfigsData } = await supabase
             .from('gavilan_pos_store_configs')
-            .select('*')
+            .select(STORE_CONFIG_COLS)
             .order('store_number', { ascending: true })
 
         // Build clean 15-store list with real daily metrics & persistent config
@@ -519,8 +767,8 @@ export async function GET(req: NextRequest) {
                 customerNameEs: formatCustomerStoreName({ id: storeNumber, name: cleanName }, 'es'),
                 customerNameEn: formatCustomerStoreName({ id: storeNumber, name: cleanName }, 'en'),
                 phone: STORE_PHONE_BY_ID[storeNumber] || '(424) 785-5535',
-                taxRate: cleanName === 'Santa Ana' ? 9.25 : cleanName === 'Rialto' ? 8.75 : 10.25,
-                fnsNumber: `04829${String(10 + storeNumber).padStart(2, '0')}`,
+                taxRate: getStoreTaxRatePct(storeNumber),
+                fnsNumber: null as string | null,
                 status: 'ONLINE' as const,
                 latestDate: latestFullDate,
                 netSales: isStaffAuthenticated ? netSales : 0,
@@ -531,7 +779,7 @@ export async function GET(req: NextRequest) {
                 ebtAmount: isStaffAuthenticated ? ebtAmount : 0,
                 quoteMinutes: Number(cfgRow?.quote_minutes || 12),
                 receiptHeader: cfgRow?.receipt_header || 'TACOS GAVILAN — SABOR AUTÉNTICO',
-                receiptFooter: cfgRow?.receipt_footer || '¡GRACIAS POR SU VISITA! CALFRESH EBT RMP ACCEPTED',
+                receiptFooter: defaultReceiptFooterForStore(storeNumber, cfgRow?.receipt_footer),
                 printRedModifiers: cfgRow?.print_red_modifiers ?? true,
                 printerReceiptIp: cfgRow?.printer_receipt_ip || '192.168.192.169:9100',
                 printerKitchenIp: cfgRow?.printer_kitchen_ip || '192.168.192.168:9100',
@@ -541,7 +789,13 @@ export async function GET(req: NextRequest) {
             }
         }).sort((a, b) => b.netSales - a.netSales)
 
-        if (!storeConfigsData || storeConfigsData.length < 15) {
+        // Read-only GET protection (server-db-protection.md): zero automatic UPSERT/INSERT inside GET.
+        const allowSeedOnGet =
+            req.nextUrl.searchParams.get('seed') === '1' &&
+            isStaffAuthenticated &&
+            ['admin', 'administrador'].includes(String(staffAuth.user?.role || '').toLowerCase())
+
+        if (allowSeedOnGet && (!storeConfigsData || storeConfigsData.length < 15)) {
             const seedConfigs = storesList.map(s => ({
                 store_number: s.storeNumber,
                 store_id: s.dbStoreId,
@@ -554,13 +808,14 @@ export async function GET(req: NextRequest) {
                 offline_saf_limit_usd: s.offlineSafLimitUsd,
                 ups_battery_model: s.upsBatteryModel,
                 cellular_failover_model: s.cellularFailoverModel,
+                updated_at: new Date().toISOString(),
             }))
             await supabase
                 .from('gavilan_pos_store_configs')
                 .upsert(seedConfigs, { onConflict: 'store_number', ignoreDuplicates: true })
             const { data: reloadedConfigs } = await supabase
                 .from('gavilan_pos_store_configs')
-                .select('*')
+                .select(STORE_CONFIG_COLS)
                 .order('store_number', { ascending: true })
             storeConfigsData = reloadedConfigs || seedConfigs
         }
@@ -568,11 +823,11 @@ export async function GET(req: NextRequest) {
         // 4. Fetch or seed persistent gavilan_pos_menu_items
         let { data: persistedMenu } = await supabase
             .from('gavilan_pos_menu_items')
-            .select('*')
+            .select(MENU_ITEM_COLS)
             .order('category', { ascending: true })
             .order('name', { ascending: true })
 
-        if (!persistedMenu || persistedMenu.length < 10) {
+        if (allowSeedOnGet && (!persistedMenu || persistedMenu.length < 10)) {
             const { data: rawMenuItems } = await supabase
                 .from('toast_menu_items')
                 .select('guid, name, group_name, price, recipe_na')
@@ -616,7 +871,7 @@ export async function GET(req: NextRequest) {
 
                 const { data: reloadedMenu } = await supabase
                     .from('gavilan_pos_menu_items')
-                    .select('*')
+                    .select(MENU_ITEM_COLS)
                     .order('category', { ascending: true })
                     .order('name', { ascending: true })
                 persistedMenu = reloadedMenu || toInsert
@@ -784,31 +1039,68 @@ export async function GET(req: NextRequest) {
             },
         ]
 
-        await supabase
-            .from('gavilan_pos_orders')
-            .upsert(v2SeedOrders, { onConflict: 'client_order_id', ignoreDuplicates: true })
+        if (allowSeedOnGet) {
+            await supabase
+                .from('gavilan_pos_orders')
+                .upsert(v2SeedOrders, { onConflict: 'client_order_id', ignoreDuplicates: true })
+        }
 
-        const { data: ordersData } = await supabase
+        const businessDateParam = req.nextUrl.searchParams.get('businessDate')?.trim() || ''
+        const validBusinessDate =
+            businessDateParam.toLowerCase() === 'current' || businessDateParam.toLowerCase() === 'today'
+                ? currentBusinessDate
+                : /^\d{4}-\d{2}-\d{2}$/.test(businessDateParam)
+                    ? businessDateParam
+                    : ''
+        const timeclockDateParam = req.nextUrl.searchParams.get('timeclockDate')?.trim() || ''
+        const validTimeclockDate =
+            timeclockDateParam.toLowerCase() === 'current' || timeclockDateParam.toLowerCase() === 'today'
+                ? currentBusinessDate
+                : /^\d{4}-\d{2}-\d{2}$/.test(timeclockDateParam)
+                    ? timeclockDateParam
+                    : validBusinessDate
+        let ordersQuery = supabase
             .from('gavilan_pos_orders')
-            .select('*')
+            .select(ORDER_COLS)
             .order('created_at', { ascending: false })
-            .limit(50)
+            .limit(effectiveStoreNumber ? 150 : 50)
+        if (effectiveStoreNumber) {
+            ordersQuery = ordersQuery.eq('store_number', effectiveStoreNumber)
+        }
+        if (validBusinessDate) {
+            ordersQuery = ordersQuery.eq('business_date', validBusinessDate)
+        }
+        const { data: ordersData } = await ordersQuery
 
         // 6. Fetch persistent cash closeouts
-        const { data: closeoutsData } = await supabase
+        let closeoutsQuery = supabase
             .from('gavilan_pos_cash_closeouts')
-            .select('*')
+            .select(CLOSEOUT_COLS)
             .order('created_at', { ascending: false })
             .limit(20)
+        if (effectiveStoreNumber) {
+            closeoutsQuery = closeoutsQuery.eq('store_number', effectiveStoreNumber)
+        }
+        if (validBusinessDate) {
+            closeoutsQuery = closeoutsQuery.eq('business_date', validBusinessDate)
+        }
+        const { data: closeoutsData } = await closeoutsQuery
 
         // 7. Fetch or seed Cash Drawer Live Ledger events (gavilan_pos_cash_events)
-        let { data: cashEventsData } = await supabase
+        let cashEventsQuery = supabase
             .from('gavilan_pos_cash_events')
-            .select('*')
+            .select(CASH_EVENT_COLS)
             .order('created_at', { ascending: false })
-            .limit(30)
+            .limit(effectiveStoreNumber ? 60 : 30)
+        if (effectiveStoreNumber) {
+            cashEventsQuery = cashEventsQuery.eq('store_number', effectiveStoreNumber)
+        }
+        if (validBusinessDate) {
+            cashEventsQuery = cashEventsQuery.eq('business_date', validBusinessDate)
+        }
+        let { data: cashEventsData } = await cashEventsQuery
 
-        if (!cashEventsData || cashEventsData.length === 0) {
+        if (allowSeedOnGet && (!cashEventsData || cashEventsData.length === 0)) {
             const seedCashEvents = [
                 {
                     store_number: 14,
@@ -847,27 +1139,34 @@ export async function GET(req: NextRequest) {
             await supabase.from('gavilan_pos_cash_events').insert(seedCashEvents)
             const { data: reloadedCashEvents } = await supabase
                 .from('gavilan_pos_cash_events')
-                .select('*')
+                .select(CASH_EVENT_COLS)
                 .order('created_at', { ascending: false })
                 .limit(30)
             cashEventsData = reloadedCashEvents || []
         }
 
         // 8. Fetch or seed POS Timeclock & California Break Compliance entries (gavilan_pos_timeclock_entries)
-        let { data: timeclockData } = await supabase
+        let timeclockQuery = supabase
             .from('gavilan_pos_timeclock_entries')
-            .select('*')
+            .select(TIMECLOCK_COLS)
             .order('created_at', { ascending: false })
-            .limit(30)
+            .limit(validTimeclockDate ? 200 : effectiveStoreNumber ? 60 : 30)
+        if (effectiveStoreNumber) {
+            timeclockQuery = timeclockQuery.eq('store_number', effectiveStoreNumber)
+        }
+        if (validTimeclockDate) {
+            timeclockQuery = timeclockQuery.eq('business_date', validTimeclockDate)
+        }
+        let { data: timeclockData } = await timeclockQuery
 
-        if (!timeclockData || timeclockData.length === 0) {
+        if (allowSeedOnGet && (!timeclockData || timeclockData.length === 0)) {
             const seedTimeclock = [
                 {
                     store_number: 14,
                     business_date: currentBusinessDate,
                     employee_name: 'María González',
                     employee_role: 'Cajera Front & Drive-Thru',
-                    passcode: '2201',
+                    passcode: '****',
                     punch_type: 'CLOCK_IN',
                     shift_elapsed_minutes: 215,
                     meal_penalty_warning: false,
@@ -879,7 +1178,7 @@ export async function GET(req: NextRequest) {
                     business_date: currentBusinessDate,
                     employee_name: 'Jorge Ramírez',
                     employee_role: 'Taquero Parrilla #1',
-                    passcode: '3304',
+                    passcode: '****',
                     punch_type: 'START_MEAL_BREAK_30',
                     shift_elapsed_minutes: 275,
                     meal_penalty_warning: false,
@@ -891,7 +1190,7 @@ export async function GET(req: NextRequest) {
                     business_date: currentBusinessDate,
                     employee_name: 'Ana López',
                     employee_role: 'Order Taker Drive-Thru (Headset)',
-                    passcode: '4410',
+                    passcode: '****',
                     punch_type: 'START_REST_BREAK_10',
                     shift_elapsed_minutes: 130,
                     meal_penalty_warning: false,
@@ -902,7 +1201,7 @@ export async function GET(req: NextRequest) {
             await supabase.from('gavilan_pos_timeclock_entries').insert(seedTimeclock)
             const { data: reloadedTimeclock } = await supabase
                 .from('gavilan_pos_timeclock_entries')
-                .select('*')
+                .select(TIMECLOCK_COLS)
                 .order('created_at', { ascending: false })
                 .limit(30)
             timeclockData = reloadedTimeclock || []
@@ -911,18 +1210,18 @@ export async function GET(req: NextRequest) {
         // 9. Fetch Loyalty & Gift Card Accounts (gavilan_pos_loyalty_accounts)
         const { data: loyaltyData } = await supabase
             .from('gavilan_pos_loyalty_accounts')
-            .select('*')
+            .select(LOYALTY_COLS)
             .order('points_balance', { ascending: false })
             .limit(30)
 
         const sanitizedOrders = isStaffAuthenticated
             ? (ordersData || []).map((o: any) => ({
                 ...o,
-                manager_pin_used: o.manager_pin_used ? '****' : null,
+                manager_pin_used: maskPinIfNumeric(o.manager_pin_used),
             }))
             : []
         const sanitizedCashEvents = isStaffAuthenticated
-            ? (cashEventsData || []).map((ev: any) => ({ ...ev, manager_pin_used: ev.manager_pin_used ? '****' : null }))
+            ? (cashEventsData || []).map((ev: any) => ({ ...ev, manager_pin_used: maskPinIfNumeric(ev.manager_pin_used) }))
             : []
         const sanitizedTimeclock = isStaffAuthenticated
             ? (timeclockData || []).map((tc: any) => ({ ...tc, passcode: '****' }))
@@ -935,7 +1234,12 @@ export async function GET(req: NextRequest) {
             latestBusinessDate: latestFullDate,
             localLanInfo: isStaffAuthenticated ? getLocalLanAddresses() : null,
             stores: storesList,
-            storeConfigs: isStaffAuthenticated ? (storeConfigsData || []) : [],
+            storeConfigs: isStaffAuthenticated
+                ? (storeConfigsData || []).map((cfg: any) => ({
+                    ...cfg,
+                    receipt_footer: defaultReceiptFooterForStore(Number(cfg.store_number || 0), cfg.receipt_footer),
+                }))
+                : [],
             menuItems: cleanMenu,
             orders: sanitizedOrders,
             closeouts: isStaffAuthenticated ? (closeoutsData || []) : [],
@@ -988,15 +1292,35 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
     if (action === 'TOGGLE_86') {
-        const { guid, inStock } = payload
-        const { data, error } = await supabase
+        const { guid, inStock, name, category, price, prepStation } = payload
+        const nowIso = new Date().toISOString()
+        const { data: updatedRows, error: updErr } = await supabase
             .from('gavilan_pos_menu_items')
-            .update({ is_86ed: !Boolean(inStock), updated_at: new Date().toISOString() })
+            .update({ is_86ed: !Boolean(inStock), updated_at: nowIso })
             .eq('id', guid)
-            .select()
+            .select(MENU_ITEM_COLS)
+        if (updErr) throw updErr
+        if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+            return { updatedItem: updatedRows[0] }
+        }
+        const { data: inserted, error: insErr } = await supabase
+            .from('gavilan_pos_menu_items')
+            .upsert({
+                id: String(guid),
+                name: String(name || 'Menu Item').trim().slice(0, 140),
+                category: String(category || 'Menú General').trim().slice(0, 80),
+                base_price: Math.max(0, Number(price || 0)),
+                delivery_markup_pct: 18,
+                station_code: String(prepStation || 'LINEA'),
+                is_86ed: !Boolean(inStock),
+                tax_exempt_ebt: true,
+                modifier_groups: [],
+                updated_at: nowIso,
+            }, { onConflict: 'id' })
+            .select(MENU_ITEM_COLS)
             .single()
-        if (error) throw error
-        return { updatedItem: data }
+        if (insErr) throw insErr
+        return { updatedItem: inserted }
     }
 
     if (action === 'UPDATE_MENU_ITEM') {
@@ -1017,7 +1341,7 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
             .from('gavilan_pos_menu_items')
             .update(updatePayload)
             .eq('id', guid)
-            .select()
+            .select(MENU_ITEM_COLS)
             .single()
         if (error) throw error
         return { updatedItem: data }
@@ -1091,30 +1415,117 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
             loyaltyPhone,
         } = payload
 
+        const resolvedStoreNum = Number(storeNumber || 14)
+        const upperPayMethod = String(paymentMethod || 'CASH').trim().toUpperCase()
+        const splitSecUpper = String(splitSecondaryMethod || '').toUpperCase()
+        const splitSecTokens = splitSecUpper
+            .split('+')
+            .map(part => part.split(':')[0]?.trim() || '')
+            .filter(Boolean)
+        const involvesEbtFood =
+            upperPayMethod === 'EBT' ||
+            upperPayMethod === 'EBT_FOOD' ||
+            upperPayMethod === 'EBT_CALFRESH' ||
+            Number(splitEbtAmount || 0) > 0 ||
+            splitSecTokens.some(tok => tok === 'EBT' || tok === 'EBT_FOOD' || tok === 'EBT_CALFRESH')
+        const involvesEbt =
+            involvesEbtFood ||
+            upperPayMethod === 'EBT_CASH' ||
+            splitSecTokens.includes('EBT_CASH')
+        if (involvesEbt && !isStoreEbtEnabled(resolvedStoreNum)) {
+            throw new PosValidationError(`EBT CalFresh RMP no está habilitado para la sucursal #${resolvedStoreNum}.`, 400)
+        }
+        if (involvesEbt && Boolean(createdOffline)) {
+            throw new PosValidationError('Regulación USDA FNS: los pagos EBT están bloqueados en modo sin conexión (Offline).', 400)
+        }
+
+        const normalizedItems = Array.isArray(items)
+            ? items.map((it: any) => ({
+                ...it,
+                done: Boolean(it?.done),
+                ...(payload.isRush ? { rush: true } : {}),
+            }))
+            : []
+
+        // Federal USDA FNS compliance: strictly BLOCK Gift Card purchases with EBT Food / CalFresh
+        const ebtGiftCardCheck = validateEbtGiftCardCompliance(normalizedItems, involvesEbtFood)
+        if (!ebtGiftCardCheck.allowed) {
+            throw new PosValidationError(
+                'Cumplimiento Federal USDA FNS: No se permite comprar Gift Cards con EBT CalFresh. / Federal USDA FNS Compliance: Gift Cards cannot be purchased with EBT.',
+                400
+            )
+        }
+
         const resolvedClientOrderId = clientOrderId || `ORD-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
         const { data: existingOrder } = await supabase
             .from('gavilan_pos_orders')
-            .select('id, client_order_id, order_number, total_amount')
+            .select(ORDER_COLS)
             .eq('client_order_id', resolvedClientOrderId)
             .maybeSingle()
 
-        const resolvedStage = driveThruStage || (diningOption === 'DRIVE_THRU' ? 'IN_CAR_QUEUE' : 'COMPLETED')
-        const resolvedKdsStatus = kdsStatus || (isScheduledCatering ? 'SCHEDULED_HOLD' : 'IN_PREP')
+        // True idempotent replay: NEVER re-upsert over an existing order (prevents resurrecting bumped/voided KDS tickets!)
+        if (existingOrder) {
+            return { order: existingOrder, idempotentReplay: true }
+        }
+
+        const normalizedDiningOption = String(diningOption || 'FOR_HERE')
+            .trim()
+            .toUpperCase()
+            .replace(/[\s-]+/g, '_')
+        const bulkPrepChannel: 'DELIVERY' | 'PICKUP' | 'IN_STORE' | 'DRIVE_THRU' | 'KIOSK' =
+            /DELIVERY|UBER|DOORDASH|GRUBHUB|POSTMATES/.test(normalizedDiningOption)
+                ? 'DELIVERY'
+                : normalizedDiningOption === 'DRIVE_THRU'
+                    ? 'DRIVE_THRU'
+                    : normalizedDiningOption === 'KIOSK'
+                        ? 'KIOSK'
+                        : /TO_GO|TAKEOUT|PICKUP|ONLINE/.test(normalizedDiningOption)
+                            ? 'PICKUP'
+                            : 'IN_STORE'
+        const prepTimePolicy = evaluateBulkPrepTimePolicy(
+            normalizedItems.map((it: any) => ({ name: String(it?.name || ''), qty: Number(it?.qty ?? it?.quantity ?? 1) })),
+            bulkPrepChannel
+        )
+        const resolvedPrepLeadTimeMins = prepTimePolicy.requiresExtendedPrep
+            ? Math.max(Number(prepLeadTimeMins || 0), prepTimePolicy.estimatedPrepMinutes)
+            : Number(prepLeadTimeMins || 45)
+        const resolvedStage = driveThruStage || (normalizedDiningOption === 'DRIVE_THRU' ? 'IN_CAR_QUEUE' : 'COMPLETED')
+        const resolvedKdsStatus = kdsStatus || (payload.isHeld ? 'HELD' : isScheduledCatering ? 'SCHEDULED_HOLD' : 'IN_PREP')
+
+        // Enforce ToastWeb fraud closure: discountGiftCards = false (never allow discounting Gift Card lines).
+        // Only apply the Gift Card discount cap when the cart actually contains a Gift Card line so
+        // pre-discounted Kiosk Taco Tuesday items (unitPrice already $1.99 + discountAmount savings) are never over-clamped.
+        const hasGiftCardItem = normalizedItems.some((it: any) =>
+            isGiftCardCartLine({ guid: String(it?.guid || ''), name: String(it?.name || ''), family: it?.family, isGiftCard: it?.isGiftCard })
+        )
+        const nonGiftCardSubtotal = normalizedItems
+            .filter((it: any) => !isGiftCardCartLine({ guid: String(it?.guid || ''), name: String(it?.name || ''), family: it?.family, isGiftCard: it?.isGiftCard }))
+            .reduce((s: number, it: any) => s + Math.max(0, Number(it?.unitPrice || 0)) * Math.max(1, Number(it?.qty || 1)), 0)
+        const requestedDiscount = Math.max(0, Number(discountAmount || 0))
+        const clampedDiscountAmount = !hasGiftCardItem
+            ? requestedDiscount
+            : nonGiftCardSubtotal <= 0
+                ? 0
+                : Math.min(requestedDiscount, Number(nonGiftCardSubtotal.toFixed(2)))
+        const rejectedGiftCardDiscount = Math.max(0, Number((requestedDiscount - clampedDiscountAmount).toFixed(2)))
+        const resolvedSubtotal = Number((Math.max(0, Number(subtotal || 0)) + rejectedGiftCardDiscount).toFixed(2))
+        const resolvedTaxAmount = Math.max(0, Number(taxAmount || 0))
+        const resolvedTotalAmount = Number((Math.max(0, Number(totalAmount || 0)) + rejectedGiftCardDiscount).toFixed(2))
 
         const { data, error } = await supabase
             .from('gavilan_pos_orders')
             .upsert({
                 client_order_id: resolvedClientOrderId,
                 order_number: Number(orderNumber || 1050),
-                store_number: Number(storeNumber || 14),
+                store_number: resolvedStoreNum,
                 business_date: payload.businessDate || currentBusinessDate,
-                dining_option: diningOption || 'FOR_HERE',
+                dining_option: normalizedDiningOption,
                 customer_name: customerName || 'WALK-IN',
-                items: Array.isArray(items) ? items : [],
-                subtotal: Number(subtotal || 0),
+                items: normalizedItems,
+                subtotal: resolvedSubtotal,
                 tax_rate: Number(taxRate || 0),
-                tax_amount: Number(taxAmount || 0),
-                total_amount: Number(totalAmount || 0),
+                tax_amount: resolvedTaxAmount,
+                total_amount: resolvedTotalAmount,
                 payment_method: paymentMethod || 'CASH',
                 payment_capture_mode: paymentCaptureMode || 'ONLINE_AUTH',
                 kds_status: resolvedKdsStatus,
@@ -1130,12 +1541,12 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
                 sos_window_sec: Number(sosWindowSec || 0),
                 is_scheduled_catering: Boolean(isScheduledCatering),
                 scheduled_pickup_time: scheduledPickupTime || null,
-                prep_lead_time_mins: Number(prepLeadTimeMins || 45),
+                prep_lead_time_mins: resolvedPrepLeadTimeMins,
                 split_ebt_amount: Number(splitEbtAmount || 0),
                 split_secondary_amount: Number(splitSecondaryAmount || 0),
                 split_secondary_method: splitSecondaryMethod || null,
-                discount_amount: Number(discountAmount || 0),
-                discount_reason: discountReason || null,
+                discount_amount: clampedDiscountAmount,
+                discount_reason: clampedDiscountAmount > 0 ? (discountReason || null) : null,
                 is_voided: Boolean(isVoided),
                 void_reason: voidReason || null,
                 is_waste: Boolean(isWaste),
@@ -1143,14 +1554,14 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
                 loyalty_phone: loyaltyPhone || null,
                 synced_at: new Date().toISOString(),
             }, { onConflict: 'client_order_id' })
-            .select()
+            .select(ORDER_COLS)
             .single()
 
         if (error) throw error
-        return { order: data, idempotentReplay: Boolean(existingOrder) }
+        return { order: data, idempotentReplay: Boolean(existingOrder), prepTimePolicy }
     }
 
-    if (action === 'UPDATE_DRIVETHRU_ORDER') {
+    if (action === 'UPDATE_DRIVETHRU_ORDER' || action === 'SET_DT_STAGE') {
         const {
             orderId,
             clientOrderId,
@@ -1183,6 +1594,10 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
         if (typeof splitEbtAmount === 'number') updateObj.split_ebt_amount = splitEbtAmount
         if (typeof splitSecondaryAmount === 'number') updateObj.split_secondary_amount = splitSecondaryAmount
         if (splitSecondaryMethod !== undefined) updateObj.split_secondary_method = splitSecondaryMethod
+        if (typeof payload.vehicleType === 'string') updateObj.vehicle_type = payload.vehicleType
+        if (typeof payload.vehicleColor === 'string') updateObj.vehicle_color = payload.vehicleColor
+        if (typeof payload.driveThruLane === 'number') updateObj.drive_thru_lane = payload.driveThruLane
+        if (typeof payload.kdsStatus === 'string') updateObj.kds_status = payload.kdsStatus
 
         let query = supabase.from('gavilan_pos_orders').update(updateObj)
         if (orderId && uuidRegex.test(String(orderId))) {
@@ -1193,12 +1608,12 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
             query = query.eq('order_number', Number(payload.orderNumber || 0))
         }
 
-        const { data, error } = await query.select().single()
+        const { data, error } = await query.select(ORDER_COLS).single()
         if (error) throw error
         return { updatedOrder: data }
     }
 
-    if (action === 'FIRE_SCHEDULED_CATERING') {
+    if (action === 'FIRE_SCHEDULED_CATERING' || action === 'FIRE_HELD_ORDER') {
         const { orderId, clientOrderId, orderNumber } = payload
         let query = supabase
             .from('gavilan_pos_orders')
@@ -1216,9 +1631,144 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
             query = query.eq('order_number', Number(orderNumber || 0))
         }
 
-        const { data, error } = await query.select()
+        const { data, error } = await query.select(ORDER_COLS)
         if (error) throw error
         return { firedOrders: data }
+    }
+
+    if (action === 'TOGGLE_KDS_ITEM_READY') {
+        const { orderId, clientOrderId, orderNumber, itemId, itemIndex, done } = payload
+        let lookup = supabase.from('gavilan_pos_orders').select('id, items, kds_status')
+        if (orderId && uuidRegex.test(String(orderId))) {
+            lookup = lookup.eq('id', orderId)
+        } else if (clientOrderId || orderId) {
+            lookup = lookup.eq('client_order_id', String(clientOrderId || orderId))
+        } else {
+            lookup = lookup.eq('order_number', Number(orderNumber || 0)).order('created_at', { ascending: false }).limit(1)
+        }
+        const { data: existingRow, error: findErr } = await lookup.maybeSingle()
+        if (findErr) throw findErr
+        if (!existingRow) throw new Error('Orden KDS no encontrada.')
+
+        const prevItems: any[] = Array.isArray(existingRow.items) ? existingRow.items : []
+        const hasExactIdMatch = Boolean(itemId && prevItems.some((x: any) => String(x?.id || '') === String(itemId)))
+        const nextItems = prevItems.map((it: any, idx: number) => {
+            const isTarget = hasExactIdMatch
+                ? String(it?.id || '') === String(itemId)
+                : typeof itemIndex === 'number' && idx === itemIndex
+            if (isTarget) {
+                return { ...it, done: typeof done === 'boolean' ? done : !Boolean(it?.done) }
+            }
+            return it
+        })
+
+        const { data: updated, error: updErr } = await supabase
+            .from('gavilan_pos_orders')
+            .update({ items: nextItems, synced_at: new Date().toISOString() })
+            .eq('id', existingRow.id)
+            .select(ORDER_COLS)
+            .single()
+        if (updErr) throw updErr
+        return { updatedOrder: updated }
+    }
+
+    if (action === 'MARK_STATION_ITEMS_READY') {
+        const { orderId, clientOrderId, orderNumber, station } = payload
+        const targetStation = String(station || '').trim().toUpperCase()
+        let lookup = supabase.from('gavilan_pos_orders').select('id, items, station_code')
+        if (orderId && uuidRegex.test(String(orderId))) {
+            lookup = lookup.eq('id', orderId)
+        } else if (clientOrderId || orderId) {
+            lookup = lookup.eq('client_order_id', String(clientOrderId || orderId))
+        } else {
+            lookup = lookup.eq('order_number', Number(orderNumber || 0)).order('created_at', { ascending: false }).limit(1)
+        }
+        const { data: existingRow, error: findErr } = await lookup.maybeSingle()
+        if (findErr) throw findErr
+        if (!existingRow) throw new Error('Orden KDS no encontrada para estación.')
+
+        const prevItems: any[] = Array.isArray(existingRow.items) ? existingRow.items : []
+        const nextItems = prevItems.map((it: any) => {
+            const itStation = normalizeItemPrepStation(it?.station || it?.prepStation, existingRow.station_code)
+            if (!targetStation || targetStation === 'ALL_EXPO' || itStation === targetStation) {
+                return { ...it, done: true }
+            }
+            return it
+        })
+
+        const { data: updated, error: updErr } = await supabase
+            .from('gavilan_pos_orders')
+            .update({ items: nextItems, synced_at: new Date().toISOString() })
+            .eq('id', existingRow.id)
+            .select(ORDER_COLS)
+            .single()
+        if (updErr) throw updErr
+        return { updatedOrder: updated }
+    }
+
+    if (action === 'DT_PREP_READY' || action === 'MARK_DT_PREP_READY') {
+        const { orderId, clientOrderId, orderNumber, prepSeconds } = payload
+        let lookup = supabase.from('gavilan_pos_orders').select('id, items, drive_thru_stage')
+        if (orderId && uuidRegex.test(String(orderId))) {
+            lookup = lookup.eq('id', orderId)
+        } else if (clientOrderId || orderId) {
+            lookup = lookup.eq('client_order_id', String(clientOrderId || orderId))
+        } else {
+            lookup = lookup.eq('order_number', Number(orderNumber || 0)).order('created_at', { ascending: false }).limit(1)
+        }
+        const { data: existingRow, error: findErr } = await lookup.maybeSingle()
+        if (findErr) throw findErr
+        if (!existingRow) throw new Error('Orden Drive-Thru no encontrada.')
+
+        const allDoneItems = (Array.isArray(existingRow.items) ? existingRow.items : []).map((it: any) => ({
+            ...it,
+            done: true,
+        }))
+
+        const { data: updated, error: updErr } = await supabase
+            .from('gavilan_pos_orders')
+            .update({
+                items: allDoneItems,
+                kds_status: 'DT_READY',
+                drive_thru_stage: existingRow.drive_thru_stage === 'PULLED_FORWARD' ? 'PULLED_FORWARD' : 'READY_FOR_WINDOW',
+                prep_seconds: Math.max(10, Number(prepSeconds || 90)),
+                synced_at: new Date().toISOString(),
+            })
+            .eq('id', existingRow.id)
+            .select(ORDER_COLS)
+            .single()
+        if (updErr) throw updErr
+        return { updatedOrder: updated }
+    }
+
+    if (action === 'SET_ORDER_RUSH') {
+        const { orderId, clientOrderId, orderNumber, isRush } = payload
+        let lookup = supabase.from('gavilan_pos_orders').select('id, items')
+        if (orderId && uuidRegex.test(String(orderId))) {
+            lookup = lookup.eq('id', orderId)
+        } else if (clientOrderId || orderId) {
+            lookup = lookup.eq('client_order_id', String(clientOrderId || orderId))
+        } else {
+            lookup = lookup.eq('order_number', Number(orderNumber || 0)).order('created_at', { ascending: false }).limit(1)
+        }
+        const { data: existingRow, error: findErr } = await lookup.maybeSingle()
+        if (findErr) throw findErr
+        if (!existingRow) throw new Error('Orden no encontrada para prioridad RUSH.')
+
+        const rushFlag = Boolean(isRush)
+        const nextItems = (Array.isArray(existingRow.items) ? existingRow.items : []).map((it: any) => ({
+            ...it,
+            rush: rushFlag,
+        }))
+
+        const { data: updated, error: updErr } = await supabase
+            .from('gavilan_pos_orders')
+            .update({ items: nextItems, synced_at: new Date().toISOString() })
+            .eq('id', existingRow.id)
+            .select(ORDER_COLS)
+            .single()
+        if (updErr) throw updErr
+        return { updatedOrder: updated }
     }
 
     if (action === 'VOID_OR_COMP_ORDER') {
@@ -1238,7 +1788,7 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
         } = payload
 
         const updateObj: Record<string, any> = {
-            manager_pin_used: managerPinUsed || '1425',
+            manager_pin_used: managerPinUsed ? String(managerPinUsed).trim().slice(0, 80) : null,
             synced_at: new Date().toISOString(),
         }
         if (typeof isVoided === 'boolean') {
@@ -1266,9 +1816,90 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
             query = query.eq('order_number', Number(orderNumber || 0))
         }
 
-        const { data, error } = await query.select()
+        const { data, error } = await query.select(ORDER_COLS)
         if (error) throw error
         return { updatedOrders: data }
+    }
+
+    if (action === 'REFUND_ORDER') {
+        const {
+            orderId,
+            clientOrderId,
+            orderNumber,
+            refundReason,
+            refundMethod,
+            refundAmount,
+            managerPinUsed,
+            terminalId,
+            storeNumber,
+        } = payload
+
+        let lookup = supabase.from('gavilan_pos_orders').select(ORDER_COLS)
+        if (orderId && uuidRegex.test(String(orderId))) {
+            lookup = lookup.eq('id', orderId)
+        } else if (clientOrderId || orderId) {
+            lookup = lookup.eq('client_order_id', String(clientOrderId || orderId))
+        } else {
+            if (Number(storeNumber || 0) > 0) {
+                lookup = lookup.eq('store_number', Number(storeNumber))
+            }
+            lookup = lookup.eq('order_number', Number(orderNumber || 0)).order('created_at', { ascending: false }).limit(1)
+        }
+        const { data: targetOrder, error: lookupErr } = await lookup.maybeSingle()
+        if (lookupErr) throw lookupErr
+        if (!targetOrder) {
+            throw new Error('Orden no encontrada para reembolso.')
+        }
+        if (targetOrder.is_voided || String(targetOrder.void_reason || '').toUpperCase().startsWith('REFUND')) {
+            throw new PosValidationError('Esta orden ya fue anulada o reembolsada previamente (protección anti-duplicado).', 400)
+        }
+
+        const resolvedRefundAmt = Number(
+            Math.max(0, Math.min(Number(targetOrder.total_amount || 0), Number(refundAmount ?? targetOrder.total_amount ?? 0))).toFixed(2)
+        )
+        const methodUpper = String(refundMethod || targetOrder.payment_method || 'CARD').toUpperCase()
+        const cleanReason = `REFUND (${methodUpper} $${resolvedRefundAmt.toFixed(2)}): ${String(refundReason || 'Customer Refund').trim().slice(0, 140)}`
+        // Prevent double cash subtraction: for CASH refunds, the original cash sale remains in cashSales
+        // and the single CASH_REFUND ledger event below deducts resolvedRefundAmt ONCE ($100 - $20 = $80).
+        const isFullNonCashRefund =
+            methodUpper !== 'CASH' && resolvedRefundAmt >= Number(targetOrder.total_amount || 0) - 0.005
+
+        const { data: updated, error: updErr } = await supabase
+            .from('gavilan_pos_orders')
+            .update({
+                is_voided: isFullNonCashRefund,
+                void_reason: cleanReason,
+                kds_status: 'BUMPED',
+                manager_pin_used: managerPinUsed ? String(managerPinUsed).trim().slice(0, 80) : null,
+                synced_at: new Date().toISOString(),
+            })
+            .eq('id', targetOrder.id)
+            .select(ORDER_COLS)
+            .single()
+        if (updErr) throw updErr
+
+        let cashRefundEvent = null
+        if (methodUpper === 'CASH' && resolvedRefundAmt > 0) {
+            const { data: evRow, error: evErr } = await supabase
+                .from('gavilan_pos_cash_events')
+                .insert({
+                    store_number: Number(storeNumber || targetOrder.store_number || 14),
+                    business_date: targetOrder.business_date || currentBusinessDate,
+                    terminal_id: terminalId || 'POS-CAJA-1',
+                    event_type: 'CASH_REFUND',
+                    amount: resolvedRefundAmt,
+                    reason: `Reembolso Orden #${targetOrder.order_number}: ${String(refundReason || 'Refund').slice(0, 120)}`,
+                    performed_by: managerPinUsed ? String(managerPinUsed).trim().slice(0, 80) : 'Manager en Turno',
+                    manager_pin_used: managerPinUsed ? String(managerPinUsed).trim().slice(0, 80) : null,
+                    created_offline: false,
+                })
+                .select(CASH_EVENT_COLS)
+                .single()
+            if (evErr) throw evErr
+            cashRefundEvent = evRow || null
+        }
+
+        return { refundedOrder: updated, cashRefundEvent }
     }
 
     if (action === 'RECORD_CASH_EVENT') {
@@ -1293,10 +1924,10 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
                 amount: Number(amount || 0),
                 reason: reason || 'Movimiento de efectivo en gaveta',
                 performed_by: performedBy || 'Manager en Turno',
-                manager_pin_used: managerPinUsed || '1425',
+                manager_pin_used: managerPinUsed ? String(managerPinUsed).trim().slice(0, 80) : null,
                 created_offline: Boolean(createdOffline),
             })
-            .select()
+            .select(CASH_EVENT_COLS)
             .single()
 
         if (error) throw error
@@ -1308,32 +1939,238 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
             storeNumber,
             employeeName,
             employeeRole,
-            passcode,
             punchType,
             shiftElapsedMinutes,
             mealPenaltyWarning,
             californiaAttestationSigned,
+            cashTipsDeclaredUsd,
         } = payload
+
+        const resolvedPunchType = String(punchType || 'CLOCK_IN').trim().toUpperCase()
+        if (!isCanonicalTimeclockPunchType(resolvedPunchType)) {
+            throw new PosValidationError(
+                `Tipo de ponchado inválido (${resolvedPunchType}). Valores permitidos: CLOCK_IN, START_REST_BREAK_10, END_REST_BREAK_10, START_MEAL_BREAK_30, END_MEAL_BREAK_30, MEAL_WAIVER_5_6H, CLOCK_OUT.`,
+                400
+            )
+        }
+
+        if (cashTipsDeclaredUsd !== undefined && cashTipsDeclaredUsd !== null && cashTipsDeclaredUsd !== '') {
+            const parsedTips = Number(cashTipsDeclaredUsd)
+            if (!Number.isFinite(parsedTips) || parsedTips < 0) {
+                throw new PosValidationError(
+                    'No se permiten propinas en efectivo negativas (< $0.00). / Negative cash tips are not allowed.',
+                    400
+                )
+            }
+        }
+
+        const resolvedStoreNum = Number(storeNumber || 14)
+        const resolvedBusinessDate = String(payload.businessDate || currentBusinessDate).trim()
+        const cleanEmployeeName = String(employeeName || 'Colaborador Tacos Gavilan').trim().slice(0, 80)
+        const cleanEmployeeRole = String(employeeRole || 'Cashier').trim().slice(0, 80)
+        const targetEmpKey = normalizeEmployeeNameKey(cleanEmployeeName)
+
+        // Fetch today's punches for this store & business date (bounded scalar projection, safe for ci_small)
+        const { data: todayStorePunches, error: lookupErr } = await supabase
+            .from('gavilan_pos_timeclock_entries')
+            .select(TIMECLOCK_COLS)
+            .eq('store_number', resolvedStoreNum)
+            .eq('business_date', resolvedBusinessDate)
+            .order('created_at', { ascending: true })
+            .limit(200)
+
+        if (lookupErr) throw lookupErr
+
+        const empPunches = (todayStorePunches || []).filter(
+            (row: any) => normalizeEmployeeNameKey(row.employee_name) === targetEmpKey
+        )
+
+        // Derive authoritative shift finite-state machine from today's punches
+        let currentState: 'NOT_CLOCKED_IN' | 'CLOCKED_IN' | 'ON_BREAK_10' | 'ON_LUNCH_30' | 'CLOCKED_OUT' = 'NOT_CLOCKED_IN'
+        let activeClockInMs: number | null = null
+        let accumulatedGrossMs = 0
+        let completedUnpaidMealMs = 0
+        let completedMealBreaks = 0
+        let openMealStartMs: number | null = null
+        let openRestStartMs: number | null = null
+        let hasMealWaiver56h = false
+        for (const p of empPunches) {
+            const pt = String(p.punch_type || '').toUpperCase()
+            const ts = new Date(p.created_at).getTime()
+            const validTs = Number.isFinite(ts) ? ts : null
+            if (pt === 'CLOCK_IN') {
+                activeClockInMs = validTs
+                openMealStartMs = null
+                openRestStartMs = null
+                currentState = 'CLOCKED_IN'
+            } else if (pt === 'START_REST_BREAK_10') {
+                openRestStartMs = validTs
+                openMealStartMs = null
+                currentState = 'ON_BREAK_10'
+            } else if (pt === 'END_REST_BREAK_10') {
+                openRestStartMs = null
+                currentState = 'CLOCKED_IN'
+            } else if (pt === 'START_MEAL_BREAK_30') {
+                openMealStartMs = validTs
+                openRestStartMs = null
+                currentState = 'ON_LUNCH_30'
+            } else if (pt === 'END_MEAL_BREAK_30') {
+                if (openMealStartMs !== null && validTs !== null) {
+                    completedUnpaidMealMs += Math.max(0, validTs - openMealStartMs)
+                } else {
+                    completedUnpaidMealMs += CA_LUNCH_MIN_MINUTES * 60000
+                }
+                completedMealBreaks += 1
+                openMealStartMs = null
+                currentState = 'CLOCKED_IN'
+            } else if (pt === 'MEAL_WAIVER_5_6H') {
+                hasMealWaiver56h = true
+            } else if (pt === 'CLOCK_OUT') {
+                if (activeClockInMs !== null && validTs !== null) {
+                    accumulatedGrossMs += Math.max(0, validTs - activeClockInMs)
+                }
+                activeClockInMs = null
+                openMealStartMs = null
+                openRestStartMs = null
+                currentState = 'CLOCKED_OUT'
+            }
+        }
+
+        // Enforce strict legal shift state-machine transitions
+        if (resolvedPunchType === 'CLOCK_OUT' && currentState === 'ON_BREAK_10') {
+            throw new PosValidationError(
+                'No puedes registrar salida mientras estás en Break de 10 min. Termina tu break primero. / Cannot clock out while on an active 10-min Rest Break.',
+                400
+            )
+        }
+        if (resolvedPunchType === 'CLOCK_OUT' && currentState === 'ON_LUNCH_30') {
+            throw new PosValidationError(
+                'No puedes registrar salida mientras estás en Lunch de 30 min. Termina tu lunch primero. / Cannot clock out while on an active 30-min Meal Break.',
+                400
+            )
+        }
+        if (resolvedPunchType === 'CLOCK_OUT' && currentState !== 'CLOCKED_IN') {
+            throw new PosValidationError(
+                'No tienes una entrada activa hoy para registrar salida. / No active shift found to clock out.',
+                400
+            )
+        }
+        if (resolvedPunchType === 'CLOCK_IN' && (currentState === 'CLOCKED_IN' || currentState === 'ON_BREAK_10' || currentState === 'ON_LUNCH_30')) {
+            throw new PosValidationError(
+                'El empleado ya tiene un turno activo hoy. Registra salida primero. / Employee is already clocked in today.',
+                400
+            )
+        }
+        if (resolvedPunchType === 'START_REST_BREAK_10' && currentState !== 'CLOCKED_IN') {
+            throw new PosValidationError(
+                'Debes estar en turno activo (sin otro descanso abierto) para iniciar Break de 10 min. / Must be actively clocked in to start a 10-min Rest Break.',
+                400
+            )
+        }
+        if (resolvedPunchType === 'END_REST_BREAK_10' && currentState !== 'ON_BREAK_10') {
+            throw new PosValidationError(
+                'No hay un Break de 10 min activo para terminar. / No active 10-min Rest Break to end.',
+                400
+            )
+        }
+        if (resolvedPunchType === 'START_MEAL_BREAK_30' && currentState !== 'CLOCKED_IN') {
+            throw new PosValidationError(
+                'Debes estar en turno activo (sin otro descanso abierto) para iniciar Lunch de 30 min. / Must be actively clocked in to start a 30-min Meal Break.',
+                400
+            )
+        }
+        if (resolvedPunchType === 'END_MEAL_BREAK_30' && currentState !== 'ON_LUNCH_30') {
+            throw new PosValidationError(
+                'No hay un Lunch de 30 min activo para terminar. / No active 30-min Meal Break to end.',
+                400
+            )
+        }
+        if (resolvedPunchType === 'MEAL_WAIVER_5_6H' && (currentState !== 'CLOCKED_IN' || hasMealWaiver56h || completedMealBreaks > 0)) {
+            throw new PosValidationError(
+                'La renuncia de comida 5–6h solo aplica en turno activo sin lunch previo ni renuncia duplicada. / 5–6h Meal Waiver only applies while clocked in before taking a meal.',
+                400
+            )
+        }
+
+        const nowMs = Date.now()
+        // Server-side California §512 30-minute minimum Lunch lock (blocks early return <30m without verified Manager PIN!)
+        const isShortLunchReturn =
+            resolvedPunchType === 'END_MEAL_BREAK_30' &&
+            openMealStartMs !== null &&
+            (nowMs - openMealStartMs) / 60000 < CA_LUNCH_MIN_MINUTES
+        if (isShortLunchReturn && !payload._earlyLunchOverrideApprovedBy) {
+            const remMins = Math.max(1, Math.ceil(CA_LUNCH_MIN_MINUTES - (nowMs - (openMealStartMs as number)) / 60000))
+            throw new PosValidationError(
+                `Bloqueo Legal CA §512: Faltan ${remMins} min para cumplir los 30 min de Lunch. Se requiere PIN de gerente verificado para regreso anticipado. / CA §512 Lock: ${remMins} min remaining on mandatory 30-min Lunch. Verified Manager PIN required for early return.`,
+                403
+            )
+        }
+
+        let computedElapsedMinutes = 0
+        if (resolvedPunchType === 'CLOCK_IN') {
+            computedElapsedMinutes = Math.max(0, Math.round(accumulatedGrossMs / 60000))
+        } else if (activeClockInMs !== null) {
+            computedElapsedMinutes = Math.max(0, Math.round((accumulatedGrossMs + Math.max(0, nowMs - activeClockInMs)) / 60000))
+        } else {
+            computedElapsedMinutes = Math.max(0, Math.round(Number(shiftElapsedMinutes || 0)))
+        }
+
+        const closingMealMs =
+            resolvedPunchType === 'END_MEAL_BREAK_30' && openMealStartMs !== null
+                ? Math.max(0, nowMs - openMealStartMs)
+                : 0
+        const totalUnpaidMealMinutes = Math.round((completedUnpaidMealMs + closingMealMs) / 60000)
+        const workedMinutes = Math.max(0, computedElapsedMinutes - totalUnpaidMealMinutes)
+
+        // Compute real California §512/§226.7 meal_penalty_warning server-side using WORKED minutes
+        const effectiveCompletedMeals = completedMealBreaks + (resolvedPunchType === 'END_MEAL_BREAK_30' ? 1 : 0)
+        const mealTakenOrStarting =
+            effectiveCompletedMeals > 0 ||
+            openMealStartMs !== null ||
+            resolvedPunchType === 'START_MEAL_BREAK_30'
+        const waiverCoversShift = (hasMealWaiver56h || resolvedPunchType === 'MEAL_WAIVER_5_6H') && workedMinutes <= 360
+        const missedFirstMeal = workedMinutes >= CA_MEAL_PENALTY_MINUTES && !mealTakenOrStarting && !waiverCoversShift
+        const missedSecondMeal =
+            workedMinutes >= 600 &&
+            effectiveCompletedMeals < 2 &&
+            resolvedPunchType !== 'START_MEAL_BREAK_30' &&
+            resolvedPunchType !== 'END_MEAL_BREAK_30'
+        const attestationDeniedOnClockOut = resolvedPunchType === 'CLOCK_OUT' && californiaAttestationSigned === false
+        const computedMealPenaltyWarning = Boolean(
+            mealPenaltyWarning || isShortLunchReturn || missedFirstMeal || missedSecondMeal || attestationDeniedOnClockOut
+        )
+
+        // Security rule: NEVER persist plaintext employee PIN/passcode in Postgres!
+        const safeMaskedPasscode = '****'
 
         const { data, error } = await supabase
             .from('gavilan_pos_timeclock_entries')
             .insert({
-                store_number: Number(storeNumber || 14),
-                business_date: payload.businessDate || currentBusinessDate,
-                employee_name: employeeName || 'Colaborador Tacos Gavilan',
-                employee_role: employeeRole || 'Cajero / Taquero',
-                passcode: passcode || '0000',
-                punch_type: punchType || 'CLOCK_IN',
-                shift_elapsed_minutes: Number(shiftElapsedMinutes || 0),
-                meal_penalty_warning: Boolean(mealPenaltyWarning),
+                store_number: resolvedStoreNum,
+                business_date: resolvedBusinessDate,
+                employee_name: cleanEmployeeName,
+                employee_role: cleanEmployeeRole,
+                passcode: safeMaskedPasscode,
+                punch_type: resolvedPunchType,
+                shift_elapsed_minutes: computedElapsedMinutes,
+                meal_penalty_warning: computedMealPenaltyWarning,
                 california_attestation_signed: Boolean(californiaAttestationSigned ?? true),
                 ronos_synced: true,
             })
-            .select()
+            .select(TIMECLOCK_COLS)
             .single()
 
         if (error) throw error
-        return { timeclockEntry: data }
+        return {
+            timeclockEntry: data,
+            shiftComputed: {
+                elapsedMinutes: computedElapsedMinutes,
+                workedMinutes,
+                mealPenaltyWarning: computedMealPenaltyWarning,
+                shortLunchReturn: isShortLunchReturn,
+                earlyLunchOverrideBy: payload._earlyLunchOverrideApprovedBy || null,
+            },
+        }
     }
 
     if (action === 'UPDATE_LOYALTY_OR_GIFTCARD') {
@@ -1348,7 +2185,7 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
         const cleanPhone = String(phone || '323-555-0148').trim()
         const { data: existing } = await supabase
             .from('gavilan_pos_loyalty_accounts')
-            .select('*')
+            .select(LOYALTY_COLS)
             .eq('phone', cleanPhone)
             .maybeSingle()
 
@@ -1368,7 +2205,7 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
                 visits_count: nextVisits,
                 updated_at: new Date().toISOString(),
             }, { onConflict: 'phone' })
-            .select()
+            .select(LOYALTY_COLS)
             .single()
 
         if (error) throw error
@@ -1376,14 +2213,22 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
     }
 
     if (action === 'BUMP_ORDER') {
-        const { orderId, clientOrderId, prepSeconds } = payload
+        const { orderId, clientOrderId, prepSeconds, completeDriveThru, sosWindowSec } = payload
+        const updateObj: Record<string, any> = {
+            kds_status: 'BUMPED',
+            prep_seconds: Number(prepSeconds || 90),
+            bumped_at: new Date().toISOString(),
+            synced_at: new Date().toISOString(),
+        }
+        if (completeDriveThru) {
+            updateObj.drive_thru_stage = 'COMPLETED'
+        }
+        if (typeof sosWindowSec === 'number') {
+            updateObj.sos_window_sec = Math.max(0, Math.round(sosWindowSec))
+        }
         let query = supabase
             .from('gavilan_pos_orders')
-            .update({
-                kds_status: 'BUMPED',
-                prep_seconds: Number(prepSeconds || 90),
-                bumped_at: new Date().toISOString(),
-            })
+            .update(updateObj)
 
         if (orderId && uuidRegex.test(String(orderId))) {
             query = query.eq('id', orderId)
@@ -1393,43 +2238,79 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
             query = query.eq('order_number', Number(payload.orderNumber || 0))
         }
 
-        const { data, error } = await query.select()
+        const { data, error } = await query.select(ORDER_COLS)
         if (error) throw error
         return { bumpedOrders: data }
     }
 
     if (action === 'RECALL_ORDER') {
-        const { orderId, clientOrderId, orderNumber } = payload
-        let targetId: string | null = null
+        const { orderId, clientOrderId, orderNumber, storeNumber, driveThruStage } = payload
+        let targetRow: any = null
 
         if (!orderId && !clientOrderId && !orderNumber) {
-            const { data: latestBumped } = await supabase
+            let latestQuery = supabase
                 .from('gavilan_pos_orders')
-                .select('id')
+                .select('id, items, is_voided, void_reason, dining_option, drive_thru_stage')
                 .eq('kds_status', 'BUMPED')
+                .eq('is_voided', false)
+                .or('void_reason.is.null,void_reason.not.ilike.REFUND%')
                 .order('bumped_at', { ascending: false })
                 .limit(1)
-            targetId = latestBumped?.[0]?.id || null
-        }
-
-        let query = supabase
-            .from('gavilan_pos_orders')
-            .update({
-                kds_status: 'IN_PREP',
-                bumped_at: null,
-            })
-
-        if (targetId) {
-            query = query.eq('id', targetId)
-        } else if (orderId && uuidRegex.test(String(orderId))) {
-            query = query.eq('id', orderId)
-        } else if (clientOrderId || orderId) {
-            query = query.eq('client_order_id', String(clientOrderId || orderId))
+            if (Number(storeNumber || 0) > 0) {
+                latestQuery = latestQuery.eq('store_number', Number(storeNumber))
+            }
+            const { data: latestBumped } = await latestQuery
+            targetRow = latestBumped?.[0] || null
         } else {
-            query = query.eq('order_number', Number(orderNumber || 0))
+            let lookup = supabase
+                .from('gavilan_pos_orders')
+                .select('id, items, is_voided, void_reason, dining_option, drive_thru_stage')
+                .eq('is_voided', false)
+            if (orderId && uuidRegex.test(String(orderId))) {
+                lookup = lookup.eq('id', orderId)
+            } else if (clientOrderId || orderId) {
+                lookup = lookup.eq('client_order_id', String(clientOrderId || orderId))
+            } else {
+                if (Number(storeNumber || 0) > 0) {
+                    lookup = lookup.eq('store_number', Number(storeNumber))
+                }
+                lookup = lookup.eq('order_number', Number(orderNumber || 0)).order('created_at', { ascending: false }).limit(1)
+            }
+            const { data: foundRow } = await lookup.maybeSingle()
+            targetRow = foundRow || null
         }
 
-        const { data, error } = await query.select()
+        if (!targetRow || targetRow.is_voided || String(targetRow.void_reason || '').toUpperCase().startsWith('REFUND')) {
+            return { recalledOrders: [] }
+        }
+
+        // Reset items[].done = false so recalled DT_PREP / station tickets never vanish immediately
+        const resetItems = (Array.isArray(targetRow.items) ? targetRow.items : []).map((it: any) => ({
+            ...it,
+            done: false,
+        }))
+
+        const recallUpdate: Record<string, any> = {
+            items: resetItems,
+            kds_status: 'IN_PREP',
+            bumped_at: null,
+            synced_at: new Date().toISOString(),
+        }
+        if (typeof driveThruStage === 'string' && driveThruStage.trim()) {
+            recallUpdate.drive_thru_stage = driveThruStage.trim()
+        } else if (
+            String(targetRow.dining_option || '').toUpperCase().includes('DRIVE_THRU') &&
+            (targetRow.drive_thru_stage === 'COMPLETED' || targetRow.drive_thru_stage === 'READY_FOR_WINDOW')
+        ) {
+            recallUpdate.drive_thru_stage = 'IN_CAR_QUEUE'
+        }
+
+        const { data, error } = await supabase
+            .from('gavilan_pos_orders')
+            .update(recallUpdate)
+            .eq('id', targetRow.id)
+            .eq('is_voided', false)
+            .select(ORDER_COLS)
         if (error) throw error
         return { recalledOrders: data }
     }
@@ -1454,7 +2335,7 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
                 store_number: Number(storeNumber || 14),
                 quote_minutes: Number(quoteMinutes || 12),
                 receipt_header: receiptHeader || 'TACOS GAVILAN — SABOR AUTÉNTICO',
-                receipt_footer: receiptFooter || '¡GRACIAS POR SU VISITA! CALFRESH EBT RMP ACCEPTED',
+                receipt_footer: defaultReceiptFooterForStore(Number(storeNumber || 14), receiptFooter),
                 print_red_modifiers: Boolean(printRedModifiers ?? true),
                 printer_receipt_ip: (() => {
                     const p = parseValidatedLanPrinterTarget(printerReceiptIp || '192.168.14.50:9100')
@@ -1471,7 +2352,7 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
                 cellular_failover_model: cellularFailoverModel || 'Peplink BR1 Mini 5G Dual-WAN (<1s Failover)',
                 updated_at: new Date().toISOString(),
             }, { onConflict: 'store_number' })
-            .select()
+            .select(STORE_CONFIG_COLS)
             .single()
 
         if (error) throw error
@@ -1484,18 +2365,23 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
         const cnt = Number(countedCash || 0)
         const variance = Number((cnt - exp).toFixed(2))
 
+        const resolvedCloseoutDate =
+            typeof payload.businessDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.businessDate.trim())
+                ? payload.businessDate.trim()
+                : currentBusinessDate
+
         const { data, error } = await supabase
             .from('gavilan_pos_cash_closeouts')
             .insert({
                 store_number: Number(storeNumber || 14),
-                business_date: currentBusinessDate,
+                business_date: resolvedCloseoutDate,
                 expected_cash: exp,
                 counted_cash: cnt,
                 variance,
                 closed_by: closedBy || 'Manager en Turno',
                 created_offline: Boolean(createdOffline),
             })
-            .select()
+            .select(CLOSEOUT_COLS)
             .single()
 
         if (error) throw error
@@ -1518,7 +2404,8 @@ async function sendEscPosOverTcp(
     footerText: string,
     redInk: boolean,
     orderInfo: any,
-    printerProfile: 'TP200_80MM' | 'EPSON_L90_LABEL' | 'DRAWER_ONLY' = 'TP200_80MM'
+    printerProfile: 'TP200_80MM' | 'EPSON_L90_LABEL' | 'DRAWER_ONLY' = 'TP200_80MM',
+    rawEscPosBase64?: string
 ) {
     const validatedTarget = parseValidatedLanPrinterTarget(targetIpPort)
     if (!validatedTarget.ok) {
@@ -1531,82 +2418,91 @@ async function sendEscPosOverTcp(
     const totalAmt = Number(orderInfo?.totalAmount ?? orderInfo?.total ?? 0)
     const payMethod = orderInfo?.paymentMethod ?? orderInfo?.tender ?? 'CASH'
 
-    let chunks: Buffer[] = []
-
-    if (printerProfile === 'DRAWER_ONLY') {
-        // Pure Cash Drawer Solenoid Kick on both Pin 2 (0x00) and Pin 5 (0x01) for 100% compatibility
-        chunks = [
-            Buffer.from([0x1B, 0x40]), // ESC @ Initialize
-            Buffer.from([0x1B, 0x70, 0x00, 0x19, 0xFA]), // ESC p 0 25 250 (Pin 2 Kick)
-            Buffer.from([0x1B, 0x70, 0x01, 0x19, 0xFA]), // ESC p 1 25 250 (Pin 5 Kick)
-        ]
-    } else if (printerProfile === 'EPSON_L90_LABEL') {
-        // Epson TM-L90 Liner-Free Sticky Bag Label format (compact 32-char width, no drawer kick needed or optional)
-        chunks = [
-            Buffer.from([0x1B, 0x40]), // ESC @ Initialize
-            Buffer.from([0x1B, 0x61, 0x01]), // Center align
-            Buffer.from([0x1D, 0x21, 0x11]), // Double height/width
-            Buffer.from(`#${orderNum} ${diningOpt}\n`, 'ascii'),
-            Buffer.from([0x1D, 0x21, 0x00]), // Normal text
-            Buffer.from(`TACOS GAVILAN - ETIQUETA BOLSA\n`, 'ascii'),
-            Buffer.from('--------------------------------\n', 'ascii'),
-            Buffer.from([0x1B, 0x61, 0x00]), // Left align
-        ]
-        for (const item of (orderInfo?.items || [])) {
-            const qty = Number(item.qty || 1)
-            chunks.push(Buffer.from(`[ ] ${qty}x ${item.name}\n`, 'ascii'))
-            if (Array.isArray(item.modifiers) && item.modifiers.length > 0) {
-                const modStrings = item.modifiers.map((m: any) => typeof m === 'string' ? m : m.name).filter(Boolean)
-                if (modStrings.length > 0) {
-                    if (redInk) chunks.push(Buffer.from([0x1D, 0x42, 0x01]))
-                    chunks.push(Buffer.from(`  * ${modStrings.join(', ')}\n`, 'ascii'))
-                    if (redInk) chunks.push(Buffer.from([0x1D, 0x42, 0x00]))
-                }
-            }
+    let payloadBuffer: Buffer
+    if (typeof rawEscPosBase64 === 'string' && rawEscPosBase64.trim().length > 0) {
+        const decoded = Buffer.from(rawEscPosBase64.trim(), 'base64')
+        if (decoded.length === 0 || decoded.length > 65_536) {
+            throw new Error('Paquete ESC/POS fuera de rango (1..65536 bytes).')
         }
-        chunks.push(
-            Buffer.from('--------------------------------\n', 'ascii'),
-            Buffer.from(`ITEMS: ${(orderInfo?.items || []).length} | ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}\n\n\n`, 'ascii'),
-            Buffer.from([0x1D, 0x56, 0x42, 0x00]) // GS V B 0 Label Cut
-        )
+        payloadBuffer = decoded
     } else {
-        // Standard Toast TP200 / Epson TM-T88 80mm Thermal Receipt + Dual-Pin RJ12 Cash Drawer Kick
-        chunks = [
-            Buffer.from([0x1B, 0x40]), // ESC @ Initialize printer
-            Buffer.from([0x1B, 0x61, 0x01]), // ESC a 1 Center align
-            Buffer.from([0x1D, 0x21, 0x11]), // GS ! Double height/width
-            Buffer.from(`${headerText}\n`, 'ascii'),
-            Buffer.from([0x1D, 0x21, 0x00]), // Normal text
-            Buffer.from(`ORDEN #${orderNum} - ${diningOpt}\n`, 'ascii'),
-            Buffer.from('------------------------------------------\n', 'ascii'),
-            Buffer.from([0x1B, 0x61, 0x00]), // Left align
-        ]
+        let chunks: Buffer[] = []
 
-        for (const item of (orderInfo?.items || [])) {
-            const qty = Number(item.qty || 1)
-            const unitPrice = Number(item.unitPrice || 0)
-            chunks.push(Buffer.from(`${qty}x ${item.name}  $${(qty * unitPrice).toFixed(2)}\n`, 'ascii'))
-            if (Array.isArray(item.modifiers) && item.modifiers.length > 0) {
-                const modStrings = item.modifiers.map((m: any) => typeof m === 'string' ? m : m.name).filter(Boolean)
-                if (modStrings.length > 0) {
-                    if (redInk) chunks.push(Buffer.from([0x1D, 0x42, 0x01])) // GS B 1 Thermal Reverse Black/White Highlight
-                    chunks.push(Buffer.from(`   >> ${modStrings.join(', ')}\n`, 'ascii'))
-                    if (redInk) chunks.push(Buffer.from([0x1D, 0x42, 0x00])) // GS B 0 Normal Black on White
+        if (printerProfile === 'DRAWER_ONLY') {
+            // Pure Cash Drawer Solenoid Kick on both Pin 2 (0x00) and Pin 5 (0x01) for 100% compatibility
+            chunks = [
+                Buffer.from([0x1B, 0x40]), // ESC @ Initialize
+                Buffer.from([0x1B, 0x70, 0x00, 0x19, 0xFA]), // ESC p 0 25 250 (Pin 2 Kick)
+                Buffer.from([0x1B, 0x70, 0x01, 0x19, 0xFA]), // ESC p 1 25 250 (Pin 5 Kick)
+            ]
+        } else if (printerProfile === 'EPSON_L90_LABEL') {
+            // Epson TM-L90 Liner-Free Sticky Bag Label format (compact 32-char width, no drawer kick needed or optional)
+            chunks = [
+                Buffer.from([0x1B, 0x40]), // ESC @ Initialize
+                Buffer.from([0x1B, 0x61, 0x01]), // Center align
+                Buffer.from([0x1D, 0x21, 0x11]), // Double height/width
+                Buffer.from(`#${orderNum} ${diningOpt}\n`, 'ascii'),
+                Buffer.from([0x1D, 0x21, 0x00]), // Normal text
+                Buffer.from(`TACOS GAVILAN - ETIQUETA BOLSA\n`, 'ascii'),
+                Buffer.from('--------------------------------\n', 'ascii'),
+                Buffer.from([0x1B, 0x61, 0x00]), // Left align
+            ]
+            for (const item of (orderInfo?.items || [])) {
+                const qty = Number(item.qty || 1)
+                chunks.push(Buffer.from(`[ ] ${qty}x ${item.name}\n`, 'ascii'))
+                if (Array.isArray(item.modifiers) && item.modifiers.length > 0) {
+                    const modStrings = item.modifiers.map((m: any) => typeof m === 'string' ? m : m.name).filter(Boolean)
+                    if (modStrings.length > 0) {
+                        if (redInk) chunks.push(Buffer.from([0x1D, 0x42, 0x01]))
+                        chunks.push(Buffer.from(`  * ${modStrings.join(', ')}\n`, 'ascii'))
+                        if (redInk) chunks.push(Buffer.from([0x1D, 0x42, 0x00]))
+                    }
                 }
             }
+            chunks.push(
+                Buffer.from('--------------------------------\n', 'ascii'),
+                Buffer.from(`ITEMS: ${(orderInfo?.items || []).length} | ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}\n\n\n`, 'ascii'),
+                Buffer.from([0x1D, 0x56, 0x42, 0x00]) // GS V B 0 Label Cut
+            )
+        } else {
+            // Standard Toast TP200 / Epson TM-T88 80mm Thermal Receipt + Dual-Pin RJ12 Cash Drawer Kick
+            chunks = [
+                Buffer.from([0x1B, 0x40]), // ESC @ Initialize printer
+                Buffer.from([0x1B, 0x61, 0x01]), // ESC a 1 Center align
+                Buffer.from([0x1D, 0x21, 0x11]), // GS ! Double height/width
+                Buffer.from(`${headerText}\n`, 'ascii'),
+                Buffer.from([0x1D, 0x21, 0x00]), // Normal text
+                Buffer.from(`ORDEN #${orderNum} - ${diningOpt}\n`, 'ascii'),
+                Buffer.from('------------------------------------------\n', 'ascii'),
+                Buffer.from([0x1B, 0x61, 0x00]), // Left align
+            ]
+
+            for (const item of (orderInfo?.items || [])) {
+                const qty = Number(item.qty || 1)
+                const unitPrice = Number(item.unitPrice || 0)
+                chunks.push(Buffer.from(`${qty}x ${item.name}  $${(qty * unitPrice).toFixed(2)}\n`, 'ascii'))
+                if (Array.isArray(item.modifiers) && item.modifiers.length > 0) {
+                    const modStrings = item.modifiers.map((m: any) => typeof m === 'string' ? m : m.name).filter(Boolean)
+                    if (modStrings.length > 0) {
+                        if (redInk) chunks.push(Buffer.from([0x1D, 0x42, 0x01])) // GS B 1 Thermal Reverse Black/White Highlight
+                        chunks.push(Buffer.from(`   >> ${modStrings.join(', ')}\n`, 'ascii'))
+                        if (redInk) chunks.push(Buffer.from([0x1D, 0x42, 0x00])) // GS B 0 Normal Black on White
+                    }
+                }
+            }
+
+            chunks.push(
+                Buffer.from('------------------------------------------\n', 'ascii'),
+                Buffer.from(`TOTAL: $${totalAmt.toFixed(2)} (${payMethod})\n`, 'ascii'),
+                Buffer.from(`${footerText}\n\n\n`, 'ascii'),
+                Buffer.from([0x1D, 0x56, 0x42, 0x00]), // GS V B 0 Partial Cut
+                Buffer.from([0x1B, 0x70, 0x00, 0x19, 0xFA]), // ESC p 0 25 250 Open RJ12 Cash Drawer (Pin 2)
+                Buffer.from([0x1B, 0x70, 0x01, 0x19, 0xFA])  // ESC p 1 25 250 Open RJ12 Cash Drawer (Pin 5)
+            )
         }
 
-        chunks.push(
-            Buffer.from('------------------------------------------\n', 'ascii'),
-            Buffer.from(`TOTAL: $${totalAmt.toFixed(2)} (${payMethod})\n`, 'ascii'),
-            Buffer.from(`${footerText}\n\n\n`, 'ascii'),
-            Buffer.from([0x1D, 0x56, 0x42, 0x00]), // GS V B 0 Partial Cut
-            Buffer.from([0x1B, 0x70, 0x00, 0x19, 0xFA]), // ESC p 0 25 250 Open RJ12 Cash Drawer (Pin 2)
-            Buffer.from([0x1B, 0x70, 0x01, 0x19, 0xFA])  // ESC p 1 25 250 Open RJ12 Cash Drawer (Pin 5)
-        )
+        payloadBuffer = Buffer.concat(chunks)
     }
-
-    const payloadBuffer = Buffer.concat(chunks)
     const hexDump = payloadBuffer.toString('hex').toUpperCase().match(/.{1,2}/g)?.slice(0, 64).join(' ') + ' ...'
 
     if (process.env.VERCEL === '1') {
@@ -1775,7 +2671,8 @@ export async function POST(req: NextRequest) {
                 body.receiptFooter || '¡GRACIAS POR SU VISITA!',
                 Boolean(body.printRedModifiers ?? true),
                 body.orderInfo,
-                body.printerProfile || 'TP200_80MM'
+                body.printerProfile || 'TP200_80MM',
+                typeof body.rawEscPosBase64 === 'string' ? body.rawEscPosBase64 : undefined
             )
             return NextResponse.json({ ok: true, printResult })
         }
@@ -1818,7 +2715,7 @@ export async function POST(req: NextRequest) {
 
             const { count: dbRowCount } = await supabase
                 .from('gavilan_pos_orders')
-                .select('*', { count: 'exact', head: true })
+                .select('id', { count: 'exact', head: true })
                 .eq('client_order_id', testClientId)
 
             // Clean up lab test row after verification
@@ -1876,6 +2773,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true, action, ...result })
     } catch (error: any) {
         console.error('[Gavilan POS Overview POST Error]:', error)
-        return NextResponse.json({ ok: false, error: error.message }, { status: 500 })
+        const status = error instanceof PosValidationError ? error.status : 500
+        return NextResponse.json({ ok: false, error: error.message }, { status })
     }
 }

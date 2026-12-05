@@ -31,6 +31,7 @@ import { useLanguage } from '@/lib/i18n'
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import CashierRegister, { type AppliedDiscount } from '@/components/gavilan-pos/CashierRegister'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import {
     lineTotal,
     groupLinesByPlate,
@@ -75,7 +76,7 @@ interface StoreInfo {
     storeNumber: number
     name: string
     taxRate: number
-    fnsNumber: string
+    fnsNumber: string | null
     status: 'ONLINE' | 'OFFLINE_LAN'
     latestDate: string
     netSales: number
@@ -1583,7 +1584,7 @@ export default function GavilanPosEcosystemPage() {
                         )}
                     </button>
 
-                    {/* Quick Jump to Live POS Register */}
+                    {/* Quick Jump to Live POS Register + Dedicated Caja 1 Terminal */}
                     <button
                         onClick={() => setActiveCategory('register')}
                         className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all cursor-pointer shadow-xs"
@@ -1591,13 +1592,53 @@ export default function GavilanPosEcosystemPage() {
                         <Monitor size={13} />
                         <span>{t('gavilan_pos.open_pos_simulator')}</span>
                     </button>
+                    <a
+                        href="/gavilan-pos/terminal?station=caja_1"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-all shadow-xs"
+                    >
+                        <ArrowUpRight size={13} />
+                        <span>{t('gavilan_pos.terminal.open_terminal_btn')}</span>
+                    </a>
+                    <a
+                        href="/gavilan-pos/kds"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="hidden xl:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold transition-all"
+                    >
+                        <span>KDS</span>
+                    </a>
+                    <a
+                        href="/gavilan-pos/cfd"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="hidden xl:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold transition-all"
+                    >
+                        <span>CFD</span>
+                    </a>
+                    <a
+                        href="/gavilan-pos/kiosk"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="hidden xl:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold transition-all"
+                    >
+                        <span>{isEs ? 'Kiosco' : 'Kiosk'}</span>
+                    </a>
+                    <a
+                        href="/gavilan-pos/reports"
+                        className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-bold transition-all"
+                        title="#4 Azusa Dec 6 · #10 La Puente Jan 3 · $9,571.50/mo"
+                    >
+                        <span>{t('gavilan_pos.reports.hub_badge')}</span>
+                    </a>
 
                     {/* Language Toggle ES/EN */}
                     <button
                         onClick={() => setLanguage(language === 'es' ? 'en' : 'es')}
                         className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-[11px] font-black text-slate-700 transition-colors cursor-pointer"
                     >
-                        {language === 'es' ? 'ES 🇲🇽' : 'EN 🇺🇸'}
+                        {language === 'es' ? 'ES' : 'EN'}
                     </button>
                 </div>
             </header>
@@ -1987,7 +2028,14 @@ export default function GavilanPosEcosystemPage() {
                                         {loadingData ? 'Sincronizando con Supabase...' : '15 / 15 Sucursales Conectadas'}
                                     </span>
                                 </div>
-                                <div className="overflow-x-auto">
+                                <div className="overflow-x-auto relative min-h-[220px]">
+                                    {loadingData && (
+                                        <SurpriseLoader
+                                            overlay
+                                            size="sm"
+                                            message={isEs ? 'Sincronizando con Supabase...' : 'Syncing with Supabase...'}
+                                        />
+                                    )}
                                     <table className="w-full text-left border-collapse">
                                         <thead>
                                             <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
@@ -2017,7 +2065,7 @@ export default function GavilanPosEcosystemPage() {
                                                             </span>
                                                         </td>
                                                         <td className="py-3 px-3 font-mono text-[11px] text-slate-600">
-                                                            FNS #{st.fnsNumber}
+                                                            {st.fnsNumber ? `FNS #${st.fnsNumber}` : (st.storeNumber === 1 || st.storeNumber === 9 ? 'N/A (No EBT)' : 'CalFresh RMP')}
                                                         </td>
                                                         <td className="py-3 px-3 text-right font-mono font-semibold text-slate-700">
                                                             {st.taxRate.toFixed(2)}%
