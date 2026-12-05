@@ -1,17 +1,42 @@
 {
-    "name": "Tacos El Gavilan",
-    "short_name": "TEG App",
-    "description": "Sistema de Gestión Operativa",
-    "start_url": "/dashboard",
-    "display": "standalone",
-    "background_color": "#ffffff",
-    "theme_color": "#D32F2F",
-    "icons": [
-        {
-            "src": "/logo.png",
-            "sizes": "192x192 512x512",
-            "type": "image/png"
-        }
-    ],
-    "orientation": "any"
+  "name": "Tacos Gavilan",
+  "short_name": "Tacos Gavilan",
+  "description": "Sistema de Gestión Operativa — Tacos Gavilan",
+  "start_url": "/inicio",
+  "scope": "/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "background_color": "#111214",
+  "theme_color": "#C8371A",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "192x192 512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Tableta Preparador",
+      "short_name": "Preparador",
+      "url": "/inventory/preparador"
+    },
+    {
+      "name": "Cocina Trasera / Bodega",
+      "short_name": "Bodega",
+      "url": "/inventory/preparador/bodega"
+    },
+    {
+      "name": "Tableta Descansos",
+      "short_name": "Descansos",
+      "url": "/descansos"
+    },
+    {
+      "name": "Blindaje Delivery",
+      "short_name": "Delivery",
+      "url": "/tablet/blindaje-delivery"
+    }
+  ]
 }

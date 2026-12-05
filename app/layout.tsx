@@ -27,7 +27,10 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "TEG App",
+    title: "Tacos Gavilan",
+  },
+  other: {
+    google: "notranslate",
   },
 };
 
@@ -44,7 +47,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="es" suppressHydrationWarning>
+    <html lang="es" translate="no" className="notranslate" suppressHydrationWarning>
       <head>
         <link rel="preload" as="image" href="/logo.png" fetchPriority="high" />
         <link rel="preload" as="image" href="/ya_esta.png" fetchPriority="high" />

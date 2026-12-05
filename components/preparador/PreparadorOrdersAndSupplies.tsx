@@ -371,32 +371,32 @@ export default function PreparadorOrdersAndSupplies({
         }`}
       >
         {/* Franja superior completa por canal (COMEDOR verde / PARA LLEVAR azul) */}
-        <div className={`w-full h-[30px] px-2.5 flex items-center justify-between gap-1.5 shrink-0 ${channelBg}`}>
-          <span className="inline-flex items-center gap-1 text-[11px] font-black uppercase tracking-wide whitespace-nowrap shrink-0">
-            {isForHere ? <Utensils className="w-3.5 h-3.5" /> : <ShoppingBag className="w-3.5 h-3.5" />}
+        <div className={`w-full h-[34px] px-3 flex items-center justify-between gap-1.5 shrink-0 ${channelBg}`}>
+          <span className="inline-flex items-center gap-1.5 text-xs xl:text-sm font-black uppercase tracking-wide whitespace-nowrap shrink-0">
+            {isForHere ? <Utensils className="w-4 h-4" /> : <ShoppingBag className="w-4 h-4" />}
             <span>{isForHere ? t('prep.forHereChannel') : t('prep.toGoChannel')}</span>
           </span>
 
           {isCalling ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D97706] text-white text-[10px] font-black uppercase whitespace-nowrap shrink-0">
-              <Loader2 className="w-3 h-3 animate-spin" />
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97706] text-white text-xs font-black uppercase whitespace-nowrap shrink-0">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
               <span>{t('prep.callingOrder')}</span>
             </span>
           ) : hasBeenCalled ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1D4ED8] text-white text-[10px] font-black uppercase whitespace-nowrap shrink-0">
-              <Check className="w-3 h-3" strokeWidth={3} />
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1D4ED8] text-white text-xs font-black uppercase whitespace-nowrap shrink-0">
+              <Check className="w-3.5 h-3.5" strokeWidth={3} />
               <span>
                 {effectiveCallCount > 1 ? `${t('prep.calledShort')} ×${effectiveCallCount}` : t('prep.calledShort')}
               </span>
             </span>
           ) : isSmartAutoVoiceStore && smartCountdownLabel ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-black tabular-nums whitespace-nowrap shrink-0">
-              <Clock className="w-3 h-3" />
+            <span className="inline-flex items-center gap-1 text-xs xl:text-sm font-black tabular-nums whitespace-nowrap shrink-0">
+              <Clock className="w-3.5 h-3.5" />
               <span>{smartCountdownLabel}</span>
             </span>
           ) : (
             <span
-              className={`inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1 text-xs xl:text-sm font-black tabular-nums whitespace-nowrap shrink-0 ${
                 isOver10
                   ? 'text-[#C8371A] dark:text-[#FCA5A5]'
                   : isOver5
@@ -404,7 +404,7 @@ export default function PreparadorOrdersAndSupplies({
                     : 'opacity-85'
               }`}
             >
-              <Clock className="w-3 h-3" />
+              <Clock className="w-3.5 h-3.5" />
               <span>{formatElapsedLabel(ord.created_at)}</span>
             </span>
           )}
@@ -413,10 +413,10 @@ export default function PreparadorOrdersAndSupplies({
         {/* Centro: Número gigante tabular + Cliente / Resumen */}
         <div className="flex-1 px-3 py-2 flex flex-col items-center justify-center text-center min-w-0 w-full">
           <div className="flex items-baseline justify-center gap-0.5 leading-none">
-            <span className={`font-black ${isCompactCards ? 'text-xl' : 'text-3xl'} opacity-45`}>#</span>
+            <span className={`font-black ${isCompactCards ? 'text-2xl' : 'text-3xl xl:text-4xl'} opacity-45`}>#</span>
             <span
               className={`font-black tabular-nums tracking-tight ${
-                isCompactCards ? 'text-4xl xl:text-5xl' : 'text-5xl xl:text-6xl'
+                isCompactCards ? 'text-5xl xl:text-6xl' : 'text-6xl xl:text-7xl'
               }`}
             >
               {ord.order_number}
@@ -424,14 +424,14 @@ export default function PreparadorOrdersAndSupplies({
           </div>
 
           {ord.customer_name && (
-            <div className="mt-1 text-xs font-extrabold truncate max-w-full opacity-90">
+            <div className="mt-1 text-sm xl:text-base font-extrabold truncate max-w-full opacity-95">
               {ord.customer_name}
             </div>
           )}
 
           {visibleItems.length > 0 && (
             <div
-              className={`mt-1 text-[11px] font-bold leading-snug line-clamp-2 max-w-full ${mutedText}`}
+              className={`mt-1 text-xs sm:text-sm xl:text-base font-bold leading-snug line-clamp-2 max-w-full ${mutedText}`}
             >
               {visibleItems
                 .slice(0, isCompactCards ? 2 : 3)
@@ -447,9 +447,9 @@ export default function PreparadorOrdersAndSupplies({
           )}
         </div>
 
-        {/* Pie táctil integrado (`38px`) */}
+        {/* Pie táctil integrado (`44px`) */}
         <div
-          className={`w-full h-[38px] px-2.5 flex items-center justify-center gap-1.5 text-xs font-black uppercase tracking-wide shrink-0 overflow-hidden transition-colors ${footerStyle}`}
+          className={`w-full h-[44px] px-3 flex items-center justify-center gap-2 text-sm xl:text-base font-black uppercase tracking-wide shrink-0 overflow-hidden transition-colors ${footerStyle}`}
         >
           {isErr ? (
             <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -508,16 +508,16 @@ export default function PreparadorOrdersAndSupplies({
         mobileTab === 'insumos' ? 'flex flex-1' : 'hidden lg:flex'
       }`}
     >
-      {/* BARRA DE PESTAÑAS `ÓRDENES | INSUMOS` (`48px`, siempre visible en Split; en Solo Órdenes se usa +Insumos arriba) */}
+      {/* BARRA DE PESTAÑAS `ÓRDENES | INSUMOS` (`52px`, alta legibilidad en Tableta) */}
       {!hideCookingPanel && (
         <div
           data-no-proximity="true"
-          className={`h-[48px] px-3 pl-4 border-b flex items-center gap-2 shrink-0 ${borderHair}`}
+          className={`h-[52px] px-3 pl-4 border-b flex items-center gap-2 shrink-0 ${borderHair}`}
         >
           <button
             type="button"
             {...bindInstantTap('tab:ordenes', () => onSelectTab('ordenes'))}
-            className={`flex-1 h-[38px] rounded-xl text-xs sm:text-sm font-black uppercase tracking-wide flex items-center justify-center gap-2 cursor-pointer transition-colors touch-manipulation ${
+            className={`flex-1 h-[42px] rounded-xl text-sm xl:text-base font-black uppercase tracking-wide flex items-center justify-center gap-2 cursor-pointer transition-colors touch-manipulation ${
               activeTab === 'ordenes'
                 ? isDark
                   ? 'bg-[#122E1F] text-[#86EFAC] border-2 border-[#22C55E]'
@@ -527,10 +527,10 @@ export default function PreparadorOrdersAndSupplies({
                   : 'bg-[#E8E2D6] text-[#5C574F] border border-[#D8D0C2]'
             }`}
           >
-            <BellRing className="w-4 h-4 shrink-0" />
+            <BellRing className="w-5 h-5 shrink-0" />
             <span>{t('prep.ordersTab')}</span>
             {orderCount > 0 && (
-              <span className="px-2 py-0.5 rounded-md bg-[#15803D] text-white text-[11px] font-black tabular-nums">
+              <span className="px-2.5 py-0.5 rounded-md bg-[#15803D] text-white text-xs xl:text-sm font-black tabular-nums">
                 {orderCount}
               </span>
             )}
@@ -539,7 +539,7 @@ export default function PreparadorOrdersAndSupplies({
           <button
             type="button"
             {...bindInstantTap('tab:alimentos', () => onSelectTab('alimentos'))}
-            className={`flex-1 h-[38px] rounded-xl text-xs sm:text-sm font-black uppercase tracking-wide flex items-center justify-center gap-2 cursor-pointer transition-colors touch-manipulation ${
+            className={`flex-1 h-[42px] rounded-xl text-sm xl:text-base font-black uppercase tracking-wide flex items-center justify-center gap-2 cursor-pointer transition-colors touch-manipulation ${
               activeTab === 'alimentos'
                 ? isDark
                   ? 'bg-[#33230B] text-[#FCD34D] border-2 border-[#F59E0B]'
@@ -549,10 +549,10 @@ export default function PreparadorOrdersAndSupplies({
                   : 'bg-[#E8E2D6] text-[#5C574F] border border-[#D8D0C2]'
             }`}
           >
-            <UtensilsCrossed className="w-4 h-4 shrink-0" />
+            <UtensilsCrossed className="w-5 h-5 shrink-0" />
             <span>{t('prep.insumos')}</span>
             {cartTotalQty > 0 && (
-              <span className="px-2 py-0.5 rounded-md bg-[#C8371A] text-white text-[11px] font-black tabular-nums">
+              <span className="px-2.5 py-0.5 rounded-md bg-[#C8371A] text-white text-xs xl:text-sm font-black tabular-nums">
                 {cartTotalQty}
               </span>
             )}
@@ -573,21 +573,21 @@ export default function PreparadorOrdersAndSupplies({
             className="flex items-center justify-between gap-2 pb-2 shrink-0"
           >
             <div className="flex items-center gap-2 min-w-0">
-              <h3 className="text-xs sm:text-sm font-black uppercase tracking-wide truncate">
+              <h3 className="text-sm xl:text-base font-black uppercase tracking-wide truncate">
                 {t('prep.readyOrdersTitle')}
               </h3>
-              <span className="px-2 py-0.5 rounded-md bg-[#15803D] text-white text-xs font-black tabular-nums shrink-0">
+              <span className="px-2.5 py-0.5 rounded-md bg-[#15803D] text-white text-xs xl:text-sm font-black tabular-nums shrink-0">
                 {orderCount}
               </span>
               {isSmartAutoVoiceStore && (
                 <span
-                  className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-black whitespace-nowrap ${
+                  className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-black whitespace-nowrap ${
                     isDark
                       ? 'bg-[#142442] text-[#93C5FD] border border-[#1E3A8A]'
                       : 'bg-[#E8F0FE] text-[#1E3A8A] border border-[#BFDBFE]'
                   }`}
                 >
-                  <Clock className="w-3 h-3" />
+                  <Clock className="w-3.5 h-3.5" />
                   <span>{t('prep.smartAutoVoiceActiveBadge')}</span>
                 </span>
               )}
@@ -596,20 +596,20 @@ export default function PreparadorOrdersAndSupplies({
             <button
               type="button"
               {...bindInstantTap('ord:toggle-drinks', onToggleHideDrinks)}
-              className={`h-8 px-2.5 rounded-lg text-[11px] font-black inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 border ${
+              className={`h-9 px-3 rounded-lg text-xs xl:text-sm font-black inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 border ${
                 isDark
                   ? 'bg-[#1B1D21] border-[#2C3038] text-[#D1D5DB]'
                   : 'bg-[#E8E2D6] border-[#CFC6B4] text-[#3F3B35]'
               }`}
             >
-              {hideDrinks ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              {hideDrinks ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               <span className="whitespace-nowrap">
                 {hideDrinks ? t('prep.drinksHidden') : t('prep.drinksVisible')}
               </span>
             </button>
           </div>
 
-          {/* ZONA TÁCTIL CON RADAR DE PROXIMIDAD: Dock Intercom (1 fila 50px) + Riel KDS FIFO */}
+          {/* ZONA TÁCTIL CON RADAR DE PROXIMIDAD: Dock Intercom (1 fila 56px) + Riel KDS FIFO */}
           <div
             data-orders-hit-zone="true"
             onTouchStart={onProximityTouchStart}
@@ -617,7 +617,7 @@ export default function PreparadorOrdersAndSupplies({
             onPointerDown={onProximityPointerDown}
             className="flex-1 flex flex-col min-h-0 overflow-hidden gap-2.5"
           >
-            {/* DOCK INTERCOM RÁPIDO 1 FILA (`50px`, CERO TRUNCACIÓN, CON ESTADO REAL DE ERROR) */}
+            {/* DOCK INTERCOM RÁPIDO 1 FILA (`56px`, CERO TRUNCACIÓN, CON ESTADO REAL DE ERROR) */}
             <div className="grid grid-cols-3 gap-2 shrink-0">
               {intercomItems.map((bev) => {
                 const isCalling = callingOrderIds.has(bev.id)
@@ -641,7 +641,7 @@ export default function PreparadorOrdersAndSupplies({
                       () => onCallOrder({ id: bev.id, order_number: bev.orderNumber, dining_option: 'TOGO' }),
                       false
                     )}
-                    className={`h-[50px] px-2.5 rounded-xl border border-b-[3px] flex items-center justify-between gap-1.5 overflow-hidden transition-all active:translate-y-[1px] select-none cursor-pointer [&_*]:pointer-events-none ${
+                    className={`h-[56px] px-3 rounded-xl border border-b-[3px] flex items-center justify-between gap-2 overflow-hidden transition-all active:translate-y-[1px] select-none cursor-pointer [&_*]:pointer-events-none ${
                       isErr
                         ? 'bg-[#C8371A] text-white border-[#9A2711] border-b-[#7F1D1D]'
                         : isCalling
@@ -653,9 +653,9 @@ export default function PreparadorOrdersAndSupplies({
                               : 'bg-white text-[#171614] border-[#D8D0C2] border-b-[#BFB5A3]'
                     }`}
                   >
-                    <span className="inline-flex items-center gap-1.5 min-w-0">
-                      <IconComp className="w-4 h-4 shrink-0" />
-                      <span className="text-xs sm:text-sm font-black tracking-tight truncate">
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <IconComp className="w-5 h-5 shrink-0" />
+                      <span className="text-sm xl:text-base font-black tracking-tight truncate">
                         {isErr
                           ? t('prep.errorRetryShort')
                           : isCalling
@@ -666,13 +666,13 @@ export default function PreparadorOrdersAndSupplies({
                       </span>
                     </span>
                     {isErr ? (
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <AlertTriangle className="w-5 h-5 shrink-0" />
                     ) : isCalling ? (
-                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <Loader2 className="w-5 h-5 animate-spin shrink-0" />
                     ) : isSent ? (
-                      <Check className="w-4 h-4 shrink-0" strokeWidth={3} />
+                      <Check className="w-5 h-5 shrink-0" strokeWidth={3} />
                     ) : (
-                      <Volume2 className="w-4 h-4 shrink-0 opacity-65" />
+                      <Volume2 className="w-5 h-5 shrink-0 opacity-70" />
                     )}
                   </button>
                 )
@@ -693,14 +693,14 @@ export default function PreparadorOrdersAndSupplies({
                   }`}
                 >
                   <div
-                    className={`w-12 h-12 rounded-full flex items-center justify-center mb-3 ${
+                    className={`w-14 h-14 rounded-full flex items-center justify-center mb-3.5 ${
                       isDark ? 'bg-[#122E1F] text-[#4ADE80]' : 'bg-[#E6F4EA] text-[#15803D]'
                     }`}
                   >
-                    <CheckCircle2 className="w-6 h-6" />
+                    <CheckCircle2 className="w-7 h-7" />
                   </div>
-                  <p className="text-base font-black">{t('prep.readyOrdersEmpty')}</p>
-                  <p className={`text-xs font-medium mt-1 max-w-sm ${mutedText}`}>
+                  <p className="text-xl xl:text-2xl font-black">{t('prep.readyOrdersEmpty')}</p>
+                  <p className={`text-sm xl:text-base font-semibold mt-1.5 max-w-md ${mutedText}`}>
                     {t('prep.readyOrdersEmptySub')}
                   </p>
                 </div>
@@ -720,11 +720,11 @@ export default function PreparadorOrdersAndSupplies({
             data-no-proximity="true"
             className={`px-3 pl-4 py-2 border-b flex items-center justify-between gap-2 shrink-0 ${borderHair}`}
           >
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSupplySubTab('alimentos')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide cursor-pointer ${
+                className={`px-3.5 py-2 rounded-lg text-xs xl:text-sm font-black uppercase tracking-wide cursor-pointer ${
                   supplySubTab === 'alimentos'
                     ? isDark
                       ? 'bg-[#F5F2EB] text-[#111214]'
@@ -739,7 +739,7 @@ export default function PreparadorOrdersAndSupplies({
               <button
                 type="button"
                 onClick={() => setSupplySubTab('desechables')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide cursor-pointer ${
+                className={`px-3.5 py-2 rounded-lg text-xs xl:text-sm font-black uppercase tracking-wide cursor-pointer ${
                   supplySubTab === 'desechables'
                     ? isDark
                       ? 'bg-[#F5F2EB] text-[#111214]'
@@ -752,7 +752,7 @@ export default function PreparadorOrdersAndSupplies({
                 {t('prep.disposables')} (9)
               </button>
             </div>
-            <span className={`hidden sm:inline text-[11px] font-bold ${mutedText}`}>
+            <span className={`hidden sm:inline text-xs font-bold ${mutedText}`}>
               {t('prep.tapToAddSupplies')}
             </span>
           </div>
@@ -789,7 +789,7 @@ export default function PreparadorOrdersAndSupplies({
                       className="w-1 h-3.5 rounded-full shrink-0"
                       style={{ backgroundColor: group.accentColor }}
                     />
-                    <span className={`text-[11px] font-black uppercase tracking-wider ${mutedText}`}>
+                    <span className={`text-xs xl:text-sm font-black uppercase tracking-wider ${mutedText}`}>
                       {t(group.titleKey)} ({group.items.length})
                     </span>
                   </div>
@@ -806,7 +806,7 @@ export default function PreparadorOrdersAndSupplies({
                             borderLeftWidth: '4px',
                             borderLeftColor: group.accentColor,
                           }}
-                          className={`relative min-h-[54px] px-2.5 py-2 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
+                          className={`relative min-h-[60px] px-3 py-2.5 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
                             inCart
                               ? isDark
                                 ? 'bg-[#2A261E] border-[#F59E0B] border-b-[#92400E] text-[#F5F2EB]'
@@ -816,11 +816,11 @@ export default function PreparadorOrdersAndSupplies({
                                 : 'bg-white border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614]'
                           }`}
                         >
-                          <span className="text-xs sm:text-sm font-extrabold leading-tight break-words">
+                          <span className="text-sm xl:text-base font-black leading-tight break-words">
                             {name}
                           </span>
                           {inCart && inCart.qty > 0 && (
-                            <span className="absolute top-1 right-1 min-w-[22px] h-[22px] px-1 rounded-full bg-[#C8371A] text-white text-[11px] font-black tabular-nums flex items-center justify-center">
+                            <span className="absolute top-1 right-1 min-w-[24px] h-[24px] px-1 rounded-full bg-[#C8371A] text-white text-xs font-black tabular-nums flex items-center justify-center">
                               {inCart.qty}
                             </span>
                           )}
@@ -833,8 +833,8 @@ export default function PreparadorOrdersAndSupplies({
             ) : (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
-                  <span className="w-1 h-3.5 rounded-full bg-[#5C574F] shrink-0" />
-                  <span className={`text-[11px] font-black uppercase tracking-wider ${mutedText}`}>
+                  <span className="w-1 h-4 rounded-full bg-[#5C574F] shrink-0" />
+                  <span className={`text-xs xl:text-sm font-black uppercase tracking-wider ${mutedText}`}>
                     {t('prep.stationDisposables')} ({DISPOSABLE_ITEMS.length})
                   </span>
                 </div>
@@ -847,7 +847,7 @@ export default function PreparadorOrdersAndSupplies({
                         type="button"
                         {...bindForgivingTap(`des:${name}`, () => onAddToCart(name))}
                         style={{ touchAction: 'pan-y', borderLeftWidth: '4px', borderLeftColor: '#6B7280' }}
-                        className={`relative min-h-[54px] px-2.5 py-2 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
+                        className={`relative min-h-[60px] px-3 py-2.5 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
                           inCart
                             ? isDark
                               ? 'bg-[#2A261E] border-[#F59E0B] border-b-[#92400E] text-[#F5F2EB]'
@@ -857,11 +857,11 @@ export default function PreparadorOrdersAndSupplies({
                               : 'bg-white border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614]'
                         }`}
                       >
-                        <span className="text-xs sm:text-sm font-extrabold leading-tight break-words">
+                        <span className="text-sm xl:text-base font-black leading-tight break-words">
                           {name}
                         </span>
                         {inCart && inCart.qty > 0 && (
-                          <span className="absolute top-1 right-1 min-w-[22px] h-[22px] px-1 rounded-full bg-[#C8371A] text-white text-[11px] font-black tabular-nums flex items-center justify-center">
+                          <span className="absolute top-1 right-1 min-w-[24px] h-[24px] px-1 rounded-full bg-[#C8371A] text-white text-xs font-black tabular-nums flex items-center justify-center">
                             {inCart.qty}
                           </span>
                         )}

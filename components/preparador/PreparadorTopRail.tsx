@@ -201,16 +201,16 @@ export default function PreparadorTopRail({
         </div>
       </header>
 
-      {/* BARRA INSTRUMENTAL ÚNICA TABLETA / DESKTOP (>= lg, 50px) */}
+      {/* BARRA INSTRUMENTAL ÚNICA TABLETA / DESKTOP (>= lg, 54px) */}
       <header
         data-no-proximity="true"
-        className={`hidden lg:flex h-[50px] px-2.5 xl:px-3.5 items-center justify-between gap-2 shrink-0 z-30 select-none ${surfaceBar}`}
+        className={`hidden lg:flex h-[54px] px-3 xl:px-4 items-center justify-between gap-2 shrink-0 z-30 select-none ${surfaceBar}`}
       >
         {/* IZQUIERDA: Estación + Sucursal + Chip discreto de Modo/Fecha */}
         <div className="flex items-center gap-2 min-w-0 shrink-0">
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="w-1 h-[22px] rounded-full bg-[#C8371A] shrink-0" />
-            <span className="font-black text-sm tracking-tight uppercase whitespace-nowrap">
+            <span className="w-1.5 h-6 rounded-full bg-[#C8371A] shrink-0" />
+            <span className="font-black text-base xl:text-lg tracking-tight uppercase whitespace-nowrap">
               {t('prep.headerBrand')}
             </span>
           </div>
@@ -218,14 +218,14 @@ export default function PreparadorTopRail({
           <span className={`h-4 w-px shrink-0 ${isDark ? 'bg-[#2C3038]' : 'bg-[#D8D0C2]'}`} />
 
           <span
-            className={`px-2.5 py-1 rounded-md text-xs font-extrabold whitespace-nowrap shrink-0 ${pillMuted}`}
+            className={`px-2.5 py-1 rounded-md text-xs xl:text-sm font-black whitespace-nowrap shrink-0 ${pillMuted}`}
           >
             {displayStore}
           </span>
 
           {!isFullscreen && (
             <span
-              className={`hidden xl:inline-flex items-center px-2 py-1 rounded-md text-[11px] font-bold uppercase tracking-wide whitespace-nowrap shrink-0 ${pillMuted}`}
+              className={`hidden xl:inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wide whitespace-nowrap shrink-0 ${pillMuted}`}
             >
               {modeShort} · {viewShort}
             </span>
@@ -249,7 +249,7 @@ export default function PreparadorTopRail({
             <button
               type="button"
               {...bindInstantTap('rail:split-view', () => onToggleHideCooking(false))}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-black tracking-tight whitespace-nowrap transition-colors cursor-pointer touch-manipulation ${
+              className={`px-3 py-1.5 rounded-md text-xs xl:text-sm font-black tracking-tight whitespace-nowrap transition-colors cursor-pointer touch-manipulation ${
                 !hideCookingPanel ? segmentedActive : segmentedInactive
               }`}
             >
@@ -258,7 +258,7 @@ export default function PreparadorTopRail({
             <button
               type="button"
               {...bindInstantTap('rail:only-orders', () => onToggleHideCooking(true))}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-black tracking-tight whitespace-nowrap transition-colors cursor-pointer touch-manipulation ${
+              className={`px-3 py-1.5 rounded-md text-xs xl:text-sm font-black tracking-tight whitespace-nowrap transition-colors cursor-pointer touch-manipulation ${
                 hideCookingPanel ? segmentedActive : segmentedInactive
               }`}
             >
@@ -270,16 +270,16 @@ export default function PreparadorTopRail({
             <button
               type="button"
               {...bindInstantTap('rail:quick-supplies', onOpenSuppliesQuick)}
-              className={`h-[34px] px-2.5 rounded-lg text-xs font-black whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation ${
+              className={`h-[38px] px-3 rounded-lg text-xs xl:text-sm font-black whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation ${
                 activeTab === 'alimentos'
                   ? 'bg-[#C8371A] text-white border border-[#9A2711] border-b-[3px] border-b-[#7F1D1D]'
                   : btnNeutral
               }`}
             >
-              <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
+              <UtensilsCrossed className="w-4 h-4 shrink-0" />
               <span>{t('prep.plusSupplies')}</span>
               {cartTotalQty > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-[#C8371A] text-white text-[10px] font-black tabular-nums">
+                <span className="px-1.5 py-0.2 rounded-full bg-[#C8371A] text-white text-xs font-black tabular-nums">
                   {cartTotalQty}
                 </span>
               )}
@@ -300,7 +300,7 @@ export default function PreparadorTopRail({
           )}
 
           <span
-            className={`h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide whitespace-nowrap shrink-0 ${
+            className={`h-[38px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide whitespace-nowrap shrink-0 ${
               isDark
                 ? 'bg-[#122E1F] text-[#86EFAC] border border-[#1E4D33]'
                 : 'bg-[#E6F4EA] text-[#14532D] border border-[#B7DFC2]'
@@ -315,7 +315,7 @@ export default function PreparadorTopRail({
             {...bindInstantTap('rail:refresh', onManualRefresh)}
             title={t('prep.refreshOrdersTooltip')}
             aria-label={t('prep.refreshOrdersTooltip')}
-            className={`w-[36px] h-[34px] rounded-lg flex items-center justify-center cursor-pointer active:translate-y-[1px] touch-manipulation ${btnNeutral}`}
+            className={`w-[38px] h-[38px] rounded-lg flex items-center justify-center cursor-pointer active:translate-y-[1px] touch-manipulation ${btnNeutral}`}
           >
             <RefreshCw className={`w-4 h-4 ${loadingReadyOrders ? 'animate-spin' : ''}`} />
           </button>
@@ -327,22 +327,22 @@ export default function PreparadorTopRail({
               {...bindInstantTap('rail:wake-kiosk', onWakeUpTablet)}
               disabled={wakingUpTablet}
               title={t('prep.wakeUpTabletDesc')}
-              className={`h-[34px] px-2.5 rounded-lg text-xs font-black uppercase tracking-tight whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50 ${
+              className={`h-[38px] px-3 rounded-lg text-xs xl:text-sm font-black uppercase tracking-tight whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50 ${
                 isDark
                   ? 'bg-[#33230B] hover:bg-[#442E0E] text-[#FCD34D] border border-[#6E4912] border-b-[3px] border-b-[#1E1406]'
                   : 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#E5B84B] border-b-[3px] border-b-[#C9962B]'
               }`}
             >
-              <Sun className={`w-3.5 h-3.5 shrink-0 ${wakingUpTablet ? 'animate-spin' : ''}`} />
+              <Sun className={`w-4 h-4 shrink-0 ${wakingUpTablet ? 'animate-spin' : ''}`} />
               <span>{t('prep.shortWakeBtn')}</span>
             </button>
           ) : (
             <button
               type="button"
               {...bindInstantTap('rail:manager-sheet', onOpenManagerSheet)}
-              className={`h-[34px] px-2.5 rounded-lg text-xs font-black whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation ${btnNeutral}`}
+              className={`h-[38px] px-3 rounded-lg text-xs xl:text-sm font-black whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation ${btnNeutral}`}
             >
-              <Settings className="w-3.5 h-3.5 shrink-0" />
+              <Settings className="w-4 h-4 shrink-0" />
               <span>{t('prep.managerBtn')}</span>
             </button>
           )}
@@ -355,13 +355,13 @@ export default function PreparadorTopRail({
               onClick={onRetryNativeFullscreen}
               onContextMenu={(e) => e.preventDefault()}
               title={t('prep.retryFullscreenTooltip')}
-              className={`h-[34px] px-2.5 rounded-lg text-xs font-black uppercase tracking-tight whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
+              className={`h-[38px] px-3 rounded-lg text-xs xl:text-sm font-black uppercase tracking-tight whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
                 isDark
                   ? 'bg-[#B45309] hover:bg-[#D97706] text-white border border-[#F59E0B] border-b-[3px] border-b-[#78350F]'
                   : 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#D97706] border-b-[3px] border-b-[#B45309]'
               }`}
             >
-              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+              <Maximize2 className="w-4 h-4 shrink-0" />
               <span>{t('prep.retryFullscreenBtn')}</span>
             </button>
           )}
@@ -374,7 +374,7 @@ export default function PreparadorTopRail({
             onClick={onToggleFullscreen}
             onContextMenu={(e) => e.preventDefault()}
             title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
-            className={`h-[34px] px-3 rounded-lg text-xs font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
+            className={`h-[38px] px-3.5 rounded-lg text-xs xl:text-sm font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
               isFullscreen
                 ? btnNeutral
                 : isDark
@@ -384,12 +384,12 @@ export default function PreparadorTopRail({
           >
             {isFullscreen ? (
               <>
-                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                <Minimize2 className="w-4 h-4 shrink-0" />
                 <span>{t('prep.shortExitBtn')}</span>
               </>
             ) : (
               <>
-                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                <Maximize2 className="w-4 h-4 shrink-0" />
                 <span>{t('prep.tablet')}</span>
               </>
             )}

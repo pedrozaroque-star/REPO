@@ -26,6 +26,12 @@
  * @notes
  * - En iOS/iPadOS Safari en pestaña normal, Apple no habilita Fullscreen API sobre `<html>`/`<div>`; el hook
  *   detecta `isNativeUnsupported` y `isStandalone` para mostrar la guía de "Agregar a pantalla de inicio" (PWA).
+ * - Upgrade 2026-12-04 (Anti-salida por roce de borde Android + PWA Auto-Kiosco — LA Central):
+ *   1) En tabletas táctiles (`isTouchTabletDevice`), si Android suelta `fullscreenElement` por un roce de borde
+ *      o popup del sistema sin presionar `SALIR`, conserva Modo Tableta activo (`shouldKeepTabletModeOnFullscreenDrop`)
+ *      y re-engancha fullscreen nativo en el siguiente toque confiable (`click` o `touchend` en fase de captura).
+ *   2) Al abrir desde la PWA instalada (`display: fullscreen` / `standalone`), activa Modo Tableta automáticamente
+ *      (`autoEnterOnStandalone = true`), permitiendo salir a ajustes de gerente con el botón `SALIR`.
  */
 
 'use client'
@@ -68,6 +74,8 @@ export interface FullscreenAttemptResult {
 export interface UseTabletFullscreenOptions {
   /** Contenedor principal de respaldo en caso de que `documentElement` no acepte fullscreen */
   containerRef?: React.RefObject<HTMLElement | null>
+  /** Si la app corre como PWA instalada (`display-mode: fullscreen` / `standalone`), iniciar automáticamente en Modo Tableta (default: true) */
+  autoEnterOnStandalone?: boolean
   /** Callback ejecutado inmediatamente al iniciar Modo Tableta (sin retrasar el gesto síncrono) */
   onBeforeEnter?: () => void
   /** Callback ejecutado cuando cambia el estado nativo del navegador (`fullscreenchange`) */
@@ -147,6 +155,51 @@ export function isAppleMobileBrowser(
   if (/iPad|iPhone|iPod/i.test(ua)) return true
   if (n.platform === 'MacIntel' && (n.maxTouchPoints ?? 0) > 1) return true
   return false
+}
+
+/**
+ * Detecta tabletas/dispositivos táctiles (Android, Samsung Tab incluso con "Desktop site" activo, iPad/iOS).
+ * En PC de escritorio con mouse (`pointer: fine` y UA Windows/macOS) devuelve `false` para que `ESC` salga normal.
+ */
+export function isTouchTabletDevice(
+  win?: Pick<Window, 'matchMedia'> | null,
+  nav?: { userAgent?: string; platform?: string; maxTouchPoints?: number } | null
+): boolean {
+  const w = win ?? (typeof window !== 'undefined' ? window : null)
+  const n = nav ?? (typeof navigator !== 'undefined' ? navigator : null)
+  const ua = n?.userAgent || ''
+  if (/Android|iPad|iPhone|iPod|Mobile|Tablet/i.test(ua)) return true
+  if (n?.platform === 'MacIntel' && (n.maxTouchPoints ?? 0) > 1) return true
+  if (w && typeof w.matchMedia === 'function') {
+    try {
+      if (w.matchMedia('(pointer: coarse)').matches) return true
+    } catch {
+      // Ignore matchMedia errors
+    }
+  }
+  return false
+}
+
+export interface FullscreenDropDecisionInput {
+  exitingIntent: boolean
+  wantsNative: boolean
+  droppedAfterHidden: boolean
+  isTouchDevice: boolean
+  wasNativeConfirmed: boolean
+}
+
+/**
+ * Determina si Modo Tableta (`isFullscreen`) debe mantenerse activo cuando el navegador suelta `fullscreenElement`.
+ * - Si el usuario presionó explícitamente `SALIR` (`exitingIntent = true`) -> salir (`false`).
+ * - En tabletas táctiles (`isTouchDevice = true`) o tras dormir/cambiar de app (`droppedAfterHidden = true`),
+ *   un roce de borde Android o notificación JAMÁS debe sacar la pantalla a modo barra lateral (`true`) -> autorrepara en el siguiente toque.
+ * - En PC (`!isTouchDevice`), presionar `ESC` estando visible sale limpiamente (`false`).
+ */
+export function shouldKeepTabletModeOnFullscreenDrop(input: FullscreenDropDecisionInput): boolean {
+  if (input.exitingIntent) return false
+  if (input.wantsNative && (input.isTouchDevice || input.droppedAfterHidden)) return true
+  if (input.wasNativeConfirmed) return false
+  return input.wantsNative
 }
 
 function hasAnyRequestMethod(el?: FullscreenElementLike | null): boolean {
@@ -420,7 +473,7 @@ export async function exitNativeFullscreen(doc?: FullscreenDocumentLike | null):
 export function useTabletFullscreen(
   options: UseTabletFullscreenOptions = {}
 ): UseTabletFullscreenResult {
-  const { containerRef, onBeforeEnter, onNativeChange } = options
+  const { containerRef, autoEnterOnStandalone = true, onBeforeEnter, onNativeChange } = options
 
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false)
@@ -463,7 +516,7 @@ export function useTabletFullscreen(
       const initialNative = Boolean(getFullscreenElement()) || standaloneNow
       if (initialNative) {
         setIsNativeFullscreen(true)
-        if (getFullscreenElement()) {
+        if (getFullscreenElement() || (standaloneNow && autoEnterOnStandalone)) {
           isFullscreenRef.current = true
           setIsFullscreen(true)
           wantsNativeRef.current = true
@@ -485,25 +538,30 @@ export function useTabletFullscreen(
       if (nativeNow) {
         exitingIntentRef.current = false
         wasNativeConfirmedRef.current = true
+        isFullscreenRef.current = true
         setIsFullscreen(true)
       } else {
-        const droppedAfterSleepOrTabSwitch =
+        const droppedAfterHidden =
           Date.now() - lastHiddenAtRef.current < HIDDEN_DROP_GRACE_MS
+        const keepTabletMode = shouldKeepTabletModeOnFullscreenDrop({
+          exitingIntent: exitingIntentRef.current,
+          wantsNative: wantsNativeRef.current,
+          droppedAfterHidden,
+          isTouchDevice: isTouchTabletDevice(),
+          wasNativeConfirmed: wasNativeConfirmedRef.current,
+        })
 
-        if (exitingIntentRef.current) {
-          exitingIntentRef.current = false
-          wantsNativeRef.current = false
-          wasNativeConfirmedRef.current = false
-          setIsFullscreen(false)
-        } else if (droppedAfterSleepOrTabSwitch && wantsNativeRef.current) {
-          // Android soltó fullscreen al apagar pantalla o cambiar de app: conservar Modo Tableta
-          // y re-activar fullscreen automáticamente en el siguiente toque confiable.
-          wasNativeConfirmedRef.current = false
+        exitingIntentRef.current = false
+        wasNativeConfirmedRef.current = false
+
+        if (keepTabletMode) {
+          // Tableta táctil (roce accidental de borde Android / notificación / popup) o retorno de reposo:
+          // mantener Modo Tableta activo y re-enganchar fullscreen nativo en el siguiente toque confiable.
+          isFullscreenRef.current = true
           setIsFullscreen(true)
-        } else if (wasNativeConfirmedRef.current) {
-          // Usuario salió explícitamente con ESC en PC o gesto del sistema mientras la pestaña estaba visible
+        } else {
           wantsNativeRef.current = false
-          wasNativeConfirmedRef.current = false
+          isFullscreenRef.current = false
           setIsFullscreen(false)
         }
       }
@@ -525,7 +583,7 @@ export function useTabletFullscreen(
       document.removeEventListener('mozfullscreenchange', onFullscreenChange)
       document.removeEventListener('MSFullscreenChange', onFullscreenChange)
     }
-  }, [])
+  }, [autoEnterOnStandalone])
 
   const attemptEnterNative = useCallback(() => {
     if (inFlightRef.current) return
@@ -603,13 +661,14 @@ export function useTabletFullscreen(
   const needsFullscreenRetry =
     isFullscreen && !isNativeFullscreen && !isStandalone && !isAttemptingNative
 
-  // Autorreparación invisible: si Modo Tableta está activo pero la barra del navegador sigue visible,
-  // aprovechar el siguiente clic confiable (`isTrusted`) en la pantalla para ocultar el navegador al instante.
+  // Autorreparación invisible: si Modo Tableta está activo pero la barra del navegador sigue visible
+  // (ej. tras roce de borde Android), aprovechar el siguiente toque o clic confiable en fase de captura
+  // para ocultar el navegador al instante sin perder Modo Tableta.
   useEffect(() => {
     if (!needsFullscreenRetry || isNativeUnsupported) return
     if (typeof window === 'undefined') return
 
-    const onTrustedClickHeal = (e: MouseEvent) => {
+    const onTrustedGestureHeal = (e: Event) => {
       if (!e.isTrusted) return
       if (!wantsNativeRef.current || !isFullscreenRef.current) return
       if (getFullscreenElement() || isStandaloneDisplayMode()) {
@@ -632,10 +691,12 @@ export function useTabletFullscreen(
       }
     }
 
-    window.addEventListener('click', onTrustedClickHeal, { capture: true })
+    window.addEventListener('click', onTrustedGestureHeal, { capture: true })
+    window.addEventListener('touchend', onTrustedGestureHeal, { capture: true, passive: true })
     window.addEventListener('keydown', onEscExitFallback)
     return () => {
-      window.removeEventListener('click', onTrustedClickHeal, { capture: true })
+      window.removeEventListener('click', onTrustedGestureHeal, { capture: true })
+      window.removeEventListener('touchend', onTrustedGestureHeal, { capture: true })
       window.removeEventListener('keydown', onEscExitFallback)
     }
   }, [needsFullscreenRetry, isNativeUnsupported, attemptEnterNative, exitFullscreenMode])

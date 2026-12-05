@@ -230,20 +230,20 @@ export default function PreparadorGrillPanel({
           <div className="flex flex-wrap items-center justify-center gap-1.5">
             {isCurrent ? (
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-wider ${
                   isDark
                     ? 'bg-[#3A1614] text-[#FCA5A5] border border-[#7F1D1D]'
                     : 'bg-[#FDECE8] text-[#9A2711] border border-[#E7B5AA]'
                 }`}
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-[#C8371A] dark:bg-[#EF4444]" />
+                <span className="w-2 h-2 rounded-full bg-[#C8371A] dark:bg-[#EF4444]" />
                 {t('prep.now')}
               </span>
             ) : (
               <button
                 type="button"
                 onClick={onJumpToCurrent}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-wider cursor-pointer ${
                   isDark
                     ? 'bg-[#23272F] text-[#F5F2EB] border border-[#3B414D]'
                     : 'bg-[#171614] text-white'
@@ -254,14 +254,14 @@ export default function PreparadorGrillPanel({
             )}
 
             {activeBucket?.isPeak && (
-              <span className="px-2 py-0.5 rounded-md bg-[#C8371A] text-white text-[10px] font-black uppercase tracking-wider">
+              <span className="px-2.5 py-0.5 rounded-md bg-[#C8371A] text-white text-xs font-black uppercase tracking-wider">
                 {t('prep.peak')}
               </span>
             )}
 
             {pacePct !== 0 && (
               <span
-                className={`px-2 py-0.5 rounded-md text-[10px] font-black tabular-nums uppercase tracking-wide ${
+                className={`px-2.5 py-0.5 rounded-md text-xs font-black tabular-nums uppercase tracking-wide ${
                   pacePct > 0
                     ? isDark
                       ? 'bg-[#3A1614] text-[#FCA5A5] border border-[#7F1D1D]'
@@ -277,26 +277,26 @@ export default function PreparadorGrillPanel({
 
             {weatherAlert && (
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide ${
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-wide ${
                   isDark
                     ? 'bg-[#33230B] text-[#FCD34D] border border-[#6E4912]'
                     : 'bg-[#FEF3C7] text-[#92400E] border border-[#E5B84B]'
                 }`}
               >
-                <CloudRain className="w-3 h-3" />
+                <CloudRain className="w-3.5 h-3.5" />
                 {t('prep.weatherChip')}
               </span>
             )}
           </div>
 
-          <div className="mt-0.5 flex items-baseline justify-center gap-1.5 min-w-0">
-            <span className="text-xs sm:text-sm font-black tracking-tight tabular-nums truncate">
+          <div className="mt-1 flex items-baseline justify-center gap-1.5 min-w-0">
+            <span className="text-sm sm:text-base xl:text-lg font-black tracking-tight tabular-nums truncate">
               {viewMode === 'tramos' && activeBucket?.name
                 ? `${activeBucket.name} · ${activeBucket.label}`
                 : activeBucket?.label || '—'}
             </span>
             <span
-              className={`text-[11px] font-bold tabular-nums shrink-0 ${
+              className={`text-xs xl:text-sm font-extrabold tabular-nums shrink-0 ${
                 isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
               }`}
             >
@@ -351,28 +351,28 @@ export default function PreparadorGrillPanel({
           </div>
         ) : (
           <>
-            {/* ASADA — TARJETA PROTAGONISTA HORIZONTAL */}
+            {/* ASADA — TARJETA PROTAGONISTA HORIZONTAL (Alta legibilidad a 2 m) */}
             <button
               type="button"
               onClick={() => handleCardClick('ASADA')}
               disabled={isFullscreen || cardDisplayMode === 'basic'}
-              className={`relative flex-[1.15] min-h-[108px] rounded-2xl px-4 py-3 flex items-center justify-between text-left transition-transform ${cardSurface} ${
+              className={`relative flex-[1.08] min-h-[112px] rounded-2xl px-4 xl:px-5 py-3 flex items-center justify-between text-left transition-transform ${cardSurface} ${
                 !isFullscreen && cardDisplayMode !== 'basic'
                   ? 'cursor-pointer active:translate-y-[1px]'
                   : 'cursor-default'
               }`}
-              style={{ borderLeftWidth: '4px', borderLeftColor: '#C8371A' }}
+              style={{ borderLeftWidth: '5px', borderLeftColor: '#C8371A' }}
             >
-              <div className="flex flex-col justify-center gap-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-5 rounded-full bg-[#C8371A] shrink-0" />
-                  <span className="text-lg xl:text-2xl font-black tracking-tight uppercase">
+              <div className="flex flex-col justify-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-2 h-7 xl:h-9 rounded-full bg-[#C8371A] shrink-0" />
+                  <span className="text-2xl sm:text-3xl xl:text-4xl font-black tracking-tight uppercase">
                     ASADA
                   </span>
                 </div>
                 {cardDisplayMode === 'advanced' && (
                   <span
-                    className={`inline-flex w-fit items-center px-2 py-0.5 rounded-md text-[11px] font-black tabular-nums ${
+                    className={`inline-flex w-fit items-center px-2.5 py-0.5 rounded-md text-xs xl:text-sm font-black tabular-nums ${
                       isDark
                         ? 'bg-[#33230B] text-[#FCD34D] border border-[#6E4912]'
                         : 'bg-[#FEF3C7] text-[#92400E] border border-[#E5B84B]'
@@ -386,21 +386,21 @@ export default function PreparadorGrillPanel({
               {cardDisplayMode === 'advanced' ? (
                 <div className="flex items-center gap-4 shrink-0">
                   <div className="text-right">
-                    <div className="text-3xl xl:text-4xl font-black tabular-nums leading-none">
+                    <div className="text-4xl xl:text-5xl font-black tabular-nums leading-none">
                       {asada.projectedRate.toFixed(1)}
                     </div>
                     <div
-                      className={`text-[10px] font-black uppercase tracking-wider mt-1 ${
+                      className={`text-xs font-black uppercase tracking-wider mt-1 ${
                         isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
                       }`}
                     >
                       {t('prep.proy').replace(':', '')} {unitLabel}
                     </div>
                   </div>
-                  <div className={`w-px h-10 ${isDark ? 'bg-[#2C3038]' : 'bg-[#D8D0C2]'}`} />
-                  <div className="text-right min-w-[66px]">
+                  <div className={`w-px h-12 ${isDark ? 'bg-[#2C3038]' : 'bg-[#D8D0C2]'}`} />
+                  <div className="text-right min-w-[74px]">
                     <div
-                      className={`text-3xl xl:text-4xl font-black tabular-nums leading-none ${
+                      className={`text-4xl xl:text-5xl font-black tabular-nums leading-none ${
                         asada.hasReal
                           ? 'text-[#15803D] dark:text-[#22C55E]'
                           : isDark
@@ -410,18 +410,18 @@ export default function PreparadorGrillPanel({
                     >
                       {asada.displayReal !== null ? asada.displayReal.toFixed(1) : isPast ? '…' : '—'}
                     </div>
-                    <div className="text-[10px] font-black uppercase tracking-wider mt-1 text-[#15803D] dark:text-[#22C55E]">
+                    <div className="text-xs font-black uppercase tracking-wider mt-1 text-[#15803D] dark:text-[#22C55E]">
                       {t('prep.real')}
                     </div>
                   </div>
                 </div>
               ) : (
-                <div className="flex items-baseline gap-1.5 shrink-0">
-                  <span className="text-5xl xl:text-6xl font-black tabular-nums leading-none tracking-tight">
+                <div className="flex items-baseline gap-2 shrink-0">
+                  <span className="text-6xl xl:text-7xl font-black tabular-nums leading-none tracking-tight">
                     {asada.displayMainInt}
                   </span>
                   <span
-                    className={`text-sm xl:text-base font-black uppercase ${
+                    className={`text-base xl:text-xl font-black uppercase ${
                       isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
                     }`}
                   >
@@ -431,7 +431,7 @@ export default function PreparadorGrillPanel({
               )}
             </button>
 
-            {/* GRID 2×2 SECUNDARIO: PASTOR, POLLO, CABEZA, LENGUA */}
+            {/* GRID 2×2 SECUNDARIO: PASTOR, POLLO, CABEZA, LENGUA (Tipografía industrial grande sin espacio desperdiciado) */}
             <div className="flex-[2] min-h-0 grid grid-cols-2 grid-rows-2 gap-2">
               {secondaries.map((m) => (
                 <button
@@ -439,7 +439,7 @@ export default function PreparadorGrillPanel({
                   type="button"
                   onClick={() => handleCardClick(m.meatType)}
                   disabled={isFullscreen || cardDisplayMode === 'basic'}
-                  className={`rounded-2xl px-3.5 py-2.5 flex flex-col justify-between transition-transform min-h-[92px] ${cardSurface} ${
+                  className={`rounded-2xl px-3.5 py-2.5 flex flex-col justify-between transition-transform min-h-[96px] ${cardSurface} ${
                     !isFullscreen && cardDisplayMode !== 'basic'
                       ? 'cursor-pointer active:translate-y-[1px]'
                       : 'cursor-default'
@@ -448,11 +448,11 @@ export default function PreparadorGrillPanel({
                   {cardDisplayMode === 'advanced' ? (
                     <>
                       <div className="w-full flex items-center justify-between gap-1">
-                        <span className="text-xs xl:text-sm font-black uppercase tracking-tight">
+                        <span className="text-sm xl:text-base font-black uppercase tracking-tight">
                           {m.meatType}
                         </span>
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-black tabular-nums ${
+                          className={`px-2 py-0.5 rounded text-xs font-black tabular-nums ${
                             isDark
                               ? 'bg-[#33230B] text-[#FCD34D]'
                               : 'bg-[#FEF3C7] text-[#92400E]'
@@ -463,11 +463,11 @@ export default function PreparadorGrillPanel({
                       </div>
                       <div className="w-full flex items-end justify-between gap-1 mt-1">
                         <div className="flex items-baseline gap-1">
-                          <span className="text-2xl xl:text-3xl font-black tabular-nums leading-none">
+                          <span className="text-3xl xl:text-4xl font-black tabular-nums leading-none">
                             {m.projectedRate.toFixed(1)}
                           </span>
                           <span
-                            className={`text-[10px] font-bold ${
+                            className={`text-xs font-extrabold ${
                               isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
                             }`}
                           >
@@ -476,7 +476,7 @@ export default function PreparadorGrillPanel({
                         </div>
                         <div className="text-right">
                           <div
-                            className={`text-lg xl:text-2xl font-black tabular-nums leading-none ${
+                            className={`text-2xl xl:text-3xl font-black tabular-nums leading-none ${
                               m.hasReal
                                 ? 'text-[#15803D] dark:text-[#22C55E]'
                                 : isDark
@@ -486,27 +486,27 @@ export default function PreparadorGrillPanel({
                           >
                             {m.displayReal !== null ? m.displayReal.toFixed(1) : isPast ? '…' : '—'}
                           </div>
-                          <div className="text-[9px] font-black uppercase text-[#15803D] dark:text-[#22C55E]">
+                          <div className="text-[10px] font-black uppercase text-[#15803D] dark:text-[#22C55E]">
                             {t('prep.real')}
                           </div>
                         </div>
                       </div>
                     </>
                   ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center gap-1">
+                    <div className="w-full h-full flex flex-col items-center justify-center gap-1.5">
                       <span
-                        className={`text-xs xl:text-sm font-black uppercase tracking-wider ${
-                          isDark ? 'text-[#D1D5DB]' : 'text-[#3F3B35]'
+                        className={`text-base sm:text-lg xl:text-2xl font-black uppercase tracking-wide leading-tight ${
+                          isDark ? 'text-[#E5E7EB]' : 'text-[#2B2823]'
                         }`}
                       >
                         {m.meatType}
                       </span>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-3xl xl:text-4xl font-black tabular-nums leading-none">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-5xl xl:text-6xl font-black tabular-nums leading-none tracking-tight">
                           {m.displayMainInt}
                         </span>
                         <span
-                          className={`text-xs font-extrabold ${
+                          className={`text-sm xl:text-base font-black uppercase ${
                             isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
                           }`}
                         >
@@ -530,29 +530,29 @@ export default function PreparadorGrillPanel({
           <button
             type="button"
             onClick={onOpenGuide}
-            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer active:scale-95 ${footerBtn}`}
+            className={`px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer active:scale-95 ${footerBtn}`}
           >
             {t('prep.viewGuide')}
           </button>
           <button
             type="button"
             onClick={onOpenDay}
-            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer active:scale-95 ${footerBtn}`}
+            className={`px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer active:scale-95 ${footerBtn}`}
           >
             {t('prep.viewDay')}
           </button>
           <button
             type="button"
             onClick={onOpenWaste}
-            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer active:scale-95 ${footerBtn}`}
+            className={`px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer active:scale-95 ${footerBtn}`}
           >
             {t('prep.wasteReportBtn')}
           </button>
         </div>
 
         <span
-          className={`text-[10px] font-bold truncate ${
-            isDark ? 'text-[#6B7280]' : 'text-[#787165]'
+          className={`text-xs font-bold truncate ${
+            isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
           }`}
         >
           {isFullscreen
