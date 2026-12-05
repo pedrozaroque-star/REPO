@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.45.0',
-    versionNumber: '2.45.0',
+    version: 'v2.45.1',
+    versionNumber: '2.45.1',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.45.0',
-    labelEn: 'December 2026 • SM TEG v2.45.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.45.1',
+    labelEn: 'December 2026 • SM TEG v2.45.1',
     brand: 'SM TEG',
     lastUpdated: '2026-12-04'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.45.1',
+        date: '04-Dic-2026',
+        titleEs: 'Tableta Preparador Blindaje Anti-Scroll en Insumos (285eb8a5), Despliegue en Vivo Kore Edge Function v29 (La Puente & resolved_by_ai), ToastWeb LA Central Kioskos -> Impresora Adhesiva P-174 & Auditoría Forense Blindaje Delivery 9,127 Órdenes (44.7h)',
+        titleEn: 'Preparador Anti-Scroll Supplies Shield (285eb8a5), Live Kore Edge Function v29 Deploy (La Puente & resolved_by_ai), ToastWeb LA Central Kiosk Drinks -> P-174 Sticky Printer & 9,127-Order Delivery Armor Forensic Audit (44.7h)',
+        highlightsEs: [
+            'Tableta Preparador Anti-Selección en Insumos (commit 285eb8a5 — 4 archivos): blindaje táctil completo en lib/kitchen-touch.ts y PreparadorOrdersAndSupplies.tsx para impedir selecciones o pedidos accidentales al deslizar el dedo (scroll), moviendo el botón Enviar a Bodega a onClick nativo',
+            'Despliegue en Vivo Supabase Edge Function phone-live-bridge v29 (ACTIVE, verify_jwt: false): activación en producción del arreglo para preservar el nombre completo "La Puente" sin recortar el prefijo y la métrica exacta resolved_by_ai ante abandonos durante toma de recados',
+            'Configuración en Vivo ToastWeb para #6 LA Central (publicado y verificado): comparación integral de 907 artículos contra Lynwood y asignación aislada de Central Online Drinks para que las bebidas de los 6 grupos de Kiosko impriman en la impresora adhesiva Central P-174 sin afectar KDS 1, KDS 2 (Drive-Thru) ni otras sucursales',
+            'Auditoría Forense en Vivo de Disputas Delivery (Uber Eats Manager, DoorDash Merchant y Grubhub cruzados contra 9,127 órdenes de Blindaje Delivery): comparativa Antes vs. Después, diagnóstico de las 12 sucursales sin Blindaje y plan de enseñanza por cajera, cerrando Diciembre 2026 en 44.7h (4 días, 19 migraciones, 223/223 tablas RLS, 44 crons)'
+        ],
+        highlightsEn: [
+            'Preparador Supplies Anti-Scroll Touch Shield (commit 285eb8a5 — 4 files): hardened lib/kitchen-touch.ts & PreparadorOrdersAndSupplies.tsx so finger scrolling never triggers accidental supply taps/orders, moving Send to Warehouse to native onClick',
+            'Live Supabase Edge Function phone-live-bridge v29 Deployment (ACTIVE, verify_jwt: false): activated production fix preserving "La Puente" intact and accurate resolved_by_ai tracking on mid-intake hangups',
+            'Live ToastWeb Configuration for #6 LA Central (published & verified): audited 907 items against Lynwood and routed all 6 Kiosk drink groups via Central Online Drinks to sticky printer Central P-174 without impacting KDS 1, KDS 2 (Drive-Thru), or any other branch',
+            'Live Delivery Disputes Forensic Audit (Uber Eats Manager, DoorDash Merchant & Grubhub cross-checked against 9,127 Delivery Armor orders): Before vs. After verdict, 12 non-armored stores breakdown & cashier coaching plan, closing December 2026 at 44.7h (4 days, 19 migrations, 223/223 RLS tables, 44 crons)'
+        ]
+    },
     {
         version: 'v2.45.0',
         date: '04-Dic-2026',
