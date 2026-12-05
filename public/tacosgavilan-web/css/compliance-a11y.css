@@ -975,11 +975,11 @@ html.tg-high-contrast div:not(#tg-a11y-panel):not(#tg-a11y-panel *):not(#tg-spee
     border-color: #ffff00 !important;
 }
 html.tg-high-contrast :is(h1, h2, h3, h4, h5, h6, p, li, label):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-cookie-banner *):not(#cookie-banner *):not(#tg-cookie-modal *):not(#tg-statement-modal *),
-html.tg-high-contrast span:not(.tg-badge):not(#tg-a11y-badge):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-cookie-banner *):not(#cookie-banner *):not(#tg-cookie-modal *):not(#tg-statement-modal *) {
+html.tg-high-contrast span:not(.tg-badge):not(#tg-a11y-badge):not(#tg-snow-toggle *):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-cookie-banner *):not(#cookie-banner *):not(#tg-cookie-modal *):not(#tg-statement-modal *) {
     color: #ffff00 !important;
 }
 html.tg-high-contrast a:not(#tg-a11y-panel *):not(#tg-cookie-banner a):not(#cookie-banner a):not(#tg-cookie-modal a):not(#tg-statement-modal a),
-html.tg-high-contrast button:not(#tg-a11y-trigger):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-cookie-banner *):not(#cookie-banner *):not(#tg-cookie-modal *):not(#tg-statement-modal *) {
+html.tg-high-contrast button:not(#tg-a11y-trigger):not(#tg-snow-toggle):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-cookie-banner *):not(#cookie-banner *):not(#tg-cookie-modal *):not(#tg-statement-modal *) {
     color: #00ffff !important;
     border-color: #00ffff !important;
     text-decoration: underline 2px !important;
@@ -999,16 +999,16 @@ html.tg-font-step-3 {
 }
 
 /* Text Spacing (3 Multi-Levels + legacy .tg-text-spacing) */
-html.tg-text-spacing :is(p, a, li, h1, h2, h3, h4, span):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-a11y-badge),
-html.tg-spacing-1 :is(p, a, li, h1, h2, h3, h4, span):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-a11y-badge) {
+html.tg-text-spacing :is(p, a, li, h1, h2, h3, h4, span):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-snow-toggle *):not(#tg-a11y-badge),
+html.tg-spacing-1 :is(p, a, li, h1, h2, h3, h4, span):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-snow-toggle *):not(#tg-a11y-badge) {
     letter-spacing: 0.08em !important;
     word-spacing: 0.14em !important;
 }
-html.tg-spacing-2 :is(p, a, li, h1, h2, h3, h4, span):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-a11y-badge) {
+html.tg-spacing-2 :is(p, a, li, h1, h2, h3, h4, span):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-snow-toggle *):not(#tg-a11y-badge) {
     letter-spacing: 0.14em !important;
     word-spacing: 0.22em !important;
 }
-html.tg-spacing-3 :is(p, a, li, h1, h2, h3, h4, span):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-a11y-badge) {
+html.tg-spacing-3 :is(p, a, li, h1, h2, h3, h4, span):not(#tg-a11y-panel *):not(#tg-speech-bar *):not(#tg-snow-toggle *):not(#tg-a11y-badge) {
     letter-spacing: 0.2em !important;
     word-spacing: 0.3em !important;
 }
@@ -1907,3 +1907,110 @@ html.tg-a11y-pos-left #tg-speech-bar {
         justify-content: center;
     }
 }
+
+/* ==========================================================================
+   SEASONAL AMBIENT MICRO-SNOW & DISCREET PILL TOGGLE (Balanced Visibility)
+   ========================================================================== */
+#tg-seasonal-snow {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none !important;
+    user-select: none;
+    z-index: 1002;
+    opacity: 1;
+    transition: opacity 0.35s ease;
+}
+
+#tg-seasonal-snow.is-hidden,
+html.tg-stop-animations #tg-seasonal-snow {
+    opacity: 0 !important;
+    visibility: hidden !important;
+}
+
+#tg-snow-toggle {
+    position: fixed;
+    top: calc(var(--header-height, 142px) + 12px);
+    right: 20px;
+    z-index: 1006;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(20, 20, 24, 0.86);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.44);
+    color: rgba(255, 255, 255, 0.9);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-3px);
+    transition: opacity 0.22s ease, transform 0.22s ease, background-color 0.18s ease, border-color 0.18s ease;
+}
+
+#tg-snow-toggle.is-visible,
+#tg-snow-toggle:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+}
+
+#tg-snow-toggle.is-muted-restore.is-visible {
+    opacity: 0.68;
+}
+
+#tg-snow-toggle:hover {
+    opacity: 1 !important;
+    background: rgba(34, 34, 40, 0.95);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+}
+
+#tg-snow-toggle:focus-visible {
+    outline: 2px solid #f4c430;
+    outline-offset: 2px;
+}
+
+#tg-snow-toggle .tg-snow-close-x {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    opacity: 0.76;
+}
+
+#tg-snow-toggle:hover .tg-snow-close-x {
+    opacity: 1;
+}
+
+html.tg-stop-animations #tg-snow-toggle {
+    display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #tg-seasonal-snow,
+    #tg-snow-toggle {
+        display: none !important;
+    }
+}
+
+@media (max-width: 768px) {
+    #tg-snow-toggle {
+        top: calc(var(--header-height, 108px) + 10px);
+        right: 12px;
+        padding: 4px 10px;
+        font-size: 11.5px;
+    }
+}
+
+#cookie-banner { z-index: 1008 !important; }

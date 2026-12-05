@@ -29,6 +29,7 @@
  *   - Upgraded in 2026-11 Accessibility & Kore AI Voice pass: fixed Windows scrollbar & bottom card clipping, prevented Chromium
  *     `position: fixed` containment bugs via `#tg-color-filter-layer`, and added CSP-compliant `blob:` -> `'self'` audio fallback.
  *   - Upgraded in 2026-11 v3.0 California ADA Title III / Unruh / CDPA / WCAG 2.1 & 2.2 AA Statement pass: interactive links, 711 Relay, 1-2 business day SLA, physical/Drive-Thru & service animals.
+ *   - Added perpetual automatic December micro-snow ambient effect (strictly Dec 1 – Dec 31 every year in America/Los_Angeles, Antigravity-style 3-layer parallax micro-particles + hover-reveal "Hide snow ×" / "Ocultar nieve ×" pill, auto-paused on Stop Animations, background tabs, and prefers-reduced-motion).
  */
 
 (function () {
@@ -190,6 +191,12 @@
             dnsToggleLabel: 'Optar por no vender/compartir mi información personal',
             btnSavePrefs: 'Guardar Preferencias',
 
+            // Seasonal Snow Pill
+            snowHide: 'Ocultar nieve',
+            snowShow: 'Mostrar nieve',
+            snowHideAria: 'Ocultar efecto de nieve invernal',
+            snowShowAria: 'Mostrar efecto de nieve invernal',
+
             // Footer injection
             footerDnsLink: 'No Vender Ni Compartir Mi Información Personal',
             footerA11yLink: 'Declaración de Accesibilidad',
@@ -320,6 +327,12 @@
             dnsSectionDesc: 'Turning this on blocks the transfer of personal identifiers to third parties for cross-context behavioral advertising pursuant to California CPRA § 1798.135.',
             dnsToggleLabel: 'Do Not Sell or Share My Personal Information',
             btnSavePrefs: 'Save Preferences',
+
+            // Seasonal Snow Pill
+            snowHide: 'Hide snow',
+            snowShow: 'Show snow',
+            snowHideAria: 'Hide winter snow effect',
+            snowShowAria: 'Show winter snow effect',
 
             // Footer injection
             footerDnsLink: 'Do Not Sell or Share My Personal Information',
@@ -1741,6 +1754,7 @@
 
         updateA11yUI();
         updateKorePlayerUI();
+        syncSeasonalSnowState();
     }
 
     var PLAY_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
@@ -2551,6 +2565,7 @@
         setText('tg-pos-label', t.posLabel);
         setText('tg-pos-left-txt', t.posLeft);
         setText('tg-pos-right-txt', t.posRight);
+        updateSnowToggleButtonUI();
 
         // Statement Modal
         setText('tg-stmt-title', t.statementTitle);
@@ -3578,8 +3593,557 @@
         }, true);
     }
 
+
     /* ==========================================================================
-       13. PUBLIC API & INITIALIZATION
+       13. DISCREET SEASONAL SNOW + SUBTLE 10-18px BOTTOM ACCUMULATION & ICE BEADS
+       ========================================================================== */
+    var SNOW_STORAGE_KEY = 'tg_hide_seasonal_snow';
+    var snowCanvas = null;
+    var snowCtx = null;
+    var snowToggleBtn = null;
+    var snowFlakes = [];
+    var snowSparkles = [];
+    var snowPile = null;      // Float32Array[width+1]: live height (px) of subtle white snow at bottom
+    var snowIceBeads = [];    // Organic frozen ice droplets glistening along the subtle snow edge
+    var snowRafId = 0;
+    var snowLastTs = 0;
+    var snowDpr = 1;
+    var snowWidth = 0;
+    var snowHeight = 0;
+    var snowUserHidden = false;
+    var snowPeekTimer = 0;
+    var snowHoverHideTimer = 0;
+    var snowReducedMotionQuery = null;
+
+    function seededSnowRand(s) {
+        var x = Math.sin(s * 12.9898 + 78.233) * 43758.5453;
+        return x - Math.floor(x);
+    }
+
+    function getCaliforniaYearAndMonth(refDate) {
+        var dt = refDate || new Date();
+        try {
+            var parts = new Intl.DateTimeFormat('en-US', {
+                timeZone: 'America/Los_Angeles',
+                year: 'numeric',
+                month: '2-digit'
+            }).formatToParts(dt);
+            var y = 0, m = 0;
+            for (var i = 0; i < parts.length; i++) {
+                if (parts[i].type === 'year') y = parseInt(parts[i].value, 10);
+                if (parts[i].type === 'month') m = parseInt(parts[i].value, 10);
+            }
+            if (y > 0 && m >= 1 && m <= 12) return { year: y, month: m };
+        } catch (e) {}
+        return { year: dt.getFullYear(), month: dt.getMonth() + 1 };
+    }
+
+    // Perpetually active every December (Dec 1 00:00:00 – Dec 31 23:59:59 America/Los_Angeles) across all future years
+    function isWinterSnowSeasonActive(refDate) {
+        if (!refDate) {
+            try {
+                var params = new URLSearchParams(window.location.search || '');
+                if (params.get('snow') === '1') return true;
+                if (params.get('snow') === '0') return false;
+            } catch (e) {}
+        }
+        var ym = getCaliforniaYearAndMonth(refDate);
+        return ym.month === 12;
+    }
+
+    function prefersReducedMotionNow() {
+        if (!snowReducedMotionQuery && window.matchMedia) {
+            try {
+                snowReducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+            } catch (e) {}
+        }
+        return !!(snowReducedMotionQuery && snowReducedMotionQuery.matches);
+    }
+
+    function initSubtleSnowPile(w) {
+        var isMobile = w <= 768;
+        var nextPile = new Float32Array(w + 1);
+        for (var x = 0; x <= w; x++) {
+            // Starts as a delicate 8.5–12.5px pure white snow border, accumulating gently up to ~18px
+            var base = isMobile ? 7.5 : 9.8;
+            var undul = Math.sin(x * 0.013 + 0.6) * 1.9 + Math.sin(x * 0.034 + 2.1) * 1.2 + Math.cos(x * 0.078) * 0.65;
+            var edgeDist = Math.min(x, Math.max(0, w - x));
+            var corner = edgeDist < 95 ? Math.pow(1 - edgeDist / 95, 1.8) * (isMobile ? 3.5 : 5.5) : 0;
+            nextPile[x] = Math.max(5.5, base + undul + corner);
+        }
+        snowPile = nextPile;
+
+        // Build subtle frozen ice droplets / beads nestled along the white snow edge (no blue bar!)
+        snowIceBeads = [];
+        var cx = 14;
+        var idx = 1;
+        while (cx < w - 14) {
+            var r1 = seededSnowRand(idx * 19 + 7);
+            var r2 = seededSnowRand(idx * 37 + 13);
+            var r3 = seededSnowRand(idx * 53 + 29);
+            snowIceBeads.push({
+                x: Math.round(cx),
+                w: (isMobile ? 2.4 : 3.0) + r2 * (isMobile ? 2.2 : 3.2),
+                dropLen: (isMobile ? 3.2 : 4.2) + r3 * (isMobile ? 3.5 : 5.2),
+                bulbR: (isMobile ? 1.5 : 1.9) + r1 * 1.35,
+                phase: r2 * Math.PI * 2
+            });
+            cx += (isMobile ? 19 : 24) + r1 * (isMobile ? 18 : 26);
+            idx++;
+        }
+    }
+
+    function depositSnowAt(centerX, flakeR) {
+        if (!snowPile || !snowWidth) return;
+        var isMobile = snowWidth <= 768;
+        var maxCap = isMobile ? 15.5 : 19.5;
+        var cx = Math.round(centerX);
+        var spread = isMobile ? 11 : 15;
+        var gain = 0.16 + Math.min(0.24, flakeR * 0.08);
+        var start = Math.max(0, cx - spread);
+        var end = Math.min(snowWidth, cx + spread);
+
+        for (var x = start; x <= end; x++) {
+            var edgeDist = Math.min(x, Math.max(0, snowWidth - x));
+            var localMax = maxCap + (edgeDist < 95 ? (1 - edgeDist / 95) * 4.5 : 0);
+            if (snowPile[x] >= localMax) continue;
+            var norm = (x - cx) / spread;
+            var bell = Math.exp(-norm * norm * 2.6);
+            snowPile[x] = Math.min(localMax, snowPile[x] + gain * bell);
+        }
+    }
+
+    function drawSubtleBottomSnowPile(ctx, tSec) {
+        if (!snowPile || !snowWidth) return;
+
+        // 1. Pure white snow cushion along the very bottom edge (0..18px, NO blue strip!)
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(0, snowHeight);
+        ctx.lineTo(0, snowHeight - snowPile[0]);
+        for (var x = 2; x <= snowWidth; x += 3) {
+            var prevX = x - 3;
+            var midX = (prevX + x) * 0.5;
+            var midY = snowHeight - (snowPile[prevX] + snowPile[x]) * 0.5;
+            ctx.quadraticCurveTo(prevX, snowHeight - snowPile[prevX], midX, midY);
+        }
+        ctx.lineTo(snowWidth, snowHeight - snowPile[snowWidth]);
+        ctx.lineTo(snowWidth, snowHeight);
+        ctx.closePath();
+
+        // Soft dark contrast shadow ONLY upward (2.5px) so white snow edge is crisp on both bright photos & black sections
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+        ctx.shadowBlur = 5;
+        ctx.shadowOffsetY = -1.5;
+
+        var snowGrad = ctx.createLinearGradient(0, snowHeight - 22, 0, snowHeight);
+        snowGrad.addColorStop(0, '#ffffff');
+        snowGrad.addColorStop(0.62, '#f9fcff');
+        snowGrad.addColorStop(1, '#eaf3fc');
+        ctx.fillStyle = snowGrad;
+        ctx.fill();
+        ctx.restore();
+
+        // 2. Subtle refrozen glaze contour & glistening ice droplets ("gotitas de hielo congeladas") inside the white snow edge
+        ctx.save();
+        for (var i = 0; i < snowIceBeads.length; i++) {
+            var b = snowIceBeads[i];
+            if (b.x < 4 || b.x > snowWidth - 4) continue;
+            var hAtX = snowPile[b.x];
+            if (hAtX < 6) continue;
+
+            var topY = snowHeight - hAtX + 1.4;
+            var maxDrop = Math.min(b.dropLen, hAtX - 1.8);
+            if (maxDrop < 2.4) continue;
+            var tipY = topY + maxDrop;
+            var rBulb = Math.min(b.bulbR, maxDrop * 0.45);
+
+            // Delicate icy shadow relief under the frozen droplet so it reads as translucent 3D ice against white snow
+            ctx.beginPath();
+            ctx.moveTo(b.x - b.w * 0.85, topY);
+            ctx.quadraticCurveTo(b.x - b.w * 0.35, topY + maxDrop * 0.55, b.x - rBulb * 0.7, tipY - rBulb * 0.2);
+            ctx.arc(b.x, tipY + 0.5, rBulb + 0.45, Math.PI * 0.9, Math.PI * 0.1, true);
+            ctx.quadraticCurveTo(b.x + b.w * 0.35, topY + maxDrop * 0.55, b.x + b.w * 0.85, topY);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(138, 178, 218, 0.44)';
+            ctx.fill();
+
+            // Translucent crystal ice droplet body
+            var dGrad = ctx.createLinearGradient(0, topY, 0, tipY + rBulb);
+            dGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+            dGrad.addColorStop(0.55, 'rgba(214, 236, 255, 0.92)');
+            dGrad.addColorStop(1, '#ffffff');
+
+            ctx.beginPath();
+            ctx.moveTo(b.x - b.w * 0.78, topY);
+            ctx.quadraticCurveTo(b.x - b.w * 0.3, topY + maxDrop * 0.52, b.x - rBulb * 0.65, tipY - rBulb * 0.25);
+            ctx.arc(b.x, tipY, rBulb, Math.PI * 0.88, Math.PI * 0.12, true);
+            ctx.quadraticCurveTo(b.x + b.w * 0.3, topY + maxDrop * 0.52, b.x + b.w * 0.78, topY);
+            ctx.closePath();
+            ctx.fillStyle = dGrad;
+            ctx.fill();
+
+            // Crisp specular glint on the frozen ice bead (gentle shimmer)
+            var glintAlpha = 0.78 + Math.sin(tSec * 1.8 + b.phase) * 0.18;
+            ctx.beginPath();
+            ctx.arc(b.x - rBulb * 0.28, tipY - rBulb * 0.22, Math.max(0.75, rBulb * 0.36), 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255, 255, 255, ' + glintAlpha.toFixed(2) + ')';
+            ctx.fill();
+        }
+
+        // Crisp pure-white top snow highlight rim
+        ctx.beginPath();
+        ctx.moveTo(0, snowHeight - snowPile[0] + 0.6);
+        for (var xr = 4; xr <= snowWidth; xr += 4) {
+            ctx.lineTo(xr, snowHeight - snowPile[xr] + 0.6);
+        }
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function createMicroFlake(w, h, scatterAnywhereY) {
+        var tierRoll = Math.random();
+        var r, alpha, vy, vx, swayAmp, swayFreq;
+        if (tierRoll < 0.48) {
+            r = 0.95 + Math.random() * 0.55;
+            alpha = 0.36 + Math.random() * 0.2;
+            vy = 20 + Math.random() * 13;
+            vx = -4.5 + Math.random() * 9.5;
+            swayAmp = 6 + Math.random() * 7;
+            swayFreq = 0.45 + Math.random() * 0.45;
+        } else if (tierRoll < 0.85) {
+            r = 1.55 + Math.random() * 0.6;
+            alpha = 0.58 + Math.random() * 0.2;
+            vy = 32 + Math.random() * 16;
+            vx = -6 + Math.random() * 12;
+            swayAmp = 8 + Math.random() * 10;
+            swayFreq = 0.52 + Math.random() * 0.48;
+        } else {
+            r = 2.15 + Math.random() * 0.55;
+            alpha = 0.76 + Math.random() * 0.16;
+            vy = 45 + Math.random() * 18;
+            vx = -7 + Math.random() * 14;
+            swayAmp = 10 + Math.random() * 11;
+            swayFreq = 0.58 + Math.random() * 0.48;
+        }
+        return {
+            x: Math.random() * w,
+            y: scatterAnywhereY ? (Math.random() * Math.max(100, h - 18)) : (-8 - Math.random() * 32),
+            r: r,
+            baseAlpha: alpha,
+            vy: vy,
+            vx: vx,
+            swayAmp: swayAmp,
+            swayFreq: swayFreq,
+            phase: Math.random() * Math.PI * 2
+        };
+    }
+
+    function resizeSnowCanvas() {
+        if (!snowCanvas) return;
+        var prevW = snowWidth;
+        snowWidth = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 320);
+        snowHeight = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 320);
+        snowDpr = Math.min(window.devicePixelRatio || 1, 2);
+        snowCanvas.width = Math.round(snowWidth * snowDpr);
+        snowCanvas.height = Math.round(snowHeight * snowDpr);
+        snowCtx = snowCanvas.getContext('2d');
+        if (snowCtx) {
+            snowCtx.setTransform(snowDpr, 0, 0, snowDpr, 0, 0);
+        }
+
+        if (!snowPile || Math.abs(snowWidth - prevW) > 4) {
+            initSubtleSnowPile(snowWidth);
+        }
+
+        var targetCount = Math.max(56, Math.min(185, Math.round((snowWidth * snowHeight) / 8200)));
+        if (snowFlakes.length === 0) {
+            for (var i = 0; i < targetCount; i++) {
+                snowFlakes.push(createMicroFlake(snowWidth, snowHeight, true));
+            }
+        } else if (snowFlakes.length < targetCount) {
+            while (snowFlakes.length < targetCount) {
+                snowFlakes.push(createMicroFlake(snowWidth, snowHeight, true));
+            }
+        } else if (snowFlakes.length > targetCount) {
+            snowFlakes.length = targetCount;
+        }
+    }
+
+    function renderSnowFrame(ts) {
+        if (!shouldRunSnowLoop()) {
+            snowRafId = 0;
+            snowLastTs = 0;
+            return;
+        }
+        if (!snowCtx) {
+            snowRafId = window.requestAnimationFrame(renderSnowFrame);
+            return;
+        }
+
+        var dt = snowLastTs ? Math.min((ts - snowLastTs) / 1000, 0.05) : 0.016;
+        snowLastTs = ts;
+        var tSec = ts / 1000;
+
+        snowCtx.clearRect(0, 0, snowWidth, snowHeight);
+
+        // 1. Falling snowflakes
+        snowCtx.save();
+        snowCtx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+        snowCtx.shadowBlur = 3;
+
+        for (var i = 0; i < snowFlakes.length; i++) {
+            var f = snowFlakes[i];
+            f.y += f.vy * dt;
+            f.x += (f.vx + Math.sin(tSec * f.swayFreq + f.phase) * f.swayAmp * 0.48) * dt;
+
+            if (f.x < -12) f.x = snowWidth + 10;
+            else if (f.x > snowWidth + 12) f.x = -10;
+
+            var ix = Math.min(snowWidth, Math.max(0, Math.round(f.x)));
+            var surfaceY = snowPile ? (snowHeight - snowPile[ix]) : (snowHeight - 10);
+
+            if (f.y + f.r >= surfaceY + 1.2) {
+                depositSnowAt(f.x, f.r);
+                if (snowSparkles.length < 24 && Math.random() < 0.5) {
+                    snowSparkles.push({ x: f.x, y: surfaceY + 0.8, life: 0.48, maxLife: 0.48, r: 1.1 + Math.random() * 0.8 });
+                }
+                var next = createMicroFlake(snowWidth, snowHeight, false);
+                snowFlakes[i] = next;
+                f = next;
+            }
+
+            var twinkle = f.baseAlpha + Math.sin(tSec * 1.6 + f.phase) * 0.05;
+            var alpha = twinkle < 0.2 ? 0.2 : (twinkle > 0.96 ? 0.96 : twinkle);
+
+            if (f.r >= 2.05) {
+                var grad = snowCtx.createRadialGradient(f.x, f.y, f.r * 0.18, f.x, f.y, f.r * 1.35);
+                grad.addColorStop(0, 'rgba(255, 255, 255, ' + alpha.toFixed(3) + ')');
+                grad.addColorStop(0.58, 'rgba(255, 255, 255, ' + (alpha * 0.62).toFixed(3) + ')');
+                grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                snowCtx.beginPath();
+                snowCtx.arc(f.x, f.y, f.r * 1.35, 0, Math.PI * 2);
+                snowCtx.fillStyle = grad;
+                snowCtx.fill();
+            } else {
+                snowCtx.beginPath();
+                snowCtx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+                snowCtx.fillStyle = 'rgba(255, 255, 255, ' + alpha.toFixed(3) + ')';
+                snowCtx.fill();
+            }
+        }
+        snowCtx.restore();
+
+        // 2. Subtle 10–18px pure white snow accumulation edge + frozen ice droplets (no blue bar!)
+        drawSubtleBottomSnowPile(snowCtx, tSec);
+
+        // 3. Soft freeze sparkles where flakes just settled
+        for (var s = snowSparkles.length - 1; s >= 0; s--) {
+            var spk = snowSparkles[s];
+            spk.life -= dt;
+            if (spk.life <= 0) {
+                snowSparkles.splice(s, 1);
+                continue;
+            }
+            var sa = (spk.life / spk.maxLife) * 0.92;
+            snowCtx.beginPath();
+            snowCtx.arc(spk.x, spk.y, spk.r, 0, Math.PI * 2);
+            snowCtx.fillStyle = 'rgba(255, 255, 255, ' + sa.toFixed(3) + ')';
+            snowCtx.fill();
+        }
+
+        snowRafId = window.requestAnimationFrame(renderSnowFrame);
+    }
+
+    function shouldRunSnowLoop() {
+        if (!snowCanvas) return false;
+        if (!isWinterSnowSeasonActive()) return false;
+        if (snowUserHidden) return false;
+        if (a11yState && a11yState.stopAnim) return false;
+        if (prefersReducedMotionNow()) return false;
+        if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') return false;
+        return true;
+    }
+
+    function updateSnowToggleButtonUI() {
+        if (!snowToggleBtn) return;
+        var t = I18N[currentLang] || I18N.en;
+        var labelSpan = document.getElementById('tg-snow-toggle-label');
+        var closeIcon = document.getElementById('tg-snow-toggle-x');
+        if (snowUserHidden) {
+            if (labelSpan) labelSpan.textContent = t.snowShow;
+            snowToggleBtn.setAttribute('aria-label', t.snowShowAria);
+            snowToggleBtn.setAttribute('aria-pressed', 'false');
+            snowToggleBtn.classList.add('is-muted-restore');
+            if (closeIcon) closeIcon.style.display = 'none';
+        } else {
+            if (labelSpan) labelSpan.textContent = t.snowHide;
+            snowToggleBtn.setAttribute('aria-label', t.snowHideAria);
+            snowToggleBtn.setAttribute('aria-pressed', 'true');
+            snowToggleBtn.classList.remove('is-muted-restore');
+            if (closeIcon) closeIcon.style.display = 'inline-flex';
+        }
+    }
+
+    function revealSnowToggleBriefly(durationMs) {
+        if (!snowToggleBtn) return;
+        if ((a11yState && a11yState.stopAnim) || prefersReducedMotionNow()) return;
+        snowToggleBtn.classList.add('is-visible');
+        if (snowPeekTimer) window.clearTimeout(snowPeekTimer);
+        snowPeekTimer = window.setTimeout(function () {
+            snowPeekTimer = 0;
+            if (snowToggleBtn && !snowToggleBtn.matches(':hover') && document.activeElement !== snowToggleBtn) {
+                snowToggleBtn.classList.remove('is-visible');
+            }
+        }, durationMs || 5000);
+    }
+
+    function syncSeasonalSnowState() {
+        if (!snowCanvas) return;
+        var inSeason = isWinterSnowSeasonActive();
+        var active = !snowUserHidden && !(a11yState && a11yState.stopAnim) && !prefersReducedMotionNow() && inSeason;
+        snowCanvas.classList.toggle('is-hidden', !active);
+        if (snowToggleBtn) {
+            snowToggleBtn.style.display = inSeason ? '' : 'none';
+            if (!inSeason) snowToggleBtn.classList.remove('is-visible');
+        }
+        updateSnowToggleButtonUI();
+
+        if (active && (!document.visibilityState || document.visibilityState === 'visible')) {
+            if (!snowRafId) {
+                snowLastTs = 0;
+                snowRafId = window.requestAnimationFrame(renderSnowFrame);
+            }
+        } else if (snowRafId) {
+            window.cancelAnimationFrame(snowRafId);
+            snowRafId = 0;
+            snowLastTs = 0;
+        }
+    }
+
+    var snowSeasonCheckTimer = 0;
+
+    function isSnowHiddenForCurrentYear() {
+        var ym = getCaliforniaYearAndMonth();
+        var saved = safeStorage.getItem(SNOW_STORAGE_KEY);
+        return saved === String(ym.year);
+    }
+
+    function ensureSnowScheduleWatcher() {
+        if (snowSeasonCheckTimer) return;
+        snowSeasonCheckTimer = window.setInterval(function () {
+            if (document.visibilityState && document.visibilityState !== 'visible') return;
+            if (isWinterSnowSeasonActive()) {
+                if (!snowCanvas) {
+                    mountSeasonalSnowDOM();
+                } else {
+                    snowUserHidden = isSnowHiddenForCurrentYear();
+                    syncSeasonalSnowState();
+                }
+            } else if (snowCanvas) {
+                syncSeasonalSnowState();
+            }
+        }, 60000);
+    }
+
+    function initSeasonalSnow() {
+        ensureSnowScheduleWatcher();
+        if (!isWinterSnowSeasonActive()) return;
+        mountSeasonalSnowDOM();
+    }
+
+    function mountSeasonalSnowDOM() {
+        if (snowCanvas) return;
+        snowUserHidden = isSnowHiddenForCurrentYear();
+
+        snowCanvas = document.createElement('canvas');
+        snowCanvas.id = 'tg-seasonal-snow';
+        snowCanvas.setAttribute('aria-hidden', 'true');
+        if (snowUserHidden || (a11yState && a11yState.stopAnim) || prefersReducedMotionNow()) {
+            snowCanvas.classList.add('is-hidden');
+        }
+        document.body.appendChild(snowCanvas);
+
+        snowToggleBtn = document.createElement('button');
+        snowToggleBtn.id = 'tg-snow-toggle';
+        snowToggleBtn.type = 'button';
+        snowToggleBtn.innerHTML =
+            '<span id="tg-snow-toggle-label"></span>' +
+            '<span id="tg-snow-toggle-x" class="tg-snow-close-x" aria-hidden="true">' +
+            '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>' +
+            '</span>';
+        document.body.appendChild(snowToggleBtn);
+
+        updateSnowToggleButtonUI();
+        resizeSnowCanvas();
+
+        snowToggleBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            snowUserHidden = !snowUserHidden;
+            if (snowUserHidden) {
+                safeStorage.setItem(SNOW_STORAGE_KEY, String(getCaliforniaYearAndMonth().year));
+                if (snowPeekTimer) { window.clearTimeout(snowPeekTimer); snowPeekTimer = 0; }
+                snowToggleBtn.classList.remove('is-visible');
+            } else {
+                safeStorage.removeItem(SNOW_STORAGE_KEY);
+                revealSnowToggleBriefly(3200);
+            }
+            syncSeasonalSnowState();
+        });
+
+        if (!snowUserHidden && !(a11yState && a11yState.stopAnim) && !prefersReducedMotionNow()) {
+            revealSnowToggleBriefly(5000);
+        }
+
+        document.addEventListener('mousemove', function (e) {
+            if (!snowToggleBtn || (a11yState && a11yState.stopAnim) || prefersReducedMotionNow()) return;
+            var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+            var nearTopRight = e.clientY <= 240 && e.clientX >= (window.innerWidth - 260);
+            var nearBottomPile = !snowUserHidden && e.clientY >= (vh - 48);
+            if (nearTopRight || nearBottomPile) {
+                if (snowHoverHideTimer) {
+                    window.clearTimeout(snowHoverHideTimer);
+                    snowHoverHideTimer = 0;
+                }
+                snowToggleBtn.classList.add('is-visible');
+            } else if (snowToggleBtn.classList.contains('is-visible') && !snowPeekTimer && document.activeElement !== snowToggleBtn) {
+                if (!snowHoverHideTimer) {
+                    snowHoverHideTimer = window.setTimeout(function () {
+                        snowHoverHideTimer = 0;
+                        if (snowToggleBtn && !snowToggleBtn.matches(':hover') && document.activeElement !== snowToggleBtn) {
+                            snowToggleBtn.classList.remove('is-visible');
+                        }
+                    }, 300);
+                }
+            }
+        }, { passive: true });
+
+        var resizeTimer = 0;
+        window.addEventListener('resize', function () {
+            if (resizeTimer) window.clearTimeout(resizeTimer);
+            resizeTimer = window.setTimeout(resizeSnowCanvas, 120);
+        }, { passive: true });
+
+        document.addEventListener('visibilitychange', function () {
+            syncSeasonalSnowState();
+        });
+
+        if (window.matchMedia) {
+            try {
+                snowReducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+                if (snowReducedMotionQuery.addEventListener) {
+                    snowReducedMotionQuery.addEventListener('change', syncSeasonalSnowState);
+                }
+            } catch (e) {}
+        }
+
+        syncSeasonalSnowState();
+    }
+
+    /* ==========================================================================
+       14. PUBLIC API & INITIALIZATION
        ========================================================================== */
     window._tgOpenA11y = openA11yPanel;
     window._tgCloseA11y = closeA11yPanel;
@@ -3595,6 +4159,7 @@
         createDOM();
         bindEvents();
         applyA11yToDOM();
+        initSeasonalSnow();
         applyTrackingConsent();
         showCookieBannerIfNeeded();
         initFirstPartyAnalytics();
