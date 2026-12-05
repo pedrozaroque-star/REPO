@@ -16,6 +16,9 @@
  * - Conecta con `POST /api/miles/checkin` (Bearer + cookie + `AbortController` + timeout 15s).
  * - Utiliza `CANONICAL_STORE_COORDINATES`, `findClosestStore`, `normalizeStoreName` y `haversineDistanceMiles`.
  * @notes
+ * - [2026-12-04] Fix crítico: `detectCurrentLocation` ya no sobreescribe `teg_supervisor_active_store` solo al abrir
+ *   el modal (evita suprimir detecciones pasivas A→B antes de confirmar), y `handleStartDrive` exige estrictamente
+ *   `data.trip_created || data.already_logged` (jamás `data.success` genérico).
  * - [2026-12-03] Mobile UX: render vía `createPortal(..., document.body)` con bloqueo de scroll en `document.body`,
  *   paddings compactos `p-3 sm:p-4`, eliminación de `🚗` duplicado junto a `<Car>`, subtítulo envolvente limpio,
  *   etiqueta UI compacta `Bodega Central (Vernon)` (preservando `value` canónico), grid 3-col para apps GPS y `min-w-0`.
@@ -233,13 +236,6 @@ export default function QuickDriveModal({
           const normalized = normalizeStoreName(closest.name)
           if (OFFICIAL_LOCATIONS.includes(normalized)) {
             setOriginStore(normalized)
-            try {
-              const today = getCaliforniaBusinessDate()
-              localStorage.setItem('teg_supervisor_active_store', normalized)
-              localStorage.setItem('teg_supervisor_active_store_date', today)
-            } catch {
-              // non-fatal
-            }
           }
         } else if (showFeedbackOnError) {
           setGpsNotice(t('miles.today_no_location'))
@@ -352,7 +348,7 @@ export default function QuickDriveModal({
       const data = await res.json().catch(() => null)
       if (!isMountedRef.current) return
 
-      if (!res.ok || !data || (!data.success && !data.trip_created && !data.already_logged)) {
+      if (!res.ok || !data || (!data.trip_created && !data.already_logged)) {
         const errMsg = data?.error || data?.message || t('miles.error_save')
         setErrorState({ message: errMsg, destinationName })
         setIsSaving(null)

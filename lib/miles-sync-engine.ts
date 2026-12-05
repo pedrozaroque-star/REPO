@@ -42,6 +42,9 @@
  * @notes
  * - Diseñado bajo `.agents/rules/server-db-protection.md`: cero `SELECT *`, concurrencia acotada `<= 3`,
  *   `AbortSignal.timeout(4_000)` en OSRM, chunking `.in(...) <= 150`, propagación explícita de errores DB.
+ * - [2026-12-04] Fix crítico check-in GPS: agrega `verifyServerRecordedStopToday` y difiere `recordSupervisorStoreCheckin`
+ *   en `syncInspectionToMileageRealtime` hasta después de confirmar el resultado de `insertMileageTripAtomic` (evita envenenar
+ *   `supervisor_store_checkins` ante errores transitorios de RPC).
  * - [2026-12-03] Fase 2: centraliza identidad RBAC (`regional_manager` + `administrador`), `supervisor_store_checkins`,
  *   `inspection_id` link + `reconcileInspectionMutationInMilesIQ`, corrige fallback `T20:00:00Z`,
  *   unifica escala de minutos en `reconcileInspectionsForDate`, soporta reconciliación desde 1ª inspección con check-in/viaje previo.
@@ -1036,6 +1039,120 @@ export async function resolveLastKnownLocationToday(
 }
 
 /**
+ * Verifica en servidor (BD autoritativa) si el supervisor realmente registró presencia hoy en `storeName`
+ * (vía viaje no rechazado, inspección no rechazada o check-in en `supervisor_store_checkins`).
+ * Evita falsificar el commute IRS al rescatar confirmaciones `arrival_toast_confirm` ante check-ins huérfanos.
+ */
+export async function verifyServerRecordedStopToday(
+  supabase: SupabaseClient,
+  params: {
+    supervisorId?: string | number | null
+    supervisorName?: string | null
+    businessDate: string
+    storeName: string
+    catalog?: StoreCatalogContext
+  }
+): Promise<boolean> {
+  const targetNorm = normalizeStoreName(params.storeName).toLowerCase()
+  if (!targetNorm || !isOfficialCatalogLocationName(params.storeName)) return false
+
+  const supIdStr =
+    params.supervisorId !== undefined && params.supervisorId !== null
+      ? String(params.supervisorId).trim()
+      : ''
+  const numericSupId = parseNumericId(params.supervisorId)
+  const supNameClean = String(params.supervisorName || '').trim()
+  if (!supIdStr && !supNameClean) return false
+
+  const prevDay = addDaysIso(params.businessDate, -1)
+  const nextDay = addDaysIso(params.businessDate, 2)
+  const escapedName = escapeIlikePattern(supNameClean)
+
+  let tripQuery = supabase
+    .from('supervisor_mileage_trips')
+    .select('origin_type, origin_name, destination_type, destination_name, is_round_trip')
+    .eq('trip_date', params.businessDate)
+    .neq('status', 'rejected')
+    .order('created_at', { ascending: false })
+    .limit(30)
+
+  if (supIdStr) {
+    tripQuery = tripQuery.eq('supervisor_id', supIdStr)
+  } else {
+    tripQuery = tripQuery.ilike('supervisor_name', `%${escapedName}%`)
+  }
+
+  let inspQuery = supabase
+    .from('supervisor_inspections')
+    .select('store_id, inspection_date, estatus_admin, created_at')
+    .gte('created_at', `${prevDay}T00:00:00.000Z`)
+    .lt('created_at', `${nextDay}T00:00:00.000Z`)
+    .order('created_at', { ascending: false })
+    .limit(30)
+
+  if (numericSupId) {
+    inspQuery = inspQuery.eq('inspector_id', numericSupId)
+  } else if (supNameClean) {
+    inspQuery = inspQuery.ilike('supervisor_name', `%${escapedName}%`)
+  }
+
+  let checkinQuery = supabase
+    .from('supervisor_store_checkins')
+    .select('store_name')
+    .eq('business_date', params.businessDate)
+    .order('checked_in_at', { ascending: false })
+    .limit(30)
+
+  if (supIdStr) {
+    checkinQuery = checkinQuery.eq('supervisor_id', supIdStr)
+  } else {
+    checkinQuery = checkinQuery.ilike('supervisor_name', `%${escapedName}%`)
+  }
+
+  // Concurrencia acotada = 3
+  const [tripRes, inspRes, checkinRes] = await Promise.all([tripQuery, inspQuery, checkinQuery])
+  if (tripRes.error) {
+    throw new Error(`Error verificando historial de viajes del supervisor: ${tripRes.error.message}`)
+  }
+  if (inspRes.error) {
+    throw new Error(`Error verificando historial de inspecciones del supervisor: ${inspRes.error.message}`)
+  }
+  if (checkinRes.error && !isMissingRelationOrColumnError(checkinRes.error)) {
+    throw new Error(`Error verificando historial de check-ins del supervisor: ${checkinRes.error.message}`)
+  }
+
+  for (const t of tripRes.data || []) {
+    const endLoc = getEffectiveTripEndLocation(t).toLowerCase()
+    const origLoc =
+      String(t.origin_type || 'store') === 'store'
+        ? normalizeStoreName(String(t.origin_name || '')).toLowerCase()
+        : String(t.origin_name || '').trim().toLowerCase()
+    if (endLoc === targetNorm || origLoc === targetNorm) return true
+  }
+
+  const catalog = params.catalog || (await loadStoreCatalogContext(supabase))
+  for (const insp of inspRes.data || []) {
+    if (String(insp.estatus_admin || '').trim().toLowerCase() === 'rechazado') continue
+    const bDate = insp.created_at
+      ? getCaliforniaBusinessDate(insp.created_at)
+      : String(insp.inspection_date || '').trim()
+    if (bDate !== params.businessDate) continue
+    const storeName = catalog.storeMap.get(Number(insp.store_id))
+    if (storeName && normalizeStoreName(storeName).toLowerCase() === targetNorm) return true
+  }
+
+  if (!checkinRes.error) {
+    for (const c of checkinRes.data || []) {
+      if (c.store_name && normalizeStoreName(String(c.store_name)).toLowerCase() === targetNorm) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
+/**
  * Inserta un viaje de millas de forma 100% atómica usando `public.insert_mileage_trip_atomic`
  * (`pg_advisory_xact_lock` por supervisor + fecha, omitiendo estrictamente columnas generadas).
  * Soporta rollback automático a la firma legada de 23 parámetros si `p_inspection_id` aún no desplegó.
@@ -1219,10 +1336,11 @@ export async function syncInspectionToMileageRealtime(
       (targetStoreNum ? String(targetStoreNum) : null) ||
       resolveStoreIdFromLocation(destinationName, catalog.storeNameToId)
 
-    // Registrar check-in verificado en `supervisor_store_checkins` DESPUÉS de resolver `lastKnown`
-    // (así la 1ª visita queda persistida en DB para siguientes paradas en el día)
+    // Helper para persistir check-in verificado en `supervisor_store_checkins` ÚNICAMENTE tras confirmar
+    // 1ª parada del día, llegada ya registrada o inserción exitosa (jamás ante `rpc_error` transitorio).
     const supIdForCheckin = resolvedSupId || (numericSupId ? String(numericSupId) : '')
-    if (supIdForCheckin) {
+    const persistInspectionCheckin = async () => {
+      if (!supIdForCheckin) return
       try {
         await recordSupervisorStoreCheckin(supabase, {
           supervisorId: supIdForCheckin,
@@ -1243,6 +1361,7 @@ export async function syncInspectionToMileageRealtime(
 
     // 1ª parada del día laboral (Casa → Tienda #1): commute personal IRS no reembolsable
     if (!lastKnown || !lastKnown.location) {
+      await persistInspectionCheckin()
       return {
         created: false,
         reason: 'first_visit_commute',
@@ -1261,6 +1380,7 @@ export async function syncInspectionToMileageRealtime(
     // El supervisor YA se encontraba en esta sucursal (GPS / QuickDrive / manual / inspección previa):
     // CERO fall-through a inspecciones antiguas!
     if (originNorm.toLowerCase() === destNorm.toLowerCase()) {
+      await persistInspectionCheckin()
       return {
         created: false,
         reason: 'already_at_destination',
@@ -1314,6 +1434,7 @@ export async function syncInspectionToMileageRealtime(
 
     if (!atomic.inserted) {
       if (atomic.reason === 'already_at_destination') {
+        await persistInspectionCheckin()
         return {
           created: false,
           reason: 'already_at_destination',
@@ -1324,6 +1445,7 @@ export async function syncInspectionToMileageRealtime(
         }
       }
       if (atomic.reason === 'recent_duplicate') {
+        await persistInspectionCheckin()
         return {
           created: false,
           reason: 'recent_duplicate',
@@ -1339,6 +1461,8 @@ export async function syncInspectionToMileageRealtime(
         message: atomic.error || `No se insertó viaje (${atomic.reason}).`,
       }
     }
+
+    await persistInspectionCheckin()
 
     const totalReimb =
       atomic.totalReimbursement ?? parseFloat((distRes.distanceMiles * ratePerMile).toFixed(2))

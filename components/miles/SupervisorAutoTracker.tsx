@@ -18,6 +18,9 @@
  * - `navigator.geolocation` -> `findClosestStore` -> `POST /api/miles/checkin` (Bearer + cookie + AbortController + 15s)
  *   -> tarjeta interactiva SM TEG + navegación segura a `/inspecciones/nueva?storeId=<id>`.
  * @notes
+ * - [2026-12-04] Fix crítico confirmación de llegada: `persistPendingTrip()` exige estrictamente
+ *   `data.trip_created || data.already_logged` (jamás `data.success` genérico) para evitar toasts verdes falsos
+ *   sin viaje guardado; además `performLocationCheck()` ignora `bounce_back_ignored` sin revertir `teg_supervisor_active_store`.
  * - [2026-12-03] Mobile UX: elevado despeje móvil/tablet a `bottom-[calc(116px+env(safe-area-inset-bottom))]` sobre
  *   `BottomTabBar` OS Glass (104px) con `sm:left-4 sm:right-20 sm:max-w-sm` libre de `SupportChatWidget`,
  *   `max-h-[calc(100dvh-220px)] overflow-y-auto` en tarjeta de llegada, eliminación de `✓ ` duplicado y etiqueta compacta `Bodega Central (Vernon)`.
@@ -375,6 +378,10 @@ export default function SupervisorAutoTracker() {
           const data = await res.json().catch(() => null)
           if (!isMountedRef.current || !data) return
 
+          if (data.bounce_back_ignored) {
+            return
+          }
+
           if (data.trip_suggested) {
             const origName = String(data.origin_name || previousStore || '')
             const destName = String(data.destination_name || currentStore)
@@ -509,7 +516,7 @@ export default function SupervisorAutoTracker() {
         return false
       }
 
-      if (data.success || data.trip_created || data.already_logged) {
+      if (data.trip_created || data.already_logged) {
         const destNorm = normalizeStoreName(detectedArrival.destination_name)
         localStorage.setItem('teg_supervisor_active_store', destNorm)
         localStorage.setItem('teg_supervisor_active_store_date', today)

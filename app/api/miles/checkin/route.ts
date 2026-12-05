@@ -18,6 +18,11 @@
  * - `SupervisorAutoTracker` / `QuickDriveModal` -> `POST /api/miles/checkin` -> `supervisor_store_checkins`
  *   + `public.insert_mileage_trip_atomic` -> JSON response.
  * @notes
+ * - [2026-12-04] Fix crítico (caso Estefani Duran): JAMÁS insertar en `supervisor_store_checkins` cuando
+ *   `auto_create_trip = false` y se retorna `trip_suggested: true` (evita envenenar `lastKnown` antes de
+ *   `arrival_toast_confirm` o de enviar inspección en la tienda destino). Persistir check-in únicamente en
+ *   1ª parada del día (commute IRS), presencia ya confirmada, o tras crear/confirmar viaje. Defensa en
+ *   profundidad para `arrival_toast_confirm` ante check-ins huérfanos verificando origen en BD (`verifyServerRecordedStopToday`).
  * - [2026-12-03] Fase 2: persistencia en `supervisor_store_checkins`, anti-bounce-back 20m, `regional_manager`,
  *   `distance_miles`/`total_reimbursement` en `already_logged: true` y eliminación de doble consulta a `stores`.
  */
@@ -43,6 +48,7 @@ import {
   resolveCanonicalDistance,
   resolveLastKnownLocationToday,
   resolveStoreIdFromLocation,
+  verifyServerRecordedStopToday,
 } from '@/lib/miles-sync-engine'
 
 export const dynamic = 'force-dynamic'
@@ -137,6 +143,7 @@ export async function POST(req: NextRequest) {
     const targetDate = getCaliforniaBusinessDate()
     const cleanSource = String(source || 'gps_auto').trim() || 'gps_auto'
     const isQuickDrive = cleanSource === 'quick_drive_modal'
+    const isArrivalConfirm = cleanSource === 'arrival_toast_confirm' && Boolean(auto_create_trip)
 
     // 1. Cargar tarifa, catálogo y matriz una sola vez (concurrencia = 3), luego `lastKnown` reusando `catalog`
     const [ratePerMile, catalog, matrixCache] = await Promise.all([
@@ -178,8 +185,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. Persistir presencia física del supervisor en `supervisor_store_checkins` (después de leer `lastKnown`)
-    if (finalSupervisorId) {
+    // 3. Helper de persistencia de check-in: se invoca ÚNICAMENTE cuando la parada queda asentada/confirmada
+    //    (1ª visita commute IRS, llegada ya registrada, o viaje creado/deduplicado).
+    //    NUNCA se escribe al devolver `trip_suggested: true` ni ante `rpc_error`, para que confirmar
+    //    `arrival_toast_confirm` o enviar inspección en destino NO choque con un check-in pasivo sin viaje.
+    const persistConfirmedCheckin = async () => {
+      if (!finalSupervisorId) return
       await recordSupervisorStoreCheckin(supabase, {
         supervisorId: finalSupervisorId,
         supervisorName: supervisor_name,
@@ -193,13 +204,47 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    // 4. Autoridad DB PRIMERO: para GPS pasivo, si DB ya ubica al supervisor en `currentStore`, confirmar sin duplicar
+    // 4. Autoridad DB PRIMERO: para GPS pasivo, si DB ya ubica al supervisor en `currentStore`, confirmar sin duplicar.
+    //    Defensa en profundidad: si `arrival_toast_confirm` choca solo con un check-in huérfano (`source === 'checkin'`)
+    //    en `currentStore` pero `previous_store_name` está verificado en BD hoy, permitir crear el viaje faltante.
     const lastKnownComparable =
       lastKnown && (!lastKnown.locationType || lastKnown.locationType === 'store')
         ? normalizeStoreName(lastKnown.location).toLowerCase()
         : String(lastKnown?.location || '').trim().toLowerCase()
 
-    if (!isQuickDrive && lastKnown && lastKnownComparable === currentStore.toLowerCase()) {
+    let recoveredArrivalOrigin = ''
+    if (
+      isArrivalConfirm &&
+      lastKnown &&
+      lastKnown.source === 'checkin' &&
+      lastKnownComparable === currentStore.toLowerCase() &&
+      previous_store_name &&
+      (!previous_store_date || previous_store_date === targetDate) &&
+      isOfficialCatalogLocationName(String(previous_store_name)) &&
+      isCanonicalStoreLocation(String(previous_store_name))
+    ) {
+      const candidateOrigin = normalizeStoreName(String(previous_store_name))
+      if (candidateOrigin.toLowerCase() !== currentStore.toLowerCase()) {
+        const stopVerifiedInDb = await verifyServerRecordedStopToday(supabase, {
+          supervisorId: finalSupervisorId || null,
+          supervisorName: supervisor_name,
+          businessDate: targetDate,
+          storeName: candidateOrigin,
+          catalog,
+        })
+        if (stopVerifiedInDb) {
+          recoveredArrivalOrigin = candidateOrigin
+        }
+      }
+    }
+
+    if (
+      !isQuickDrive &&
+      !recoveredArrivalOrigin &&
+      lastKnown &&
+      lastKnownComparable === currentStore.toLowerCase()
+    ) {
+      await persistConfirmedCheckin()
       return NextResponse.json({
         success: true,
         presence_confirmed: true,
@@ -236,6 +281,10 @@ export async function POST(req: NextRequest) {
           hasExplicitQuickDriveOrigin = false
         }
       }
+    } else if (recoveredArrivalOrigin) {
+      originName = recoveredArrivalOrigin
+      originType = 'store'
+      originStoreId = resolveStoreIdFromLocation(recoveredArrivalOrigin, catalog.storeNameToId)
     } else {
       // GPS pasivo: DB `lastKnown` (trips + inspections + supervisor_store_checkins) es la ÚNICA autoridad.
       // JAMÁS confiar en `previous_store_name` del cliente para evitar falsificación del commute IRS!
@@ -246,8 +295,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Primera parada del día (Casa -> Tienda #1 / Bodega) o misma tienda: confirmar presencia sin crear viaje
+    // Primera parada del día (Casa -> Tienda #1 / Bodega) o misma tienda: persistir check-in sin crear viaje
     if (!originName || originName.toLowerCase() === currentStore.toLowerCase()) {
+      await persistConfirmedCheckin()
       return NextResponse.json({
         success: true,
         presence_confirmed: true,
@@ -297,8 +347,11 @@ export async function POST(req: NextRequest) {
         parkingAmount: 0,
         tollsAmount: 0,
         status: 'pending',
-        // QuickDrive con origen explícito (o arribo tras check-in/inspección intermedia) pasa checkLastLocation=false
-        checkLastLocation: !(isQuickDrive && hasExplicitQuickDriveOrigin) && lastKnown?.source === 'trip',
+        // QuickDrive con origen explícito (o arribo tras check-in/inspección intermedia) pasa checkLastLocation=false;
+        // al recuperar desde un check-in huérfano, activar checkLastLocation=true para que el RPC impida duplicados si ya hubo viaje.
+        checkLastLocation:
+          Boolean(recoveredArrivalOrigin) ||
+          (!(isQuickDrive && hasExplicitQuickDriveOrigin) && lastKnown?.source === 'trip'),
         dedupWindowMinutes: 60,
       })
 
@@ -310,6 +363,7 @@ export async function POST(req: NextRequest) {
       }
 
       if (!atomic.inserted) {
+        await persistConfirmedCheckin()
         return NextResponse.json({
           success: true,
           presence_confirmed: true,
@@ -328,6 +382,7 @@ export async function POST(req: NextRequest) {
         })
       }
 
+      await persistConfirmedCheckin()
       const finalTotal = atomic.totalReimbursement ?? totalReimbursement
       return NextResponse.json({
         success: true,
@@ -379,6 +434,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (recentDuplicates && recentDuplicates.length > 0) {
+      await persistConfirmedCheckin()
       const existing = recentDuplicates[0]
       const existingMiles = Number(existing.distance_miles) || distanceMiles
       const existingTotal = Number(existing.total_reimbursement) || totalReimbursement
