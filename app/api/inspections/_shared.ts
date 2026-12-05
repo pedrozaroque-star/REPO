@@ -1455,3 +1455,57 @@ export async function autoSyncInspectionMileage(params: {
     longitude: params.longitude ?? null,
   })
 }
+
+/**
+ * Ventana máxima (10 min) para considerar un reintento de red con la misma `idempotency_key`
+ * como duplicado legítimo incluso si el selfie hubiera sido reemplazado.
+ */
+export const IDEMPOTENCY_RETRY_WINDOW_MS = 10 * 60 * 1000
+
+/**
+ * Evalúa si una fila existente en `supervisor_inspections` que coincide por `idempotency_key`
+ * es realmente un reintento legítimo (doble toque / reconexión LTE) de la MISMA inspección,
+ * o si se trata de una llave vieja/reutilizada de otra tienda u otra visita (ej. borrador
+ * huérfano en `localStorage` o `bfcache` de Safari) que JAMÁS debe tragarse una inspección nueva.
+ */
+export function isGenuineIdempotentInspectionMatch(
+  existing: {
+    store_id?: number | string | null
+    inspector_id?: number | string | null
+    inspection_date?: string | null
+    inspector_photo_url?: string | null
+    created_at?: string | null
+  },
+  incoming: {
+    storeId: number
+    inspectorId: number
+    businessDate: string
+    inspectorPhotoUrl: string
+    nowMs?: number
+  }
+): { isMatch: boolean; reason: string } {
+  if (Number(existing.store_id) !== Number(incoming.storeId)) {
+    return { isMatch: false, reason: 'store_mismatch' }
+  }
+  if (Number(existing.inspector_id) !== Number(incoming.inspectorId)) {
+    return { isMatch: false, reason: 'inspector_mismatch' }
+  }
+  const existingDate = String(existing.inspection_date || '').slice(0, 10)
+  if (existingDate && existingDate !== incoming.businessDate) {
+    return { isMatch: false, reason: 'business_date_mismatch' }
+  }
+
+  const existingSelfie = String(existing.inspector_photo_url || '').trim()
+  const incomingSelfie = String(incoming.inspectorPhotoUrl || '').trim()
+  if (existingSelfie && incomingSelfie && existingSelfie === incomingSelfie) {
+    return { isMatch: true, reason: 'same_store_inspector_and_selfie' }
+  }
+
+  const createdMs = existing.created_at ? Date.parse(existing.created_at) : NaN
+  const nowMs = incoming.nowMs ?? Date.now()
+  if (Number.isFinite(createdMs) && Math.abs(nowMs - createdMs) <= IDEMPOTENCY_RETRY_WINDOW_MS) {
+    return { isMatch: true, reason: 'same_store_within_retry_window' }
+  }
+
+  return { isMatch: false, reason: 'stale_key_new_visit' }
+}

@@ -29,8 +29,14 @@
  * @dataFlow
  * - `InspectionForm` -> `POST/PUT /api/inspections/submit` -> `verifyStaffAuth` -> validación GPS +
  *   recálculo en servidor -> `supervisor_inspections` -> `notifications` + `sendSystemEmail` + MilesIQ.
+ * @notes
+ * - [2026-12-04] Fix incidente Estefani Duran (Azusa): `idempotency_key` ahora verifica identidad real
+ *   (`isGenuineIdempotentInspectionMatch`: misma tienda, mismo supervisor, mismo día laboral y mismo selfie o <=10 min).
+ *   Si un borrador/caché móvil reenvía una llave vieja o de otra tienda, el servidor reemite una llave nueva
+ *   (`insp_reissued_*`) y guarda la inspección en lugar de devolver un falso HTTP 200 deduplicado.
  */
 
+import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -46,6 +52,7 @@ import {
   findActiveAdminUserIds,
   findActiveStoreManagers,
   getLaBusinessContext,
+  isGenuineIdempotentInspectionMatch,
   loadActiveStoresAndSupervisors,
   resolveUserInspectionScope,
   validateInspectionPhotoPolicy,
@@ -145,9 +152,29 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No se pudo identificar el usuario autenticado.' }, { status: 401 })
     }
 
-    // 1. Deduplicación por idempotency_key antes de cualquier escritura
+    // 1. Validar sucursal activa, selfie y fecha laboral LA antes de evaluar idempotency_key
+    const storeId = Number(body.store_id)
+    const store = Number.isFinite(storeId) ? storeById.get(storeId) : undefined
+    if (!store) {
+      return NextResponse.json({ error: 'Sucursal inválida o inactiva.' }, { status: 400 })
+    }
+
+    const inspectorPhotoUrl = typeof body.inspector_photo_url === 'string' ? body.inspector_photo_url.trim() : ''
+    if (!inspectorPhotoUrl) {
+      return NextResponse.json(
+        { error: 'La foto de evidencia del supervisor (selfie en tienda) es obligatoria.', code: 'SELFIE_REQUIRED' },
+        { status: 400 }
+      )
+    }
+
+    // Fecha de negocio California (6:00 AM–5:59 AM) y turno automático LA (PM >= 17:00)
+    const laCtx = getLaBusinessContext(new Date())
+
+    // 2. Deduplicación segura por idempotency_key: SOLO deduplicar reintentos genuinos de la MISMA tienda/visita.
+    // Si un teléfono reenvía una llave vieja o de otra sucursal (ej. borrador huérfano), reemitir llave fresca y guardar.
     const rawIdemKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : ''
-    const idempotencyKey = rawIdemKey ? rawIdemKey.slice(0, 128) : null
+    let idempotencyKey: string | null = rawIdemKey ? rawIdemKey.slice(0, 128) : null
+    let idempotencyKeyReissued = false
     if (idempotencyKey) {
       const { data: existingByKey } = await supabaseAdmin
         .from('supervisor_inspections')
@@ -156,28 +183,35 @@ export async function POST(req: NextRequest) {
         .maybeSingle()
 
       if (existingByKey) {
-        return NextResponse.json({
-          success: true,
-          deduplicated: true,
-          inspection: existingByKey,
+        const existingRec = existingByKey as any
+        const matchCheck = isGenuineIdempotentInspectionMatch(existingRec, {
+          storeId: store.id,
+          inspectorId: userScope.userId,
+          businessDate: laCtx.businessDate,
+          inspectorPhotoUrl,
         })
+
+        if (matchCheck.isMatch) {
+          return NextResponse.json({
+            success: true,
+            deduplicated: true,
+            inspection: existingByKey,
+          })
+        }
+
+        const freshKey = `insp_reissued_${randomUUID()}`
+        console.warn('⚠️ [POST /api/inspections/submit] Stale/mismatched idempotency_key reissued:', {
+          reason: matchCheck.reason,
+          oldKey: idempotencyKey,
+          freshKey,
+          existingId: existingRec.id,
+          existingStoreId: existingRec.store_id,
+          incomingStoreId: store.id,
+          inspectorId: userScope.userId,
+        })
+        idempotencyKey = freshKey
+        idempotencyKeyReissued = true
       }
-    }
-
-    // 2. Validar sucursal activa
-    const storeId = Number(body.store_id)
-    const store = Number.isFinite(storeId) ? storeById.get(storeId) : undefined
-    if (!store) {
-      return NextResponse.json({ error: 'Sucursal inválida o inactiva.' }, { status: 400 })
-    }
-
-    // 3. Validar selfie obligatoria
-    const inspectorPhotoUrl = typeof body.inspector_photo_url === 'string' ? body.inspector_photo_url.trim() : ''
-    if (!inspectorPhotoUrl) {
-      return NextResponse.json(
-        { error: 'La foto de evidencia del supervisor (selfie en tienda) es obligatoria.', code: 'SELFIE_REQUIRED' },
-        { status: 400 }
-      )
     }
 
     // 4. Validar GPS obligatorio <= 100m en servidor (cero bypass en CREATE)
@@ -201,9 +235,6 @@ export async function POST(req: NextRequest) {
     if (!rawAnswers || typeof rawAnswers !== 'object' || Array.isArray(rawAnswers)) {
       return NextResponse.json({ error: 'El bloque de respuestas (answers) es obligatorio.' }, { status: 400 })
     }
-
-    // 6. Fecha de negocio California (6:00 AM–5:59 AM) y turno automático LA (PM >= 17:00)
-    const laCtx = getLaBusinessContext(new Date())
 
     // 6b. Validación servidor de Política Híbrida de Fotos (4 fijas + 4 sorpresa del día + obligatoria en hallazgo + comentario en hallazgo)
     const photoValidation = await validateInspectionPhotoPolicy(supabaseAdmin, {
@@ -298,14 +329,14 @@ export async function POST(req: NextRequest) {
       idempotency_key: idempotencyKey,
     }
 
-    const { data: savedRow, error: insertErr } = await supabaseAdmin
+    let { data: savedRow, error: insertErr } = await supabaseAdmin
       .from('supervisor_inspections')
       .insert([insertPayload])
       .select(RETURN_COLUMNS)
       .single()
 
     if (insertErr) {
-      // Handle race condition on unique idempotency_key gracefully
+      // Handle race condition on unique idempotency_key safely (never swallow cross-store collisions)
       if (idempotencyKey && (insertErr.code === '23505' || /idempotency/i.test(insertErr.message))) {
         const { data: raced } = await supabaseAdmin
           .from('supervisor_inspections')
@@ -313,11 +344,36 @@ export async function POST(req: NextRequest) {
           .eq('idempotency_key', idempotencyKey)
           .maybeSingle()
         if (raced) {
-          return NextResponse.json({ success: true, deduplicated: true, inspection: raced })
+          const racedMatch = isGenuineIdempotentInspectionMatch(raced as any, {
+            storeId: store.id,
+            inspectorId: userScope.userId,
+            businessDate: laCtx.businessDate,
+            inspectorPhotoUrl,
+          })
+          if (racedMatch.isMatch) {
+            return NextResponse.json({ success: true, deduplicated: true, inspection: raced })
+          }
+          // Cross-store or stale collision during concurrent race -> reissue fresh key and insert once
+          const retryKey = `insp_reissued_${randomUUID()}`
+          const retryRes = await supabaseAdmin
+            .from('supervisor_inspections')
+            .insert([{ ...insertPayload, idempotency_key: retryKey }])
+            .select(RETURN_COLUMNS)
+            .single()
+          if (!retryRes.error && retryRes.data) {
+            savedRow = retryRes.data
+            insertErr = null
+            idempotencyKey = retryKey
+            idempotencyKeyReissued = true
+          } else {
+            insertErr = retryRes.error
+          }
         }
       }
-      console.error('❌ [POST /api/inspections/submit] Insert error:', insertErr)
-      return NextResponse.json({ error: insertErr.message }, { status: 500 })
+      if (insertErr) {
+        console.error('❌ [POST /api/inspections/submit] Insert error:', insertErr)
+        return NextResponse.json({ error: insertErr.message }, { status: 500 })
+      }
     }
 
     const saved = savedRow as any
@@ -436,6 +492,7 @@ export async function POST(req: NextRequest) {
       {
         success: true,
         deduplicated: false,
+        idempotencyKeyReissued,
         autoApproved: isAutoApproved,
         gpsDistanceMeters: gpsCheck.distanceMeters,
         inspection: saved,

@@ -2240,6 +2240,7 @@ export const dictionaries: Record<Language, Dictionary> = {
             errors: {
                 required_photos_missing: 'Faltan {n} foto(s) obligatoria(s) antes de enviar la inspección.',
                 finding_comment_required: 'Faltan {n} comentario(s) obligatorio(s) en hallazgos (PARCIAL / NO CUMPLE).',
+                store_mismatch_retry: 'El servidor no pudo confirmar el guardado de esta sucursal. Tu borrador sigue intacto — vuelve a tocar Enviar.',
             },
             open_milesiq: 'MilesIQ',
             miles_shortcut_drive: 'Ir / MilesIQ',
@@ -14104,6 +14105,7 @@ export const dictionaries: Record<Language, Dictionary> = {
             errors: {
                 required_photos_missing: '{n} required photo(s) missing before submitting the inspection.',
                 finding_comment_required: '{n} required comment(s) missing on findings (PARTIAL / DOES NOT COMPLY).',
+                store_mismatch_retry: 'The server could not confirm saving this store inspection. Your draft is safe — please tap Submit again.',
             },
             open_milesiq: 'MilesIQ',
             miles_shortcut_drive: 'Drive / MilesIQ',

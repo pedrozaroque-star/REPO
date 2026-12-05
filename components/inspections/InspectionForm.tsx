@@ -329,11 +329,44 @@ function buildAuthHeaders(includeJson = true): Record<string, string> {
   return headers
 }
 
+const USED_IDEM_KEYS_STORAGE_KEY = 'teg_inspection_used_idem_keys_v1'
+
 function generateIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `insp_${crypto.randomUUID()}`
   }
   return `insp_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`
+}
+
+function readUsedIdempotencyKeys(): string[] {
+  if (typeof window === 'undefined') return []
+  try {
+    const raw = window.localStorage.getItem(USED_IDEM_KEYS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string' && k.length > 0) : []
+  } catch {
+    return []
+  }
+}
+
+function isIdempotencyKeyUsed(key?: string | null): boolean {
+  if (!key || typeof key !== 'string') return false
+  return readUsedIdempotencyKeys().includes(key.trim())
+}
+
+function markIdempotencyKeyUsed(key?: string | null): void {
+  if (typeof window === 'undefined' || !key || typeof key !== 'string') return
+  const clean = key.trim()
+  if (!clean) return
+  try {
+    const existing = readUsedIdempotencyKeys().filter(k => k !== clean)
+    existing.push(clean)
+    // Keep last 40 keys to bound storage cleanly
+    window.localStorage.setItem(USED_IDEM_KEYS_STORAGE_KEY, JSON.stringify(existing.slice(-40)))
+  } catch {
+    // non-fatal
+  }
 }
 
 function resolveStoreCoordinatePins(store: InspectionStoreOption | undefined): Array<{ lat: number; lng: number }> {
@@ -490,6 +523,8 @@ export default function InspectionForm({
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
     initialData?.idempotency_key || generateIdempotencyKey()
   )
+  const idempotencyKeyRef = useRef<string>(idempotencyKey)
+  idempotencyKeyRef.current = idempotencyKey
 
   // UI & Flow State
   const [loading, setLoading] = useState(false)
@@ -731,7 +766,14 @@ export default function InspectionForm({
 
           if (mode === 'edit' || isSameBusinessDay) {
             if (draft.startTime) setStartTime(String(draft.startTime).slice(0, 5))
-            if (draft.idempotencyKey && mode === 'create') setIdempotencyKey(draft.idempotencyKey)
+            if (mode === 'create') {
+              const draftKey = typeof draft.idempotencyKey === 'string' ? draft.idempotencyKey.trim() : ''
+              if (draftKey && !isIdempotencyKeyUsed(draftKey)) {
+                setIdempotencyKey(draftKey)
+              } else {
+                setIdempotencyKey(generateIdempotencyKey())
+              }
+            }
             if (draft.gpsCoords && typeof draft.gpsCoords === 'object') {
               setGpsCoords(draft.gpsCoords)
             }
@@ -758,18 +800,60 @@ export default function InspectionForm({
     }
   }, [user?.id, mode, initialData?.id, resolvedInitialStoreId, isAdminEditExempt])
 
-  // Reset GPS ONLY when user manually changes store (never during draft restore or admin edit)
+  // Reset GPS & rotate idempotency_key ONLY when user manually changes store (never during draft restore or admin edit)
   useEffect(() => {
     if (restoringDraftRef.current) return
     if (prevStoreIdRef.current === formData.store_id) return
+    const previousStoreId = prevStoreIdRef.current
     prevStoreIdRef.current = formData.store_id
+
+    if (mode === 'create') {
+      // Scrub previous store's orphan draft if it carried the same idempotency_key so switching stores
+      // (e.g. Azusa -> Rialto) NEVER leaves a poisoned cross-store draft behind in localStorage.
+      if (typeof window !== 'undefined' && previousStoreId) {
+        try {
+          const uid = user?.id ? String(user.id) : 'anon'
+          const prevKey = `${DRAFT_PREFIX}:${uid}:create:${previousStoreId}`
+          const prevRaw = window.localStorage.getItem(prevKey)
+          if (prevRaw) {
+            const parsed = JSON.parse(prevRaw)
+            const sharedKey = parsed?.idempotencyKey && parsed.idempotencyKey === idempotencyKeyRef.current
+            const hasRealContent =
+              Object.keys(parsed?.answers || {}).length > 0 ||
+              Object.keys(parsed?.questionPhotos || {}).some(k => Array.isArray(parsed.questionPhotos[k]) && parsed.questionPhotos[k].length > 0) ||
+              Boolean(parsed?.inspectorPhoto) ||
+              Boolean(parsed?.formData?.observaciones?.trim())
+            if (sharedKey || !hasRealContent) {
+              window.localStorage.removeItem(prevKey)
+            }
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+      setIdempotencyKey(generateIdempotencyKey())
+    }
 
     if (!isAdminEditExempt) {
       setLocationValidated(false)
       setGpsCoords(null)
       setGpsError(null)
     }
-  }, [formData.store_id, isAdminEditExempt])
+  }, [formData.store_id, isAdminEditExempt, mode, user?.id])
+
+  // iOS Safari bfcache guard: if page is restored from back/forward cache with a used idempotencyKey, rotate immediately
+  useEffect(() => {
+    if (typeof window === 'undefined' || mode !== 'create') return
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted && isIdempotencyKeyUsed(idempotencyKeyRef.current)) {
+        isSubmittingRef.current = false
+        setLoading(false)
+        setIdempotencyKey(generateIdempotencyKey())
+      }
+    }
+    window.addEventListener('pageshow', handlePageShow)
+    return () => window.removeEventListener('pageshow', handlePageShow)
+  }, [mode])
 
   // Fetch "Hallazgos de la última visita" whenever store_id changes
   useEffect(() => {
@@ -997,9 +1081,10 @@ export default function InspectionForm({
     try {
       const hasData =
         Object.keys(answers).length > 0 ||
+        Object.keys(questionComments).some(k => Boolean(questionComments[k]?.trim())) ||
+        Object.keys(questionPhotos).some(k => Array.isArray(questionPhotos[k]) && questionPhotos[k].length > 0) ||
         Boolean(inspectorPhoto) ||
-        Boolean(formData.observaciones?.trim()) ||
-        (mode === 'create' && Boolean(formData.store_id))
+        Boolean(formData.observaciones?.trim())
       if (!hasData) return
 
       const payload = {
@@ -1051,18 +1136,42 @@ export default function InspectionForm({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [completionStatus.answered])
 
-  const clearCurrentDraft = useCallback(() => {
-    if (typeof window === 'undefined') return
-    try {
-      window.localStorage.removeItem(currentDraftKey)
-      const uid = user?.id ? String(user.id) : 'anon'
-      if (mode === 'create') {
-        window.localStorage.removeItem(`${DRAFT_PREFIX}:${uid}:create:new`)
+  const clearCurrentDraft = useCallback(
+    (submittedIdemKey?: string) => {
+      if (typeof window === 'undefined') return
+      try {
+        window.localStorage.removeItem(currentDraftKey)
+        const uid = user?.id ? String(user.id) : 'anon'
+        if (mode === 'create') {
+          window.localStorage.removeItem(`${DRAFT_PREFIX}:${uid}:create:new`)
+          if (submittedIdemKey) {
+            const prefix = `${DRAFT_PREFIX}:${uid}:create:`
+            const keysToRemove: string[] = []
+            for (let i = 0; i < window.localStorage.length; i++) {
+              const k = window.localStorage.key(i)
+              if (!k || !k.startsWith(prefix)) continue
+              try {
+                const raw = window.localStorage.getItem(k)
+                if (!raw) continue
+                const parsed = JSON.parse(raw)
+                if (parsed?.idempotencyKey === submittedIdemKey) {
+                  keysToRemove.push(k)
+                }
+              } catch {
+                // ignore malformed entry
+              }
+            }
+            for (const k of keysToRemove) {
+              window.localStorage.removeItem(k)
+            }
+          }
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
-  }, [currentDraftKey, user?.id, mode])
+    },
+    [currentDraftKey, user?.id, mode]
+  )
 
   const handleDiscardDraft = () => {
     clearCurrentDraft()
@@ -1480,6 +1589,13 @@ export default function InspectionForm({
         )
       )
 
+      let effectiveIdempotencyKey = idempotencyKey
+      if (mode === 'create' && (!effectiveIdempotencyKey || isIdempotencyKeyUsed(effectiveIdempotencyKey))) {
+        effectiveIdempotencyKey = generateIdempotencyKey()
+        idempotencyKeyRef.current = effectiveIdempotencyKey
+        setIdempotencyKey(effectiveIdempotencyKey)
+      }
+
       const requestBody: Record<string, any> =
         mode === 'edit'
           ? {
@@ -1500,7 +1616,7 @@ export default function InspectionForm({
               photos: cleanPhotos,
               observaciones: formData.observaciones.trim(),
               start_time: startTime || getLATimeHHMM(),
-              idempotency_key: idempotencyKey,
+              idempotency_key: effectiveIdempotencyKey,
             }
 
       setUploadProgress(45)
@@ -1554,8 +1670,30 @@ export default function InspectionForm({
         throw new Error(data?.error || t('inspections.form.alerts.error_saving'))
       }
 
+      // Verificación estricta post-envío: JAMÁS limpiar borrador ni marcar éxito si el servidor no devolvió
+      // un registro real perteneciente a la MISMA sucursal solicitada (defensa contra falsos positivos).
+      const savedInspectionId = Number(data?.inspection?.id)
+      const savedInspectionStoreId = Number(data?.inspection?.store_id)
+      const expectedStoreId = Number(formData.store_id)
+      if (!Number.isFinite(savedInspectionId) || savedInspectionId <= 0 || savedInspectionStoreId !== expectedStoreId) {
+        if (mode === 'create') {
+          const rotated = generateIdempotencyKey()
+          idempotencyKeyRef.current = rotated
+          setIdempotencyKey(rotated)
+        }
+        throw new Error(t('inspections.errors.store_mismatch_retry'))
+      }
+
       setUploadProgress(100)
-      clearCurrentDraft()
+      if (mode === 'create') {
+        markIdempotencyKeyUsed(effectiveIdempotencyKey)
+        clearCurrentDraft(effectiveIdempotencyKey)
+        const nextKey = generateIdempotencyKey()
+        idempotencyKeyRef.current = nextKey
+        setIdempotencyKey(nextKey)
+      } else {
+        clearCurrentDraft()
+      }
       allowNavigationRef.current = true
 
       // Puente MilesIQ ↔ Inspecciones: al crear nueva inspección (NO edición), sincronizar tienda activa + notificar al tracker
