@@ -15,92 +15,153 @@
  * - **Protección contra Bucles Infinitos**: El flujo de paginación incluye protección contra bucles de llamadas infinitos si el API retorna repetidamente el mismo set de IDs.
  * - **Safety Check**: Si se reciben cero (0) registros para un rango multidía, el sync abortará para evitar eliminaciones masivas accidentales en la base de datos local.
  * - **FIX (2026-12-01)**: Reutiliza `getAuthToken` central de `lib/toast-api.ts` (expiración real de JWT Toast + single-flight) en lugar de un caché duplicado con TTL fijo de 1h.
+ * - **FIX (2026-12-04)**: `syncToastJobs` y `syncToastEmployees` migrados a `getSupabaseAdminClient()` (`service_role`), retry automático ante HTTP 401/429/5xx con `AbortSignal.timeout(20s)`, paginación `toast-next-page-token`, lotes `.in()` <= 150 y propagación explícita de errores de upsert en Supabase.
  */
-import { getSupabaseClient } from '@/lib/supabase'
-import { fetchToastData, getAuthToken as getSharedToastAuthToken } from '@/lib/toast-api'
+import { getSupabaseAdminClient, getSupabaseClient } from '@/lib/supabase'
+import { fetchToastData, getAuthToken as getSharedToastAuthToken, invalidateAuthToken } from '@/lib/toast-api'
 
 const TOAST_API_HOST = process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
+const TOAST_LABOR_TIMEOUT_MS = 20_000
 
-async function getAuthToken(): Promise<string> {
-    const token = await getSharedToastAuthToken()
+async function getAuthToken(forceRefresh = false): Promise<string> {
+    const token = await getSharedToastAuthToken(forceRefresh)
     if (!token) throw new Error('Toast Auth Failed: empty access token')
     return token
 }
 
+async function fetchToastLaborResponse(url: string, storeId: string): Promise<Response> {
+    let lastErr: Error | null = null
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        const token = await getAuthToken(false)
+        try {
+            const res = await fetch(url, {
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Toast-Restaurant-External-ID': storeId
+                },
+                signal: AbortSignal.timeout(TOAST_LABOR_TIMEOUT_MS)
+            })
+
+            if (res.status === 401 && attempt < 3) {
+                invalidateAuthToken(token)
+                await getAuthToken(true)
+                continue
+            }
+
+            if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+                await new Promise(r => setTimeout(r, 1200 * attempt))
+                continue
+            }
+
+            if (!res.ok) {
+                const errBody = await res.text().catch(() => '')
+                throw new Error(`Toast API ${res.status}: ${errBody || res.statusText}`)
+            }
+
+            return res
+        } catch (err: any) {
+            lastErr = err instanceof Error ? err : new Error(String(err))
+            if (attempt < 3) {
+                await new Promise(r => setTimeout(r, 1200 * attempt))
+            }
+        }
+    }
+    throw lastErr || new Error(`Failed fetching Toast Labor API: ${url}`)
+}
+
 // --- SYNC JOBS ---
 export async function syncToastJobs(storeId: string) {
-    const token = await getAuthToken()
-    const supabase = await getSupabaseClient()
+    const supabase = await getSupabaseAdminClient()
 
     try {
-        const res = await fetch(`${TOAST_API_HOST}/labor/v1/jobs`, {
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Toast-Restaurant-External-ID': storeId
-            }
-        })
-
-        if (!res.ok) throw new Error(`Failed to fetch jobs: ${res.status} ${await res.text()}`)
-
+        const res = await fetchToastLaborResponse(`${TOAST_API_HOST}/labor/v1/jobs`, storeId)
         const jobs = await res.json()
-        if (!Array.isArray(jobs)) return { count: 0, error: 'Invalid response format' }
+        if (!Array.isArray(jobs)) return { count: 0, success: false, error: 'Invalid response format' }
 
-        const upsertData = jobs.map((job: any) => ({
-            guid: job.guid,
-            title: job.title,
-            external_id: job.externalId,
-            deleted: job.deleted,
-            last_updated: new Date().toISOString()
-        }))
+        const nowIso = new Date().toISOString()
+        const upsertData = jobs
+            .filter((job: any) => Boolean(job?.guid))
+            .map((job: any) => ({
+                guid: job.guid,
+                title: job.title,
+                external_id: job.externalId,
+                deleted: Boolean(job.deleted),
+                last_updated: nowIso
+            }))
 
-        // Upsert in chunks
+        // Upsert in chunks (fail explicitly if Supabase rejects any chunk)
         let total = 0
+        const upsertErrors: string[] = []
         for (let i = 0; i < upsertData.length; i += 50) {
             const chunk = upsertData.slice(i, i + 50)
             const { error } = await supabase.from('toast_jobs').upsert(chunk, { onConflict: 'guid' })
-            if (error) console.error('Error upserting jobs:', error)
-            else total += chunk.length
+            if (error) {
+                console.error('Error upserting jobs:', error)
+                upsertErrors.push(error.message)
+            } else {
+                total += chunk.length
+            }
+        }
+
+        if (upsertErrors.length > 0) {
+            return { count: total, success: false, error: `DB upsert error (toast_jobs): ${upsertErrors[0]}` }
         }
 
         return { count: total, success: true }
 
     } catch (e: any) {
         console.error('Sync Jobs Error:', e)
-        return { count: 0, error: e.message }
+        return { count: 0, success: false, error: e.message }
     }
 }
 
 // --- SYNC EMPLOYEES ---
 export async function syncToastEmployees(storeId: string) {
-    const token = await getAuthToken()
-    const supabase = await getSupabaseClient()
+    const supabase = await getSupabaseAdminClient()
 
     try {
-        let allEmployees: any[] = []
-        // Optional: Pagination logic if > 100 employees. For now fetch max 100 or assume small list
-        // Toast default limit is often 100.
-        const res = await fetch(`${TOAST_API_HOST}/labor/v1/employees?pageSize=200`, {
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Toast-Restaurant-External-ID': storeId
-            }
-        })
+        const allEmployees: any[] = []
+        const seenGuids = new Set<string>()
+        let nextPageToken: string | null = null
 
-        if (!res.ok) throw new Error(`Failed to fetch employees: ${res.status}`)
-        const data = await res.json()
-        allEmployees = Array.isArray(data) ? data : []
+        for (let page = 1; page <= 10; page++) {
+            const url = nextPageToken
+                ? `${TOAST_API_HOST}/labor/v1/employees?pageSize=200&pageToken=${encodeURIComponent(nextPageToken)}`
+                : `${TOAST_API_HOST}/labor/v1/employees?pageSize=200`
+
+            const res = await fetchToastLaborResponse(url, storeId)
+            const data = await res.json()
+            const batch = Array.isArray(data) ? data : []
+
+            let addedThisPage = 0
+            for (const emp of batch) {
+                if (!emp?.guid || seenGuids.has(emp.guid)) continue
+                seenGuids.add(emp.guid)
+                allEmployees.push(emp)
+                addedThisPage++
+            }
+
+            const headerToken = res.headers.get('toast-next-page-token')
+            if (!headerToken || addedThisPage === 0) break
+            nextPageToken = headerToken
+        }
 
         console.log(`Fetched ${allEmployees.length} raw employees from Toast`)
 
-        // 1. Get existing store_ids for these employees to preserve multi-store mapping
+        // 1. Get existing store_ids for these employees to preserve multi-store mapping (chunked <= 150)
         const guids = allEmployees.map((e: any) => e.guid)
-        let existingStoreMap: Record<string, string[]> = {}
+        const existingStoreMap: Record<string, string[]> = {}
 
-        if (guids.length > 0) {
-            const { data: existingData } = await supabase
+        for (let i = 0; i < guids.length; i += 150) {
+            const guidChunk = guids.slice(i, i + 150)
+            const { data: existingData, error: existingErr } = await supabase
                 .from('toast_employees')
                 .select('toast_guid, store_ids')
-                .in('toast_guid', guids)
+                .in('toast_guid', guidChunk)
+
+            if (existingErr) {
+                throw new Error(`Error reading existing toast_employees store_ids: ${existingErr.message}`)
+            }
 
             if (existingData) {
                 existingData.forEach((row: any) => {
@@ -114,29 +175,33 @@ export async function syncToastEmployees(storeId: string) {
             }
         }
 
+        const nowIso = new Date().toISOString()
+
         // Prepare for DB
         const upsertData = allEmployees.map((emp: any) => {
-            // Extract Wage Data in a clean format
-            const wageData = emp.wageOverrides?.map((w: any) => ({
-                job_guid: w.jobReference?.guid,
-                wage: w.wage,
-                // Default to hourly if not verified, need to check if response has rate type
-                // Usually it's implied by job or defaultWage
-            })) || []
+            // Extract Wage Data in a clean format (real Toast POS wageOverrides)
+            const wageData = Array.isArray(emp.wageOverrides)
+                ? emp.wageOverrides
+                    .filter((w: any) => w?.jobReference?.guid)
+                    .map((w: any) => ({
+                        job_guid: w.jobReference.guid,
+                        wage: w.wage,
+                    }))
+                : []
 
             return {
                 toast_guid: emp.guid,
                 first_name: emp.firstName,
                 last_name: emp.lastName,
                 chosen_name: emp.chosenName,
-                email: emp.email, // Ensure this maps to the new column
-                phone: emp.phoneNumber, // Ensure this maps to the new column
+                email: emp.email,
+                phone: emp.phoneNumber,
                 phone_country_code: emp.phoneNumberCountryCode,
                 external_id: emp.externalId,
                 external_employee_id: emp.externalEmployeeId,
                 v2_toast_guid: emp.v2EmployeeGuid,
 
-                deleted: emp.deleted,
+                deleted: Boolean(emp.deleted),
                 created_date: emp.createdDate,
                 deleted_date: emp.deletedDate,
 
@@ -144,29 +209,36 @@ export async function syncToastEmployees(storeId: string) {
                     ? existingStoreMap[emp.guid]
                     : [...(existingStoreMap[emp.guid] || []), storeId],
 
-                wage_data: wageData, // JSONB (Wage Overrides)
-                job_references: emp.jobReferences || [], // JSONB (All Roles)
+                wage_data: wageData,
+                job_references: Array.isArray(emp.jobReferences) ? emp.jobReferences : [],
 
-                last_updated: new Date().toISOString()
+                last_updated: nowIso
             }
         })
 
-        // Upsert
+        // Upsert (fail explicitly if any chunk errors so callers never report false success)
         let total = 0
+        const upsertErrors: string[] = []
         for (let i = 0; i < upsertData.length; i += 50) {
             const chunk = upsertData.slice(i, i + 50)
             const { error } = await supabase.from('toast_employees').upsert(chunk, { onConflict: 'toast_guid' })
             if (error) {
                 console.error('Error upserting employees:', error)
+                upsertErrors.push(error.message)
+            } else {
+                total += chunk.length
             }
-            else total += chunk.length
+        }
+
+        if (upsertErrors.length > 0) {
+            return { count: total, success: false, error: `DB upsert error (toast_employees): ${upsertErrors[0]}` }
         }
 
         return { count: total, success: true }
 
     } catch (e: any) {
         console.error('Sync Employees Error:', e)
-        return { count: 0, error: e.message }
+        return { count: 0, success: false, error: e.message }
     }
 }
 

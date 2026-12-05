@@ -37,7 +37,7 @@ import {
   evaluateStoreEmployeeHealth,
   invalidateStoreEmployeeHealthCache,
 } from '@/lib/planner-employee-health'
-import { syncToastEmployees } from '@/lib/toast-labor'
+import { syncToastEmployees, syncToastJobs } from '@/lib/toast-labor'
 import { runEmployeeWageAudit } from '@/lib/employee-wage-auditor'
 
 export const dynamic = 'force-dynamic'
@@ -70,7 +70,7 @@ const ALLOWED_WRITE_ROLES = [
   'planificador',
 ]
 
-const REFRESH_COOLDOWN_MS = 20_000
+const REFRESH_COOLDOWN_MS = 5_000
 const MAX_COOLDOWN_ENTRIES = 50
 const lastRefreshByStore = new Map<string, number>()
 const inFlightRefreshByStore = new Map<
@@ -278,9 +278,16 @@ export async function POST(req: NextRequest) {
             let localLiveWageRefreshed = false
             const localWarnings: string[] = []
 
-            // 1. Sincronizar padrón de Toast POS para esta sucursal si se solicitó
+            // 1. Sincronizar puestos y padrón de Toast POS para esta sucursal si se solicitó
             if (shouldSyncToast) {
               try {
+                const jobsSyncRes = await syncToastJobs(canonicalStoreId)
+                if (jobsSyncRes?.error) {
+                  console.warn(
+                    '[API /api/planner/employee-health POST] syncToastJobs warning:',
+                    jobsSyncRes.error
+                  )
+                }
                 const syncRes = await syncToastEmployees(canonicalStoreId)
                 if (syncRes?.error) {
                   console.warn(

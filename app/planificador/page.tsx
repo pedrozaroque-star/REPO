@@ -311,7 +311,9 @@ export default function SchedulePlanner() {
             const visibleFlaggedAfter = targetEmployees.filter(
                 e => Boolean(data?.alertsByEmployeeId?.[String(e.id)] || (e.toast_guid && data?.alertsByToastGuid?.[String(e.toast_guid)]))
             ).length
-            if (visibleFlaggedAfter === 0) {
+            if (Array.isArray(data?.warnings) && data.warnings.length > 0) {
+                toast.error(data.warnings.join(' · '))
+            } else if (visibleFlaggedAfter === 0) {
                 setOnlyFlaggedEmployees(false)
                 toast.success(t('planner.health.recheck_done_clean'))
             } else {
@@ -1202,17 +1204,41 @@ export default function SchedulePlanner() {
             onConfirm: async () => {
                 setIsSyncingEmployees(true)
                 try {
-                    const res = await fetch(`/api/sync/employees?type=employees&storeId=${storeGuid}`, {
+                    const targetStoreGuid = activeContextRef.current.storeGuid || storeGuid
+                    const res = await fetch(`/api/sync/employees?type=employees&storeId=${encodeURIComponent(targetStoreGuid)}`, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ storeId: storeGuid })
+                        credentials: 'include',
+                        headers: getPlannerAuthHeaders(),
+                        body: JSON.stringify({ storeId: targetStoreGuid })
                     });
-                    const data = await res.json()
-                    if (data.success) {
+                    const data = await res.json().catch(() => ({}))
+                    if (res.ok && data.success) {
                         const count = data.employees?.count ?? 0
                         await loadStoreDataRef.current()
-                        if (activeContextRef.current.storeGuid) {
-                            fetchEmployeeHealth(activeContextRef.current.storeGuid, visibleEmpIdsKeyRef.current)
+                        // Refrescar también el snapshot en vivo de salarios/cumplimiento para esta tienda (0 correos)
+                        if (activeContextRef.current.storeGuid === targetStoreGuid) {
+                            try {
+                                const healthRes = await fetch('/api/planner/employee-health', {
+                                    method: 'POST',
+                                    credentials: 'include',
+                                    headers: getPlannerAuthHeaders(),
+                                    body: JSON.stringify({
+                                        storeId: targetStoreGuid,
+                                        employeeIds: visibleEmpIdsKeyRef.current
+                                            ? visibleEmpIdsKeyRef.current.split(',').filter(Boolean)
+                                            : [],
+                                        syncToast: false,
+                                        refreshLiveWages: true,
+                                    }),
+                                })
+                                if (healthRes.ok && activeContextRef.current.storeGuid === targetStoreGuid) {
+                                    const freshHealth = (await healthRes.json()) as StoreEmployeeHealthReport
+                                    setHealthReport(freshHealth)
+                                }
+                            } catch {
+                                // Fallback: lectura normal del health report ya invalidado por /api/sync/employees
+                                fetchEmployeeHealth(targetStoreGuid, visibleEmpIdsKeyRef.current)
+                            }
                         }
 
                         // Success Modal
@@ -1225,7 +1251,8 @@ export default function SchedulePlanner() {
                             onConfirm: () => setConfirmModal((prev: any) => ({ ...prev, isOpen: false }))
                         })
                     } else {
-                        toast.error(t('planner.toasts.sync_error'))
+                        const errDetail = data?.error || data?.employees?.errors?.[0] || `HTTP ${res.status}`
+                        toast.error(`${t('planner.toasts.sync_error')}: ${errDetail}`)
                         setConfirmModal((prev: any) => ({ ...prev, isOpen: false }))
                     }
                 } catch (e: any) {

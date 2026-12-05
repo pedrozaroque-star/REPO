@@ -934,7 +934,11 @@ export function evaluateMatchedEmployeeJobWages(params: {
     return false
   }
 
-  // Reunir todos los jobGuids candidatos (en jobReferences, en wageOverrides o con ponchadas últimos 30d)
+  // Reunir los jobGuids actualmente asignados al empleado en Toast POS (jobReferences).
+  // Nota operativa: si el empleado YA tiene puestos HOURLY asignados en `jobReferences`, NO resucitar puestos
+  // antiguos desmarcados en Toast Web solo porque existan ponchadas históricas de hace semanas (evita falsos
+  // `MISSING_TOAST_WAGE` tras corregir puestos duplicados como "cashier" -> "Cashier").
+  const assignedHourlyJobGuids = new Set<string>()
   const candidateHourlyJobGuids = new Set<string>()
   const fallbackTitleByGuid = new Map<string, string>()
 
@@ -942,19 +946,28 @@ export function evaluateMatchedEmployeeJobWages(params: {
     if (!jr?.guid) continue
     if (jr.title) fallbackTitleByGuid.set(jr.guid, jr.title)
     if (!isSalaryJob(jr.guid, jr.title)) {
+      assignedHourlyJobGuids.add(jr.guid)
       candidateHourlyJobGuids.add(jr.guid)
     }
   }
 
   for (const wo of toastEmp.wageOverrides || []) {
     if (!wo?.jobGuid) continue
-    if (!isSalaryJob(wo.jobGuid)) {
+    if (
+      !isSalaryJob(wo.jobGuid) &&
+      (assignedHourlyJobGuids.size === 0 || assignedHourlyJobGuids.has(wo.jobGuid))
+    ) {
       candidateHourlyJobGuids.add(wo.jobGuid)
     }
   }
 
   for (const [jobGuid, count] of punchesByJobGuid.entries()) {
-    if (count > 0 && jobGuid && !isSalaryJob(jobGuid)) {
+    if (
+      count > 0 &&
+      jobGuid &&
+      !isSalaryJob(jobGuid) &&
+      (assignedHourlyJobGuids.size === 0 || assignedHourlyJobGuids.has(jobGuid))
+    ) {
       candidateHourlyJobGuids.add(jobGuid)
     }
   }

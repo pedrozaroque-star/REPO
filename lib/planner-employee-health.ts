@@ -197,6 +197,7 @@ export interface HealthToastEmployeeRow {
   job_references?: Array<{ guid?: string; title?: string }> | null
   wage_data?: Array<{ job_guid?: string; wage?: number; synced_from?: string }> | null
   deleted?: boolean | null
+  last_updated?: string | null
 }
 
 export interface HealthToastJobRow {
@@ -952,12 +953,66 @@ export function evaluateEmployeesHealthPure(params: {
       (v2Lower ? wageDiscrepanciesByGuid.get(v2Lower) : undefined) ||
       []
 
+    const assignedJobGuidsLower = new Set(
+      (Array.isArray(emp.job_references) ? emp.job_references : [])
+        .map((r) => String(r?.guid || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+    const lastWageAuditMs = params.lastWageAuditAt ? Date.parse(params.lastWageAuditAt) : 0
+    const empLastUpdatedMs = emp.last_updated ? Date.parse(emp.last_updated) : 0
+    const isEmpSyncedAfterWageAudit =
+      Number.isFinite(empLastUpdatedMs) &&
+      empLastUpdatedMs > 0 &&
+      (!Number.isFinite(lastWageAuditMs) || lastWageAuditMs <= 0 || empLastUpdatedMs > lastWageAuditMs)
+
+    const nativeToastWageByJobGuid = new Map<string, number>()
+    for (const w of Array.isArray(emp.wage_data) ? emp.wage_data : []) {
+      const wg = String(w?.job_guid || '').trim().toLowerCase()
+      const wn = Number(w?.wage)
+      if (
+        wg &&
+        wg !== 'simplify-hr-sync' &&
+        w?.synced_from !== 'simplify_hr_raquel' &&
+        Number.isFinite(wn) &&
+        wn > 0
+      ) {
+        nativeToastWageByJobGuid.set(wg, wn)
+      }
+    }
+
     if (liveWageDiscrepancies.length > 0) {
       for (const wd of liveWageDiscrepancies) {
         const simplifyRateNum = Number(wd.simplifyHourlyRate)
         if (!Number.isFinite(simplifyRateNum) || simplifyRateNum <= 0) continue
+
+        const wdJobGuidLower = String(wd.toastJobGuid || '').trim().toLowerCase()
+
+        // Si el gerente ya removió este puesto antiguo/duplicado en Toast POS (ej. "cashier" -> "Cashier"),
+        // no seguir mostrando una alerta fantasma sobre un puesto que el empleado ya no tiene asignado.
+        if (
+          assignedJobGuidsLower.size > 0 &&
+          wdJobGuidLower &&
+          wdJobGuidLower !== 'unassigned' &&
+          !assignedJobGuidsLower.has(wdJobGuidLower)
+        ) {
+          continue
+        }
+
+        // Si `toast_employees` se sincronizó desde Toast POS DESPUÉS del último snapshot semanal de salarios
+        // y ya trae el `wageOverride` nativo de Toast actualizado, reconciliar en vivo para limpiar alertas ya corregidas.
+        let effectiveToastWage = wd.effectiveToastWage
+        let effectiveType = wd.discrepancyType
+        if (isEmpSyncedAfterWageAudit && wdJobGuidLower && nativeToastWageByJobGuid.has(wdJobGuidLower)) {
+          const freshToastWage = nativeToastWageByJobGuid.get(wdJobGuidLower)!
+          if (Math.round(Math.abs(freshToastWage - simplifyRateNum) * 100) < 1) {
+            continue
+          }
+          effectiveToastWage = freshToastWage
+          effectiveType = 'WAGE_MISMATCH'
+        }
+
         const simplifyUsd = `$${simplifyRateNum.toFixed(2)}/hr`
-        if (wd.discrepancyType === 'MISSING_TOAST_WAGE') {
+        if (effectiveType === 'MISSING_TOAST_WAGE') {
           issues.push({
             code: 'WAGE_MISSING_TOAST',
             category: 'wage',
@@ -974,14 +1029,12 @@ export function evaluateEmployeesHealthPure(params: {
             expectedValue: simplifyUsd,
           })
         } else {
-          const toastUsd =
-            wd.effectiveToastWage !== null && Number.isFinite(Number(wd.effectiveToastWage))
-              ? `$${Number(wd.effectiveToastWage).toFixed(2)}/hr`
-              : '$0.00/hr'
-          const deltaNum =
-            wd.deltaUsd !== null && Number.isFinite(Number(wd.deltaUsd))
-              ? Number(wd.deltaUsd)
-              : Number(wd.effectiveToastWage || 0) - simplifyRateNum
+          const toastNum =
+            effectiveToastWage !== null && Number.isFinite(Number(effectiveToastWage))
+              ? Number(effectiveToastWage)
+              : 0
+          const toastUsd = `$${toastNum.toFixed(2)}/hr`
+          const deltaNum = toastNum - simplifyRateNum
           const deltaStr = `${deltaNum >= 0 ? '+' : '-'}$${Math.abs(deltaNum).toFixed(2)}/hr`
           issues.push({
             code: 'WAGE_MISMATCH_SIMPLIFY',
@@ -1154,7 +1207,7 @@ export async function evaluateStoreEmployeeHealth(params: {
   const [storeEmpsRes, jobsRes, usersRes] = await Promise.all([
     supabase
       .from('toast_employees')
-      .select('id, toast_guid, v2_toast_guid, first_name, last_name, chosen_name, email, job_references, wage_data, deleted')
+      .select('id, toast_guid, v2_toast_guid, first_name, last_name, chosen_name, email, job_references, wage_data, deleted, last_updated')
       .contains('store_ids', JSON.stringify([storeExternalId]))
       .eq('deleted', false),
     supabase.from('toast_jobs').select('id, guid, title'),
@@ -1218,7 +1271,7 @@ export async function evaluateStoreEmployeeHealth(params: {
     if (missingIds.length > 0) {
       const { data: extraEmps, error: extraErr } = await supabase
         .from('toast_employees')
-        .select('id, toast_guid, v2_toast_guid, first_name, last_name, chosen_name, email, job_references, wage_data, deleted')
+        .select('id, toast_guid, v2_toast_guid, first_name, last_name, chosen_name, email, job_references, wage_data, deleted, last_updated')
         .in('id', missingIds)
         .eq('deleted', false)
       if (extraErr) {
