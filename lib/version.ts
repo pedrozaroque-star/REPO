@@ -20,20 +20,40 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.44.0',
-    versionNumber: '2.44.0',
+    version: 'v2.45.0',
+    versionNumber: '2.45.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.44.0',
-    labelEn: 'December 2026 • SM TEG v2.44.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.45.0',
+    labelEn: 'December 2026 • SM TEG v2.45.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-03'
+    lastUpdated: '2026-12-04'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.45.0',
+        date: '04-Dic-2026',
+        titleEs: 'Gavilán POS/KDS/CFD/Kiosk/Z-Report + App Android 14 Guardian v1.3.5 + Blindaje Ollas 40m, Recalibración 5 Carnes Nuevos Cortes (14 Archivos), SurpriseLoader 60fps GPU (133 Archivos), Preparador Fullscreen Blindado, Fiesta Platters Toast Online + Nieve Dic, Planificador/Wage Auditor & Inspecciones/MilesIQ (42.9h)',
+        titleEn: 'Gavilan POS/KDS/CFD/Kiosk/Z-Report + Android 14 Guardian v1.3.5 + 40m Bulk Ollas Guard, 5-Meat New Cuts Recalibration (14 Files), 60fps GPU SurpriseLoader (133 Files), Hardened Preparador Fullscreen, Fiesta Platters Toast Online + Dec Snow, Planner/Wage Auditor & Inspections/MilesIQ Fixes (42.9h)',
+        highlightsEs: [
+            'Ecosistema Gavilán POS / Terminal / KDS / CFD / Kiosk / Z-Report + App Nativa Android 14 Guardian v1.3.5 + Blindaje Ollas Bulk Prep (87 archivos + migración 20261204223624): pantalla de PIN y selector Caja/Checador, KDS estilo Toast con continuación automática en columnas (1/2 -> 2/2), separadores/bolsas y pantalla verde Listas recientes, CFD, Kiosk, Reporte Z, motor ESC/POS, alerta Ollas 40 min en Blindaje Delivery y /api/mobile/order/quote, RemoteDeviceBridge, paquete nativo android-pos-shell/ y Enciclopedia Toast',
+            'Recalibración Integral de las 5 Carnes por Nuevos Cortes Dic 2026 (14 archivos + migración 20261205031500) & Correos Food Cost a 4 Videos Basecamp (commit b49c3bfd): actualización sincronizada de scoop-weights, meat-dish-equivalence, daily-order-consumption-engine, recetas, Training SOP y chat-tools, más reportes de lunes y alertas alineados a los 4 videos oficiales de Basecamp sin mención a báscula y CCs cero duplicados',
+            'SurpriseLoader 60fps GPU 100% Transparente (commit b6699b20 — 133 archivos + regla obligatoria) & Tableta Preparador Fullscreen Blindado + Tipografía Cocina (6 archivos): rediseño 100% CSS GPU-composited sin fondos blancos en toda la plataforma; PWA display fullscreen, bloqueo de popup Translate de Chrome, protección anti-salida por roce Android y tipografía industrial legible a 2 metros',
+            'Fiesta Platters Directo a Toast Online + Efecto Nieve Perpetua de Diciembre (commits 68a8cb3e, 89e79801, a20536f8 en SM TEG; edbf54a, 1ea624a, f1ff4ab en tacosgavilan-web; 0e2b115, 2ebb6f0 en gavilan-app): selector bilingüe de sucursal directo a Toast Online con wrapper de marca y seguridad WebView, y efecto invernal automático perpetuo cada diciembre',
+            'Planificador Toast Sync & Wage Auditor SMTP (commits 7989b058 y 11c4716c) + Blindaje Inspecciones & MilesIQ (commits 8bd395c3 y 66b35be5): reparación de auth/paginación en sincronización de empleados de 15 tiendas, prevención de falsos positivos por correos compartidos con re-verificación SMTP (335 correos), blindaje de idempotency_key contra colisiones entre tiendas, protección de check-ins pasivos MilesIQ y Diciembre 2026 consolidado en 42.9h (4 días, 19 migraciones, 223/223 tablas RLS, 44 crons)'
+        ],
+        highlightsEn: [
+            'Gavilan POS / Terminal / KDS / CFD / Kiosk / Z-Report Ecosystem + Native Android 14 Guardian v1.3.5 + 40m Bulk Ollas Guard (87 files + migration 20261204223624): PIN login & Register/TimeClock selector, Toast-style KDS with automatic multi-column continuation (1/2 -> 2/2), bags/dividers & green Recently Fulfilled view, CFD, Kiosk, Z-Report, ESC/POS builder, 40m Bulk Ollas alarm in Blindaje Delivery & /api/mobile/order/quote, RemoteDeviceBridge, native android-pos-shell/ project, and Toast Encyclopedia docs',
+            '5-Meat New Cuts Full Recalibration Dec 2026 (14 files + migration 20261205031500) & 4-Basecamp-Video Food Cost Emails (commit b49c3bfd): synchronized updates across scoop-weights, meat-dish-equivalence, daily-order-consumption-engine, recipes, Training SOP & chat-tools, plus Monday digest & portion alerts aligned to the 4 Basecamp videos (zero scale wording, zero duplicate CCs)',
+            '60fps GPU Transparent SurpriseLoader Rollout (commit b6699b20 — 133 files + permanent rule) & Hardened Preparador Fullscreen + Kitchen Typography (6 files): 100% GPU-composited transparent loader across all modules; PWA fullscreen display, Chrome Translate popup suppression, Android edge-swipe protection, and industrial 2-meter kitchen typography',
+            'Fiesta Platters Direct to Toast Online + Perpetual December Snow Effect (commits 68a8cb3e, 89e79801, a20536f8 in SM TEG; edbf54a, 1ea624a, f1ff4ab in tacosgavilan-web; 0e2b115, 2ebb6f0 in gavilan-app): bilingual store picker routing Fiesta Platters directly to Toast Online with brand wrapper & WebView guards, plus automatic perpetual December snowfall',
+            'Planner Toast Sync & Wage Auditor SMTP Hardening (commits 7989b058 & 11c4716c) + Inspections & MilesIQ Reliability (commits 8bd395c3 & 66b35be5): fixed 15-store Toast employee sync auth & pagination, blocked shared-email false positives with live SMTP verification (335 emails), hardened inspection idempotency_key against cross-store collisions, fixed passive MilesIQ check-ins, and consolidated December 2026 at 42.9h (4 days, 19 migrations, 223/223 RLS tables, 44 crons)'
+        ]
+    },
     {
         version: 'v2.44.0',
         date: '03-Dic-2026',
