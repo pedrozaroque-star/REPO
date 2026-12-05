@@ -37,6 +37,7 @@
  *   - Nombre oficial de marca aplicado estrictamente: **Tacos Gavilan** (moneda exclusiva: `USD`).
  *   - HTML 100% inline Gmail-safe (`<!DOCTYPE html>`) con peso garantizado `< 90 KB` para evitar recortes en Gmail.
  *   - [2026-12-01] `getToastLaborAuthToken` usa `resolveToastTokenCacheUntilMs` para respetar la expiración real del JWT 24h de Toast.
+ *   - [2026-12-04] Salvaguarda `hasCompatiblePersonNameForEmailMatch` en Paso 1 (correo) y préstamos multi-tienda para impedir cruces erróneos cuando dos empleados distintos comparten un mismo correo familiar/compañero (ej. `Julian Bravo` vs `Maria D Jimenez` en West Covina).
  */
 
 import { supabaseAdmin } from './supabase'
@@ -704,6 +705,34 @@ export function isFuzzySameStorePersonMatch(nameA: string, nameB: string): boole
   return true
 }
 
+/**
+ * Salvaguarda contra correos electrónicos compartidos (parejas/familiares o error de captura de email de otro empleado).
+ * Exige compatibilidad mínima de identidad al emparejar por correo: al menos un token significativo (>=3 letras)
+ * compartido exacto o con Levenshtein <= 1 (para tokens >=5 letras).
+ * Tolera cambio de apellido por matrimonio (`Maria Lopez` <-> `Maria Garcia`) o apodos con mismo apellido
+ * (`Pepe Garcia` <-> `Jose Garcia`), pero bloquea cruces entre personas totalmente distintas (`Julian Bravo` <-> `Maria D Jimenez`).
+ */
+export function hasCompatiblePersonNameForEmailMatch(nameA: string, nameB: string): boolean {
+  const tokensA = normalizePersonName(nameA)
+    .split(' ')
+    .filter((t) => t.length >= 3)
+  const tokensB = normalizePersonName(nameB)
+    .split(' ')
+    .filter((t) => t.length >= 3)
+
+  if (tokensA.length === 0 || tokensB.length === 0) return false
+
+  for (const a of tokensA) {
+    for (const b of tokensB) {
+      if (a === b) return true
+      if (a.length >= 5 && b.length >= 5 && levenshteinDistance(a, b) <= 1) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 export interface MatchedStoreEmployeePair {
   simplifyEmp: SimplifyHrEmployeeRecord
   toastEmp: LiveToastEmployeeRecord
@@ -752,6 +781,7 @@ export function matchStoreEmployeesSimplifyToToast(params: {
   }
 
   // PASO 1: Coincidencia por Correo Electrónico (notificationEmail o emailAddress en Simplify <-> email en Toast)
+  // Exige compatibilidad mínima de nombre para impedir cruces entre dos personas distintas que comparten correo.
   const toastByCleanEmail = new Map<string, LiveToastEmployeeRecord[]>()
   for (const te of toastActiveEmployees) {
     const clean = cleanMatchableEmail(te.email)
@@ -763,6 +793,7 @@ export function matchStoreEmployeesSimplifyToToast(params: {
 
   for (const se of simplifyHourlyEmployees) {
     if (matchedSimplifyIds.has(se.id)) continue
+    const simpName = se.fullName || `${se.firstName} ${se.lastName}`
     const candidateEmails = [
       cleanMatchableEmail(se.notificationEmail),
       cleanMatchableEmail(se.emailAddress),
@@ -770,7 +801,9 @@ export function matchStoreEmployeesSimplifyToToast(params: {
 
     for (const email of candidateEmails) {
       const toastMatches = (toastByCleanEmail.get(email) || []).filter(
-        (t) => !matchedToastGuids.has(t.guid)
+        (t) =>
+          !matchedToastGuids.has(t.guid) &&
+          getToastCandidateNames(t).some((n) => hasCompatiblePersonNameForEmailMatch(simpName, n))
       )
       if (toastMatches.length === 1) {
         const te = toastMatches[0]
@@ -1877,11 +1910,18 @@ export async function runEmployeeWageAudit(
         if (!empPunches || empPunches.size === 0) continue
 
         let loanMatch: { emp: SimplifyHrEmployeeRecord; homeStoreName: string } | null = null
+        const toastFullName = `${ut.firstName || ''} ${ut.lastName || ''}`.trim()
+        const toastAltName = ut.chosenName?.trim() ? `${ut.chosenName.trim()} ${ut.lastName || ''}`.trim() : ''
         const cleanE = cleanMatchableEmail(ut.email)
         if (cleanE) {
-          const emailCands = (globalSimplifyHourlyByEmail.get(cleanE) || []).filter(
-            (c) => c.homeStoreId !== store.id
-          )
+          const emailCands = (globalSimplifyHourlyByEmail.get(cleanE) || []).filter((c) => {
+            if (c.homeStoreId === store.id) return false
+            const simpFullName = c.emp.fullName || `${c.emp.firstName} ${c.emp.lastName}`
+            return (
+              hasCompatiblePersonNameForEmailMatch(simpFullName, toastFullName) ||
+              (toastAltName ? hasCompatiblePersonNameForEmailMatch(simpFullName, toastAltName) : false)
+            )
+          })
           if (emailCands.length === 1) {
             loanMatch = emailCands[0]
           }
