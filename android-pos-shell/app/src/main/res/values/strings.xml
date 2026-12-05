@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gavilan POS / KDS</string>
+    <string name="device_admin_desc">Gavilan Guardian: bloqueo Kiosco, OTA silencioso y control POS / KDS para Tacos Gavilan.</string>
+</resources>
