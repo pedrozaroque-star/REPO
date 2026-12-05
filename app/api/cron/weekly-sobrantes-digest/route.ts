@@ -6,14 +6,16 @@
  *   15 sucursales de Tacos Gavilan y despacha desde `noreply@tacosgavilan.com`:
  *   1) **1 correo semanal por Supervisor Regional** (únicamente sus 3–4 tiendas; Estefani Duran en **EN**,
  *      Javier / Ricardo / Willian en **ES**). Siempre incluye `CC: roberto@tacosgavilan.com, gonzalo@tacosgavilan.com`
- *      (más los Managers involucrados si hay exceso en su zona) y `BCC: carlos@tacosgavilan.com` (jamás Raquel, Erick Velazquez ni Eliseo).
- *   2) **1 Resumen Ejecutivo Consolidado de las 15 sucursales (`ES`)** `To: carlos@tacosgavilan.com`. Siempre incluye
- *      `CC: roberto@tacosgavilan.com, gonzalo@tacosgavilan.com` (más los Managers y Supervisores involucrados si hay
- *      exceso en la cadena; jamás Raquel, Erick Velazquez ni Eliseo).
+ *      y `BCC: carlos@tacosgavilan.com` (sin duplicar Managers en CC; jamás Raquel, Erick Velazquez ni Eliseo).
+ *   2) **1 Resumen Ejecutivo Consolidado de las 15 sucursales (`ES`)** exclusivo Dirección: tabla compacta
+ *      de 1 fila por tienda agrupada por Supervisor (`To: carlos@tacosgavilan.com`, siempre `CC: roberto@tacosgavilan.com, gonzalo@tacosgavilan.com`;
+ *      sin copiar Managers para preservar aislamiento por tienda y cero repetición).
  *   3) **1 cierre semanal individual por cada General Manager (`mgr:<storeId>`, `ES`)** con únicamente su propia
  *      sucursal (`To`: Manager + Asistentes entregables vía `email-recipient-guard`, siempre `CC`: Supervisor Regional +
  *      `roberto@tacosgavilan.com` + `gonzalo@tacosgavilan.com` y siempre `BCC: carlos@tacosgavilan.com`; jamás Raquel, Erick Velazquez ni Eliseo).
- *   - Todos los correos semanales destacan en banner rojo superior el **Monitoreo Diario Activo** (`±1.0%`, 24h SLA).
+ *   - Todos los correos destacan el **Respeto Obligatorio a las Porciones Oficiales** tal como se muestra en los
+ *     **4 videos oficiales de porcionado en Basecamp** (cuchara al ras en `ES` y `EN`, sin mencionar pesado ni báscula),
+ *     conteo post-cierre y margen `±¾ bolsa` contra `TOAST`.
  *
  * @businessRules
  *   - **Ventana semanal fija (Lunes a Domingo)**: calcula automáticamente la semana cerrada inmediata
@@ -393,7 +395,7 @@ async function handleWeeklySobrantesDigest(req: Request) {
       )
     }
 
-    // MODO OFICIAL SEMANAL: 4 Supervisores (zona propia, Estefani en EN, CC Gonzalo, BCC Carlos) + Consolidado 15 tiendas (To Carlos, CC Gonzalo)
+    // MODO OFICIAL SEMANAL: 1 Consolidado 15 tiendas (To Carlos, CC Roberto + Gonzalo) + 4 Supervisores (Estefani EN, resto ES; CC Roberto + Gonzalo, BCC Carlos) + 15 Managers (CC Supervisor + Roberto + Gonzalo, BCC Carlos)
     const distribution = await sendWeeklySobrantesFullDistribution({
       ingredientName,
       startDate,

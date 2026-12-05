@@ -41,6 +41,20 @@ export const FOOD_COST_GONZALO_EMAIL = 'gonzalo@tacosgavilan.com'
 export const FOOD_COST_CARLOS_EMAIL = 'carlos@tacosgavilan.com'
 
 /**
+ * Caso oficial en nuestro sistema Basecamp (`All Locations`) donde están publicados los 4 videos
+ * oficiales de porcionado (1.5 oz, 6 oz, Frijol 4 oz y Arroz 6 oz).
+ */
+export const BASECAMP_PORTION_VIDEOS_PROJECT_BC_ID = '21853276'
+export const BASECAMP_PORTION_VIDEOS_TODO_ID = 'a0482874-b0d9-4dc8-8b21-54fe023a2fbb'
+export const BASECAMP_PORTION_VIDEOS_CASE_TITLE =
+  'Nuevo sistema de monitoreo diario de consumo de carnes y videos oficiales de porcionado'
+
+export function buildBasecampPortionVideosUrl(appBaseUrl: string): string {
+  const cleanBase = String(appBaseUrl || '').replace(/\/+$/, '')
+  return `${cleanBase}/basecamp?project=${BASECAMP_PORTION_VIDEOS_PROJECT_BC_ID}&tool=todos&todoId=${BASECAMP_PORTION_VIDEOS_TODO_ID}`
+}
+
+/**
  * Correos estrictamente excluidos de TODOS los reportes, resúmenes y alertas de Food Cost / Porciones.
  * Nota: `erik@tacosgavilan.com` (Erick Martinez, Manager de LA Central) NO está excluido.
  */

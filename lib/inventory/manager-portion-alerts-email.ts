@@ -28,6 +28,10 @@
  *   `GET/POST /api/cron/check-portion-alerts` -> `scanPortionControlAlerts({ sendEmails: false })`
  *   -> `dispatchConsolidatedDailyManagerPortionAlerts()` -> `sendSystemEmail()` (`noreply@tacosgavilan.com`)
  *   + `portion_control_alerts.email_sent_at` + `public.notifications` + `public.integrations`.
+ *
+ * @notes
+ *   - [2026-12-04] Guía operativa enfocada 100% en respetar las porciones de los 4 videos oficiales en Basecamp
+ *     (cuchara al ras, enlace directo al caso `a0482874-b0d9-4dc8-8b21-54fe023a2fbb`), sin mencionar pesado ni báscula.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -47,13 +51,12 @@ import {
   type ComputedPortionAlert,
 } from '@/lib/inventory/portion-control-alerts'
 import {
-  CALIBRATED_PROTEIN_SPECS,
-  CALIBRATED_SIDE_SCOOPS,
   calcProteinPortionMetrics,
   getProteinScoopSpec,
-  type CalibratedProteinKey,
 } from '@/lib/inventory/scoop-weights'
 import {
+  BASECAMP_PORTION_VIDEOS_CASE_TITLE,
+  buildBasecampPortionVideosUrl,
   FOOD_COST_CARLOS_EMAIL,
   FOOD_COST_LEADERSHIP_CC,
   sanitizeFoodCostRecipientList,
@@ -335,6 +338,7 @@ export function buildConsolidatedDailyManagerAlertHtml(params: {
   const baseUrl = resolveAppBaseUrl()
   const meatsUrl = `${baseUrl}/admin/food-cost/meats?store_id=${encodeURIComponent(String(params.storeId))}&startDate=${encodeURIComponent(params.periodStart)}&endDate=${encodeURIComponent(params.periodEnd)}`
   const tvfUrl = `${baseUrl}/admin/food-cost/teorico-vs-fisico?storeId=${encodeURIComponent(String(params.storeId))}&startDate=${encodeURIComponent(params.periodEnd)}&endDate=${encodeURIComponent(params.periodEnd)}`
+  const basecampVideosUrl = buildBasecampPortionVideosUrl(baseUrl)
 
   const meatsWord = sorted.length === 1 ? 'carne' : 'carnes'
   const severityEmoji = highestSeverity === 'critical' ? '🚨' : '⚠️'
@@ -376,57 +380,12 @@ export function buildConsolidatedDailyManagerAlertHtml(params: {
         <td class="td r nw fw7">${a.actual_lbs.toFixed(1)} lb</td>
         <td class="td r nw fw8 cr">+${a.variance_bags.toFixed(1)} bol.<div class="sub">+${a.variance_lbs.toFixed(1)} lb</div></td>
         <td class="td c"><span class="b ${a.severity === 'critical' ? 'b-c' : 'b-w'}">+${a.variance_pct.toFixed(1)}%</span></td>
-        <td class="td c nw"><strong>${realOz.toFixed(2)} oz</strong> taco<div class="sub">cuchara ${spec.scoopStampSmall} · meta ${spec.tacoOz.toFixed(2)} oz</div><div class="sub">burrito ~${realBurritoOz.toFixed(2)} oz (meta ${spec.burritoOz.toFixed(2)} oz)</div></td>
+        <td class="td c nw"><strong>${realOz.toFixed(2)} oz</strong> taco<div class="sub">cuchara ${spec.scoopStampSmall} al ras (video)</div><div class="sub">burrito ~${realBurritoOz.toFixed(2)} oz · cuchara ${spec.scoopStampLarge} al ras</div></td>
         <td class="td r nw fw8 cr">${formatSignedUSD(a.dollar_loss_store, { decimals: 0 })}</td>
         <td class="td c">${sevBadge}</td>
       </tr>`
     })
     .join('')
-
-  const alertedTargetsSummary = sorted
-    .map((a) => {
-      const spec = getProteinScoopSpec(a.meat_key || a.inventory_item_id || a.meat_name)
-      return `${escapeHtml(spec.displayNameEs)}: <strong>${spec.tacoOz.toFixed(1)} / ${spec.burritoOz.toFixed(1)} oz</strong>`
-    })
-    .join(' · ')
-
-  const cheatSheetOrder: readonly CalibratedProteinKey[] = [
-    'asada',
-    'pollo',
-    'pastor',
-    'cabeza',
-    'lengua',
-    'carnitas',
-    'buche',
-    'chorizo',
-  ]
-  const alertedKeysSet = new Set(sorted.map((a) => getProteinScoopSpec(a.meat_key || a.meat_name).key))
-  const cheatSheetMeatRowsHtml = cheatSheetOrder
-    .map((key) => {
-      const s = CALIBRATED_PROTEIN_SPECS[key]
-      const isAlerted = alertedKeysSet.has(key)
-      const note =
-        key === 'cabeza' || key === 'lengua'
-          ? 'al vapor'
-          : key === 'carnitas'
-            ? 'bolsa 6 oz → 4.2 oz caliente'
-            : key === 'buche'
-              ? 'bolsa 6 oz → 4.3 oz caliente'
-              : key === 'chorizo'
-                ? 'bolsa 8 oz → 4.4 oz cocido (Desayunos: ½ bolsa = 4.0 oz crudas)'
-                : ''
-      const rowBg = isAlerted ? 'background:#fff1f2;' : ''
-      return `<tr style="${rowBg}">
-        <td class="td l"><span class="fw8">${escapeHtml(s.displayNameEs)}</span>${isAlerted ? ' <span class="b b-c">En Alerta</span>' : ''}${note ? `<div class="sub">${escapeHtml(note)}</div>` : ''}</td>
-        <td class="td c nw"><strong>${s.tacoOz.toFixed(1)} oz</strong><div class="sub">cuchara ${s.scoopStampSmall}</div></td>
-        <td class="td c nw"><strong>${s.burritoOz.toFixed(1)} oz</strong><div class="sub">cuchara ${s.scoopStampLarge}</div></td>
-        <td class="td c nw">${s.meatOnlyOz.toFixed(1)} oz</td>
-        <td class="td c nw">${s.yieldPct.toFixed(s.yieldPct % 1 === 0 ? 1 : 2)}%</td>
-      </tr>`
-    })
-    .join('')
-  const arrozSpec = CALIBRATED_SIDE_SCOOPS.arroz
-  const frijolSpec = CALIBRATED_SIDE_SCOOPS.frijolMolido
 
   const managerGreeting = params.recipients.managerName
     ? `Responsable de sucursal: <strong>${escapeHtml(params.recipients.managerName)}</strong>${params.recipients.supervisorName ? ` · Supervisor: <strong>${escapeHtml(params.recipients.supervisorName)}</strong>` : ''}`
@@ -459,14 +418,14 @@ body{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSys
 <tr><td style="padding:18px 22px 10px 22px;">
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
 <td width="33%" style="padding:0 5px 8px 0;vertical-align:top;"><div class="kpi"><div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#64748b;">Carnes en Alerta</div><div style="font-size:20px;font-weight:900;margin-top:3px;">${sorted.length}</div><div class="sub">Consolidadas en 1 aviso diario</div></div></td>
-<td width="33%" style="padding:0 5px 8px 5px;vertical-align:top;"><div class="kpi"><div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#64748b;">Exceso Crudo Total</div><div style="font-size:20px;font-weight:900;color:#be123c;margin-top:3px;">+${totalVarianceLbs.toFixed(1)} lb</div><div class="sub">Sobre consumo teórico POS</div></div></td>
+<td width="33%" style="padding:0 5px 8px 5px;vertical-align:top;"><div class="kpi"><div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#64748b;">Exceso Crudo Total</div><div style="font-size:20px;font-weight:900;color:#be123c;margin-top:3px;">+${totalVarianceLbs.toFixed(1)} lb</div><div class="sub">Sobre consumo teórico TOAST</div></div></td>
 <td width="34%" style="padding:0 0 8px 5px;vertical-align:top;"><div class="kpi-r"><div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#9f1239;">Impacto Estimado (Tienda)</div><div style="font-size:20px;font-weight:900;color:#be123c;margin-top:3px;">+$${Math.round(totalDollarLossStore).toLocaleString('en-US')} USD</div><div class="sub" style="color:#9f1239;font-weight:700;">Plazo obligatorio de atención: 24 horas</div></div></td>
 </tr></table>
 
 <table class="tbl" cellpadding="0" cellspacing="0" border="0" style="margin-top:8px;">
 <thead><tr>
 <th class="th l">Carne</th>
-<th class="th r">Teórico POS</th>
+<th class="th r">Teórico TOAST</th>
 <th class="th r">Real Físico</th>
 <th class="th r">Exceso</th>
 <th class="th c">Var. %</th>
@@ -478,35 +437,33 @@ body{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSys
 </table>
 
 <div style="margin-top:14px;background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:12px 14px;">
-<div style="font-size:12px;font-weight:900;color:#92400e;margin-bottom:5px;">Acciones Obligatorias del General Manager (Plazo Máximo 24 Horas)</div>
+<div style="font-size:12px;font-weight:900;color:#92400e;margin-bottom:5px;">Acciones Obligatorias del General Manager — Respeto a las Porciones Oficiales (Plazo 24h)</div>
 <ol style="margin:0;padding-left:18px;font-size:12px;color:#78350f;line-height:1.55;">
-<li><strong>Calibración física en báscula (AM y PM):</strong> Pesar muestra real de <strong>5 tacos (cuchara 1.5 fl oz)</strong> y <strong>3 burritos (cuchara 6 fl oz)</strong> con el taquero/parrillero en turno contra el <strong>peso real cocido en báscula</strong> de cada carne (${alertedTargetsSummary}).</li>
-<li><strong>Verificar conteo físico post-cierre y bolsas pre-porcionadas:</strong> Confirmar que toda comida de personal, cortesías y mermas se capturen en Toast POS y que el sobrante nocturno se cuente estrictamente después del cierre.</li>
-<li><strong>Registrar evidencia en el sistema:</strong> Entrar al panel de Control de Porciones para confirmar la alerta, registrar la calibración y cerrar el seguimiento dentro de las próximas 24 horas.</li>
+<li><strong>Respeto obligatorio a las porciones de los videos (AM y PM):</strong> Revisar en turno con el taquero/parrillero los <strong>4 videos oficiales de porcionado</strong> en nuestro sistema Basecamp (caso <em>«${escapeHtml(BASECAMP_PORTION_VIDEOS_CASE_TITLE)}»</em> · <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="color:#9f1239;font-weight:800;text-decoration:underline;">Ver videos en Basecamp →</a>) y asegurar que toda la línea sirva cada <strong>cuchara al ras (sin copetear)</strong> exactamente como se muestra en los videos.</li>
+<li><strong>Verificar conteo físico post-cierre y bolsas pre-porcionadas:</strong> Confirmar que toda comida de personal, cortesías y mermas se capturen en TOAST y que el sobrante nocturno se cuente estrictamente después del cierre.</li>
+<li><strong>Registrar seguimiento en el sistema:</strong> Entrar al panel de Control de Porciones para confirmar la alerta y registrar la revisión con el equipo dentro de las próximas 24 horas.</li>
 </ol>
 </div>
 
 <div style="margin-top:14px;background:#ffffff;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;">
-<div style="background:#f8fafc;border-bottom:1px solid #cbd5e1;padding:9px 12px;font-size:11px;font-weight:900;color:#0f172a;text-transform:uppercase;">⚖️ Guía Oficial en Báscula Digital — Utensilio vs. Peso Real Cocido (Tacos Gavilan)</div>
-<table class="tbl" cellpadding="0" cellspacing="0" border="0" style="border:none;">
-<thead><tr>
-<th class="th l">Proteína</th>
-<th class="th c">Taco/Sope/Mulita<div class="sub">Cuchara 1.5 fl oz</div></th>
-<th class="th c">Burrito/Plato/Torta/Q.<div class="sub">Cuchara 6 fl oz</div></th>
-<th class="th c">Meat Only<div class="sub">2 × 6 fl oz</div></th>
-<th class="th c">Yield Real</th>
-</tr></thead>
-<tbody>${cheatSheetMeatRowsHtml}</tbody>
+<div style="background:#f8fafc;border-bottom:1px solid #cbd5e1;padding:9px 12px;font-size:11px;font-weight:900;color:#0f172a;text-transform:uppercase;">🎬 Guía Oficial de Porcionado — 4 Videos en Basecamp (Cuchara al Ras · Tacos Gavilan)</div>
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
+<tr>
+<td width="25%" style="padding:10px 8px;text-align:center;border-right:1px solid #e2e8f0;"><div style="font-size:10px;font-weight:800;color:#9f1239;text-transform:uppercase;">Video 1 · Tacos</div><div style="font-size:14px;font-weight:900;color:#0f172a;margin-top:2px;">Cuchara 1.5 oz</div><div class="sub">Tacos, Mulitas y Sopes (al ras)</div></td>
+<td width="25%" style="padding:10px 8px;text-align:center;border-right:1px solid #e2e8f0;"><div style="font-size:10px;font-weight:800;color:#9f1239;text-transform:uppercase;">Video 2 · Burritos</div><div style="font-size:14px;font-weight:900;color:#0f172a;margin-top:2px;">Cuchara 6 oz</div><div class="sub">Burritos, Tortas, Quesadillas, Platos y Nachos (Meat Only: 2 × 6 oz)</div></td>
+<td width="25%" style="padding:10px 8px;text-align:center;border-right:1px solid #e2e8f0;"><div style="font-size:10px;font-weight:800;color:#9f1239;text-transform:uppercase;">Video 3 · Frijol</div><div style="font-size:14px;font-weight:900;color:#0f172a;margin-top:2px;">Cuchara 4 oz</div><div class="sub">Burritos y Platos (½ cuchara en Tortas y Sopes)</div></td>
+<td width="25%" style="padding:10px 8px;text-align:center;"><div style="font-size:10px;font-weight:800;color:#9f1239;text-transform:uppercase;">Video 4 · Arroz</div><div style="font-size:14px;font-weight:900;color:#0f172a;margin-top:2px;">Cuchara 6 oz</div><div class="sub">Burritos, Platos, Taco Plate y Side Arroz (al ras)</div></td>
+</tr>
 </table>
-<div style="padding:10px 12px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11.5px;color:#334155;line-height:1.55;">
-<strong>🍚 Arroz (5 lb vapor):</strong> Cuchara <strong>${arrozSpec.scoopStamp}</strong> rasa = <strong>${arrozSpec.fullScoopOz.toFixed(1)} oz</strong> (Burritos, Platos, Taco Plate y Side Rice · ½ cuchara = ${arrozSpec.halfScoopOz.toFixed(1)} oz).<br/>
-<strong>🫘 Frijol Molido (10 lb vapor):</strong> Cuchara <strong>${frijolSpec.scoopStamp}</strong> rasa = <strong>${frijolSpec.fullScoopOz.toFixed(1)} oz</strong> (Burritos y Platos) · <strong>½ cuchara ${frijolSpec.scoopStamp} = ${frijolSpec.tortaSopeOz.toFixed(1)} oz</strong> (Tortas y Sopes) · <strong>Burrito Beans &amp; Cheese</strong> = 2 cucharas (<strong>${frijolSpec.burritoBeansCheeseOz.toFixed(1)} oz</strong>) + <strong>${frijolSpec.burritoBeansCheeseCheeseOz.toFixed(1)} oz queso</strong> · <strong>Burrito Bean &amp; Rice</strong> = 2 cucharas frijol (<strong>${frijolSpec.burritoBeansCheeseOz.toFixed(1)} oz</strong>) + 1 cuchara arroz (<strong>${arrozSpec.fullScoopOz.toFixed(1)} oz</strong>).
+<div style="padding:9px 12px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11.5px;color:#334155;line-height:1.5;">
+<strong>Recordatorio de estación:</strong> Respetar siempre la cuchara al ras tal como se ve en los <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="color:#9f1239;font-weight:800;text-decoration:underline;">4 videos oficiales en Basecamp</a> · <strong>Desayunos con Chorizo:</strong> media bolsita (nunca la bolsita entera) · <strong>Carnitas y Buche:</strong> respetar bolsita pre-porcionada.
 </div>
 </div>
 
 <div style="text-align:center;margin:18px 0 6px 0;">
-<a href="${escapeHtml(meatsUrl)}" target="_blank" style="display:inline-block;background:#9f1239;color:#ffffff;font-size:13px;font-weight:800;text-decoration:none;padding:11px 20px;border-radius:9px;margin:4px;">Atender Alerta y Registrar Calibración →</a>
+<a href="${escapeHtml(meatsUrl)}" target="_blank" style="display:inline-block;background:#9f1239;color:#ffffff;font-size:13px;font-weight:800;text-decoration:none;padding:11px 20px;border-radius:9px;margin:4px;">Atender Alerta y Registrar Revisión →</a>
 <a href="${escapeHtml(tvfUrl)}" target="_blank" style="display:inline-block;background:#0f172a;color:#ffffff;font-size:13px;font-weight:800;text-decoration:none;padding:11px 20px;border-radius:9px;margin:4px;">Ver Reporte 1D Teórico vs. Físico →</a>
+<a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="display:inline-block;background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;font-size:13px;font-weight:800;text-decoration:none;padding:10px 18px;border-radius:9px;margin:4px;">🎬 Ver Videos de Porcionado (Basecamp)</a>
 </div>
 </td></tr>
 
@@ -521,10 +478,11 @@ body{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSys
     '',
     ...sorted.map(
       (a) =>
-        `- ${a.meat_name}: POS ${a.theoretical_lbs.toFixed(1)} lb vs Real ${a.actual_lbs.toFixed(1)} lb (+${a.variance_bags.toFixed(1)} bol., +${a.variance_pct.toFixed(1)}%, +$${Math.round(a.dollar_loss_store)} USD)`
+        `- ${a.meat_name}: TOAST ${a.theoretical_lbs.toFixed(1)} lb vs Real ${a.actual_lbs.toFixed(1)} lb (+${a.variance_bags.toFixed(1)} bol., +${a.variance_pct.toFixed(1)}%, +$${Math.round(a.dollar_loss_store)} USD)`
     ),
     '',
     `Atender en sistema: ${meatsUrl}`,
+    `Videos oficiales de porcionado (Basecamp): ${basecampVideosUrl}`,
   ]
 
   return {
@@ -718,7 +676,7 @@ export async function dispatchConsolidatedDailyManagerPortionAlerts(params: {
             user_id: String(uid),
             type: built.highestSeverity === 'critical' ? 'alert' : 'warning',
             title: `${built.highestSeverity === 'critical' ? '🚨' : '⚠️'} Porciones ${rec.storeName}: ${storeAlerts.length} ${storeAlerts.length === 1 ? 'carne' : 'carnes'} (+$${Math.round(built.totalDollarLossStore)})`,
-            message: `Exceso físico en ${meatsSummary}${storeAlerts.length > 3 ? ` y ${storeAlerts.length - 3} más` : ''}. Calibra en báscula y registra acción en <24h.`,
+            message: `Exceso físico en ${meatsSummary}${storeAlerts.length > 3 ? ` y ${storeAlerts.length - 3} más` : ''}. Refuerza las porciones oficiales de los videos en Basecamp y registra acción en <24h.`,
             link: `/admin/food-cost/meats?store_id=${encodeURIComponent(String(storeId))}&startDate=${encodeURIComponent(periodStart)}&endDate=${encodeURIComponent(periodEnd)}`,
             reference_id: `${storeId}:${periodEnd}`,
             reference_type: 'portion_control_daily_consolidated',

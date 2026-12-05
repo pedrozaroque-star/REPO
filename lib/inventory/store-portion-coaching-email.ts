@@ -9,7 +9,7 @@
  *     estrictamente DESPUÉS DEL CIERRE de la tienda (con la venta del día ya cerrada) para tener cifras exactas.
  *   - En ventanas semanales/multidía NUNCA muestra la columna engañosa "Debían Quedar = Cierre + Faltante 7d";
  *     presenta `Usaron en la Semana` vs. `Ventas en Caja` y el `Uso de Más por Día` con el peso físico real de cada bolsa.
- *   - Enfatiza el buen porcionado con báscula digital y las medidas oficiales requeridas en cocina.
+ *   - Enfatiza el respeto obligatorio a las porciones exactas de los 4 videos oficiales en Basecamp (cuchara al ras, sin mencionar pesado ni báscula).
  *   - En modo `live` envía a toda la Escalera de Mando de la sucursal:
  *     * `to`: Gerente(s) + Asistentes AM/PM (`buildEscaleraByStore`).
  *     * `cc`: Supervisor Regional (`stores.supervisor_id -> users.email`, ej. `ricardo@tacosgavilan.com`)
@@ -24,9 +24,7 @@
  * @notes
  *   - [2026-11-24] Creado y calibrado con los rendimientos empíricos reales de las 15 sucursales
  *     y la regla obligatoria de conteo después del cierre indicada por Carlos.
- *   - [2026-12-01] Actualizada la guía oficial de cocina con Utensilio Volumétrico vs. Peso Real Cocido en Báscula
- *     por proteína + Arroz (6 fl oz = 4.6 oz) y Frijol Molido (4 fl oz = 5.0 oz; Tortas/Sopes 2.5 oz; Beans & Cheese 10.0 oz + 6.0 oz queso)
- *     desde `lib/inventory/scoop-weights.ts`.
+ *   - [2026-12-04] Eliminadas menciones a pesado/báscula; guía enfocada 100% en respetar las porciones exactas de los 4 videos oficiales de porcionado en Basecamp (`a0482874-b0d9-4dc8-8b21-54fe023a2fbb`) con enlace directo.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -52,11 +50,8 @@ import {
 } from '@/lib/inventory/portion-control-alerts'
 import { loadEmailDeliverabilityContext } from '@/lib/email-recipient-guard'
 import {
-  CALIBRATED_PROTEIN_SPECS,
-  CALIBRATED_SIDE_SCOOPS,
-  type CalibratedProteinKey,
-} from '@/lib/inventory/scoop-weights'
-import {
+  BASECAMP_PORTION_VIDEOS_CASE_TITLE,
+  buildBasecampPortionVideosUrl,
   FOOD_COST_LEADERSHIP_CC,
   sanitizeFoodCostRecipientList,
 } from '@/lib/inventory/food-cost-email-policy'
@@ -273,10 +268,11 @@ export async function buildAndSendStorePortionCoachingEmail(
   const safePreviewRecipients = sanitizeFoodCostRecipientList(previewRecipients)
 
   const baseUrl = resolveAppBaseUrl()
-  const storeActionUrl = `${baseUrl}/admin/food-cost/meats?storeId=${encodeURIComponent(String(storeId))}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&meat=asada`
+  const storeActionUrl = `${baseUrl}/admin/food-cost/teorico-vs-fisico?storeId=${encodeURIComponent(String(storeId))}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`
+  const basecampVideosUrl = buildBasecampPortionVideosUrl(baseUrl)
 
   const rangeLabel = `${formatShortDateLabelEs(startDate)} al ${formatShortDateLabelEs(endDate)}`
-  const liveSubject = `⚖️ ${cleanStoreName} · Cuidado de Porciones y Conteo de Sobrantes Después del Cierre (${rangeLabel})`
+  const liveSubject = `📋 ${cleanStoreName} · Cuidado de Porciones y Conteo de Sobrantes Después del Cierre (${rangeLabel})`
   const previewSubject = `[VISTA PREVIA CORREGIDA → ${cleanStoreName.toUpperCase()}] ${liveSubject}`
 
   const isLive = mode === 'live'
@@ -354,7 +350,7 @@ export async function buildAndSendStorePortionCoachingEmail(
           TACOS GAVILAN · SUCURSAL ${escapeHtml(cleanStoreName.toUpperCase())}
         </div>
         <div style="font-size:22px;font-weight:900;margin-top:4px;">
-          ⚖️ Cuidado de Porciones y Conteo de Sobrantes
+          📋 Cuidado de Porciones y Conteo de Sobrantes
         </div>
         <div style="font-size:13px;color:#FEE2E2;margin-top:4px;">
           Semana revisada: <strong>${escapeHtml(rangeLabel)}</strong>
@@ -422,69 +418,40 @@ export async function buildAndSendStorePortionCoachingEmail(
 
         ${extraNotesBoxHtml}
 
-        <!-- SECCIÓN ESTRELLA: BUEN PORCIONADO Y MEDIDAS REQUERIDAS (UTENSILIO VS. PESO REAL EN BÁSCULA) -->
+        <!-- SECCIÓN ESTRELLA: RESPETO A LAS PORCIONES OFICIALES (VIDEOS EN BASECAMP) -->
         <div style="background:#991B1B;color:#FFFFFF;padding:14px 18px;border-radius:10px 10px 0 0;">
           <div style="font-size:15px;font-weight:900;">
-            ⚖️ MEDIDAS REQUERIDAS EN LÍNEA — CUCHARA (UTENSILIO) VS. PESO REAL EN BÁSCULA
+            🎬 PORCIONES OFICIALES EN LÍNEA — SEGÚN LOS 4 VIDEOS EN BASECAMP
           </div>
           <div style="font-size:12px;color:#FEE2E2;margin-top:3px;">
-            Servir la cuchara copeteada (+0.3 oz de más en cada taco o +1.0 oz de más en cada burrito) representa varias bolsas y cientos de dólares (USD) perdidos cada semana. Cada carne tiene su peso real calibrado en báscula digital:
+            Servir la cuchara copeteada genera varias bolsas de más cada semana. Todo el personal debe respetar el porcionado exactamente como se muestra en los <strong>4 videos oficiales</strong> publicados en nuestro sistema Basecamp (cuchara al ras, sin copetear):
           </div>
         </div>
         <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #D1D5DB;border-top:none;font-size:12.5px;margin-bottom:14px;">
-          <thead>
-            <tr style="background:#F8FAFC;color:#334155;font-size:10.5px;font-weight:800;text-transform:uppercase;border-bottom:1px solid #CBD5E1;">
-              <th style="padding:9px 10px;text-align:left;">Carne / Rendimiento</th>
-              <th style="padding:9px 8px;text-align:center;">Taco · Sope · Mulita<br><span style="font-weight:600;color:#64748B;">Cuchara 1.5 fl oz</span></th>
-              <th style="padding:9px 8px;text-align:center;">Burrito · Plato · Torta · Q.<br><span style="font-weight:600;color:#64748B;">Cuchara 6 fl oz</span></th>
-              <th style="padding:9px 8px;text-align:center;">Meat Only<br><span style="font-weight:600;color:#64748B;">2 × 6 fl oz</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            ${([
-              { key: 'asada', note: 'Yield 51.88% · 10 lb → 5 lb 03 oz · Dorada +0.3 oz' },
-              { key: 'pollo', note: 'Yield 66.25% · 5 lb → 3 lb 05 oz' },
-              { key: 'pastor', note: 'Yield 60.0% · 5 lb → 3 lb 00 oz' },
-              { key: 'cabeza', note: 'Yield 100.0% · 2.5 lb al vapor' },
-              { key: 'lengua', note: 'Yield 90.0% · 2.5 lb → 2 lb 04 oz al vapor' },
-              { key: 'carnitas', note: 'Yield 70.0% · bolsita 6 oz → 4.2 oz caliente' },
-              { key: 'buche', note: 'Yield 71.67% · bolsita 6 oz → 4.3 oz caliente' },
-              { key: 'chorizo', note: 'Yield 55.0% · bolsita 8 oz → 4.4 oz cocido' },
-            ] as Array<{ key: CalibratedProteinKey; note: string }>)
-              .map(({ key, note }, idx) => {
-                const s = CALIBRATED_PROTEIN_SPECS[key]
-                const bg = idx % 2 === 0 ? '#FFFFFF' : '#F9FAFB'
-                return `<tr style="border-bottom:1px solid #E5E7EB;background:${bg};">
-                  <td style="padding:8px 10px;font-weight:800;color:#111827;">${escapeHtml(s.displayNameEs)}<div style="font-size:10.5px;color:#6B7280;font-weight:500;">${escapeHtml(note)}</div></td>
-                  <td style="padding:8px 8px;text-align:center;color:#991B1B;font-weight:900;">${s.tacoOz.toFixed(1)} oz<div style="font-size:10px;color:#64748B;font-weight:600;">Doble: ${(s.tacoOz * 2).toFixed(1)} oz</div></td>
-                  <td style="padding:8px 8px;text-align:center;color:#991B1B;font-weight:900;">${s.burritoOz.toFixed(1)} oz<div style="font-size:10px;color:#64748B;font-weight:600;">cuchara ${s.scoopStampLarge}</div></td>
-                  <td style="padding:8px 8px;text-align:center;color:#111827;font-weight:800;">${s.meatOnlyOz.toFixed(1)} oz</td>
-                </tr>`
-              })
-              .join('')}
-          </tbody>
-        </table>
-
-        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #D1D5DB;border-radius:10px;overflow:hidden;font-size:13px;margin-bottom:22px;">
-          <tr style="border-bottom:1px solid #E5E7EB;background:#F9FAFB;">
-            <td width="42%" style="padding:10px 14px;font-weight:800;color:#111827;">🍳 Desayunos con Chorizo<div style="font-size:11px;color:#6B7280;font-weight:500;">(Burrito, Plato o Torta Huevos c/ Chorizo)</div></td>
-            <td width="58%" style="padding:10px 14px;color:#991B1B;font-weight:900;">Media bolsita cruda (4.0 oz crudas ≈ 2.2 oz cocidas al 55% yield)<div style="font-size:11px;color:#B45309;font-weight:700;">¡Nunca echar el paquetito entero de 8 oz en un solo desayuno!</div></td>
-          </tr>
-          <tr style="border-bottom:1px solid #E5E7EB;">
-            <td style="padding:10px 14px;font-weight:800;color:#111827;">🥩 Carnitas y Buche (bolsita 6 oz)</td>
-            <td style="padding:10px 14px;color:#111827;font-weight:800;">1 bolsita caliente (4.2 oz Carnitas / 4.3 oz Buche) = 1 Burrito/Plato/Torta (cuchara 6 fl oz), o 4 Tacos con cuchara 1.5 fl oz (1.0 oz / 1.1 oz c/u)</td>
+          <tr style="border-bottom:1px solid #E5E7EB;background:#FFFFFF;">
+            <td width="40%" style="padding:10px 14px;font-weight:800;color:#111827;">🎬 Video 1 · Tacos, Mulitas y Sopes</td>
+            <td width="60%" style="padding:10px 14px;color:#991B1B;font-weight:900;">Cuchara chica 1.5 oz al ras (sin copetear)</td>
           </tr>
           <tr style="border-bottom:1px solid #E5E7EB;background:#F9FAFB;">
-            <td style="padding:10px 14px;font-weight:800;color:#111827;">🍚 Arroz (bolsa 5 lb al vapor · 100% yield)</td>
-            <td style="padding:10px 14px;color:#111827;font-weight:800;">Cuchara ${CALIBRATED_SIDE_SCOOPS.arroz.scoopStamp} rasa = <span style="color:#991B1B;">${CALIBRATED_SIDE_SCOOPS.arroz.fullScoopOz.toFixed(1)} oz</span><div style="font-size:11px;color:#4B5563;font-weight:500;">Aplica en Burritos, Platos, Taco Plate y Side Arroz · Media cuchara (Poco/Extra) = ${CALIBRATED_SIDE_SCOOPS.arroz.halfScoopOz.toFixed(1)} oz</div></td>
+            <td style="padding:10px 14px;font-weight:800;color:#111827;">🎬 Video 2 · Burritos, Tortas, Quesadillas, Platos y Nachos</td>
+            <td style="padding:10px 14px;color:#991B1B;font-weight:900;">Cuchara grande 6 oz al ras <span style="font-weight:600;color:#4B5563;">(Meat Only: 2 × cuchara 6 oz)</span></td>
           </tr>
-          <tr style="border-bottom:1px solid #E5E7EB;">
-            <td style="padding:10px 14px;font-weight:800;color:#111827;">🫘 Frijol Molido (bolsa 10 lb al vapor · 100% yield)</td>
-            <td style="padding:10px 14px;color:#111827;font-weight:800;">Cuchara ${CALIBRATED_SIDE_SCOOPS.frijolMolido.scoopStamp} rasa = <span style="color:#991B1B;">${CALIBRATED_SIDE_SCOOPS.frijolMolido.fullScoopOz.toFixed(1)} oz</span> en Burritos y Platos<div style="font-size:11px;color:#4B5563;font-weight:500;">• <strong>Tortas y Sopes:</strong> media cuchara 4 fl oz = <strong>${CALIBRATED_SIDE_SCOOPS.frijolMolido.tortaSopeOz.toFixed(1)} oz</strong><br>• <strong>Burrito Beans &amp; Cheese:</strong> 2 cucharas frijol (<strong>${CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeansCheeseOz.toFixed(1)} oz</strong>) + <strong>${CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeansCheeseCheeseOz.toFixed(1)} oz queso</strong><br>• <strong>Burrito Bean &amp; Rice:</strong> 2 cucharas frijol (<strong>${CALIBRATED_SIDE_SCOOPS.frijolMolido.burritoBeansCheeseOz.toFixed(1)} oz</strong>) + 1 cuchara arroz (<strong>${CALIBRATED_SIDE_SCOOPS.arroz.fullScoopOz.toFixed(1)} oz</strong>)</div></td>
+          <tr style="border-bottom:1px solid #E5E7EB;background:#FFFFFF;">
+            <td style="padding:10px 14px;font-weight:800;color:#111827;">🎬 Video 3 · Frijol Molido</td>
+            <td style="padding:10px 14px;color:#111827;font-weight:800;">Cuchara 4 oz al ras en Burritos y Platos <span style="font-weight:500;color:#4B5563;">(½ cuchara en Tortas y Sopes · 2 cucharas en Beans &amp; Cheese / Bean &amp; Rice)</span></td>
           </tr>
-          <tr style="background:#F9FAFB;">
-            <td style="padding:10px 14px;font-weight:800;color:#111827;">🥣 Sides y Notas Clave</td>
-            <td style="padding:10px 14px;color:#111827;font-weight:800;">Side Arroz = ${CALIBRATED_SIDE_SCOOPS.arroz.sideRiceOz.toFixed(1)} oz (1 cuchara 6 fl oz) · Side Frijol Molido = 10.0 oz (2 cucharas 4 fl oz) · Queso Amarillo = 5.0 oz<div style="font-size:11px;color:#4B5563;font-weight:500;">(Cuchara siempre al ras sin copetear · Taco Plate NO lleva Papelito)</div></td>
+          <tr style="border-bottom:1px solid #E5E7EB;background:#F9FAFB;">
+            <td style="padding:10px 14px;font-weight:800;color:#111827;">🎬 Video 4 · Arroz</td>
+            <td style="padding:10px 14px;color:#111827;font-weight:800;">Cuchara 6 oz al ras en Burritos, Platos, Taco Plate y Side Arroz</td>
+          </tr>
+          <tr style="border-bottom:1px solid #E5E7EB;background:#FFFFFF;">
+            <td style="padding:10px 14px;font-weight:800;color:#111827;">🍳 Desayunos con Chorizo · 🥩 Carnitas y Buche</td>
+            <td style="padding:10px 14px;color:#111827;font-weight:700;">Chorizo: <strong>media bolsita</strong> por desayuno (nunca entera) · Carnitas y Buche: respetar bolsita pre-porcionada</td>
+          </tr>
+          <tr style="background:#FFFBEB;">
+            <td colspan="2" style="padding:10px 14px;font-size:12px;color:#78350F;text-align:center;">
+              Referencia visual oficial en Basecamp (caso <em>«${escapeHtml(BASECAMP_PORTION_VIDEOS_CASE_TITLE)}»</em>): <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="color:#991B1B;font-weight:900;text-decoration:underline;">Ver los 4 videos aquí →</a>
+            </td>
           </tr>
         </table>
 
@@ -500,19 +467,22 @@ export async function buildAndSendStorePortionCoachingEmail(
           </tr>
           <tr>
             <td style="padding:11px 14px;border-bottom:1px solid #E5E7EB;">
-              <strong>2. Báscula encendida al iniciar Mañana y Tarde:</strong> Pesar en línea${cooksMentionHtml} <strong>5 tacos (cuchara 1.5 fl oz)</strong> y <strong>3 burritos/platos (cuchara 6 fl oz)</strong> al arranque de cada turno verificando el <strong>peso real en báscula de cada proteína</strong> (ej. Asada <strong>1.0 / 4.4 oz</strong>, Pollo <strong>1.1 / 4.4 oz</strong>, Pastor <strong>1.1 / 5.1 oz</strong>, Cabeza <strong>1.4 / 4.8 oz</strong>, Lengua <strong>1.4 / 4.9 oz</strong>).
+              <strong>2. Respetar las porciones de los videos en Mañana y Tarde:</strong> Revisar con el equipo${cooksMentionHtml} los <strong>4 videos oficiales de porcionado</strong> en nuestro sistema Basecamp (caso <em>«${escapeHtml(BASECAMP_PORTION_VIDEOS_CASE_TITLE)}»</em> · <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="color:#991B1B;font-weight:800;text-decoration:underline;">Ver videos en Basecamp →</a>) y verificar que cada platillo se sirva con la <strong>cuchara al ras (sin copetear)</strong> exactamente como se muestra en los videos.
             </td>
           </tr>
           <tr>
             <td style="padding:11px 14px;background:#F9FAFB;">
-              <strong>3. Confirmar revisión del equipo:</strong> Responder a este correo confirmando que ya quedó implementado el conteo después del cierre y el chequeo de báscula en ambos turnos.
+              <strong>3. Confirmar revisión del equipo:</strong> Responder a este correo confirmando que todo el equipo de ambos turnos ya vio los videos oficiales de porcionado y aplica el conteo después del cierre.
             </td>
           </tr>
         </table>
 
         <div style="text-align:center;margin:20px 0 6px 0;">
-          <a href="${escapeHtml(storeActionUrl)}" target="_blank" style="display:inline-block;background:#991B1B;color:#FFFFFF;font-size:14px;font-weight:800;text-decoration:none;padding:13px 24px;border-radius:10px;">
-            Abrir Panel de Sobrantes y Porciones (${escapeHtml(cleanStoreName)}) ➔
+          <a href="${escapeHtml(storeActionUrl)}" target="_blank" style="display:inline-block;background:#DA291C;color:#FFFFFF;font-size:13.5px;font-weight:800;text-decoration:none;padding:12px 22px;border-radius:10px;margin:4px;">
+            Abrir Reporte Teórico vs. Físico (${escapeHtml(cleanStoreName)}) ➔
+          </a>
+          <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="display:inline-block;background:#FFFFFF;color:#0F172A;border:1px solid #CBD5E1;font-size:13.5px;font-weight:800;text-decoration:none;padding:11px 20px;border-radius:10px;margin:4px;">
+            🎬 Ver Videos de Porcionado (Basecamp)
           </a>
         </div>
       </td>

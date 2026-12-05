@@ -1,9 +1,9 @@
 /**
  * @module lib/inventory/sobrantes-executive-email
- * @description Plantilla ejecutiva semanal (Lunes a Domingo) bilingüe (`es` / `en`) simplificada y fácil
- *   de escanear para el correo de Control de Sobrantes vs. Ventas Toast POS en las 15 sucursales de
- *   Tacos Gavilan, despachado automáticamente todos los lunes a las 10:00 AM hora California
- *   (`America/Los_Angeles`) desde `noreply@tacosgavilan.com`.
+ * @description Plantilla ejecutiva semanal (Lunes a Domingo) bilingüe (`es` / `en`) limpia, sin
+ *   repetición y enfocada en el **Respeto a las Porciones Oficiales** y el **Conteo Post-Cierre**
+ *   (TOAST vs. Sobrante Físico) en las 15 sucursales de Tacos Gavilan, despachada automáticamente
+ *   todos los lunes a las 10:00 AM hora California (`America/Los_Angeles`) desde `noreply@tacosgavilan.com`.
  *
  * @businessRules
  *   - **Ventana semanal oficial**: Semana completa inmediata anterior **Lunes a Domingo** (`getPreviousCompletedWeekMonSunLA`).
@@ -74,6 +74,8 @@ import {
 } from '@/lib/inventory/portion-control-alerts'
 import type { SecondaryWeeklyShortageItem } from '@/lib/inventory/sobrantes-other-shortages'
 import {
+  BASECAMP_PORTION_VIDEOS_CASE_TITLE,
+  buildBasecampPortionVideosUrl,
   FOOD_COST_CARLOS_EMAIL,
   FOOD_COST_GONZALO_EMAIL,
   FOOD_COST_LEADERSHIP_CC,
@@ -315,7 +317,7 @@ export function buildSobrantesExecutiveEmailHtml(params: {
     params.dashboardUrl ||
     (singleStoreNumericId
       ? `${baseUrl}/admin/food-cost/teorico-vs-fisico?storeId=${encodeURIComponent(singleStoreNumericId)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`
-      : `${baseUrl}/admin/food-cost/meats?storeId=all&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&meat=${meatSlug}`)
+      : `${baseUrl}/admin/food-cost/teorico-vs-fisico?storeId=all&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`)
 
   const startLabel = formatShortDateForLang(startDate, lang)
   const endLabel = formatShortDateForLang(endDate, lang)
@@ -354,16 +356,16 @@ export function buildSobrantesExecutiveEmailHtml(params: {
     filteredOtherShortages.reduce((acc, o) => acc + Math.max(0, o.lossUsdStore || 0), 0)
   )
 
-  const renderStoreShortageCard = (s: StoreFridgeVsToastSummary): string => {
+  const renderStoreShortageCard = (s: StoreFridgeVsToastSummary, omitOuterStoreHeader = false): string => {
     const storeClean = cleanSummaryName(s)
-    const storeUrl = `${baseUrl}/admin/food-cost/meats?storeId=${encodeURIComponent(String(s.storeId))}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&meat=${meatSlug}`
+    const storeUrl = `${baseUrl}/admin/food-cost/teorico-vs-fisico?storeId=${encodeURIComponent(String(s.storeId))}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`
     const ledger = getReconciledWeeklyLedgerEntries(s)
     const missingBags = Math.abs(s.cumulativeFridgeBalanceBags || 0)
     const lossUsd = Math.round(Math.abs(s.cumulativeFridgeBalanceDollarStore || 0))
 
     const partialSpanNote =
       s.hasMeasuredSpan && s.t0 && s.t0 > prevSunday
-        ? `<div style="font-size:11px;color:#92400E;margin-top:2px;">${
+        ? `<div style="font-size:11px;color:#92400E;margin-top:3px;">${
             isEn
               ? `Measured ${s.spanDays} days (missing count on ${escapeHtml(formatShortDateForLang(prevSunday, 'en'))}).`
               : `Medido ${s.spanDays} días (faltó conteo el ${escapeHtml(formatShortDateForLang(prevSunday, 'es'))}).`
@@ -375,8 +377,8 @@ export function buildSobrantesExecutiveEmailHtml(params: {
         const bal = entry.fridgeBalanceBags
         const isPending = entry.status === 'pending_count'
         const isAnomaly = entry.hasNegativeCountAnomaly
-        const isDeficit = !isPending && !isAnomaly && bal !== null && bal <= -1
-        const isMinorNeg = !isPending && !isAnomaly && bal !== null && bal < -0.25 && bal > -1
+        const isDeficit = !isPending && !isAnomaly && bal !== null && bal <= -0.75
+        const isMinorNeg = !isPending && !isAnomaly && bal !== null && bal < -0.25 && bal > -0.75
         const rowClass = isDeficit ? ' class="r-def"' : isAnomaly ? ' class="r-anm"' : ''
 
         const flags: string[] = []
@@ -411,15 +413,21 @@ export function buildSobrantesExecutiveEmailHtml(params: {
       })
       .join('')
 
-    return `<div style="margin-top:8px;border:1px solid #FECACA;border-radius:10px;overflow:hidden;">
-      <div style="background:#FEF2F2;padding:9px 12px;border-bottom:1px solid #FECACA;">
+    const headerBand = omitOuterStoreHeader
+      ? partialSpanNote
+        ? `<div style="background:#FFFBEB;padding:7px 12px;border-bottom:1px solid #FDE68A;">${partialSpanNote}</div>`
+        : ''
+      : `<div style="background:#FEF2F2;padding:9px 12px;border-bottom:1px solid #FECACA;">
         <table width="100%" cellpadding="0" cellspacing="0"><tr>
           <td style="font-size:14px;font-weight:900;color:#111827;"><a href="${escapeHtml(storeUrl)}" target="_blank" style="color:#111827;text-decoration:underline;">${escapeHtml(storeClean)}</a></td>
           <td style="text-align:right;font-size:13px;font-weight:900;color:#DC2626;">-${formatBags1(missingBags)} ${bagsWord} (-$${lossUsd.toLocaleString('en-US')})</td>
         </tr></table>${partialSpanNote}
-      </div>
+      </div>`
+
+    return `<div style="margin-top:8px;border:1px solid ${omitOuterStoreHeader ? '#E2E8F0' : '#FECACA'};border-radius:10px;overflow:hidden;">
+      ${headerBand}
       <table class="dt" width="100%" cellpadding="0" cellspacing="0">
-        <thead><tr><th class="tl">${isEn ? 'Day' : 'Día'}</th><th class="tc">${isEn ? 'POS / Used' : 'Caja / Usó'}</th><th class="tr">${isEn ? 'Variance' : 'Diferencia'}</th><th class="tr">${isEn ? 'Cost' : 'Costo'}</th></tr></thead>
+        <thead><tr><th class="tl">${isEn ? 'Day' : 'Día'}</th><th class="tc">${isEn ? 'TOAST / Used' : 'TOAST / Usó'}</th><th class="tr">${isEn ? 'Variance' : 'Diferencia'}</th><th class="tr">${isEn ? 'Cost' : 'Costo'}</th></tr></thead>
         <tbody>
           ${dayRowsHtml}
           <tr class="rt">
@@ -433,27 +441,32 @@ export function buildSobrantesExecutiveEmailHtml(params: {
     </div>`
   }
 
-  // 1. Sección principal: SOLO sucursales con faltante
+  // 1. Sección principal (sin repetición según audiencia):
+  //    - Manager (1 tienda): solo la tabla día por día (sin repetir cabecera de tienda ya mostrada arriba).
+  //    - Supervisor (3–4 tiendas): desglose día por día de sus tiendas con faltante.
+  //    - Consolidado Cadena (15 tiendas): 1 tabla ejecutiva compacta (1 fila por tienda agrupada por Supervisor).
   let shortageSectionsHtml = ''
   if (shortageStores.length === 0) {
-    if (filteredOtherShortages.length > 0) {
+    if (isSingleStoreManagerView) {
+      shortageSectionsHtml = ''
+    } else if (filteredOtherShortages.length > 0) {
       const otherLabelEn =
         filteredOtherShortages.length === 1 ? 'other major shortage' : 'other major shortages'
       const otherLabelEs =
         filteredOtherShortages.length === 1 ? 'otra fuga fuerte' : 'otras fugas fuertes'
-      shortageSectionsHtml = `<div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:14px 16px;text-align:center;color:#92400E;font-size:14px;font-weight:800;margin-bottom:16px;">
+      shortageSectionsHtml = `<div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:12px 14px;text-align:center;color:#92400E;font-size:13px;font-weight:800;margin-bottom:14px;">
         ${
           isSingleSupervisorView
             ? isEn
-              ? `✅ ${escapeHtml(displayIngredient)} on track in your stores — ⚠️ ${filteredOtherShortages.length} ${otherLabelEn} (&gt;= $150) flagged below.`
+              ? `✅ ${escapeHtml(displayIngredient)} on track in your stores — ⚠️ ${filteredOtherShortages.length} ${otherLabelEn} (&gt;= $150) listed below.`
               : `✅ ${escapeHtml(displayIngredient)} en regla en tus sucursales — ⚠️ ${filteredOtherShortages.length} ${otherLabelEs} (&gt;= $150) abajo.`
             : isEn
-              ? `✅ ${escapeHtml(displayIngredient)} on track across stores — ⚠️ ${filteredOtherShortages.length} ${otherLabelEn} (&gt;= $150) flagged below.`
+              ? `✅ ${escapeHtml(displayIngredient)} on track across stores — ⚠️ ${filteredOtherShortages.length} ${otherLabelEn} (&gt;= $150) listed below.`
               : `✅ ${escapeHtml(displayIngredient)} en regla en las sucursales — ⚠️ ${filteredOtherShortages.length} ${otherLabelEs} (&gt;= $150) abajo.`
         }
       </div>`
     } else {
-      shortageSectionsHtml = `<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:14px 16px;text-align:center;color:#065F46;font-size:14px;font-weight:800;margin-bottom:16px;">
+      shortageSectionsHtml = `<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:12px 14px;text-align:center;color:#065F46;font-size:13px;font-weight:800;margin-bottom:14px;">
         ${
           isSingleSupervisorView
             ? isEn
@@ -465,14 +478,17 @@ export function buildSobrantesExecutiveEmailHtml(params: {
         }
       </div>`
     }
+  } else if (isSingleStoreManagerView) {
+    shortageSectionsHtml = `<div style="margin-bottom:14px;">${renderStoreShortageCard(shortageStores[0], true)}</div>`
   } else if (isSingleSupervisorView) {
     const ordered = [...shortageStores].sort((a, b) => {
       const diff = (a.cumulativeFridgeBalanceBags ?? 0) - (b.cumulativeFridgeBalanceBags ?? 0)
       if (Math.abs(diff) > 0.01) return diff
       return compareStoreNamesAlphabetically(cleanSummaryName(a), cleanSummaryName(b))
     })
-    shortageSectionsHtml = `<div style="margin-bottom:16px;">${ordered.map(renderStoreShortageCard).join('')}</div>`
+    shortageSectionsHtml = `<div style="margin-bottom:14px;">${ordered.map((s) => renderStoreShortageCard(s, false)).join('')}</div>`
   } else {
+    // Consolidado de Cadena (Dirección): 1 sola tabla ejecutiva limpia (1 fila por tienda, agrupada por Supervisor)
     const shortageBySup = new Map<string, StoreFridgeVsToastSummary[]>()
     for (const s of shortageStores) {
       const sup = resolveSupervisorName(s)
@@ -481,8 +497,13 @@ export function buildSobrantesExecutiveEmailHtml(params: {
       shortageBySup.set(sup, list)
     }
 
-    shortageSectionsHtml = Array.from(shortageBySup.entries())
-      .sort(([a], [b]) => a.localeCompare(b, isEn ? 'en' : 'es', { sensitivity: 'base' }))
+    const supGroupsSorted = Array.from(shortageBySup.entries()).sort(([, a], [, b]) => {
+      const sumA = a.reduce((acc, s) => acc + Math.abs(s.cumulativeFridgeBalanceDollarStore || 0), 0)
+      const sumB = b.reduce((acc, s) => acc + Math.abs(s.cumulativeFridgeBalanceDollarStore || 0), 0)
+      return sumB - sumA
+    })
+
+    const consolidatedRowsHtml = supGroupsSorted
       .map(([supervisorName, stores]) => {
         const ordered = [...stores].sort((a, b) => {
           const diff = (a.cumulativeFridgeBalanceBags ?? 0) - (b.cumulativeFridgeBalanceBags ?? 0)
@@ -495,17 +516,52 @@ export function buildSobrantesExecutiveEmailHtml(params: {
         const supUsd = Math.round(
           ordered.reduce((acc, s) => acc + Math.abs(s.cumulativeFridgeBalanceDollarStore || 0), 0)
         )
-        return `<div style="margin-bottom:16px;">
-          <table width="100%" cellpadding="0" cellspacing="0" style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:7px 12px;">
-            <tr>
-              <td style="font-size:12px;font-weight:900;color:#111827;text-transform:uppercase;letter-spacing:0.3px;">👔 ${escapeHtml(supervisorName)}</td>
-              <td style="font-size:12px;font-weight:800;color:#B91C1C;text-align:right;">${ordered.length} ${storeWordFor(ordered.length)} · -${formatBags1(supBags)} ${bagsWord} (-$${supUsd.toLocaleString('en-US')})</td>
-            </tr>
-          </table>
-          ${ordered.map(renderStoreShortageCard).join('')}
-        </div>`
+        const supHeaderRow = `<tr style="background:#F8FAFC;">
+          <td colspan="2" style="padding:8px 10px;font-size:11px;font-weight:900;color:#0F172A;text-transform:uppercase;letter-spacing:0.3px;border-top:1px solid #CBD5E1;border-bottom:1px solid #E2E8F0;">👔 ${escapeHtml(supervisorName)} (${ordered.length})</td>
+          <td style="padding:8px 8px;text-align:right;font-size:11px;font-weight:800;color:#991B1B;border-top:1px solid #CBD5E1;border-bottom:1px solid #E2E8F0;">-${formatBags1(supBags)} ${bagsWord}</td>
+          <td style="padding:8px 10px;text-align:right;font-size:11px;font-weight:900;color:#B91C1C;border-top:1px solid #CBD5E1;border-bottom:1px solid #E2E8F0;">-$${supUsd.toLocaleString('en-US')}</td>
+        </tr>`
+        const storeRows = ordered
+          .map((s) => {
+            const storeClean = cleanSummaryName(s)
+            const storeUrl = `${baseUrl}/admin/food-cost/teorico-vs-fisico?storeId=${encodeURIComponent(String(s.storeId))}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`
+            const missingBags = Math.abs(s.cumulativeFridgeBalanceBags || 0)
+            const lossUsd = Math.round(Math.abs(s.cumulativeFridgeBalanceDollarStore || 0))
+            const isSevere = lossUsd >= 500
+            return `<tr${isSevere ? ' class="r-def"' : ''}>
+              <td class="dlb"><a href="${escapeHtml(storeUrl)}" target="_blank" style="color:#0F172A;text-decoration:underline;">${escapeHtml(storeClean)}</a> <span style="font-size:10px;color:#64748B;font-weight:600;">(${s.spanDays}d)</span></td>
+              <td class="dc">${formatBags1(s.toastSoldSpanBags)} / ${formatBags1(s.fridgeUsedBags)}</td>
+              <td class="dr"><span class="cd">-${formatBags1(missingBags)} ${bagsWord}</span></td>
+              <td class="dr"><span class="cd">-$${lossUsd.toLocaleString('en-US')}</span></td>
+            </tr>`
+          })
+          .join('')
+        return supHeaderRow + storeRows
       })
       .join('')
+
+    const totalToastSpan = round1(shortageStores.reduce((acc, s) => acc + (s.toastSoldSpanBags || 0), 0))
+    const totalUsedSpan = round1(shortageStores.reduce((acc, s) => acc + (s.fridgeUsedBags || 0), 0))
+
+    shortageSectionsHtml = `<div style="margin-bottom:14px;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;">
+      <table class="dt" width="100%" cellpadding="0" cellspacing="0">
+        <thead><tr>
+          <th class="tl">${isEn ? 'Store' : 'Sucursal'}</th>
+          <th class="tc">${isEn ? 'TOAST / Used' : 'TOAST / Usó'}</th>
+          <th class="tr">${isEn ? 'Shortage' : 'Faltante'}</th>
+          <th class="tr">${isEn ? 'Cost (USD)' : 'Costo (USD)'}</th>
+        </tr></thead>
+        <tbody>
+          ${consolidatedRowsHtml}
+          <tr class="rt">
+            <td class="dtl">${isEn ? `Total (${shortageStores.length} stores short)` : `Total (${shortageStores.length} tiendas con faltante)`}</td>
+            <td class="dtc">${formatBags1(totalToastSpan)} / ${formatBags1(totalUsedSpan)}</td>
+            <td class="dr"><span class="cd">-${formatBags1(totalMissingBags)} ${bagsWord}</span></td>
+            <td class="dr"><span class="cd">-$${totalShortageUsd.toLocaleString('en-US')}</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>`
   }
 
   // 2. Bloque compacto de sucursales sin conteo (solo si hay >= 1)
@@ -644,14 +700,14 @@ export function buildSobrantesExecutiveEmailHtml(params: {
         : 'REPORTE SEMANAL (LUN–DOM)'
 
   const headerSubtitle = isSingleStoreManagerView
-    ? `Semana del ${rangeLabel} · Sucursal ${scopedStoreName} · Monitoreo Diario Activo (Toast POS vs. Sobrante Físico)`
+    ? `Semana del ${rangeLabel} · Sucursal ${scopedStoreName} · Ventas TOAST vs. Sobrante Físico`
     : isSingleSupervisorView
       ? isEn
-        ? `Week of ${rangeLabel} · Your ${activeSummaries.length} ${storeWordFor(activeSummaries.length)} · Active Daily Monitoring (Toast POS vs. Physical Leftovers)`
-        : `Semana del ${rangeLabel} · Tus ${activeSummaries.length} ${activeSummaries.length === 1 ? 'Sucursal' : 'Sucursales'} · Monitoreo Diario Activo (Toast POS vs. Sobrante Físico)`
+        ? `Week of ${rangeLabel} · Your ${activeSummaries.length} ${storeWordFor(activeSummaries.length)} · TOAST Sales vs. Physical Leftovers`
+        : `Semana del ${rangeLabel} · Tus ${activeSummaries.length} ${activeSummaries.length === 1 ? 'Sucursal' : 'Sucursales'} · Ventas TOAST vs. Sobrante Físico`
       : isEn
-        ? `Week of ${rangeLabel} · Active Daily Monitoring · Toast POS Sales vs. Logged Leftovers`
-        : `Semana del ${rangeLabel} · Monitoreo Diario Activo · Ventas Toast POS vs. Sobrante Capturado`
+        ? `Week of ${rangeLabel} · All ${activeSummaries.length} Stores · TOAST Sales vs. Physical Leftovers`
+        : `Semana del ${rangeLabel} · ${activeSummaries.length} Sucursales · Ventas TOAST vs. Sobrante Físico`
 
   // 2.5 Bloque compacto de Otras Fugas Fuertes (>= $150 USD en otras 7 carnes y alimentos Orden Diaria/Líquidos)
   const otherCap = isSingleSupervisorView ? 8 : 12
@@ -661,7 +717,7 @@ export function buildSobrantesExecutiveEmailHtml(params: {
   const otherMajorShortagesHtml =
     visibleOtherShortages.length === 0
       ? ''
-      : `<div style="margin:16px 0;border:1px solid #FDE68A;border-radius:10px;overflow:hidden;">
+      : `<div style="margin:14px 0;border:1px solid #FDE68A;border-radius:10px;overflow:hidden;">
           <div style="background:#FFFBEB;padding:9px 12px;border-bottom:1px solid #FDE68A;">
             <table width="100%" cellpadding="0" cellspacing="0"><tr>
               <td style="font-size:13px;font-weight:900;color:#92400E;">${
@@ -670,14 +726,14 @@ export function buildSobrantesExecutiveEmailHtml(params: {
                   : '⚠️ Otras Fugas Fuertes de la Semana (>= $150 · Carnes y Alimentos)'
               }</td>
               <td style="text-align:right;font-size:11px;font-weight:800;color:#B45309;">${filteredOtherShortages.length} ${
-                isEn ? (filteredOtherShortages.length === 1 ? 'alert' : 'alerts') : filteredOtherShortages.length === 1 ? 'alerta' : 'alertas'
+                isEn ? (filteredOtherShortages.length === 1 ? 'item' : 'items') : filteredOtherShortages.length === 1 ? 'producto' : 'productos'
               }</td>
             </tr></table>
           </div>
           <table class="dt" width="100%" cellpadding="0" cellspacing="0">
             <thead><tr>
-              <th class="tl">${isEn ? 'Store · Item' : 'Sucursal · Producto'}</th>
-              <th class="tc">${isEn ? 'Exp / Used' : 'Esp / Usó'}</th>
+              <th class="tl">${isSingleStoreManagerView ? (isEn ? 'Product' : 'Producto') : isEn ? 'Store · Item' : 'Sucursal · Producto'}</th>
+              <th class="tc">${isEn ? 'TOAST / Used' : 'TOAST / Usó'}</th>
               <th class="tr">${isEn ? 'Shortage' : 'Faltante'}</th>
               <th class="tr">${isEn ? 'Cost' : 'Costo'}</th>
             </tr></thead>
@@ -689,82 +745,176 @@ export function buildSobrantesExecutiveEmailHtml(params: {
                   o.kind === 'salsabar'
                     ? ` <span class="dn">(${isEn ? 'vs baseline' : 'vs ritmo'})</span>`
                     : ''
-                return `<tr class="r-anm"><td class="dlb">${escapeHtml(o.storeName)} · <span style="font-weight:700;color:#374151;">${escapeHtml(itemLabel)}</span>${modeHint}</td><td class="dc">${formatBags1(o.expectedUnits)} / ${formatBags1(o.actualUnits)}</td><td class="dr"><span class="ca">-${formatBags1(o.missingUnits)} ${escapeHtml(unitLbl)} (+${o.excessPct}%)</span></td><td class="dr"><span class="cd">-$${o.lossUsdStore.toLocaleString('en-US')}</span></td></tr>`
+                const labelCell = isSingleStoreManagerView
+                  ? `<span style="font-weight:800;color:#0F172A;">${escapeHtml(itemLabel)}</span>${modeHint}`
+                  : `${escapeHtml(o.storeName)} · <span style="font-weight:700;color:#374151;">${escapeHtml(itemLabel)}</span>${modeHint}`
+                return `<tr class="r-anm"><td class="dlb">${labelCell}</td><td class="dc">${formatBags1(o.expectedUnits)} / ${formatBags1(o.actualUnits)}</td><td class="dr"><span class="ca">-${formatBags1(o.missingUnits)} ${escapeHtml(unitLbl)} (+${o.excessPct}%)</span></td><td class="dr"><span class="cd">-$${o.lossUsdStore.toLocaleString('en-US')}</span></td></tr>`
               })
               .join('')}</tbody>
           </table>${
             hiddenOtherCount > 0
               ? `<div style="background:#FFFBEB;padding:6px 12px;font-size:11px;color:#92400E;border-top:1px solid #FDE68A;">+${hiddenOtherCount} ${
                   isEn
-                    ? `${hiddenOtherCount === 1 ? 'more item' : 'more items'} in the Variance AvT panel.`
-                    : `${hiddenOtherCount === 1 ? 'producto adicional' : 'productos adicionales'} en el panel de Varianza AvT.`
+                    ? `${hiddenOtherCount === 1 ? 'more item' : 'more items'} in the Theoretical vs. Physical report.`
+                    : `${hiddenOtherCount === 1 ? 'producto adicional' : 'productos adicionales'} en el Reporte Teórico vs. Físico.`
                 }</div>`
               : ''
           }
         </div>`
 
-  const shortageHeading = isSingleSupervisorView
-    ? isEn
-      ? '🔴 Stores with Meat Shortage (Day by Day)'
-      : '🔴 Sucursales donde Faltó Carne (Día por Día)'
-    : isEn
-      ? '🔴 Stores with Meat Shortage (by Supervisor & Day)'
-      : '🔴 Sucursales donde Faltó Carne (por Supervisor y Día)'
+  // Resumen superior adaptado a la audiencia (sin repetir 1/0/0 en correos de 1 sola sucursal)
+  let topSummaryHtml = ''
+  if (isSingleStoreManagerView && activeSummaries.length === 1) {
+    const st = activeSummaries[0]
+    const stState = classifyStoreWeeklyState(st)
+    if (stState === 'shortage') {
+      const mBags = Math.abs(st.cumulativeFridgeBalanceBags || 0)
+      const mUsd = Math.round(Math.abs(st.cumulativeFridgeBalanceDollarStore || 0))
+      const extraNote =
+        filteredOtherShortages.length > 0
+          ? ` · +${filteredOtherShortages.length} ${filteredOtherShortages.length === 1 ? 'otra fuga >= $150' : 'otras fugas >= $150'}`
+          : ''
+      topSummaryHtml = `<div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:12px 14px;margin-bottom:12px;">
+        <table width="100%" cellpadding="0" cellspacing="0"><tr>
+          <td>
+            <div style="font-size:10px;font-weight:800;color:#991B1B;text-transform:uppercase;letter-spacing:0.4px;">Resultado Semanal · ${escapeHtml(displayIngredient)}</div>
+            <div style="font-size:12px;color:#7F1D1D;margin-top:3px;">TOAST: <strong>${formatBags1(st.toastSoldSpanBags)}</strong> vs. Usado: <strong>${formatBags1(st.fridgeUsedBags)} ${bagsWord}</strong> (${st.spanDays}d)${extraNote}</div>
+          </td>
+          <td style="text-align:right;white-space:nowrap;">
+            <div style="font-size:20px;font-weight:900;color:#DC2626;">-$${mUsd.toLocaleString('en-US')}</div>
+            <div style="font-size:11px;font-weight:800;color:#B91C1C;">-${formatBags1(mBags)} ${bagsWord}</div>
+          </td>
+        </tr></table>
+      </div>`
+    } else if (stState === 'uncounted') {
+      topSummaryHtml = `<div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:12px 14px;margin-bottom:12px;font-size:13px;color:#92400E;">
+        <strong>⚠️ Conteo incompleto esta semana en ${escapeHtml(displayIngredient)}:</strong> ${st.hasNegativeCountAnomaly ? 'se detectó error de conteo físico (consumo negativo).' : 'faltaron capturas diarias después del cierre.'}
+      </div>`
+    } else {
+      const otherWarn =
+        filteredOtherShortages.length > 0
+          ? `<div style="font-size:12px;color:#92400E;font-weight:700;margin-top:5px;">⚠️ Sin embargo, se detectaron ${filteredOtherShortages.length} ${filteredOtherShortages.length === 1 ? 'otra fuga fuerte' : 'otras fugas fuertes'} (&gt;= $150) abajo.</div>`
+          : ''
+      topSummaryHtml = `<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:12px 14px;margin-bottom:12px;">
+        <div style="font-size:14px;font-weight:900;color:#065F46;">✅ ${escapeHtml(scopedStoreName || cleanSummaryName(st))} en regla en ${escapeHtml(displayIngredient)}</div>
+        <div style="font-size:12px;color:#047857;margin-top:3px;">TOAST: <strong>${formatBags1(st.toastSoldSpanBags)}</strong> vs. Usado: <strong>${formatBags1(st.fridgeUsedBags)} ${bagsWord}</strong> (${st.spanDays}d) — ¡gracias por cuidar las porciones y el conteo post-cierre!</div>
+        ${otherWarn}
+      </div>`
+    }
+  } else {
+    topSummaryHtml = `<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:8px 0;margin:0 -8px 12px -8px;">
+      <tr>
+        <td width="34%" style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:11px 10px;text-align:center;">
+          <div style="font-size:10px;font-weight:800;color:#991B1B;text-transform:uppercase;">${isEn ? 'Short' : 'Con Faltante'}</div>
+          <div style="font-size:21px;font-weight:900;color:#DC2626;margin-top:2px;">${shortageStores.length}</div>
+          <div style="font-size:11px;font-weight:700;color:#B91C1C;">-${formatBags1(totalMissingBags)} ${bagsWord} (-$${totalShortageUsd.toLocaleString('en-US')})</div>
+        </td>
+        <td width="33%" style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:11px 10px;text-align:center;">
+          <div style="font-size:10px;font-weight:800;color:#065F46;text-transform:uppercase;">${isEn ? 'On Track' : 'En Regla'}</div>
+          <div style="font-size:21px;font-weight:900;color:#059669;margin-top:2px;">${okStores.length}</div>
+          <div style="font-size:11px;font-weight:700;color:#047857;">${isEn ? 'Within ±¾ bag' : 'Dentro de ±¾ bolsa'}</div>
+        </td>
+        <td width="33%" style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:11px 10px;text-align:center;">
+          <div style="font-size:10px;font-weight:800;color:#92400E;text-transform:uppercase;">${isEn ? 'Uncounted' : 'Sin Contar'}</div>
+          <div style="font-size:21px;font-weight:900;color:#D97706;margin-top:2px;">${uncountedStores.length}</div>
+          <div style="font-size:11px;font-weight:700;color:#B45309;">${
+            uncountedStores[0] ? escapeHtml(cleanSummaryName(uncountedStores[0])) : isEn ? 'None' : 'Ninguna'
+          }</div>
+        </td>
+      </tr>
+    </table>`
+  }
+
+  // Bloque único de disciplina operativa: Respeto a las Porciones de los Videos en Basecamp + Conteo Post-Cierre
+  const basecampVideosUrl = buildBasecampPortionVideosUrl(baseUrl)
+  const operationalRuleBoxHtml = `<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-left:4px solid #DA291C;border-radius:8px;padding:10px 13px;margin-bottom:14px;font-size:12px;color:#1E293B;line-height:1.5;">
+    <div style="margin-bottom:5px;">${
+      isEn
+        ? `🎬 <strong>Mandatory Respect for Official Portions:</strong> Shortages almost always come from over-scooping on the line. Staff must strictly follow the portions exactly as shown in the <strong>4 official portioning videos</strong> published in our Basecamp system (case <em>“${escapeHtml(BASECAMP_PORTION_VIDEOS_CASE_TITLE)}”</em> · <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="color:#B91C1C;font-weight:800;text-decoration:underline;">Watch videos in Basecamp →</a>), serving every scoop <strong>level (never heaped)</strong> on both AM &amp; PM shifts.`
+        : `🎬 <strong>Respeto obligatorio a las porciones oficiales:</strong> Casi todo faltante viene de servir cucharas copeteadas en línea. Es obligatorio respetar el porcionado exactamente como se muestra en los <strong>4 videos oficiales</strong> publicados en nuestro sistema Basecamp (caso <em>«${escapeHtml(BASECAMP_PORTION_VIDEOS_CASE_TITLE)}»</em> · <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="color:#B91C1C;font-weight:800;text-decoration:underline;">Ver videos en Basecamp →</a>), sirviendo cada cuchara <strong>al ras (sin copetear)</strong> en turnos AM y PM.`
+    }</div>
+    <div>${
+      isEn
+        ? '🕛 <strong>Post-Closing Count:</strong> Enter daily <strong>Leftovers</strong> strictly <strong>AFTER CLOSING</strong> once sales are closed (stability margin: <strong>±¾ bag</strong>).'
+        : '🕛 <strong>Conteo después del cierre:</strong> Capturar <strong>Sobrantes</strong> de Orden Diaria estrictamente <strong>DESPUÉS DEL CIERRE</strong> (margen de estabilidad: <strong>±¾ bolsa</strong>).'
+    }</div>
+  </div>`
+
+  // Mini tarjeta oficial de los 4 videos de porcionado en Basecamp (bilingüe ES / EN — sin mencionar pesado ni báscula)
+  const portionsReferenceHtml = `<div style="margin-top:14px;border:1px solid #CBD5E1;border-radius:10px;overflow:hidden;">
+    <div style="background:#F8FAFC;padding:8px 12px;border-bottom:1px solid #E2E8F0;font-size:11px;font-weight:900;color:#0F172A;text-transform:uppercase;letter-spacing:0.3px;">
+      ${
+        isEn
+          ? '🎬 Official Portioning Videos in Basecamp — Level Scoops (All Locations)'
+          : '🎬 Porciones Oficiales de los 4 Videos en Basecamp — Cuchara al Ras'
+      }
+    </div>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:#FFFFFF;">
+      <tr>
+        <td width="25%" style="padding:9px 7px;text-align:center;border-right:1px solid #F1F5F9;">
+          <div style="font-size:10px;font-weight:800;color:#B91C1C;text-transform:uppercase;">Video 1</div>
+          <div style="font-size:13px;font-weight:900;color:#0F172A;margin-top:2px;">${isEn ? '1.5 oz Scoop' : 'Cuchara 1.5 oz'}</div>
+          <div style="font-size:10px;color:#475569;margin-top:1px;">${isEn ? 'Tacos, Mulitas &amp; Sopes (level)' : 'Tacos, Mulitas y Sopes (al ras)'}</div>
+        </td>
+        <td width="25%" style="padding:9px 7px;text-align:center;border-right:1px solid #F1F5F9;">
+          <div style="font-size:10px;font-weight:800;color:#B91C1C;text-transform:uppercase;">Video 2</div>
+          <div style="font-size:13px;font-weight:900;color:#0F172A;margin-top:2px;">${isEn ? '6 oz Scoop' : 'Cuchara 6 oz'}</div>
+          <div style="font-size:10px;color:#475569;margin-top:1px;">${isEn ? 'Burritos, Tortas, Q., Plates (Meat Only: 2×)' : 'Burritos, Tortas, Q., Platos (Meat Only: 2×)'}</div>
+        </td>
+        <td width="25%" style="padding:9px 7px;text-align:center;border-right:1px solid #F1F5F9;">
+          <div style="font-size:10px;font-weight:800;color:#B91C1C;text-transform:uppercase;">Video 3</div>
+          <div style="font-size:13px;font-weight:900;color:#0F172A;margin-top:2px;">${isEn ? '4 oz Scoop' : 'Cuchara 4 oz'}</div>
+          <div style="font-size:10px;color:#475569;margin-top:1px;">${isEn ? 'Refried Beans (½ on Tortas/Sopes)' : 'Frijol Molido (½ en Tortas/Sopes)'}</div>
+        </td>
+        <td width="25%" style="padding:9px 7px;text-align:center;">
+          <div style="font-size:10px;font-weight:800;color:#B91C1C;text-transform:uppercase;">Video 4</div>
+          <div style="font-size:13px;font-weight:900;color:#0F172A;margin-top:2px;">${isEn ? '6 oz Scoop' : 'Cuchara 6 oz'}</div>
+          <div style="font-size:10px;color:#475569;margin-top:1px;">${isEn ? 'Rice (Burritos, Plates &amp; Side)' : 'Arroz (Burritos, Platos y Side)'}</div>
+        </td>
+      </tr>
+    </table>
+    <div style="background:#F8FAFC;padding:7px 12px;border-top:1px solid #E2E8F0;font-size:11px;color:#475569;line-height:1.45;text-align:center;">
+      ${
+        isEn
+          ? `Review the 4 official portioning videos with both AM &amp; PM kitchen teams: <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="color:#B91C1C;font-weight:800;text-decoration:underline;">Open Basecamp Case →</a>`
+          : `Repasar los 4 videos oficiales de porcionado con el equipo de cocina AM y PM: <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="color:#B91C1C;font-weight:800;text-decoration:underline;">Abrir caso en Basecamp →</a>`
+      }
+    </div>
+  </div>`
+
+  const shortageHeading = isSingleStoreManagerView
+    ? shortageStores.length > 0
+      ? `📅 Detalle Día por Día — ${escapeHtml(displayIngredient)}`
+      : ''
+    : isSingleSupervisorView
+      ? isEn
+        ? '🔴 Stores with Shortage (Day by Day)'
+        : '🔴 Sucursales con Faltante (Día por Día)'
+      : isEn
+        ? '🔴 Chain Summary — Stores with Shortage (by Supervisor)'
+        : '🔴 Resumen de Cadena — Sucursales con Faltante (por Supervisor)'
+
+  const showOkBlock = okStores.length > 0 && !isSingleStoreManagerView
 
   const html = `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><style>
-.dt{border-collapse:collapse;background:#fff}.dt th{background:#f9fafb;font-size:10px;font-weight:800;text-transform:uppercase;color:#6b7280;border-bottom:1px solid #e5e7eb;padding:6px 8px}.dt td{font-size:12px;padding:6px 8px;border-bottom:1px solid #f3f4f6}.tl,.dl,.dlb{text-align:left}.tc,.dc,.dtc{text-align:center}.tr,.dr{text-align:right}.dl{color:#374151;font-weight:600}.dlb{color:#111827;font-weight:800}.dc{color:#4b5563}.r-def{background:#fef2f2}.r-anm{background:#fffbeb}.rt{background:#f8fafc}.rt td{border-top:2px solid #e5e7eb;border-bottom:0}.dtl{text-align:left;font-size:11px!important;font-weight:900;color:#111827}.dtc{font-weight:800;color:#374151}.dn{font-size:10px;color:#92400e;font-weight:700}.cd{color:#dc2626;font-weight:900}.cw{color:#b45309;font-weight:700}.ca{color:#b45309;font-weight:800}.co{color:#059669;font-weight:700}.cm{color:#9ca3af}
-</style></head><body style="margin:0;padding:12px;background:#F3F4F6;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;">
-    <table width="640" align="center" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #E5E7EB;">
+.dt{border-collapse:collapse;background:#fff}.dt th{background:#f8fafc;font-size:10px;font-weight:800;text-transform:uppercase;color:#64748b;border-bottom:1px solid #e2e8f0;padding:6px 8px}.dt td{font-size:12px;padding:6px 8px;border-bottom:1px solid #f1f5f9}.tl,.dl,.dlb{text-align:left}.tc,.dc,.dtc{text-align:center}.tr,.dr{text-align:right}.dl{color:#334155;font-weight:600}.dlb{color:#0f172a;font-weight:800}.dc{color:#475569}.r-def{background:#fef2f2}.r-anm{background:#fffbeb}.rt{background:#f8fafc}.rt td{border-top:2px solid #cbd5e1;border-bottom:0}.dtl{text-align:left;font-size:11px!important;font-weight:900;color:#0f172a}.dtc{font-weight:800;color:#334155}.dn{font-size:10px;color:#92400e;font-weight:700}.cd{color:#dc2626;font-weight:900}.cw{color:#b45309;font-weight:700}.ca{color:#b45309;font-weight:800}.co{color:#059669;font-weight:700}.cm{color:#94a3b8}
+</style></head><body style="margin:0;padding:12px;background:#F1F5F9;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;">
+    <table width="640" align="center" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;border-top:4px solid #DA291C;">
       <tr>
-        <td style="background:#111827;color:#FFFFFF;padding:20px 22px;">
-          <div style="font-size:11px;font-weight:800;color:#93C5FD;text-transform:uppercase;letter-spacing:0.7px;">${escapeHtml(headerKicker)}</div>
-          <div style="font-size:21px;font-weight:900;margin-top:4px;">${
-            isEn ? `📦 ${escapeHtml(displayIngredient)} Leftovers` : `📦 Sobrantes de ${escapeHtml(displayIngredient)}`
+        <td style="background:#F8FAFC;color:#0F172A;padding:18px 22px;border-bottom:1px solid #E2E8F0;">
+          <div style="font-size:11px;font-weight:800;color:#B91C1C;text-transform:uppercase;letter-spacing:0.7px;">${escapeHtml(headerKicker)}</div>
+          <div style="font-size:20px;font-weight:900;color:#0F172A;margin-top:4px;">${
+            isEn ? `${escapeHtml(displayIngredient)} — Leftovers &amp; Portion Control` : `${escapeHtml(displayIngredient)} — Sobrantes y Control de Porciones`
           }</div>
-          <div style="font-size:13px;color:#D1D5DB;margin-top:4px;">${escapeHtml(headerSubtitle)}</div>
+          <div style="font-size:12.5px;color:#475569;margin-top:4px;">${escapeHtml(headerSubtitle)}</div>
         </td>
       </tr>
       <tr>
         <td style="padding:18px 20px;">
-          <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:8px 0;margin:0 -8px 14px -8px;">
-            <tr>
-              <td width="34%" style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:12px 10px;text-align:center;">
-                <div style="font-size:10px;font-weight:800;color:#991B1B;text-transform:uppercase;">${isEn ? 'Short' : 'Con Faltante'}</div>
-                <div style="font-size:22px;font-weight:900;color:#DC2626;margin-top:2px;">${shortageStores.length}</div>
-                <div style="font-size:11px;font-weight:700;color:#B91C1C;">-${formatBags1(totalMissingBags)} ${bagsWord} (-$${totalShortageUsd.toLocaleString('en-US')})</div>
-              </td>
-              <td width="33%" style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:12px 10px;text-align:center;">
-                <div style="font-size:10px;font-weight:800;color:#065F46;text-transform:uppercase;">${isEn ? 'On Track' : 'En Regla'}</div>
-                <div style="font-size:22px;font-weight:900;color:#059669;margin-top:2px;">${okStores.length}</div>
-                <div style="font-size:11px;font-weight:700;color:#047857;">${isEn ? 'No loss' : 'Sin pérdida'}</div>
-              </td>
-              <td width="33%" style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:12px 10px;text-align:center;">
-                <div style="font-size:10px;font-weight:800;color:#92400E;text-transform:uppercase;">${isEn ? 'Uncounted' : 'Sin Contar'}</div>
-                <div style="font-size:22px;font-weight:900;color:#D97706;margin-top:2px;">${uncountedStores.length}</div>
-                <div style="font-size:11px;font-weight:700;color:#B45309;">${
-                  uncountedStores[0] ? escapeHtml(cleanSummaryName(uncountedStores[0])) : isEn ? 'None' : 'Ninguna'
-                }</div>
-              </td>
-            </tr>
-          </table>
+          ${topSummaryHtml}
+          ${operationalRuleBoxHtml}
 
-          <div style="background:#FEF2F2;border:2px solid #F87171;border-radius:10px;padding:11px 14px;margin-bottom:12px;font-size:12px;color:#7F1D1D;line-height:1.45;">
-            ${
-              isEn
-                ? '📡 <strong>ACTIVE DAILY MONITORING IN PROGRESS:</strong> Every store is now being audited <strong>day by day</strong> (Toast POS recipes vs. real post-closing physical leftovers) under a strict <strong>±1.0%</strong> control margin. Stores with excess meat consumption receive mandatory daily alerts requiring scale calibration within <strong>24 hours</strong>, with full visibility to Store Managers, Regional Supervisors, and Executive Leadership.'
-                : '📡 <strong>MONITOREO DIARIO ACTIVO EN TODAS LAS SUCURSALES:</strong> Se está realizando auditoría <strong>día a día</strong> de consumo teórico POS vs. sobrante físico real en las 15 sucursales (margen de control activo <strong>±1.0%</strong>). Toda sucursal con exceso de carne recibe alerta diaria obligatoria con plazo de <strong>24 horas</strong> para calibración física en báscula, con seguimiento directo de Gerencia de Sucursal, Supervisión Regional y Dirección.'
-            }
-          </div>
-
-          <div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:10px;padding:9px 12px;margin-bottom:16px;font-size:12px;color:#1E3A8A;line-height:1.4;">
-            ${
-              isEn
-                ? '🕛 <strong>Rule:</strong> Daily <strong>Leftovers</strong> counts must be entered strictly <strong>AFTER CLOSING</strong>. Rows highlighted in <span style="background:#FEF2F2;color:#DC2626;font-weight:800;padding:1px 4px;border-radius:4px;">red</span> show the exact day the shortage occurred.'
-                : '🕛 <strong>Regla:</strong> El conteo de <strong>Sobrantes</strong> debe capturarse estrictamente <strong>DESPUÉS DEL CIERRE</strong>. Las filas en <span style="background:#FEF2F2;color:#DC2626;font-weight:800;padding:1px 4px;border-radius:4px;">rojo</span> muestran el día exacto del faltante.'
-            }
-          </div>
-
-          <div style="font-size:14px;font-weight:900;color:#111827;margin-bottom:10px;">${escapeHtml(shortageHeading)}</div>
+          ${shortageHeading ? `<div style="font-size:13.5px;font-weight:900;color:#0F172A;margin-bottom:8px;">${shortageHeading}</div>` : ''}
           ${shortageSectionsHtml}
 
           ${otherMajorShortagesHtml}
@@ -772,9 +922,9 @@ export function buildSobrantesExecutiveEmailHtml(params: {
           ${uncountedSectionHtml}
 
           ${
-            okStores.length > 0
-              ? `<div style="margin-top:16px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px;padding:12px 14px;">
-                  <div style="font-size:13px;font-weight:900;color:#065F46;margin-bottom:8px;">${
+            showOkBlock
+              ? `<div style="margin-top:14px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:11px 14px;">
+                  <div style="font-size:12.5px;font-weight:900;color:#065F46;margin-bottom:7px;">${
                     isEn
                       ? `✅ Stores on Track (${okStores.length} ${storeWordFor(okStores.length)} with no weekly loss)`
                       : `✅ Sucursales en Regla (${okStores.length} ${storeWordFor(okStores.length)} sin pérdida semanal)`
@@ -785,15 +935,20 @@ export function buildSobrantesExecutiveEmailHtml(params: {
               : ''
           }
 
-          <div style="text-align:center;margin:20px 0 4px 0;">
-            <a href="${escapeHtml(linkUrl)}" target="_blank" style="display:inline-block;background:#111827;color:#FFFFFF;font-size:14px;font-weight:800;text-decoration:none;padding:12px 24px;border-radius:10px;">
-              ${isEn ? 'View Day-by-Day Details in System ➔' : 'Ver Detalle Día por Día en el Sistema ➔'}
+          ${portionsReferenceHtml}
+
+          <div style="text-align:center;margin:18px 0 4px 0;">
+            <a href="${escapeHtml(linkUrl)}" target="_blank" style="display:inline-block;background:#DA291C;color:#FFFFFF;font-size:13px;font-weight:800;text-decoration:none;padding:11px 20px;border-radius:9px;margin:4px;">
+              ${isEn ? 'Open Theoretical vs. Physical Report ➔' : 'Abrir Reporte Teórico vs. Físico ➔'}
+            </a>
+            <a href="${escapeHtml(basecampVideosUrl)}" target="_blank" style="display:inline-block;background:#FFFFFF;color:#0F172A;border:1px solid #CBD5E1;font-size:13px;font-weight:800;text-decoration:none;padding:10px 18px;border-radius:9px;margin:4px;">
+              ${isEn ? '🎬 Watch Portion Videos (Basecamp)' : '🎬 Ver Videos de Porcionado (Basecamp)'}
             </a>
           </div>
         </td>
       </tr>
       <tr>
-        <td style="background:#F9FAFB;padding:12px 20px;font-size:11px;color:#6B7280;text-align:center;border-top:1px solid #E5E7EB;">
+        <td style="background:#F8FAFC;padding:11px 20px;font-size:11px;color:#64748B;text-align:center;border-top:1px solid #E2E8F0;">
           ${
             isEn
               ? `Tacos Gavilan · Monitoring System · Automatic Monday 10:00 AM dispatch (Mon–Sun week) · ${escapeHtml(recipientEmail)}`
@@ -981,7 +1136,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
   const dispatches: SupervisorWeeklyDispatchItem[] = []
   const newlySentScopes: string[] = []
 
-  // 1. Correos individuales por Supervisor (si hay exceso en su zona: CC Managers involucrados + Roberto + Gonzalo; BCC Carlos; jamás Raquel, Erick Velazquez ni Eliseo)
+  // 1. Correos individuales por Supervisor (solo sus 3–4 tiendas; sin duplicar Managers en CC porque cada Manager recibe su propio correo individual; siempre CC Roberto + Gonzalo, BCC Carlos; jamás Raquel, Erick Velazquez ni Eliseo)
   for (const [supId, grp] of orderedSupervisors) {
     const scopeKey = `sup:${supId}`
     const lang = resolveSobrantesEmailLang(grp.email)
@@ -998,17 +1153,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
       otherMajorShortages: params.otherMajorShortages,
     })
 
-    const hasZoneExcess = built.involvedExcessStoreIds.length > 0
-    const zoneInvolvedManagerEmails: string[] = []
-    if (hasZoneExcess) {
-      for (const sid of built.involvedExcessStoreIds) {
-        const rec = storeMgrRecipientsMap.get(sid)
-        if (rec?.toEmails?.length) zoneInvolvedManagerEmails.push(...rec.toEmails)
-      }
-    }
-    const cc = hasZoneExcess
-      ? dedupeCc([...zoneInvolvedManagerEmails, ...EXCESS_LEADERSHIP_CC], [grp.email])
-      : dedupeCc([...EXCESS_LEADERSHIP_CC], [grp.email])
+    const cc = dedupeCc([...EXCESS_LEADERSHIP_CC], [grp.email])
     const bcc = dedupeCc([CARLOS_EXEC_EMAIL], [grp.email, ...cc])
 
     if (!forceResend && alreadySent.has(scopeKey)) {
@@ -1103,7 +1248,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
     }
   }
 
-  // 2. Resumen Ejecutivo Consolidado de las 15 sucursales (To: Carlos; si hay exceso: CC Managers y Supervisores involucrados + Roberto + Gonzalo; jamás Raquel, Erick Velazquez ni Eliseo)
+  // 2. Resumen Ejecutivo Consolidado de las 15 sucursales (exclusivo Dirección: To Carlos, siempre CC Roberto + Gonzalo; sin copiar Managers para mantener aislamiento por tienda y cero correos repetidos)
   {
     const scopeKey = 'exec:all'
     const execTo = CARLOS_EXEC_EMAIL
@@ -1116,18 +1261,7 @@ export async function sendWeeklySobrantesFullDistribution(params: {
       lang: 'es',
       otherMajorShortages: params.otherMajorShortages,
     })
-    const hasChainExcess = built.involvedExcessStoreIds.length > 0
-    const chainInvolvedEmails: string[] = []
-    if (hasChainExcess) {
-      for (const sid of built.involvedExcessStoreIds) {
-        const rec = storeMgrRecipientsMap.get(sid)
-        if (rec?.toEmails?.length) chainInvolvedEmails.push(...rec.toEmails)
-        if (rec?.supervisorEmail) chainInvolvedEmails.push(rec.supervisorEmail)
-      }
-    }
-    const execCc = hasChainExcess
-      ? dedupeCc([...chainInvolvedEmails, ...EXCESS_LEADERSHIP_CC], [execTo])
-      : dedupeCc([...EXCESS_LEADERSHIP_CC], [execTo])
+    const execCc = dedupeCc([...EXCESS_LEADERSHIP_CC], [execTo])
 
     if (!forceResend && alreadySent.has(scopeKey)) {
       dispatches.push({
