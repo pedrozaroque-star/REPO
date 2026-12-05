@@ -7,7 +7,7 @@
  * @businessRules
  *   - **Cero Excusas — Política Progresiva de Strikes (Ventana Móvil de 180 Días por `employee_key`)**:
  *     1. `offense_number = 1` (`strike_1_warning`): **1ª Amonestación Escrita Obligatoria + Re-calibración Presencial en Báscula**
- *        (peso real cocido calibrado por proteína vía `getProteinScoopSpec`: cuchara `1.5 fl oz` = `1.0–1.4 oz` taco / cuchara `6 fl oz` = `4.2–5.1 oz` burrito).
+ *        (peso real cocido calibrado por proteína vía `getProteinScoopSpec`: cuchara `1.5 fl oz` = `1.0–1.3 oz` taco / cuchara `6 fl oz` = `3.8–4.7 oz` burrito).
  *     2. `offense_number = 2` (`strike_2_final_suspension`): **2ª Reincidencia: Acta Administrativa Final + Suspensión sin Goce
  *        (Advertencia Previa a Baja)**. Escala de inmediato a Supervisor Regional + Directiva Food Cost (`FOOD_COST_LEADERSHIP_CC`: Roberto y Gonzalo; jamás Raquel, Erick Velazquez ni Eliseo).
  *     3. `offense_number >= 3` (`strike_3_expulsion`): **3ª Reincidencia: EXPULSIÓN / BAJA DEFINITIVA OBLIGATORIA POR REINCIDENCIA**
@@ -29,6 +29,7 @@
  * @notes
  *   - Respeta rigurosamente `dryRun: boolean` (cero correos reales ni notificaciones de campana durante pruebas).
  *   - Reutiliza `FOOD_COST_LEADERSHIP_CC` (`lib/inventory/food-cost-email-policy.ts`: Roberto y Gonzalo; jamás Raquel, Erick Velazquez ni Eliseo) y `validateEmployeeViolationEmail` / `escapeHtmlSafe` (`lib/break-violations-policy.ts`).
+ *   - [2026-12-04] Hereda automáticamente los nuevos pesos y tolerancias de las 5 carnes recalibradas desde `lib/inventory/scoop-weights.ts` (`1.0–1.3 oz` / `3.8–4.7 oz`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'

@@ -5,8 +5,8 @@
  *   los pesos y rendimientos canónicos por bolsa de Bodega.
  * @businessRules
  *   - Si el ticket identifica varias carnes base (ej. `Half Pastor` en `Burrito Asada`), CADA proteína
- *     resuelve su propia porción calibrada de cuchara dividida equitativamente (`Asada 4.4/2 = 2.2 oz` +
- *     `Pastor 5.1/2 = 2.55 oz`); si no hay evidencia, la receta base no cambia.
+ *     resuelve su propia porción calibrada de cuchara dividida equitativamente (`Asada 3.8/2 = 1.9 oz` +
+ *     `Pastor 4.5/2 = 2.25 oz`); si no hay evidencia, la receta base no cambia.
  *   - Extra/Doble Carne genérica (`Double Meat`, `Extra Carne`) agrega una porción calibrada de la(s)
  *     proteína(s) base (`+spec.tacoOz` en tacos/sopes/mulitas, `+spec.burritoOz` en platillos mayores).
  *   - Extra/Doble de una proteína específica (`Extra Pastor`, `Doble Asada`, `Extra Carne Pastor`) conserva
@@ -33,6 +33,9 @@
  *     * `getDynamicMeatModifierSpec` ahora acepta `proteinKey?: string | null` para devolver pesos exactos por proteína.
  *     * Corregidos `Side Order Carne`, `Carne Dorada` (`spec.tacoOz + spec.doradaDeltaOz`) y cruces de proteínas
  *       en `Half Meat`, `Extra <Proteína>` y swaps para que cada proteína use su propio `tacoOz` / `burritoOz` / `meatOnlyOz`.
+ *   - [2026-12-04] Recalibración oficial de 5 carnes por nuevos cortes (`lib/inventory/scoop-weights.ts`):
+ *     rangos dinámicos de `getDynamicMeatModifierSpec` actualizados a `1.0–1.3 oz` (1.5 fl oz),
+ *     `3.0–3.9 oz` (3× Taco Plate) y `3.8–4.7 oz` (6 fl oz).
  */
 
 import {
@@ -129,10 +132,10 @@ export function getDynamicMeatModifierSpec(
       portionOz: plateExtraOz,
       portionLabelEs: resolvedProteinKey
         ? `+${plateExtraOz.toFixed(1)} oz cocidas (+${spec.tacoOz.toFixed(1)} oz × 3 tacos, cuchara ${spec.scoopStampSmall})`
-        : '+3.0–4.2 oz cocidas (3 × cuchara 1.5 fl oz según carne)',
+        : '+3.0–3.9 oz cocidas (3 × cuchara 1.5 fl oz según carne)',
       portionLabelEn: resolvedProteinKey
         ? `+${plateExtraOz.toFixed(1)} oz cooked (+${spec.tacoOz.toFixed(1)} oz × 3 tacos, ${spec.scoopStampSmall} scoop)`
-        : '+3.0–4.2 oz cooked (3 × 1.5 fl oz scoop by meat)',
+        : '+3.0–3.9 oz cooked (3 × 1.5 fl oz scoop by meat)',
       parentScopeEs: 'Taco Plate (hereda la carne de los 3 tacos capturados)',
       parentScopeEn: 'Taco Plate (inherits meat from the 3 rung-up tacos)',
     }
@@ -142,16 +145,17 @@ export function getDynamicMeatModifierSpec(
     cleanGuid === 'f7200b40-6106-4310-8028-6b182973dd9c' ||
     cleanGuid === '413eecd5-aa63-40b0-b9d5-f5aa7d9288f7' ||
     normName.includes('1.5 oz') ||
+    normName.includes('1.5 fl oz') ||
     /\b(taco|sope|mulita)\b/.test(normGroup)
   ) {
     return {
       portionOz: spec.tacoOz,
       portionLabelEs: resolvedProteinKey
         ? `+${spec.tacoOz.toFixed(1)} oz cocidas (cuchara ${spec.scoopStampSmall})`
-        : '+1.0–1.4 oz cocidas (cuchara 1.5 fl oz según carne)',
+        : '+1.0–1.3 oz cocidas (cuchara 1.5 fl oz según carne)',
       portionLabelEn: resolvedProteinKey
         ? `+${spec.tacoOz.toFixed(1)} oz cooked (${spec.scoopStampSmall} scoop)`
-        : '+1.0–1.4 oz cooked (1.5 fl oz scoop by meat)',
+        : '+1.0–1.3 oz cooked (1.5 fl oz scoop by meat)',
       parentScopeEs: 'Taco / Sope / Mulita (hereda la carne capturada en el platillo)',
       parentScopeEn: 'Taco / Sope / Mulita (inherits meat rung up on the dish)',
     }
@@ -161,10 +165,10 @@ export function getDynamicMeatModifierSpec(
     portionOz: spec.burritoOz,
     portionLabelEs: resolvedProteinKey
       ? `+${spec.burritoOz.toFixed(1)} oz cocidas (cuchara ${spec.scoopStampLarge})`
-      : '+4.2–5.1 oz cocidas (cuchara 6 fl oz según carne)',
+      : '+3.8–4.7 oz cocidas (cuchara 6 fl oz según carne)',
     portionLabelEn: resolvedProteinKey
       ? `+${spec.burritoOz.toFixed(1)} oz cooked (${spec.scoopStampLarge} scoop)`
-      : '+4.2–5.1 oz cooked (6 fl oz scoop by meat)',
+      : '+3.8–4.7 oz cooked (6 fl oz scoop by meat)',
     parentScopeEs: 'Plato / Super Nachos / Burrito / Torta / Quesadilla (hereda la carne del platillo)',
     parentScopeEn: 'Plato / Super Nachos / Burrito / Torta / Quesadilla (inherits dish meat)',
   }

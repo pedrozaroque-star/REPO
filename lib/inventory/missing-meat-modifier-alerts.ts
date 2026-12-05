@@ -221,7 +221,7 @@ function formatLaTimeAmPm(dateObj: Date): { shift: ShiftCode; label: string } {
   }
 }
 
-function inferProvisionalAsadaOz(itemName: string, qty: number): number {
+export function inferProvisionalAsadaOz(itemName: string, qty: number): number {
   const lbMatch = String(itemName || '').match(/\b(\d+)\s*lb\s*meat\b/i)
   const unitOz = lbMatch ? parseInt(lbMatch[1], 10) * 16 : getProteinScoopSpec('asada').burritoOz
   return Math.round(unitOz * qty * 10) / 10

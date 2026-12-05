@@ -12,9 +12,9 @@
  *     Asada 51.88%, Pollo 66.25%, Pastor 60.0%, Cabeza 100.0%, Lengua 90.0%,
  *     Carnitas 70.0%, Buche 71.67%, Chorizo 55.0%.
  *   - Porciones y modificadores de carne calibrados por proteína en báscula digital:
- *     * Cuchara 1.5 fl oz (tacos/sopes/mulitas): 1.0–1.4 oz según proteína (`spec.tacoOz`).
- *     * Cuchara 6 fl oz (burritos/tortas/quesadillas/platos/nachos/Side Order Carne): 4.2–5.1 oz (`spec.burritoOz`).
- *     * Meat Only Burrito / Super Burrito: 2 × cuchara 6 fl oz (`spec.meatOnlyOz` = 8.4–10.2 oz).
+ *     * Cuchara 1.5 fl oz (tacos/sopes/mulitas): 1.0–1.3 oz según proteína (`spec.tacoOz`).
+ *     * Cuchara 6 fl oz (burritos/tortas/quesadillas/platos/nachos/Side Order Carne): 3.8–4.7 oz (`spec.burritoOz`).
+ *     * Meat Only Burrito / Super Burrito: 2 × cuchara 6 fl oz (`spec.meatOnlyOz` = 7.6–9.4 oz).
  *     * Extra/Doble Carne: +`spec.tacoOz` en tacos/sopes/mulitas; +`spec.burritoOz` en platillos mayores
  *       (cuando es `Extra <Proteína>`, usa el peso calibrado de LA PROTEÍNA EXTRA).
  *     * Mitad y Mitad (Half Meat): 50% del peso calibrado de cada proteína sin duplicar porción base.
@@ -194,6 +194,8 @@
  *     fallback `cogs_takeout` solo cuando la receta carece de `cogs_drive_thru`, eliminando fuga >= $356.20/día y doble conteo),
  *     integración completa de `254W Galones Vacios` + empaques oficiales de Party Trays (`party-tray-guidelines.ts`), y
  *     exposición de `coreHandledItemIds` + `step18ProcessedKeys` para integración exacta sin drops ni doble conteo con Stage B.
+ *   - [2026-12-04] Recalibración oficial de 5 carnes por nuevos cortes heredada automáticamente de `CALIBRATED_PROTEIN_SPECS`
+ *     (`1.0–1.3 oz` en `1.5 fl oz`, `3.8–4.7 oz` en `6 fl oz`, `7.6–9.4 oz` en `Meat Only`; Side Order Carne fallback Asada `3.8 oz`).
  */
 
 import {
@@ -894,7 +896,7 @@ export function calculateDailyOrderConsumption(
       // Recetas específicas: antes estos productos caían en ramas genéricas que
       // omitían ingredientes. Papelito ya fue contabilizado en piezas arriba.
       // Meat Only Burrito y Meat Only Super Burrito se procesan en la rama 6 (BURRITOS)
-      // con 12 oz base (+6 oz Extra, soporte Half 50/50) y sin arroz/frijol.
+      // con spec.meatOnlyOz base (+spec.burritoOz Extra, soporte Half 50/50) y sin arroz/frijol.
       if (/huevos?/.test(normName) ||
         /^(?:sope queso|torta queso|torta salchicha|(?:super )?quesadilla jamon|plato jamon)$/.test(normName) ||
         ((/vegetar|veggie|vegie/.test(normName) || isVegetarianModifier) && /^(?:super\s+)?(?:taco|burrito|torta)\b/.test(normName))) {
@@ -1568,7 +1570,7 @@ export function calculateDailyOrderConsumption(
         continue
       }
 
-      // 14. SIDE ORDER CARNE (1 cuchara 6 fl oz calibrada por proteína; Milanesa = 3 piezas; sin especificar = Carne Asada 4.4 oz)
+      // 14. SIDE ORDER CARNE (1 cuchara 6 fl oz calibrada por proteína; Milanesa = 3 piezas; sin especificar = Carne Asada 3.8 oz)
       if (/side\s*(?:order\s*)?carne/.test(normName)) {
         const nonGrillKind = detectNonGrillSideProteinKind(combinedSelectionLabel)
         if (nonGrillKind === 'milanesa') {

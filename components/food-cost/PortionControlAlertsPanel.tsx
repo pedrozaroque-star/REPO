@@ -19,6 +19,7 @@
  *   Props `{ storeId, startDate, endDate }` → `GET / POST / PATCH /api/food-cost/portion-alerts` → UI reactiva.
  *
  * @notes
+ *   - [2026-12-04] Derivación dinámica 100% desde `CALIBRATED_PROTEIN_SPECS` para `benchmark_pill` (Carne Asada `1.0 oz / 3.8 oz`) y `MEAT_BAG_LBS_MAP` tras la recalibración de nuevos cortes de 5 carnes.
  *   - [2026-12-02] Reemplazado `<input type="date">` nativo del modal de corte 5:00 PM por `UsDateInput` (`MM/DD/YYYY`).
  *   - [2026-12-01] Calibración real en báscula digital por proteína (`getProteinScoopSpec`): eliminados `1.5`, `6.0`, `* 4` y umbrales fijos `1.55 / 6.15` en favor de `spec.tacoOz + spec.tacoToleranceOz` y `spec.burritoOz + spec.burritoToleranceOz`.
  *   - 100% libre de imports de servidor (`nodemailer` / `supabaseAdmin`) para mantener limpio el bundle cliente de Next.js.
@@ -52,7 +53,7 @@ import {
   validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
-import { getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
+import { CALIBRATED_PROTEIN_SPECS, getProteinScoopSpec } from '@/lib/inventory/scoop-weights'
 import UsDateInput from '@/components/ui/UsDateInput'
 
 export interface PortionControlAlertsPanelProps {
@@ -205,14 +206,14 @@ const ROLE_OPTIONS: ReadonlyArray<DisciplinaryEmployeeRole> = [
 ]
 
 const MEAT_BAG_LBS_MAP: Record<string, number> = {
-  asada: 10,
-  pastor: 5,
-  pollo: 5,
-  cabeza: 2.5,
-  lengua: 2.5,
-  chorizo: 0.5,
-  carnitas: 0.375,
-  buche: 0.375,
+  asada: CALIBRATED_PROTEIN_SPECS.asada.bagWeightLbs,
+  pastor: CALIBRATED_PROTEIN_SPECS.pastor.bagWeightLbs,
+  pollo: CALIBRATED_PROTEIN_SPECS.pollo.bagWeightLbs,
+  cabeza: CALIBRATED_PROTEIN_SPECS.cabeza.bagWeightLbs,
+  lengua: CALIBRATED_PROTEIN_SPECS.lengua.bagWeightLbs,
+  chorizo: CALIBRATED_PROTEIN_SPECS.chorizo.bagWeightLbs,
+  carnitas: CALIBRATED_PROTEIN_SPECS.carnitas.bagWeightLbs,
+  buche: CALIBRATED_PROTEIN_SPECS.buche.bagWeightLbs,
 }
 
 const CANONICAL_STORES: ReadonlyArray<{ id: number; name: string }> = sortStoresAlphabetically(
@@ -839,7 +840,13 @@ export default function PortionControlAlertsPanel({
                 {t('portion_alerts.title')}
               </h2>
               <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300">
-                {t('portion_alerts.benchmark_pill')}
+                {t('portion_alerts.benchmark_pill', {
+                  bagLbs: CALIBRATED_PROTEIN_SPECS.asada.bagWeightLbs,
+                  tacoOz: CALIBRATED_PROTEIN_SPECS.asada.tacoOz.toFixed(1),
+                  burritoOz: CALIBRATED_PROTEIN_SPECS.asada.burritoOz.toFixed(1),
+                  smallStamp: CALIBRATED_PROTEIN_SPECS.asada.scoopStampSmall.replace(' fl oz', ''),
+                  largeStamp: CALIBRATED_PROTEIN_SPECS.asada.scoopStampLarge,
+                })}
               </span>
             </div>
             <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mt-0.5">

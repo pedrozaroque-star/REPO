@@ -7,8 +7,8 @@
  *
  * @businessRules
  * - **8 Familias Oficiales del Menú Real de Tacos Gavilan (`DishFamilyKey`) — Pesos calibrados por proteína (`lib/inventory/scoop-weights.ts`)**:
- *   1. `'tacos'` — Tacos regulares (`cuchara 1.5 fl oz` = `1.0–1.4 oz` según carne), Carne Dorada (`+0.3 oz`), Doble Carne (`2× tacoOz`) y sub-tacos de *Taco Plate* (`3` tacos por plato).
- *   2. `'burritos'` — *Burrito* regular y *Super Burrito* (`cuchara 6 fl oz` = `4.2–5.1 oz` según carne), *Meat Only Burrito* / *Meat Only Super Burrito* (`2 × burritoOz` = `8.4–10.2 oz`), *Double Meat* y *Burrito Huevos con Carne*.
+ *   1. `'tacos'` — Tacos regulares (`cuchara 1.5 fl oz` = `1.0–1.3 oz` según carne), Carne Dorada (`+0.3 oz`), Doble Carne (`2× tacoOz`) y sub-tacos de *Taco Plate* (`3` tacos por plato).
+ *   2. `'burritos'` — *Burrito* regular y *Super Burrito* (`cuchara 6 fl oz` = `3.8–4.7 oz` según carne), *Meat Only Burrito* / *Meat Only Super Burrito* (`2 × burritoOz` = `7.6–9.4 oz`), *Double Meat* y *Burrito Huevos con Carne*.
  *   3. `'quesadillas'` — *Quesadilla* regular y *Super Quesadilla* (`1 × cuchara 6 fl oz`, `2×` Doble Carne, `0.5×` Mitad Carne).
  *   4. `'mulitas'` — *Mulita* regular y *Super Mulita* (`1 × cuchara 1.5 fl oz`, `2×` Doble Carne).
  *   5. `'sopes'` — *Sope* (`1 × cuchara 1.5 fl oz`, `2×` Doble Carne).
@@ -31,6 +31,8 @@
  *   y limpiando anotaciones operativas `(In Store)` al evaluar modificadores de *Taco Plate*.
  * - [2026-12-01] Calibrado con `getProteinScoopSpec` (`lib/inventory/scoop-weights.ts`): `resolveTacoPlateProteinPortion`,
  *   `resolveExactUnitsServedForLine` (divide entre `spec.tacoOz` en vez de `/ 1.5`) y `buildBagCookingReconciliation` (divide entre `spec.tacoOz` y `spec.burritoOz`).
+ * - [2026-12-04] Actualizados los rangos consolidados de 8 carnes en `DISH_FAMILY_METADATA` y JSDoc tras recalibración de 5 carnes
+ *   (`1.0–1.3 oz` en `1.5 fl oz`, `3.8–4.7 oz` en `6 fl oz`, `7.6–9.4 oz` en `Meat Only`).
  */
 
 import type { ActiveProteinKey } from './meat-allocation'
@@ -71,50 +73,50 @@ export const DISH_FAMILY_METADATA: Record<DishFamilyKey, DishFamilyCatalogMeta> 
     familyKey: 'tacos',
     labelEs: 'Tacos y Taco Plates',
     labelEn: 'Tacos & Taco Plates',
-    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.4 oz según carne; +0.3 oz Carne Dorada; 2× Doble Carne; Taco Plate = 3 tacos)',
-    standardRuleEn: '1.5 fl oz scoop (1.0–1.4 oz by meat; +0.3 oz Crispy Meat; 2× Double Meat; Taco Plate = 3 tacos)',
+    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.3 oz según carne; +0.3 oz Carne Dorada; 2× Doble Carne; Taco Plate = 3 tacos)',
+    standardRuleEn: '1.5 fl oz scoop (1.0–1.3 oz by meat; +0.3 oz Crispy Meat; 2× Double Meat; Taco Plate = 3 tacos)',
   },
   burritos: {
     familyKey: 'burritos',
     labelEs: 'Burritos (Regular, Super, Meat Only y Huevos)',
     labelEn: 'Burritos (Regular, Super, Meat Only & Eggs)',
-    standardRuleEs: 'Cuchara 6 fl oz Regular/Super (4.2–5.1 oz según carne; 2× Meat Only / Doble Carne)',
-    standardRuleEn: '6 fl oz scoop Regular/Super (4.2–5.1 oz by meat; 2× Meat Only / Double Meat)',
+    standardRuleEs: 'Cuchara 6 fl oz Regular/Super (3.8–4.7 oz según carne; 2× Meat Only / Doble Carne)',
+    standardRuleEn: '6 fl oz scoop Regular/Super (3.8–4.7 oz by meat; 2× Meat Only / Double Meat)',
   },
   quesadillas: {
     familyKey: 'quesadillas',
     labelEs: 'Quesadillas (Regular y Super Quesadilla)',
     labelEn: 'Quesadillas (Regular & Super Quesadilla)',
-    standardRuleEs: 'Cuchara 6 fl oz (4.2–5.1 oz según carne; 2× Doble Carne, 0.5× Mitad Carne)',
-    standardRuleEn: '6 fl oz scoop (4.2–5.1 oz by meat; 2× Double Meat, 0.5× Half Meat)',
+    standardRuleEs: 'Cuchara 6 fl oz (3.8–4.7 oz según carne; 2× Doble Carne, 0.5× Mitad Carne)',
+    standardRuleEn: '6 fl oz scoop (3.8–4.7 oz by meat; 2× Double Meat, 0.5× Half Meat)',
   },
   mulitas: {
     familyKey: 'mulitas',
     labelEs: 'Mulitas (Regular y Super Mulita)',
     labelEn: 'Mulitas (Regular & Super Mulita)',
-    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.4 oz según carne; 2× Doble Carne)',
-    standardRuleEn: '1.5 fl oz scoop (1.0–1.4 oz by meat; 2× Double Meat)',
+    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.3 oz según carne; 2× Doble Carne)',
+    standardRuleEn: '1.5 fl oz scoop (1.0–1.3 oz by meat; 2× Double Meat)',
   },
   sopes: {
     familyKey: 'sopes',
     labelEs: 'Sopes',
     labelEn: 'Sopes',
-    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.4 oz según carne; 2× Doble Carne)',
-    standardRuleEn: '1.5 fl oz scoop (1.0–1.4 oz by meat; 2× Double Meat)',
+    standardRuleEs: 'Cuchara 1.5 fl oz (1.0–1.3 oz según carne; 2× Doble Carne)',
+    standardRuleEn: '1.5 fl oz scoop (1.0–1.3 oz by meat; 2× Double Meat)',
   },
   tortas: {
     familyKey: 'tortas',
     labelEs: 'Tortas (Regular y Huevos con Carne)',
     labelEn: 'Tortas (Regular & Eggs with Meat)',
-    standardRuleEs: 'Cuchara 6 fl oz (4.2–5.1 oz según carne; 2× Doble Carne)',
-    standardRuleEn: '6 fl oz scoop (4.2–5.1 oz by meat; 2× Double Meat)',
+    standardRuleEs: 'Cuchara 6 fl oz (3.8–4.7 oz según carne; 2× Doble Carne)',
+    standardRuleEn: '6 fl oz scoop (3.8–4.7 oz by meat; 2× Double Meat)',
   },
   plates_nachos_sides: {
     familyKey: 'plates_nachos_sides',
     labelEs: 'Platos, Super Nachos, Huevos y Side Order Carne',
     labelEn: 'Plates, Super Nachos, Eggs & Side Order Meat',
-    standardRuleEs: 'Cuchara 6 fl oz Plato / Super Nachos / Side Order Carne (4.2–5.1 oz según carne)',
-    standardRuleEn: '6 fl oz scoop Plate / Super Nachos / Side Order Meat (4.2–5.1 oz by meat)',
+    standardRuleEs: 'Cuchara 6 fl oz Plato / Super Nachos / Side Order Carne (3.8–4.7 oz según carne)',
+    standardRuleEn: '6 fl oz scoop Plate / Super Nachos / Side Order Meat (3.8–4.7 oz by meat)',
   },
   party_trays_lbs: {
     familyKey: 'party_trays_lbs',
@@ -325,7 +327,7 @@ export function isTacoPlateMenuItem(rawItemName?: string | null): boolean {
 
 /**
  * Resuelve cuántos sub-tacos individuales y cuántas onzas cocidas de `proteinKey` contiene un *Taco Plate*
- * por cada orden vendida (`3` sub-tacos × `1.5 oz` = `4.5 oz` totales por plato).
+ * por cada orden vendida (`3` sub-tacos × `spec.tacoOz` = `3.0–3.9 oz` totales por plato según proteína).
  *
  * Respeta elecciones sin proteína activa (`Taco Vegetariano`, `Taco Tripa`) como slots reales del plato
  * para jamás sobre-asignar carne a las demás proteínas del mismo plato.

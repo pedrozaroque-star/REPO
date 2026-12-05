@@ -10,11 +10,11 @@
  *     `6 fl oz` para burritos/tortas/quesadillas/platos/nachos/arroz, `4 fl oz` para frijol molido).
  *   * El peso real cocido en onzas (`oz`) varía por densidad física de cada proteína y acompañamiento (calibración en vivo
  *     verificada en báscula digital):
- *     - Carne Asada (`009W`, 10 lb): `1.0 oz` taco / `4.4 oz` burrito / `8.8 oz` Meat Only / `51.88%` yield
- *     - Pollo (`015W`, 5 lb): `1.1 oz` taco / `4.4 oz` burrito / `8.8 oz` Meat Only / `66.25%` yield
- *     - Pastor (`010W`, 5 lb): `1.1 oz` taco / `5.1 oz` burrito / `10.2 oz` Meat Only / `60.0%` yield
- *     - Cabeza (`011W`, 2.5 lb): `1.4 oz` taco / `4.8 oz` burrito / `9.6 oz` Meat Only / `100.0%` yield
- *     - Lengua (`012W`, 2.5 lb): `1.4 oz` taco / `4.9 oz` burrito / `9.8 oz` Meat Only / `90.0%` yield
+ *     - Carne Asada (`009W`, 10 lb): `1.0 oz` taco / `3.8 oz` burrito / `7.6 oz` Meat Only / `51.88%` yield
+ *     - Pollo (`015W`, 5 lb): `1.0 oz` taco / `4.0 oz` burrito / `8.0 oz` Meat Only / `66.25%` yield
+ *     - Pastor (`010W`, 5 lb): `1.1 oz` taco / `4.5 oz` burrito / `9.0 oz` Meat Only / `60.0%` yield
+ *     - Cabeza (`011W`, 2.5 lb): `1.3 oz` taco / `4.7 oz` burrito / `9.4 oz` Meat Only / `100.0%` yield
+ *     - Lengua (`012W`, 2.5 lb): `1.2 oz` taco / `4.4 oz` burrito / `8.8 oz` Meat Only / `90.0%` yield
  *     - Carnitas (`320W`, 0.375 lb / 6 oz): `1.0 oz` taco / `4.2 oz` burrito / `8.4 oz` Meat Only / `70.0%` yield
  *     - Buche (`319W`, 0.375 lb / 6 oz): `1.1 oz` taco / `4.3 oz` burrito / `8.6 oz` Meat Only / `71.67%` yield
  *     - Chorizo (`321W`, 0.5 lb / 8 oz): `1.1 oz` taco / `4.4 oz` burrito / `8.8 oz` Meat Only / `55.0%` yield
@@ -23,7 +23,7 @@
  *     - Frijol Molido (`022W`, cuchara `4 fl oz`): `5.0 oz` completa (Burritos, Platos, Taco Plate) / `2.5 oz` media (Tortas y Sopes) /
  *       `10.0 oz` (`2` cucharas) + `6.0 oz` queso en `Burrito Beans & Cheese` / `10.0 oz` (`2` cucharas) + `4.6 oz` arroz en `Burrito Bean & Rice`.
  * - **Prohibido usar atajo `× 4`**:
- *   * La relación real `burritoOz / tacoOz` varía por proteína (`3.43×` en Cabeza hasta `4.64×` en Pastor).
+ *   * La relación real `burritoOz / tacoOz` varía por proteína (`3.62×` en Cabeza hasta `4.20×` en Carnitas).
  *     Todas las métricas de porción promedio, exceso y rendimiento por bolsa DEBEN derivarse independientemente
  *     de `spec.tacoOz` y `spec.burritoOz`.
  * - **Excepciones fijas (NO basadas en cuchara)**:
@@ -39,6 +39,11 @@
  * @notes
  * - [2026-12-01] Creado como fuente canónica tras calibración real en báscula digital de las 8 carnes, Arroz y Frijol Molido.
  *   Todas las divisiones están protegidas contra `0`, `NaN` e `Infinity`.
+ * - [2026-12-04] Recalibración oficial por nuevos cortes de carne en 5 proteínas principales (Asada `1.0/3.8/7.6`,
+ *   Pollo `1.0/4.0/8.0`, Pastor `1.1/4.5/9.0`, Cabeza `1.3/4.7/9.4`, Lengua `1.2/4.4/8.8`) con sus tolerancias
+ *   actualizadas; rendimientos (`yieldPct`), Carnitas, Buche, Chorizo, Arroz y Frijol Molido sin cambios.
+ *   Nuevos rangos consolidados de 8 carnes: `1.5 fl oz` = `1.0–1.3 oz`, `3× Taco Plate` = `3.0–3.9 oz`,
+ *   `6 fl oz` = `3.8–4.7 oz`, `Meat Only (2×6 fl oz)` = `7.6–9.4 oz`.
  */
 
 export type CalibratedProteinKey =
@@ -79,11 +84,11 @@ export const CALIBRATED_PROTEIN_SPECS: Record<CalibratedProteinKey, ProteinScoop
     scoopStampSmall: '1.5 fl oz',
     scoopStampLarge: '6 fl oz',
     tacoOz: 1.0,
-    burritoOz: 4.4,
-    meatOnlyOz: 8.8,
+    burritoOz: 3.8,
+    meatOnlyOz: 7.6,
     doradaDeltaOz: 0.3,
     tacoToleranceOz: 0.05,
-    burritoToleranceOz: 0.22,
+    burritoToleranceOz: 0.19,
     yieldPct: 51.88,
     bagWeightLbs: 10,
   },
@@ -95,12 +100,12 @@ export const CALIBRATED_PROTEIN_SPECS: Record<CalibratedProteinKey, ProteinScoop
     displayNameEn: 'Chicken',
     scoopStampSmall: '1.5 fl oz',
     scoopStampLarge: '6 fl oz',
-    tacoOz: 1.1,
-    burritoOz: 4.4,
-    meatOnlyOz: 8.8,
+    tacoOz: 1.0,
+    burritoOz: 4.0,
+    meatOnlyOz: 8.0,
     doradaDeltaOz: 0.3,
-    tacoToleranceOz: 0.06,
-    burritoToleranceOz: 0.22,
+    tacoToleranceOz: 0.05,
+    burritoToleranceOz: 0.2,
     yieldPct: 66.25,
     bagWeightLbs: 5,
   },
@@ -113,11 +118,11 @@ export const CALIBRATED_PROTEIN_SPECS: Record<CalibratedProteinKey, ProteinScoop
     scoopStampSmall: '1.5 fl oz',
     scoopStampLarge: '6 fl oz',
     tacoOz: 1.1,
-    burritoOz: 5.1,
-    meatOnlyOz: 10.2,
+    burritoOz: 4.5,
+    meatOnlyOz: 9.0,
     doradaDeltaOz: 0.3,
     tacoToleranceOz: 0.06,
-    burritoToleranceOz: 0.25,
+    burritoToleranceOz: 0.23,
     yieldPct: 60.0,
     bagWeightLbs: 5,
   },
@@ -129,9 +134,9 @@ export const CALIBRATED_PROTEIN_SPECS: Record<CalibratedProteinKey, ProteinScoop
     displayNameEn: 'Cabeza',
     scoopStampSmall: '1.5 fl oz',
     scoopStampLarge: '6 fl oz',
-    tacoOz: 1.4,
-    burritoOz: 4.8,
-    meatOnlyOz: 9.6,
+    tacoOz: 1.3,
+    burritoOz: 4.7,
+    meatOnlyOz: 9.4,
     doradaDeltaOz: 0.3,
     tacoToleranceOz: 0.07,
     burritoToleranceOz: 0.24,
@@ -146,12 +151,12 @@ export const CALIBRATED_PROTEIN_SPECS: Record<CalibratedProteinKey, ProteinScoop
     displayNameEn: 'Lengua',
     scoopStampSmall: '1.5 fl oz',
     scoopStampLarge: '6 fl oz',
-    tacoOz: 1.4,
-    burritoOz: 4.9,
-    meatOnlyOz: 9.8,
+    tacoOz: 1.2,
+    burritoOz: 4.4,
+    meatOnlyOz: 8.8,
     doradaDeltaOz: 0.3,
-    tacoToleranceOz: 0.07,
-    burritoToleranceOz: 0.25,
+    tacoToleranceOz: 0.06,
+    burritoToleranceOz: 0.22,
     yieldPct: 90.0,
     bagWeightLbs: 2.5,
   },

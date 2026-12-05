@@ -1058,7 +1058,9 @@ export function RecipeModal({ isOpen, onClose, item, onSaveSuccess }: RecipeModa
                                             ? `3×${scoopSpec.scoopStampSmall}`
                                             : Math.abs(portionOz - scoopSpec.tacoOz) < 0.05
                                                 ? scoopSpec.scoopStampSmall
-                                                : scoopSpec.scoopStampLarge
+                                                : Math.abs(portionOz - scoopSpec.meatOnlyOz) < 0.05
+                                                    ? `2×${scoopSpec.scoopStampLarge}`
+                                                    : scoopSpec.scoopStampLarge
                                     const cost = inv ? calculateIngredientCost(portionOz, 'oz', inv, 'cooked') : 0
                                     const validPrice = Number.isFinite(itemPrice) && itemPrice > 0 ? itemPrice : 0
                                     const fcPct = validPrice > 0 && cost > 0 ? (cost / validPrice) * 100 : null

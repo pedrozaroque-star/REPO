@@ -189,8 +189,8 @@ export const JOB_ROLES_CERTIFICATION_CATALOG: JobRoleCertificationSpec[] = [
         dayTarget: 2,
         labelEs: '3. Tacos y Platos',
         labelEn: '3. Tacos & Plates',
-        shortDescEs: 'Tacos (2 tortillas maíz + cuchara 1.5 fl oz = 1.0–1.4 oz carne), Taco Plate, Platos de Carne y Desayunos.',
-        shortDescEn: 'Tacos (2 corn tortillas + 1.5 fl oz scoop = 1.0–1.4 oz meat), Taco Plate, Meat Plates, and Breakfast plates.',
+        shortDescEs: 'Tacos (2 tortillas maíz + cuchara 1.5 fl oz = 1.0–1.3 oz carne), Taco Plate, Platos de Carne y Desayunos.',
+        shortDescEn: 'Tacos (2 corn tortillas + 1.5 fl oz scoop = 1.0–1.3 oz meat), Taco Plate, Meat Plates, and Breakfast plates.',
       },
       {
         stationKey: 'TORTAS/QUESADILLAS',
