@@ -96,7 +96,7 @@
  *     2) Las pestañas ocultas (`document.visibilityState === 'hidden'`) omiten refrescos Realtime redundantes (`scheduleRealtimePrepRefresh`) y recargan al volver visibles; las pestañas secundarias visibles muestran `<DuplicateTabBanner />` (0px en 1 pestaña) sin bloquear jamás el toque manual "LLAMAR ORDEN".
  *   - FEEDBACK VISUAL OCUPADO/YA LLAMADA + INSUMOS ANTI-SCROLL ACCIDENTAL (2026-12-01):
  *     1) Al presionar una orden, el botón entra en estado **OCUPADO** naranja/ámbar (`3.5s` bloqueado contra doble toque) con `aria-busy="true"` y spinner, y después queda permanentemente distinguido en **azul `✓ Llamada · Repetir`** (con badge `✓` y tinte azul en la tarjeta en las 15 sucursales) para que el cocinero sepa de un vistazo qué órdenes ya presionó.
- *     2) En la pestaña `INSUMOS` (`ALIMENTOS` y `DESECHABLES`), `bindPrepForgivingTap` usa `shouldTriggerScrollSafeTap` (sin disparar jamás en `onPointerCancel`, validando `<= 14px` de movimiento, `<= 3px` de cambio en `scrollTop` y `>= 280ms` tras inercia de scroll) para erradicar peticiones falsas a Cocina Trasera al deslizar con el dedo.
+ *     2) En la pestaña `INSUMOS` (`ALIMENTOS` y `DESECHABLES`), `bindPrepForgivingTap` elimina el disparo en `onPointerUp`/`onPointerCancel`, añade `data-no-touch-booster="true"` y valida mediante rastreo a nivel de contenedor (`handleSuppliesContainerTouchStart/Move/Cancel` + `shouldTriggerScrollSafeTap`: `<= 7px` total, `<= 6px` vertical, `<= 1px` cambio en `scrollTop`, `>= 450ms` tras scroll, latch irreversible `didScroll` y bloqueo multi-toque); además `ENVIAR A BODEGA` usa `onClick` nativo (jamás `onPointerDown` 0ms).
  *   - MOTOR UNIFICADO FULLSCREEN TABLETA (2026-12-01):
  *     Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) y `onClick` nativo + `data-no-touch-booster="true"` en el botón `TABLETA` (eliminando `bindInstantTap`/`onPointerDown` que perdía *transient user activation* en Chrome Android y caía en CSS falso). Prioriza `document.documentElement.requestFullscreen({ navigationUI: 'hide' })`, distingue `isNativeFullscreen` real vs Modo Tableta y ofrece autorreparación en el siguiente toque confiable + pill de recuperación `Pantalla Completa`.
  *   - VENTANA DE 30 MIN + DISMISS SILENCIOSO DE ÓRDENES FANTASMA (2026-12-02, Slauson #147):
@@ -114,7 +114,14 @@ import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import { 
     Loader2, ChevronLeft, ChevronRight, Flame, BarChart3, SlidersHorizontal, UtensilsCrossed
 } from 'lucide-react'
-import { getAdaptiveProximityRadiusPx, shouldTriggerScrollSafeTap } from '@/lib/kitchen-touch'
+import {
+    getAdaptiveProximityRadiusPx,
+    SCROLL_SAFE_MAX_DELTA_Y_PX,
+    SCROLL_SAFE_MAX_MOVE_PX,
+    SCROLL_SAFE_MAX_SCROLL_DRIFT_PX,
+    SCROLL_SAFE_MOMENTUM_COOLDOWN_MS,
+    shouldTriggerScrollSafeTap
+} from '@/lib/kitchen-touch'
 import PreparadorTopRail from '@/components/preparador/PreparadorTopRail'
 import PreparadorManagerSheet from '@/components/preparador/PreparadorManagerSheet'
 import PreparadorGrillPanel, { type GrillMeatEditRequest } from '@/components/preparador/PreparadorGrillPanel'
@@ -274,6 +281,31 @@ export default function PreparadorPage() {
     const suppliesScrollContainerRef = useRef<HTMLDivElement | null>(null)
     const lastSuppliesScrollAtRef = useRef<number>(0)
     const lastSuppliesPointerScrolledRef = useRef<boolean>(false)
+    const suppliesGestureRef = useRef<{
+        startX: number
+        startY: number
+        lastX: number
+        lastY: number
+        maxDist: number
+        maxDeltaY: number
+        startScrollTop: number
+        startedAt: number
+        didScroll: boolean
+        isMultiTouch: boolean
+        wasCancelled: boolean
+    }>({
+        startX: 0,
+        startY: 0,
+        lastX: 0,
+        lastY: 0,
+        maxDist: 0,
+        maxDeltaY: 0,
+        startScrollTop: 0,
+        startedAt: 0,
+        didScroll: false,
+        isMultiTouch: false,
+        wasCancelled: false
+    })
     const lastOrdersScrollAtRef = useRef<number>(0)
     const pendingToastSyncRef = useRef<boolean>(false)
     const pendingToastSyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1816,83 +1848,152 @@ export default function PreparadorPage() {
         }
     })
 
-    // Toque 100% protegido contra scroll accidental para tarjetas de Alimentos/Desechables en INSUMOS:
-    // - Jamás dispara en `onPointerCancel` (que Android/Chrome emite al iniciar scroll vertical).
-    // - Verifica distancia <= 14px, desplazamiento vertical <= 12px, cambio real de `scrollTop` <= 3px
-    //   y enfriamiento de 280ms tras inercia de scroll (`shouldTriggerScrollSafeTap`).
+    // Rastreador estricto a nivel de CONTENEDOR para el scroll de INSUMOS (cubre botones, huecos, topes y arrastres largos).
+    // Una vez que `didScroll` se activa durante un gesto (arrastre > 7px, deltaY > 6px, scrollTop > 1px, inercia < 450ms o multi-toque),
+    // ese gesto queda permanentemente bloqueado y JAMÁS selecciona ningún producto al levantar el dedo.
+    const handleSuppliesContainerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+        const now = Date.now()
+        const g = suppliesGestureRef.current
+        if (e.touches.length > 1) {
+            g.isMultiTouch = true
+            g.didScroll = true
+            lastSuppliesPointerScrolledRef.current = true
+            return
+        }
+        const pt = e.touches[0]
+        if (!pt) return
+        const scrollingMomentum = now - lastSuppliesScrollAtRef.current < SCROLL_SAFE_MOMENTUM_COOLDOWN_MS
+        g.startX = pt.clientX
+        g.startY = pt.clientY
+        g.lastX = pt.clientX
+        g.lastY = pt.clientY
+        g.maxDist = 0
+        g.maxDeltaY = 0
+        g.startScrollTop = suppliesScrollContainerRef.current?.scrollTop ?? 0
+        g.startedAt = now
+        g.didScroll = scrollingMomentum
+        g.isMultiTouch = false
+        g.wasCancelled = false
+        lastSuppliesPointerScrolledRef.current = scrollingMomentum
+    }
+
+    const handleSuppliesContainerTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+        const g = suppliesGestureRef.current
+        if (e.touches.length > 1) {
+            g.isMultiTouch = true
+            g.didScroll = true
+            lastSuppliesPointerScrolledRef.current = true
+            return
+        }
+        const pt = e.touches[0]
+        if (!pt) return
+        g.lastX = pt.clientX
+        g.lastY = pt.clientY
+        const dist = Math.hypot(pt.clientX - g.startX, pt.clientY - g.startY)
+        const dy = Math.abs(pt.clientY - g.startY)
+        const scrollDrift = Math.abs((suppliesScrollContainerRef.current?.scrollTop ?? 0) - g.startScrollTop)
+        if (dist > g.maxDist) g.maxDist = dist
+        if (dy > g.maxDeltaY) g.maxDeltaY = dy
+        if (
+            dist > SCROLL_SAFE_MAX_MOVE_PX ||
+            dy > SCROLL_SAFE_MAX_DELTA_Y_PX ||
+            scrollDrift > SCROLL_SAFE_MAX_SCROLL_DRIFT_PX
+        ) {
+            g.didScroll = true
+            lastSuppliesPointerScrolledRef.current = true
+        }
+    }
+
+    const handleSuppliesContainerTouchCancel = () => {
+        suppliesGestureRef.current.wasCancelled = true
+        suppliesGestureRef.current.didScroll = true
+        lastSuppliesPointerScrolledRef.current = true
+    }
+
+    const handleSuppliesContainerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+        // Los gestos táctiles ya los rastrea handleSuppliesContainerTouchStart (captura continua en todo el contenedor)
+        if (e.pointerType === 'touch') return
+        if (e.pointerType === 'mouse' && e.button !== 0) return
+        const now = Date.now()
+        const g = suppliesGestureRef.current
+        const scrollingMomentum = now - lastSuppliesScrollAtRef.current < SCROLL_SAFE_MOMENTUM_COOLDOWN_MS
+        g.startX = e.clientX
+        g.startY = e.clientY
+        g.lastX = e.clientX
+        g.lastY = e.clientY
+        g.maxDist = 0
+        g.maxDeltaY = 0
+        g.startScrollTop = suppliesScrollContainerRef.current?.scrollTop ?? 0
+        g.startedAt = now
+        g.didScroll = scrollingMomentum
+        g.isMultiTouch = false
+        g.wasCancelled = false
+        lastSuppliesPointerScrolledRef.current = scrollingMomentum
+    }
+
+    const handleSuppliesContainerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+        if (e.pointerType === 'touch' || e.buttons === 0) return
+        const g = suppliesGestureRef.current
+        g.lastX = e.clientX
+        g.lastY = e.clientY
+        const dist = Math.hypot(e.clientX - g.startX, e.clientY - g.startY)
+        const dy = Math.abs(e.clientY - g.startY)
+        const scrollDrift = Math.abs((suppliesScrollContainerRef.current?.scrollTop ?? 0) - g.startScrollTop)
+        if (dist > g.maxDist) g.maxDist = dist
+        if (dy > g.maxDeltaY) g.maxDeltaY = dy
+        if (
+            dist > SCROLL_SAFE_MAX_MOVE_PX ||
+            dy > SCROLL_SAFE_MAX_DELTA_Y_PX ||
+            scrollDrift > SCROLL_SAFE_MAX_SCROLL_DRIFT_PX
+        ) {
+            g.didScroll = true
+            lastSuppliesPointerScrolledRef.current = true
+        }
+    }
+
+    // Toque 100% blindado contra scroll accidental para tarjetas de Alimentos/Desechables en INSUMOS:
+    // - CERO disparo en `onPointerDown`, `onPointerUp` o `onPointerCancel` (evita falsos toques cuando Chrome descarta el click).
+    // - `data-no-touch-booster="true"` impide rescates sintéticos de TabletTouchBooster sobre botones en scroll.
+    // - ÚNICAMENTE acepta `onClick` nativo y además valida el latch estricto del contenedor (`<= 7px` total, `<= 6px` vertical,
+    //   `<= 1px` cambio en `scrollTop`, `>= 450ms` tras último scroll y cero multi-toque).
     const bindPrepForgivingTap = (key: string, action: () => void) => ({
         'data-ultra-tap': 'true' as const,
+        'data-no-touch-booster': 'true' as const,
         'data-tap-key': key,
-        onPointerDown: (e: React.PointerEvent) => {
-            if (e.pointerType === 'mouse' && e.button !== 0) return
-            lastSuppliesPointerScrolledRef.current = false
-            prepPointerStartsRef.current.set(e.pointerId, {
-                x: e.clientX,
-                y: e.clientY,
-                maxDist: 0,
-                maxDeltaY: 0,
-                startScrollTop: suppliesScrollContainerRef.current?.scrollTop ?? 0,
-                key,
-                at: Date.now(),
-                firedOnDown: false
-            })
-        },
-        onPointerMove: (e: React.PointerEvent) => {
-            const start = prepPointerStartsRef.current.get(e.pointerId)
-            if (!start || start.key !== key) return
-            const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y)
-            const dy = Math.abs(e.clientY - start.y)
-            if (dist > start.maxDist) start.maxDist = dist
-            if (dy > start.maxDeltaY) start.maxDeltaY = dy
-            if (dist > 14 || dy > 12) {
-                lastSuppliesPointerScrolledRef.current = true
-            }
-        },
-        onPointerUp: (e: React.PointerEvent) => {
-            if (e.pointerType === 'mouse' && e.button !== 0) return
-            const start = prepPointerStartsRef.current.get(e.pointerId)
-            prepPointerStartsRef.current.delete(e.pointerId)
-            if (!start || start.key !== key || start.firedOnDown) return
-            const now = Date.now()
-            const endDistPx = Math.hypot(e.clientX - start.x, e.clientY - start.y)
-            const deltaYPx = Math.max(start.maxDeltaY, Math.abs(e.clientY - start.y))
-            const scrollDriftPx = Math.abs((suppliesScrollContainerRef.current?.scrollTop ?? 0) - start.startScrollTop)
-            const allowed = shouldTriggerScrollSafeTap({
-                endDistPx,
-                maxDistPx: Math.max(start.maxDist, endDistPx),
-                deltaYPx,
-                scrollDriftPx,
-                elapsedMs: now - start.at,
-                msSinceLastScroll: now - lastSuppliesScrollAtRef.current,
-                wasCancelled: false
-            })
-            if (allowed) {
-                lastSuppliesPointerScrolledRef.current = false
-                triggerPrepDedupedAction(key, action, 1200)
-            } else {
-                lastSuppliesPointerScrolledRef.current = true
-            }
-        },
-        onPointerCancel: (e: React.PointerEvent) => {
-            // En listas con scroll vertical, pointercancel significa que el navegador tomó el dedo para deslizar.
-            // NUNCA agregar un producto ni llamar a cocina trasera en pointercancel.
-            prepPointerStartsRef.current.delete(e.pointerId)
-            lastSuppliesPointerScrolledRef.current = true
-        },
         onContextMenu: (e: React.MouseEvent) => {
             e.preventDefault()
         },
         onClick: (e: React.MouseEvent) => {
             if (e.detail === 0) {
+                playTabletTick()
                 triggerPrepDedupedAction(key, action, 320)
                 return
             }
             const now = Date.now()
-            if (lastSuppliesPointerScrolledRef.current || now - lastSuppliesScrollAtRef.current < 280) {
-                lastSuppliesPointerScrolledRef.current = false
+            const g = suppliesGestureRef.current
+            const hasActiveGesture = g.startedAt > 0
+            const endDistPx = hasActiveGesture ? Math.hypot(g.lastX - g.startX, g.lastY - g.startY) : 0
+            const scrollDriftPx = hasActiveGesture
+                ? Math.abs((suppliesScrollContainerRef.current?.scrollTop ?? 0) - g.startScrollTop)
+                : 0
+            const allowed = shouldTriggerScrollSafeTap({
+                endDistPx,
+                maxDistPx: hasActiveGesture ? Math.max(g.maxDist, endDistPx) : 0,
+                deltaYPx: hasActiveGesture ? g.maxDeltaY : 0,
+                scrollDriftPx,
+                elapsedMs: hasActiveGesture ? now - g.startedAt : 0,
+                msSinceLastScroll: now - lastSuppliesScrollAtRef.current,
+                wasCancelled: hasActiveGesture ? g.wasCancelled : false,
+                didScrollDuringGesture: lastSuppliesPointerScrolledRef.current || (hasActiveGesture ? g.didScroll : false),
+                isMultiTouch: hasActiveGesture ? g.isMultiTouch : false
+            })
+            if (!allowed) {
+                e.preventDefault()
+                e.stopPropagation()
                 return
             }
-            triggerPrepDedupedAction(key, action, 1200)
+            playTabletTick()
+            triggerPrepDedupedAction(key, action, 450)
         }
     })
 
@@ -3291,8 +3392,14 @@ export default function PreparadorPage() {
                     suppliesScrollContainerRef={suppliesScrollContainerRef}
                     onSuppliesScroll={() => {
                         lastSuppliesScrollAtRef.current = Date.now()
+                        suppliesGestureRef.current.didScroll = true
                         lastSuppliesPointerScrolledRef.current = true
                     }}
+                    onSuppliesTouchStart={handleSuppliesContainerTouchStart}
+                    onSuppliesTouchMove={handleSuppliesContainerTouchMove}
+                    onSuppliesTouchCancel={handleSuppliesContainerTouchCancel}
+                    onSuppliesPointerDown={handleSuppliesContainerPointerDown}
+                    onSuppliesPointerMove={handleSuppliesContainerPointerMove}
                     shouldUseScrollSafeOrderTouch={ordersHasOverflow || readyOrdersList.length >= 5}
                     parseOrderItemsSummary={parseOrderItemsSummary}
                     isDrinkItem={isDrinkItem}

@@ -140,6 +140,11 @@ export interface PreparadorOrdersAndSuppliesProps {
   ordersScrollContainerRef: React.RefObject<HTMLDivElement | null>
   suppliesScrollContainerRef: React.RefObject<HTMLDivElement | null>
   onSuppliesScroll: () => void
+  onSuppliesTouchStart?: (e: React.TouchEvent<HTMLDivElement>) => void
+  onSuppliesTouchMove?: (e: React.TouchEvent<HTMLDivElement>) => void
+  onSuppliesTouchCancel?: () => void
+  onSuppliesPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void
+  onSuppliesPointerMove?: (e: React.PointerEvent<HTMLDivElement>) => void
   shouldUseScrollSafeOrderTouch: boolean
   parseOrderItemsSummary: (raw: any) => ParsedLineItem[]
   isDrinkItem: (name: string) => boolean
@@ -181,6 +186,11 @@ export default function PreparadorOrdersAndSupplies({
   ordersScrollContainerRef,
   suppliesScrollContainerRef,
   onSuppliesScroll,
+  onSuppliesTouchStart,
+  onSuppliesTouchMove,
+  onSuppliesTouchCancel,
+  onSuppliesPointerDown,
+  onSuppliesPointerMove,
   shouldUseScrollSafeOrderTouch,
   parseOrderItemsSummary,
   isDrinkItem,
@@ -775,10 +785,16 @@ export default function PreparadorOrdersAndSupplies({
             </div>
           )}
 
-          {/* Grid de Insumos agrupados por estación (scroll vertical protegido contra toques accidentales) */}
+          {/* Grid de Insumos agrupados por estación (scroll vertical 100% blindado a nivel de contenedor) */}
           <div
             ref={suppliesScrollContainerRef}
             onScroll={onSuppliesScroll}
+            onTouchStart={onSuppliesTouchStart}
+            onTouchMove={onSuppliesTouchMove}
+            onTouchCancel={onSuppliesTouchCancel}
+            onPointerDown={onSuppliesPointerDown}
+            onPointerMove={onSuppliesPointerMove}
+            style={{ touchAction: 'pan-y' }}
             className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3 pl-4 py-2.5 space-y-3.5 pb-6"
           >
             {supplySubTab === 'alimentos' ? (
@@ -914,11 +930,17 @@ export default function PreparadorOrdersAndSupplies({
                 ))}
               </div>
 
+              {/* Botón ENVIAR A BODEGA usa exclusivamente onClick nativo + data-no-touch-booster (jamás onPointerDown 0ms) */}
               <button
                 type="button"
                 disabled={sending}
-                {...bindInstantTap('cart:send', onSendRequest)}
-                className="h-12 px-5 rounded-xl bg-[#C8371A] hover:bg-[#A82D15] border-b-[3px] border-[#7F1D1D] active:translate-y-[1px] text-white text-xs sm:text-sm font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 touch-manipulation"
+                data-no-touch-booster="true"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onSendRequest()
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                className="h-12 px-5 rounded-xl bg-[#C8371A] hover:bg-[#A82D15] border-b-[3px] border-[#7F1D1D] active:translate-y-[1px] text-white text-sm xl:text-base font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 touch-manipulation select-none"
               >
                 {sending ? (
                   <Loader2 className="w-4 h-4 animate-spin" />

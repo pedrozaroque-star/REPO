@@ -28,10 +28,10 @@ import type React from 'react'
 import { useCallback, useRef } from 'react'
 
 export const KITCHEN_TOUCH_DEDUPE_MS = 1200
-export const SCROLL_SAFE_MAX_MOVE_PX = 14
-export const SCROLL_SAFE_MAX_DELTA_Y_PX = 12
-export const SCROLL_SAFE_MAX_SCROLL_DRIFT_PX = 3
-export const SCROLL_SAFE_MOMENTUM_COOLDOWN_MS = 280
+export const SCROLL_SAFE_MAX_MOVE_PX = 7
+export const SCROLL_SAFE_MAX_DELTA_Y_PX = 6
+export const SCROLL_SAFE_MAX_SCROLL_DRIFT_PX = 1
+export const SCROLL_SAFE_MOMENTUM_COOLDOWN_MS = 450
 const MAX_TRACKED_KEYS = 80
 
 export interface ScrollSafeTapCheck {
@@ -41,22 +41,27 @@ export interface ScrollSafeTapCheck {
   maxDistPx: number
   /** Desplazamiento vertical absoluto desde el punto inicial (px) */
   deltaYPx: number
-  /** Cambio real de `scrollTop` del contenedor entre `pointerdown` y `pointerup` (px) */
+  /** Cambio real de `scrollTop` del contenedor entre inicio y fin del toque (px) */
   scrollDriftPx: number
   /** Duración total del toque (ms) */
   elapsedMs: number
   /** Milisegundos transcurridos desde el último evento `scroll` del contenedor */
   msSinceLastScroll: number
-  /** True si el evento fue `pointercancel` (el navegador tomó el gesto para scroll/sistema) */
+  /** True si el evento fue `pointercancel`/`touchcancel` (el navegador tomó el gesto para scroll/sistema) */
   wasCancelled?: boolean
+  /** True si en cualquier instante de este gesto el contenedor detectó arrastre/scroll (latch irreversible del gesto) */
+  didScrollDuringGesture?: boolean
+  /** True si hubo multi-toque (2+ dedos/palma sobre el contenedor) durante el gesto */
+  isMultiTouch?: boolean
 }
 
 /**
  * Evalúa de forma estricta si un gesto táctil dentro de una lista con scroll vertical
- * (ej. Insumos de Preparador hacia Cocina Trasera) fue un toque intencional y NO un scroll o frenado de inercia.
+ * (ej. Insumos de Preparador hacia Cocina Trasera) fue un toque estacionario intencional
+ * y NO un scroll, micro-deslizamiento en topes (scrollTop=0/max) o frenado de inercia.
  */
 export function shouldTriggerScrollSafeTap(check: ScrollSafeTapCheck): boolean {
-  if (check.wasCancelled) return false
+  if (check.wasCancelled || check.didScrollDuringGesture || check.isMultiTouch) return false
   if (!Number.isFinite(check.elapsedMs) || check.elapsedMs < 0 || check.elapsedMs > 4000) return false
   if (check.msSinceLastScroll < SCROLL_SAFE_MOMENTUM_COOLDOWN_MS) return false
   if (check.scrollDriftPx > SCROLL_SAFE_MAX_SCROLL_DRIFT_PX) return false
