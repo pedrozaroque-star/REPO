@@ -87,6 +87,7 @@ Cada vez que se cree, modifique, elimine o actualice una característica, lógic
 ### 📌 REGLA OBLIGATORIA: Nombre Oficial de la Marca y Moneda
 - El nombre oficial de la empresa y marca es estrictamente **Tacos Gavilan** (NUNCA "Tacos El Gavilan"). Todos los correos electrónicos, comunicaciones corporativas, títulos, documentación, prompts de IA y respuestas deben usar exclusivamente **Tacos Gavilan**.
 - Operamos exclusivamente en California, EE. UU.: **todos los precios son en dólares y centavos estadounidenses (`USD`)** (jamás usar `"pesos"` ni `"MXN"`). No vendemos pasteles de cumpleaños (como postre solo ofrecemos `Flan` y `Cheesecake` individuales).
+- **Tripa descontinuada permanentemente**: La **Tripa** ya NO existe en Tacos Gavilan (solo fueron pruebas breves históricas). Sus 13 ítems en `toast_menu_items` permanecen `active = false, recipe_na = true` (0 recetas) y `DPK COOKED TRIPAS` (SKU `04100010`) en `inventory_items` es solo registro histórico; NUNCA inferirla como proteína activa ni reportarla como receta faltante.
 
 ### 📌 REGLA OBLIGATORIA GLOBAL: Sucursales de Los Ángeles (#5, #6 y #7) — Clientes vs. Uso Interno (`lib/customer-store-names.ts`)
 - **Uso Interno Operativo / Administrativo** (`public.stores.name`, paneles gerenciales, inventarios, horarios, contabilidad): se mantienen los nombres cortos internos `#5 LA Broadway` (`Broadway`), `#6 LA Central` (`Central`) y `#7 Slauson`.

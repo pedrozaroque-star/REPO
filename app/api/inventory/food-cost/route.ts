@@ -15,6 +15,9 @@
  *     la porción de carne base -50% e inyectan +50% de la carne sustituta.
  *   - Precios históricos: usa `inventory_price_history` para obtener el precio vigente
  *     en la fecha del reporte ("La Máquina del Tiempo").
+ *   - Tripa está descontinuada permanentemente (solo pruebas breves históricas; sus 13 ítems en
+ *     `toast_menu_items` permanecen `active = false, recipe_na = true` con 0 recetas y jamás
+ *     deben marcarse como recetas faltantes ni proteína activa).
  *
  * @dataFlow
  *   Toast Orders API → getProductMix() → PMIX items
@@ -65,6 +68,9 @@
  *     4) Tope de `halfModsFound.length` contra `item.quantity`, fix `type: 'raw'` en proteínas sustitutas/extra sobre
  *        desayunos de Chorizo, y deducciones completas `"No ..."` (Aguacate, Arroz, Crema, Frijol, Cheese/Cotija/Amarillo,
  *        Mayo y Queso Fresco) en paridad 100% con el motor TVF.
+ *   - [2026-12-05] Documentado cierre permanente de Tripa: sus 13 ítems en `toast_menu_items`
+ *     quedan en `active = false, recipe_na = true` (0 recetas); solo fueron pruebas breves
+ *     históricas y nunca deben reportarse como recetas faltantes ni proteína activa.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { getProductMix } from '@/lib/toast-pmix'
