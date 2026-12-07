@@ -33,6 +33,9 @@
  * - Validación de destinatarios (`classifyRecipientEmail`): omite correos placeholder de POS (`@example.com`, `@toasttab.com`,
  *   `@tryotter.com`) y dominios con error tipográfico (`@gamail.com`, `@gnail.com`, etc.) evitando rebotes `mailer-daemon`
  *   y listándolos como alerta en el resumen del gerente (`stats.skipped_invalid`).
+ * - [2026-12-06] `refreshGoogleOAuthToken` verifica que el token cuente con el permiso `gmail.send` (`hasGmailSendScope`);
+ *   si un gerente tiene un token sin permiso de envío, `getTransporter` cae automáticamente al respaldo institucional `noreply@tacosgavilan.com`
+ *   con `replyTo` del gerente, evitando fallos masivos (`403 insufficient authentication scopes`), y registra `stats.failed_recipients`.
  */
 
 import { NextResponse } from 'next/server'
@@ -229,6 +232,19 @@ const supabaseKey =
     'placeholder'
 const supabase = createClient(supabaseUrl, supabaseKey)
 
+function hasGmailSendScope(rawScope: unknown): boolean {
+    const scopes = String(rawScope || '')
+        .split(/\s+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    return scopes.some(
+        (s) =>
+            s === 'https://www.googleapis.com/auth/gmail.send' ||
+            s === 'https://mail.google.com/' ||
+            s === 'https://www.googleapis.com/auth/gmail.modify'
+    )
+}
+
 // Función para obtener transporte OAuth2 de Gmail (ESTRICTO: Prioriza al Manager activo de la sucursal; jamás expone cuentas de administración comprometidas)
 async function refreshGoogleOAuthToken(refreshToken: string, fallbackEmail?: string) {
     const tokenUrl = 'https://oauth2.googleapis.com/token'
@@ -252,6 +268,25 @@ async function refreshGoogleOAuthToken(refreshToken: string, fallbackEmail?: str
 
     const tokens = await refreshRes.json()
     const accessToken = tokens.access_token as string
+    let scopeStr = String(tokens.scope || '').trim()
+    if (!scopeStr && accessToken) {
+        try {
+            const infoRes = await fetch(
+                `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+                { signal: AbortSignal.timeout(10_000) }
+            )
+            if (infoRes.ok) {
+                const infoData = await infoRes.json().catch(() => ({}))
+                scopeStr = String(infoData.scope || '').trim()
+            }
+        } catch {
+            // Ignorar error transitorio de tokeninfo si access_token es válido
+        }
+    }
+    if (scopeStr && !hasGmailSendScope(scopeStr)) {
+        throw new Error(`MISSING_GMAIL_SEND_SCOPE: El token OAuth no incluye gmail.send (${scopeStr})`)
+    }
+
     const profileRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
         headers: { Authorization: `Bearer ${accessToken}` },
         signal: AbortSignal.timeout(20_000),
@@ -732,13 +767,17 @@ export async function POST(req: Request) {
         const results: {
             email: number
             errors: number
+            sender_email: string
             skipped_invalid: Array<{ employee_id: string; name: string; email: string | null; reason: string }>
             sent_to: Array<{ employee_id: string; name: string; email: string; shifts_count: number; message_id?: string }>
+            failed_recipients: Array<{ employee_id: string; name: string; email: string; error: string }>
         } = {
             email: 0,
             errors: 0,
+            sender_email: fromEmail,
             skipped_invalid: [],
             sent_to: [],
+            failed_recipients: [],
         }
         const employeePreviews: any[] = []
 
@@ -1366,9 +1405,16 @@ export async function POST(req: Request) {
                         shifts_count: empShifts.length,
                         message_id: sendJson?.id,
                     })
-                } catch (e) {
+                } catch (e: any) {
+                    const errMsg = e?.message || String(e)
                     console.error(`Email failed for ${emp.first_name}:`, e)
                     results.errors++
+                    results.failed_recipients.push({
+                        employee_id: String(emp.id),
+                        name: empFullName,
+                        email: emailCheck.normalizedEmail,
+                        error: errMsg.slice(0, 240),
+                    })
                 }
             })
             await Promise.all(promises)

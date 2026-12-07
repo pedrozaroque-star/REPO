@@ -186,6 +186,21 @@ async function exchangeRefreshTokenForAccessToken(
     if (!accessToken) {
         throw new Error('Google OAuth returned empty access_token')
     }
+    const grantedScopes = String(tokens.scope || '')
+        .split(/\s+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    if (
+        grantedScopes.length > 0 &&
+        !grantedScopes.some(
+            (s) =>
+                s === 'https://www.googleapis.com/auth/gmail.send' ||
+                s === 'https://mail.google.com/' ||
+                s === 'https://www.googleapis.com/auth/gmail.modify'
+        )
+    ) {
+        throw new Error(`Google OAuth token lacks gmail.send scope (${grantedScopes.join(', ')})`)
+    }
 
     let resolvedEmail = (expectedEmailHint || '').trim().toLowerCase()
     try {

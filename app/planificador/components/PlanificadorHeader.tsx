@@ -143,13 +143,25 @@ export function PlanificadorHeader({
 
                     {/* Gmail connection status */}
                     {googleConnected ? (
-                        <div
-                            className="hidden lg:inline-flex h-9 items-center gap-2 px-2.5 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 select-none"
-                            title={language === 'en' ? `Connected as ${googleEmail}` : `Conectado como ${googleEmail}`}
-                        >
-                            <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full shrink-0" />
-                            <span className="max-w-[120px] truncate">{googleEmail}</span>
-                        </div>
+                        String(googleEmail || '').trim().toLowerCase() === 'noreply@tacosgavilan.com' && onConnectGmail ? (
+                            <button
+                                type="button"
+                                onClick={onConnectGmail}
+                                className="hidden lg:inline-flex h-9 items-center gap-2 px-2.5 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-slate-600 dark:text-slate-300 hover:text-amber-800 dark:hover:text-amber-300 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 hover:border-amber-300 dark:hover:border-amber-700/70 transition-colors cursor-pointer"
+                                title={t('planner.header.gmail_fallback_tooltip')}
+                            >
+                                <span className="w-1.5 h-1.5 bg-amber-500 rounded-full shrink-0" />
+                                <span className="max-w-[130px] truncate">{googleEmail}</span>
+                            </button>
+                        ) : (
+                            <div
+                                className="hidden lg:inline-flex h-9 items-center gap-2 px-2.5 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 select-none"
+                                title={language === 'en' ? `Connected as ${googleEmail}` : `Conectado como ${googleEmail}`}
+                            >
+                                <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full shrink-0" />
+                                <span className="max-w-[120px] truncate">{googleEmail}</span>
+                            </div>
+                        )
                     ) : (
                         <button
                             type="button"

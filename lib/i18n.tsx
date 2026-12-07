@@ -2670,6 +2670,7 @@ export const dictionaries: Record<Language, Dictionary> = {
                 publish_changes: 'Publicar Cambios',
                 published: 'Publicado',
                 republish: 'Re-publicar',
+                gmail_fallback_tooltip: 'Enviando vía respaldo oficial (noreply@tacosgavilan.com). Clic para conectar tu Gmail corporativo.',
                 clone: 'Clonar'
             },
             mobile: {
@@ -2936,6 +2937,7 @@ export const dictionaries: Record<Language, Dictionary> = {
                 publish_notify_error: 'Publicado, pero error al notificar',
                 budget_error: 'Error guardando presupuesto',
                 gmail_auth_failed: 'Tu conexión de Gmail expiró. Reconéctala para enviar horarios.',
+                gmail_missing_scope: 'No se otorgó permiso de envío de Gmail. Vuelve a conectar y marca la casilla "Enviar correos en tu nombre".',
                 projections_incomplete: 'Algunas proyecciones se están recalculando.'
             },
             print_view: {
@@ -15255,6 +15257,7 @@ export const dictionaries: Record<Language, Dictionary> = {
                 publish_changes: 'Publish Changes',
                 published: 'Published',
                 republish: 'Re-publish',
+                gmail_fallback_tooltip: 'Sending via system fallback (noreply@tacosgavilan.com). Click to connect your corporate Gmail.',
                 clone: 'Clone'
             },
             mobile: {
@@ -15521,6 +15524,7 @@ export const dictionaries: Record<Language, Dictionary> = {
                 publish_notify_error: 'Published, but notification error',
                 budget_error: 'Error saving budget',
                 gmail_auth_failed: 'Your Gmail connection expired. Please reconnect to send schedules.',
+                gmail_missing_scope: 'Gmail send permission was not granted. Please reconnect and check the "Send email on your behalf" box.',
                 projections_incomplete: 'Some projections are being recalculated.'
             },
             print_view: {

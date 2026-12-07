@@ -16,6 +16,7 @@
  * @notes
  * - Hardened 2026-11-21: Eliminado Reflected XSS, Open Redirect, fuga de `refresh_token` en URL, OAuth CSRF y tokens `g_sso_` sin firma.
  * - [2026-12-02] En `mode === 'login'`, verifica `isDeviceBlockedByUid(extractDeviceUidFromRequest(req))` antes de emitir JWT y redirige a `/login?reason=device_blocked` si está bloqueado.
+ * - [2026-12-06] Blindaje `hasGmailSendScope`: `mode === 'login'` (SSO) NUNCA sobrescribe `google_refresh_token`/`google_email_connected` con tokens sin `gmail.send`, y `mode === 'user'`/`'system'` rechazan tokens si el usuario desmarcó el permiso de envío en Google.
  */
 
 import crypto from 'crypto'
@@ -42,6 +43,19 @@ function escapeHtml(raw: unknown): string {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;')
+}
+
+function hasGmailSendScope(rawScope: unknown): boolean {
+    const scopes = String(rawScope || '')
+        .split(/\s+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    return scopes.some(
+        (s) =>
+            s === 'https://www.googleapis.com/auth/gmail.send' ||
+            s === 'https://mail.google.com/' ||
+            s === 'https://www.googleapis.com/auth/gmail.modify'
+    )
 }
 
 function htmlResponse(html: string, status = 200) {
@@ -267,6 +281,12 @@ export async function GET(req: Request) {
                 )
             }
 
+            if (!hasGmailSendScope(tokens.scope)) {
+                throw new Error(
+                    'Falta el permiso de envío de Gmail (gmail.send). Marca la casilla "Enviar correos en tu nombre" en la pantalla de Google.'
+                )
+            }
+
             await saveSystemGmailOAuthToken({
                 email: OFFICIAL_NOREPLY_EMAIL,
                 accessToken: tokens.access_token,
@@ -350,7 +370,10 @@ export async function GET(req: Request) {
             const updates: Record<string, unknown> = {
                 last_login: new Date().toISOString(),
             }
-            if (cleanGoogleEmail !== OFFICIAL_NOREPLY_EMAIL) {
+            // CRÍTICO: En login SSO (`mode=login`) Google solo otorga `email`/`profile` (sin `gmail.send`).
+            // NUNCA sobrescribir `google_refresh_token` ni `google_email_connected` a menos que el token incluya `gmail.send`,
+            // evitando destruir el permiso de envío de horarios de gerentes al iniciar sesión con Google.
+            if (cleanGoogleEmail !== OFFICIAL_NOREPLY_EMAIL && hasGmailSendScope(tokens.scope)) {
                 updates.google_email_connected = googleEmail
                 if (tokens.refresh_token) {
                     updates.google_refresh_token = tokens.refresh_token
@@ -455,6 +478,15 @@ export async function GET(req: Request) {
             const mismatchRes = NextResponse.redirect(redirectTarget)
             mismatchRes.cookies.delete('tg_google_oauth_nonce')
             return mismatchRes
+        }
+
+        // Impedir guardar un token sin permiso real `gmail.send` (si el usuario desmarcó la casilla en Google)
+        if (!hasGmailSendScope(tokens.scope)) {
+            redirectTarget.searchParams.set('ge', googleEmail)
+            redirectTarget.searchParams.set('error', 'missing_gmail_scope')
+            const missingScopeRes = NextResponse.redirect(redirectTarget)
+            missingScopeRes.cookies.delete('tg_google_oauth_nonce')
+            return missingScopeRes
         }
 
         const updates: Record<string, unknown> = {

@@ -638,6 +638,13 @@ export default function SchedulePlanner() {
                         return
                     }
 
+                    if (oauthErr === 'missing_gmail_scope') {
+                        toast.error(t('planner.toasts.gmail_missing_scope') || 'No se otorgó permiso de envío de Gmail. Vuelve a conectar y marca la casilla "Enviar correos en tu nombre".')
+                        setIsGmailModalOpen(true)
+                        router.replace('/planificador')
+                        return
+                    }
+
                     if (oauthSuccess === 'true') {
                         toast.success(`Gmail conectado: ${ge}`)
                         setGoogleConnected(true)
@@ -2103,8 +2110,9 @@ export default function SchedulePlanner() {
             // FEEDBACK FINAL
             if (notifyData.success) {
                 const { email, errors } = notifyData.stats || { email: 0, errors: 0 }
-                if (email > 0) toast.success(t('planner.toasts.publish_success').replace('{n}', String(email)))
-                else if (errors > 0) toast.info(t('planner.toasts.publish_partial').replace('{n}', String(errors)))
+                if (email > 0 && errors === 0) toast.success(t('planner.toasts.publish_success').replace('{n}', String(email)))
+                else if (email > 0 && errors > 0) toast.error(`${t('planner.toasts.publish_success').replace('{n}', String(email))} · ${t('planner.toasts.publish_partial').replace('{n}', String(errors))}`)
+                else if (errors > 0) toast.error(t('planner.toasts.publish_partial').replace('{n}', String(errors)))
                 else toast.success(t('planner.toasts.publish_no_notify'))
 
                 if (errors > 0) console.error('Email Errors:', notifyData)

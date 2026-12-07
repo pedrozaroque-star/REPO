@@ -820,13 +820,25 @@ export function MobilePlannerView({
 
                     <div className="flex items-center gap-1.5 shrink-0">
                         {googleConnected ? (
-                            <div
-                                className="flex items-center gap-1.5 px-2.5 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 rounded-xl text-[11px] font-bold border border-emerald-200 dark:border-emerald-800"
-                                title={googleEmail}
-                            >
-                                <div className="w-2 h-2 bg-emerald-500 rounded-full shrink-0" />
-                                <span className="max-w-[76px] truncate">Gmail</span>
-                            </div>
+                            String(googleEmail || '').trim().toLowerCase() === 'noreply@tacosgavilan.com' && onConnectGmail ? (
+                                <button
+                                    type="button"
+                                    onClick={onConnectGmail}
+                                    className="flex items-center gap-1.5 px-2.5 py-2 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 rounded-xl text-[11px] font-bold border border-amber-200 dark:border-amber-800 active:scale-95 transition-all"
+                                    title={t('planner.header.gmail_fallback_tooltip')}
+                                >
+                                    <div className="w-2 h-2 bg-amber-500 rounded-full shrink-0" />
+                                    <span className="max-w-[76px] truncate">Gmail</span>
+                                </button>
+                            ) : (
+                                <div
+                                    className="flex items-center gap-1.5 px-2.5 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 rounded-xl text-[11px] font-bold border border-emerald-200 dark:border-emerald-800"
+                                    title={googleEmail}
+                                >
+                                    <div className="w-2 h-2 bg-emerald-500 rounded-full shrink-0" />
+                                    <span className="max-w-[76px] truncate">Gmail</span>
+                                </div>
+                            )
                         ) : (
                             onConnectGmail && (
                                 <button
