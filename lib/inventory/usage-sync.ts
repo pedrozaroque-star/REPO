@@ -56,6 +56,11 @@ import {
 } from './delivery-catering-boxes-cogs'
 import { calculateHistoricalAllocation, type HistoricalOrder } from './historical-allocation'
 import { calculateDailyOrderConsumption, type RawToastTicket } from './daily-order-consumption-engine'
+import { isPmixCacheRowFinalized } from './pmix-cache-reader'
+import { getBusinessDateLA } from './food-cost-sales-resolver'
+import { isTacoPlateMenuItem } from './meat-dish-equivalence'
+import { getHistoricalMeatBagLbs } from './toast-meat-sold-resolver'
+import { MEAT_DEFAULT_BAG_LBS, type ActiveProteinKey } from './meat-allocation'
 
 export interface DailyUsageSummary {
   inventoryItemId: string
@@ -264,15 +269,16 @@ export async function syncDailyInventoryUsage(
     pmixItems = await getProductMix({ storeId: toastExternalId, startDate: businessDate, endDate: businessDate, bundleModifiers: true })
   } catch (err) {
     console.error(`[UsageSync] Error al obtener PMIX de Toast:`, err)
-    // Intentar leer de cache
+    // Intentar leer de cache ÚNICAMENTE si la fila ya está finalizada tras las 06:00 AM LA (evita sobrescribir con snapshots intradía)
     const { data: cacheRow } = await supabase
       .from('pmix_daily_cache')
-      .select('items')
+      .select('items, updated_at')
       .eq('store_id', toastExternalId)
       .eq('business_date', businessDate)
       .maybeSingle()
 
-    if (cacheRow?.items) {
+    const todayLa = getBusinessDateLA()
+    if (cacheRow?.items && isPmixCacheRowFinalized(businessDate, cacheRow.updated_at, todayLa)) {
       if (Array.isArray(cacheRow.items)) {
         pmixItems = cacheRow.items
       } else if (typeof cacheRow.items === 'string') {
@@ -283,6 +289,10 @@ export async function syncDailyInventoryUsage(
           pmixItems = []
         }
       }
+    } else if (cacheRow?.items) {
+      console.warn(
+        `[UsageSync] Caché PMIX descartada por no estar finalizada (${businessDate}, updated_at=${cacheRow.updated_at}) — abortando para no corromper inventory_usage_log.`
+      )
     }
   }
 
@@ -324,6 +334,7 @@ export async function syncDailyInventoryUsage(
   try {
     const channelGroups = new Map<string, ProductMixItem[]>()
     for (const p of pmixItems) {
+      if ((Number(p.quantity) || 0) <= 0) continue
       const diningOptionName = (p.group_name && p.group_name !== 'Uncategorized') ? p.group_name : 'To Go'
       if (!channelGroups.has(diningOptionName)) {
         channelGroups.set(diningOptionName, [])
@@ -339,9 +350,9 @@ export async function syncDailyInventoryUsage(
         orderGuid: `pmix-${businessDate}-${channelIdx}`,
         businessDate,
         diningOptionName,
-        deliveryService: /uber|doordash|grubhub|postmates/i.test(diningOptionName) ? diningOptionName : undefined,
+        deliveryService: /uber|doordash|door\s*dash|grubhub|grub\s*hub|postmates/i.test(diningOptionName) ? diningOptionName : undefined,
         selections: channelItems.map(p => {
-          const sQty = Number(p.quantity) || 1
+          const sQty = Number(p.quantity) || 0
           const modGuidCounts = new Map<string, number>()
           for (const g of (p.modifier_guids || [])) {
             if (g) modGuidCounts.set(g, (modGuidCounts.get(g) || 0) + 1)
@@ -351,9 +362,14 @@ export async function syncDailyInventoryUsage(
           const resolvedNormSet = new Set<string>()
           const baseMenuName = menuItemNameMap.get(p.guid)
           const baseNorm = baseMenuName ? normalizeModText(baseMenuName) : ''
+          let resolvedSelName = baseMenuName || p.name
+          // Preservar rango explícito (15-20 / 20-25 / 25-30 / 30-40 People) en Party Trays cuando baseMenuName lo omite
+          const sizeMatch = String(p.name || '').match(/\b(?:15\s*-\s*20|20\s*-\s*25|25\s*-\s*30|30\s*-\s*40)\s*(?:people|personas)\b/i)
+          if (sizeMatch && !/\d+\s*-\s*\d+\s*(?:people|personas)/i.test(resolvedSelName)) {
+            resolvedSelName = `${resolvedSelName} (${sizeMatch[0]})`
+          }
 
-          // 1. Extraer primero los tokens parentéticos de `p.name` (que representan exactamente 1 orden en PMIX bundleModifiers)
-          //    y escalarlos por `sQty` para preservar conteos exactos en Taco Plate (3 * sQty) y Half & Half (1 * sQty).
+          // 1. Extraer tokens parentéticos de `p.name` (1× por orden en PMIX bundleModifiers)
           const parenTokenCounts = new Map<string, { raw: string; count: number }>()
           const cleanForParen = String(p.name || '').replace(/\(\s*in\s+store\s*\)/gi, '')
           for (const m of cleanForParen.matchAll(/\(([^)]+)\)/g)) {
@@ -362,19 +378,67 @@ export async function syncDailyInventoryUsage(
             for (const rawTok of groupContent.split(',')) {
               const tok = rawTok.trim()
               const tokNorm = normalizeModText(tok)
-              if (!tok || !tokNorm || tokNorm === 'in store' || /^\d+\s*-\s*\d+\s*people$/.test(tokNorm)) continue
+              if (!tok || !tokNorm || tokNorm === 'in store' || /^\d+\s*-\s*\d+\s*(?:people|personas)$/.test(tokNorm)) continue
               const prev = parenTokenCounts.get(tokNorm) || { raw: tok, count: 0 }
               prev.count += 1
               parenTokenCounts.set(tokNorm, prev)
             }
           }
 
-          for (const [tokNorm, { raw, count }] of parenTokenCounts.entries()) {
-            resolvedMods.push({ name: raw, quantity: count * sQty })
+          // En Taco Plate, `p.name` deduplica sub-tacos repetidos (ej. "Taco Plate (Taco Asada)" con 3× Asada -> count=1),
+          // mientras `modifier_guids` conserva las cantidades reales (`3 * sQty` o `2*sQty + 1*sQty`).
+          // Priorizar `modGuidCounts` para sub-tacos en Taco Plate para NO perder el 100% de la carne en CODEX!
+          const isTacoPlateSel = isTacoPlateMenuItem(resolvedSelName) || isTacoPlateMenuItem(p.name)
+          const isSubTacoToken = (txtNorm: string) =>
+            /taco\s+(?:asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche|vegetar|veggie|vegie|tripa)/.test(txtNorm)
+
+          const modGuidTacoEntries: Array<{ guid: string; name: string; norm: string; count: number }> = []
+          if (isTacoPlateSel) {
+            for (const [guid, count] of modGuidCounts.entries()) {
+              const modName = menuItemNameMap.get(guid)
+              if (!modName) continue
+              const cleanMod = modName.replace(/\(\s*in\s+store\s*\)/gi, '').trim()
+              const normMod = normalizeModText(cleanMod)
+              if (SUB_TACO_MOD_GUIDS.has(guid) || isSubTacoToken(normMod)) {
+                modGuidTacoEntries.push({ guid, name: cleanMod, norm: normMod, count })
+              }
+            }
+          }
+          const modGuidTacoSum = modGuidTacoEntries.reduce((sum, e) => sum + e.count, 0)
+          const useModGuidsForTacoPlate = isTacoPlateSel && modGuidTacoEntries.length > 0 && modGuidTacoSum > 0
+
+          if (useModGuidsForTacoPlate) {
+            const scaleToExact3 =
+              Math.abs(modGuidTacoSum - 3 * sQty) < 1e-9 || Math.abs(modGuidTacoSum - 3) < 1e-9
+                ? 1
+                : (3 * sQty) / modGuidTacoSum
+            for (const entry of modGuidTacoEntries) {
+              resolvedMods.push({ guid: entry.guid, name: entry.name, quantity: entry.count * scaleToExact3 })
+              resolvedNormSet.add(entry.norm)
+            }
+          }
+
+          const parenTacoEntries: Array<[string, { raw: string; count: number }]> = []
+          for (const [tokNorm, info] of parenTokenCounts.entries()) {
+            if (isTacoPlateSel && isSubTacoToken(tokNorm)) {
+              if (!useModGuidsForTacoPlate) parenTacoEntries.push([tokNorm, info])
+              continue
+            }
+            resolvedMods.push({ name: info.raw, quantity: info.count * sQty })
             resolvedNormSet.add(tokNorm)
           }
 
-          // 2. Respaldo desde `modifier_guids` únicamente para modificadores que no estaban ya en el nombre agrupado
+          // Fallback para Taco Plate sin modifier_guids mapeados: escalar los tokens parentéticos exactamente a `3 * sQty`
+          if (isTacoPlateSel && !useModGuidsForTacoPlate && parenTacoEntries.length > 0) {
+            const parenTacoSum = parenTacoEntries.reduce((sum, [, info]) => sum + info.count, 0)
+            const scaleParen = parenTacoSum > 0 ? (3 * sQty) / parenTacoSum : sQty
+            for (const [tokNorm, { raw, count }] of parenTacoEntries) {
+              resolvedMods.push({ name: raw, quantity: count * scaleParen })
+              resolvedNormSet.add(tokNorm)
+            }
+          }
+
+          // 2. Respaldo desde `modifier_guids` únicamente para modificadores que no estaban ya resueltos
           for (const [guid, count] of modGuidCounts.entries()) {
             const modName = menuItemNameMap.get(guid)
             if (modName) {
@@ -385,22 +449,35 @@ export async function syncDailyInventoryUsage(
             }
           }
 
+          const grossSalesNum = Number(p.gross_sales)
+          const netSalesNum = Number(p.net_sales)
+          const fallbackTotalSales =
+            Number.isFinite(grossSalesNum) && grossSalesNum > 0
+              ? grossSalesNum
+              : Number.isFinite(netSalesNum) && netSalesNum > 0
+                ? netSalesNum
+                : 0
           const unitPrice =
             Number(p.unit_price) > 0
               ? Number(p.unit_price)
               : sQty > 0
-                ? Number(p.gross_sales ?? p.net_sales ?? 0) / sQty
+                ? fallbackTotalSales / sQty
                 : 0
 
           return {
             guid: p.guid,
-            name: baseMenuName || p.name,
+            name: resolvedSelName,
             price: unitPrice,
-            quantity: p.quantity,
+            quantity: sQty,
             modifiers: resolvedMods,
           }
         }),
       })
+    }
+
+    const historicalBagSizes: Record<string, number> = {}
+    for (const pk of Object.keys(MEAT_DEFAULT_BAG_LBS) as ActiveProteinKey[]) {
+      historicalBagSizes[pk] = getHistoricalMeatBagLbs(pk, businessDate, MEAT_DEFAULT_BAG_LBS[pk])
     }
 
     const codexOutput = calculateDailyOrderConsumption(
@@ -408,7 +485,8 @@ export async function syncDailyInventoryUsage(
       businessDate,
       synthesizedTickets,
       (recipesData || []) as any,
-      (inventoryItemsData || []) as any
+      (inventoryItemsData || []) as any,
+      historicalBagSizes
     )
 
     for (const [, res] of codexOutput.itemConsumption.entries()) {

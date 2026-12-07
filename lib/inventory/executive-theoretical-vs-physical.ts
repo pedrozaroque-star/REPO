@@ -20,7 +20,7 @@
  *     * Normaliza `Papelito Para Torta` a costo por pieza individual (`purchase_unit_cost / 60 = $0.48/pza`),
  *       ya que en Orden Diaria y recetas se contabiliza por hoja/pieza y no por paquete de 60.
  *     * Para las 8 proteínas activas aplica `inventory_items.yield_percent` vivo con fallback en `CALIBRATED_PROTEIN_SPECS`
- *       (`Asada 51.88%`, `Pollo 66.25%`, `Pastor 60.0%`, `Cabeza 100.0%`, `Lengua 90.0%`, `Carnitas 70.0%`,
+ *       (`Asada 50.5%`, `Pollo 66.25%`, `Pastor 60.0%`, `Cabeza 100.0%`, `Lengua 90.0%`, `Carnitas 70.0%`,
  *       `Buche 71.67%`, `Chorizo 55.0%`) y pesos calibrados por cuchara (`lib/inventory/scoop-weights.ts`).
  *     * Para insumos de salsabar/autoservicio sin botón unitario en caja (`isHistoricalMassBalanceItem`),
  *       compara contra la mediana histórica propia de cada sucursal por cada $1,000 USD de venta neta
@@ -56,9 +56,9 @@
  *        `modifier_guids` usando su conteo exacto de ocurrencias, `unit_price` unitario y soporte multi-paréntesis en Party Trays.
  *     3) Validación `isPmixCacheRowFinalized` + fallback vivo acotado (`maxLiveFallbackCalls = 15`), pesos históricos pre-`2026-07-24`,
  *        `inventory_price_history` a `endDate`, `bodegaRatio = 0.90` en alimentos de Bodega y denominador `% ventas` emparejado al tramo medido.
- *   - [2026-11-25] Calibraciones confirmadas por Carlos: `251W Cheesecake` y `253W Whole Cheese Cake` marcados como
- *     proveedor externo directo (`bodegaRatio = 1.0`, sin descuento `0.90x` de Bodega); `029W Queso Fresco` promovido
- *     de `mass_balance` a `pos_recipe` tras calibrar `1 pza` en todas las Tortas.
+ *   - [2026-11-25] Calibraciones confirmadas por Carlos: `251W Cheesecake` y `253W Whole Cheese Cake` son postres
+ *     externos TRACK_ONLY excluidos de Orden Diaria Bodega; `029W Queso Tortas/platos/Desayuno` permanece en
+ *     `salsabar_benchmark` (95.5% facturado dentro de `271W Papelito Para Torta` en QBO; refuerzos ~4.5% con `bodegaRatio = 1.0`).
  *   - [2026-11-30] Calibración de márgenes de estatus (`TVF_STATUS_THRESHOLDS` en `lib/inventory/tvf-status-thresholds.ts`):
  *     margen simétrico puro `±1.0%` para `En Regla` (`-1.0% a +1.0%`), `< -1.0%` `Ahorro a Favor`,
  *     `+1.1% a +5.0%` `Atención` y `> +5.0%` `Exceso Crítico` aplicado de forma uniforme a productos,
@@ -76,6 +76,19 @@
  *     3) Expuestos en `kpis` y `storeRows` los porcentajes y eficiencias en modo Bodega (`theoPctOfSalesBodega`,
  *        `physicalPctOfSalesBodega`, `variancePctOfSalesBodega`, `overallEfficiencyPctBodega`, `allTheoCostBodegaUsd`,
  *        `allPhysicalCostBodegaUsd`, `allDiffPctBodega`, `allEfficiencyPctBodega`).
+ *   - [2026-12-05] Auditoría integral y blindaje de confiabilidad TVF:
+ *     1) Denominadores `% de Venta Neta` por tienda y cadena calculados con ventas emparejadas por tramo exacto de cada insumo
+ *        `Σ (itemCost_i / itemSpanSales_i) * 100`, incluyendo cualquier sucursal con insumos medidos (`allMeasuredItemsCount > 0`)
+ *        y exponiendo `theoPctOfSalesBodega`, `physicalPctOfSalesBodega`, `excludedUnmeasuredTheoUsd`, `excludedNegativeTheoUsd`,
+ *        `effectiveSpanStart/End`, `isSpanDifferentFromWindow`, `missingPmixDaysCount`, `pendingTransfersCount` y `warnings`.
+ *     2) Guardia de cobertura PMIX por día (nunca tratar días sin PMIX como `0` teórico), lookback PMIX recortado a `startDate - 2`,
+ *        fallback priorizado en `[startDate..endDate]` con `skipCache: false` (cero escrituras DB forzadas en GET) y respaldo de ventas
+ *        netas vía `resolveFoodCostNetSales` + validación de `food_cost_daily_cache` vía `resolveCachedFoodCostDollars`.
+ *     3) Paridad del motor salsabar/bebidas estacionales vía `calculateCausalMassBalanceFromSeries` (ventana 14d en Champurrado/Aguas,
+ *        split entre semana/fin de semana, filtro de picos) eliminando el fallback fabricado `stSpanTheoUnits = physUsed`.
+ *     4) Alcance puro de alimentos vía `isNonFoodCogsOrSupplyItem` + `FOOD_ONLY_LIQUIDS_ITEM_IDS` + plantilla diaria por sucursal,
+ *        ratio Bodega empírico QBO `0.8333` (`023W`/`029W` = `1.0`), rechazo estricto de `null`/`""` en conteos, guardia contra
+ *        conteos copiados (`phys=0` vs `theo >= $50`) y corte inmediato sin reintentos ante `57014/522/524/521`.
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -89,6 +102,7 @@ import {
   type ActiveProteinKey,
 } from '@/lib/inventory/meat-allocation'
 import {
+  BAG_CUTOVER_DATE,
   BODEGA_COST_RATIO_BY_PROTEIN,
   evaluatePmixItemsForProtein,
   formatShortDateLabelEs,
@@ -101,13 +115,17 @@ import {
 } from '@/lib/inventory/meat-dish-equivalence'
 import { isPartyTrayMenuItem } from '@/lib/inventory/party-tray-guidelines'
 import {
-  computeRobustMedian,
+  calculateCausalMassBalanceFromSeries,
   isAutoCycleCountRecord,
   isHistoricalMassBalanceItem,
+  type HistoricalCountPoint,
+  type HistoricalDailySalesPoint,
+  type HistoricalOrderArrivalPoint,
 } from '@/lib/inventory/historical-mass-balance'
 import {
   buildStoreItemDateNetTransferMap,
   fetchConfirmedStoreTransfers,
+  fetchPendingStoreTransfersSummary,
 } from '@/lib/inventory/store-transfers'
 import {
   isPmixCacheRowFinalized,
@@ -120,10 +138,18 @@ import {
   buildLAInstant,
   diffCalendarDays,
   getBusinessDateLA,
+  isInvalidFoodCostCacheRow,
+  resolveCachedFoodCostDollars,
   resolveCanonicalTelescopingAnchor,
+  resolveFoodCostNetSales,
 } from '@/lib/inventory/food-cost-sales-resolver'
+import {
+  FOOD_ONLY_LIQUIDS_ITEM_IDS,
+  isNonFoodCogsOrSupplyItem,
+  PAPELITO_TORTA_ITEM_ID,
+} from '@/lib/inventory/food-cost-item-scope'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
-import { EXTERNAL_TRACK_ONLY_ITEM_IDS } from '@/app/inventory/orders/utils'
+import { EXTERNAL_TRACK_ONLY_ITEM_IDS, isTrackOnlyOrderItem } from '@/app/inventory/orders/utils'
 import {
   evaluateTvfStatusByPct,
   TVF_STATUS_THRESHOLDS,
@@ -133,13 +159,18 @@ import {
 
 export { TVF_STATUS_THRESHOLDS, type TvfStatusThresholds, type VarianceHealthStatus }
 
-const PAPELITO_ITEM_ID = 'fb83420e-8c32-4e85-a29d-e74de2055807'
-// Confirmado por Carlos: Cheesecake (251W) y Whole Cheese Cake (253W) son proveedor externo directo (0% markup Bodega -> bodegaRatio = 1.0)
-const EXTERNAL_DIRECT_SUPPLIER_ITEM_IDS = new Set<string>([
+const PAPELITO_ITEM_ID = PAPELITO_TORTA_ITEM_ID
+// Postres externos TRACK_ONLY (no se despachan vía Orden Diaria Bodega) y duplicados de catálogo
+const EXTRA_TRACK_ONLY_DESSERT_IDS = new Set<string>([
   '8ba55664-5ca9-4886-8ac8-acf1fd070713', // 251W Cheesecake
   'df79c42c-7219-4563-8501-6acc1116238f', // 251W Cheese cake
   '2e53d7a5-67ff-4247-83cf-1d976650a9bf', // 253W Whole Cheese Cake
 ])
+const EXTERNAL_DIRECT_SUPPLIER_ITEM_IDS = new Set<string>([...EXTRA_TRACK_ONLY_DESSERT_IDS])
+// SKUs directos sin margen interno de Bodega (PurchaseCost == UnitPrice en QBO -> bodegaRatio = 1.0)
+const DIRECT_PARITY_BODEGA_SKUS = new Set<string>(['023W', '029W', '251W', '253W'])
+// Ratio empírico QBO Bodega/Tienda para abarrotes no cárnicos (1 / 1.2 = 0.8333)
+const NON_MEAT_BODEGA_FALLBACK_RATIO = 0.8333
 const NON_FOOD_PLASTIC_BAG_SKUS = new Set(['316W', '317W', '150I05'])
 const NON_FOOD_POS_GUIDS = new Set([
   'd8f4d7cc-e98c-4953-babc-cbb05e96a33d', // Policia (descuento/cortesía sin comida propia)
@@ -207,11 +238,15 @@ export interface ProductPerStoreCell {
   diffUnitsPerDay: number | null
   diffPct: number | null
   theoCostStoreUsd: number
+  theoCostBodegaUsd?: number
   physicalCostStoreUsd: number | null
+  physicalCostBodegaUsd?: number | null
   diffCostStoreUsd: number | null
   diffCostBodegaUsd: number | null
   realOzPerTaco: number | null
   equivTacosDiff: number | null
+  hasMissingPmixDay?: boolean
+  isCopyPasteSuspect?: boolean
   status: VarianceHealthStatus
 }
 
@@ -312,6 +347,14 @@ export interface ExecutiveStoreComparisonRow {
   ventasFoodCostPct: number | null
   theoPctOfSales: number | null
   physicalPctOfSales: number | null
+  theoPctOfSalesBodega?: number | null
+  physicalPctOfSalesBodega?: number | null
+  excludedUnmeasuredTheoUsd?: number
+  excludedNegativeTheoUsd?: number
+  spanDaysPrimary?: number | null
+  effectiveSpanStart?: string | null
+  effectiveSpanEnd?: string | null
+  missingPmixDaysCount?: number
   allDiffPct: number | null
   allDiffPctBodega: number | null
   allEfficiencyPct: number | null
@@ -336,6 +379,12 @@ export interface ExecutiveTheoreticalVsPhysicalReport {
     statusThresholds: TvfStatusThresholds
     accessScope?: 'chain' | 'zone' | 'store'
     allowedStoreCount?: number
+    effectiveSpanStart?: string | null
+    effectiveSpanEnd?: string | null
+    isSpanDifferentFromWindow?: boolean
+    missingPmixDaysCount?: number
+    pendingTransfersCount?: number
+    warnings?: string[]
   }
   storesCatalog: Array<{ id: number; name: string; code: string }>
   kpis: {
@@ -359,9 +408,18 @@ export interface ExecutiveTheoreticalVsPhysicalReport {
     theoCostStoreUsd: number
     theoCostBodegaUsd: number
     posRecipeTheoCostStoreUsd: number
+    posRecipeTheoCostBodegaUsd?: number
     salsabarTheoCostStoreUsd: number
+    salsabarTheoCostBodegaUsd?: number
     posRecipeTheoPctOfSales: number
+    posRecipeTheoPctOfSalesBodega?: number
     salsabarTheoPctOfSales: number
+    salsabarTheoPctOfSalesBodega?: number
+    excludedUnmeasuredTheoUsd?: number
+    excludedNegativeTheoUsd?: number
+    missingPmixDaysCount?: number
+    pendingTransfersCount?: number
+    warnings?: string[]
     theoPctOfSales: number
     theoPctOfSalesBodega: number
     physicalCostStoreUsd: number
@@ -398,17 +456,20 @@ export interface ExecutiveTheoreticalVsPhysicalReport {
   storeRows: ExecutiveStoreComparisonRow[]
 }
 
-// ── Caché ligero de catálogos (TTL 5 min) para respuesta instantánea ──
-let cachedStaticCatalog: {
+// ── Caché ligero de catálogos (TTL 5 min) + deduplicación in-flight ──
+type StaticCatalogSnapshot = {
   expiresAt: number
   stores: any[]
   invItems: any[]
   recipes: any[]
   menuItems: any[]
   templateItemIds: Set<string>
+  storeDailyTemplateByStore: Map<number, Set<string>>
   externalSupplierItemIds: Set<string>
   priceHistoryByItemId: Map<string, Array<{ effectiveMs: number; cost: number; qpu: number }>>
-} | null = null
+}
+let cachedStaticCatalog: StaticCatalogSnapshot | null = null
+let staticCatalogInFlight: Promise<StaticCatalogSnapshot> | null = null
 
 function round2(n: number): number {
   if (!Number.isFinite(n)) return 0
@@ -428,6 +489,19 @@ function normalize(val: unknown): string {
     .trim()
 }
 
+function isFatalServerProtectionError(error: any): boolean {
+  const code = String(error?.code || '')
+  const status = Number(error?.status || 0)
+  const msg = String(error?.message || error || '').toLowerCase()
+  if (code === '57014') return true
+  if (status === 521 || status === 522 || status === 524 || status === 502 || status === 503 || status === 504) {
+    return true
+  }
+  return /(?:57014|statement\s*timeout|canceling\s+statement|cloudflare|522|524|521|upstream\s+request\s+timeout|connection\s+terminated)/i.test(
+    msg
+  )
+}
+
 async function fetchAllPaginated<T>(
   buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
   pageSize = 1000
@@ -436,7 +510,7 @@ async function fetchAllPaginated<T>(
   for (let offset = 0; offset < 150_000; offset += pageSize) {
     let lastErr: any = null
     let batch: T[] | null = null
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       const { data, error } = await buildQuery(offset, offset + pageSize - 1)
       if (!error) {
         batch = data || []
@@ -444,7 +518,13 @@ async function fetchAllPaginated<T>(
         break
       }
       lastErr = error
-      await new Promise((r) => setTimeout(r, 350 * attempt))
+      // Ley #4 server-db-protection.md: NUNCA reintentar ante 57014/522/524/521 (evitar retry-piling en ci_small)
+      if (isFatalServerProtectionError(error)) {
+        break
+      }
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 350))
+      }
     }
     if (lastErr) throw new Error(lastErr.message || String(lastErr))
     if (!batch || batch.length === 0) break
@@ -460,12 +540,22 @@ function isNonFoodUniformOrJanitorialItem(item: {
   name: string
   is_bodega?: boolean | null
 }): boolean {
-  if (EXTERNAL_TRACK_ONLY_ITEM_IDS.has(String(item.id))) return true
+  const idStr = String(item.id || '')
+  if (idStr === PAPELITO_ITEM_ID) return false
+  if (
+    EXTERNAL_TRACK_ONLY_ITEM_IDS.has(idStr) ||
+    EXTRA_TRACK_ONLY_DESSERT_IDS.has(idStr) ||
+    isTrackOnlyOrderItem({ id: idStr, name: item.name }) ||
+    isNonFoodCogsOrSupplyItem({ id: idStr, name: item.name })
+  ) {
+    return true
+  }
   const skuUpper = String(item.sku || '').trim().toUpperCase()
   if (skuUpper && NON_FOOD_PLASTIC_BAG_SKUS.has(skuUpper)) return true
   const n = normalize(item.name)
+  if (/^(?:whole\s+)?(?:flan|cheese\s*cake)$/.test(n)) return true
   if (
-    /\b(?:camisa|chamarra|polo|shift\s*leader|team\s*members|gorras?|apron|hairnets?|face\s*mask|wetmop|mop\s*head|glass\s*cleaner|grill\s*bright|pink\s*filter|lemon\s*oil|dermaclean|graffiti|scotch\s*brite|pads\s*mco|hand\s*sanitizer|printer\s*paper|papel\s*termico|thermal\s*label|trash\s*bag|mil\s*bag|bolsa\s*agua\s*uber)\b/.test(
+    /\b(?:camisas?|chamarras?|polos?|shift\s*leader|team\s*members|gorras?|aprons?|hairnets?|face\s*masks?|wetmop|mop\s*head|glass\s*cleaner|grill\s*bright|pink\s*filter|lemon\s*oil|dermaclean|graffiti|scotch\s*brite|pads?(?:\s*mco)?|hand\s*sanitizer|printer\s*paper|papel\s*termico|thermal\s*label|trash\s*bags?|mil\s*bags?|bolsa\s*agua\s*uber|cover\s*para\s*taco|catering\s*box|galones\s*vacios)\b/.test(
       n
     )
   ) {
@@ -515,9 +605,10 @@ function classifyAllMenuDishFamily(rawItemName: string, guid?: string | null): {
   if (
     isPartyTrayMenuItem(rawItemName, guid) ||
     /\b\d+(?:\.\d+)?\s*lbs?\s*(?:meat|carne|asada|pastor|pollo|chicken|cabeza|lengua|carnitas|chorizo|buche)\b/.test(baseNorm) ||
+    /\b(?:meat|carne|asada|pastor|pollo|chicken|cabeza|lengua|carnitas|chorizo|buche)\s+\d+(?:\.\d+)?\s*lbs?\b/.test(baseNorm) ||
     /\b\d+(?:\.\d+)?\s*lbs?\s*meat\b/.test(fullNorm) ||
     /\b(?:party\s*trays?|fiesta\s*platters?|charolas?|catering\s*meat|carne\s*por\s*libra|half\s*tray|full\s*tray)\b/.test(baseNorm) ||
-    /^(?:asada|pastor|pollo|chicken|cabeza|lengua|carnitas|chorizo|buche)$/.test(baseNorm)
+    /^(?:carne\s+)?(?:asada|pastor|pollo|chicken|cabeza|lengua|carnitas|chorizo|buche)$/.test(baseNorm)
   ) {
     return { familyKey: 'party_trays_lbs', subUnitsMultiplier: 1, isFoodOrDrink: true }
   }
@@ -570,7 +661,7 @@ function buildUnitLabels(inv: any, isPapelito: boolean, proteinKey: ActiveProtei
   baseMeasure: string
 } {
   if (isPapelito) {
-    return { es: 'piezas (hojas)', en: 'sheets (pcs)', packSizeQty: 1, baseMeasure: 'pza' }
+    return { es: 'piezas (prep. torta)', en: 'pcs (torta prep)', packSizeQty: 1, baseMeasure: 'pza' }
   }
   if (proteinKey) {
     const lbs = MEAT_DEFAULT_BAG_LBS[proteinKey]
@@ -607,6 +698,12 @@ function buildUnitLabels(inv: any, isPapelito: boolean, proteinKey: ActiveProtei
   if (/amarillo\s*cheese/.test(n)) return { es: 'cajas (440 oz)', en: 'cases (440 oz)', packSizeQty: 440, baseMeasure: 'oz' }
   if (/huevo\b/.test(n) && qpu >= 100) return { es: 'cajas (180 pza)', en: 'cases (180 pcs)', packSizeQty: 180, baseMeasure: 'pza' }
   if (/milane[sz]a/.test(n)) return { es: 'bolsas (20 pza)', en: 'bags (20 pcs)', packSizeQty: 20, baseMeasure: 'pza' }
+  if (/aguacate/.test(n)) return { es: 'bolsas (2 lb)', en: 'bags (2 lb)', packSizeQty: 2, baseMeasure: 'lb' }
+  if (/salsa\s*huevos?\s*rancheros?/.test(n)) return { es: 'bolsas (2.3 lb)', en: 'bags (2.3 lb)', packSizeQty: 2.3, baseMeasure: 'lb' }
+  if (/bolsa\s*crema/.test(n)) return { es: 'bolsas (1.5 lb)', en: 'bags (1.5 lb)', packSizeQty: 1.5, baseMeasure: 'lb' }
+  if (/arroz/.test(n)) return { es: 'bolsas (5 lb)', en: 'bags (5 lb)', packSizeQty: 5, baseMeasure: 'lb' }
+  if (/frijol\s*(?:molido|entero)/.test(n)) return { es: 'bolsas (10 lb)', en: 'bags (10 lb)', packSizeQty: 10, baseMeasure: 'lb' }
+  if (/queso\s*rayado/.test(n)) return { es: 'bolsas (2 lb)', en: 'bags (2 lb)', packSizeQty: 2, baseMeasure: 'lb' }
   if (um === 'lb') return { es: `bolsas (${qpu} lb)`, en: `bags (${qpu} lb)`, packSizeQty: qpu, baseMeasure: 'lb' }
   if (um === 'oz') return { es: `bolsas (${qpu} oz)`, en: `bags (${qpu} oz)`, packSizeQty: qpu, baseMeasure: 'oz' }
   if (qpu > 1) return { es: `cajas/paq (${qpu} pza)`, en: `cases/packs (${qpu} pcs)`, packSizeQty: qpu, baseMeasure: 'pza' }
@@ -617,6 +714,9 @@ function evaluateHealthStatus(params: {
   hasMeasuredSpan: boolean
   diffPct: number | null
   diffUnits?: number | null
+  diffCostStoreUsd?: number | null
+  isChainAggregate?: boolean
+  hasPhysicalUsageWithoutTheo?: boolean
   isZeroExactMatch?: boolean
   isNegativeConsumption?: boolean
 }): VarianceHealthStatus {
@@ -625,6 +725,9 @@ function evaluateHealthStatus(params: {
       hasMeasuredSpan: params.hasMeasuredSpan,
       diffPct: params.diffPct,
       diffUnits: params.diffUnits,
+      diffCostStoreUsd: params.diffCostStoreUsd,
+      isChainAggregate: params.isChainAggregate,
+      hasPhysicalUsageWithoutTheo: params.hasPhysicalUsageWithoutTheo,
       isZeroExactMatch: params.isZeroExactMatch,
       isNegativeConsumption: params.isNegativeConsumption,
     },
@@ -632,95 +735,137 @@ function evaluateHealthStatus(params: {
   )
 }
 
-async function getStaticCatalog() {
-  if (cachedStaticCatalog && cachedStaticCatalog.expiresAt > Date.now()) {
+async function getStaticCatalog(forceRefresh = false): Promise<StaticCatalogSnapshot> {
+  if (!forceRefresh && cachedStaticCatalog && cachedStaticCatalog.expiresAt > Date.now()) {
     return cachedStaticCatalog
   }
-  const supabase = await getSupabaseAdminClient()
-  const storesRes = await supabase
-    .from('stores')
-    .select('id, name, code, external_id, supervisor_id, supervisor_name, is_active')
-    .eq('is_active', true)
-    .order('id', { ascending: true })
-  if (storesRes.error) throw new Error(storesRes.error.message)
+  if (!forceRefresh && staticCatalogInFlight) {
+    return staticCatalogInFlight
+  }
 
-  const invItems = await fetchAllPaginated<any>((f, t) =>
-    supabase
-      .from('inventory_items')
-      .select(
-        'id, sku, name, unit_type, unit_measure, quantity_per_unit, yield_percent, purchase_unit_cost, is_bodega, order_rounding_rule, excel_reference'
-      )
-      .order('id')
-      .range(f, t)
-  )
-  const recipes = await fetchAllPaginated<any>((f, t) =>
-    supabase
-      .from('recipes')
-      .select('id, toast_menu_item_guid, inventory_item_id, quantity, unit, type')
-      .order('id')
-      .range(f, t)
-  )
-  const menuItems = await fetchAllPaginated<any>((f, t) =>
-    supabase.from('toast_menu_items').select('guid, name').order('guid').range(f, t)
-  )
-  const [templateRows, supplierMappings, priceHistoryRows] = await Promise.all([
-    fetchAllPaginated<any>((f, t) =>
+  const loader = (async (): Promise<StaticCatalogSnapshot> => {
+    const supabase = await getSupabaseAdminClient()
+    const storesRes = await supabase
+      .from('stores')
+      .select('id, name, code, external_id, supervisor_id, supervisor_name, is_active')
+      .eq('is_active', true)
+      .order('id', { ascending: true })
+    if (storesRes.error) throw new Error(storesRes.error.message)
+
+    const invItems = await fetchAllPaginated<any>((f, t) =>
       supabase
-        .from('store_order_template')
-        .select('inventory_item_id')
-        .eq('order_type', 'daily')
+        .from('inventory_items')
+        .select(
+          'id, sku, name, unit_type, unit_measure, quantity_per_unit, yield_percent, purchase_unit_cost, is_bodega, order_rounding_rule, excel_reference'
+        )
         .order('id')
         .range(f, t)
-    ),
-    fetchAllPaginated<any>((f, t) =>
+    )
+    const recipes = await fetchAllPaginated<any>((f, t) =>
       supabase
-        .from('supplier_item_mappings')
-        .select('master_item_id')
-        .not('master_item_id', 'is', null)
-        .order('master_item_id')
+        .from('recipes')
+        .select('id, toast_menu_item_guid, inventory_item_id, quantity, unit, type')
+        .order('id')
         .range(f, t)
-    ),
-    fetchAllPaginated<any>((f, t) =>
-      supabase
-        .from('inventory_price_history')
-        .select('id, inventory_item_id, purchase_unit_cost, quantity_per_unit, effective_date')
-        .order('effective_date', { ascending: true })
-        .order('id', { ascending: true })
-        .range(f, t)
-    ),
-  ])
+    )
+    const menuItems = await fetchAllPaginated<any>((f, t) =>
+      supabase.from('toast_menu_items').select('guid, name').order('guid').range(f, t)
+    )
+    const [templateRows, supplierMappings, priceHistoryRows] = await Promise.all([
+      fetchAllPaginated<any>((f, t) =>
+        supabase
+          .from('store_order_template')
+          .select('id, store_id, inventory_item_id')
+          .eq('order_type', 'daily')
+          .order('id', { ascending: true })
+          .range(f, t)
+      ),
+      fetchAllPaginated<any>((f, t) =>
+        supabase
+          .from('supplier_item_mappings')
+          .select('id, master_item_id')
+          .not('master_item_id', 'is', null)
+          .order('master_item_id', { ascending: true })
+          .order('id', { ascending: true })
+          .range(f, t)
+      ),
+      fetchAllPaginated<any>((f, t) =>
+        supabase
+          .from('inventory_price_history')
+          .select('id, inventory_item_id, purchase_unit_cost, quantity_per_unit, effective_date')
+          .order('effective_date', { ascending: true })
+          .order('id', { ascending: true })
+          .range(f, t)
+      ),
+    ])
 
-  const templateItemIds = new Set<string>(templateRows.map((r: any) => String(r.inventory_item_id)))
-  for (const id of Object.values(ACTIVE_PROTEIN_IDS)) templateItemIds.add(id)
+    const templateItemIds = new Set<string>()
+    const storeDailyTemplateByStore = new Map<number, Set<string>>()
+    for (const r of templateRows) {
+      const iid = String(r.inventory_item_id || '')
+      if (!iid) continue
+      templateItemIds.add(iid)
+      const stNum = Number(r.store_id)
+      if (Number.isFinite(stNum) && stNum > 0) {
+        let sSet = storeDailyTemplateByStore.get(stNum)
+        if (!sSet) {
+          sSet = new Set<string>()
+          storeDailyTemplateByStore.set(stNum, sSet)
+        }
+        sSet.add(iid)
+      }
+    }
+    for (const id of Object.values(ACTIVE_PROTEIN_IDS)) {
+      templateItemIds.add(id)
+      for (const sSet of storeDailyTemplateByStore.values()) sSet.add(id)
+    }
+    // Incluir explícitamente los 6 insumos alimenticios/bebidas de orden 'liquids' (Cafés, Viva Lard, Aguas)
+    for (const id of FOOD_ONLY_LIQUIDS_ITEM_IDS) {
+      templateItemIds.add(id)
+    }
 
-  const externalSupplierItemIds = new Set<string>([
-    ...supplierMappings.map((sm: any) => String(sm.master_item_id || '').trim()).filter(Boolean),
-    ...EXTERNAL_DIRECT_SUPPLIER_ITEM_IDS,
-  ])
+    const externalSupplierItemIds = new Set<string>([
+      ...supplierMappings.map((sm: any) => String(sm.master_item_id || '').trim()).filter(Boolean),
+      ...EXTERNAL_DIRECT_SUPPLIER_ITEM_IDS,
+    ])
 
-  const priceHistoryByItemId = new Map<string, Array<{ effectiveMs: number; cost: number; qpu: number }>>()
-  for (const ph of priceHistoryRows) {
-    const iid = String(ph.inventory_item_id || '')
-    const effMs = Date.parse(String(ph.effective_date || ''))
-    const cost = Number(ph.purchase_unit_cost || 0)
-    const qpu = Number(ph.quantity_per_unit || 0)
-    if (!iid || !Number.isFinite(effMs) || cost <= 0) continue
-    const arr = priceHistoryByItemId.get(iid) || []
-    arr.push({ effectiveMs: effMs, cost, qpu })
-    priceHistoryByItemId.set(iid, arr)
+    const priceHistoryByItemId = new Map<string, Array<{ effectiveMs: number; cost: number; qpu: number }>>()
+    for (const ph of priceHistoryRows) {
+      const iid = String(ph.inventory_item_id || '')
+      const effMs = Date.parse(String(ph.effective_date || ''))
+      const cost = Number(ph.purchase_unit_cost || 0)
+      const qpu = Number(ph.quantity_per_unit || 0)
+      if (!iid || !Number.isFinite(effMs) || cost <= 0) continue
+      const arr = priceHistoryByItemId.get(iid) || []
+      arr.push({ effectiveMs: effMs, cost, qpu })
+      priceHistoryByItemId.set(iid, arr)
+    }
+
+    const snapshot: StaticCatalogSnapshot = {
+      expiresAt: Date.now() + 5 * 60 * 1000,
+      stores: (storesRes.data || []).filter((s: any) => Boolean(s.external_id)),
+      invItems,
+      recipes,
+      menuItems,
+      templateItemIds,
+      storeDailyTemplateByStore,
+      externalSupplierItemIds,
+      priceHistoryByItemId,
+    }
+    cachedStaticCatalog = snapshot
+    return snapshot
+  })()
+
+  if (!forceRefresh) {
+    staticCatalogInFlight = loader
   }
-
-  cachedStaticCatalog = {
-    expiresAt: Date.now() + 5 * 60 * 1000,
-    stores: (storesRes.data || []).filter((s: any) => Boolean(s.external_id)),
-    invItems,
-    recipes,
-    menuItems,
-    templateItemIds,
-    externalSupplierItemIds,
-    priceHistoryByItemId,
+  try {
+    return await loader
+  } finally {
+    if (staticCatalogInFlight === loader) {
+      staticCatalogInFlight = null
+    }
   }
-  return cachedStaticCatalog
 }
 
 export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
@@ -730,10 +875,16 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   reconcileQb?: boolean
   includeChainBenchmark?: boolean
   allowedStoreIds?: number[]
+  forceRefresh?: boolean
 }): Promise<ExecutiveTheoreticalVsPhysicalReport> {
   const supabase = await getSupabaseAdminClient()
   const todayLA = getBusinessDateLA()
-  const catalog = await getStaticCatalog()
+  const catalog = await getStaticCatalog(Boolean(params.forceRefresh))
+  const warnings: string[] = []
+  const addWarning = (msg: string) => {
+    const clean = msg.trim()
+    if (clean && !warnings.includes(clean)) warnings.push(clean)
+  }
 
   const allStoresSorted = sortStoresAlphabetically(
     catalog.stores.map((s: any) => ({
@@ -817,20 +968,25 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   // Reconciliar facturas QBO con UNA sola llamada global/por-tienda (cero fan-out de 15× en paralelo)
   if (params.reconcileQb !== false && queriedStores.length > 0 && endDate >= addDaysIso(todayLA, -45)) {
     try {
-      await reconcileStoreOrdersWithQbInvoices({
+      const qbRes: any = await reconcileStoreOrdersWithQbInvoices({
         storeId: queriedStores.length === 1 ? queriedStores[0].id : undefined,
         lookbackDays: Math.min(35, Math.max(7, diffCalendarDays(startDate, todayLA) + 5)),
-        forceResync: false,
+        forceResync: Boolean(params.forceRefresh),
       })
+      if (qbRes?.skipped && (qbRes?.error || /^qb_http_/i.test(String(qbRes?.reason || '')))) {
+        addWarning('Conciliación con QuickBooks omitida temporalmente; las entregas recientes pueden mostrar cantidades estimadas.')
+      }
     } catch (qbErr) {
       console.warn('[ExecutiveTVF] Reconciliación QBO omitida por error transitorio:', qbErr)
+      addWarning('Conciliación con QuickBooks omitida temporalmente por error transitorio; las entregas recientes pueden reflejar estimados.')
     }
   }
 
-  // Ventana corta (-4d) para anclas t0 de recetas/carnes; ventana larga (-28d) solo para los ~9 insumos de salsabar
-  const histLookbackStart = addDaysIso(startDate, -28)
+  // Ventana corta (-4d) para anclas t0 de conteos/órdenes; ventana PMIX acotada a -2d (primer día alcanzable en (t0, t1]);
+  // ventana histórica escalar (-45d) exclusiva para el motor causal salsabar/bebidas (14d estacional / 28d-42d salsabar).
+  const histLookbackStart = addDaysIso(startDate, -45)
   const anchorLookbackStart = addDaysIso(startDate, -4)
-  const pmixLookbackStart = anchorLookbackStart
+  const pmixLookbackStart = addDaysIso(startDate, -2)
   const histMassOnlyEnd = addDaysIso(anchorLookbackStart, -1)
 
   const queriedStoreNumericIds = queriedStores.map((s) => s.id)
@@ -850,8 +1006,19 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const massBalanceItemIds = eligibleItemIds.filter((itemId) => {
     if (PROTEIN_ID_TO_KEY.has(itemId)) return false
     const inv = invById.get(itemId)
-    return Boolean(inv && isHistoricalMassBalanceItem({ id: itemId, name: inv.name }))
+    return Boolean(
+      inv &&
+        (isHistoricalMassBalanceItem({ id: itemId, name: inv.name }) ||
+          FOOD_ONLY_LIQUIDS_ITEM_IDS.has(itemId))
+    )
   })
+  const massBalanceItemIdSet = new Set<string>(massBalanceItemIds)
+  const massBalanceCatalogItems = massBalanceItemIds
+    .map((id) => {
+      const inv = invById.get(id)
+      return inv ? { id, name: String(inv.name || '') } : null
+    })
+    .filter((x): x is { id: string; name: string } => x !== null)
 
   // 2. Consultas escalares indexadas y filtradas en PostgreSQL (sin JSONB pesados y excluyendo AUTO_CYCLE_V2 en SQL)
   const salesRows = await fetchAllPaginated<any>((f, t) =>
@@ -869,7 +1036,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const fcCacheRows = await fetchAllPaginated<any>((f, t) =>
     supabase
       .from('food_cost_daily_cache')
-      .select('id, store_id, business_date, net_sales, food_cost, packaging_cost')
+      .select('id, store_id, business_date, net_sales, food_cost, total_cost, packaging_cost')
       .in('store_id', queriedStoreExternalIds)
       .gte('business_date', startDate)
       .lte('business_date', endDate)
@@ -944,7 +1111,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       const lines = await fetchAllPaginated<any>((f, t) =>
         supabase
           .from('inventory_order_lines')
-          .select('id, order_id, inventory_item_id, calculated_qty, adjusted_qty, final_qty')
+          .select('id, order_id, inventory_item_id, calculated_qty, adjusted_qty, final_qty, par_value')
           .in('order_id', batch)
           .in('inventory_item_id', eligibleItemIds)
           .order('id', { ascending: true })
@@ -959,7 +1126,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       const lines = await fetchAllPaginated<any>((f, t) =>
         supabase
           .from('inventory_order_lines')
-          .select('id, order_id, inventory_item_id, calculated_qty, adjusted_qty, final_qty')
+          .select('id, order_id, inventory_item_id, calculated_qty, adjusted_qty, final_qty, par_value')
           .in('order_id', batch)
           .in('inventory_item_id', massBalanceItemIds)
           .order('id', { ascending: true })
@@ -972,10 +1139,32 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const transfers = await fetchConfirmedStoreTransfers({
     supabase,
     storeIds: queriedStoreNumericIds,
-    minDate: addDaysIso(startDate, -35),
+    minDate: histLookbackStart,
     maxDate: endDate,
   })
   const transferNetMap = buildStoreItemDateNetTransferMap(transfers, new Set(queriedStoreNumericIds))
+
+  // Revisión ligera vía helper canónico (solo columnas escalares) de traslados pendientes sin confirmar en el periodo
+  let pendingTransfersCount = 0
+  try {
+    const selectedStoreIdsList = selectedStores.map((s) => s.id)
+    if (selectedStoreIdsList.length > 0) {
+      const pendingSummary = await fetchPendingStoreTransfersSummary({
+        supabase,
+        storeIds: selectedStoreIdsList,
+        minDate: addDaysIso(startDate, -3),
+        maxDate: endDate,
+      })
+      pendingTransfersCount = pendingSummary.totalCount
+    }
+  } catch {
+    // Tabla opcional o error no bloqueante
+  }
+  if (pendingTransfersCount > 0) {
+    addWarning(
+      `Hay ${pendingTransfersCount} traslado(s) entre sucursales pendiente(s) por confirmar en el periodo; pueden provocar variaciones temporales o consumos negativos hasta confirmarse.`
+    )
+  }
   const toastNameByGuid = new Map<string, string>(
     catalog.menuItems.map((m: any) => [String(m.guid), String(m.name)])
   )
@@ -988,8 +1177,10 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   }
   const foodRecipesByGuid = new Map<string, any[]>()
   for (const r of catalog.recipes) {
-    if (!['food', 'raw', 'cooked'].includes(String(r.type || ''))) continue
+    const rType = String(r.type || 'food').trim().toLowerCase()
+    if (rType.startsWith('cogs_')) continue
     const g = String(r.toast_menu_item_guid || '')
+    if (!g) continue
     const arr = foodRecipesByGuid.get(g) || []
     arr.push(r)
     foodRecipesByGuid.set(g, arr)
@@ -1021,6 +1212,8 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
 
   // `${storeId}::${date}` -> itemId -> units (en unidad de Orden Diaria)
   const dailyTheoUnitsByStoreDate = new Map<string, Map<string, number>>()
+  // `${storeId}::${date}` -> suma de net_sales de PMIX (respaldo si falta sales_daily_cache o en día abierto)
+  const pmixNetSalesByStoreDate = new Map<string, number>()
   // `${storeId}::${date}::${proteinKey}` -> { rawLbs, cookedLbs, tacos, burritos, quesadillas, mulitas, tortas, plates, traysCookedLbs }
   const dailyMeatDetailByStoreDate = new Map<
     string,
@@ -1118,12 +1311,14 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     // A. Evaluar todos los insumos no cárnicos con `calculateDailyOrderConsumption`
     const byChannel = new Map<string, any[]>()
     const stDish = storeDishCounters.get(storeId)!
+    let dayPmixNetSales = 0
 
     for (const pm of pmixItems) {
       const qty = Number(pm.quantity_sold ?? pm.quantity ?? 0)
       if (!Number.isFinite(qty) || qty <= 0) continue
       const rawName = String(pm.name || '')
       const netSalesItem = Number(pm.net_sales || 0)
+      if (Number.isFinite(netSalesItem)) dayPmixNetSales += netSalesItem
 
       if (inSelectedWindow) {
         const cls = classifyAllMenuDishFamily(rawName, pm.guid)
@@ -1301,6 +1496,14 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       dayMap.set(itemId, Number(det.totalCalculatedUsage || 0))
     }
 
+    pmixNetSalesByStoreDate.set(`${storeId}::${bDate}`, dayPmixNetSales)
+
+    // Filtrar marcadores no alimentarios antes de evaluar proteínas para paridad exacta con dishFamilies
+    const foodOnlyPmixItems = pmixItems.filter((pm) => {
+      const g = String(pm?.guid || '').trim().toLowerCase()
+      return !g || !NON_FOOD_POS_GUIDS.has(g)
+    })
+
     // B. Evaluar las 8 proteínas con `evaluatePmixItemsForProtein` (sobrescribe en `dayMap` con precisión exacta de bolsas)
     for (const [pKey, itemId] of Object.entries(ACTIVE_PROTEIN_IDS) as Array<[ActiveProteinKey, string]>) {
       const invMeat = invById.get(itemId)
@@ -1308,7 +1511,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       const bagLbs = getHistoricalMeatBagLbs(pKey, bDate, MEAT_DEFAULT_BAG_LBS[pKey])
       const breakdownMap = inSelectedWindow && isSelectedStore ? new Map<string, any>() : undefined
       const mUsage = evaluatePmixItemsForProtein({
-        pmixItems: pmixItems as any,
+        pmixItems: foodOnlyPmixItems as any,
         inventoryItemId: itemId,
         proteinKey: pKey,
         yieldPercent: yieldPct,
@@ -1342,18 +1545,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
 
         if (breakdownMap) {
           for (const line of breakdownMap.values()) {
-            const fkMap: Record<string, ExecutiveDishFamilyKey> = {
-              tacos: 'tacos',
-              burritos: 'burritos',
-              quesadillas: 'quesadillas',
-              mulitas: 'mulitas',
-              sopes: 'sopes',
-              tortas: 'tortas',
-              plates_nachos_sides: 'plates_breakfast_nachos',
-              party_trays_lbs: 'party_trays_lbs',
-            }
-            const targetFk = fkMap[line.familyKey] || 'plates_breakfast_nachos'
-            const fb = familyAcc.get(targetFk)!
+            const dishCls = classifyAllMenuDishFamily(String(line.itemName || ''), line.guid)
+            if (!dishCls.isFoodOrDrink || dishCls.subUnitsMultiplier <= 0) continue
+            const fb = familyAcc.get(dishCls.familyKey)!
             fb.meatCookedLbs += line.cookedLbs
             fb.meatRawLbs += line.rawLbs
           }
@@ -1365,10 +1559,15 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   }
 
   // Leer pmix_daily_cache en modo streaming estricto (<= 15 filas por petición HTTP = ~3.2 MB JSONB, cero OFFSET, cero acumulación en RAM),
-  // validando isPmixCacheRowFinalized en fechas cerradas (< todayLA) y aplicando fallback vivo acotado (<= 15 llamadas) para días faltantes/abiertos.
+  // validando isPmixCacheRowFinalized en fechas cerradas (< todayLA), reteniendo filas sin cierre final solo como respaldo
+  // y priorizando fechas dentro de [startDate..endDate] para fallback en vivo acotado (<= 15 llamadas, skipCache: false).
   const effectivePmixEnd = endDate <= todayLA ? endDate : todayLA
   const closedPmixEnd = effectivePmixEnd < todayLA ? effectivePmixEnd : addDaysIso(todayLA, -1)
   const finalizedPmixStoreDates = new Set<string>()
+  const coveredPmixStoreDates = new Set<string>()
+  const missingPmixStoreDates = new Set<string>()
+  const stalePmixStoreDates = new Set<string>()
+  const unfinalizedCachedPmixByKey = new Map<string, { store_id: string; business_date: string; items: any }>()
 
   if (queriedStoreExternalIds.length > 0 && pmixLookbackStart <= closedPmixEnd) {
     await readPmixDailyCacheChunked(supabase, {
@@ -1384,8 +1583,17 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
           const bDate = String(pRow.business_date || '')
           if (!guid || !bDate || bDate >= todayLA) continue
           if (!Array.isArray(pRow.items) || pRow.items.length === 0) continue
-          if (!isPmixCacheRowFinalized(bDate, pRow.updated_at, todayLA)) continue
+          const stObj = storeByExternalId.get(guid)
+          if (!isPmixCacheRowFinalized(bDate, pRow.updated_at, todayLA)) {
+            unfinalizedCachedPmixByKey.set(`${guid}::${bDate}`, {
+              store_id: guid,
+              business_date: bDate,
+              items: pRow.items,
+            })
+            continue
+          }
           finalizedPmixStoreDates.add(`${guid}::${bDate}`)
+          if (stObj) coveredPmixStoreDates.add(`${stObj.id}::${bDate}`)
           processSinglePmixRow(pRow)
         }
       },
@@ -1395,12 +1603,29 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const MAX_LIVE_PMIX_FALLBACK_CALLS = 15
   let liveFallbackCount = 0
   if (queriedStores.length > 0 && pmixLookbackStart <= effectivePmixEnd) {
-    for (const st of queriedStores) {
-      for (let d = pmixLookbackStart; d <= effectivePmixEnd; d = addDaysIso(d, 1)) {
-        const key = `${st.external_id}::${d}`
-        if (finalizedPmixStoreDates.has(key)) continue
-        if (diffCalendarDays(d, todayLA) > 120) continue
-        if (liveFallbackCount >= MAX_LIVE_PMIX_FALLBACK_CALLS) break
+    // Priorizar fechas dentro de la ventana solicitada [startDate..effectivePmixEnd] antes que días de lookback [pmixLookbackStart..startDate-1]
+    const fallbackQueue: Array<{ st: (typeof queriedStores)[number]; d: string }> = []
+    for (let d = startDate; d <= effectivePmixEnd; d = addDaysIso(d, 1)) {
+      for (const st of queriedStores) {
+        if (!finalizedPmixStoreDates.has(`${st.external_id}::${d}`)) {
+          fallbackQueue.push({ st, d })
+        }
+      }
+    }
+    for (let d = pmixLookbackStart; d < startDate && d <= effectivePmixEnd; d = addDaysIso(d, 1)) {
+      for (const st of queriedStores) {
+        if (!finalizedPmixStoreDates.has(`${st.external_id}::${d}`)) {
+          fallbackQueue.push({ st, d })
+        }
+      }
+    }
+
+    for (const { st, d } of fallbackQueue) {
+      const extKey = `${st.external_id}::${d}`
+      const stDateKey = `${st.id}::${d}`
+      let resolvedLive = false
+
+      if (diffCalendarDays(d, todayLA) <= 120 && liveFallbackCount < MAX_LIVE_PMIX_FALLBACK_CALLS) {
         liveFallbackCount++
         try {
           const liveItems = await getProductMix({
@@ -1408,38 +1633,83 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
             startDate: d,
             endDate: d,
             bundleModifiers: true,
-            skipCache: d < todayLA,
+            skipCache: false,
           })
           if (Array.isArray(liveItems) && liveItems.length > 0) {
+            coveredPmixStoreDates.add(stDateKey)
             processSinglePmixRow({ store_id: st.external_id, business_date: d, items: liveItems })
+            resolvedLive = true
           }
         } catch (liveErr) {
           console.warn(`[ExecutiveTVF] Live PMIX fallback omitido en ${st.name} (${d}):`, liveErr)
         }
       }
-      if (liveFallbackCount >= MAX_LIVE_PMIX_FALLBACK_CALLS) break
+
+      if (!resolvedLive) {
+        const staleRow = unfinalizedCachedPmixByKey.get(extKey)
+        if (staleRow) {
+          stalePmixStoreDates.add(stDateKey)
+          coveredPmixStoreDates.add(stDateKey)
+          processSinglePmixRow(staleRow)
+        } else {
+          missingPmixStoreDates.add(stDateKey)
+        }
+      }
     }
   }
+  if (stalePmixStoreDates.size > 0) {
+    addWarning(
+      `Se utilizó caché PMIX previa al cierre final 6:00 AM en ${stalePmixStoreDates.size} tienda-día(s) por falta de refresco en vivo.`
+    )
+  }
 
-  // 4. Indexar Ventas Netas, Conteos Físicos Humanos y Entregas de Bodega (QBO)
+  // 4. Indexar Ventas Netas (con respaldo PMIX vía resolveFoodCostNetSales), Conteos Físicos Humanos y Entregas de Bodega (QBO)
   // `${storeId}::${date}` -> { netSales, orderCount }
   const salesByStoreDate = new Map<string, { netSales: number; orderCount: number }>()
   for (const s of salesRows) {
     const st = storeByExternalId.get(String(s.store_id))
     if (!st) continue
-    salesByStoreDate.set(`${st.id}::${s.business_date}`, {
-      netSales: Number(s.net_sales || 0),
+    const bDate = String(s.business_date)
+    const key = `${st.id}::${bDate}`
+    const pmixNet = pmixNetSalesByStoreDate.get(key) || 0
+    const resolved = resolveFoodCostNetSales({
+      startDate: bDate,
+      endDate: bDate,
+      pmixNetSales: pmixNet,
+      cachedDailySales: Number(s.net_sales || 0),
+      todayBusinessDateLA: todayLA,
+    })
+    salesByStoreDate.set(key, {
+      netSales: resolved.netSales,
       orderCount: Number(s.order_count || 0),
     })
+  }
+  // Rellenar cualquier tienda-día presente en PMIX pero ausente en sales_daily_cache
+  for (const [stDateKey, pmixNet] of pmixNetSalesByStoreDate.entries()) {
+    if (pmixNet <= 0) continue
+    const existing = salesByStoreDate.get(stDateKey)
+    if (!existing || existing.netSales <= 0) {
+      salesByStoreDate.set(stDateKey, {
+        netSales: round2(pmixNet),
+        orderCount: existing?.orderCount || 0,
+      })
+    }
   }
 
   const fcCacheByStoreId = new Map<number, { sales: number; foodCost: number; packagingCost: number }>()
   for (const fc of fcCacheRows) {
     const st = storeByExternalId.get(String(fc.store_id))
     if (!st) continue
+    const fcNetSales = Number(fc.net_sales || 0)
+    const resolvedFcUsd = resolveCachedFoodCostDollars({
+      food_cost: fc.food_cost,
+      total_cost: fc.total_cost,
+      packaging_cost: fc.packaging_cost,
+    })
+    if (isInvalidFoodCostCacheRow(resolvedFcUsd, fcNetSales)) continue
     const prev = fcCacheByStoreId.get(st.id) || { sales: 0, foodCost: 0, packagingCost: 0 }
-    prev.sales += Number(fc.net_sales || 0)
-    prev.foodCost += Number(fc.food_cost || 0)
+    prev.sales += fcNetSales
+    prev.foodCost += resolvedFcUsd
     prev.packagingCost += Number(fc.packaging_cost || 0)
     fcCacheByStoreId.set(st.id, prev)
   }
@@ -1448,6 +1718,16 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const humanCountsByStoreItem = new Map<string, Map<string, { qty: number; by: string | null; createdAt: string }>>()
   const numericStoreSet = new Set(queriedStoreNumericIds.map(String))
   for (const c of rawCounts) {
+    // Guardia estricta: NUNCA coercionar null/undefined/"" a 0 (evita falsos consumos del 100% o consumos negativos)
+    if (
+      c.quantity_on_hand === null ||
+      c.quantity_on_hand === undefined ||
+      String(c.quantity_on_hand).trim() === ''
+    ) {
+      continue
+    }
+    const parsedQty = Number(c.quantity_on_hand)
+    if (!Number.isFinite(parsedQty) || parsedQty < 0) continue
     if (!isHumanPhysicalCountRow(c) || isAutoCycleCountRecord({ countedBy: c.counted_by, notes: c.notes })) {
       continue
     }
@@ -1471,25 +1751,34 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     const createdAt = String(c.created_at || '')
     if (!prev || createdAt >= prev.createdAt) {
       dMap.set(cDate, {
-        qty: Number(c.quantity_on_hand),
+        qty: parsedQty,
         by: c.counted_by ? String(c.counted_by) : null,
         createdAt,
       })
     }
   }
 
-  // `${storeId}::${itemId}::${orderDate}` -> { qty, invoices }
-  const arrivalsByStoreItemDate = new Map<string, { qty: number; invoices: string[] }>()
+  // `${storeId}::${itemId}::${orderDate}` -> { qty, invoices, parValue, calculatedQty }
+  const arrivalsByStoreItemDate = new Map<
+    string,
+    { qty: number; invoices: string[]; parValue: number; calculatedQty: number }
+  >()
   for (const l of rawOrderLines) {
     const ord = orderById.get(String(l.order_id))
     if (!ord) continue
     const stNum = Number(ord.store_id)
     const itemId = String(l.inventory_item_id)
     const oDate = String(ord.order_date)
-    const qty = Number(l.final_qty ?? l.adjusted_qty ?? l.calculated_qty ?? 0)
+    const rawQty = l.final_qty ?? l.adjusted_qty ?? l.calculated_qty ?? 0
+    const qty = Number(rawQty)
+    if (!Number.isFinite(qty) || qty < 0) continue
+    const parVal = Number(l.par_value ?? 0)
+    const calcVal = Number(l.calculated_qty ?? 0)
     const key = `${stNum}::${itemId}::${oDate}`
-    const cur = arrivalsByStoreItemDate.get(key) || { qty: 0, invoices: [] }
+    const cur = arrivalsByStoreItemDate.get(key) || { qty: 0, invoices: [], parValue: 0, calculatedQty: 0 }
     cur.qty += qty
+    if (Number.isFinite(parVal) && parVal > cur.parValue) cur.parValue = parVal
+    if (Number.isFinite(calcVal) && calcVal > 0) cur.calculatedQty += calcVal
     if (ord.qb_invoice_number) {
       const tag = `#${ord.qb_invoice_number}`
       if (!cur.invoices.includes(tag)) cur.invoices.push(tag)
@@ -1497,13 +1786,168 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     arrivalsByStoreItemDate.set(key, cur)
   }
 
+  // Pre-construir series históricas causales por tienda para calculateCausalMassBalanceFromSeries
+  // (ventana estacional de 14d para Champurrado/Aguas, 28d/42d para salsabar, split Lun-Vie vs Sáb+Dom y filtro de picos)
+  const massBalanceSeriesByStore = new Map<
+    number,
+    {
+      counts: HistoricalCountPoint[]
+      arrivals: HistoricalOrderArrivalPoint[]
+      sales: HistoricalDailySalesPoint[]
+      netTransfers: Array<{ inventoryItemId: string; transferDate: string; netQty: number }>
+    }
+  >()
+  for (const st of queriedStores) {
+    massBalanceSeriesByStore.set(st.id, { counts: [], arrivals: [], sales: [], netTransfers: [] })
+  }
+  for (const [k, dMap] of humanCountsByStoreItem.entries()) {
+    const [stStr, iid] = k.split('::')
+    if (!massBalanceItemIdSet.has(iid)) continue
+    const series = massBalanceSeriesByStore.get(Number(stStr))
+    if (!series) continue
+    for (const [cDate, rec] of dMap.entries()) {
+      series.counts.push({
+        inventoryItemId: iid,
+        countDate: cDate,
+        quantityOnHand: rec.qty,
+        countedBy: rec.by,
+      })
+    }
+  }
+  for (const [k, rec] of arrivalsByStoreItemDate.entries()) {
+    const [stStr, iid, oDate] = k.split('::')
+    if (!massBalanceItemIdSet.has(iid)) continue
+    const series = massBalanceSeriesByStore.get(Number(stStr))
+    if (!series) continue
+    series.arrivals.push({
+      inventoryItemId: iid,
+      orderDate: oDate,
+      deliveredQty: rec.qty,
+      parValue: rec.parValue,
+      calculatedQty: rec.calculatedQty,
+    })
+  }
+  for (const [k, rec] of salesByStoreDate.entries()) {
+    const [stStr, bDate] = k.split('::')
+    const series = massBalanceSeriesByStore.get(Number(stStr))
+    if (!series) continue
+    series.sales.push({
+      businessDate: bDate,
+      netSales: rec.netSales,
+      orderCount: rec.orderCount,
+    })
+  }
+  for (const [k, rec] of transferNetMap.entries()) {
+    const [stStr, iid, tDate] = k.split('::')
+    if (!massBalanceItemIdSet.has(iid)) continue
+    const series = massBalanceSeriesByStore.get(Number(stStr))
+    if (!series) continue
+    series.netTransfers.push({
+      inventoryItemId: iid,
+      transferDate: tDate,
+      netQty: rec.netQty,
+    })
+  }
+
+  const causalMassBalanceMemo = new Map<string, ReturnType<typeof calculateCausalMassBalanceFromSeries>>()
+  const getCausalMassBalanceForStoreDate = (storeId: number, targetBusinessDate: string) => {
+    const memoKey = `${storeId}::${targetBusinessDate}`
+    const cached = causalMassBalanceMemo.get(memoKey)
+    if (cached) return cached
+    const series = massBalanceSeriesByStore.get(storeId)
+    const computed = calculateCausalMassBalanceFromSeries({
+      businessDate: targetBusinessDate,
+      items: massBalanceCatalogItems,
+      counts: series?.counts || [],
+      arrivals: series?.arrivals || [],
+      sales: series?.sales || [],
+      netTransfers: series?.netTransfers || [],
+    })
+    causalMassBalanceMemo.set(memoKey, computed)
+    return computed
+  }
+
+  // Tasa limpia por suma de tramos válidos (sin picos, sin negativos, con cobertura total de ventas)
+  // usada ÚNICAMENTE cuando calculateCausalMassBalanceFromSeries tuvo >= 3 muestras pero la mediana diaria dio 0
+  // (artículos de baja rotación por caja entera como Viva Lard 48 lb, Agua Gavilan, Cafés).
+  const computeCleanLowVelocityPreRate = (
+    storeId: number,
+    itemId: string,
+    t0: string,
+    sortedDates: string[],
+    countMap: Map<string, { qty: number; by: string | null; createdAt: string }>
+  ): number => {
+    const preDates = sortedDates.filter((d) => d <= t0)
+    if (preDates.length < 2) return 0
+    // Detectar días con salto anómalo (typo de conteo hacia arriba o hacia abajo)
+    const spikedDates = new Set<string>()
+    for (let k = 1; k < preDates.length; k++) {
+      const d0 = preDates[k - 1]
+      const d1 = preDates[k]
+      const span = diffCalendarDays(d0, d1)
+      if (span < 1 || span > 3) continue
+      let arr = 0
+      for (let d = d0; d < d1; d = addDaysIso(d, 1)) {
+        arr += arrivalsByStoreItemDate.get(`${storeId}::${itemId}::${d}`)?.qty || 0
+      }
+      for (let d = addDaysIso(d0, 1); d <= d1; d = addDaysIso(d, 1)) {
+        arr += transferNetMap.get(`${storeId}::${itemId}::${d}`)?.netQty || 0
+      }
+      if (countMap.get(d0)!.qty + arr - countMap.get(d1)!.qty < -2) {
+        spikedDates.add(d0)
+        spikedDates.add(d1)
+      }
+    }
+    let cleanUsedSum = 0
+    let cleanSalesSum = 0
+    let validSpanDays = 0
+    for (let k = 1; k < preDates.length; k++) {
+      const p0 = preDates[k - 1]
+      const p1 = preDates[k]
+      if (spikedDates.has(p0) || spikedDates.has(p1)) continue
+      const span = diffCalendarDays(p0, p1)
+      if (span < 1 || span > 10) continue
+      let pArr = 0
+      for (let d = p0; d < p1; d = addDaysIso(d, 1)) {
+        pArr += arrivalsByStoreItemDate.get(`${storeId}::${itemId}::${d}`)?.qty || 0
+      }
+      for (let d = addDaysIso(p0, 1); d <= p1; d = addDaysIso(d, 1)) {
+        pArr += transferNetMap.get(`${storeId}::${itemId}::${d}`)?.netQty || 0
+      }
+      const pUsed = countMap.get(p0)!.qty + pArr - countMap.get(p1)!.qty
+      if (!Number.isFinite(pUsed) || pUsed < 0) continue
+      let pSales = 0
+      let missingDaySales = false
+      for (let d = addDaysIso(p0, 1); d <= p1; d = addDaysIso(d, 1)) {
+        const dSales = salesByStoreDate.get(`${storeId}::${d}`)?.netSales || 0
+        if (dSales <= 200) {
+          missingDaySales = true
+          break
+        }
+        pSales += dSales
+      }
+      if (missingDaySales || pSales <= 500) continue
+      cleanUsedSum += pUsed
+      cleanSalesSum += pSales
+      validSpanDays += span
+    }
+    if (validSpanDays >= 5 && cleanUsedSum > 0 && cleanSalesSum > 3000) {
+      return cleanUsedSum / (cleanSalesSum / 1000)
+    }
+    return 0
+  }
+
   // 5. Resolver ancla telescópica canónica `[t0, t1]` para cualquier `(storeId, itemId)` en `[startDate, endDate]`
   const resolveAnchor = (sortedDates: string[]) =>
     resolveCanonicalTelescopingAnchor(sortedDates, startDate, endDate)
 
   const endWindowInstantMs = buildLAInstant(addDaysIso(endDate, 1), 5, 59).getTime()
-  const storePrimaryMeatSpan = new Map<number, { t0: string; t1: string; spanDays: number; isAsada: boolean }>()
-  const storeMeatSpanCounts = new Map<number, Map<string, { t0: string; t1: string; spanDays: number; count: number }>>()
+  // Tramo modal por sucursal considerando TODOS los insumos medidos (desempatando por cercanía a windowDays y prioridad de carnes)
+  const storeAllSpanCounts = new Map<
+    number,
+    Map<string, { t0: string; t1: string; spanDays: number; count: number; meatCount: number }>
+  >()
+  const storeMissingPmixDaysSet = new Map<number, Set<string>>()
 
   // 6. Acumuladores por tienda para `storeRows`
   const storeMetricsMap = new Map<
@@ -1532,6 +1976,17 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       allPhysicalCostBodegaUsd: number
       allDiffCostStoreUsd: number
       allDiffCostBodegaUsd: number
+      // Porcentajes exactos emparejados por tramo de cada insumo: Σ (itemCost_i / itemSpanSales_i) * 100
+      theoPctSumStore: number
+      physPctSumStore: number
+      theoPctSumBodega: number
+      physPctSumBodega: number
+      posRecipeTheoPctSumStore: number
+      salsabarTheoPctSumStore: number
+      posRecipeTheoPctSumBodega: number
+      salsabarTheoPctSumBodega: number
+      excludedUnmeasuredTheoUsd: number
+      excludedNegativeTheoUsd: number
     }
   >()
 
@@ -1569,7 +2024,18 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       allPhysicalCostBodegaUsd: 0,
       allDiffCostStoreUsd: 0,
       allDiffCostBodegaUsd: 0,
+      theoPctSumStore: 0,
+      physPctSumStore: 0,
+      theoPctSumBodega: 0,
+      physPctSumBodega: 0,
+      posRecipeTheoPctSumStore: 0,
+      salsabarTheoPctSumStore: 0,
+      posRecipeTheoPctSumBodega: 0,
+      salsabarTheoPctSumBodega: 0,
+      excludedUnmeasuredTheoUsd: 0,
+      excludedNegativeTheoUsd: 0,
     })
+    storeMissingPmixDaysSet.set(st.id, new Set<string>())
   }
 
   // Totales globales de platillos en `selectedStores`
@@ -1691,7 +2157,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     const proteinKey = PROTEIN_ID_TO_KEY.get(itemId) || null
     const isMeat = proteinKey !== null
     const isPapelito = itemId === PAPELITO_ITEM_ID
-    const isMassBalance = !isMeat && isHistoricalMassBalanceItem({ id: itemId, name: inv.name })
+    const isMassBalance = !isMeat && massBalanceItemIdSet.has(itemId)
     const category = classifyProductCategory(inv, isMeat)
     const refBagLbs = proteinKey
       ? getHistoricalMeatBagLbs(proteinKey, endDate, MEAT_DEFAULT_BAG_LBS[proteinKey])
@@ -1709,28 +2175,43 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
 
     let effectivePurchaseCost = Number(inv.purchase_unit_cost || 0)
     let effectiveQpu = Number(inv.quantity_per_unit || 0)
+    let matchedHistoricalPrice = false
     const phList = catalog.priceHistoryByItemId.get(itemId)
     if (phList && phList.length > 0) {
       for (const ph of phList) {
         if (ph.effectiveMs <= endWindowInstantMs && ph.cost > 0) {
           effectivePurchaseCost = ph.cost
           if (ph.qpu > 0) effectiveQpu = ph.qpu
+          matchedHistoricalPrice = true
         }
       }
     }
+    // Escalar costo histórico si la consulta es anterior a BAG_CUTOVER_DATE (2026-07-24) sin historial de precios previo
+    if (
+      proteinKey &&
+      endDate < BAG_CUTOVER_DATE &&
+      !matchedHistoricalPrice &&
+      refBagLbs > 0 &&
+      MEAT_DEFAULT_BAG_LBS[proteinKey] > 0 &&
+      Math.abs(refBagLbs - MEAT_DEFAULT_BAG_LBS[proteinKey]) > 0.01
+    ) {
+      effectivePurchaseCost = effectivePurchaseCost * (refBagLbs / MEAT_DEFAULT_BAG_LBS[proteinKey])
+    }
     const papelitoDivisor = effectiveQpu >= 10 ? effectiveQpu : Math.max(1, Number(inv.quantity_per_unit || 60))
-    const unitCostStoreUsd = isPapelito ? round2(effectivePurchaseCost / papelitoDivisor) : effectivePurchaseCost
+    const exactUnitCostStoreUsd = isPapelito ? effectivePurchaseCost / papelitoDivisor : effectivePurchaseCost
+    const skuUpper = String(inv.sku || '').trim().toUpperCase()
     const isExternalDirectSupplier =
       catalog.externalSupplierItemIds.has(itemId) ||
       EXTERNAL_DIRECT_SUPPLIER_ITEM_IDS.has(itemId) ||
-      inv.sku === '251W' ||
-      inv.sku === '253W'
+      DIRECT_PARITY_BODEGA_SKUS.has(skuUpper)
     const bodegaRatio = proteinKey
-      ? BODEGA_COST_RATIO_BY_PROTEIN[proteinKey] ?? 0.85
+      ? BODEGA_COST_RATIO_BY_PROTEIN[proteinKey] ?? NON_MEAT_BODEGA_FALLBACK_RATIO
       : isExternalDirectSupplier
         ? 1.0
-        : 0.9
-    const unitCostBodegaUsd = round2(unitCostStoreUsd * bodegaRatio)
+        : NON_MEAT_BODEGA_FALLBACK_RATIO
+    const exactUnitCostBodegaUsd = exactUnitCostStoreUsd * bodegaRatio
+    const unitCostStoreUsd = exactUnitCostStoreUsd
+    const unitCostBodegaUsd = exactUnitCostBodegaUsd
 
     const perStoreBreakdown: ProductPerStoreCell[] = []
 
@@ -1771,11 +2252,23 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       for (let d = startDate; d <= endDate; d = addDaysIso(d, 1)) {
         stWindowTheoUnits += dailyTheoUnitsByStoreDate.get(`${st.id}::${d}`)?.get(itemId) || 0
       }
-      if (isSelectedSt) {
-        selTheoWindowUnits += stWindowTheoUnits
-      }
+
+      const storeDailySet = catalog.storeDailyTemplateByStore.get(st.id)
+      const isInStoreDailyTemplate = !storeDailySet || storeDailySet.size === 0 || storeDailySet.has(itemId)
 
       if (!anchor || !countMap) {
+        // Si es un insumo opcional fuera de la plantilla diaria de esta tienda (ej. 047W Agua Gavilan o Cafés
+        // que solo se cuentan semanalmente en liquids), no reportarlo como falso "Sin Conteo" ni inflar excluidos
+        if (!isInStoreDailyTemplate && (stWindowTheoUnits < 0.01 || FOOD_ONLY_LIQUIDS_ITEM_IDS.has(itemId))) {
+          continue
+        }
+        if (isSelectedSt) {
+          selTheoWindowUnits += stWindowTheoUnits
+        }
+        const stMetUnm = storeMetricsMap.get(st.id)
+        if (stMetUnm && stWindowTheoUnits > 0.01) {
+          stMetUnm.excludedUnmeasuredTheoUsd += stWindowTheoUnits * unitCostStoreUsd
+        }
         perStoreBreakdown.push({
           storeId: st.id,
           storeName: st.name,
@@ -1794,7 +2287,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
           diffUnitsPerDay: null,
           diffPct: null,
           theoCostStoreUsd: round2(stWindowTheoUnits * unitCostStoreUsd),
+          theoCostBodegaUsd: round2(stWindowTheoUnits * unitCostBodegaUsd),
           physicalCostStoreUsd: null,
+          physicalCostBodegaUsd: null,
           diffCostStoreUsd: null,
           diffCostBodegaUsd: null,
           realOzPerTaco: null,
@@ -1802,6 +2297,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
           status: 'unmeasured',
         })
         continue
+      }
+      if (isSelectedSt) {
+        selTheoWindowUnits += stWindowTheoUnits
       }
 
       const { t0, t1, spanDays } = anchor
@@ -1844,89 +2342,86 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         : openQty + arrivedQty + transNetQty - closeQty
       const physUsed = Math.max(0, rawPhysUsed)
 
-      // Calcular esperado teórico o mediana histórica en exactamente `(t0, t1]` (también para celdas negative_consumption)
+      // Ventas netas exactas del tramo (t0, t1] para emparejar denominador % de ventas por insumo
+      let itemSpanSalesUsd = 0
+      for (let d = addDaysIso(t0, 1); d <= t1; d = addDaysIso(d, 1)) {
+        itemSpanSalesUsd += salesByStoreDate.get(`${st.id}::${d}`)?.netSales || 0
+      }
+
+      // Calcular esperado teórico (POS) o balance de masas causal en exactamente `(t0, t1]`
       let stSpanTheoUnits = 0
       let stSpanCookedLbs = 0
       let stSpanRawLbs = 0
+      let hasMissingPmixDay = false
+      let missingMassBalanceBenchmark = false
+
       if (!isMassBalance) {
         for (let d = addDaysIso(t0, 1); d <= t1; d = addDaysIso(d, 1)) {
+          const stDateKey = `${st.id}::${d}`
+          const daySalesRec = salesByStoreDate.get(stDateKey)
+          const storeHadActivity =
+            (daySalesRec?.netSales || 0) > 0 || (daySalesRec?.orderCount || 0) > 0
+          if (!coveredPmixStoreDates.has(stDateKey) && (storeHadActivity || missingPmixStoreDates.has(stDateKey))) {
+            hasMissingPmixDay = true
+            storeMissingPmixDaysSet.get(st.id)?.add(d)
+          }
           if (proteinKey) {
             const md = dailyMeatDetailByStoreDate.get(`${st.id}::${d}::${proteinKey}`)
             stSpanRawLbs += md?.rawLbs || 0
             stSpanCookedLbs += md?.cookedLbs || 0
           } else {
-            stSpanTheoUnits += dailyTheoUnitsByStoreDate.get(`${st.id}::${d}`)?.get(itemId) || 0
+            stSpanTheoUnits += dailyTheoUnitsByStoreDate.get(stDateKey)?.get(itemId) || 0
           }
         }
         if (proteinKey) {
           stSpanTheoUnits = refBagLbs > 0 ? stSpanRawLbs / refBagLbs : 0
         }
       } else {
-        const preDates = sortedDates.filter((d) => d <= t0)
-        const histRatesAll: number[] = []
-        let nonZeroSpans = 0
-        for (let k = 1; k < preDates.length; k++) {
-          const p0 = preDates[k - 1]
-          const p1 = preDates[k]
-          if (diffCalendarDays(p0, p1) > 10) continue
-          let pArr = 0
-          for (let d = p0; d < p1; d = addDaysIso(d, 1)) {
-            pArr += arrivalsByStoreItemDate.get(`${st.id}::${itemId}::${d}`)?.qty || 0
-          }
-          for (let d = addDaysIso(p0, 1); d <= p1; d = addDaysIso(d, 1)) {
-            pArr += transferNetMap.get(`${st.id}::${itemId}::${d}`)?.netQty || 0
-          }
-          const pUsed = countMap.get(p0)!.qty + pArr - countMap.get(p1)!.qty
-          let pSales = 0
-          for (let d = addDaysIso(p0, 1); d <= p1; d = addDaysIso(d, 1)) {
-            pSales += salesByStoreDate.get(`${st.id}::${d}`)?.netSales || 0
-          }
-          if (pUsed >= 0 && pSales > 1000) {
-            histRatesAll.push(pUsed / (pSales / 1000))
-            if (pUsed > 0) nonZeroSpans++
-          }
-        }
-        // Tasa telescópica sin sesgo sobre toda la ventana histórica previa [preFirst, preLast]
-        // para insumos de baja rotación por caja (ej. Viva Lard 48 lb, Agua Clientes, Agua Gavilan)
-        // donde la mediana diaria da 0 y filtrar solo días >0 inflaría la tasa 4x–10x.
-        let telescopicPreRate = 0
-        if (preDates.length >= 2) {
-          const preFirst = preDates[0]
-          const preLast = preDates[preDates.length - 1]
-          if (diffCalendarDays(preFirst, preLast) >= 5) {
-            let totPreArr = 0
-            for (let d = preFirst; d < preLast; d = addDaysIso(d, 1)) {
-              totPreArr += arrivalsByStoreItemDate.get(`${st.id}::${itemId}::${d}`)?.qty || 0
-            }
-            for (let d = addDaysIso(preFirst, 1); d <= preLast; d = addDaysIso(d, 1)) {
-              totPreArr += transferNetMap.get(`${st.id}::${itemId}::${d}`)?.netQty || 0
-            }
-            const totPreUsed = countMap.get(preFirst)!.qty + totPreArr - countMap.get(preLast)!.qty
-            let totPreSales = 0
-            for (let d = addDaysIso(preFirst, 1); d <= preLast; d = addDaysIso(d, 1)) {
-              totPreSales += salesByStoreDate.get(`${st.id}::${d}`)?.netSales || 0
-            }
-            if (totPreUsed > 0 && totPreSales > 3000) {
-              telescopicPreRate = totPreUsed / (totPreSales / 1000)
-            }
-          }
-        }
-        let spanSales = 0
+        // Motor causal oficial `calculateCausalMassBalanceFromSeries` (ventana estacional 14d en Champurrado/Aguas,
+        // split Lun-Vie vs Sáb+Dom, filtro de picos y llegadas inverosímiles).
+        let causalSum = 0
+        let daysEvaluated = 0
+        let daysWithDetail = 0
+        let minSampleCount = Infinity
         for (let d = addDaysIso(t0, 1); d <= t1; d = addDaysIso(d, 1)) {
-          spanSales += salesByStoreDate.get(`${st.id}::${d}`)?.netSales || 0
-        }
-        const medianAll = computeRobustMedian(histRatesAll)
-        const isFrequentDailyItem = histRatesAll.length >= 3 && nonZeroSpans / histRatesAll.length >= 0.6 && medianAll > 0
-        const effectiveRatePer1k = isFrequentDailyItem ? medianAll : telescopicPreRate > 0 ? telescopicPreRate : medianAll
-        if (effectiveRatePer1k > 0 && spanSales > 0) {
-          stSpanTheoUnits = effectiveRatePer1k * (spanSales / 1000)
-        } else {
-          // Si no hay tasa histórica positiva previa suficiente, caer al motor POS si reporta >0 o igualar a físico para no inventar pérdida
-          let posFallback = 0
-          for (let d = addDaysIso(t0, 1); d <= t1; d = addDaysIso(d, 1)) {
-            posFallback += dailyTheoUnitsByStoreDate.get(`${st.id}::${d}`)?.get(itemId) || 0
+          const dow = new Date(`${d}T12:00:00Z`).getUTCDay()
+          // Sábado se concilia dentro de la llamada del Domingo (Sáb+Dom juntos)
+          if (dow === 6 && addDaysIso(d, 1) <= t1) continue
+          if (dow === 6) continue
+          daysEvaluated++
+          const mbRes = getCausalMassBalanceForStoreDate(st.id, d)
+          const detail = mbRes.detailsByItemId.get(itemId)
+          if (mbRes.status === 'ok' && detail) {
+            daysWithDetail++
+            causalSum += detail.estimatedUsage
+            if (detail.sampleCount < minSampleCount) minSampleCount = detail.sampleCount
           }
-          stSpanTheoUnits = posFallback > 0 ? posFallback : physUsed
+        }
+
+        if (daysEvaluated > 0 && daysWithDetail === daysEvaluated && causalSum > 0) {
+          stSpanTheoUnits = causalSum
+        } else {
+          // Respaldo limpio para cajas de baja rotación (ej. Viva Lard, Agua Gavilan, Cafés) donde la mediana diaria es 0
+          const lowVelRate =
+            itemSpanSalesUsd > 0 ? computeCleanLowVelocityPreRate(st.id, itemId, t0, sortedDates, countMap) : 0
+          if (lowVelRate > 0 && itemSpanSalesUsd > 0) {
+            stSpanTheoUnits = lowVelRate * (itemSpanSalesUsd / 1000)
+          } else {
+            // Respaldo POS solo si existe receta directa positiva; JAMÁS fabricar stSpanTheoUnits = physUsed (0% ficticio)
+            let posFallback = 0
+            for (let d = addDaysIso(t0, 1); d <= t1; d = addDaysIso(d, 1)) {
+              posFallback += dailyTheoUnitsByStoreDate.get(`${st.id}::${d}`)?.get(itemId) || 0
+            }
+            if (posFallback > 0) {
+              stSpanTheoUnits = posFallback
+            } else if (daysEvaluated > 0 && daysWithDetail === daysEvaluated && minSampleCount >= 3 && physUsed <= 0.05) {
+              // Confirmado históricamente consumo ~0 y físico ~0 -> empate exacto en 0
+              stSpanTheoUnits = 0
+            } else {
+              missingMassBalanceBenchmark = true
+              stSpanTheoUnits = 0
+            }
+          }
         }
       }
 
@@ -1934,7 +2429,12 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         // Anomalía de consumo negativo (Ini + Bodega ± Traslados - Cierre < 0): separar estrictamente de "Sin Conteo"
         // y conservar los números reales y el teórico POS del mismo tramo (t0, t1] sin contaminar totales monetarios.
         const stMetNeg = storeMetricsMap.get(st.id)
-        if (stMetNeg) stMetNeg.negativeItemsCount += 1
+        if (stMetNeg) {
+          stMetNeg.negativeItemsCount += 1
+          if (stSpanTheoUnits > 0) {
+            stMetNeg.excludedNegativeTheoUsd += stSpanTheoUnits * unitCostStoreUsd
+          }
+        }
         if (isSelectedSt) {
           selNegativeStores += 1
           selNegSpanDaysSum += spanDays
@@ -1966,12 +2466,103 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
           diffUnitsPerDay: null,
           diffPct: null,
           theoCostStoreUsd: round2(stSpanTheoUnits * unitCostStoreUsd),
+          theoCostBodegaUsd: round2(stSpanTheoUnits * unitCostBodegaUsd),
           physicalCostStoreUsd: null,
+          physicalCostBodegaUsd: null,
           diffCostStoreUsd: null,
           diffCostBodegaUsd: null,
           realOzPerTaco: null,
           equivTacosDiff: null,
+          hasMissingPmixDay: hasMissingPmixDay || undefined,
           status: 'negative_consumption',
+        })
+        continue
+      }
+
+      // Guardia de cobertura PMIX o falta de tasa histórica causal: nunca fabricar +100% fuga ni 0% artificial
+      if (hasMissingPmixDay || missingMassBalanceBenchmark) {
+        const stMetSkip = storeMetricsMap.get(st.id)
+        if (stMetSkip && stSpanTheoUnits > 0.01) {
+          stMetSkip.excludedUnmeasuredTheoUsd += stSpanTheoUnits * unitCostStoreUsd
+        }
+        perStoreBreakdown.push({
+          storeId: st.id,
+          storeName: st.name,
+          hasMeasuredSpan: false,
+          spanDays,
+          t0,
+          t1,
+          openingUnits: round2(openQty),
+          arrivedUnits: round2(arrivedQty),
+          transferNetUnits: round2(transNetQty),
+          closingUnits: round2(closeQty),
+          invoiceNumbers: stInvs,
+          theoUnits: round2(stSpanTheoUnits),
+          physicalUnits: round2(physUsed),
+          diffUnits: null,
+          diffUnitsPerDay: null,
+          diffPct: null,
+          theoCostStoreUsd: round2(stSpanTheoUnits * unitCostStoreUsd),
+          theoCostBodegaUsd: round2(stSpanTheoUnits * unitCostBodegaUsd),
+          physicalCostStoreUsd: round2(physUsed * unitCostStoreUsd),
+          physicalCostBodegaUsd: round2(physUsed * unitCostBodegaUsd),
+          diffCostStoreUsd: null,
+          diffCostBodegaUsd: null,
+          realOzPerTaco: null,
+          equivTacosDiff: null,
+          hasMissingPmixDay: hasMissingPmixDay || undefined,
+          status: 'unmeasured',
+        })
+        continue
+      }
+
+      const stTheoCostStoreCheck = stSpanTheoUnits * unitCostStoreUsd
+      // Guardia contra conteo copiado (Inicial === Cierre, Llegadas === 0, Traslados === 0 -> físico = 0 frente a >= $50 POS)
+      const isCopyPasteSuspect =
+        !isMassBalance &&
+        physUsed <= 0.01 &&
+        stTheoCostStoreCheck >= 50 &&
+        Math.abs(openQty - closeQty) <= 0.01 &&
+        arrivedQty <= 0.01 &&
+        Math.abs(transNetQty) <= 0.01
+
+      if (isCopyPasteSuspect) {
+        const stMetSus = storeMetricsMap.get(st.id)
+        if (stMetSus) {
+          stMetSus.excludedUnmeasuredTheoUsd += stTheoCostStoreCheck
+        }
+        if (isSelectedSt) {
+          addWarning(
+            `Posible conteo copiado sin cambio (físico 0 vs teórico $${round2(stTheoCostStoreCheck).toFixed(0)}) en ${st.name} — ${inv.name}; excluido de totales para evitar falso ahorro.`
+          )
+        }
+        perStoreBreakdown.push({
+          storeId: st.id,
+          storeName: st.name,
+          hasMeasuredSpan: false,
+          spanDays,
+          t0,
+          t1,
+          openingUnits: round2(openQty),
+          arrivedUnits: round2(arrivedQty),
+          transferNetUnits: round2(transNetQty),
+          closingUnits: round2(closeQty),
+          invoiceNumbers: stInvs,
+          theoUnits: round2(stSpanTheoUnits),
+          physicalUnits: 0,
+          diffUnits: null,
+          diffUnitsPerDay: null,
+          diffPct: null,
+          theoCostStoreUsd: round2(stTheoCostStoreCheck),
+          theoCostBodegaUsd: round2(stSpanTheoUnits * unitCostBodegaUsd),
+          physicalCostStoreUsd: 0,
+          physicalCostBodegaUsd: 0,
+          diffCostStoreUsd: null,
+          diffCostBodegaUsd: null,
+          realOzPerTaco: null,
+          equivTacosDiff: null,
+          isCopyPasteSuspect: true,
+          status: 'unmeasured',
         })
         continue
       }
@@ -2006,6 +2597,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         hasMeasuredSpan: true,
         diffPct: stDiffPct,
         diffUnits: stDiffUnits,
+        diffCostStoreUsd: stDiffCostStore,
+        isChainAggregate: false,
+        hasPhysicalUsageWithoutTheo: stSpanTheoUnits <= 0.05 && physUsed > 0.05,
         isZeroExactMatch: stSpanTheoUnits <= 0.05 && physUsed <= 0.05,
       })
 
@@ -2027,7 +2621,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         diffUnitsPerDay: round2(stDiffUnits / Math.max(1, spanDays)),
         diffPct: stDiffPct !== null ? round1(stDiffPct) : null,
         theoCostStoreUsd: round2(stTheoCostStore),
+        theoCostBodegaUsd: round2(stTheoCostBodega),
         physicalCostStoreUsd: round2(stPhysCostStore),
+        physicalCostBodegaUsd: round2(stPhysCostBodega),
         diffCostStoreUsd: round2(stDiffCostStore),
         diffCostBodegaUsd: round2(stDiffCostBodega),
         realOzPerTaco: stRealOzPerTaco,
@@ -2035,7 +2631,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         status: stStatus,
       })
 
-      // Acumular en métricas de la sucursal (para la tabla comparativa de las 15 sucursales)
+      // Acumular en métricas de la sucursal (con % sobre ventas emparejado al tramo exacto de CADA insumo)
       const stMet = storeMetricsMap.get(st.id)!
       stMet.allMeasuredItemsCount += 1
       stMet.allTheoCostStoreUsd += stTheoCostStore
@@ -2044,6 +2640,40 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       stMet.allPhysicalCostBodegaUsd += stPhysCostBodega
       stMet.allDiffCostStoreUsd += stDiffCostStore
       stMet.allDiffCostBodegaUsd += stDiffCostBodega
+
+      if (itemSpanSalesUsd > 0) {
+        const itemTheoPctStore = (stTheoCostStore / itemSpanSalesUsd) * 100
+        const itemPhysPctStore = (stPhysCostStore / itemSpanSalesUsd) * 100
+        const itemTheoPctBodega = (stTheoCostBodega / itemSpanSalesUsd) * 100
+        const itemPhysPctBodega = (stPhysCostBodega / itemSpanSalesUsd) * 100
+        stMet.theoPctSumStore += itemTheoPctStore
+        stMet.physPctSumStore += itemPhysPctStore
+        stMet.theoPctSumBodega += itemTheoPctBodega
+        stMet.physPctSumBodega += itemPhysPctBodega
+        if (isMassBalance) {
+          stMet.salsabarTheoPctSumStore += itemTheoPctStore
+          stMet.salsabarTheoPctSumBodega += itemTheoPctBodega
+        } else {
+          stMet.posRecipeTheoPctSumStore += itemTheoPctStore
+          stMet.posRecipeTheoPctSumBodega += itemTheoPctBodega
+        }
+      }
+
+      // Registrar tramo en histograma modal de la sucursal (todos los insumos medidos)
+      let allSpanMap = storeAllSpanCounts.get(st.id)
+      if (!allSpanMap) {
+        allSpanMap = new Map()
+        storeAllSpanCounts.set(st.id, allSpanMap)
+      }
+      const spanKey = `${t0}::${t1}`
+      const prevAllBucket = allSpanMap.get(spanKey)
+      allSpanMap.set(spanKey, {
+        t0,
+        t1,
+        spanDays,
+        count: (prevAllBucket?.count || 0) + 1,
+        meatCount: (prevAllBucket?.meatCount || 0) + (proteinKey ? 1 : 0),
+      })
 
       if (proteinKey) {
         const bagLbs = refBagLbs
@@ -2061,42 +2691,6 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         stMet.meatsEquivTacosDiff += stEquivTacosDiff || 0
         if (proteinKey === 'asada') {
           stMet.asadaRealOzPerTaco = stRealOzPerTaco
-        }
-        let spanBucketMap = storeMeatSpanCounts.get(st.id)
-        if (!spanBucketMap) {
-          spanBucketMap = new Map()
-          storeMeatSpanCounts.set(st.id, spanBucketMap)
-        }
-        const spanKey = `${t0}::${t1}`
-        const prevBucket = spanBucketMap.get(spanKey)
-        spanBucketMap.set(spanKey, { t0, t1, spanDays, count: (prevBucket?.count || 0) + 1 })
-
-        if (proteinKey === 'asada') {
-          storePrimaryMeatSpan.set(st.id, { t0, t1, spanDays, isAsada: true })
-        } else {
-          const prevPrimary = storePrimaryMeatSpan.get(st.id)
-          if (!prevPrimary || !prevPrimary.isAsada) {
-            // Elegir el tramo modal (más frecuente entre carnes medidas), desempatando por cercanía a windowDays
-            let best: { t0: string; t1: string; spanDays: number; count: number } | null = null
-            for (const cand of spanBucketMap.values()) {
-              if (
-                !best ||
-                cand.count > best.count ||
-                (cand.count === best.count &&
-                  Math.abs(cand.spanDays - windowDays) < Math.abs(best.spanDays - windowDays))
-              ) {
-                best = cand
-              }
-            }
-            if (best) {
-              storePrimaryMeatSpan.set(st.id, {
-                t0: best.t0,
-                t1: best.t1,
-                spanDays: best.spanDays,
-                isAsada: false,
-              })
-            }
-          }
         }
       }
 
@@ -2134,7 +2728,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       hasMeasured && selPhysSpanUnits > 0.05 ? (selTheoSpanUnits / selPhysSpanUnits) * 100 : null
 
     const theoBaseQty = effectiveTheoUnits * uMeta.packSizeQty
-    const physBaseQty = selPhysSpanUnits * uMeta.packSizeQty
+    const physBaseQty = (hasMeasured ? selPhysSpanUnits : selNegPhys) * uMeta.packSizeQty
     const diffBaseQty = diffUnits * uMeta.packSizeQty
 
     const theoCostStore = effectiveTheoUnits * unitCostStoreUsd
@@ -2177,6 +2771,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       hasMeasuredSpan: hasMeasured,
       diffPct,
       diffUnits: hasMeasured ? diffUnits : null,
+      diffCostStoreUsd: hasMeasured ? diffCostStore : null,
+      isChainAggregate: selMeasuredStores > 1,
+      hasPhysicalUsageWithoutTheo: hasMeasured && selTheoSpanUnits <= 0.05 && selPhysSpanUnits > 0.05,
       isZeroExactMatch: selTheoSpanUnits <= 0.05 && selPhysSpanUnits <= 0.05,
       isNegativeConsumption: isRowNegativeOnly,
     })
@@ -2210,8 +2807,21 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
 
     const related = buildRelatedDishesLabel(inv, proteinKey)
 
-    // Evitar filas completamente muertas (sin uso teórico ni físico ni llegadas ni anomalía negativa)
-    if (!hasMeasured && !isRowNegativeOnly && effectiveTheoUnits < 0.01) continue
+    // Evitar filas completamente muertas o ítems semanales `liquids` sin conteo ni plantilla diaria en las tiendas seleccionadas
+    const anySelectedHasDailyTemplate = selectedStores.some((s) => {
+      const sSet = catalog.storeDailyTemplateByStore.get(s.id)
+      return Boolean(sSet && sSet.has(itemId))
+    })
+    if (
+      perStoreBreakdown.length === 0 ||
+      (!hasMeasured &&
+        !isRowNegativeOnly &&
+        !anySelectedHasDailyTemplate &&
+        FOOD_ONLY_LIQUIDS_ITEM_IDS.has(itemId)) ||
+      (!hasMeasured && !isRowNegativeOnly && effectiveTheoUnits < 0.01 && (!isMassBalance || !anySelectedHasDailyTemplate))
+    ) {
+      continue
+    }
 
     productRows.push({
       itemId,
@@ -2323,24 +2933,54 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     }
   })
 
-  // 9. Construir tabla comparativa de sucursales (`storeRows`)
+  // 9. Resolver tramo modal principal por sucursal (todos los insumos medidos) y construir tabla comparativa (`storeRows`)
+  const storePrimarySpanMap = new Map<number, { t0: string; t1: string; spanDays: number; salesUsd: number }>()
+  for (const st of queriedStores) {
+    const buckets = storeAllSpanCounts.get(st.id)
+    let best: { t0: string; t1: string; spanDays: number; count: number; meatCount: number } | null = null
+    if (buckets) {
+      for (const cand of buckets.values()) {
+        if (
+          !best ||
+          cand.count > best.count ||
+          (cand.count === best.count && cand.meatCount > best.meatCount) ||
+          (cand.count === best.count &&
+            cand.meatCount === best.meatCount &&
+            Math.abs(cand.spanDays - windowDays) < Math.abs(best.spanDays - windowDays))
+        ) {
+          best = cand
+        }
+      }
+    }
+    if (best) {
+      let sSpanSales = 0
+      for (let dt = addDaysIso(best.t0, 1); dt <= best.t1; dt = addDaysIso(dt, 1)) {
+        sSpanSales += salesByStoreDate.get(`${st.id}::${dt}`)?.netSales || 0
+      }
+      storePrimarySpanMap.set(st.id, {
+        t0: best.t0,
+        t1: best.t1,
+        spanDays: best.spanDays,
+        salesUsd: sSpanSales,
+      })
+    }
+  }
+
   const storeRows: ExecutiveStoreComparisonRow[] = queriedStores.map((st) => {
     const m = storeMetricsMap.get(st.id)!
     const d = storeDishCounters.get(st.id)!
     const hasMeas = m.allMeasuredItemsCount > 0
-    const pSpanStore = storePrimaryMeatSpan.get(st.id)
-    let storeSpanSalesUsd = 0
-    if (pSpanStore) {
-      for (let dt = addDaysIso(pSpanStore.t0, 1); dt <= pSpanStore.t1; dt = addDaysIso(dt, 1)) {
-        storeSpanSalesUsd += salesByStoreDate.get(`${st.id}::${dt}`)?.netSales || 0
-      }
-    } else if (hasMeas) {
-      storeSpanSalesUsd = m.netSalesUsd
-    }
+    const pSpanStore = storePrimarySpanMap.get(st.id)
+    const storeSpanSalesUsd = pSpanStore ? pSpanStore.salesUsd : hasMeas ? m.netSalesUsd : 0
+    // Porcentajes exactos emparejados por tramo de cada insumo (Σ itemCost_i / itemSpanSales_i * 100)
     const storeTheoPctOfSales =
-      hasMeas && storeSpanSalesUsd > 0 ? round1((m.allTheoCostStoreUsd / storeSpanSalesUsd) * 100) : null
+      hasMeas && m.theoPctSumStore > 0 ? round1(m.theoPctSumStore) : hasMeas && storeSpanSalesUsd > 0 ? 0 : null
     const storePhysPctOfSales =
-      hasMeas && storeSpanSalesUsd > 0 ? round1((m.allPhysicalCostStoreUsd / storeSpanSalesUsd) * 100) : null
+      hasMeas && (m.physPctSumStore > 0 || storeSpanSalesUsd > 0) ? round1(m.physPctSumStore) : null
+    const storeTheoPctOfSalesBodega =
+      hasMeas && m.theoPctSumBodega > 0 ? round1(m.theoPctSumBodega) : hasMeas && storeSpanSalesUsd > 0 ? 0 : null
+    const storePhysPctOfSalesBodega =
+      hasMeas && (m.physPctSumBodega > 0 || storeSpanSalesUsd > 0) ? round1(m.physPctSumBodega) : null
     const stFcCache = fcCacheByStoreId.get(st.id)
     const stVentasFoodCostUsd = round2(stFcCache?.foodCost || 0)
     const stVentasFoodCostPct =
@@ -2365,9 +3005,14 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     const stStatus = evaluateHealthStatus({
       hasMeasuredSpan: hasMeas,
       diffPct: allDiffPctRaw ?? meatsDiffPct,
+      hasPhysicalUsageWithoutTheo: hasMeas && m.allTheoCostStoreUsd <= 1 && m.allPhysicalCostStoreUsd > 1,
       isZeroExactMatch: hasMeas && m.allTheoCostStoreUsd <= 1 && m.allPhysicalCostStoreUsd <= 1,
       isNegativeConsumption: !hasMeas && m.negativeItemsCount > 0,
     })
+
+    const stMissingPmixCount = storeMissingPmixDaysSet.get(st.id)?.size || 0
+    const stEffStart = pSpanStore ? addDaysIso(pSpanStore.t0, 1) : null
+    const stEffEnd = pSpanStore ? pSpanStore.t1 : null
 
     return {
       storeId: st.id,
@@ -2408,6 +3053,14 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       ventasFoodCostPct: stVentasFoodCostPct,
       theoPctOfSales: storeTheoPctOfSales,
       physicalPctOfSales: storePhysPctOfSales,
+      theoPctOfSalesBodega: storeTheoPctOfSalesBodega,
+      physicalPctOfSalesBodega: storePhysPctOfSalesBodega,
+      excludedUnmeasuredTheoUsd: round2(m.excludedUnmeasuredTheoUsd),
+      excludedNegativeTheoUsd: round2(m.excludedNegativeTheoUsd),
+      spanDaysPrimary: pSpanStore ? pSpanStore.spanDays : null,
+      effectiveSpanStart: stEffStart,
+      effectiveSpanEnd: stEffEnd,
+      missingPmixDaysCount: stMissingPmixCount,
       allDiffPct,
       allDiffPctBodega,
       allEfficiencyPct: allEff !== null ? round1(allEff) : null,
@@ -2416,29 +3069,79 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
     }
   })
 
+  // Incluir TODA sucursal seleccionada con al menos 1 insumo medido (elimina contradicción 0.0% KPI vs 25.0% storeRow)
   const measuredStoresCount = selectedStores.filter(
-    (s) => (storeMetricsMap.get(s.id)?.meatsMeasuredCount || 0) > 0
+    (s) => (storeMetricsMap.get(s.id)?.allMeasuredItemsCount || 0) > 0
   ).length
 
-  // Emparejar denominador y numerador de % sobre ventas únicamente sobre sucursales con carnes medidas
-  // y exactamente en los días cubiertos por su tramo principal (t0, t1] para evitar distorsiones de 6d/8d vs 7d o tiendas sin conteo.
+  // Ponderar por ventas de cada sucursal usando sus porcentajes exactos emparejados por tramo de cada insumo
   let matchedSpanSalesUsd = 0
-  let matchedTheoCostStoreUsd = 0
-  let matchedPhysCostStoreUsd = 0
-  let matchedTheoCostBodegaUsd = 0
-  let matchedPhysCostBodegaUsd = 0
+  let weightedTheoStoreNum = 0
+  let weightedPhysStoreNum = 0
+  let weightedTheoBodegaNum = 0
+  let weightedPhysBodegaNum = 0
+  let weightedPosRecipeTheoStoreNum = 0
+  let weightedSalsabarTheoStoreNum = 0
+  let weightedPosRecipeTheoBodegaNum = 0
+  let weightedSalsabarTheoBodegaNum = 0
+  let totalExcludedUnmeasuredTheoUsd = 0
+  let totalExcludedNegativeTheoUsd = 0
+  let totalMissingPmixDaysCount = 0
+  const selectedSpanHistogram = new Map<string, { effStart: string; effEnd: string; count: number }>()
+
   for (const s of selectedStores) {
     const sm = storeMetricsMap.get(s.id)
-    const pSpan = storePrimaryMeatSpan.get(s.id)
-    if (!sm || sm.meatsMeasuredCount <= 0 || !pSpan) continue
-    for (let d = addDaysIso(pSpan.t0, 1); d <= pSpan.t1; d = addDaysIso(d, 1)) {
-      matchedSpanSalesUsd += salesByStoreDate.get(`${s.id}::${d}`)?.netSales || 0
+    if (!sm) continue
+    totalExcludedUnmeasuredTheoUsd += sm.excludedUnmeasuredTheoUsd
+    totalExcludedNegativeTheoUsd += sm.excludedNegativeTheoUsd
+    totalMissingPmixDaysCount += storeMissingPmixDaysSet.get(s.id)?.size || 0
+    if (sm.allMeasuredItemsCount <= 0) continue
+
+    const pSpan = storePrimarySpanMap.get(s.id)
+    const stSalesWeight = pSpan ? pSpan.salesUsd : sm.netSalesUsd
+    if (pSpan) {
+      const effStart = addDaysIso(pSpan.t0, 1)
+      const effEnd = pSpan.t1
+      const hk = `${effStart}::${effEnd}`
+      const prevH = selectedSpanHistogram.get(hk)
+      selectedSpanHistogram.set(hk, { effStart, effEnd, count: (prevH?.count || 0) + 1 })
     }
-    matchedTheoCostStoreUsd += sm.allTheoCostStoreUsd
-    matchedPhysCostStoreUsd += sm.allPhysicalCostStoreUsd
-    matchedTheoCostBodegaUsd += sm.allTheoCostBodegaUsd
-    matchedPhysCostBodegaUsd += sm.allPhysicalCostBodegaUsd
+    if (stSalesWeight <= 0) continue
+
+    matchedSpanSalesUsd += stSalesWeight
+    weightedTheoStoreNum += stSalesWeight * (sm.theoPctSumStore / 100)
+    weightedPhysStoreNum += stSalesWeight * (sm.physPctSumStore / 100)
+    weightedTheoBodegaNum += stSalesWeight * (sm.theoPctSumBodega / 100)
+    weightedPhysBodegaNum += stSalesWeight * (sm.physPctSumBodega / 100)
+    weightedPosRecipeTheoStoreNum += stSalesWeight * (sm.posRecipeTheoPctSumStore / 100)
+    weightedSalsabarTheoStoreNum += stSalesWeight * (sm.salsabarTheoPctSumStore / 100)
+    weightedPosRecipeTheoBodegaNum += stSalesWeight * (sm.posRecipeTheoPctSumBodega / 100)
+    weightedSalsabarTheoBodegaNum += stSalesWeight * (sm.salsabarTheoPctSumBodega / 100)
   }
+
+  let modalEffSpan: { effStart: string; effEnd: string; count: number } | null = null
+  for (const cand of selectedSpanHistogram.values()) {
+    if (!modalEffSpan || cand.count > modalEffSpan.count) {
+      modalEffSpan = cand
+    }
+  }
+  const effectiveSpanStart = modalEffSpan ? modalEffSpan.effStart : null
+  const effectiveSpanEnd = modalEffSpan ? modalEffSpan.effEnd : null
+  const isSpanDifferentFromWindow = Boolean(
+    effectiveSpanStart && effectiveSpanEnd && (effectiveSpanStart !== startDate || effectiveSpanEnd !== endDate)
+  )
+
+  if (totalMissingPmixDaysCount > 0) {
+    addWarning(
+      `Faltan datos PMIX en ${totalMissingPmixDaysCount} tienda-día(s); las celdas afectadas se marcaron como Sin Conteo para evitar falsas fugas del 100%.`
+    )
+  }
+  if (totalExcludedNegativeTheoUsd >= 50) {
+    addWarning(
+      `Se excluyeron $${round2(totalExcludedNegativeTheoUsd).toFixed(0)} de costo teórico en ítems con consumo negativo (revisar facturas QBO o conteos) para no distorsionar la varianza.`
+    )
+  }
+
   let ventasFoodCostSalesUsd = 0
   let ventasFoodCostUsd = 0
   let ventasPackagingCostUsd = 0
@@ -2457,38 +3160,35 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const ventasPackagingPct =
     ventasFoodCostSalesUsd > 0 ? round1((ventasPackagingCostUsd / ventasFoodCostSalesUsd) * 100) : null
 
-  const matchedVarCostStoreUsd = matchedPhysCostStoreUsd - matchedTheoCostStoreUsd
-  const matchedVarCostBodegaUsd = matchedPhysCostBodegaUsd - matchedTheoCostBodegaUsd
   const posRecipeTheoCostStore = round2(
     measuredProducts
       .filter((r) => r.measurementMode === 'pos_recipe')
       .reduce((a, r) => a + r.theoCostStoreUsd, 0)
+  )
+  const posRecipeTheoCostBodega = round2(
+    measuredProducts
+      .filter((r) => r.measurementMode === 'pos_recipe')
+      .reduce((a, r) => a + r.theoCostBodegaUsd, 0)
   )
   const salsabarTheoCostStore = round2(
     measuredProducts
       .filter((r) => r.measurementMode === 'salsabar_benchmark')
       .reduce((a, r) => a + r.theoCostStoreUsd, 0)
   )
-  const matchedStoreIdsSet = new Set(
-    selectedStores
-      .filter((s) => (storeMetricsMap.get(s.id)?.meatsMeasuredCount || 0) > 0 && storePrimaryMeatSpan.has(s.id))
-      .map((s) => s.id)
+  const salsabarTheoCostBodega = round2(
+    measuredProducts
+      .filter((r) => r.measurementMode === 'salsabar_benchmark')
+      .reduce((a, r) => a + r.theoCostBodegaUsd, 0)
   )
-  let matchedPosRecipeTheoStoreUsd = 0
-  let matchedSalsabarTheoStoreUsd = 0
-  for (const r of measuredProducts) {
-    let rowMatchedTheo = 0
-    for (const c of r.perStoreBreakdown) {
-      if (c.hasMeasuredSpan && matchedStoreIdsSet.has(c.storeId)) {
-        rowMatchedTheo += c.theoCostStoreUsd
-      }
-    }
-    if (r.measurementMode === 'salsabar_benchmark') {
-      matchedSalsabarTheoStoreUsd += rowMatchedTheo
-    } else {
-      matchedPosRecipeTheoStoreUsd += rowMatchedTheo
-    }
-  }
+
+  const kpiTheoPctOfSales =
+    matchedSpanSalesUsd > 0 ? round2((weightedTheoStoreNum / matchedSpanSalesUsd) * 100) : 0
+  const kpiPhysPctOfSales =
+    matchedSpanSalesUsd > 0 ? round2((weightedPhysStoreNum / matchedSpanSalesUsd) * 100) : 0
+  const kpiTheoPctOfSalesBodega =
+    matchedSpanSalesUsd > 0 ? round2((weightedTheoBodegaNum / matchedSpanSalesUsd) * 100) : 0
+  const kpiPhysPctOfSalesBodega =
+    matchedSpanSalesUsd > 0 ? round2((weightedPhysBodegaNum / matchedSpanSalesUsd) * 100) : 0
 
   const famGetUnits = (fk: ExecutiveDishFamilyKey) =>
     Math.round(familyAcc.get(fk)?.exactUnitsServed || 0)
@@ -2515,7 +3215,7 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
   const meatsPhysCostStore = round2(measuredMeats.reduce((a, r) => a + r.physicalCostStoreUsd, 0))
   const meatsPhysCostBodega = round2(measuredMeats.reduce((a, r) => a + r.physicalCostBodegaUsd, 0))
   const meatsDiffCostStore = round2(meatsPhysCostStore - meatsTheoCostStore)
-  const meatsDiffCostBodega = round2(measuredMeats.reduce((a, r) => a + r.diffCostBodegaUsd, 0))
+  const meatsDiffCostBodega = round2(meatsPhysCostBodega - meatsTheoCostBodega)
   const meatsEquivTacos = Math.round(measuredMeats.reduce((a, r) => a + (r.equivTacos15Oz || 0), 0))
   const meatsEquivBurritos = Math.round(measuredMeats.reduce((a, r) => a + (r.equivBurritos6Oz || 0), 0))
 
@@ -2540,6 +3240,12 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       statusThresholds: TVF_STATUS_THRESHOLDS,
       accessScope,
       allowedStoreCount: scopedStores.length,
+      effectiveSpanStart,
+      effectiveSpanEnd,
+      isSpanDifferentFromWindow,
+      missingPmixDaysCount: totalMissingPmixDaysCount,
+      pendingTransfersCount,
+      warnings,
     },
     storesCatalog: scopedStores.map((s) => ({ id: s.id, name: s.name, code: s.code })),
     kpis: {
@@ -2563,27 +3269,32 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
       theoCostStoreUsd: totalTheoCostStore,
       theoCostBodegaUsd: totalTheoCostBodega,
       posRecipeTheoCostStoreUsd: posRecipeTheoCostStore,
+      posRecipeTheoCostBodegaUsd: posRecipeTheoCostBodega,
       salsabarTheoCostStoreUsd: salsabarTheoCostStore,
+      salsabarTheoCostBodegaUsd: salsabarTheoCostBodega,
       posRecipeTheoPctOfSales:
-        matchedSpanSalesUsd > 0 ? round2((matchedPosRecipeTheoStoreUsd / matchedSpanSalesUsd) * 100) : 0,
+        matchedSpanSalesUsd > 0 ? round2((weightedPosRecipeTheoStoreNum / matchedSpanSalesUsd) * 100) : 0,
+      posRecipeTheoPctOfSalesBodega:
+        matchedSpanSalesUsd > 0 ? round2((weightedPosRecipeTheoBodegaNum / matchedSpanSalesUsd) * 100) : 0,
       salsabarTheoPctOfSales:
-        matchedSpanSalesUsd > 0 ? round2((matchedSalsabarTheoStoreUsd / matchedSpanSalesUsd) * 100) : 0,
-      theoPctOfSales:
-        matchedSpanSalesUsd > 0 ? round2((matchedTheoCostStoreUsd / matchedSpanSalesUsd) * 100) : 0,
-      theoPctOfSalesBodega:
-        matchedSpanSalesUsd > 0 ? round2((matchedTheoCostBodegaUsd / matchedSpanSalesUsd) * 100) : 0,
+        matchedSpanSalesUsd > 0 ? round2((weightedSalsabarTheoStoreNum / matchedSpanSalesUsd) * 100) : 0,
+      salsabarTheoPctOfSalesBodega:
+        matchedSpanSalesUsd > 0 ? round2((weightedSalsabarTheoBodegaNum / matchedSpanSalesUsd) * 100) : 0,
+      excludedUnmeasuredTheoUsd: round2(totalExcludedUnmeasuredTheoUsd),
+      excludedNegativeTheoUsd: round2(totalExcludedNegativeTheoUsd),
+      missingPmixDaysCount: totalMissingPmixDaysCount,
+      pendingTransfersCount,
+      warnings,
+      theoPctOfSales: kpiTheoPctOfSales,
+      theoPctOfSalesBodega: kpiTheoPctOfSalesBodega,
       physicalCostStoreUsd: totalPhysCostStore,
       physicalCostBodegaUsd: totalPhysCostBodega,
-      physicalPctOfSales:
-        matchedSpanSalesUsd > 0 ? round2((matchedPhysCostStoreUsd / matchedSpanSalesUsd) * 100) : 0,
-      physicalPctOfSalesBodega:
-        matchedSpanSalesUsd > 0 ? round2((matchedPhysCostBodegaUsd / matchedSpanSalesUsd) * 100) : 0,
+      physicalPctOfSales: kpiPhysPctOfSales,
+      physicalPctOfSalesBodega: kpiPhysPctOfSalesBodega,
       varianceCostStoreUsd: totalVarCostStore,
       varianceCostBodegaUsd: totalVarCostBodega,
-      variancePctOfSales:
-        matchedSpanSalesUsd > 0 ? round2((matchedVarCostStoreUsd / matchedSpanSalesUsd) * 100) : 0,
-      variancePctOfSalesBodega:
-        matchedSpanSalesUsd > 0 ? round2((matchedVarCostBodegaUsd / matchedSpanSalesUsd) * 100) : 0,
+      variancePctOfSales: round2(kpiPhysPctOfSales - kpiTheoPctOfSales),
+      variancePctOfSalesBodega: round2(kpiPhysPctOfSalesBodega - kpiTheoPctOfSalesBodega),
       overallEfficiencyPct:
         totalPhysCostStore > 1 ? round1((totalTheoCostStore / totalPhysCostStore) * 100) : null,
       overallEfficiencyPctBodega:

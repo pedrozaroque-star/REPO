@@ -325,8 +325,9 @@ async function runGetProductMix(options: ProductMixOptions): Promise<ProductMixI
                 let significantMods = ''
                 if (sel.modifiers && Array.isArray(sel.modifiers) && sel.modifiers.length > 0) {
                     significantMods = sel.modifiers
-                        .map((m: any) => m.displayName)
-                        .filter((n: string) => !n.startsWith('NO ') && !n.startsWith('No ') && !n.startsWith('Sin '))
+                        .filter((m: any) => !m?.voided)
+                        .map((m: any) => String(m?.displayName || '').trim())
+                        .filter((n: string) => Boolean(n) && !n.startsWith('NO ') && !n.startsWith('No ') && !n.startsWith('Sin '))
                         .join(', ')
 
                     if (significantMods) {

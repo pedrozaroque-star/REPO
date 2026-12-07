@@ -339,53 +339,85 @@ export function buildPartyTrayVirtualIngredients(params: {
     modsFromName.length === 0 && extraMods.length === 0
       ? parentLower.split(/[,;]+/).map((s) => s.trim()).filter(Boolean)
       : []
-  const modsArr = [...modsFromName, ...extraMods, ...fallbackSegments]
 
-  const meatsCounts = new Map<string, number>()
-  const aguasCounts = new Map<string, number>()
-  let exclusiveMeatId: string | null = null
-  let exclusiveAguaId: string | null = null
   const exclusivePrefixes = ['todo', 'toda', 'solo', 'pura', 'puro', 'only', 'all']
 
-  for (const mod of modsArr) {
-    for (const prefix of exclusivePrefixes) {
+  const scanMods = (list: string[]) => {
+    const mCounts = new Map<string, number>()
+    const aCounts = new Map<string, number>()
+    let exclMeat: string | null = null
+    let exclAgua: string | null = null
+
+    for (const mod of list) {
+      for (const prefix of exclusivePrefixes) {
+        for (const [meatKey, meatId] of Object.entries(PARTY_TRAY_MEAT_MAP)) {
+          if (
+            !hasNegatedKeyword(mod, meatKey) &&
+            (mod.includes(`${prefix} ${meatKey}`) || mod.includes(`${prefix}${meatKey}`) || mod.includes(`${prefix} de ${meatKey}`))
+          ) {
+            exclMeat = meatId
+          }
+        }
+        for (const [aguaKey, aguaId] of Object.entries(PARTY_TRAY_AGUA_MAP)) {
+          if (
+            !hasNegatedKeyword(mod, aguaKey) &&
+            (mod.includes(`${prefix} ${aguaKey}`) || mod.includes(`${prefix}${aguaKey}`) || mod.includes(`${prefix} de ${aguaKey}`))
+          ) {
+            exclAgua = aguaId
+          }
+        }
+      }
+      const matchedMeatIdsInMod = new Set<string>()
       for (const [meatKey, meatId] of Object.entries(PARTY_TRAY_MEAT_MAP)) {
-        if (
-          !hasNegatedKeyword(mod, meatKey) &&
-          (mod.includes(`${prefix} ${meatKey}`) || mod.includes(`${prefix}${meatKey}`) || mod.includes(`${prefix} de ${meatKey}`))
-        ) {
-          exclusiveMeatId = meatId
+        if (hasPositiveKeyword(mod, meatKey)) {
+          matchedMeatIdsInMod.add(meatId)
         }
       }
+      for (const meatId of matchedMeatIdsInMod) {
+        mCounts.set(meatId, (mCounts.get(meatId) || 0) + 1)
+      }
+
+      const matchedAguaIdsInMod = new Set<string>()
       for (const [aguaKey, aguaId] of Object.entries(PARTY_TRAY_AGUA_MAP)) {
-        if (
-          !hasNegatedKeyword(mod, aguaKey) &&
-          (mod.includes(`${prefix} ${aguaKey}`) || mod.includes(`${prefix}${aguaKey}`) || mod.includes(`${prefix} de ${aguaKey}`))
-        ) {
-          exclusiveAguaId = aguaId
+        if (hasPositiveKeyword(mod, aguaKey)) {
+          matchedAguaIdsInMod.add(aguaId)
         }
       }
-    }
-    const matchedMeatIdsInMod = new Set<string>()
-    for (const [meatKey, meatId] of Object.entries(PARTY_TRAY_MEAT_MAP)) {
-      if (hasPositiveKeyword(mod, meatKey)) {
-        matchedMeatIdsInMod.add(meatId)
+      for (const aguaId of matchedAguaIdsInMod) {
+        aCounts.set(aguaId, (aCounts.get(aguaId) || 0) + 1)
       }
-    }
-    for (const meatId of matchedMeatIdsInMod) {
-      meatsCounts.set(meatId, (meatsCounts.get(meatId) || 0) + 1)
     }
 
-    const matchedAguaIdsInMod = new Set<string>()
-    for (const [aguaKey, aguaId] of Object.entries(PARTY_TRAY_AGUA_MAP)) {
-      if (hasPositiveKeyword(mod, aguaKey)) {
-        matchedAguaIdsInMod.add(aguaId)
-      }
-    }
-    for (const aguaId of matchedAguaIdsInMod) {
-      aguasCounts.set(aguaId, (aguasCounts.get(aguaId) || 0) + 1)
-    }
+    return { mCounts, aCounts, exclMeat, exclAgua }
   }
+
+  // Evaluar `modsFromName` (1× por orden) y `extraMods` (potencialmente escalado por `soldQty`)
+  // por separado para jamás mezclar escalas ni sesgar un 50/50 hacia 92/8 si falta un GUID en catálogo.
+  const nameScan = scanMods(modsFromName.length > 0 ? modsFromName : fallbackSegments)
+  const extraScan = scanMods(extraMods)
+
+  const extraCoversAllNameMeats =
+    extraScan.mCounts.size > 0 &&
+    Array.from(nameScan.mCounts.keys()).every((id) => extraScan.mCounts.has(id))
+  const meatsCounts =
+    extraCoversAllNameMeats
+      ? extraScan.mCounts
+      : nameScan.mCounts.size > 0
+        ? nameScan.mCounts
+        : extraScan.mCounts
+
+  const extraCoversAllNameAguas =
+    extraScan.aCounts.size > 0 &&
+    Array.from(nameScan.aCounts.keys()).every((id) => extraScan.aCounts.has(id))
+  const aguasCounts =
+    extraCoversAllNameAguas
+      ? extraScan.aCounts
+      : nameScan.aCounts.size > 0
+        ? nameScan.aCounts
+        : extraScan.aCounts
+
+  const exclusiveMeatId = nameScan.exclMeat || extraScan.exclMeat
+  const exclusiveAguaId = nameScan.exclAgua || extraScan.exclAgua
 
   const ingredients: VirtualPartyTrayIngredient[] = []
 

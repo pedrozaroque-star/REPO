@@ -29,6 +29,9 @@
  * - Incluye paginación `.range()` determinista (`order('transfer_date'), order('id')`) anti-límite de 1,000 filas.
  * - [2026-11-30] Extendido con campos aditivos de vale multi-producto (`transferGroupId`, `folioCode`,
  *   `reason`, `carrierName`, `unitCostUsd`, `rejectionReason`) conservando 100% retrocompatibilidad.
+ * - [2026-12-05] Guardia estricta contra `storeIds`/`itemIds` inválidos (`[NaN]`, vacíos) que antes
+ *   eliminaban el filtro SQL y escaneaban todas las sucursales; agregado `fetchPendingStoreTransfersSummary()`
+ *   (solo columnas escalares, paginado) para alertar en TVF sobre traslados pendientes sin confirmar.
  */
 
 import crypto from 'crypto'
@@ -129,7 +132,10 @@ export async function fetchConfirmedStoreTransfers(params: {
   if (itemIds && itemIds.length === 0) return []
 
   const db = params.supabase || (await getSupabaseAdminClient())
-  const storeSet = storeIds ? new Set(storeIds.map(Number).filter(Number.isFinite)) : null
+  const storeSet = storeIds ? new Set(storeIds.map(Number).filter((n) => Number.isFinite(n) && n > 0)) : null
+  if (storeSet && storeSet.size === 0) return []
+  const cleanedItemIds = itemIds ? Array.from(new Set(itemIds.map((id) => String(id || '').trim()).filter(Boolean))) : null
+  if (cleanedItemIds && cleanedItemIds.length === 0) return []
   const storeFilterCsv =
     storeSet && storeSet.size > 0 ? Array.from(storeSet).join(',') : null
 
@@ -152,8 +158,8 @@ export async function fetchConfirmedStoreTransfers(params: {
       .order('id', { ascending: true })
       .range(from, to)
 
-    if (itemIds && itemIds.length > 0 && itemIds.length <= 200) {
-      query = query.in('inventory_item_id', itemIds)
+    if (cleanedItemIds && cleanedItemIds.length > 0 && cleanedItemIds.length <= 200) {
+      query = query.in('inventory_item_id', cleanedItemIds)
     }
     if (storeFilterCsv) {
       query = query.or(`from_store_id.in.(${storeFilterCsv}),to_store_id.in.(${storeFilterCsv})`)
@@ -170,7 +176,7 @@ export async function fetchConfirmedStoreTransfers(params: {
     from += PAGE_SIZE
   }
 
-  const itemSet = itemIds && itemIds.length > 200 ? new Set(itemIds) : null
+  const itemSet = cleanedItemIds && cleanedItemIds.length > 200 ? new Set(cleanedItemIds) : null
   const mapped: StoreTransferRecord[] = []
   for (const r of rows) {
     const qty = Number(r.quantity)
@@ -257,4 +263,140 @@ export function buildStoreItemDateNetTransferMap(
   }
 
   return map
+}
+
+export interface PendingStoreTransferItem {
+  id: string
+  transferGroupId: string
+  folioCode: string | null
+  transferDate: string
+  fromStoreId: number
+  toStoreId: number
+  inventoryItemId: string
+  quantity: number
+  createdByName: string | null
+}
+
+export interface PendingStoreTransfersSummary {
+  totalCount: number
+  affectedStoreIds: number[]
+  affectedItemIds: string[]
+  countByStoreId: Record<number, number>
+  items: PendingStoreTransferItem[]
+}
+
+/**
+ * Consulta en modo solo-lectura (columnas escalares explícitas, sin `SELECT *`) los traslados
+ * en estado `'pending'` dentro de `[minDate, maxDate]` para que TVF y reportes puedan advertir
+ * que existen préstamos inter-sucursal sin confirmar que podrían explicar faltantes o consumos negativos.
+ */
+export async function fetchPendingStoreTransfersSummary(params: {
+  supabase?: any
+  storeIds?: number[]
+  itemIds?: string[]
+  minDate: string
+  maxDate: string
+}): Promise<PendingStoreTransfersSummary> {
+  const empty: PendingStoreTransfersSummary = {
+    totalCount: 0,
+    affectedStoreIds: [],
+    affectedItemIds: [],
+    countByStoreId: {},
+    items: [],
+  }
+  const { storeIds, itemIds, minDate, maxDate } = params
+  if (!minDate || !maxDate || minDate > maxDate) return empty
+  if (storeIds && storeIds.length === 0) return empty
+  if (itemIds && itemIds.length === 0) return empty
+
+  const storeSet = storeIds ? new Set(storeIds.map(Number).filter((n) => Number.isFinite(n) && n > 0)) : null
+  if (storeSet && storeSet.size === 0) return empty
+  const cleanedItemIds = itemIds ? Array.from(new Set(itemIds.map((id) => String(id || '').trim()).filter(Boolean))) : null
+  if (cleanedItemIds && cleanedItemIds.length === 0) return empty
+
+  const db = params.supabase || (await getSupabaseAdminClient())
+  const storeFilterCsv = storeSet && storeSet.size > 0 ? Array.from(storeSet).join(',') : null
+
+  const rows: any[] = []
+  let from = 0
+  const MAX_PAGES = 10
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const to = from + PAGE_SIZE - 1
+    let query = db
+      .from('inventory_store_transfers')
+      .select(
+        'id, transfer_group_id, folio_code, transfer_date, from_store_id, to_store_id, inventory_item_id, quantity, created_by_name'
+      )
+      .eq('status', 'pending')
+      .gte('transfer_date', minDate)
+      .lte('transfer_date', maxDate)
+      .order('transfer_date', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to)
+
+    if (cleanedItemIds && cleanedItemIds.length > 0 && cleanedItemIds.length <= 200) {
+      query = query.in('inventory_item_id', cleanedItemIds)
+    }
+    if (storeFilterCsv) {
+      query = query.or(`from_store_id.in.(${storeFilterCsv}),to_store_id.in.(${storeFilterCsv})`)
+    }
+
+    const { data, error } = await query
+    if (error) {
+      if (String(error.code || '') === '42P01') return empty
+      throw new Error(`Error consultando traslados pendientes en inventory_store_transfers: ${error.message}`)
+    }
+    const batch = data || []
+    rows.push(...batch)
+    if (batch.length < PAGE_SIZE) break
+    from += PAGE_SIZE
+  }
+
+  const itemSet = cleanedItemIds && cleanedItemIds.length > 200 ? new Set(cleanedItemIds) : null
+  const affectedStoreSet = new Set<number>()
+  const affectedItemSet = new Set<string>()
+  const countByStoreId: Record<number, number> = {}
+  const items: PendingStoreTransferItem[] = []
+
+  for (const r of rows) {
+    const qty = Number(r.quantity)
+    const fromId = Number(r.from_store_id)
+    const toId = Number(r.to_store_id)
+    const itemId = String(r.inventory_item_id || '')
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(fromId) || !Number.isFinite(toId) || !itemId) {
+      continue
+    }
+    if (storeSet && !storeSet.has(fromId) && !storeSet.has(toId)) continue
+    if (itemSet && !itemSet.has(itemId)) continue
+
+    items.push({
+      id: String(r.id),
+      transferGroupId: String(r.transfer_group_id || r.id),
+      folioCode: r.folio_code ? String(r.folio_code) : null,
+      transferDate: String(r.transfer_date),
+      fromStoreId: fromId,
+      toStoreId: toId,
+      inventoryItemId: itemId,
+      quantity: qty,
+      createdByName: r.created_by_name ? String(r.created_by_name) : null,
+    })
+
+    affectedItemSet.add(itemId)
+    if (!storeSet || storeSet.has(fromId)) {
+      affectedStoreSet.add(fromId)
+      countByStoreId[fromId] = (countByStoreId[fromId] || 0) + 1
+    }
+    if (!storeSet || storeSet.has(toId)) {
+      affectedStoreSet.add(toId)
+      countByStoreId[toId] = (countByStoreId[toId] || 0) + 1
+    }
+  }
+
+  return {
+    totalCount: items.length,
+    affectedStoreIds: Array.from(affectedStoreSet).sort((a, b) => a - b),
+    affectedItemIds: Array.from(affectedItemSet),
+    countByStoreId,
+    items,
+  }
 }

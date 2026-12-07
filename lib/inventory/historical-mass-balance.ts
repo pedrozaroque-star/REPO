@@ -127,7 +127,7 @@ export interface HistoricalMassBalanceResult {
 const normalizeText = (val: string | null | undefined): string =>
   String(val || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
 
-/** IDs canónicos de los 20 insumos de Orden Diaria gobernados por Balance de Masas Histórico */
+/** IDs canónicos de los insumos estrictamente alimenticios/bebidas gobernados por Balance de Masas Histórico */
 export const MASS_BALANCE_CANONICAL_IDS = new Set<string>([
   '085ecb0d-c711-4134-ae1a-f7630a22759c', // Horchata
   'b6f3f5de-c554-4650-b0df-09dd5d3ca053', // Tamarindo Concentrate
@@ -139,7 +139,6 @@ export const MASS_BALANCE_CANONICAL_IDS = new Set<string>([
   'a639ad41-81bf-4de6-8dbc-0291005654ad', // 1.5 oz Salsa Roja Pack (400 ct)
   '6c0a3378-8309-48c9-a438-15313cabd9d8', // 1.5 oz Salsa Verde Pack (400 ct)
   '88a992db-c021-4719-88f9-58c70302392e', // Frijol Entero (10 lb salsabar)
-  '202c48b0-f9f9-4304-87a5-07d5e970f0cf', // Salsa Huevos Rancheros (2.3 lb bag)
   '90fb17e3-6ba7-4545-b5a1-94df4f6a9fcb', // 1 oz Bolsa de Mixta (190 ct)
   'ea165e4e-d939-49a8-af9a-7bc186f50e2e', // Onion/ Cil. Mix 1/4 (5 lb)
   '34720160-015c-4623-bb1e-98da0e7b4e51', // Queso Tortas/platos/Desayuno (20 pza — top-up ~4.5%; 95.5% incluido en 271W en QBO)
@@ -149,11 +148,11 @@ export const MASS_BALANCE_CANONICAL_IDS = new Set<string>([
   'f73fe7a6-105c-4624-a87b-07d5f78c09ea', // Lima Bolsita (210 ct)
   '0c1f780a-1166-44fd-aa51-879173fa0861', // Bolsa Lima 5 LB
   'cbb0ce87-dac0-4741-a4f1-f9d2911fcaf1', // Viva Lard (Manteca)
-  // Ítems adicionales sin receta POS presentes en plantillas diarias específicas (#4 Azusa, #10 La Puente, #12 Norwalk)
+  // Alimentos/bebidas de Orden Líquidos (alineados 1:1 con `FOOD_ONLY_LIQUIDS_ITEM_IDS` en `food-cost-item-scope.ts`)
   '4013d253-c768-48d6-bed4-28750391f37f', // Agua Para Los Clientes
   'd66c2fbf-4e83-45f1-b0c0-e9de57c6dbac', // Agua Gavilan
-  'cb91a193-87fd-402b-88ca-f9cec8d15a25', // Cover Para Taco
-  'b8572de9-d11a-4a3c-84eb-49ae0cb732bd', // Gavilan Catering box 231880
+  '03acfdc6-fbdb-4a03-811a-88cfc1d421e5', // Cafe de olla
+  '957aef69-a76b-454b-a558-944f9c1a4a51', // Cafe Regular
   '81b6c41f-8f00-4992-945d-271d861a57cf', // Cafe Descafeinado (039W)
 ])
 
@@ -177,7 +176,6 @@ const SALSABAR_AND_BULK_PATTERNS: RegExp[] = [
   /^salsa\s+(?:roja|verde)$/,
   /^1(?:\.5)?\s*oz\s*salsa\s*(?:roja|verde)\s*pack$/,
   /^frijol\s+entero$/,
-  /^salsa\s+huevos?\s+rancheros?$/,
   /^1\s*oz\s*bolsa\s*de\s*mixta$/,
   /^onion\/?\s*cil\.?\s*mix(?:\s*1\/4)?$/,
   /^queso\s+tortas\/platos\/desayuno$/,
@@ -189,9 +187,7 @@ const SALSABAR_AND_BULK_PATTERNS: RegExp[] = [
   /^viva\s+lard(?:\s*\(manteca\))?$/,
   /^agua\s+para\s+los\s+clientes$/,
   /^agua\s+gavilan$/,
-  /^gavilan\s+catering\s+box(?:\s+\d+)?$/,
-  /^cover\s+para\s+taco$/,
-  /^cafe\s+descafeinado$/,
+  /^cafe\s+(?:de\s+olla|regular|descafeinado)$/,
 ]
 
 export function isSeasonalBeverageMassBalanceItem(item: MassBalanceCatalogItem): boolean {
@@ -216,15 +212,29 @@ function shiftIsoDate(dateStr: string, deltaDays: number): string {
 export function computeRobustMedian(values: number[]): number {
   const clean = values.filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b)
   if (clean.length === 0) return 0
+  if (clean.length === 1) return clean[0]
+
+  // Guardia anti-outlier en muestras pequeñas (ej. 2 domingos donde 1 tuvo error de captura 5×–10×):
+  // sin esta protección, `[0.4, 4.0]` devolvía el promedio `2.2` (+450% de inflación).
+  if (clean.length === 2) {
+    const [low, high] = clean
+    if (low > 0 && high > Math.max(low * 4, low + 0.5)) {
+      return low
+    }
+    return (low + high) / 2
+  }
+
   const rawMid = Math.floor(clean.length / 2)
   const rawMed = clean.length % 2 === 1 ? clean[rawMid] : (clean[rawMid - 1] + clean[rawMid]) / 2
 
-  // Si hay suficientes muestras, recortar saltos extremos por cambios puntuales de unidad de conteo
+  // Recortar saltos extremos sin el sesgo `+ 2` que dejaba pasar picos de 20× en cajas/galones de baja tasa por $1k
   let trimmed = clean
-  if (clean.length >= 5) {
-    const upperCap = rawMed * 4 + 2
+  if (clean.length >= 4) {
+    const refAnchor = clean.length === 4 ? clean[1] : rawMed
+    const upperCap = refAnchor > 0 ? Math.max(refAnchor * 4, refAnchor + 0.15) : 0.15
     const filtered = clean.filter(v => v <= upperCap)
-    if (filtered.length >= 3) trimmed = filtered
+    const minKeep = clean.length >= 5 ? 3 : 2
+    if (filtered.length >= minKeep) trimmed = filtered
   }
 
   const mid = Math.floor(trimmed.length / 2)
@@ -300,11 +310,14 @@ export function calculateCausalMassBalanceFromSeries(params: {
   const itemDatesMap = new Map<string, Set<string>>()
   for (const c of counts) {
     if (isAutoCycleCountRecord(c)) continue
-    if (!Number.isFinite(c.quantityOnHand) || c.quantityOnHand < 0) continue
+    const rawQty = c.quantityOnHand as unknown
+    if (rawQty === null || rawQty === undefined || String(rawQty).trim() === '') continue
+    const parsedQty = Number(rawQty)
+    if (!Number.isFinite(parsedQty) || parsedQty < 0) continue
     if (c.countDate < businessDate) {
       const cDow = new Date(`${c.countDate}T12:00:00Z`).getUTCDay()
       if (cDow === 6) continue // Sábado no tiene cierre diario independiente
-      countMap.set(`${c.inventoryItemId}:${c.countDate}`, c.quantityOnHand)
+      countMap.set(`${c.inventoryItemId}:${c.countDate}`, parsedQty)
       if (!itemDatesMap.has(c.inventoryItemId)) itemDatesMap.set(c.inventoryItemId, new Set())
       itemDatesMap.get(c.inventoryItemId)!.add(c.countDate)
     }
@@ -411,8 +424,11 @@ export function calculateCausalMassBalanceFromSeries(params: {
 
     const sortedItemDates = Array.from(itemDatesMap.get(item.id) || []).sort()
 
-    // Detectar saltos imposibles sin pedido (ej. un encargado contó rebanadas sueltas 24 en vez de 1 paquete de 20)
-    // para no tomar el día inflado como apertura del día siguiente.
+    // Detectar errores de captura en AMBAS direcciones:
+    // 1) Pico hacia arriba sin pedido (`10 -> 24 -> 10`): marca el día inflado `d1`.
+    // 2) Caída falsa hacia abajo (`10 -> 0 -> 10`): el rebote negativo ocurre en `d0 -> d1`, pero el
+    //    error fue `d0` (no `d1`!). Marcar `d0` descarta tanto el consumo falso `+12` como el rebote `-8`
+    //    y conserva el día sano `d1` para los tramos posteriores (evita inflación de hasta 600%).
     const spikedCountDates = new Set<string>()
     for (let k = 1; k < sortedItemDates.length; k++) {
       const d0 = sortedItemDates[k - 1]
@@ -427,8 +443,27 @@ export function calculateCausalMassBalanceFromSeries(params: {
         arr += arrivalMap.get(`${item.id}:${shiftIsoDate(d0, s)}`) || 0
         arr += netTransferByItemDate.get(`${item.id}:${shiftIsoDate(d0, s + 1)}`) || 0
       }
-      if (c0 + arr - c1 < -2) {
-        spikedCountDates.add(d1)
+      const uCurr = c0 + arr - c1
+      if (uCurr < -2) {
+        let isDownwardTypoAtD0 = false
+        if (k >= 2) {
+          const dPrev = sortedItemDates[k - 2]
+          const prevSpan = Math.round((Date.parse(`${d0}T12:00:00Z`) - Date.parse(`${dPrev}T12:00:00Z`)) / 86_400_000)
+          const cPrev = countMap.get(`${item.id}:${dPrev}`)
+          if (prevSpan >= 1 && prevSpan <= 3 && cPrev !== undefined) {
+            let arrPrev = 0
+            for (let s = 0; s < prevSpan; s++) {
+              arrPrev += arrivalMap.get(`${item.id}:${shiftIsoDate(dPrev, s)}`) || 0
+              arrPrev += netTransferByItemDate.get(`${item.id}:${shiftIsoDate(dPrev, s + 1)}`) || 0
+            }
+            const uPrev = cPrev + arrPrev - c0
+            const bridgedUsed = cPrev + arrPrev + arr - c1
+            if (uPrev > Math.abs(uCurr) * 0.5 && bridgedUsed >= -0.5) {
+              isDownwardTypoAtD0 = true
+            }
+          }
+        }
+        spikedCountDates.add(isDownwardTypoAtD0 ? d0 : d1)
       }
     }
 
@@ -696,11 +731,13 @@ export async function getHistoricalMassBalanceUsage(
           // 50 días hacia atrás cubren la ventana extendida de 42 días + tramos dominicales previos
           const lookbackStart = shiftIsoDate(businessDate, -50)
 
+          const possibleStoreTokens = Array.from(new Set([String(storeId), String(store.external_id)]))
+
           const [rawCounts, rawOrderLines, rawSales, confirmedTransfers] = await Promise.all([
             fetchPaginated<any>((from, to) =>
               db.from('inventory_counts')
                 .select('inventory_item_id, count_date, quantity_on_hand, counted_by, notes')
-                .eq('store_id', String(storeId))
+                .in('store_id', possibleStoreTokens)
                 .in('inventory_item_id', targetIds)
                 .or('counted_by.is.null,counted_by.neq.AUTO_CYCLE_V2')
                 .gte('count_date', lookbackStart)
@@ -739,13 +776,19 @@ export async function getHistoricalMassBalanceUsage(
             }),
           ])
 
-          const counts: HistoricalCountPoint[] = rawCounts.map((r: any) => ({
-            inventoryItemId: String(r.inventory_item_id),
-            countDate: String(r.count_date),
-            quantityOnHand: Number(r.quantity_on_hand),
-            countedBy: r.counted_by ?? null,
-            notes: r.notes ?? null,
-          }))
+          const counts: HistoricalCountPoint[] = rawCounts
+            .filter((r: any) =>
+              r.quantity_on_hand !== null &&
+              r.quantity_on_hand !== undefined &&
+              String(r.quantity_on_hand).trim() !== ''
+            )
+            .map((r: any) => ({
+              inventoryItemId: String(r.inventory_item_id),
+              countDate: String(r.count_date),
+              quantityOnHand: Number(r.quantity_on_hand),
+              countedBy: r.counted_by ?? null,
+              notes: r.notes ?? null,
+            }))
 
           const arrivals: HistoricalOrderArrivalPoint[] = rawOrderLines.map((r: any) => ({
             inventoryItemId: String(r.inventory_item_id),

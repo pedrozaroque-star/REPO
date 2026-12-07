@@ -6,7 +6,7 @@
  *   vía `sendSystemEmail` + notificaciones de campana (`public.notifications`).
  *
  * @businessRules
- *   - **Prioridad #1 Carne Asada (`009W`, bolsa 10 lb cruda = `$60.00` Tienda / `$50.00` Bodega, rendimiento calibrado `51.88%`)**:
+ *   - **Prioridad #1 Carne Asada (`009W`, bolsa 10 lb cruda = `$60.00` Tienda / `$50.00` Bodega, rendimiento calibrado `50.5%`)**:
  *     * Dispara alerta `warning` cuando el sobre-porcionado supera `> 5%` Y `>= 2 bolsas` / `$120+ USD` en ventana de 7d
  *       (o `>= 3.5%` con `>= 5 bolsas` / `$300+ USD` de pérdida real).
  *     * Dispara alerta `critical` cuando supera `> 10%` (con `>= 2 bolsas` / `$120+`), O cuando supera `> 5%` con `>= 5 bolsas` / `$300+ USD`,
@@ -119,7 +119,7 @@ export const MEAT_BENCHMARKS: readonly MeatCatalogBenchmark[] = [
     preCutoverBagLbs: 10,
     defaultStoreBagCost: 60.0,
     defaultBodegaBagCost: 50.0,
-    defaultYieldFactor: MEAT_COOKING_YIELDS.asada, // 0.5188
+    defaultYieldFactor: MEAT_COOKING_YIELDS.asada, // 0.505
     priorityRank: 1,
   },
   {

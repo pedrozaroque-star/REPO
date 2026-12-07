@@ -30,6 +30,9 @@
  * - [2026-12-02] Agregado soporte del alias `'general_manager'` en `ALLOWED_TVF_ROLES`, exportado `ALLOWED_FOOD_COST_ROLES`,
  *   `ALLOWED_FOOD_COST_OPERATIONAL_ROLES`, `resolveFoodCostAccess()` e `isStoreAllowedForFoodCostAccess()` para unificar RBAC
  *   y aislamiento multi-sucursal en todos los endpoints de Food Cost.
+ * - [2026-12-05] Endurecimiento fail-closed en `loadTvfUserAccessFromDb` y `resolveTvfUserStoreAccess`:
+ *   propaga errores de DB (nunca cae a claims JWT obsoletos ante error transitorio), rechaza cuentas borradas de `public.users`,
+ *   y cuando `userDbRow` existe nunca hereda `role`/`store_id`/`store_scope` viejos del JWT si la columna en DB fue limpiada a `NULL`.
  */
 
 export type TvfAccessScope = 'chain' | 'zone' | 'store'
@@ -218,8 +221,11 @@ export function resolveTvfUserStoreAccess(params: {
     }
   }
 
+  const hasDbRow = Boolean(userDbRow)
   const effectiveRole = String(
-    userDbRow?.role ?? user?.role ?? user?.user_role ?? user?.user_metadata?.role ?? ''
+    hasDbRow
+      ? (userDbRow!.role ?? '')
+      : (user?.role ?? user?.user_role ?? user?.user_metadata?.role ?? '')
   )
     .trim()
     .toLowerCase()
@@ -268,25 +274,19 @@ export function resolveTvfUserStoreAccess(params: {
     }
   }
 
-  // 2. `store_id` directo del usuario (gerente o supervisor con tienda asignada)
-  const rawStoreId =
-    userDbRow?.store_id ??
-    user?.storeId ??
-    user?.store_id ??
-    user?.user_metadata?.store_id ??
-    null
+  // 2. `store_id` directo del usuario (cuando existe fila en DB, es la única fuente autoritativa; nunca heredar JWT viejo si fue limpiado a NULL)
+  const rawStoreId = hasDbRow
+    ? (userDbRow!.store_id ?? null)
+    : (user?.storeId ?? user?.store_id ?? user?.user_metadata?.store_id ?? null)
   if (rawStoreId !== null && rawStoreId !== undefined && String(rawStoreId).trim() !== '') {
     const mapped = lookupStoreIdInDirectory(rawStoreId, storeLookup)
     if (mapped) allowed.add(mapped)
   }
 
   // 3. `store_scope` del usuario (arreglos de códigos, nombres o `"Tacos Gavilan ..."`)
-  const rawScope =
-    userDbRow?.store_scope ??
-    user?.storeScope ??
-    user?.store_scope ??
-    user?.user_metadata?.store_scope ??
-    null
+  const rawScope = hasDbRow
+    ? (userDbRow!.store_scope ?? null)
+    : (user?.storeScope ?? user?.store_scope ?? user?.user_metadata?.store_scope ?? null)
   for (const token of parseStoreScopeArray(rawScope)) {
     const mapped = lookupStoreIdInDirectory(token, storeLookup)
     if (mapped) allowed.add(mapped)
@@ -380,11 +380,12 @@ export function resolveRequestedTvfStoreParam(params: {
   return { ok: true, resolvedRawStoreId: String(matchedId) }
 }
 
-// Caché en memoria (5 min TTL) para el directorio escalar de tiendas activas
+// Caché en memoria (5 min TTL) + deduplicación in-flight para el directorio escalar de tiendas activas
 let cachedDirectoryStores: {
   expiresAt: number
   stores: TvfDirectoryStoreRow[]
 } | null = null
+let directoryStoresInFlight: Promise<TvfDirectoryStoreRow[]> | null = null
 
 export function clearTvfDirectoryStoresCache(): void {
   cachedDirectoryStores = null
@@ -394,28 +395,42 @@ export async function getActiveTvfDirectoryStores(supabase: any): Promise<TvfDir
   if (cachedDirectoryStores && cachedDirectoryStores.expiresAt > Date.now()) {
     return cachedDirectoryStores.stores
   }
-  const { data, error } = await supabase
-    .from('stores')
-    .select('id, name, code, external_id, supervisor_id, is_active')
-    .eq('is_active', true)
-    .order('id', { ascending: true })
-  if (error) throw new Error(error.message)
+  if (directoryStoresInFlight) {
+    return directoryStoresInFlight
+  }
+  const loader = (async () => {
+    const { data, error } = await supabase
+      .from('stores')
+      .select('id, name, code, external_id, supervisor_id, is_active')
+      .eq('is_active', true)
+      .order('id', { ascending: true })
+    if (error) throw new Error(error.message)
 
-  const stores: TvfDirectoryStoreRow[] = (data || [])
-    .filter((s: any) => Boolean(s.external_id))
-    .map((s: any) => ({
-      id: Number(s.id),
-      name: String(s.name || ''),
-      code: String(s.code || ''),
-      external_id: String(s.external_id || ''),
-      supervisor_id:
-        s.supervisor_id !== null && s.supervisor_id !== undefined && Number.isFinite(Number(s.supervisor_id))
-          ? Number(s.supervisor_id)
-          : null,
-    }))
+    const stores: TvfDirectoryStoreRow[] = (data || [])
+      .filter((s: any) => Boolean(s.external_id))
+      .map((s: any) => ({
+        id: Number(s.id),
+        name: String(s.name || ''),
+        code: String(s.code || ''),
+        external_id: String(s.external_id || ''),
+        supervisor_id:
+          s.supervisor_id !== null && s.supervisor_id !== undefined && Number.isFinite(Number(s.supervisor_id))
+            ? Number(s.supervisor_id)
+            : null,
+      }))
 
-  cachedDirectoryStores = { expiresAt: Date.now() + 5 * 60 * 1000, stores }
-  return stores
+    cachedDirectoryStores = { expiresAt: Date.now() + 5 * 60 * 1000, stores }
+    return stores
+  })()
+
+  directoryStoresInFlight = loader
+  try {
+    return await loader
+  } finally {
+    if (directoryStoresInFlight === loader) {
+      directoryStoresInFlight = null
+    }
+  }
 }
 
 export async function loadTvfUserAccessFromDb(
@@ -444,22 +459,43 @@ export async function loadTvfUserAccessFromDb(
   const email = String(authUser?.email || '').trim().toLowerCase()
 
   let userDbRow: TvfUserDbRow | null = null
+  let dbLookupAttempted = false
   if (uid !== null) {
-    const { data } = await supabase
+    dbLookupAttempted = true
+    const { data, error } = await supabase
       .from('users')
       .select('id, role, store_id, store_scope, is_active')
       .eq('id', uid)
       .maybeSingle()
+    if (error) {
+      throw new Error(`Error verificando permisos de usuario en base de datos: ${error.message}`)
+    }
     if (data) userDbRow = data
   }
   if (!userDbRow && email && !/[%*\0\\\s]/.test(email)) {
+    dbLookupAttempted = true
     const escapedEmail = email.replace(/_/g, '\\_')
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('users')
       .select('id, role, store_id, store_scope, is_active')
       .ilike('email', escapedEmail)
       .maybeSingle()
+    if (error) {
+      throw new Error(`Error verificando permisos de usuario en base de datos: ${error.message}`)
+    }
     if (data) userDbRow = data
+  }
+
+  // Fail-closed: si se identificó por ID/email pero ya no existe en `public.users`, denegar acceso
+  if (dbLookupAttempted && !userDbRow) {
+    return {
+      access: {
+        authorized: false,
+        status: 403,
+        error: 'Acceso denegado: Cuenta de usuario no encontrada o desactivada en el sistema.',
+      },
+      activeStores,
+    }
   }
 
   const access = resolveTvfUserStoreAccess({

@@ -19,6 +19,7 @@
  * - [2026-11-23] Creado tras auditoría forense de `LA Central = 0.0%` y picos artificiales (`Downey = 41.8%`), y expandido tras auditoría integral de 5 subagentes sobre el módulo Ventas y sus subpáginas.
  * - [2026-11-23] Estandarizados los umbrales canónicos únicos de Food Cost (`FOOD_COST_TARGET_PCT = 30`, `FOOD_COST_HEALTHY_MAX_PCT = 32`, `FOOD_COST_WARNING_MAX_PCT = 35`), `getFoodCostStatus()` (`> 35%` crítico rojo en todo el sistema) y `calculateSafePackagingCostPct()` para separar empaque de materia prima.
  * - [2026-11-25] Exportado `resolveCanonicalTelescopingAnchor()` para unificar la selección determinista del ancla `t0` (incluyendo lookback `-3d` en lunes cuando se omitió el domingo, dado que sábado no tiene cierre independiente) en todos los motores de conciliación física vs. teórica.
+ * - [2026-12-05] Endurecido `resolveCanonicalTelescopingAnchor()` con ordenamiento, deduplicación, exclusión estricta de sábados (`dow === 6`) y metadatos aditivos (`isBridged`, `isPartialWindow`, `requestedWindowDays`); añadida guardia de cobertura incompleta en `resolveFoodCostNetSales()`; corregido `getFoodCostStatus(NaN)` para nunca devolver `'healthy'`.
  */
 
 export const FOOD_COST_TARGET_PCT = 30
@@ -39,7 +40,7 @@ export type FoodCostStatus = 'healthy' | 'warning' | 'critical'
  */
 export function getFoodCostStatus(pct: number): FoodCostStatus {
     if (!Number.isFinite(pct)) {
-        return pct === Infinity ? 'critical' : 'healthy'
+        return pct === Infinity ? 'critical' : 'warning'
     }
     if (pct <= FOOD_COST_HEALTHY_MAX_PCT) return 'healthy'
     if (pct <= FOOD_COST_WARNING_MAX_PCT) return 'warning'
@@ -58,6 +59,12 @@ export interface ResolveFoodCostNetSalesParams {
     pmixNetSales: number
     cachedDailySales?: number | null
     todayBusinessDateLA?: string
+    /** Número esperado de pares (sucursal × día) en el rango para detectar cachés incompletos. */
+    expectedCoverageCount?: number | null
+    /** Número real de pares (sucursal × día) encontrados en `sales_daily_cache` con ventas positivas. */
+    cachedCoverageCount?: number | null
+    /** Número real de pares (sucursal × día) cubiertos por `pmixNetSales`. */
+    pmixCoverageCount?: number | null
 }
 
 export interface ResolveFoodCostNetSalesResult {
@@ -274,8 +281,49 @@ export function resolveFoodCostNetSales(
         return { netSales: 0, source: 'pmix_fallback' }
     }
 
-    // Días históricos cerrados: paridad al centavo con sales_daily_cache solo si es positivo
+    // Días históricos cerrados: paridad al centavo con sales_daily_cache solo si es positivo y completo
     if (cached > 0) {
+        const expCov =
+            typeof params.expectedCoverageCount === 'number' &&
+            Number.isFinite(params.expectedCoverageCount) &&
+            params.expectedCoverageCount > 0
+                ? params.expectedCoverageCount
+                : null
+        const cacheCov =
+            typeof params.cachedCoverageCount === 'number' &&
+            Number.isFinite(params.cachedCoverageCount) &&
+            params.cachedCoverageCount >= 0
+                ? params.cachedCoverageCount
+                : null
+        const pmixCov =
+            typeof params.pmixCoverageCount === 'number' &&
+            Number.isFinite(params.pmixCoverageCount) &&
+            params.pmixCoverageCount >= 0
+                ? params.pmixCoverageCount
+                : expCov
+
+        const cacheIncompleteByCount =
+            expCov !== null &&
+            cacheCov !== null &&
+            cacheCov < expCov &&
+            pmix > 0 &&
+            (pmixCov === null || pmixCov > cacheCov)
+
+        const isMultiDay =
+            isValidIsoDate(params.startDate) &&
+            isValidIsoDate(params.endDate) &&
+            diffCalendarDays(params.startDate, params.endDate) >= 1
+
+        // Guardia anti-caché parcial: en ventanas multi-día cerradas (o cuando el conteo explícito es incompleto),
+        // si `sales_daily_cache` representa < 65% de `pmixNetSales`, faltan días/sucursales en caché.
+        const cacheSuspiciouslyPartial =
+            pmix > 0 &&
+            cached < pmix * 0.65 &&
+            (isMultiDay || (expCov !== null && cacheCov !== null && cacheCov < expCov))
+
+        if (cacheIncompleteByCount || cacheSuspiciouslyPartial) {
+            return { netSales: Number(pmix.toFixed(2)), source: 'pmix_fallback' }
+        }
         return { netSales: Number(cached.toFixed(2)), source: 'sales_daily_cache' }
     }
     if (pmix > 0) {
@@ -417,22 +465,46 @@ export function validateDateRangeWithinMaxDays(
     return { ok: true, days: inclusiveDays }
 }
 
+export interface CanonicalTelescopingAnchor {
+    t0: string
+    t1: string
+    spanDays: number
+    /** `true` cuando el tramo medido `(t0, t1]` cruza días previos a `startDate` o excede `requestedWindowDays` (ej. 1D Domingo = 2d Sáb+Dom, o falta conteo previo). */
+    isBridged: boolean
+    /** `true` cuando el tramo medido cubre estrictamente menos días que `[startDate, endDate]`. */
+    isPartialWindow: boolean
+    /** Número inclusivo de días calendario en la ventana solicitada `[startDate, endDate]`. */
+    requestedWindowDays: number
+}
+
 /**
- * Resuelve de manera canónica y determinista el par telescópico `[t0, t1]` entre fechas ordenadas
- * de conteos físicos humanos (`YYYY-MM-DD`, excluyendo capturas aisladas de sábado y `AUTO_CYCLE_V2`)
- * para cualquier ventana `[startDate, endDate]`:
- * - `t1`: último conteo dentro de `[startDate, endDate]`.
+ * Resuelve de manera canónica y determinista el par telescópico `[t0, t1]` entre fechas
+ * de conteos físicos humanos (`YYYY-MM-DD`, ordenando, deduplicando y excluyendo estrictamente
+ * capturas aisladas de sábado `dow === 6`) para cualquier ventana `[startDate, endDate]`:
+ * - `t1`: último conteo válido dentro de `[startDate, endDate]`.
  * - `idealMinPre`: `startDate - 3` cuando es consulta de 1 solo día (`startDate === endDate`) o cuando
  *   `startDate` es lunes (`startDow === 1`, permitiendo anclar al viernes si faltó el domingo);
  *   `startDate - 2` para el resto de los días.
- * - `t0`: último conteo en `[idealMinPre, startDate)`, o `inWin[0]` si `inWin.length >= 2`.
+ * - `t0`: último conteo válido en `[idealMinPre, startDate)`, o `inWin[0]` si `inWin.length >= 2`.
  */
 export function resolveCanonicalTelescopingAnchor(
     sortedDates: string[],
     startDate: string,
     endDate: string
-): { t0: string; t1: string; spanDays: number } | null {
-    const inWin = sortedDates.filter((d) => d >= startDate && d <= endDate)
+): CanonicalTelescopingAnchor | null {
+    if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate) || startDate > endDate) {
+        return null
+    }
+
+    const cleanDates = Array.from(
+        new Set(
+            (sortedDates || []).filter(
+                (d) => isValidIsoDate(d) && new Date(`${d}T12:00:00Z`).getUTCDay() !== 6
+            )
+        )
+    ).sort()
+
+    const inWin = cleanDates.filter((d) => d >= startDate && d <= endDate)
     if (inWin.length === 0) return null
     const t1 = inWin[inWin.length - 1]
     const isSingle = startDate === endDate
@@ -442,9 +514,23 @@ export function resolveCanonicalTelescopingAnchor(
         : startDow === 1
             ? addDaysIso(startDate, -3)
             : addDaysIso(startDate, -2)
-    const pre = sortedDates.filter((d) => d >= idealMinPre && d < startDate)
+    const pre = cleanDates.filter((d) => d >= idealMinPre && d < startDate)
     const t0 = pre.length > 0 ? pre[pre.length - 1] : inWin.length >= 2 ? inWin[0] : null
     if (!t0 || t0 >= t1) return null
     const spanDays = diffCalendarDays(t0, t1)
-    return spanDays >= 1 ? { t0, t1, spanDays } : null
+    if (spanDays < 1) return null
+
+    const requestedWindowDays = diffCalendarDays(startDate, endDate) + 1
+    const firstMeasuredDate = addDaysIso(t0, 1)
+    const isBridged = firstMeasuredDate < startDate || spanDays > requestedWindowDays
+    const isPartialWindow = firstMeasuredDate > startDate || t1 < endDate || spanDays < requestedWindowDays
+
+    return {
+        t0,
+        t1,
+        spanDays,
+        isBridged,
+        isPartialWindow,
+        requestedWindowDays,
+    }
 }

@@ -223,6 +223,16 @@ export async function readPmixDailyCacheChunked(
           }
         }
 
+        // Si alcanzamos exactamente el tope de seguridad `safeMaxRows` con lote lleno o fechas/lotes pendientes, marcar `truncated`
+        if (totalRowsRead >= safeMaxRows) {
+          const hasMoreDatesInBatch = batchEnd < endDate
+          const hasMoreStoreBatches = storeBatch !== storeBatches[storeBatches.length - 1]
+          if (chunk.length >= sliceLimit || hasMoreDatesInBatch || hasMoreStoreBatches) {
+            truncated = true
+          }
+          break
+        }
+
         // Si el lote devolvió menos filas que el límite o teníamos filtro acotado de tiendas, avanzamos a la siguiente ventana de fechas
         if (chunk.length < sliceLimit || storeBatch !== null) {
           break

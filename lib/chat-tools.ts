@@ -26,7 +26,7 @@
  * - Porciones oficiales del Sistema de Monitoreo: aguacate 2.3 oz en Super Burrito/Super Quesadilla/Torta/Nachos, 1.15 oz en Super Mulita; crema 1.5 oz en Super Burrito/Super Quesadilla/Nachos y 0.75 oz en Super Mulita/Sope; la Torta NO lleva crema y sí 0.6 oz de mayonesa. Cotija ~0.15 oz en Platos/Taco Plate/desayunos; sope 0.3–0.4 oz, registrado provisionalmente a 0.35 oz sin calibrar contra un cierre. Jack es Queso Rayado de bolsa 2 lb: 2.1 oz en Super Burrito, 0.6 oz en taco solicitado (también Taco Plate). Estas medidas no certifican por sí solas paridad con conteos físicos ni activan pedidos automáticos.
  * - Los modificadores Toast No Aguacate/No Guacamole y No Crema eliminan la porción base en platillos genéricos; el sufijo (In Store) también se reconoce en recetas específicas. Los extras sin porción confirmada no se suman arbitrariamente.
  * - Meat Only Super Burrito usa receta específica (2 cucharas 6 fl oz de carne = 7.6–9.4 oz calibradas en báscula según proteína, ej. 7.6 oz Asada, más queso, aguacate y crema, sin arroz/frijol); Sope/Torta Queso y Quesadilla Jamón también descuentan sus ingredientes guardados. Exclusiones parciales/ambiguas bloquean certificación.
- * - Calibración Real de Cucharas en Báscula Digital (2026-12-04 — nuevos cortes de carne; `lib/inventory/scoop-weights.ts`): cuchara 1.5 fl oz (Taco/Mulita/Super Mulita/Sope) y cuchara 6 fl oz (Burrito/Super Burrito/Torta/Quesadilla/Plato/Super Nachos/Side Order Carne): Asada 1.0/3.8 oz (51.88%), Pollo 1.0/4.0 oz (66.25%), Pastor 1.1/4.5 oz (60.0%), Cabeza 1.3/4.7 oz (100%), Lengua 1.2/4.4 oz (90.0%), Carnitas 1.0/4.2 oz (70.0%), Buche 1.1/4.3 oz (71.67%), Chorizo 1.1/4.4 oz (55.0%; Desayunos 4.0 oz crudo); Arroz 4.6 oz (6 fl oz); Frijol Molido 5.0 oz (4 fl oz) / 2.5 oz media cuchara en Tortas y Sopes / 10.0 oz (2 cucharas) + 6.0 oz queso en Burrito Beans & Cheese / 10.0 oz + 4.6 oz arroz en Burrito Bean & Rice.
+ * - Calibración Real de Cucharas en Báscula Digital (2026-12-04 — nuevos cortes de carne; `lib/inventory/scoop-weights.ts`): cuchara 1.5 fl oz (Taco/Mulita/Super Mulita/Sope) y cuchara 6 fl oz (Burrito/Super Burrito/Torta/Quesadilla/Plato/Super Nachos/Side Order Carne): Asada 1.0/3.8 oz (50.5%), Pollo 1.0/4.0 oz (66.25%), Pastor 1.1/4.5 oz (60.0%), Cabeza 1.3/4.7 oz (100%), Lengua 1.2/4.4 oz (90.0%), Carnitas 1.0/4.2 oz (70.0%), Buche 1.1/4.3 oz (71.67%), Chorizo 1.1/4.4 oz (55.0%; Desayunos 4.0 oz crudo); Arroz 4.6 oz (6 fl oz); Frijol Molido 5.0 oz (4 fl oz) / 2.5 oz media cuchara en Tortas y Sopes / 10.0 oz (2 cucharas) + 6.0 oz queso en Burrito Beans & Cheese / 10.0 oz + 4.6 oz arroz en Burrito Bean & Rice.
  * - Super Quesadilla Jamón y Plato Jamón usan sus recetas completas, incluida la porción de 5.6 oz de Jamon Pack por pieza; Plato Jamón exige elección registrada de tortilla maíz/harina.
  * - "Fiesta Platters" de Uber/plataformas Delivery es siempre el tamaño pequeño 15-20 personas, validado en el Sistema de Monitoreo; otros canales sin tamaño/precio explícito permanecen ambiguos.
  * - En tacos/platos/burritos un Half reparte la porción entre carne base y elegida. Solo Extra/Doble Carne duplica carne; Extra Salsa/Guacamole y otros extras no cárnicos no la aumentan. Notas de empaque o Cebollas Asadas no cambian proteína; sustituciones no resueltas se advierten.
@@ -4279,6 +4279,11 @@ async function queryPortionControlAlertsTool(args: any): Promise<string> {
 
 async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: any): Promise<string> {
   try {
+    // Fail-closed: exigir usuario autenticado para aplicar aislamiento RBAC por cadena/zona/tienda
+    if (!viewerUser || (!viewerUser.id && !viewerUser.sub && !viewerUser.email)) {
+      return 'Acceso denegado: Se requiere una sesión de usuario autenticada para consultar el Reporte Teórico vs. Físico.'
+    }
+
     const todayLA = getBusinessDateLA()
     const rawClosedYesterday = addDaysIso(todayLA, -1)
     const defaultEnd =
@@ -4288,32 +4293,28 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
     const defaultStart = defaultEnd
 
     let rawStoreId = String(args?.store_id || args?.store_name || 'all').trim() || 'all'
-    let allowedStoreIds: number[] | undefined
-    let includeChainBenchmark = true
-
-    if (viewerUser) {
-      const { access, activeStores } = await loadTvfUserAccessFromDb(supabaseAdmin, viewerUser)
-      if (!access.authorized) {
-        return access.error
-      }
-      const storeCheck = resolveRequestedTvfStoreParam({
-        rawStoreId,
-        accessScope: access.accessScope,
-        allowedStoreIds: access.allowedStoreIds,
-        activeStores,
-      })
-      if (!storeCheck.ok) {
-        return storeCheck.error
-      }
-      rawStoreId = storeCheck.resolvedRawStoreId
-      allowedStoreIds = access.allowedStoreIds
-      includeChainBenchmark = access.accessScope !== 'store'
+    const { access, activeStores } = await loadTvfUserAccessFromDb(supabaseAdmin, viewerUser)
+    if (!access.authorized) {
+      return access.error
     }
+    const storeCheck = resolveRequestedTvfStoreParam({
+      rawStoreId,
+      accessScope: access.accessScope,
+      allowedStoreIds: access.allowedStoreIds,
+      activeStores,
+    })
+    if (!storeCheck.ok) {
+      return storeCheck.error
+    }
+    rawStoreId = storeCheck.resolvedRawStoreId
+    const allowedStoreIds = access.allowedStoreIds
+    const includeChainBenchmark = access.accessScope !== 'store'
 
     let endDate = String(args?.end_date || defaultEnd).trim()
     let startDate = String(args?.start_date || endDate).trim()
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) endDate = defaultEnd
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) startDate = defaultStart
+    if (!isValidIsoDate(endDate)) endDate = defaultEnd
+    if (!isValidIsoDate(startDate)) startDate = defaultStart
+    if (endDate > todayLA) endDate = todayLA
     if (startDate > endDate) startDate = endDate
 
     const isAllStores = rawStoreId.toLowerCase() === 'all'
@@ -4327,7 +4328,7 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
       rawStoreId,
       startDate,
       endDate,
-      reconcileQb: false,
+      reconcileQb: true,
       includeChainBenchmark,
       allowedStoreIds,
     })
@@ -4335,17 +4336,32 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
     const k = rep.kpis
     const m = rep.meta
     const measuredProducts = rep.productRows.filter((p) => p.hasMeasuredSpan)
+    const negativeOnlyProducts = rep.productRows.filter((p) => p.status === 'negative_consumption')
+    const totalNegativeStoreCells = rep.productRows.reduce((a, p) => a + (p.negativeStoresCount || 0), 0)
     const th = m.statusThresholds
     let out = `### 📊 Reporte Ejecutivo: Platillos Vendidos y Teórico vs. Físico Real — ${m.storeName} (${m.startDate} → ${m.endDate}, ${m.windowDays}d)\n`
-    if (th) {
-      out += `- **Márgenes de estatus activos**: En Regla ±${th.okTolerancePct.toFixed(1)}% · Ahorro a Favor < -${th.okTolerancePct.toFixed(1)}% · Atención > +${th.okTolerancePct.toFixed(1)}% a +${th.criticalExcessPct.toFixed(1)}% · Exceso Crítico > +${th.criticalExcessPct.toFixed(1)}%\n`
+    if (m.isSpanDifferentFromWindow && m.effectiveSpanStart && m.effectiveSpanEnd) {
+      out += `- **Tramo Físico Real Medido**: **${m.effectiveSpanStart} → ${m.effectiveSpanEnd}** (ventas base tramo medido: **${fmt$(k.matchedSpanSalesUsd)}** vs ventana filtro ${fmt$(m.netSalesUsd)})\n`
+    } else if (k.matchedSpanSalesUsd > 0) {
+      out += `- **Ventas Base Tramo Medido**: **${fmt$(k.matchedSpanSalesUsd)}**\n`
     }
-    out += `- **Venta Neta POS**: **${fmt$(m.netSalesUsd)}** (${m.orderCount.toLocaleString('en-US')} órdenes · **${k.totalFoodUnitsSold.toLocaleString('en-US')}** uds comida servidas)\n`
-    out += `- **Cobertura Física Auditada**: **${m.measuredStoresCount}/${m.totalActiveStoresCount}** sucursales con conteos válidos · **${measuredProducts.length}/${rep.productRows.length}** insumos medidos\n`
-    out += `- **Gasto Teórico Recetas (Insumos Medidos)**: **${fmt$(k.theoCostStoreUsd)}** Store (${k.theoPctOfSales.toFixed(1)}% s/venta tramo medido) | **${fmt$(k.theoCostBodegaUsd)}** Bodega\n`
-    out += `- **Gasto Físico Real Cocina**: **${fmt$(k.physicalCostStoreUsd)}** Store (${k.physicalPctOfSales.toFixed(1)}% s/venta tramo medido) | **${fmt$(k.physicalCostBodegaUsd)}** Bodega\n`
-    out += `- **Diferencia Físico − Teórico**: **${k.varianceCostStoreUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.varianceCostStoreUsd))}** Store (**${k.varianceCostBodegaUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.varianceCostBodegaUsd))}** Bodega, ${k.variancePctOfSales >= 0 ? '+' : ''}${k.variancePctOfSales.toFixed(2)}% s/venta) · Eficiencia: **${k.overallEfficiencyPct !== null ? `${k.overallEfficiencyPct.toFixed(1)}%` : 'N/A'}**\n`
+    if (th) {
+      const maxTolUsd = th.okToleranceMaxCostUsd ?? 16
+      out += `- **Márgenes de estatus activos**: En Regla ±${th.okToleranceUnits} u (tienda individual, ≤ $${maxTolUsd}) o ±${th.okTolerancePct.toFixed(1)}% · Ahorro a Favor < -${th.okTolerancePct.toFixed(1)}% · Atención > +${th.okTolerancePct.toFixed(1)}% a +${th.criticalExcessPct.toFixed(1)}% · Exceso Crítico > +${th.criticalExcessPct.toFixed(1)}%\n`
+    }
+    out += `- **Venta Neta POS (ventana filtro)**: **${fmt$(m.netSalesUsd)}** (${m.orderCount.toLocaleString('en-US')} órdenes · **${k.totalFoodUnitsSold.toLocaleString('en-US')}** uds comida servidas)\n`
+    out += `- **Cobertura Física Auditada**: **${m.measuredStoresCount}/${m.totalActiveStoresCount}** sucursales con conteos válidos · **${measuredProducts.length}/${rep.productRows.length}** insumos medidos${totalNegativeStoreCells > 0 ? ` · ⚠️ **${totalNegativeStoreCells}** celda(s) con consumo negativo (${negativeOnlyProducts.length} insumo(s) solo negativos, ${fmt$(k.excludedNegativeTheoUsd || 0)} teórico excluido)` : ''}\n`
+    out += `- **Gasto Teórico Recetas (Insumos Medidos)**: **${fmt$(k.theoCostStoreUsd)}** Store (${k.theoPctOfSales.toFixed(1)}% s/venta) | **${fmt$(k.theoCostBodegaUsd)}** Bodega (${k.theoPctOfSalesBodega.toFixed(1)}% s/venta)\n`
+    out += `- **Gasto Físico Real Cocina**: **${fmt$(k.physicalCostStoreUsd)}** Store (${k.physicalPctOfSales.toFixed(1)}% s/venta) | **${fmt$(k.physicalCostBodegaUsd)}** Bodega (${k.physicalPctOfSalesBodega.toFixed(1)}% s/venta)\n`
+    out += `- **Diferencia Físico − Teórico**: **${k.varianceCostStoreUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.varianceCostStoreUsd))}** Store (**${k.varianceCostBodegaUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.varianceCostBodegaUsd))}** Bodega, ${k.variancePctOfSales >= 0 ? '+' : ''}${k.variancePctOfSales.toFixed(2)}% s/venta) · Eficiencia: **${k.overallEfficiencyPct !== null ? `${k.overallEfficiencyPct.toFixed(1)}%` : 'N/A'}** Store / **${k.overallEfficiencyPctBodega !== null ? `${k.overallEfficiencyPctBodega.toFixed(1)}%` : 'N/A'}** Bodega\n`
     out += `- **Balance 8 Carnes**: Teórico **${k.meatsSummary.theoBags.toFixed(1)} bolsas** (${Math.round(k.meatsSummary.theoRawLbs).toLocaleString('en-US')} lb) vs Físico **${k.meatsSummary.physicalBags.toFixed(1)} bolsas** (${Math.round(k.meatsSummary.physicalRawLbs).toLocaleString('en-US')} lb) → Dif: **${k.meatsSummary.diffBags >= 0 ? '+' : ''}${k.meatsSummary.diffBags.toFixed(1)} bolsas** (${k.meatsSummary.diffCostStoreUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(k.meatsSummary.diffCostStoreUsd))} Store · ${k.meatsSummary.equivTacos15Oz >= 0 ? '+' : ''}${Math.round(k.meatsSummary.equivTacos15Oz).toLocaleString('en-US')} tacos eq. calibrados)\n`
+
+    if (m.warnings && m.warnings.length > 0) {
+      out += `\n#### ⚠️ Advertencias de Calidad de Datos\n`
+      for (const w of m.warnings) {
+        out += `- ${w}\n`
+      }
+    }
 
     out += `\n#### 🌮 Platillos Vendidos por Familia POS\n`
     for (const fam of rep.dishFamilies) {
@@ -4374,10 +4390,17 @@ async function queryExecutiveTheoreticalVsPhysicalTool(args: any, viewerUser?: a
     }
 
     if (rep.storeRows && rep.storeRows.length > 1) {
-      out += `\n#### 🏢 Ranking de Sucursales (Dif. Total Insumos Store USD)\n`
-      for (const st of rep.storeRows.slice(0, 15)) {
+      const rankedStores = [...rep.storeRows].sort((a, b) => {
+        const aHas = a.allMeasuredItemsCount > 0 ? 1 : 0
+        const bHas = b.allMeasuredItemsCount > 0 ? 1 : 0
+        if (aHas !== bHas) return bHas - aHas
+        return b.allDiffCostStoreUsd - a.allDiffCostStoreUsd
+      })
+      out += `\n#### 🏢 Ranking de Sucursales (Mayor Variación / Fuga Store USD Primero)\n`
+      for (const st of rankedStores.slice(0, 15)) {
         const stSign = st.allDiffCostStoreUsd >= 0 ? '+' : '-'
-        out += `- **${st.storeName}**: Ventas ${fmt$(st.netSalesUsd)} | Carnes Dif **${st.meatsDiffBags >= 0 ? '+' : ''}${st.meatsDiffBags.toFixed(1)} bolsas** (${st.meatsDiffCostStoreUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(st.meatsDiffCostStoreUsd))}) | Total Dif **${stSign}${fmt$(Math.abs(st.allDiffCostStoreUsd))}** | Efic: ${st.allEfficiencyPct !== null ? `${st.allEfficiencyPct.toFixed(1)}%` : 'Sin conteo'}\n`
+        const negBadge = (st.negativeItemsCount || 0) > 0 ? ` | ⚠️ ${st.negativeItemsCount} neg.` : ''
+        out += `- **${st.storeName}**: Ventas ${fmt$(st.netSalesUsd)} (Tramo ${fmt$(st.matchedSpanSalesUsd)}) | Carnes Dif **${st.meatsDiffBags >= 0 ? '+' : ''}${st.meatsDiffBags.toFixed(1)} bolsas** (${st.meatsDiffCostStoreUsd >= 0 ? '+' : '-'}${fmt$(Math.abs(st.meatsDiffCostStoreUsd))}) | Total Dif **${stSign}${fmt$(Math.abs(st.allDiffCostStoreUsd))}** | FC ${st.theoPctOfSales !== null ? `${st.theoPctOfSales.toFixed(1)}%→${st.physicalPctOfSales?.toFixed(1) ?? 'N/A'}%` : 'N/A'} | Efic: ${st.allEfficiencyPct !== null ? `${st.allEfficiencyPct.toFixed(1)}%` : 'Sin conteo'}${negBadge}\n`
       }
     }
 

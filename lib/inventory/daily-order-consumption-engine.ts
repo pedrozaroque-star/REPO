@@ -9,7 +9,7 @@
  *   - Procesa tickets completos con selecciones, modificadores anidados y canales de venta/empaque.
  *   - Recetas de carnes aplican `inventory_items.yield_percent` vivo de DB con fallback canónico
  *     en `CALIBRATED_PROTEIN_SPECS` (`lib/inventory/scoop-weights.ts`):
- *     Asada 51.88%, Pollo 66.25%, Pastor 60.0%, Cabeza 100.0%, Lengua 90.0%,
+ *     Asada 50.5%, Pollo 66.25%, Pastor 60.0%, Cabeza 100.0%, Lengua 90.0%,
  *     Carnitas 70.0%, Buche 71.67%, Chorizo 55.0%.
  *   - Porciones y modificadores de carne calibrados por proteína en báscula digital:
  *     * Cuchara 1.5 fl oz (tacos/sopes/mulitas): 1.0–1.3 oz según proteína (`spec.tacoOz`).
@@ -222,6 +222,7 @@ import {
   type CalibratedProteinKey,
 } from './scoop-weights'
 import { resolvePackagingChannel, resolveTicketChannel, type RecipeChannel } from './recipe-channels'
+import { getConversionFactor, normalizeMeasureUnit } from './recipe-calculations'
 
 export interface RawTicketModifier {
   guid?: string | null
@@ -319,13 +320,15 @@ const canonicalizeUnitToken = (raw: string | null | undefined, fallbackUnitType?
   return u
 }
 
+const WEIGHT_VOL_MEASURE_SET = new Set(['lb', 'oz', 'fl oz', 'kg', 'g', 'gal', 'qt', 'l', 'ml'])
+
 const convertRecipeAmountToCatalogMeasure = (
   amount: number,
   rawRecipeUnit: string | null | undefined,
   item: InventoryItemCatalogEntry | undefined
 ): number => {
-  const rUnit = canonicalizeUnitToken(rawRecipeUnit)
-  const iMeasure = canonicalizeUnitToken(item?.unit_measure, item?.unit_type)
+  const rUnit = canonicalizeUnitToken(rawRecipeUnit) || normalizeMeasureUnit(rawRecipeUnit)
+  const iMeasure = canonicalizeUnitToken(item?.unit_measure, item?.unit_type) || normalizeMeasureUnit(item?.unit_measure)
   const hasGallonUnitType = /gallon|\bgal\b/i.test(String(item?.unit_type || ''))
   if (rUnit === iMeasure) return amount
   if (rUnit === 'dz' && iMeasure === 'pza') return amount * 12
@@ -336,7 +339,12 @@ const convertRecipeAmountToCatalogMeasure = (
   if ((rUnit === 'oz' || rUnit === 'fl oz') && (iMeasure === 'gal' || hasGallonUnitType)) return amount / 128
   if (rUnit === 'gal' && (iMeasure === 'oz' || iMeasure === 'fl oz')) return amount * 128
   if (rUnit === 'gal' && hasGallonUnitType) return amount
-  return NaN
+  if ((rUnit === 'pza' || rUnit === 'unit') && WEIGHT_VOL_MEASURE_SET.has(iMeasure)) {
+    const qpu = Number(item?.quantity_per_unit)
+    return Number.isFinite(qpu) && qpu > 0 ? amount * qpu : amount
+  }
+  const factor = getConversionFactor(rUnit, iMeasure || (hasGallonUnitType ? 'gal' : 'pza'))
+  return Number.isFinite(factor) ? amount * factor : NaN
 }
 
 const isNonFoodPosMarker = (guid: string | null | undefined, normalizedName: string): boolean => {
@@ -589,6 +597,8 @@ export function calculateDailyOrderConsumption(
     for (const sel of ticket.selections || []) {
       const sName = String(sel.name || '')
       const normName = normalize(sName)
+        .replace(/(?:\s*\(\s*(?:in\s+store|online|delivery|to\s*go|take\s*out|drive\s*thru|pick\s*up|for\s*here|dine\s*in)\s*\))+\s*$/gi, '')
+        .trim()
       const selectionKey = `${sel.guid || 'NO_GUID'}:${normName}`
       const sQty = sel.quantity === null || sel.quantity === undefined ? 1 : Number(sel.quantity)
       if (!Number.isFinite(sQty) || sQty <= 0) continue
@@ -626,12 +636,12 @@ export function calculateDailyOrderConsumption(
       const removedQuesoFresco = countRemovedUnits(/^(?:no|sin)\s+queso\s+fresco\b/)
       const removedCotija = countRemovedUnits(/^(?:no|sin)\s+(?:cotija|queso(?!\s+fresco))\b/)
       const removedJack = countRemovedUnits(/^(?:no|sin)\s+(?:jack(?:\s+cheese)?|cheese|queso(?!\s+fresco))\b/)
-      const removedRice = /^(?:solo\s+frijol(?:es)?|meat\s*only)\b/.test(normName)
+      const removedRice = /\b(?:solo\s+frijol(?:es)?|meat\s*only|only\s*meat)\b/.test(normName)
         ? sQty
-        : countRemovedUnits(/^(?:no|sin)\s+(?:rice|arroz)\b|^solo\s+frijol(?:es)?\b|^meat\s*only\b/)
-      const removedBeans = /^(?:solo\s+arroz|meat\s*only)\b/.test(normName)
+        : countRemovedUnits(/^(?:no|sin)\s+(?:rice|arroz)\b|^solo\s+frijol(?:es)?\b|^(?:meat\s*only|only\s*meat)\b/)
+      const removedBeans = /\b(?:solo\s+arroz|meat\s*only|only\s*meat)\b/.test(normName)
         ? sQty
-        : countRemovedUnits(/^(?:no|sin)\s+(?:beans?|frijol(?:es)?)\b|^solo\s+arroz\b|^meat\s*only\b/)
+        : countRemovedUnits(/^(?:no|sin)\s+(?:beans?|frijol(?:es)?)\b|^solo\s+arroz\b|^(?:meat\s*only|only\s*meat)\b/)
 
       const keptAvocadoQty = Math.max(0, sQty - removedAvocado)
       const keptCremaQty = Math.max(0, sQty - removedCrema)
@@ -703,7 +713,7 @@ export function calculateDailyOrderConsumption(
         }
         const quantity = Number(matches[0].quantity)
         const unit = normalize(matches[0].unit)
-        const ounces = unit === 'oz' ? quantity : unit === 'lb' ? quantity * 16 : NaN
+        const ounces = (unit === 'oz' || unit === 'fl oz' || unit === 'floz') ? quantity : unit === 'lb' ? quantity * 16 : NaN
         if (Number.isFinite(ounces) && ounces >= 0) return ounces
         const key = `fixed_recipe_unit:${selectionKey}:${item.id}`
         const prior = uncoveredMap.get(key) || { guid: sel.guid || 'NO_GUID',
@@ -777,14 +787,40 @@ export function calculateDailyOrderConsumption(
         }
       }
 
+      const applyAddedAvocadoModifiers = (opts: { isSmallDish: boolean; hasBaseAvocado: boolean }) => {
+        if (noAvocado) return
+        const avoUnits = sumModUnits(m =>
+          !/\baparte\b|^no\b|^sin\b/.test(m.norm) &&
+          (opts.hasBaseAvocado
+            ? /^extra\s+(?:guacamole|aguacate|avocado)\b/.test(m.norm)
+            : /^(?:extra\s+)?(?:guacamole|aguacate|avocado)\b/.test(m.norm))
+        )
+        if (avoUnits > 0) {
+          aguacateOz += (opts.isSmallDish ? 1.0 : opts.hasBaseAvocado ? 2.0 : 2.3) * avoUnits
+        }
+      }
+
+      const applyAddedCremaModifiers = (opts: { isSmallDish: boolean; hasBaseCrema: boolean }) => {
+        if (keptCremaQty <= 0) return
+        const cremaUnits = sumModUnits(m =>
+          !/\baparte\b|^no\b|^sin\b/.test(m.norm) &&
+          (opts.hasBaseCrema
+            ? /^extra\s+(?:sour\s*cream|crema)\b/.test(m.norm)
+            : /^(?:extra\s+)?(?:sour\s*cream|crema)\b/.test(m.norm))
+        )
+        if (cremaUnits > 0) {
+          cremaOz += (opts.isSmallDish ? 0.45 : 1.5) * cremaUnits
+        }
+      }
+
       const applyNamedMeatPortion = (tier: MeatScoopTier, opts?: { doradaUnits?: number }): boolean => {
         const base = resolveProteinToken(normName)
         if (!base) return false
         const extraTier: 'small' | 'large' = tier === 'small' ? 'small' : 'large'
-        const genericExtraUnits = sumModUnits(m => genericExtraMeatModRx.test(m.norm))
+        let genericExtraUnits = sumModUnits(m => genericExtraMeatModRx.test(m.norm))
         const doradaUnits = tier === 'small' ? Math.min(sQty, opts?.doradaUnits || 0) : 0
-        const halfModifiers = mods.filter(m => /^(?:half|mitad)\s+/.test(m.norm))
-        const halves = halfModifiers.map(m => (halfProteinModRx.test(m.norm) ? resolveProteinToken(m.norm) : undefined))
+        const halfModifiers = mods.filter(m => /^(?:half|mitad)\s+/.test(m.norm) && halfProteinModRx.test(m.norm))
+        const halves = halfModifiers.map(m => resolveProteinToken(m.norm))
         const distinctHalves = [...new Set(halves.filter((p): p is ActiveProteinKey => !!p && p !== base))]
         const totalHalfUnits = halfModifiers.reduce((acc, m, idx) => (halves[idx] && halves[idx] !== base && Number.isFinite(m.qty) && m.qty > 0 ? acc + m.qty : acc), 0)
         const invalidHalf =
@@ -797,12 +833,36 @@ export function calculateDailyOrderConsumption(
           prior.qty += sQty
           uncoveredMap.set(key, prior)
         }
+
+        // Paridad con meat-allocation.ts: cuando Toast separa "Double Meat" y un botón exacto de segunda proteína
+        // (ej. "Burrito Asada" con mods ["Lengua", "Double Meat"]), asignar el extra a esa segunda proteína.
+        let pairedDoubleExtraProt: ActiveProteinKey | undefined = undefined
+        let pairedDoubleExtraUnits = 0
+        const hasExplicitExtraProt = mods.some(m => explicitExtraProteinModRx.test(m.norm))
+        if (genericExtraUnits > 0 && distinctHalves.length === 0 && !invalidHalf && !hasExplicitExtraProt) {
+          const standaloneSecond = mods.find(m => {
+            if (explicitExtraProteinModRx.test(m.norm) || halfProteinModRx.test(m.norm) || genericExtraMeatModRx.test(m.norm)) return false
+            const exactProt = proteinPatterns.find(([pk]) => m.norm === pk || (pk === 'pollo' && m.norm === 'chicken'))?.[0]
+            return Boolean(exactProt && exactProt !== base)
+          })
+          if (standaloneSecond) {
+            pairedDoubleExtraProt = resolveProteinToken(standaloneSecond.norm)
+            if (pairedDoubleExtraProt) {
+              const modU = Number.isFinite(standaloneSecond.qty) && standaloneSecond.qty > 0 ? standaloneSecond.qty : genericExtraUnits
+              pairedDoubleExtraUnits = Math.min(genericExtraUnits, modU)
+              genericExtraUnits = Math.max(0, genericExtraUnits - pairedDoubleExtraUnits)
+            }
+          }
+        }
+
         // Una proteína suelta puede ser sustitución: conservar base provisional
         // y advertir, nunca reemplazar por orden alfabético o por una nota libre.
         for (const mod of mods.filter(m => {
           if (explicitExtraProteinModRx.test(m.norm) || halfProteinModRx.test(m.norm) || genericExtraMeatModRx.test(m.norm)) return false
           const exactProt = proteinPatterns.find(([pk]) => m.norm === pk || (pk === 'pollo' && m.norm === 'chicken'))?.[0]
-          if (exactProt && exactProt !== base) return true
+          if (exactProt && exactProt !== base) {
+            return exactProt !== pairedDoubleExtraProt
+          }
           return (
             /\b(?:no|sin|con|cambiar)\b/.test(m.norm) &&
             (Boolean(resolveProteinToken(m.norm)) || /\bcarne\b/.test(m.norm)) &&
@@ -840,6 +900,10 @@ export function calculateDailyOrderConsumption(
           cookedMeatOz[base] += baseOz * sQty + baseExtraOz * genericExtraUnits + baseDoradaDelta * doradaUnits
         }
 
+        if (pairedDoubleExtraProt && pairedDoubleExtraUnits > 0) {
+          cookedMeatOz[pairedDoubleExtraProt] += getTierExtraOz(pairedDoubleExtraProt, extraTier) * pairedDoubleExtraUnits
+        }
+
         applyExplicitExtraProteinModifiers(extraTier)
         return true
       }
@@ -852,14 +916,18 @@ export function calculateDailyOrderConsumption(
 
       // El papelito es un preparado por platillo, NO el papel wax de envolver.
       // La tienda lo cuenta por piezas incluso cuando la caja de 60 está abierta.
+      const isTacoPlateDish = /\b(?:taco\s*plates?|plates?\s*of\s*tacos?|platos?\s*de\s*tacos?)\b/.test(normName)
       const isVegetarianModifier = mods.some(m => /vegetar|veggie|vegie/.test(m.norm))
       const isVegetarianSuperBurrito = /super\s+burrito\s+(?:vegetar|veggie|vegie)/.test(normName) ||
         (isSuperBurrito && isVegetarianModifier)
       if (isVegetarianSuperBurrito) {
         papelitoCount += 2 * sQty
-      } else if ((!/\btaco\s*plate\b/.test(normName) && /torta|plato|plate/.test(normName)) ||
-        (!/burrito/.test(normName) && (/vegetar|veggie|vegie/.test(normName) || isVegetarianModifier)) ||
-        (!/burrito/.test(normName) && /huevos?|chilaquil|machaca|omelet/.test(normName))) {
+      } else if (
+        !isTacoPlateDish &&
+        (/torta|plato|plate/.test(normName) ||
+          (!/burrito/.test(normName) && (/vegetar|veggie|vegie/.test(normName) || isVegetarianModifier)) ||
+          (!/burrito/.test(normName) && /huevos?|chilaquil|machaca|omelet/.test(normName)))
+      ) {
         papelitoCount += sQty
       }
       // Toppings medidos para TODAS las tortas, incluidos los productos con
@@ -899,7 +967,7 @@ export function calculateDailyOrderConsumption(
       // con spec.meatOnlyOz base (+spec.burritoOz Extra, soporte Half 50/50) y sin arroz/frijol.
       if (/huevos?/.test(normName) ||
         /^(?:sope queso|torta queso|torta salchicha|(?:super )?quesadilla jamon|plato jamon)$/.test(normName) ||
-        ((/vegetar|veggie|vegie/.test(normName) || isVegetarianModifier) && /^(?:super\s+)?(?:taco|burrito|torta)\b/.test(normName))) {
+        (!isTacoPlateDish && (/vegetar|veggie|vegie/.test(normName) || isVegetarianModifier) && /^(?:super\s+)?(?:taco|burrito|torta)\b/.test(normName))) {
         const flag = (reason: string) => {
           const key = `specific_recipe:${selectionKey}:${reason}`
           const prior = uncoveredMap.get(key) || { guid: sel.guid || 'NO_GUID', name: `${sName} (${reason})`, qty: 0 }
@@ -1208,11 +1276,13 @@ export function calculateDailyOrderConsumption(
       }
 
       // 2. TACO PLATE (Exactamente 3 tacos calibrados por carne + 4.6 oz arroz + 5.0 oz frijol)
-      if (/taco\s*plate/.test(normName)) {
+      if (isTacoPlateDish) {
         cornTortillaCount += 3 * 2 * sQty
         if (keptRiceQty > 0) arrozOz += calcArrozOzForStandardDish(keptRiceQty)
         if (keptBeansQty > 0) frijolMolidoOz += calcFrijolOzForDish(keptBeansQty, CALIBRATED_SIDE_SCOOPS.frijolMolido.fullScoopOz)
         applyExtraNachoCheeseModifiers()
+        applyAddedAvocadoModifiers({ isSmallDish: false, hasBaseAvocado: false })
+        applyAddedCremaModifiers({ isSmallDish: false, hasBaseCrema: false })
         // El modificador Jack Cheese corresponde a tacos concretos del plato;
         // Toast registra su cantidad, no implica queso para los tres tacos.
         if (!noJack) {
@@ -1280,6 +1350,8 @@ export function calculateDailyOrderConsumption(
           if (jackUnits > 0) quesoRayadoOz += 0.6 * jackUnits
         }
         applyExtraNachoCheeseModifiers()
+        applyAddedAvocadoModifiers({ isSmallDish: true, hasBaseAvocado: false })
+        applyAddedCremaModifiers({ isSmallDish: true, hasBaseCrema: false })
         continue
       }
 
@@ -1339,6 +1411,11 @@ export function calculateDailyOrderConsumption(
           if (jackUnits > 0) quesoRayadoOz += 2.1 * jackUnits
         }
         applyExtraNachoCheeseModifiers()
+        applyAddedAvocadoModifiers({
+          isSmallDish: false,
+          hasBaseAvocado: matchedPlateAvocado || /^plato\s+/.test(normName),
+        })
+        applyAddedCremaModifiers({ isSmallDish: false, hasBaseCrema: false })
 
         if (!applyNamedMeatPortion('large')) {
           applyExplicitExtraProteinModifiers('large')
@@ -1349,7 +1426,9 @@ export function calculateDailyOrderConsumption(
       // 6. BURRITOS (incluye Meat Only Burrito / Super Burrito con 2 × cuchara 6 fl oz calibrada por proteína)
       if (/burrito/.test(normName)) {
         burritoTortillaCount += 1 * sQty
-        const isMeatOnly = /^(?:meat\s*only|only\s*meat)\b/.test(normName)
+        const isMeatOnly =
+          /\b(?:meat\s*only|only\s*meat)\b/.test(normName) ||
+          mods.some(m => /^(?:meat\s*only|only\s*meat)\b/.test(m.norm))
 
         // Un solo Half es la forma habitual de Toast: mitad carne del nombre,
         // mitad proteína elegida. La función también valida cantidades y mezclas.
@@ -1414,15 +1493,9 @@ export function calculateDailyOrderConsumption(
         }
         applyExtraNachoCheeseModifiers()
 
-        // Dos disparos de aguacate y tres de crema, medidos por peso (cuando se agregan como modificador a burrito regular).
-        if (!isSuperBurrito && !noAvocado) {
-          const avoModUnits = sumModUnits(m => !/\baparte\b|^no\b|^sin\b/.test(m.norm) && /aguacate|avocado|guac/.test(m.norm))
-          if (avoModUnits > 0) aguacateOz += 2.3 * avoModUnits
-        }
-        if (!isSuperBurrito && keptCremaQty > 0) {
-          const cremaModUnits = sumModUnits(m => !/\baparte\b|^no\b|^sin\b/.test(m.norm) && /crema|sour\s*cream/.test(m.norm))
-          if (cremaModUnits > 0) cremaOz += 1.5 * cremaModUnits
-        }
+        // Modificadores de aguacate/guacamole y crema (tanto adición en burrito regular como Extra en Super Burrito)
+        applyAddedAvocadoModifiers({ isSmallDish: false, hasBaseAvocado: isSuperBurrito })
+        applyAddedCremaModifiers({ isSmallDish: false, hasBaseCrema: isSuperBurrito })
         continue
       }
 
@@ -1442,6 +1515,9 @@ export function calculateDailyOrderConsumption(
           if (jackModUnits > 0) quesoRayadoOz += 0.6 * jackModUnits
         }
         applyExtraNachoCheeseModifiers()
+        const isSuperMulita = /super/.test(normName)
+        applyAddedAvocadoModifiers({ isSmallDish: true, hasBaseAvocado: isSuperMulita })
+        applyAddedCremaModifiers({ isSmallDish: true, hasBaseCrema: isSuperMulita })
         continue
       }
 
@@ -1462,7 +1538,13 @@ export function calculateDailyOrderConsumption(
           applyExplicitExtraProteinModifiers('large')
         }
         if (keptBeansQty > 0) frijolMolidoOz += CALIBRATED_SIDE_SCOOPS.frijolMolido.tortaSopeOz * keptBeansQty
+        if (!noJack) {
+          const jackModUnits = sumModUnits(isJackCheeseAddMod)
+          if (jackModUnits > 0) quesoRayadoOz += 2.1 * jackModUnits
+        }
         applyExtraNachoCheeseModifiers()
+        applyAddedAvocadoModifiers({ isSmallDish: false, hasBaseAvocado: true })
+        applyAddedCremaModifiers({ isSmallDish: false, hasBaseCrema: false })
         continue
       }
 
@@ -1478,6 +1560,8 @@ export function calculateDailyOrderConsumption(
           if (jackModUnits > 0) quesoRayadoOz += 0.6 * jackModUnits
         }
         applyExtraNachoCheeseModifiers()
+        applyAddedAvocadoModifiers({ isSmallDish: true, hasBaseAvocado: false })
+        applyAddedCremaModifiers({ isSmallDish: true, hasBaseCrema: true })
         continue
       }
 
@@ -1492,6 +1576,8 @@ export function calculateDailyOrderConsumption(
           if (jackModUnits > 0) quesoRayadoOz += 2.1 * jackModUnits
         }
         applyExtraNachoCheeseModifiers()
+        applyAddedAvocadoModifiers({ isSmallDish: false, hasBaseAvocado: isSuperQuesadilla })
+        applyAddedCremaModifiers({ isSmallDish: false, hasBaseCrema: isSuperQuesadilla })
         // Los toppings de la Super Quesadilla ya se agregaron antes de las recetas específicas.
         continue
       }
@@ -1505,6 +1591,8 @@ export function calculateDailyOrderConsumption(
           if (jackModUnits > 0) quesoRayadoOz += 2.1 * jackModUnits
         }
         applyExtraNachoCheeseModifiers()
+        applyAddedAvocadoModifiers({ isSmallDish: false, hasBaseAvocado: true })
+        applyAddedCremaModifiers({ isSmallDish: false, hasBaseCrema: true })
         if (!applyNamedMeatPortion('large')) {
           applyExplicitExtraProteinModifiers('large')
         }
@@ -1541,9 +1629,15 @@ export function calculateDailyOrderConsumption(
       const proteinIdToKey = new Map<string, ActiveProteinKey>(
         (Object.entries(ACTIVE_PROTEIN_IDS) as Array<[ActiveProteinKey, string]>).map(([k, id]) => [id, k])
       )
-      const combinedSelectionLabel = mods.length > 0 && !sName.includes('(')
-        ? `${sName} (${mods.map(m => m.name).join(', ')})`
-        : sName
+      const cleanBaseForCombo = sName
+        .replace(
+          /\s*\((?:in\s*store|online|delivery|to\s*go|take\s*out|drive\s*thru|pick\s*up|for\s*here|dine\s*in)\)\s*$/i,
+          ''
+        )
+        .trim()
+      const combinedSelectionLabel = mods.length > 0 && !cleanBaseForCombo.includes('(')
+        ? `${cleanBaseForCombo} (${mods.map(m => m.name).join(', ')})`
+        : cleanBaseForCombo
 
       // 12b. BOTONES DE 1 LB DE PROTEÍNA DIRECTA ("Asada", "Pastor", "Pollo", "Cabeza", "Lengua", "Buche", "Carnitas", "Chorizo")
       if (/^(asada|pastor|pollo|cabeza|lengua|buche|carnitas|chorizo)$/.test(normName)) {
@@ -1606,7 +1700,7 @@ export function calculateDailyOrderConsumption(
         salsaVerdeGallons += ((20 - rojaOz) / 128) * sQty
         continue
       }
-      if (/gallon\s*agua/.test(normName)) {
+      if (/gallon\s*(?:de\s*)?agua/.test(normName)) {
         galonesVaciosCount += 1 * sQty
         if (/horchata/.test(fullText)) aguaGallons.horchata += 1 * sQty
         else if (/tamarindo/.test(fullText)) aguaGallons.tamarindo += 1 * sQty
@@ -1669,11 +1763,26 @@ export function calculateDailyOrderConsumption(
           }
           if (rType === 'cogs_delivery' && pkgChannel !== 'delivery') continue
 
-          const rawAmount = (Number(r.quantity) || 0) * sQty
           const targetItem = invMap.get(r.inventory_item_id)
+          const parsedYieldPct = Number(targetItem?.yield_percent)
+          const yieldFactor =
+            !rType.startsWith('cogs_') && rType !== 'raw' && Number.isFinite(parsedYieldPct) && parsedYieldPct > 0
+              ? parsedYieldPct / 100
+              : 1
+          const rawAmount = ((Number(r.quantity) || 0) * sQty) / yieldFactor
           const converted = convertRecipeAmountToCatalogMeasure(rawAmount, r.unit, targetItem)
-          const totalUnits = Number.isFinite(converted) ? converted : rawAmount
-          generalItemUsage.set(r.inventory_item_id, (generalItemUsage.get(r.inventory_item_id) || 0) + totalUnits)
+          if (!Number.isFinite(converted)) {
+            const uKey = `step18_unit:${selectionKey}:${r.inventory_item_id}`
+            const prior = uncoveredMap.get(uKey) || {
+              guid: sel.guid || 'NO_GUID',
+              name: `${sName} (unidad incompatible en Step 18: ${r.unit} -> ${targetItem?.unit_measure || targetItem?.unit_type || 'desconocida'})`,
+              qty: 0,
+            }
+            prior.qty += sQty
+            uncoveredMap.set(uKey, prior)
+            continue
+          }
+          generalItemUsage.set(r.inventory_item_id, (generalItemUsage.get(r.inventory_item_id) || 0) + converted)
           if (!rType.startsWith('cogs_')) {
             step18NonCogsItemIds.add(r.inventory_item_id)
           }
@@ -1748,8 +1857,13 @@ export function calculateDailyOrderConsumption(
   registerUsage(itemRegular8Tortillas, regular8TortillaCount / 12, 'paquetes_de_12')
   registerUsage(itemTeleras, teleraCount / 6, 'paquetes_de_6')
   registerUsage(itemMilanesa, milanesaPieceCount / Number(itemMilanesa?.quantity_per_unit || 20), 'bolsas_milanesa_20_piezas')
-  registerUsage(itemJamon, jamonOz / (16 * Number(itemJamon?.quantity_per_unit || 2)), 'paquetes_jamon_2_lb')
-  registerUsage(itemSalchicha, salchichaOz / (16 * Number(itemSalchicha?.quantity_per_unit || 1)), 'bolsas_salchicha_1_lb')
+  const resolveCatalogPackLbs = (item: InventoryItemCatalogEntry | undefined, fallbackLbs: number): number => {
+    const qpu = Number(item?.quantity_per_unit)
+    if (!Number.isFinite(qpu) || qpu <= 0) return fallbackLbs
+    return canonicalizeUnitToken(item?.unit_measure) === 'oz' ? qpu / 16 : qpu
+  }
+  registerUsage(itemJamon, jamonOz / (16 * resolveCatalogPackLbs(itemJamon, 2)), 'paquetes_jamon_2_lb')
+  registerUsage(itemSalchicha, salchichaOz / (16 * resolveCatalogPackLbs(itemSalchicha, 1)), 'bolsas_salchicha_1_lb')
   registerUsage(itemSopes, sopeCount / 12, 'paquetes_de_12')
   registerUsage(itemNachoChips, nachoChipBags, 'bolsas_4.5_oz')
   registerUsage(itemHuevos, huevoCount / 180, 'cajas_15_dz')
@@ -1775,6 +1889,11 @@ export function calculateDailyOrderConsumption(
   // Salsa Huevos Rancheros es físicamente bolsa de 2.30 lb (quantity_per_unit legado en DB = 0.5).
   registerUsage(itemSalsaRanchera, (salsaRancheraOz / 16) / 2.3, 'bolsas_salsa_ranchera_2_3_lb')
   registerUsage(itemQuesoRayado, (quesoRayadoOz / 16) / 2, 'bolsas_2_lb')
+  // Mantener 029W Queso Fresco SIEMPRE en coreHandledItemIds (incluso si Extra Queso Fresco = 0 hoy)
+  // para impedir que Stage B en usage-sync resucite recetas legadas en Tortas regulares (95.5% incluido en 271W).
+  if (itemQuesoFresco) {
+    coreHandledItemIds.add(itemQuesoFresco.id)
+  }
   if (quesoFrescoCount > 0) {
     registerUsage(itemQuesoFresco, quesoFrescoCount / Number(itemQuesoFresco?.quantity_per_unit || 20), 'paquetes_queso_fresco_20_pza')
   }
@@ -1782,7 +1901,7 @@ export function calculateDailyOrderConsumption(
   registerUsage(itemAmarilloCheese, (quesoAmarilloOz / 440), 'cajas_440_oz')
   registerUsage(itemCrema, (cremaOz / 16) / 1.5, 'bolsas_1.5_lb')
   registerUsage(itemAguacate, (aguacateOz / 16) / 2, 'bolsas_2_lb')
-  registerUsage(itemMayonesa, (mayonesaOz / 16) / Number(itemMayonesa?.quantity_per_unit || 5), 'bolsas_mayonesa_catalogo')
+  registerUsage(itemMayonesa, (mayonesaOz / 16) / resolveCatalogPackLbs(itemMayonesa, 5), 'bolsas_mayonesa_catalogo')
   // La guía Party Tray expresa bolsitas individuales; la Orden Diaria las cuenta por caja.
   registerUsage(itemSalsaRojaPackets, salsaRojaPackets / Number(itemSalsaRojaPackets?.quantity_per_unit || 400), 'cajas_salsa_roja_packet')
   registerUsage(itemSalsaVerdePackets, salsaVerdePackets / Number(itemSalsaVerdePackets?.quantity_per_unit || 400), 'cajas_salsa_verde_packet')
@@ -1809,16 +1928,19 @@ export function calculateDailyOrderConsumption(
       continue
     }
     // La unidad del conteo operativo puede diferir del empaque legado del catálogo.
-    // Aplicar exactamente el mismo contrato físico que en las ramas específicas de arriba.
+    // Ajustar los overrides físicos a `item.unit_measure` (`oz` vs `lb`) para jamás sufrir desfaces de 16×.
+    const itemMeasureCanon = canonicalizeUnitToken(item.unit_measure, item.unit_type)
+    const lbOverrideToMeasure = (lbs: number) => (itemMeasureCanon === 'oz' ? lbs * 16 : lbs)
+    const ozOverrideToMeasure = (oz: number) => (itemMeasureCanon === 'lb' ? oz / 16 : oz)
     const perUnit =
       item.id === itemPapelitoTorta?.id ? 1 :
-      item.id === itemAmarilloCheese?.id ? 440 :
-      item.id === itemSalsaRanchera?.id ? 2.3 :
-      item.id === itemAguacate?.id ? 2 :
-      item.id === itemMeats.pastor?.id ? (meatBagSizes.pastor || 5) :
-      item.id === itemMeats.pollo?.id ? (meatBagSizes.pollo || 5) :
-      item.id === itemMeats.cabeza?.id ? (meatBagSizes.cabeza || 2.5) :
-      item.id === itemMeats.lengua?.id ? (meatBagSizes.lengua || 2.5) :
+      item.id === itemAmarilloCheese?.id ? ozOverrideToMeasure(440) :
+      item.id === itemSalsaRanchera?.id ? lbOverrideToMeasure(2.3) :
+      item.id === itemAguacate?.id ? lbOverrideToMeasure(2) :
+      item.id === itemMeats.pastor?.id ? lbOverrideToMeasure(meatBagSizes.pastor || 5) :
+      item.id === itemMeats.pollo?.id ? lbOverrideToMeasure(meatBagSizes.pollo || 5) :
+      item.id === itemMeats.cabeza?.id ? lbOverrideToMeasure(meatBagSizes.cabeza || 2.5) :
+      item.id === itemMeats.lengua?.id ? lbOverrideToMeasure(meatBagSizes.lengua || 2.5) :
       Number(item.quantity_per_unit || 1)
     const normalizedQty = perUnit > 0 ? qty / perUnit : qty
     registerUsage(item, normalizedQty, 'receta_directa_supabase', step18NonCogsItemIds.has(item.id))

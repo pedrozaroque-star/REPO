@@ -17,8 +17,13 @@
  *   `GET /api/food-cost/teorico-vs-fisico?storeId=...&startDate=...&endDate=...` -> estado React -> Tablero + CSV + Print.
  *
  * @notes
- *   - [2026-12-02] Conectados campos reales de modo Costo Bodega (`theoPctOfSalesBodega`, `physicalPctOfSalesBodega`, `overallEfficiencyPctBodega`) y alias `general_manager` en `TVF_ALLOWED_PAGE_ROLES` para que al activar Costo Bodega cambien tanto `$` como `% de Venta Neta` y `Eficiencia %`.
- *   - [2026-12-02] Actualización del filtro de fechas al componente avanzado de Ventas (`components/sales/DateRangeFilter.tsx` con `maxDate` al último día cerrado, flechas `<`/`>`, vista dual desktop y modal full-screen móvil `100dvh`) + diseño 100% responsivo móvil (cabecera, KPIs 2 columnas, tarjetas nativas de productos vía `ExecutiveMobileProductCards` y tarjetas de sucursales sin scroll horizontal).
+ *   - [2026-12-05] Auditoría profunda TVF (Stage 2):
+ *     * Incluidos `r.transferNetUnits` en fórmula física de escritorio (`Ini + Bodega ± Trasp − Cierre`, paridad exacta con móvil y backend), insignias `Receta TOAST` / `Salsabar`, cobertura `measuredStoresCount`/`negativeStoresCount`, tramo visible `t0→t1` y facturas QBO por tienda.
+ *     * KPIs 1–4 transparentes: visible `matchedSpanSalesUsd` y banner de advertencias (`meta.warnings` / tramo distinto al filtro), Tarjeta 4 muestra `% vs Teór.` alineado al color/estatus junto a `pts venta` (con guardas `-0.0%` y `$0`), `topLeaks` filtrado a `critical`/`warning`, eliminadas variables muertas Bodega.
+ *     * Paridad `TOTAL CADENA`: al seleccionar 1 tienda, se cambia a pestaña `Por Producto`, no se pasan KPIs de 1 tienda al pie de 15 tiendas y se oculta la tabla de 15 tiendas en PDF de 1 tienda + agregado encabezado exclusivo de impresión PDF.
+ *     * CSV seguro vía `escapeCsvCell` canónico (preserva ahorros negativos numéricos en Excel), omite teórico en `Sin Conteo` para que `=SUM()` cuadre 1:1 y agrega columnas de anclas, tramo, cobertura y modo de medición.
+ *     * `forceRefresh=1` al pulsar `Analizar`/`Reintentar`/tras guardar traspasos; limpia `report` en error; navegación salta sábados sin conteo y banner de sábado solo aparece cuando el rango involucra sábado; leyenda bilingüe completa.
+ *   - [2026-12-02] Enfoque exclusivo en precios de sucursal (`Costo Tienda`), filtro de fechas `DateRangeFilter` y vista móvil nativa `ExecutiveMobileProductCards`.
  *   - [2026-12-01] Control de acceso y aislamiento estricto por rol (`ProtectedRoute` + `meta.accessScope`):
  *     abierto a `admin`, `accounting`, `supervisor` (solo su zona de 3–4 sucursales en selector, KPIs, desglose y tabla comparativa)
  *     y `manager` (bloqueado exclusivamente a su propia sucursal sin exponer otras tiendas).
@@ -61,6 +66,7 @@ import {
 } from '@/components/food-cost/ExecutiveDishesAndStoresPanels'
 import { useLanguage } from '@/lib/i18n'
 import { formatIsoToUsDate, formatIsoToUsShort } from '@/lib/us-date-format'
+import { escapeCsvCell } from '@/lib/inventory/food-cost-sales-resolver'
 import type {
   ExecutiveProductCategory,
   ExecutiveProductComparisonRow,
@@ -230,13 +236,39 @@ function VariancePctBadge({
   )
 }
 
-function escapeCsvCell(raw: unknown): string {
-  const s = String(raw ?? '')
-  const safe = /^[=+\-@]/.test(s) ? `'${s}` : s
-  if (/[",\r\n]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`
-  }
-  return safe
+function fmtFormulaQty(val: number | null | undefined): string {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return '0'
+  if (Math.abs(val) < 0.05) return '0'
+  if (Math.abs(val - Math.round(val)) < 0.05) return String(Math.round(val))
+  return val.toFixed(1)
+}
+
+function formatPhysicalFormula(
+  open: number | null | undefined,
+  arrived: number | null | undefined,
+  transferNet: number | null | undefined,
+  close: number | null | undefined
+): string {
+  const o = typeof open === 'number' && Number.isFinite(open) ? open : 0
+  const a = typeof arrived === 'number' && Number.isFinite(arrived) ? arrived : 0
+  const tr = typeof transferNet === 'number' && Number.isFinite(transferNet) ? transferNet : 0
+  const c = typeof close === 'number' && Number.isFinite(close) ? close : 0
+  const trPart = Math.abs(tr) > 0.01 ? `${tr > 0 ? '+' : '−'}${fmtFormulaQty(Math.abs(tr))}` : ''
+  return `${fmtFormulaQty(o)}+${fmtFormulaQty(a)}${trPart}−${fmtFormulaQty(c)}`
+}
+
+type ExtendedTvfMeta = ExecutiveTheoreticalVsPhysicalReport['meta'] & {
+  effectiveSpanStart?: string | null
+  effectiveSpanEnd?: string | null
+  isSpanDifferentFromWindow?: boolean
+  missingPmixDaysCount?: number
+  pendingTransfersCount?: number
+  warnings?: string[]
+}
+
+type ExtendedTvfKpis = ExecutiveTheoreticalVsPhysicalReport['kpis'] & {
+  excludedUnmeasuredTheoUsd?: number
+  excludedNegativeTheoUsd?: number
 }
 
 const TVF_ALLOWED_PAGE_ROLES = [
@@ -318,7 +350,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
     }
 
     if (urlStart && /^\d{4}-\d{2}-\d{2}$/.test(urlStart) && urlEnd && /^\d{4}-\d{2}-\d{2}$/.test(urlEnd) && urlStart <= urlEnd) {
-      const clampedEnd = urlEnd > rawClosedYesterday ? rawClosedYesterday : urlEnd
+      const clampedEnd = urlEnd > defaultEnd ? defaultEnd : urlEnd
       const safeRawStart = urlStart > clampedEnd ? clampedEnd : urlStart
       const sMs = new Date(`${safeRawStart}T12:00:00Z`).getTime()
       const eMs = new Date(`${clampedEnd}T12:00:00Z`).getTime()
@@ -341,51 +373,58 @@ function ExecutiveTheoreticalVsPhysicalContent() {
       }
     }
     setReadyToFetch(true)
-  }, [authLoading, authUser, isAuthManager, rawClosedYesterday])
+  }, [authLoading, authUser, isAuthManager, rawClosedYesterday, defaultEnd])
 
-  const loadReport = useCallback(async (targetStore: string, sDate: string, eDate: string) => {
-    if (abortRef.current) abortRef.current.abort()
-    const ctrl = new AbortController()
-    abortRef.current = ctrl
-    setLoading(true)
-    setErrorMsg(null)
+  const loadReport = useCallback(
+    async (targetStore: string, sDate: string, eDate: string, opts?: { forceRefresh?: boolean }) => {
+      if (abortRef.current) abortRef.current.abort()
+      const ctrl = new AbortController()
+      abortRef.current = ctrl
+      setLoading(true)
+      setErrorMsg(null)
 
-    try {
-      const qs = new URLSearchParams({
-        storeId: targetStore,
-        startDate: sDate,
-        endDate: eDate,
-      })
-      const headers: Record<string, string> = {}
-      if (typeof window !== 'undefined') {
-        const token = window.localStorage.getItem('teg_token')
-        if (token) headers['Authorization'] = `Bearer ${token}`
+      try {
+        const qs = new URLSearchParams({
+          storeId: targetStore,
+          startDate: sDate,
+          endDate: eDate,
+        })
+        if (opts?.forceRefresh) {
+          qs.set('forceRefresh', '1')
+        }
+        const headers: Record<string, string> = {}
+        if (typeof window !== 'undefined') {
+          const token = window.localStorage.getItem('teg_token')
+          if (token) headers['Authorization'] = `Bearer ${token}`
+        }
+        const res = await fetch(`/api/food-cost/teorico-vs-fisico?${qs.toString()}`, {
+          signal: ctrl.signal,
+          cache: 'no-store',
+          credentials: 'include',
+          headers,
+        })
+        const json = await res.json().catch(() => null)
+        if (!res.ok || !json) {
+          throw new Error(json?.error || `HTTP ${res.status}`)
+        }
+        const parsed = json as ExecutiveTheoreticalVsPhysicalReport
+        setReport(parsed)
+        if (parsed?.meta?.storeId && parsed.meta.storeId !== targetStore) {
+          skipNextFetchStoreRef.current = parsed.meta.storeId
+          setStoreId(parsed.meta.storeId)
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return
+        setReport(null)
+        setErrorMsg(err?.message || 'Error')
+      } finally {
+        if (abortRef.current === ctrl) {
+          setLoading(false)
+        }
       }
-      const res = await fetch(`/api/food-cost/teorico-vs-fisico?${qs.toString()}`, {
-        signal: ctrl.signal,
-        cache: 'no-store',
-        credentials: 'include',
-        headers,
-      })
-      const json = await res.json().catch(() => null)
-      if (!res.ok || !json) {
-        throw new Error(json?.error || `HTTP ${res.status}`)
-      }
-      const parsed = json as ExecutiveTheoreticalVsPhysicalReport
-      setReport(parsed)
-      if (parsed?.meta?.storeId && parsed.meta.storeId !== targetStore) {
-        skipNextFetchStoreRef.current = parsed.meta.storeId
-        setStoreId(parsed.meta.storeId)
-      }
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return
-      setErrorMsg(err?.message || 'Error')
-    } finally {
-      if (abortRef.current === ctrl) {
-        setLoading(false)
-      }
-    }
-  }, [])
+    },
+    []
+  )
 
   useEffect(() => {
     if (!readyToFetch) return
@@ -403,8 +442,13 @@ function ExecutiveTheoreticalVsPhysicalContent() {
 
   const handleDateRangeChange = (nextPeriod: SalesDatePeriod | string, nextStart: string, nextEnd: string) => {
     if (!nextStart || !nextEnd || nextStart > nextEnd) return
-    const clampedEnd = nextEnd > rawClosedYesterday ? rawClosedYesterday : nextEnd
-    const clampedStart = nextStart > clampedEnd ? clampedEnd : nextStart
+    let clampedEnd = nextEnd > defaultEnd ? defaultEnd : nextEnd
+    let clampedStart = nextStart > clampedEnd ? clampedEnd : nextStart
+    // Saturday has no standalone physical count; if a single-day Saturday is selected, step back to Friday
+    if (clampedStart === clampedEnd && new Date(`${clampedEnd}T12:00:00Z`).getUTCDay() === 6) {
+      clampedEnd = shiftIsoDate(clampedEnd, -1)
+      clampedStart = clampedEnd
+    }
     const sMs = new Date(`${clampedStart}T12:00:00Z`).getTime()
     const eMs = new Date(`${clampedEnd}T12:00:00Z`).getTime()
     const spanDays = Math.round((eMs - sMs) / 86_400_000) + 1
@@ -413,7 +457,14 @@ function ExecutiveTheoreticalVsPhysicalContent() {
       return
     }
     setErrorMsg(null)
-    setPeriod(nextPeriod as SalesDatePeriod)
+    setExpandedProductIds(new Set())
+    setPeriod(
+      clampedStart === rawClosedYesterday && clampedEnd === rawClosedYesterday
+        ? 'yesterday'
+        : clampedStart === defaultEnd && clampedEnd === defaultEnd && nextPeriod === 'yesterday'
+          ? 'custom'
+          : (nextPeriod as SalesDatePeriod)
+    )
     setStartDate(clampedStart)
     setEndDate(clampedEnd)
   }
@@ -425,18 +476,24 @@ function ExecutiveTheoreticalVsPhysicalContent() {
     const step = spanDays === 1 ? direction : direction * spanDays
     let nextStart = shiftIsoDate(startDate, step)
     let nextEnd = shiftIsoDate(endDate, step)
-    if (nextEnd > rawClosedYesterday) {
-      nextEnd = rawClosedYesterday
+    // Skip Saturday when stepping 1 day at a time (Saturday has no standalone physical count)
+    if (spanDays === 1 && new Date(`${nextEnd}T12:00:00Z`).getUTCDay() === 6) {
+      nextStart = shiftIsoDate(nextStart, direction)
+      nextEnd = shiftIsoDate(nextEnd, direction)
+    }
+    if (nextEnd > defaultEnd) {
+      nextEnd = defaultEnd
       nextStart = shiftIsoDate(nextEnd, -(spanDays - 1))
     }
     if (nextStart === startDate && nextEnd === endDate) return
     setErrorMsg(null)
+    setExpandedProductIds(new Set())
     setPeriod(nextStart === rawClosedYesterday && nextEnd === rawClosedYesterday ? 'yesterday' : 'custom')
     setStartDate(nextStart)
     setEndDate(nextEnd)
   }
 
-  const isAtLatestClosedDay = endDate >= rawClosedYesterday
+  const isAtLatestClosedDay = endDate >= defaultEnd
 
   const activeQuickPreset: '1d' | '7d' | '14d' | '30d' | null =
     endDate === defaultEnd && startDate === defaultEnd
@@ -467,6 +524,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
 
   const handleStoreChange = (nextStoreId: string) => {
     setStoreId(nextStoreId)
+    setExpandedProductIds(new Set())
     if (nextStoreId.toLowerCase() === 'all') {
       const sMs = new Date(`${startDate}T12:00:00Z`).getTime()
       const eMs = new Date(`${endDate}T12:00:00Z`).getTime()
@@ -476,6 +534,9 @@ function ExecutiveTheoreticalVsPhysicalContent() {
         setStartDate(clampedStart)
         setPeriod('custom')
       }
+    } else {
+      // Single store selected -> jump directly to Products tab (never leave user on 15-store chain tab)
+      setActiveTab('products')
     }
   }
 
@@ -510,21 +571,15 @@ function ExecutiveTheoreticalVsPhysicalContent() {
         if (!r.hasMeasuredSpan) return acc
         acc.measuredCount += 1
         acc.theoStore += r.theoCostStoreUsd
-        acc.theoBodega += r.theoCostBodegaUsd
         acc.physStore += r.physicalCostStoreUsd
-        acc.physBodega += r.physicalCostBodegaUsd
         acc.diffStore += r.diffCostStoreUsd
-        acc.diffBodega += r.diffCostBodegaUsd
         return acc
       },
       {
         measuredCount: 0,
         theoStore: 0,
-        theoBodega: 0,
         physStore: 0,
-        physBodega: 0,
         diffStore: 0,
-        diffBodega: 0,
       }
     )
   }, [filteredProducts])
@@ -536,10 +591,17 @@ function ExecutiveTheoreticalVsPhysicalContent() {
           'Store / Scope',
           'Start Date',
           'End Date',
+          'Anchor Start (t0)',
+          'Anchor End (t1)',
+          'Measured Span Days',
+          'Measured Stores',
+          'Negative Usage Stores',
           'SKU',
           'Product',
           'Category',
+          'Measurement Mode',
           'Unit',
+          'Unit Cost Store (USD)',
           'Related Dishes Sold',
           'Opening Leftover',
           'Warehouse Delivered (QBO)',
@@ -564,10 +626,17 @@ function ExecutiveTheoreticalVsPhysicalContent() {
           'Sucursal / Alcance',
           'Fecha Inicio',
           'Fecha Fin',
+          'Ancla Inicio (t0)',
+          'Ancla Cierre (t1)',
+          'Días Tramo Medido',
+          'Tiendas Medidas',
+          'Tiendas Consumo Negativo',
           'SKU',
           'Producto',
           'Categoría',
+          'Modo Medición',
           'Presentación',
+          'Costo Unitario Tienda (USD)',
           'Platillos Vendidos Relacionados',
           'Sobrante Inicial',
           'Entregas Bodega (QBO)',
@@ -595,36 +664,86 @@ function ExecutiveTheoreticalVsPhysicalContent() {
         .replace(/^[^\p{L}\p{N}]+/u, '')
         .trim()
       const translatedStatus = t(`tvf.status_${r.status}`)
+      const modeLabel =
+        r.measurementMode === 'salsabar_benchmark'
+          ? t('tvf.salsabar_badge')
+          : t('tvf.pos_recipe_badge')
+      const hasPhysicalOrNeg = r.hasMeasuredSpan || r.status === 'negative_consumption'
       const row = [
         report.meta.storeName,
         formatIsoToUsDate(report.meta.startDate),
         formatIsoToUsDate(report.meta.endDate),
+        r.anchorStart ? formatIsoToUsDate(r.anchorStart) : '',
+        r.anchorEnd ? formatIsoToUsDate(r.anchorEnd) : '',
+        hasPhysicalOrNeg ? r.spanDaysAvg : '',
+        r.measuredStoresCount,
+        r.negativeStoresCount ?? 0,
         r.sku,
         r.name,
         translatedCategory,
+        modeLabel,
         isEn ? r.unitLabelEn : r.unitLabelEs,
+        r.unitCostStoreUsd,
         isEn ? r.relatedDishesEn : r.relatedDishesEs,
-        r.hasMeasuredSpan || r.status === 'negative_consumption' ? r.openingUnits : '',
-        r.hasMeasuredSpan || r.status === 'negative_consumption' ? r.arrivedUnits : '',
-        r.hasMeasuredSpan || r.status === 'negative_consumption' ? r.transferNetUnits : '',
-        r.hasMeasuredSpan || r.status === 'negative_consumption' ? r.closingUnits : '',
-        r.theoUnits,
-        r.hasMeasuredSpan || r.status === 'negative_consumption' ? r.physicalUnits : '',
+        hasPhysicalOrNeg ? r.openingUnits : '',
+        hasPhysicalOrNeg ? r.arrivedUnits : '',
+        hasPhysicalOrNeg ? r.transferNetUnits : '',
+        hasPhysicalOrNeg ? r.closingUnits : '',
+        // Leave theoretical blank on `unmeasured` rows so Excel =SUM() of Theo vs Actual reconciles 1:1
+        hasPhysicalOrNeg ? r.theoUnits : '',
+        hasPhysicalOrNeg ? r.physicalUnits : '',
         r.hasMeasuredSpan ? r.diffUnits : '',
         r.hasMeasuredSpan ? r.diffUnitsPerDay : '',
         r.baseMeasure,
-        r.theoBaseQty,
+        hasPhysicalOrNeg ? r.theoBaseQty : '',
         r.hasMeasuredSpan ? r.physicalBaseQty : '',
-        r.diffPct !== null && Number.isFinite(r.diffPct) ? `${r.diffPct}%` : '',
-        r.theoCostStoreUsd,
+        r.hasMeasuredSpan && r.diffPct !== null && Number.isFinite(r.diffPct) ? `${r.diffPct}%` : '',
+        r.hasMeasuredSpan ? r.theoCostStoreUsd : '',
         r.hasMeasuredSpan ? r.physicalCostStoreUsd : '',
         r.hasMeasuredSpan ? r.diffCostStoreUsd : '',
-        r.realAvgOzPerTaco !== null ? r.realAvgOzPerTaco : '',
-        r.equivTacos15Oz !== null ? r.equivTacos15Oz : '',
+        r.hasMeasuredSpan && r.realAvgOzPerTaco !== null ? r.realAvgOzPerTaco : '',
+        r.hasMeasuredSpan && r.equivTacos15Oz !== null ? r.equivTacos15Oz : '',
         translatedStatus,
       ]
       lines.push(row.map(escapeCsvCell).join(','))
     }
+
+    const totalRow = [
+      report.meta.storeName,
+      formatIsoToUsDate(report.meta.startDate),
+      formatIsoToUsDate(report.meta.endDate),
+      '',
+      '',
+      '',
+      report.meta.measuredStoresCount,
+      '',
+      '',
+      `${t('tvf.total_measured_row')} (${filteredTotals.measuredCount})`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      filteredTotalDiffPct !== null ? `${filteredTotalDiffPct}%` : '',
+      Math.round(filteredTotalTheo * 100) / 100,
+      Math.round(filteredTotalPhys * 100) / 100,
+      Math.round(filteredTotalDiff * 100) / 100,
+      '',
+      '',
+      t(`tvf.status_${filteredTotalStatus}`),
+    ]
+    lines.push(totalRow.map(escapeCsvCell).join(','))
 
     const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
@@ -637,39 +756,24 @@ function ExecutiveTheoreticalVsPhysicalContent() {
     URL.revokeObjectURL(url)
   }
 
+  const metaExt = report?.meta as ExtendedTvfMeta | undefined
   const kpis = report?.kpis
+  const kpisExt = kpis as ExtendedTvfKpis | undefined
   const primaryTheoCost = kpis ? kpis.theoCostStoreUsd : 0
   const primaryPhysCost = kpis ? kpis.physicalCostStoreUsd : 0
   const primaryDiffCost = kpis ? kpis.varianceCostStoreUsd : 0
   const primaryTheoPctOfSales = kpis ? kpis.theoPctOfSales : 0
   const primaryPhysPctOfSales = kpis ? kpis.physicalPctOfSales : 0
   const primaryVarPctOfSales = kpis ? kpis.variancePctOfSales : 0
-  const posRecipeTheoCost = kpis?.posRecipeTheoCostStoreUsd ?? 0
-  const salsabarTheoCost = kpis?.salsabarTheoCostStoreUsd ?? 0
-  const posRecipeTheoPct = kpis?.posRecipeTheoPctOfSales ?? 0
-  const salsabarTheoPct = kpis?.salsabarTheoPctOfSales ?? 0
   const ventasFoodCostUsd = kpis?.ventasFoodCostUsd ?? 0
   const ventasFoodCostPct = kpis?.ventasFoodCostPct ?? null
   const ventasPackagingCostUsd = kpis?.ventasPackagingCostUsd ?? 0
   const ventasPackagingPct = kpis?.ventasPackagingPct ?? null
-  const ventasSalesBaseMatch =
-    kpis &&
-    kpis.ventasFoodCostSalesUsd > 0 &&
-    kpis.matchedSpanSalesUsd > 0 &&
-    Math.abs(kpis.ventasFoodCostSalesUsd - kpis.matchedSpanSalesUsd) / kpis.ventasFoodCostSalesUsd <= 0.05
-  const salsabarBridgeDeltaPct =
-    ventasFoodCostPct !== null ? Math.round((primaryTheoPctOfSales - ventasFoodCostPct) * 10) / 10 : null
-  const salsabarBridgeDeltaUsd =
-    ventasSalesBaseMatch && ventasFoodCostUsd > 0 ? Math.round(primaryTheoCost - ventasFoodCostUsd) : null
   const primaryOverallEfficiencyPct = kpis ? kpis.overallEfficiencyPct : null
   const primaryDiffPct = kpis ? computeSafeDiffPct(primaryTheoCost, primaryPhysCost) : null
   const meatsDiffPct = kpis
     ? computeSafeDiffPct(kpis.meatsSummary.theoRawLbs, kpis.meatsSummary.physicalRawLbs)
     : null
-  const coveragePct =
-    report && report.meta.totalActiveStoresCount > 0
-      ? Math.round((report.meta.measuredStoresCount / report.meta.totalActiveStoresCount) * 100)
-      : null
   const filteredTotalTheo = filteredTotals.theoStore
   const filteredTotalPhys = filteredTotals.physStore
   const filteredTotalDiff = filteredTotals.diffStore
@@ -679,11 +783,14 @@ function ExecutiveTheoreticalVsPhysicalContent() {
     { hasMeasuredSpan: primaryDiffPct !== null, diffPct: primaryDiffPct },
     activeThresholds
   )
+  const isChainOrZoneScope = storeId.toLowerCase() === 'all'
   const meatsDiffStatus = evaluateTvfStatusByPct(
     {
       hasMeasuredSpan: meatsDiffPct !== null,
       diffPct: meatsDiffPct,
-      diffUnits: kpis?.meatsSummary.diffBags ?? null,
+      diffUnits: isChainOrZoneScope ? null : (kpis?.meatsSummary.diffBags ?? null),
+      diffCostStoreUsd: kpis?.meatsSummary.diffCostStoreUsd ?? null,
+      isChainAggregate: isChainOrZoneScope,
     },
     activeThresholds
   )
@@ -693,6 +800,9 @@ function ExecutiveTheoreticalVsPhysicalContent() {
   )
   const isEndSundaySingleDay =
     startDate === endDate && new Date(`${endDate}T12:00:00Z`).getUTCDay() === 0
+  const showSaturdayNote =
+    new Date(`${endDate}T12:00:00Z`).getUTCDay() === 6 ||
+    (isYesterdaySaturday && startDate === defaultEnd && endDate === defaultEnd)
 
   const accessScope: 'chain' | 'zone' | 'store' =
     report?.meta?.accessScope ??
@@ -866,7 +976,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                 period={period}
                 startDate={startDate}
                 endDate={endDate}
-                maxDate={rawClosedYesterday}
+                maxDate={defaultEnd}
                 maxDays={maxAllowedDays}
                 hiddenPresets={['today', 'quarter']}
                 align="right"
@@ -888,7 +998,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
 
             <button
               type="button"
-              onClick={() => loadReport(storeId, startDate, endDate)}
+              onClick={() => loadReport(storeId, startDate, endDate, { forceRefresh: true })}
               disabled={loading}
               title={t('tvf.analyze_btn')}
               aria-label={t('tvf.analyze_btn')}
@@ -901,10 +1011,33 @@ function ExecutiveTheoreticalVsPhysicalContent() {
         </div>
       </header>
 
+      {/* ENCABEZADO EXCLUSIVO PARA IMPRESIÓN / PDF EJECUTIVO */}
+      {report && (
+        <div className="hidden print:block mb-4 p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs text-slate-800 space-y-1">
+          <div className="flex items-center justify-between gap-2 font-black text-slate-900">
+            <span>Tacos Gavilan — {report.meta.storeName}</span>
+            <span>
+              {formatIsoToUsDate(report.meta.startDate)} – {formatIsoToUsDate(report.meta.endDate)} ({report.meta.windowDays}{t('tvf.days_span_short')})
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+            <span>
+              {isEn ? 'Filters' : 'Filtros'}: {t(`tvf.cat_${categoryFilter}`).replace(/^[^\p{L}\p{N}]+/u, '').trim()}
+              {onlySignificantVariances ? ` · ${t('tvf.only_variances_toggle')}` : ''}
+              {searchQuery.trim() ? ` · "${searchQuery.trim()}"` : ''}
+            </span>
+            <span>
+              {isEn ? 'Printed' : 'Impreso'}:{' '}
+              {new Date().toLocaleString('en-US', { timeZone: 'America/Los_Angeles' })} PT
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* AVISOS CONDICIONALES SOLO FIN DE SEMANA */}
-      {(isYesterdaySaturday || new Date(`${endDate}T12:00:00Z`).getUTCDay() === 6 || isEndSundaySingleDay) && (
+      {(showSaturdayNote || isEndSundaySingleDay) && (
         <div className="mb-4 space-y-2">
-          {(isYesterdaySaturday || new Date(`${endDate}T12:00:00Z`).getUTCDay() === 6) && (
+          {showSaturdayNote && (
             <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 px-4 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-2">
               <Info className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span>{t('tvf.saturday_consolidation_note')}</span>
@@ -934,8 +1067,8 @@ function ExecutiveTheoreticalVsPhysicalContent() {
           </div>
           <button
             type="button"
-            onClick={() => loadReport(storeId, startDate, endDate)}
-            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold"
+            onClick={() => loadReport(storeId, startDate, endDate, { forceRefresh: true })}
+            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer"
           >
             {t('tvf.retry_btn')}
           </button>
@@ -944,7 +1077,12 @@ function ExecutiveTheoreticalVsPhysicalContent() {
 
       {report && kpis && (() => {
         const topLeaks = [...report.productRows]
-          .filter((p) => p.hasMeasuredSpan && p.diffCostStoreUsd > 20)
+          .filter(
+            (p) =>
+              p.hasMeasuredSpan &&
+              p.diffCostStoreUsd > 20 &&
+              (p.status === 'critical' || p.status === 'warning')
+          )
           .sort((a, b) => b.diffCostStoreUsd - a.diffCostStoreUsd)
           .slice(0, 3)
 
@@ -957,10 +1095,92 @@ function ExecutiveTheoreticalVsPhysicalContent() {
         }
 
         const effectiveTab = isSingleStoreLocked && activeTab === 'stores' ? 'products' : activeTab
+        const hasSalesBaseDiff =
+          kpis.matchedSpanSalesUsd > 0 &&
+          report.meta.netSalesUsd > 0 &&
+          Math.abs(kpis.matchedSpanSalesUsd - report.meta.netSalesUsd) / report.meta.netSalesUsd > 0.02
+        const effectiveSpanLabel =
+          metaExt?.effectiveSpanStart && metaExt?.effectiveSpanEnd
+            ? `${formatIsoToUsShort(metaExt.effectiveSpanStart)} → ${formatIsoToUsShort(metaExt.effectiveSpanEnd)}`
+            : null
+        const rawBackendWarnings = Array.isArray(metaExt?.warnings) ? metaExt.warnings : []
+        const hasPendingTransfersBanner = (metaExt?.pendingTransfersCount ?? 0) > 0
+        const hasMissingPmixBanner = (metaExt?.missingPmixDaysCount ?? 0) > 0
+        const backendWarnings = rawBackendWarnings.filter((w) => {
+          if (hasPendingTransfersBanner && /traslado\(s\).*pendiente|unconfirmed.*transfer/i.test(w)) {
+            return false
+          }
+          if (hasMissingPmixBanner && /faltan datos pmix|lacked.*pmix/i.test(w)) {
+            return false
+          }
+          return true
+        })
+        const showTransparencyBanner =
+          backendWarnings.length > 0 ||
+          Boolean(metaExt?.isSpanDifferentFromWindow) ||
+          hasSalesBaseDiff ||
+          hasMissingPmixBanner ||
+          hasPendingTransfersBanner
+
+        const varianceCardTitle =
+          primaryDiffCost >= 0.5
+            ? t('tvf.summary_variance_title')
+            : primaryDiffCost <= -0.5
+              ? t('tvf.summary_variance_saving_title')
+              : isEn
+                ? 'Kitchen Variance'
+                : 'Variación de Cocina'
+
+        const productsTabCount = report.productRows.filter(
+          (p) => p.hasMeasuredSpan || p.status === 'negative_consumption'
+        ).length
 
         return (
           <div className="relative">
             {loading && <SurpriseLoader overlay message={t('tvf.loading')} />}
+
+            {/* BANNER DE TRANSPARENCIA DE TRAMO / ADVERTENCIAS DE CALIDAD DE DATOS */}
+            {showTransparencyBanner && (
+              <div className="mb-4 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 px-4 py-2.5 text-xs text-amber-950 dark:text-amber-200 space-y-1">
+                {(Boolean(metaExt?.isSpanDifferentFromWindow) || hasSalesBaseDiff) && (
+                  <div className="flex items-start gap-2 font-semibold">
+                    <Info className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                    <span>
+                      {isEn
+                        ? `Audited physical span${effectiveSpanLabel ? ` (${effectiveSpanLabel})` : ''} uses a ${fmtUsd(kpis.matchedSpanSalesUsd, 0)} net-sales base (${report.meta.measuredStoresCount}/${report.meta.totalActiveStoresCount} stores measured) vs. ${fmtUsd(report.meta.netSalesUsd, 0)} in the selected ${report.meta.windowDays}d filter.`
+                        : `El tramo físico auditado${effectiveSpanLabel ? ` (${effectiveSpanLabel})` : ''} usa una base de ${fmtUsd(kpis.matchedSpanSalesUsd, 0)} en ventas netas (${report.meta.measuredStoresCount}/${report.meta.totalActiveStoresCount} tiendas medidas) frente a ${fmtUsd(report.meta.netSalesUsd, 0)} del filtro de ${report.meta.windowDays}d.`}
+                    </span>
+                  </div>
+                )}
+                {(metaExt?.pendingTransfersCount ?? 0) > 0 && (
+                  <div className="flex items-start gap-2 font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                    <span>
+                      {isEn
+                        ? `${metaExt?.pendingTransfersCount} unconfirmed store transfer(s) in this window — confirm them in Store Transfers so both stores reconcile.`
+                        : `${metaExt?.pendingTransfersCount} traspaso(s) entre tiendas sin confirmar en este rango — confírmalos en Traspasos para cuadrar ambas sucursales.`}
+                    </span>
+                  </div>
+                )}
+                {(metaExt?.missingPmixDaysCount ?? 0) > 0 && (
+                  <div className="flex items-start gap-2 font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                    <span>
+                      {isEn
+                        ? `${metaExt?.missingPmixDaysCount} store-day(s) lacked finalized TOAST PMIX data and were safeguarded against false shortages.`
+                        : `${metaExt?.missingPmixDaysCount} tienda-día(s) no tenían PMIX final de TOAST y fueron protegidos para no generar faltantes falsos.`}
+                    </span>
+                  </div>
+                )}
+                {backendWarnings.map((w, idx) => (
+                  <div key={idx} className="flex items-start gap-2 font-medium text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                    <span>{w}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {/* 4 MÉTRICAS EJECUTIVAS UNIFICADAS (CERO DUPLICACIÓN) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
               {/* 1. Ventas Netas TOAST */}
@@ -975,6 +1195,12 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                   {report.meta.orderCount.toLocaleString('en-US')} {t('tvf.orders_count_fmt')} ·{' '}
                   {report.meta.measuredStoresCount}/{report.meta.totalActiveStoresCount} {t('tvf.summary_coverage_inline')}
                 </div>
+                {hasSalesBaseDiff && (
+                  <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 mt-0.5 tabular-nums">
+                    {isEn ? 'Audited span sales' : 'Base ventas tramo'}: {fmtUsd(kpis.matchedSpanSalesUsd, 0)}
+                    {effectiveSpanLabel ? ` (${effectiveSpanLabel})` : ''}
+                  </div>
+                )}
                 {ventasPackagingPct !== null && (
                   <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
                     {t('tvf.ladder_pkg_badge')}: {ventasPackagingPct.toFixed(1)}% ({fmtUsd(ventasPackagingCostUsd, 0)})
@@ -1002,6 +1228,12 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                   </strong>{' '}
                   ({fmtUsd(primaryTheoCost, 0)})
                 </div>
+                {((kpisExt?.excludedNegativeTheoUsd ?? 0) > 1 || (kpisExt?.excludedUnmeasuredTheoUsd ?? 0) > 1) && (
+                  <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
+                    {isEn ? 'Excl. unmeasured/neg.:' : 'Excl. sin conteo/neg.:'}{' '}
+                    {fmtUsd((kpisExt?.excludedUnmeasuredTheoUsd ?? 0) + (kpisExt?.excludedNegativeTheoUsd ?? 0), 0)}
+                  </div>
+                )}
               </div>
 
               {/* 3. Food Cost Real (Cocina) */}
@@ -1019,13 +1251,14 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-snug">
                   {t('tvf.kpi_phys_sub')}
+                  {hasSalesBaseDiff ? ` · ${isEn ? 'audited span' : 'tramo auditado'}` : ''}
                 </div>
               </div>
 
               {/* 4. Fuga / Ahorro Real de Cocina */}
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-2xs min-w-0">
                 <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 truncate">
-                  {primaryDiffCost > 0 ? t('tvf.summary_variance_title') : t('tvf.summary_variance_saving_title')}
+                  {varianceCardTitle}
                 </div>
                 <div className="flex items-baseline gap-2 mt-1 tabular-nums flex-wrap">
                   <span
@@ -1034,17 +1267,31 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                         ? 'text-rose-600 dark:text-rose-400'
                         : primaryDiffStatus === 'warning'
                           ? 'text-amber-700 dark:text-amber-400'
-                          : 'text-slate-900 dark:text-white'
+                          : primaryDiffStatus === 'saving'
+                            ? 'text-sky-700 dark:text-sky-400'
+                            : 'text-slate-900 dark:text-white'
                     }`}
                   >
                     {fmtSignedUsd(primaryDiffCost, 0)}
                   </span>
-                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                    ({primaryVarPctOfSales > 0 ? '+' : ''}
-                    {Number.isFinite(primaryVarPctOfSales) ? primaryVarPctOfSales.toFixed(1) : '0.0'}%)
-                  </span>
+                  {primaryDiffPct !== null && (
+                    <span
+                      className={`text-xs font-bold ${getVariancePctBadgeStyle(
+                        primaryDiffPct,
+                        primaryDiffStatus,
+                        false,
+                        activeThresholds
+                      )}`}
+                    >
+                      {fmtSignedPct(primaryDiffPct, 1)} {isEn ? 'vs theo' : 'vs teór.'}
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums leading-snug">
+                  <span>
+                    {fmtSignedPct(primaryVarPctOfSales, 1)} {isEn ? 'pts sales' : 'pts venta'}
+                  </span>
+                  {' · '}
                   {t('tvf.st_col_efficiency')}:{' '}
                   <strong className="text-slate-700 dark:text-slate-200">
                     {primaryOverallEfficiencyPct !== null && Number.isFinite(primaryOverallEfficiencyPct)
@@ -1109,7 +1356,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                     : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
               >
-                {t('tvf.tab_products')} ({report.productRows.filter((p) => p.hasMeasuredSpan).length})
+                {t('tvf.tab_products')} ({productsTabCount})
               </button>
               <button
                 type="button"
@@ -1124,13 +1371,14 @@ function ExecutiveTheoreticalVsPhysicalContent() {
               </button>
             </div>
 
-            {/* PESTAÑA 1: COMPARATIVA POR SUCURSAL (5 COLUMNAS LIMPIAS) */}
-            <div className={effectiveTab === 'stores' ? 'block' : 'hidden print:block'}>
+            {/* PESTAÑA 1: COMPARATIVA POR SUCURSAL (5 COLUMNAS LIMPIAS; EN PDF SOLO CUANDO ES VISTA CADENA/ZONA) */}
+            <div className={effectiveTab === 'stores' ? 'block' : isChainOrZoneScope ? 'hidden print:block' : 'hidden'}>
               <ExecutiveStoresRankingPanel
                 storeRows={report.storeRows}
-                chainVentasFoodCostPct={ventasFoodCostPct}
-                chainTheoPctOfSales={primaryTheoPctOfSales}
-                chainPhysicalPctOfSales={primaryPhysPctOfSales}
+                chainVentasFoodCostPct={isChainOrZoneScope ? ventasFoodCostPct : undefined}
+                chainTheoPctOfSales={isChainOrZoneScope ? primaryTheoPctOfSales : undefined}
+                chainPhysicalPctOfSales={isChainOrZoneScope ? primaryPhysPctOfSales : undefined}
+                windowDays={report.meta.windowDays}
                 selectedStoreId={storeId}
                 statusThresholds={activeThresholds}
                 accessScope={accessScope}
@@ -1153,23 +1401,40 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                         <Scale className="w-4 h-4 text-red-600 shrink-0" />
                         <span>{t('tvf.sec_products_title')}</span>
                       </h2>
-                      {/* Leyenda discreta en una línea */}
+                      {/* Leyenda completa bilingüe */}
                       <div className="mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         <span className="inline-flex items-center gap-1.5">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                          <span>{t('tvf.status_ok')} (±¾ bolsa / ±{activeThresholds.okTolerancePct.toFixed(0)}%)</span>
+                          <span>
+                            {t('tvf.status_ok')} (
+                            {t('tvf.threshold_ok_range').replace('{ok}', activeThresholds.okTolerancePct.toFixed(0))})
+                          </span>
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
-                          <span>{t('tvf.status_saving')}</span>
+                          <span>
+                            {t('tvf.status_saving')} (&lt; -{activeThresholds.okTolerancePct.toFixed(0)}%)
+                          </span>
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                          <span>{t('tvf.status_warning')}</span>
+                          <span>
+                            {t('tvf.status_warning')} (+{activeThresholds.okTolerancePct.toFixed(0)}%–+{activeThresholds.criticalExcessPct.toFixed(0)}%)
+                          </span>
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                          <span>{t('tvf.status_critical')}</span>
+                          <span>
+                            {t('tvf.status_critical')} (&gt; +{activeThresholds.criticalExcessPct.toFixed(0)}%)
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
+                          <span>{t('tvf.status_negative_consumption_short')}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600" />
+                          <span>{t('tvf.status_unmeasured')}</span>
                         </span>
                       </div>
                     </div>
@@ -1228,6 +1493,8 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                   activeThresholds={activeThresholds}
                   expandedProductIds={expandedProductIds}
                   onToggleExpand={toggleExpandProduct}
+                  expandedStoreSort={expandedStoreSort}
+                  onChangeExpandedStoreSort={setExpandedStoreSort}
                   onSelectStore={(id) => {
                     handleStoreChange(id)
                     if (typeof window !== 'undefined') {
@@ -1295,7 +1562,12 @@ function ExecutiveTheoreticalVsPhysicalContent() {
 
                         const sortedCells =
                           expandedStoreSort === 'leak'
-                            ? [...r.perStoreBreakdown].sort((a, b) => (b.diffCostStoreUsd ?? -999999) - (a.diffCostStoreUsd ?? -999999))
+                            ? [...r.perStoreBreakdown].sort((a, b) => {
+                                const aTier = a.hasMeasuredSpan ? 2 : a.status === 'negative_consumption' ? 1 : 0
+                                const bTier = b.hasMeasuredSpan ? 2 : b.status === 'negative_consumption' ? 1 : 0
+                                if (aTier !== bTier) return bTier - aTier
+                                return (b.diffCostStoreUsd ?? -999999) - (a.diffCostStoreUsd ?? -999999)
+                              })
                             : r.perStoreBreakdown
 
                         return (
@@ -1303,15 +1575,43 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                             <tr className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                               {/* 1. Producto */}
                               <td className="py-3.5 px-4 align-top">
-                                <div className="font-bold text-slate-900 dark:text-white text-sm">
-                                  {r.name}
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-bold text-slate-900 dark:text-white text-sm">
+                                    {r.name}
+                                  </span>
+                                  <span
+                                    className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                      r.measurementMode === 'salsabar_benchmark'
+                                        ? 'bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/70'
+                                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {r.measurementMode === 'salsabar_benchmark'
+                                      ? t('tvf.salsabar_badge')
+                                      : t('tvf.pos_recipe_badge')}
+                                  </span>
                                 </div>
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                  {unitLabel} · {fmtUsd(r.unitCostStoreUsd, 2)}
-                                  {r.isMeat ? ` · ${t('tvf.yield_short')} ${r.yieldPct}%` : ''}
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                  <span>
+                                    {unitLabel} · {fmtUsd(r.unitCostStoreUsd, 2)}
+                                    {r.isMeat ? ` · ${t('tvf.yield_short')} ${r.yieldPct}%` : ''}
+                                  </span>
+                                  {r.perStoreBreakdown.length > 1 && (
+                                    <span className="font-semibold text-slate-600 dark:text-slate-300">
+                                      · {r.measuredStoresCount}/{r.perStoreBreakdown.length} {isEn ? 'stores' : 'tiendas'}
+                                    </span>
+                                  )}
+                                  {(r.negativeStoresCount ?? 0) > 0 && (
+                                    <span className="font-semibold text-purple-700 dark:text-purple-300">
+                                      · {r.negativeStoresCount} {isEn ? 'neg.' : 'cons. neg.'}
+                                    </span>
+                                  )}
                                   {hasSpanMismatch && (
-                                    <span title={spanTooltip} className="ml-1.5 text-amber-700 dark:text-amber-400 font-semibold">
+                                    <span title={spanTooltip} className="text-amber-700 dark:text-amber-400 font-semibold">
                                       · {spanDaysLabel}{t('tvf.days_span_short')}
+                                      {r.anchorStart && r.anchorEnd
+                                        ? ` (${formatIsoToUsShort(r.anchorStart)}→${formatIsoToUsShort(r.anchorEnd)})`
+                                        : ''}
                                     </span>
                                   )}
                                 </div>
@@ -1354,7 +1654,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                                 </div>
                               </td>
 
-                              {/* 3. Usó Real (Cocina): Cantidad + Costo + Fórmula */}
+                              {/* 3. Usó Real (Cocina): Cantidad + Costo + Fórmula (incl. Traspasos) */}
                               <td className="py-3.5 px-4 text-right align-top whitespace-nowrap tabular-nums">
                                 {r.hasMeasuredSpan ? (
                                   <>
@@ -1362,13 +1662,18 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                                       {r.physicalUnits.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
                                     </div>
                                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                      {fmtUsd(physCostVal, 0)} · ({r.openingUnits}+{r.arrivedUnits}−{r.closingUnits})
+                                      {fmtUsd(physCostVal, 0)} · ({formatPhysicalFormula(r.openingUnits, r.arrivedUnits, r.transferNetUnits, r.closingUnits)})
                                     </div>
                                   </>
                                 ) : r.status === 'negative_consumption' ? (
-                                  <div className="font-bold text-purple-700 dark:text-purple-300">
-                                    {r.physicalUnits.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
-                                  </div>
+                                  <>
+                                    <div className="font-bold text-purple-700 dark:text-purple-300">
+                                      {r.physicalUnits.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                                    </div>
+                                    <div className="text-[10px] font-semibold text-purple-700/90 dark:text-purple-300/90">
+                                      ({formatPhysicalFormula(r.openingUnits, r.arrivedUnits, r.transferNetUnits, r.closingUnits)})
+                                    </div>
+                                  </>
                                 ) : (
                                   <span className="text-slate-400">—</span>
                                 )}
@@ -1381,7 +1686,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                                     <div className="font-bold text-slate-800 dark:text-slate-200">
                                       {fmtSignedNum(r.diffUnits, 1)}
                                     </div>
-                                    <div>
+                                    <div className="flex items-center justify-end gap-1">
                                       <VariancePctBadge
                                         pct={rowDiffPct}
                                         status={r.status}
@@ -1389,6 +1694,11 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                                         titleNoBaseline={t('tvf.pct_no_baseline_tooltip')}
                                         size="sm"
                                       />
+                                      {r.spanDaysAvg > 1.2 && (
+                                        <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                                          ({fmtSignedNum(r.diffUnitsPerDay, 1)}{t('tvf.per_day_suffix')})
+                                        </span>
+                                      )}
                                     </div>
                                   </>
                                 ) : (
@@ -1490,7 +1800,12 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                                         ? 'border-red-500 ring-2 ring-red-500/20'
                                         : cell.status === 'critical'
                                           ? 'border-slate-200 dark:border-slate-800 border-l-2 border-l-rose-400 hover:border-slate-300'
-                                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                                          : cell.status === 'negative_consumption'
+                                            ? 'border-purple-300 dark:border-purple-800 bg-purple-50/30 dark:bg-purple-950/20'
+                                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                                      const showCellSpan =
+                                        cell.spanDays > 0 && (cell.spanDays !== report.meta.windowDays || cell.spanDays > 1)
+                                      const cellInvoices = Array.isArray(cell.invoiceNumbers) ? cell.invoiceNumbers : []
                                       return (
                                         <div
                                           key={cell.storeId}
@@ -1503,10 +1818,20 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                                           }}
                                           className={`${isSingleStoreLocked ? '' : 'cursor-pointer '}rounded-xl bg-white dark:bg-slate-900 border ${cardBorderAccent} p-3 transition-colors`}
                                         >
-                                          <div className="flex items-center justify-between gap-2">
-                                            <span className="font-bold text-xs text-slate-900 dark:text-white truncate" title={cell.storeName}>
-                                              {cell.storeName}
-                                            </span>
+                                          <div className="flex items-center justify-between gap-1.5">
+                                            <div className="flex items-center gap-1 min-w-0">
+                                              <span className="font-bold text-xs text-slate-900 dark:text-white truncate" title={cell.storeName}>
+                                                {cell.storeName}
+                                              </span>
+                                              {showCellSpan && (
+                                                <span
+                                                  title={cell.t0 && cell.t1 ? `${formatIsoToUsDate(cell.t0)} → ${formatIsoToUsDate(cell.t1)}` : undefined}
+                                                  className="shrink-0 text-[9px] font-bold px-1 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                                >
+                                                  {cell.spanDays}{t('tvf.days_span_short')}
+                                                </span>
+                                              )}
+                                            </div>
                                             <StatusPill status={cell.status} compact />
                                           </div>
                                           {cell.hasMeasuredSpan ? (
@@ -1521,12 +1846,17 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                                                 </strong>
                                               </div>
                                               <div className="text-[10px] text-slate-400 dark:text-slate-500">
-                                                ({cell.openingUnits ?? 0} + {cell.arrivedUnits}
-                                                {Math.abs(cell.transferNetUnits || 0) > 0.01
-                                                  ? ` ${(cell.transferNetUnits || 0) > 0 ? '+' : ''}${Math.round(cell.transferNetUnits || 0)}`
-                                                  : ''}{' '}
-                                                − {cell.closingUnits ?? 0})
+                                                ({formatPhysicalFormula(cell.openingUnits, cell.arrivedUnits, cell.transferNetUnits, cell.closingUnits)})
+                                                {showCellSpan && cell.t0 && cell.t1
+                                                  ? ` · ${formatIsoToUsShort(cell.t0)}→${formatIsoToUsShort(cell.t1)}`
+                                                  : ''}
                                               </div>
+                                              {cellInvoices.length > 0 && (
+                                                <div className="text-[10px] text-slate-400 dark:text-slate-500 truncate" title={cellInvoices.join(', ')}>
+                                                  QBO: {cellInvoices.slice(0, 2).join(', ')}
+                                                  {cellInvoices.length > 2 ? ` +${cellInvoices.length - 2}` : ''}
+                                                </div>
+                                              )}
                                               <div className="pt-1.5 mt-1 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5">
                                                 <span className={`font-bold ${cellDiffColor}`}>
                                                   {fmtSignedNum(cellDiffUnits, 1)} ({fmtSignedUsd(cellDiffUsd, 0)})
@@ -1541,12 +1871,35 @@ function ExecutiveTheoreticalVsPhysicalContent() {
                                               </div>
                                             </div>
                                           ) : cell.status === 'negative_consumption' ? (
-                                            <div className="mt-2 text-[11px] text-purple-700 dark:text-purple-300 font-semibold tabular-nums">
-                                              {cell.physicalUnits !== null ? cell.physicalUnits.toFixed(1) : '—'} · {t('tvf.negative_hint')}
+                                            <div className="mt-2 text-[11px] text-purple-800 dark:text-purple-200 space-y-1 tabular-nums">
+                                              <div>
+                                                {t('tvf.card_pos_short')} <strong>{cell.theoUnits.toFixed(1)}</strong> ·{' '}
+                                                {t('tvf.card_actual_short')}{' '}
+                                                <strong>
+                                                  {cell.physicalUnits !== null && Number.isFinite(cell.physicalUnits)
+                                                    ? cell.physicalUnits.toFixed(1)
+                                                    : '—'}
+                                                </strong>
+                                              </div>
+                                              <div className="text-[10px] text-purple-700/90 dark:text-purple-300/90">
+                                                ({formatPhysicalFormula(cell.openingUnits, cell.arrivedUnits, cell.transferNetUnits, cell.closingUnits)})
+                                                {showCellSpan && cell.t0 && cell.t1
+                                                  ? ` · ${formatIsoToUsShort(cell.t0)}→${formatIsoToUsShort(cell.t1)}`
+                                                  : ''}
+                                              </div>
+                                              {cellInvoices.length > 0 && (
+                                                <div className="text-[10px] text-purple-700/80 dark:text-purple-300/80 truncate" title={cellInvoices.join(', ')}>
+                                                  QBO: {cellInvoices.slice(0, 2).join(', ')}
+                                                  {cellInvoices.length > 2 ? ` +${cellInvoices.length - 2}` : ''}
+                                                </div>
+                                              )}
+                                              <div className="text-[10px] font-semibold text-purple-700 dark:text-purple-300">
+                                                ⚠ {t('tvf.negative_hint')}
+                                              </div>
                                             </div>
                                           ) : (
                                             <div className="mt-2 text-[11px] text-slate-400">
-                                              {t('tvf.status_unmeasured')}
+                                              {t('tvf.card_pos_short')} {cell.theoUnits.toFixed(1)} · {t('tvf.status_unmeasured')}
                                             </div>
                                           )}
                                         </div>
@@ -1611,7 +1964,7 @@ function ExecutiveTheoreticalVsPhysicalContent() {
         defaultStoreId={
           report?.meta?.storeNumericId ?? (storeId !== 'all' && Number.isFinite(Number(storeId)) ? Number(storeId) : null)
         }
-        onTransfersUpdated={() => loadReport(storeId, startDate, endDate)}
+        onTransfersUpdated={() => loadReport(storeId, startDate, endDate, { forceRefresh: true })}
       />
     </div>
   )

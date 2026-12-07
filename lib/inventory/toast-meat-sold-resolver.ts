@@ -64,7 +64,10 @@ import {
   getBusinessDateLA,
   getLANowParts,
   isValidIsoDate,
+  resolveCanonicalTelescopingAnchor,
 } from '@/lib/inventory/food-cost-sales-resolver'
+import { evaluateTvfStatusByPct, TVF_STATUS_THRESHOLDS } from '@/lib/inventory/tvf-status-thresholds'
+import { resolveCogsTypeForDiningOption } from '@/lib/inventory/recipe-channels'
 import {
   classifyMeatDishFamily,
   extractBaseMenuItemName,
@@ -80,6 +83,22 @@ import {
 import { reconcileStoreOrdersWithQbInvoices } from '@/lib/inventory/qb-shipped-reconciliation'
 
 export const BAG_CUTOVER_DATE = '2026-07-24'
+
+/** GUIDs de marcadores no alimentarios de Toast POS (paridad 1:1 con `executive-theoretical-vs-physical.ts` y `daily-order-consumption-engine.ts`). */
+export const NON_FOOD_POS_GUIDS = new Set<string>([
+  'd8f4d7cc-e98c-4953-babc-cbb05e96a33d', // Policia (descuento/cortesía sin comida propia)
+  '0c592b57-dc09-4e81-8822-79ee02e9ef24', // Nota abierta / Special Request libre Toast
+])
+
+function isNonFoodPosMarkerItem(guid?: string | null, rawItemName?: string | null): boolean {
+  const cleanGuid = String(guid || '').trim().toLowerCase()
+  if (cleanGuid && NON_FOOD_POS_GUIDS.has(cleanGuid)) return true
+  const baseNorm = normalizeText(extractBaseMenuItemName(String(rawItemName || '')))
+  if (!baseNorm) return true
+  if (/separator|separador|add\s*value|test\s*item|^test$/.test(baseNorm)) return true
+  if (/^(?:empleado|policia|pu|p\s+u|borrar(?:\s*[^\w\s]+)*|bolsa\s+apa(?:rte|dte))$/.test(baseNorm)) return true
+  return false
+}
 
 export const PROTEIN_ID_TO_KEY = new Map<string, ActiveProteinKey>(
   (Object.entries(ACTIVE_PROTEIN_IDS) as Array<[ActiveProteinKey, string]>).map(([k, id]) => [id, k])
@@ -145,6 +164,13 @@ export function isHumanPhysicalCountRow(row: {
   count_date?: string | null
   quantity_on_hand?: unknown
 }): boolean {
+  if (
+    row.quantity_on_hand === null ||
+    row.quantity_on_hand === undefined ||
+    String(row.quantity_on_hand).trim() === ''
+  ) {
+    return false
+  }
   const qty = Number(row.quantity_on_hand)
   if (!Number.isFinite(qty) || qty < 0) return false
   const by = String(row.counted_by || '').trim().toUpperCase()
@@ -234,6 +260,8 @@ export interface FridgeLedgerIntervalEntry {
   dollarImpactBodega: number | null
   unbilledTacosEquiv: number | null
   hasNegativeCountAnomaly: boolean
+  hasIncompletePmix?: boolean
+  missingPmixDates?: string[]
   status: 'ok' | 'warning' | 'critical' | 'efficient' | 'count_anomaly' | 'pending_count'
 }
 
@@ -269,6 +297,8 @@ export interface StoreFridgeVsToastSummary {
   dollarImpactBodega: number | null
   unbilledTacosEquiv: number | null
   hasNegativeCountAnomaly: boolean
+  hasIncompletePmix?: boolean
+  missingPmixDates?: string[]
   cumulativeFridgeBalanceBags: number | null // negativo = Faltaron bolsas en el periodo 🔴; positivo = Quedaron bolsas a favor 🔵
   cumulativeFridgeBalanceDollarStore: number | null
   latestCloseCut: {
@@ -299,6 +329,8 @@ export interface LoadedToastMeatContext {
   foodRecipesByGuid: Map<string, any[]>
   guidsByNormalizedMenuName: Map<string, string[]>
   pmixByStoreDate: Map<string, ProductMixItem[]>
+  missingPmixKeys?: Set<string>
+  qbReconciliationDegraded?: boolean
 }
 
 interface CachedMeatStaticCatalog {
@@ -422,6 +454,7 @@ export async function loadToastMeatContext(params: {
   storeNumericIds?: number[]
   minDate: string
   maxDate: string
+  priorityStartDate?: string
   reconcileQbInvoices?: boolean
   maxLiveFallbackCalls?: number
 }): Promise<LoadedToastMeatContext> {
@@ -441,7 +474,10 @@ export async function loadToastMeatContext(params: {
     params.storeNumericIds && params.storeNumericIds.length > 0
       ? Array.from(new Set(params.storeNumericIds.map(Number))).sort((a, b) => a - b).join(',')
       : 'all'
-  const contextKey = `${sortedStoreKey}|${params.minDate}|${params.maxDate}`
+  const reconcileQbFlag = params.reconcileQbInvoices !== false ? 1 : 0
+  const maxLiveCallsKey = Math.max(0, params.maxLiveFallbackCalls ?? 20)
+  const prioKey = params.priorityStartDate && isValidIsoDate(params.priorityStartDate) ? params.priorityStartDate : ''
+  const contextKey = `${sortedStoreKey}|${params.minDate}|${params.maxDate}|${prioKey}|${reconcileQbFlag}|${maxLiveCallsKey}`
 
   if (isClosedWindow) {
     const hit = closedToastMeatContextCache.get(contextKey)
@@ -459,7 +495,10 @@ export async function loadToastMeatContext(params: {
   inFlightToastMeatContext.set(contextKey, workPromise)
   try {
     const built = await workPromise
-    if (isClosedWindow) {
+    const isDegraded =
+      Boolean(built.qbReconciliationDegraded) ||
+      Boolean(built.missingPmixKeys && built.missingPmixKeys.size > 0)
+    if (isClosedWindow && !isDegraded) {
       setClosedContextBounded(contextKey, built)
     }
     return built
@@ -475,6 +514,7 @@ async function runLoadToastMeatContext(
     storeNumericIds?: number[]
     minDate: string
     maxDate: string
+    priorityStartDate?: string
     reconcileQbInvoices?: boolean
     maxLiveFallbackCalls?: number
   },
@@ -506,6 +546,7 @@ async function runLoadToastMeatContext(
     stores = stores.filter((s) => allowed.has(s.id))
   }
 
+  let qbReconciliationDegraded = false
   // Reconciliar facturas QBO de La Bodega con UNA sola llamada global/por-tienda (cero fan-out de 15× en paralelo)
   // y omitiendo ventanas estrictamente antiguas (> 45 días) donde las órdenes ya fueron conciliadas.
   if (
@@ -516,12 +557,21 @@ async function runLoadToastMeatContext(
     const ageDays = Math.max(7, diffCalendarDays(params.minDate, todayLa) + 5)
     const lookbackDays = Math.min(45, ageDays)
     try {
-      await reconcileStoreOrdersWithQbInvoices({
+      const qbRes = (await reconcileStoreOrdersWithQbInvoices({
         storeId: stores.length === 1 ? stores[0].id : undefined,
         lookbackDays,
         forceResync: false,
-      })
+      })) as { skipped?: boolean; reason?: string; error?: string } | undefined
+      if (
+        qbRes?.error ||
+        (qbRes?.skipped &&
+          (/^(?:qb_http_|qb_auth_|qb_fetch_|db_error)/i.test(String(qbRes?.reason || '')) ||
+            (qbRes?.reason !== undefined && !/^cooldown/i.test(String(qbRes.reason)))))
+      ) {
+        qbReconciliationDegraded = true
+      }
     } catch (qbErr) {
+      qbReconciliationDegraded = true
       console.warn('[ToastMeatResolver] Reconciliación QBO omitida por error transitorio:', qbErr)
     }
   }
@@ -534,6 +584,7 @@ async function runLoadToastMeatContext(
   // 2. Leer pmix_daily_cache de forma estrictamente secuencial y fragmentada (<= 15 filas/lote = ~3.2 MB)
   //    Solo consultar fechas cerradas (< todayLa) para no gastar IO en hoy/futuro
   const pmixByStoreDate = new Map<string, ProductMixItem[]>()
+  const missingPmixKeys = new Set<string>()
   const closedMaxDate = params.maxDate < todayLa ? params.maxDate : addDaysIso(todayLa, -1)
   if (storeGuids.length > 0 && params.minDate <= closedMaxDate) {
     await readPmixDailyCacheChunked(supabase, {
@@ -555,23 +606,38 @@ async function runLoadToastMeatContext(
     })
   }
 
-  // 3. Descargar en vivo únicamente cualquier `(store, date)` faltante o del día abierto actual
-  //    (nunca fechas futuras, pasando `skipCache: true` si ya confirmamos ausencia en DB y con tope defensivo).
-  const allDates: string[] = []
+  // 3. Descargar en vivo únicamente cualquier `(store, date)` faltante o del día abierto actual,
+  //    priorizando SIEMPRE la ventana solicitada `[priorityStartDate..maxDate]` sobre los días de lookback
+  //    (más reciente -> más antiguo) y registrando en `missingPmixKeys` cualquier día no cubierto para jamás
+  //    tratar un fallo/tope de Toast API como `0` teórico silencioso.
+  const priorityFloor =
+    params.priorityStartDate && isValidIsoDate(params.priorityStartDate)
+      ? params.priorityStartDate
+      : params.minDate
+  const primaryDates: string[] = []
+  const lookbackDates: string[] = []
   for (let d = params.minDate; d <= params.maxDate; d = addDaysIso(d, 1)) {
-    if (d <= todayLa) allDates.push(d)
+    if (d > todayLa) continue
+    if (d >= priorityFloor) primaryDates.push(d)
+    else lookbackDates.push(d)
   }
+  primaryDates.sort((a, b) => b.localeCompare(a))
+  lookbackDates.sort((a, b) => b.localeCompare(a))
+  const orderedDates = [...primaryDates, ...lookbackDates]
 
   const maxLiveCalls = Math.max(0, params.maxLiveFallbackCalls ?? 20)
   let liveFallbackCount = 0
 
-  for (const store of stores) {
-    for (const d of allDates) {
+  for (const d of orderedDates) {
+    for (const store of stores) {
       const key = `${store.external_id}::${d}`
       if (pmixByStoreDate.has(key)) continue
-      if (diffCalendarDays(d, todayLa) > 120) continue
+      if (diffCalendarDays(d, todayLa) > 120) {
+        missingPmixKeys.add(key)
+        continue
+      }
       if (liveFallbackCount >= maxLiveCalls) {
-        pmixByStoreDate.set(key, [])
+        missingPmixKeys.add(key)
         continue
       }
       liveFallbackCount++
@@ -587,7 +653,7 @@ async function runLoadToastMeatContext(
         pmixByStoreDate.set(key, liveItems)
       } catch (err) {
         console.warn(`[ToastMeatResolver] Live PMIX fallback omitido en ${store.name} (${d}):`, err)
-        pmixByStoreDate.set(key, [])
+        missingPmixKeys.add(key)
       }
     }
   }
@@ -600,6 +666,8 @@ async function runLoadToastMeatContext(
     foodRecipesByGuid: catalog.foodRecipesByGuid,
     guidsByNormalizedMenuName: catalog.guidsByNormalizedMenuName,
     pmixByStoreDate,
+    missingPmixKeys,
+    qbReconciliationDegraded,
   }
 }
 
@@ -659,12 +727,14 @@ export function evaluatePmixItemsForProtein(params: {
     if (!Number.isFinite(soldQty) || soldQty <= 0) continue
 
     const itemName = String(soldItem.name || '')
+    if (isNonFoodPosMarkerItem(soldItem.guid, itemName)) continue
     const modGuids: string[] = Array.isArray(soldItem.modifier_guids) ? soldItem.modifier_guids : []
     const modifierTexts = modGuids.map((mg) => ctx.toastNameByGuid.get(mg) || '').filter(Boolean)
     const uniqueModifierTexts = Array.from(new Set(modifierTexts))
+    const nameWithoutInStore = itemName.replace(/\(\s*in\s+store\s*\)/gi, '').trim()
     const combinedNameForAllocation =
-      !itemName.includes('(') && uniqueModifierTexts.length > 0
-        ? `${itemName} (${uniqueModifierTexts.join(', ')})`
+      !nameWithoutInStore.includes('(') && uniqueModifierTexts.length > 0
+        ? `${nameWithoutInStore} (${uniqueModifierTexts.join(', ')})`
         : itemName
 
     let itemCookedLbsPerUnit = 0
@@ -674,13 +744,17 @@ export function evaluatePmixItemsForProtein(params: {
     let explicitSubUnitsPerOrder: number | undefined = undefined
 
     if (isPartyTrayMenuItem(itemName, soldItem.guid)) {
+      const grossOrNetSales =
+        Number(soldItem.gross_sales) > 0 ? Number(soldItem.gross_sales) : Number(soldItem.net_sales || 0)
       const unitPrice =
         Number(soldItem.unit_price) > 0
           ? Number(soldItem.unit_price)
           : soldQty > 0
-            ? Number(soldItem.net_sales || 0) / soldQty
+            ? grossOrNetSales / soldQty
             : 0
-      const isDeliveryChannel = /uber|doordash|grubhub|postmates|delivery/i.test(String(soldItem.group_name || ''))
+      const isDeliveryChannel =
+        resolveCogsTypeForDiningOption(soldItem.group_name) === 'cogs_delivery' ||
+        /\bonline\b/i.test(String(soldItem.group_name || ''))
       const virtual = buildPartyTrayVirtualIngredients({
         itemName,
         unitPrice,
@@ -708,7 +782,7 @@ export function evaluatePmixItemsForProtein(params: {
         proteinKey,
       })
       if (platePortion.recognizedSlotsCount > 0) {
-        if (platePortion.subTacosPerOrder > 0) {
+        if (platePortion.cookedOzPerOrder > 0) {
           itemCookedLbsPerUnit = platePortion.cookedOzPerOrder / 16
           itemRawLbsPerUnit = yieldRatio > 0 ? itemCookedLbsPerUnit / yieldRatio : itemCookedLbsPerUnit
           displayPortionQty = round2(platePortion.cookedOzPerOrder)
@@ -746,6 +820,7 @@ export function evaluatePmixItemsForProtein(params: {
               inventory_item_id: String(r.inventory_item_id),
               quantity: Number(r.quantity || 0),
               unit: String(r.unit || 'oz'),
+              type: String(r.type || 'food'),
             }))
           )
         : null
@@ -754,9 +829,9 @@ export function evaluatePmixItemsForProtein(params: {
         const allocatedOz = allocation.portionsOz.get(inventoryItemId) || 0
         if (allocatedOz > 0) {
           const matchingBaseRow = baseRecipeRows.find((r) => String(r.inventory_item_id) === inventoryItemId)
-          const isRawRecipe = matchingBaseRow?.type === 'raw' || proteinKey === 'chorizo'
+          const isRawRecipe = String(matchingBaseRow?.type || '').trim().toLowerCase() === 'raw'
           const lbs = allocatedOz / 16
-          if (isRawRecipe && matchingBaseRow?.type === 'raw') {
+          if (isRawRecipe) {
             itemCookedLbsPerUnit = lbs * yieldRatio
             itemRawLbsPerUnit = lbs
           } else {
@@ -848,29 +923,6 @@ export function evaluatePmixItemsForProtein(params: {
   return usage
 }
 
-function resolveTelescopingAnchorPair(
-  sortedDates: string[],
-  startDate: string,
-  endDate: string
-): { t0: string; t1: string; spanDays: number } | null {
-  const inWindow = sortedDates.filter((d) => d >= startDate && d <= endDate)
-  if (inWindow.length === 0) return null
-  const t1 = inWindow[inWindow.length - 1]
-  const isSingleDay = startDate === endDate
-  const startDow = new Date(`${startDate}T12:00:00Z`).getUTCDay()
-  const idealMinPre = isSingleDay
-    ? addDaysIso(startDate, -3)
-    : startDow === 1
-      ? addDaysIso(startDate, -3)
-      : addDaysIso(startDate, -2)
-
-  const preCandidates = sortedDates.filter((d) => d >= idealMinPre && d < startDate)
-  const t0 = preCandidates.length > 0 ? preCandidates[preCandidates.length - 1] : inWindow.length >= 2 ? inWindow[0] : null
-  if (!t0 || t0 >= t1) return null
-  const spanDays = diffCalendarDays(t0, t1)
-  return spanDays >= 1 ? { t0, t1, spanDays } : null
-}
-
 /**
  * Construye el medidor completo `Toast Vendido vs. Refrigerador` (resumen telescópico + Libro Diario por tienda)
  * para un insumo proteico en `[startDate, endDate]`.
@@ -907,6 +959,7 @@ export async function computeToastVsFridgeForIngredient(params: {
       storeNumericIds: params.storeNumericIds,
       minDate: addDaysIso(anchorLookbackStart, 1),
       maxDate: params.endDate,
+      priorityStartDate: params.startDate,
       reconcileQbInvoices: true,
     }))
 
@@ -1125,20 +1178,26 @@ export async function computeToastVsFridgeForIngredient(params: {
     }
     const windowToastBags = bagWeightLbs > 0 ? round2(windowToastRawLbs / bagWeightLbs) : 0
 
-    // Construir Libro Diario consecutivo entre conteos humanos reales
+    // Resolver primero el ancla telescópica canónica `[t0, t1]` para que `dailyLedger`
+    // y `StoreFridgeVsToastSummary` coincidan 1:1 sin desfasar días ni saltos >10d.
+    const pair = resolveCanonicalTelescopingAnchor(sortedDates, params.startDate, params.endDate)
+    const missingPmixSet = ctx.missingPmixKeys || new Set<string>()
+
+    // Construir Libro Diario consecutivo sobre los conteos humanos reales dentro del tramo canónico `[pair.t0, pair.t1]`
     const dailyLedger: FridgeLedgerIntervalEntry[] = []
-    const preDates = sortedDates.filter((d) => d < params.startDate)
-    let prevAnchorDate: string | null = preDates.length > 0 ? preDates[preDates.length - 1] : null
-
     const closingDatesInWindow = sortedDates.filter((d) => d >= params.startDate && d <= params.endDate)
+    let prevAnchorDate: string | null = pair ? pair.t0 : closingDatesInWindow.length > 0 ? closingDatesInWindow[0] : null
+    const ledgerClosingDates = pair
+      ? sortedDates.filter((d) => d > pair.t0 && d <= pair.t1)
+      : []
 
-    for (const closeDate of closingDatesInWindow) {
+    for (const closeDate of ledgerClosingDates) {
       if (!prevAnchorDate) {
         prevAnchorDate = closeDate
         continue
       }
       const spanDays = diffCalendarDays(prevAnchorDate, closeDate)
-      if (spanDays < 1 || spanDays > 10) {
+      if (spanDays < 1) {
         prevAnchorDate = closeDate
         continue
       }
@@ -1167,6 +1226,7 @@ export async function computeToastVsFridgeForIngredient(params: {
       let intervalToastRawLbs = 0
       let intervalTacos = 0
       let intervalBurritos = 0
+      const intervalMissingPmixDates: string[] = []
       for (let step = 1; step <= spanDays; step++) {
         const dBiz = addDaysIso(prevAnchorDate, step)
         const tr = transferNetMap.get(`${store.id}::${params.inventoryItemId}::${dBiz}`)
@@ -1177,6 +1237,9 @@ export async function computeToastVsFridgeForIngredient(params: {
             if (!invNums.includes(tag)) invNums.push(tag)
           }
         }
+        if (missingPmixSet.has(`${store.external_id}::${dBiz}`)) {
+          intervalMissingPmixDates.push(dBiz)
+        }
         const u = toastByStoreAndDate.get(`${store.id}::${dBiz}`)
         if (u) {
           intervalToastRawLbs += u.rawLbs
@@ -1184,6 +1247,7 @@ export async function computeToastVsFridgeForIngredient(params: {
           intervalBurritos += u.burritosUnits
         }
       }
+      const intervalIncompletePmix = intervalMissingPmixDates.length > 0
       const intervalToastBags = bagWeightLbs > 0 ? round2(intervalToastRawLbs / bagWeightLbs) : 0
 
       const wOpen = getHistoricalMeatBagLbs(proteinKey, prevAnchorDate, bagWeightLbs)
@@ -1196,7 +1260,7 @@ export async function computeToastVsFridgeForIngredient(params: {
         openInfo && closeInfo ? openInfo.qty * wOpen + arrLbs - closeInfo.qty * wClose : null
       const hasNegativeAnomaly = rawUsedLbs !== null && rawUsedLbs < -0.01
       const usedBags = rawUsedLbs !== null && bagWeightLbs > 0 ? round2(rawUsedLbs / bagWeightLbs) : null
-      const varLbs = rawUsedLbs !== null ? round2(rawUsedLbs - intervalToastRawLbs) : null
+      const varLbs = !intervalIncompletePmix && rawUsedLbs !== null ? round2(rawUsedLbs - intervalToastRawLbs) : null
       const varBags = varLbs !== null && bagWeightLbs > 0 ? round2(varLbs / bagWeightLbs) : null
       const varPct =
         varLbs !== null && intervalToastRawLbs > 0 ? round2((varLbs / intervalToastRawLbs) * 100) : null
@@ -1219,21 +1283,41 @@ export async function computeToastVsFridgeForIngredient(params: {
             : `${formatShortDateLabelEs(firstSaleDate)} – ${formatShortDateLabelEs(closeDate)} (${spanDays}d)`
 
       let rowStatus: FridgeLedgerIntervalEntry['status'] = 'ok'
-      if (hasNegativeAnomaly) rowStatus = 'count_anomaly'
-      else if (varBags !== null && varPct !== null) {
-        if (varBags >= 2 && varPct > 10) rowStatus = 'critical'
-        else if (varBags >= 1 && varPct > 5) rowStatus = 'warning'
-        else if (varBags < -1 && varPct < -5) rowStatus = 'efficient'
+      if (hasNegativeAnomaly) {
+        rowStatus = 'count_anomaly'
+      } else if (intervalIncompletePmix || rawUsedLbs === null) {
+        rowStatus = 'pending_count'
+      } else {
+        const tvfStatus = evaluateTvfStatusByPct(
+          {
+            hasMeasuredSpan: true,
+            diffPct: varPct,
+            diffUnits: varBags,
+            diffCostStoreUsd: dollarStore,
+            hasPhysicalUsageWithoutTheo: rawUsedLbs > 0.05 && intervalToastRawLbs <= 0.05,
+            isZeroExactMatch: rawUsedLbs <= 0.05 && intervalToastRawLbs <= 0.05,
+            isNegativeConsumption: false,
+          },
+          TVF_STATUS_THRESHOLDS
+        )
+        rowStatus =
+          tvfStatus === 'saving'
+            ? 'efficient'
+            : tvfStatus === 'negative_consumption'
+              ? 'count_anomaly'
+              : tvfStatus === 'unmeasured'
+                ? 'pending_count'
+                : tvfStatus
       }
 
       const expectedClosingBags =
-        availableBags !== null ? round2(availableBags - intervalToastBags) : null
+        !intervalIncompletePmix && openInfo && bagWeightLbs > 0
+          ? round2((openInfo.qty * wOpen + arrLbs - intervalToastRawLbs) / bagWeightLbs)
+          : null
       const fridgeBalanceBags =
-        closeBags !== null && expectedClosingBags !== null
-          ? round2(closeBags - expectedClosingBags)
-          : varBags !== null
-            ? round2(-varBags)
-            : null
+        !intervalIncompletePmix && varBags !== null
+          ? round2(-varBags)
+          : null
       const fridgeBalanceDollarStore =
         dollarStore !== null ? round2(-dollarStore) : null
       const prevEntry = dailyLedger.length > 0 ? dailyLedger[dailyLedger.length - 1] : null
@@ -1278,6 +1362,8 @@ export async function computeToastVsFridgeForIngredient(params: {
         dollarImpactBodega: dollarBodega,
         unbilledTacosEquiv: unbilledTacos,
         hasNegativeCountAnomaly: hasNegativeAnomaly,
+        hasIncompletePmix: intervalIncompletePmix,
+        missingPmixDates: intervalIncompletePmix ? intervalMissingPmixDates : undefined,
         status: rowStatus,
       })
 
@@ -1291,6 +1377,7 @@ export async function computeToastVsFridgeForIngredient(params: {
       const pendingSpan = diffCalendarDays(lastCountCovered, params.endDate)
       const openInfo = dMap.get(lastCountCovered) || null
       let arrBags = 0
+      let arrLbs = 0
       const invNums: string[] = []
       let hasSentOnly = false
       for (let step = 0; step < pendingSpan; step++) {
@@ -1298,6 +1385,7 @@ export async function computeToastVsFridgeForIngredient(params: {
         const arr = arrivalsByStoreDate.get(`${store.id}::${dOrd}`)
         if (arr) {
           arrBags += arr.qty
+          arrLbs += arr.qty * getHistoricalMeatBagLbs(proteinKey, dOrd, bagWeightLbs)
           for (const inv of arr.invoiceNumbers) {
             if (!invNums.includes(inv)) invNums.push(inv)
           }
@@ -1307,14 +1395,19 @@ export async function computeToastVsFridgeForIngredient(params: {
       let pToastLbs = 0
       let pTacos = 0
       let pBurritos = 0
+      const pendingMissingPmixDates: string[] = []
       for (let step = 1; step <= pendingSpan; step++) {
         const dBiz = addDaysIso(lastCountCovered, step)
         const tr = transferNetMap.get(`${store.id}::${params.inventoryItemId}::${dBiz}`)
         if (tr && tr.netQty !== 0) {
           arrBags += tr.netQty
+          arrLbs += tr.netQty * getHistoricalMeatBagLbs(proteinKey, dBiz, bagWeightLbs)
           for (const tag of tr.transferTags) {
             if (!invNums.includes(tag)) invNums.push(tag)
           }
+        }
+        if (missingPmixSet.has(`${store.external_id}::${dBiz}`)) {
+          pendingMissingPmixDates.push(dBiz)
         }
         const u = toastByStoreAndDate.get(`${store.id}::${dBiz}`)
         if (u) {
@@ -1323,9 +1416,15 @@ export async function computeToastVsFridgeForIngredient(params: {
           pBurritos += u.burritosUnits
         }
       }
-      if (pToastLbs > 0 || arrBags > 0) {
+      const pendingIncompletePmix = pendingMissingPmixDates.length > 0
+      if (pToastLbs > 0 || arrBags > 0 || pendingIncompletePmix) {
+        const wOpenPending = getHistoricalMeatBagLbs(proteinKey, lastCountCovered, bagWeightLbs)
         const pAvail = openInfo ? round2(openInfo.qty + arrBags) : null
         const pToastBags = bagWeightLbs > 0 ? round2(pToastLbs / bagWeightLbs) : 0
+        const pExpectedClosingBags =
+          !pendingIncompletePmix && openInfo && bagWeightLbs > 0
+            ? round2((openInfo.qty * wOpenPending + arrLbs - pToastLbs) / bagWeightLbs)
+            : null
         dailyLedger.push({
           startDate: pendingFirst,
           endDate: params.endDate,
@@ -1343,7 +1442,7 @@ export async function computeToastVsFridgeForIngredient(params: {
           invoiceNumbers: invNums,
           hasUnreconciledSentOrder: hasSentOnly,
           availableInFridgeBags: pAvail,
-          expectedClosingBags: pAvail !== null ? round2(pAvail - pToastBags) : null,
+          expectedClosingBags: pExpectedClosingBags,
           closingBags: null,
           closingCountedBy: null,
           fridgeBalanceBags: null,
@@ -1362,13 +1461,14 @@ export async function computeToastVsFridgeForIngredient(params: {
           dollarImpactBodega: null,
           unbilledTacosEquiv: null,
           hasNegativeCountAnomaly: false,
+          hasIncompletePmix: pendingIncompletePmix,
+          missingPmixDates: pendingIncompletePmix ? pendingMissingPmixDates : undefined,
           status: 'pending_count',
         })
       }
     }
 
-    // Resumen telescópico oficial `[t0, t1]` de la tienda
-    const pair = resolveTelescopingAnchorPair(sortedDates, params.startDate, params.endDate)
+    // Resumen telescópico oficial `[t0, t1]` de la tienda (misma ancla canónica que `dailyLedger`)
     if (!pair) {
       storesSummaries.push({
         storeId: store.id,
@@ -1431,6 +1531,7 @@ export async function computeToastVsFridgeForIngredient(params: {
     }
 
     let spanToastRawLbs = 0
+    const spanMissingPmixDates: string[] = []
     for (let step = 1; step <= pair.spanDays; step++) {
       const dBiz = addDaysIso(pair.t0, step)
       const tr = transferNetMap.get(`${store.id}::${params.inventoryItemId}::${dBiz}`)
@@ -1441,23 +1542,32 @@ export async function computeToastVsFridgeForIngredient(params: {
           if (!spanInvoices.includes(tag)) spanInvoices.push(tag)
         }
       }
+      if (missingPmixSet.has(`${store.external_id}::${dBiz}`)) {
+        spanMissingPmixDates.push(dBiz)
+      }
       const u = toastByStoreAndDate.get(`${store.id}::${dBiz}`)
       if (u) spanToastRawLbs += u.rawLbs
     }
+    const spanIncompletePmix = spanMissingPmixDates.length > 0
 
     const rawSpanUsedLbs = openInfo.qty * w0 + spanArrLbs - closeInfo.qty * w1
     const hasNeg = rawSpanUsedLbs < -0.01
     const spanUsedBags = bagWeightLbs > 0 ? round2(rawSpanUsedLbs / bagWeightLbs) : 0
     const spanToastBags = bagWeightLbs > 0 ? round2(spanToastRawLbs / bagWeightLbs) : 0
-    const spanVarLbs = round2(rawSpanUsedLbs - spanToastRawLbs)
-    const spanVarBags = bagWeightLbs > 0 ? round2(spanVarLbs / bagWeightLbs) : 0
-    const spanVarPct = spanToastRawLbs > 0 ? round2((spanVarLbs / spanToastRawLbs) * 100) : 0
-    const spanDollarStore = round2(spanVarLbs * costPerRawLbStore)
-    const spanDollarBodega = round2(spanVarLbs * costPerRawLbBodega)
+    const spanVarLbs = spanIncompletePmix ? null : round2(rawSpanUsedLbs - spanToastRawLbs)
+    const spanVarBags = spanVarLbs !== null && bagWeightLbs > 0 ? round2(spanVarLbs / bagWeightLbs) : null
+    const spanVarPct =
+      spanVarLbs !== null && spanToastRawLbs > 0 ? round2((spanVarLbs / spanToastRawLbs) * 100) : null
+    const spanDollarStore = spanVarLbs !== null ? round2(spanVarLbs * costPerRawLbStore) : null
+    const spanDollarBodega = spanVarLbs !== null ? round2(spanVarLbs * costPerRawLbBodega) : null
     const spanUnbilledTacos =
-      proteinScoopSpec.tacoOz > 0
+      spanVarLbs !== null && proteinScoopSpec.tacoOz > 0
         ? Math.round((spanVarLbs * yieldRatio * 16) / proteinScoopSpec.tacoOz)
-        : 0
+        : null
+    const spanExpectedEndingBags =
+      !spanIncompletePmix && bagWeightLbs > 0
+        ? round2((openInfo.qty * w0 + spanArrLbs - spanToastRawLbs) / bagWeightLbs)
+        : null
 
     const closedEntries = dailyLedger.filter((e) => e.status !== 'pending_count' && e.closingBags !== null)
     const lastClosed = closedEntries.length > 0 ? closedEntries[closedEntries.length - 1] : null
@@ -1468,7 +1578,7 @@ export async function computeToastVsFridgeForIngredient(params: {
       storeCode: store.code,
       supervisorId: store.supervisor_id ?? null,
       supervisorName: store.supervisor_name ?? null,
-      hasMeasuredSpan: true,
+      hasMeasuredSpan: !spanIncompletePmix,
       t0: pair.t0,
       t1: pair.t1,
       spanDays: pair.spanDays,
@@ -1476,7 +1586,7 @@ export async function computeToastVsFridgeForIngredient(params: {
       openingCountedBy: openInfo.by,
       arrivedBags: round2(spanArrBags),
       invoiceNumbers: spanInvoices,
-      expectedEndingBags: round2(openInfo.qty + spanArrBags - spanToastBags),
+      expectedEndingBags: spanExpectedEndingBags,
       closingBags: round2(closeInfo.qty),
       closingCountedBy: closeInfo.by,
       fridgeUsedBags: spanUsedBags,
@@ -1494,8 +1604,10 @@ export async function computeToastVsFridgeForIngredient(params: {
       dollarImpactBodega: spanDollarBodega,
       unbilledTacosEquiv: spanUnbilledTacos,
       hasNegativeCountAnomaly: hasNeg,
-      cumulativeFridgeBalanceBags: round2(-spanVarBags),
-      cumulativeFridgeBalanceDollarStore: round2(-spanDollarStore),
+      hasIncompletePmix: spanIncompletePmix,
+      missingPmixDates: spanIncompletePmix ? spanMissingPmixDates : undefined,
+      cumulativeFridgeBalanceBags: spanVarBags !== null ? round2(-spanVarBags) : null,
+      cumulativeFridgeBalanceDollarStore: spanDollarStore !== null ? round2(-spanDollarStore) : null,
       latestCloseCut: lastClosed
         ? {
             periodLabel: lastClosed.periodLabel,

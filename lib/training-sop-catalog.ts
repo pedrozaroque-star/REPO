@@ -17,7 +17,7 @@
  *   * Día 4: Evaluación Final Teórica + Auditoría Práctica Ciega y Emisión de Certificado Oficial Tacos Gavilan (>= 90%).
  * - Calibración Oficial en Báscula Digital (2026-12-04 — nuevos cortes de carne; Utensilio fl oz vs. Peso Real Cocido oz):
  *   * Carnes — Cuchara 1.5 fl oz (Taco/Mulita/Super Mulita/Sope) / Cuchara 6 fl oz (Burrito/Super Burrito/Torta/Quesadilla/Plato/Super Nachos) / 2×6 fl oz (Meat Only):
- *     Asada 1.0 / 3.8 / 7.6 oz (51.88% yield) · Pollo 1.0 / 4.0 / 8.0 oz (66.25%) · Pastor 1.1 / 4.5 / 9.0 oz (60.0%) · Cabeza 1.3 / 4.7 / 9.4 oz (100%) · Lengua 1.2 / 4.4 / 8.8 oz (90.0%) · Carnitas 1.0 / 4.2 / 8.4 oz (70.0%) · Buche 1.1 / 4.3 / 8.6 oz (71.67%) · Chorizo 1.1 / 4.4 / 8.8 oz (55.0%; Desayunos 4.0 oz crudo).
+ *     Asada 1.0 / 3.8 / 7.6 oz (50.5% yield) · Pollo 1.0 / 4.0 / 8.0 oz (66.25%) · Pastor 1.1 / 4.5 / 9.0 oz (60.0%) · Cabeza 1.3 / 4.7 / 9.4 oz (100%) · Lengua 1.2 / 4.4 / 8.8 oz (90.0%) · Carnitas 1.0 / 4.2 / 8.4 oz (70.0%) · Buche 1.1 / 4.3 / 8.6 oz (71.67%) · Chorizo 1.1 / 4.4 / 8.8 oz (55.0%; Desayunos 4.0 oz crudo).
  *   * Acompañamientos (100% yield): Arroz cuchara 6 fl oz = 4.6 oz (media 2.3 oz); Frijol Molido cuchara 4 fl oz = 5.0 oz (media cuchara = 2.5 oz en Tortas y Sopes).
  *   * Burrito Asada: 1 Tortilla Harina 13", 1 cuchara 6 fl oz Carne Asada (3.8 oz), 1 cuchara 4 fl oz Frijol Molido (5.0 oz), 1 cuchara 6 fl oz Arroz (4.6 oz). Meat Only = 2 cucharas 6 fl oz (7.6 oz Asada) sin arroz/frijol.
  *   * Burrito Beans & Cheese: 2 cucharas 4 fl oz Frijol Molido (10.0 oz) + 1.5 cucharas Queso Rayado Monterey Jack (6.0 oz).
@@ -323,7 +323,7 @@ export const TRAINING_SOP_VIDEOS: TrainingSopModuleSpec[] = [
       },
     ],
     recipeSpecs: [
-      { itemEs: 'Carne Asada Cruda (Bodega 10 lb)', itemEn: 'Raw Carne Asada (10 lb Warehouse Bag)', quantity: '1', unit: 'bolsa', utensilEs: '2 Espátulas de parrilla', utensilEn: '2 Grill spatulas', notesEs: 'Rendimiento real calibrado: 10 lb cruda -> 5 lb 03 oz cocida (51.88% yield). Seguir proyección del Preparador cada 30 min.', notesEn: 'Calibrated scale yield: 10 lb raw -> 5 lb 03 oz cooked (51.88% yield). Follow Prep Line 30-min pace projection.' },
+      { itemEs: 'Carne Asada Cruda (Bodega 10 lb)', itemEn: 'Raw Carne Asada (10 lb Warehouse Bag)', quantity: '1', unit: 'bolsa', utensilEs: '2 Espátulas de parrilla', utensilEn: '2 Grill spatulas', notesEs: 'Rendimiento operacional calibrado: 10 lb cruda -> 5 lb 0.8 oz cocida (50.5% yield; 5 lb 03 oz en prueba limpia). Seguir proyección del Preparador cada 30 min.', notesEn: 'Calibrated operational yield: 10 lb raw -> 5 lb 0.8 oz cooked (50.5% yield; 5 lb 03 oz in clean test). Follow Prep Line 30-min pace projection.' },
       { itemEs: 'Temperatura de Plancha', itemEn: 'Flat-Top Temperature', quantity: '250', unit: '°F', utensilEs: 'Termómetro infrarrojo', utensilEn: 'Digital thermometer', notesEs: 'Verificar antes de cada tanda', notesEn: 'Verify before every batch' },
     ],
     quiz: [
@@ -1353,13 +1353,13 @@ export const STATION_POSITIONS_CATALOG: StationPositionMeta[] = [
     keyRulesEs: [
       'Verificar plancha a 250°F con termómetro digital antes de vaciar la carne.',
       'Usar 2 espátulas metálicas para desmenuzar uniformemente sin dejar grumos ni resecar.',
-      'Rendimientos reales calibrados bolsa-a-cocido: Asada 51.88% (10 lb -> 5 lb 03 oz), Pollo 66.25% (5 lb -> 3 lb 05 oz), Pastor 60.0% (5 lb -> 3 lb), Cabeza 100% (2 lb 08 oz), Lengua 90.0% (2 lb 04 oz), Carnitas 70.0% (6 oz -> 4.2 oz), Buche 71.67% (6 oz -> 4.3 oz), Chorizo 55.0% (8 oz -> 4.4 oz).',
+      'Rendimientos operacionales calibrados bolsa-a-cocido: Asada 50.5% (10 lb -> 5 lb 0.8 oz), Pollo 66.25% (5 lb -> 3 lb 05 oz), Pastor 60.0% (5 lb -> 3 lb), Cabeza 100% (2 lb 08 oz), Lengua 90.0% (2 lb 04 oz), Carnitas 70.0% (6 oz -> 4.2 oz), Buche 71.67% (6 oz -> 4.3 oz), Chorizo 55.0% (8 oz -> 4.4 oz).',
       'Seguir las libras proyectadas cada 30 minutos en la tableta del Preparador (Asada, Pastor, Pollo, Cabeza, Lengua). Buche, Chorizo y Carnitas se cocinan al momento bajo demanda.',
     ],
     keyRulesEn: [
       'Verify flat top at 250°F with digital thermometer before placing meat.',
       'Use 2 metal spatulas to chop evenly without clumps or drying out the meat.',
-      'Calibrated real bag-to-cooked yields: Asada 51.88% (10 lb -> 5 lb 03 oz), Chicken 66.25% (5 lb -> 3 lb 05 oz), Al Pastor 60.0% (5 lb -> 3 lb), Cabeza 100% (2 lb 08 oz), Lengua 90.0% (2 lb 04 oz), Carnitas 70.0% (6 oz -> 4.2 oz), Buche 71.67% (6 oz -> 4.3 oz), Chorizo 55.0% (8 oz -> 4.4 oz).',
+      'Calibrated operational bag-to-cooked yields: Asada 50.5% (10 lb -> 5 lb 0.8 oz), Chicken 66.25% (5 lb -> 3 lb 05 oz), Al Pastor 60.0% (5 lb -> 3 lb), Cabeza 100% (2 lb 08 oz), Lengua 90.0% (2 lb 04 oz), Carnitas 70.0% (6 oz -> 4.2 oz), Buche 71.67% (6 oz -> 4.3 oz), Chorizo 55.0% (8 oz -> 4.4 oz).',
       'Follow the 30-minute projected pounds on the Prep Line tablet (Asada, Pastor, Pollo, Cabeza, Lengua). Buche, Chorizo, and Carnitas are cooked to order.',
     ],
   },

@@ -25,6 +25,9 @@
  *     remoción de `asistente` de `ALLOWED_TVF_ROLES` y aislamiento de `cacheKey` por `cacheScopeKey` para impedir fugas entre usuarios.
  *   - [2026-11-30] Ventana por defecto ajustada a 1 día laboral cerrado (omitiendo sábado aislado cuando hoy es domingo)
  *     para agilidad operativa y menor carga de consulta por petición.
+ *   - [2026-12-05] Soporte explícito de `forceRefresh=1` / `force_refresh=true` (bypassa caché RAM y devuelve `no-store`),
+ *     prohibición de cachear reportes degradados (`meta.warnings.length > 0`), rechazo HTTP 400 para fechas futuras
+ *     (`startDate > todayLA` o `endDate > todayLA`) e inclusión de `todayLA` en `cacheKey`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -121,9 +124,21 @@ export async function GET(request: NextRequest) {
     const startDate = (sp.get('startDate') || defaultStart).trim()
     const endDate = (sp.get('endDate') || defaultEnd).trim()
     const reconcileQb = sp.get('reconcileQb') !== '0'
+    const forceRefresh =
+      sp.get('forceRefresh') === '1' ||
+      sp.get('forceRefresh') === 'true' ||
+      sp.get('force_refresh') === '1' ||
+      sp.get('force_refresh') === 'true'
 
     if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate) || startDate > endDate) {
       return NextResponse.json({ error: 'Invalid date range (YYYY-MM-DD)' }, { status: 400 })
+    }
+
+    if (startDate > todayLA || endDate > todayLA) {
+      return NextResponse.json(
+        { error: `No se pueden consultar fechas futuras posteriores al día laboral actual (${todayLA}).` },
+        { status: 400 }
+      )
     }
 
     const spanDays = diffCalendarDays(startDate, endDate) + 1
@@ -138,21 +153,23 @@ export async function GET(request: NextRequest) {
     // Para `chain` (admin) y `zone` (supervisor) se incluye comparativa dentro de SU alcance autorizado;
     // para `store` (manager de 1 tienda) se omite benchmark externo para máxima velocidad y aislamiento.
     const includeChainBenchmark = access.accessScope !== 'store'
-    const cacheKey = `${access.cacheScopeKey}|${rawStoreId.toLowerCase()}|${startDate}|${endDate}|${includeChainBenchmark ? 'bench' : 'local'}|qb${reconcileQb ? '1' : '0'}`
+    const cacheKey = `${todayLA}|${access.cacheScopeKey}|${rawStoreId.toLowerCase()}|${startDate}|${endDate}|${includeChainBenchmark ? 'bench' : 'local'}|qb${reconcileQb ? '1' : '0'}`
     const isClosedWindow = endDate < todayLA
 
-    const hit = responseWindowCache.get(cacheKey)
-    if (hit && hit.expiresAt > Date.now()) {
-      return NextResponse.json(hit.data, {
-        headers: {
-          'Cache-Control': isClosedWindow ? 'private, max-age=180' : 'no-store, no-cache, must-revalidate',
-        },
-      })
+    if (!forceRefresh) {
+      const hit = responseWindowCache.get(cacheKey)
+      if (hit && hit.expiresAt > Date.now()) {
+        return NextResponse.json(hit.data, {
+          headers: {
+            'Cache-Control': isClosedWindow ? 'private, max-age=180' : 'no-store, no-cache, must-revalidate',
+          },
+        })
+      }
     }
 
-    let pending = inFlightRequests.get(cacheKey)
-    if (!pending) {
-      pending = withComputeSemaphore(() =>
+    let report: ExecutiveTheoreticalVsPhysicalReport
+    if (forceRefresh) {
+      report = await withComputeSemaphore(() =>
         computeExecutiveTheoreticalVsPhysicalReport({
           rawStoreId,
           startDate,
@@ -160,19 +177,41 @@ export async function GET(request: NextRequest) {
           reconcileQb,
           includeChainBenchmark,
           allowedStoreIds: access.allowedStoreIds,
+          forceRefresh: true,
         })
-      ).finally(() => {
-        inFlightRequests.delete(cacheKey)
-      })
-      inFlightRequests.set(cacheKey, pending)
+      )
+    } else {
+      let pending = inFlightRequests.get(cacheKey)
+      if (!pending) {
+        pending = withComputeSemaphore(() =>
+          computeExecutiveTheoreticalVsPhysicalReport({
+            rawStoreId,
+            startDate,
+            endDate,
+            reconcileQb,
+            includeChainBenchmark,
+            allowedStoreIds: access.allowedStoreIds,
+            forceRefresh: false,
+          })
+        ).finally(() => {
+          inFlightRequests.delete(cacheKey)
+        })
+        inFlightRequests.set(cacheKey, pending)
+      }
+      report = await pending
     }
 
-    const report = await pending
-    setBoundedCache(cacheKey, report, isClosedWindow ? CLOSED_CACHE_TTL_MS : OPEN_CACHE_TTL_MS)
+    const hasWarnings = (report.meta.warnings?.length ?? 0) > 0
+    if (!hasWarnings) {
+      setBoundedCache(cacheKey, report, isClosedWindow ? CLOSED_CACHE_TTL_MS : OPEN_CACHE_TTL_MS)
+    } else {
+      responseWindowCache.delete(cacheKey)
+    }
 
+    const allowBrowserCache = isClosedWindow && !forceRefresh && !hasWarnings
     return NextResponse.json(report, {
       headers: {
-        'Cache-Control': isClosedWindow ? 'private, max-age=180' : 'no-store, no-cache, must-revalidate',
+        'Cache-Control': allowBrowserCache ? 'private, max-age=180' : 'no-store, no-cache, must-revalidate',
       },
     })
   } catch (error: any) {

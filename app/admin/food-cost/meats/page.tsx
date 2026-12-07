@@ -6,7 +6,7 @@
  *   registro rápido de Conteo de Cambio de Turno 5:00 PM y envío directo de alertas a la Escalera de Mando.
  *
  * @businessRules
- * - Inicializa en Carne Asada (`fab9d589-8ae8-4381-87da-85f836068996`, `$60/bolsa 10 lb = $6.00/lb cruda, ~$11.57/lb cocida a 51.88% yield`),
+ * - Inicializa en Carne Asada (`fab9d589-8ae8-4381-87da-85f836068996`, `$60/bolsa 10 lb = $6.00/lb cruda, ~$11.88/lb cocida a 50.5% yield`),
  *   fecha laboral `America/Los_Angeles` (corte 06:00 AM) y ventana predeterminada de **7 días cerrados** (`1D / 7D / 14D / 30D`).
  * - Usa el peso real de bolsa (`bagWeightLbs`: `10 lb` Asada, `5 lb` Pastor/Pollo, `2.5 lb` Cabeza/Lengua, `0.5 lb` Chorizo, `0.375 lb` Carnitas/Buche),
  *   el `yieldPercent` real del insumo y los pesos reales calibrados en báscula por proteína (`lib/inventory/scoop-weights.ts`),

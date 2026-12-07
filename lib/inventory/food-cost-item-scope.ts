@@ -37,6 +37,27 @@ import { EXTERNAL_TRACK_ONLY_ITEM_IDS } from '@/app/inventory/orders/utils'
 
 export const PAPELITO_TORTA_ITEM_ID = 'fb83420e-8c32-4e85-a29d-e74de2055807'
 
+/** UUIDs adicionales de postres externos / proveedor directo (Cheesecake / Whole Cheese Cake / Flan). */
+export const EXTRA_EXTERNAL_TRACK_ONLY_ITEM_IDS = new Set<string>([
+  'f8f776c5-3b8c-453e-8161-b49840823933', // Flan
+  '8ba55664-5ca9-4886-8ac8-acf1fd070713', // 251W Cheesecake
+  'df79c42c-7219-4563-8501-6acc1116238f', // 251W Cheese cake (duplicado legado)
+  '2e53d7a5-67ff-4247-83cf-1d976650a9bf', // 253W Whole Cheese Cake
+])
+
+export function isExternalTrackOnlyFoodItem(item: { id?: string | null; name?: string | null }): boolean {
+  const id = String(item.id || '').trim()
+  if (id && (EXTERNAL_TRACK_ONLY_ITEM_IDS.has(id) || EXTRA_EXTERNAL_TRACK_ONLY_ITEM_IDS.has(id))) {
+    return true
+  }
+  const norm = String(item.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+  return /^(?:\d+[a-z]*\s+)?(?:whole\s+)?(?:flan|cheese\s*cake)$/.test(norm)
+}
+
 /** Únicos 6 insumos alimenticios / de bebida provenientes de `order_type = 'liquids'`. */
 export const FOOD_ONLY_LIQUIDS_ITEM_IDS = new Set<string>([
   'cbb0ce87-dac0-4741-a4f1-f9d2911fcaf1', // Viva Lard (Manteca)
@@ -81,7 +102,7 @@ export const NON_FOOD_SUPPLY_ITEM_IDS = new Set<string>([
 ])
 
 const NON_FOOD_NAME_REGEX =
-  /\b(?:trash\s*bag|mil\s*bag|bolsa\s+agua\s+uber|cover\s+para\s+taco|catering\s+box|galones\s+vacios|apron|gorra|camisa|chamarra|hairnet|face\s*mask|grill\s*bright|pink\s*filter|lemon\s*oil|glass\s*cleaner|dermaclean|sanitizer|graffiti|wetmop|mop\s+head|scotch\s*brite|\bpads\b|papel\s*termico|thermal\s*label|container|clamshell|fork|spoon|napkin|servilleta|foil|aluminio|glove|guante|straw|popote|seal2go)\b/i
+  /\b(?:trash\s*bags?|mil\s*bags?|bolsas?\s+agua\s+uber|cover\s+para\s+taco|catering\s+box(?:es)?|galones?\s+vacios?|aprons?|gorras?|camisas?|chamarras?|hairnets?|face\s*masks?|grill\s*bright|pink\s*filter|lemon\s*oil|glass\s*cleaner|dermaclean|sanitizers?|graffiti|wetmops?|mop\s+heads?|scotch\s*brite|\bpads?\b|papel\s*termico|thermal\s*labels?|containers?|clamshells?|forks?|tenedores?|spoons?|cucharas?|napkins?|servilletas?|foils?|aluminio|gloves?|guantes?|straws?|popotes?|seal2go|cups?|vasos?|lids?|tapas?|domos?|domes?|trays?|charolas?|wax\s*paper|papel\s*wax|towels?|toallas?|bleach|cloro|soaps?|jabon(?:es)?|detergents?|degreasers?|brooms?|escobas?|buckets?|cubetas?|printer\s*paper|(?:poly|t-?shirt|thank\s*you|produce)\s*bags?)\b/i
 
 export function isNonFoodCogsOrSupplyItem(item: {
   id?: string | null
@@ -106,7 +127,7 @@ export function isPureFoodMassBalanceItem(item: {
   name: string
 }): boolean {
   if (isNonFoodCogsOrSupplyItem(item)) return false
-  if (EXTERNAL_TRACK_ONLY_ITEM_IDS.has(item.id)) return false
+  if (isExternalTrackOnlyFoodItem(item)) return false
   return isHistoricalMassBalanceItem(item) || FOOD_ONLY_LIQUIDS_ITEM_IDS.has(item.id)
 }
 
@@ -120,7 +141,7 @@ export function isFoodOrderLineForBridge(
 ): boolean {
   const ot = String(orderType || 'daily').toLowerCase()
   if (ot === 'uniforms') return false
-  if (EXTERNAL_TRACK_ONLY_ITEM_IDS.has(item.id)) return false
+  if (isExternalTrackOnlyFoodItem(item)) return false
   if (isNonFoodCogsOrSupplyItem(item)) return false
   if (ot === 'liquids') return FOOD_ONLY_LIQUIDS_ITEM_IDS.has(item.id)
   return ot === 'daily'

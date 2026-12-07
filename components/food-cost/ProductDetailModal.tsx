@@ -12,6 +12,10 @@
  * @dataFlow
  * - `/api/inventory/recipe-detail` + `/api/inventory/item-tickets` + `/api/toast-order-detail` -> Modal interactivo.
  * @notes
+ * - [2026-12-05] Auditoría profunda TVF (Stage 2):
+ *   * Recibo Toast multi-check: suma `subtotalBruto`, descuentos, `subtotalNeto`, impuestos, total y pagos a través de TODOS los checks no anulados (en vez de solo `checks[0]`).
+ *   * Errores explícitos con botón Reintentar en `/api/inventory/recipe-detail` y `/api/inventory/item-tickets` (nunca mostrar falso `"Sin receta asignada"` o `"0 tickets"` por error HTTP/red).
+ *   * Buscador de tickets compatible con formato EE. UU. `MM/DD/YYYY`, soporte de rango hasta 65d en tienda individual (con consulta segura de los últimos 35d vía límite de API Toast), `formatSignedUSD` (`-$12.50` en vez de `$-12.50`), guardas `Number.isFinite`, contador real de pestaña Tickets, aviso inline en vez de `alert()` y traducción bilingüe completa.
  * - [2026-12-02] Corregida coherencia matemática de empaque en KPIs, `Margen Neto %`, `Ganancia Neta / u` y barra gráfica
  *   (Comida + Empaque + Ganancia Neta = 100% del precio neto, nunca excede 100%); separados costos históricos de PMIX
  *   vs referencia teórica de receta (enviando `startDate`/`endDate` a `/api/inventory/recipe-detail`); añadido `AbortController`
@@ -25,7 +29,10 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { X, ChefHat, DollarSign, TrendingDown, PlusCircle, AlertTriangle, Package, Receipt, FileText, ShoppingBag, Utensils, Info, ChevronRight, Search } from 'lucide-react'
 import {
+    addDaysIso,
     FOOD_COST_MAX_RANGE_ALL_STORES_DAYS,
+    FOOD_COST_MAX_RANGE_SINGLE_STORE_DAYS,
+    formatSignedUSD,
     getFoodCostStatus,
     validateDateRangeWithinMaxDays,
 } from '@/lib/inventory/food-cost-sales-resolver'
@@ -75,8 +82,14 @@ interface ProductDetailModalProps {
     onClose: () => void
 }
 
+const safeNum = (v: unknown, fallback = 0): number => {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : fallback
+}
+
 export default function ProductDetailModal({ item, storeId, storeName, startDate, endDate, onClose }: ProductDetailModalProps) {
-    const { t } = useLanguage()
+    const { t, language } = useLanguage()
+    const isEn = language === 'en'
     const ticketDetailAbortRef = useRef<AbortController | null>(null)
 
     const [recipeData, setRecipeData] = useState<{
@@ -89,12 +102,19 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
         missing_prices: number
     } | null>(null)
     const [loading, setLoading] = useState(false)
+    const [recipeError, setRecipeError] = useState<string | null>(null)
+    const [recipeRetryNonce, setRecipeRetryNonce] = useState(0)
 
     // Tickets feature
     const [activeTab, setActiveTab] = useState<'summary' | 'tickets'>('summary')
     const [tickets, setTickets] = useState<{ date: string; orderId?: string; checkId?: string; orderNumber: string; quantity: number; diningOption?: string }[] | null>(null)
     const [loadingTickets, setLoadingTickets] = useState(false)
     const [ticketsRangeBlocked, setTicketsRangeBlocked] = useState(false)
+    const [ticketsCanClampSingleStore, setTicketsCanClampSingleStore] = useState(false)
+    const [ticketsClampTo35d, setTicketsClampTo35d] = useState(false)
+    const [ticketsError, setTicketsError] = useState<string | null>(null)
+    const [ticketsRetryNonce, setTicketsRetryNonce] = useState(0)
+    const [ticketNotice, setTicketNotice] = useState<string | null>(null)
     const [ticketSearch, setTicketSearch] = useState('')
 
     // Purchase Ticket Modal State (matches Discounts module)
@@ -115,18 +135,27 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
 
     useEffect(() => {
         if (!item) return
-        const controller = new AbortController()
-        setLoading(true)
         setActiveTab('summary')
         setTicketSearch('')
         setTickets(null)
         setTicketsRangeBlocked(false)
+        setTicketsCanClampSingleStore(false)
+        setTicketsClampTo35d(false)
+        setTicketsError(null)
+        setTicketNotice(null)
+    }, [item, storeId, startDate, endDate])
+
+    useEffect(() => {
+        if (!item) return
+        const controller = new AbortController()
+        setLoading(true)
+        setRecipeError(null)
         setRecipeData(null)
 
         const params = new URLSearchParams()
         params.append('guid', item.guid)
         params.append('name', item.name)
-        params.append('quantity', item.quantity.toString())
+        params.append('quantity', safeNum(item.quantity, 1).toString())
         if (Number.isFinite(item.unit_price) && item.unit_price > 0) {
             params.append('price', item.unit_price.toString())
         }
@@ -145,67 +174,109 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
 
         fetch(`/api/inventory/recipe-detail?${params.toString()}`, { signal: controller.signal })
             .then(async r => {
-                if (!r.ok) return null
                 const text = await r.text()
-                return text ? JSON.parse(text) : null
+                let parsed: any = null
+                try {
+                    parsed = text ? JSON.parse(text) : null
+                } catch {
+                    parsed = null
+                }
+                if (!r.ok) {
+                    throw new Error(parsed?.error || `HTTP ${r.status}`)
+                }
+                return parsed
             })
             .then(data => {
                 if (!controller.signal.aborted) setRecipeData(data)
             })
-            .catch(() => {
-                if (!controller.signal.aborted) setRecipeData(null)
+            .catch(err => {
+                if (controller.signal.aborted || err?.name === 'AbortError') return
+                setRecipeData(null)
+                setRecipeError(err?.message || (isEn ? 'Could not load recipe details.' : 'No se pudo cargar el desglose de receta.'))
             })
             .finally(() => {
                 if (!controller.signal.aborted) setLoading(false)
             })
 
         return () => controller.abort()
-    }, [item, startDate, endDate])
+    }, [item, startDate, endDate, recipeRetryNonce, isEn])
+
+    const isSingleStoreScope = Boolean(storeId && storeId.trim() !== '' && storeId.toLowerCase() !== 'all')
 
     // Fetch tickets on demand
     useEffect(() => {
-        if (activeTab === 'tickets' && !tickets && item && storeId && startDate && endDate) {
-            const rangeCheck = validateDateRangeWithinMaxDays(startDate, endDate, FOOD_COST_MAX_RANGE_ALL_STORES_DAYS)
-            if (!rangeCheck.ok) {
-                setTicketsRangeBlocked(true)
-                setTickets([])
-                setLoadingTickets(false)
-                return
-            }
+        if (activeTab !== 'tickets' || tickets !== null || !item || !startDate || !endDate) return
+        if (!isSingleStoreScope || !storeId) return
 
-            const controller = new AbortController()
-            setTicketsRangeBlocked(false)
-            setLoadingTickets(true)
-            const params = new URLSearchParams()
-            params.append('storeId', storeId)
-            params.append('startDate', startDate)
-            params.append('endDate', endDate)
-            params.append('guid', item.guid)
-            params.append('name', item.name)
-            if (item.group_name) params.append('group_name', item.group_name)
-            if (item.quantity) params.append('quantity', String(item.quantity))
+        const singleStoreMaxCheck = validateDateRangeWithinMaxDays(
+            startDate,
+            endDate,
+            FOOD_COST_MAX_RANGE_SINGLE_STORE_DAYS
+        )
+        const apiCapCheck = validateDateRangeWithinMaxDays(
+            startDate,
+            endDate,
+            FOOD_COST_MAX_RANGE_ALL_STORES_DAYS
+        )
 
-            fetch(`/api/inventory/item-tickets?${params.toString()}`, { signal: controller.signal })
-                .then(async r => {
-                    if (!r.ok) return { tickets: [] }
-                    const text = await r.text()
-                    return text ? JSON.parse(text) : { tickets: [] }
-                })
-                .then(data => {
-                    if (controller.signal.aborted) return
-                    if (data?.tickets) setTickets(data.tickets)
-                    else setTickets([])
-                })
-                .catch(() => {
-                    if (!controller.signal.aborted) setTickets([])
-                })
-                .finally(() => {
-                    if (!controller.signal.aborted) setLoadingTickets(false)
-                })
-
-            return () => controller.abort()
+        if (!apiCapCheck.ok && !ticketsClampTo35d) {
+            setTicketsRangeBlocked(true)
+            setTicketsCanClampSingleStore(singleStoreMaxCheck.ok)
+            setTicketsError(null)
+            setLoadingTickets(false)
+            return
         }
-    }, [activeTab, item, storeId, startDate, endDate, tickets])
+
+        const effectiveStart =
+            !apiCapCheck.ok && ticketsClampTo35d
+                ? addDaysIso(endDate, -(FOOD_COST_MAX_RANGE_ALL_STORES_DAYS - 1))
+                : startDate
+
+        const controller = new AbortController()
+        setTicketsRangeBlocked(false)
+        setTicketsCanClampSingleStore(false)
+        setTicketsError(null)
+        setLoadingTickets(true)
+        const params = new URLSearchParams()
+        params.append('storeId', storeId)
+        params.append('startDate', effectiveStart)
+        params.append('endDate', endDate)
+        params.append('guid', item.guid)
+        params.append('name', item.name)
+        if (item.group_name) params.append('group_name', item.group_name)
+        if (item.quantity) params.append('quantity', String(safeNum(item.quantity, 0)))
+
+        fetch(`/api/inventory/item-tickets?${params.toString()}`, { signal: controller.signal })
+            .then(async r => {
+                const text = await r.text()
+                let parsed: any = null
+                try {
+                    parsed = text ? JSON.parse(text) : null
+                } catch {
+                    parsed = null
+                }
+                if (!r.ok) {
+                    throw new Error(parsed?.error || `HTTP ${r.status}`)
+                }
+                return parsed || { tickets: [] }
+            })
+            .then(data => {
+                if (controller.signal.aborted) return
+                if (Array.isArray(data?.tickets)) setTickets(data.tickets)
+                else setTickets([])
+            })
+            .catch(err => {
+                if (controller.signal.aborted || err?.name === 'AbortError') return
+                setTicketsError(
+                    err?.message || (isEn ? 'Error querying Toast tickets.' : 'Error al consultar tickets en Toast.')
+                )
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) setLoadingTickets(false)
+            })
+
+        return () => controller.abort()
+    }, [activeTab, item, storeId, isSingleStoreScope, startDate, endDate, tickets, ticketsClampTo35d, ticketsRetryNonce, isEn])
 
     if (!item) return null
 
@@ -215,35 +286,38 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
     const packagingBreakdown = recipeData?.breakdown.filter(ing => isPackagingIngredient(ing)) || []
 
     // Theoretical recipe reference (separate from historical PMIX period averages)
-    const recipeFoodCostSum = foodBreakdown.reduce((acc, ing) => acc + ing.cost, 0)
-    const recipePkgCostSum = packagingBreakdown.reduce((acc, ing) => acc + ing.cost, 0)
+    const recipeFoodCostSum = foodBreakdown.reduce((acc, ing) => acc + safeNum(ing.cost, 0), 0)
+    const recipePkgCostSum = packagingBreakdown.reduce((acc, ing) => acc + safeNum(ing.cost, 0), 0)
     const recipeTotalCogsPerUnit = recipeFoodCostSum + recipePkgCostSum
 
     // Historical PMIX period aggregates & per-unit breakdown (100% mutually consistent: Food + Packaging + Net Profit = Net Sales)
-    const pricePerUnit = item.unit_price
-    const discountPerUnit = item.quantity > 0 ? item.discounts / item.quantity : 0
-    const extrasPerUnit = item.total_modifier_cost
-    const netPerUnit = item.quantity > 0 ? item.net_sales / item.quantity : 0
+    const qtySafe = safeNum(item.quantity, 0)
+    const netSalesSafe = safeNum(item.net_sales, 0)
+    const discountsSafe = safeNum(item.discounts, 0)
+    const pricePerUnit = safeNum(item.unit_price, 0)
+    const discountPerUnit = qtySafe > 0 ? discountsSafe / qtySafe : 0
+    const extrasPerUnit = safeNum(item.total_modifier_cost, 0)
+    const netPerUnit = qtySafe > 0 ? netSalesSafe / qtySafe : 0
 
-    const histFoodTotal = Number(item.food_cost ?? item.total_cost ?? 0)
-    const histPkgTotal = Number(item.packaging_cost ?? 0)
+    const histFoodTotal = safeNum(item.food_cost ?? item.total_cost, 0)
+    const histPkgTotal = safeNum(item.packaging_cost, 0)
     const histTotalCogs = histFoodTotal + histPkgTotal
-    const totalProfit = item.net_sales - histTotalCogs
+    const totalProfit = netSalesSafe - histTotalCogs
 
-    const histFoodPerUnit = item.quantity > 0 ? histFoodTotal / item.quantity : item.unit_cost
-    const histPkgPerUnit = item.quantity > 0 ? histPkgTotal / item.quantity : 0
+    const histFoodPerUnit = qtySafe > 0 ? histFoodTotal / qtySafe : safeNum(item.unit_cost, 0)
+    const histPkgPerUnit = qtySafe > 0 ? histPkgTotal / qtySafe : 0
     const profitPerUnit = netPerUnit - histFoodPerUnit - histPkgPerUnit
 
-    // Percentages strictly on the same denominator (`item.net_sales`) so `costPercent + pkgPercent + profitMargin === 100%`
-    const costPercent = item.net_sales > 0 ? (histFoodTotal / item.net_sales) * 100 : item.food_cost_percent
-    const pkgPercent = item.net_sales > 0 ? (histPkgTotal / item.net_sales) * 100 : (item.packaging_cost_percent ?? 0)
-    const profitMargin = item.net_sales > 0 ? (totalProfit / item.net_sales) * 100 : 0
+    // Percentages strictly on the same denominator (`netSalesSafe`) so `costPercent + pkgPercent + profitMargin === 100%`
+    const costPercent = netSalesSafe > 0 ? (histFoodTotal / netSalesSafe) * 100 : safeNum(item.food_cost_percent, 0)
+    const pkgPercent = netSalesSafe > 0 ? (histPkgTotal / netSalesSafe) * 100 : safeNum(item.packaging_cost_percent, 0)
+    const profitMargin = netSalesSafe > 0 ? (totalProfit / netSalesSafe) * 100 : 0
     const fcStatus = getFoodCostStatus(costPercent)
 
     // Visual stacked bar widths strictly capped at 100% total
-    const barFoodWidth = Math.min(100, Math.max(0, costPercent))
-    const barPkgWidth = Math.min(Math.max(0, 100 - barFoodWidth), Math.max(0, pkgPercent))
-    const barProfitWidth = Math.max(0, Math.min(100 - barFoodWidth - barPkgWidth, profitMargin))
+    const barFoodWidth = Math.min(100, Math.max(0, Number.isFinite(costPercent) ? costPercent : 0))
+    const barPkgWidth = Math.min(Math.max(0, 100 - barFoodWidth), Math.max(0, Number.isFinite(pkgPercent) ? pkgPercent : 0))
+    const barProfitWidth = Math.max(0, Math.min(100 - barFoodWidth - barPkgWidth, Number.isFinite(profitMargin) ? profitMargin : 0))
 
     const hasRecipeVsPmixDiff = Boolean(
         recipeData?.has_recipe && Math.abs(recipeFoodCostSum - histFoodPerUnit) > 0.02
@@ -259,9 +333,10 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
 
     const handleOpenTicket = (orderId: string, checkId: string) => {
         if (!orderId || orderId === 'N/A' || orderId === item.guid || orderId.length < 20) {
-            alert(t('food_cost.modal_no_toast_order_id'))
+            setTicketNotice(t('food_cost.modal_no_toast_order_id'))
             return
         }
+        setTicketNotice(null)
         if (ticketDetailAbortRef.current) ticketDetailAbortRef.current.abort()
         const controller = new AbortController()
         ticketDetailAbortRef.current = controller
@@ -346,7 +421,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 {t('food_cost.modal_net_sales')}
                             </span>
                             <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 text-sm md:text-base block mt-0.5">
-                                ${item.net_sales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                {formatSignedUSD(netSalesSafe, { decimals: 2 })}
                             </span>
                         </div>
                         {/* Food Cost $ (+ Empaque $) */}
@@ -355,11 +430,11 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 {t('food_cost.modal_food_cost_label')}
                             </span>
                             <span className="font-mono font-black text-rose-700 dark:text-rose-400 text-sm md:text-base block mt-0.5">
-                                ${histFoodTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                {formatSignedUSD(histFoodTotal, { decimals: 2 })}
                             </span>
                             {histPkgTotal > 0 && (
                                 <span className="font-mono text-[10px] text-indigo-700 dark:text-indigo-400 block">
-                                    +${histPkgTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {t('food_cost.modal_pkg_short')}
+                                    +{formatSignedUSD(histPkgTotal, { decimals: 2 })} {t('food_cost.modal_pkg_short')}
                                 </span>
                             )}
                         </div>
@@ -369,7 +444,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 {t('food_cost.modal_net_profit_label')}
                             </span>
                             <span className={`font-mono font-black text-sm md:text-base block mt-0.5 ${totalProfit >= 0 ? 'text-sky-700 dark:text-sky-400' : 'text-rose-700 dark:text-rose-400'}`}>
-                                ${totalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                {formatSignedUSD(totalProfit, { decimals: 2 })}
                             </span>
                             <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 block">
                                 {t('food_cost.modal_post_cogs_sub')}
@@ -379,7 +454,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                         <div className={`rounded-xl p-2.5 border text-center ${fcCardColor}`}>
                             <span className="text-[9px] font-bold uppercase tracking-wider block opacity-90">Food Cost %</span>
                             <span className="font-mono font-black text-sm md:text-base block mt-0.5">
-                                {item.net_sales > 0 ? `${costPercent.toFixed(1)}%` : 'N/A'}
+                                {netSalesSafe > 0 ? `${costPercent.toFixed(1)}%` : 'N/A'}
                             </span>
                             {pkgPercent > 0 && (
                                 <span className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300 block">
@@ -409,7 +484,8 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                     : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-800 dark:hover:text-slate-200'
                             }`}
                         >
-                            <Receipt size={15} /> {t('food_cost.modal_tab_tickets')} ({tickets ? tickets.length : item.quantity})
+                            <Receipt size={15} /> {t('food_cost.modal_tab_tickets')}
+                            {tickets !== null ? ` (${tickets.length}${tickets.length === 250 ? '+' : ''})` : ''}
                         </button>
                     </div>
                 </div>
@@ -470,7 +546,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                         <span className="text-slate-600 dark:text-slate-400">
                                             {t('food_cost.modal_unit_net_profit')}:{' '}
                                             <strong className={profitPerUnit >= 0 ? 'text-slate-900 dark:text-white' : 'text-rose-600 dark:text-rose-400'}>
-                                                ${profitPerUnit.toFixed(2)}
+                                                {formatSignedUSD(profitPerUnit, { decimals: 2 })}
                                             </strong>{' '}
                                             ({profitMargin.toFixed(1)}%)
                                         </span>
@@ -528,6 +604,22 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
 
                                 {loading ? (
                                     <SurpriseLoader size="sm" message={t('food_cost.modal_loading_recipe')} />
+                                ) : recipeError ? (
+                                    <div className="py-5 px-4 text-center space-y-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800">
+                                        <div className="inline-flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-300">
+                                            <AlertTriangle size={14} className="shrink-0" />
+                                            <span>{recipeError}</span>
+                                        </div>
+                                        <div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setRecipeRetryNonce((n) => n + 1)}
+                                                className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                                            >
+                                                {t('tvf.retry_btn')}
+                                            </button>
+                                        </div>
+                                    </div>
                                 ) : recipeData?.has_recipe ? (
                                     <div className="space-y-4">
                                         {hasRecipeVsPmixDiff && (
@@ -617,7 +709,9 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                             {recipePkgCostSum > 0 && (
                                                 <div className="flex justify-between items-center text-xs text-slate-500 dark:text-slate-400">
                                                     <span>{t('food_cost.modal_recipe_pkg_unit')}</span>
-                                                    <span className="font-mono font-bold text-sky-600 dark:text-sky-400">+${recipePkgCostSum.toFixed(2)} (Total COGS: ${recipeTotalCogsPerUnit.toFixed(2)})</span>
+                                                    <span className="font-mono font-bold text-sky-600 dark:text-sky-400">
+                                                        +${recipePkgCostSum.toFixed(2)} ({isEn ? 'Total COGS' : 'Costo Total COGS'}: ${recipeTotalCogsPerUnit.toFixed(2)})
+                                                    </span>
                                                 </div>
                                             )}
                                         </div>
@@ -664,24 +758,79 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                 </div>
                             </div>
 
+                            {ticketNotice && (
+                                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-3.5 py-2.5">
+                                    <span className="flex items-center gap-2">
+                                        <AlertTriangle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                                        <span>{ticketNotice}</span>
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTicketNotice(null)}
+                                        className="p-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                                    >
+                                        <X size={13} />
+                                    </button>
+                                </div>
+                            )}
+
                             {/* Orders Table Container */}
                             <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
                                 <div className="grid grid-cols-4 gap-2 px-4 py-3 bg-slate-100/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 font-black text-[10px] tracking-wider uppercase text-slate-500">
                                     <div className="col-span-2">{t('food_cost.modal_ticket_col_date')}</div>
-                                    <div># Ticket Toast</div>
+                                    <div>{isEn ? 'Toast Ticket #' : '# Ticket Toast'}</div>
                                     <div className="text-right">{t('food_cost.modal_ticket_col_qty')}</div>
                                 </div>
 
                                 <div className="divide-y divide-slate-100 dark:divide-slate-700/60 max-h-[50vh] overflow-y-auto styled-scrollbar">
-                                    {loadingTickets ? (
+                                    {!isSingleStoreScope ? (
+                                        <div className="py-10 px-6 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                            {isEn
+                                                ? 'Select a specific store to inspect individual Toast tickets.'
+                                                : 'Selecciona una sucursal específica para consultar tickets individuales de Toast.'}
+                                        </div>
+                                    ) : loadingTickets ? (
                                         <SurpriseLoader
                                             size="sm"
                                             message={t('food_cost.modal_tickets_searching')}
                                             subMessage={t('food_cost.modal_tickets_connecting')}
                                         />
+                                    ) : ticketsError ? (
+                                        <div className="py-8 px-6 text-center space-y-2.5 bg-rose-50/70 dark:bg-rose-950/30">
+                                            <div className="text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center justify-center gap-2">
+                                                <AlertTriangle size={14} className="shrink-0" />
+                                                <span>{ticketsError}</span>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setTickets(null)
+                                                    setTicketsError(null)
+                                                    setTicketsRetryNonce((n) => n + 1)
+                                                }}
+                                                className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                                            >
+                                                {t('tvf.retry_btn')}
+                                            </button>
+                                        </div>
                                     ) : ticketsRangeBlocked ? (
-                                        <div className="py-10 px-6 text-center text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30">
-                                            {t('food_cost.tickets_range_limit')}
+                                        <div className="py-10 px-6 text-center space-y-3 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30">
+                                            <div>{t('food_cost.tickets_range_limit')}</div>
+                                            {ticketsCanClampSingleStore && endDate && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setTicketsClampTo35d(true)
+                                                        setTicketsRangeBlocked(false)
+                                                        setTickets(null)
+                                                    }}
+                                                    className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                                                >
+                                                    {isEn
+                                                        ? `Search last ${FOOD_COST_MAX_RANGE_ALL_STORES_DAYS} days (${formatIsoToUsDate(addDaysIso(endDate, -(FOOD_COST_MAX_RANGE_ALL_STORES_DAYS - 1)))} – ${formatIsoToUsDate(endDate)})`
+                                                        : `Consultar últimos ${FOOD_COST_MAX_RANGE_ALL_STORES_DAYS} días (${formatIsoToUsDate(addDaysIso(endDate, -(FOOD_COST_MAX_RANGE_ALL_STORES_DAYS - 1)))} – ${formatIsoToUsDate(endDate)})`}
+                                                </button>
+                                            )}
                                         </div>
                                     ) : !tickets || tickets.length === 0 ? (
                                         <div className="py-12 text-center text-xs font-medium text-slate-500">
@@ -693,9 +842,13 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                                 .filter(tk => {
                                                     if (!ticketSearch.trim()) return true
                                                     const query = ticketSearch.trim().toLowerCase().replace('#', '')
+                                                    const usDate = /^\d{4}-\d{2}-\d{2}$/.test(tk.date)
+                                                        ? formatIsoToUsDate(tk.date).toLowerCase()
+                                                        : ''
                                                     return (tk.checkId && tk.checkId.toLowerCase().includes(query)) ||
                                                         (tk.orderNumber && tk.orderNumber.toLowerCase().includes(query)) ||
                                                         (tk.date && tk.date.toLowerCase().includes(query)) ||
+                                                        (usDate && usDate.includes(query)) ||
                                                         (tk.orderId && tk.orderId.toLowerCase().includes(query))
                                                 })
                                                 .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
@@ -715,7 +868,7 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                                             key={i}
                                                             onClick={() => {
                                                                 if (hasOrderGuid) handleOpenTicket(tk.orderId!, cleanCheckId)
-                                                                else alert(t('food_cost.modal_no_toast_order_id'))
+                                                                else setTicketNotice(t('food_cost.modal_no_toast_order_id'))
                                                             }}
                                                             className="grid grid-cols-4 gap-2 px-4 py-3 text-xs hover:bg-slate-50 dark:hover:bg-slate-700/40 transition-colors items-center cursor-pointer group"
                                                         >
@@ -797,10 +950,10 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                     {/* Store Info & Metadata */}
                                     <div className="text-xs text-center border-b border-slate-200 dark:border-slate-800 pb-3">
                                         <div className="font-black text-sm uppercase tracking-wider mb-1 text-slate-900 dark:text-white">
-                                            TACOS GAVILAN — {orderDetailData.storeName || 'STORE'}
+                                            TACOS GAVILAN — {orderDetailData.storeName || (isEn ? 'STORE' : 'SUCURSAL')}
                                         </div>
                                         <div className="font-semibold text-slate-600 dark:text-slate-400">
-                                            {orderDetailData.data.diningOption?.name || 'To Go / Dine In'}
+                                            {orderDetailData.data.diningOption?.name || (isEn ? 'To Go / Dine In' : 'Para Llevar / Comedor')}
                                         </div>
                                         <div className="text-[11px] text-slate-500 font-mono mt-0.5">
                                             {new Date(orderDetailData.data.openedDate).toLocaleString('en-US', { timeZone: 'America/Los_Angeles' })}
@@ -810,13 +963,13 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                         </div>
                                     </div>
 
-                                    {/* Selections / Items List */}
+                                    {/* Selections / Items List (all non-voided checks) */}
                                     <div className="border-b-2 border-dashed border-slate-300 dark:border-slate-700 pb-3 space-y-2">
                                         <div className="flex justify-between font-bold text-[10px] text-slate-400 uppercase tracking-widest">
-                                            <span>ITEM</span>
+                                            <span>{isEn ? 'ITEM' : 'ARTÍCULO'}</span>
                                             <span>TOTAL</span>
                                         </div>
-                                        {orderDetailData.data.checks?.map((check: any, idx: number) => (
+                                        {(orderDetailData.data.checks || []).filter((c: any) => !c?.voided && !c?.deleted).map((check: any, idx: number) => (
                                             <div key={idx} className="space-y-2">
                                                 {check.selections?.filter((s: any) => !s.deleted && !s.voided).map((sel: any, i: number) => {
                                                     const qty = sel.quantity || 1
@@ -857,20 +1010,24 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                         ))}
                                     </div>
 
-                                    {/* Calculations Breakdown */}
+                                    {/* Calculations Breakdown (aggregated across ALL non-voided checks) */}
                                     <div className="text-right space-y-1 text-xs font-mono">
                                         {(() => {
-                                            const checks = orderDetailData.data.checks || []
-                                            const check = checks[0]
-                                            if (!check) return null
+                                            const activeChecks = (orderDetailData.data.checks || []).filter((c: any) => !c?.voided && !c?.deleted)
+                                            if (activeChecks.length === 0) return null
 
-                                            const subtotalBruto = check.selections?.filter((s: any) => !s.deleted && !s.voided).reduce((sum: number, sel: any) => {
-                                                const qty = sel.quantity || 1
-                                                const unitPrice = Number(sel.receiptLinePrice || (Number(sel.price) / qty) || 0)
-                                                return sum + (unitPrice * qty)
-                                            }, 0) || 0
+                                            const subtotalBruto = activeChecks.reduce((checkSum: number, chk: any) => {
+                                                const selSum = chk.selections?.filter((s: any) => !s.deleted && !s.voided).reduce((sum: number, sel: any) => {
+                                                    const qty = sel.quantity || 1
+                                                    const unitPrice = safeNum(sel.receiptLinePrice || (safeNum(sel.price) / qty))
+                                                    return sum + (unitPrice * qty)
+                                                }, 0) || 0
+                                                return checkSum + selSum
+                                            }, 0)
 
-                                            const subtotalNeto = Number(check.amount || 0)
+                                            const subtotalNeto = activeChecks.reduce((sum: number, chk: any) => sum + safeNum(chk.amount), 0)
+                                            const totalTax = activeChecks.reduce((sum: number, chk: any) => sum + safeNum(chk.taxAmount), 0)
+                                            const grandTotal = activeChecks.reduce((sum: number, chk: any) => sum + safeNum(chk.totalAmount), 0)
                                             const totalDiscounts = Math.max(0, subtotalBruto - subtotalNeto)
 
                                             return (
@@ -891,29 +1048,35 @@ export default function ProductDetailModal({ item, storeId, storeName, startDate
                                                     </div>
                                                     <div className="flex justify-between text-slate-500">
                                                         <span>{t('food_cost.modal_receipt_tax')}</span>
-                                                        <span>${Number(check.taxAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                                        <span>${totalTax.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                     </div>
                                                     <div className="flex justify-between font-bold text-base mt-2 text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-800 pt-2">
                                                         <span>TOTAL:</span>
-                                                        <span className="text-emerald-600 dark:text-emerald-400">${Number(check.totalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                                        <span className="text-emerald-600 dark:text-emerald-400">${grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                     </div>
                                                 </>
                                             )
                                         })()}
                                     </div>
 
-                                    {/* Payments Section */}
-                                    {orderDetailData.data.checks?.[0]?.payments?.length > 0 && (
-                                        <div className="text-xs pt-3 border-t-2 border-dashed border-slate-300 dark:border-slate-700 font-mono">
-                                            <div className="font-bold text-slate-400 mb-1.5 uppercase text-[10px]">{t('food_cost.modal_receipt_payments')}</div>
-                                            {orderDetailData.data.checks?.[0]?.payments.map((p: any, pIdx: number) => (
-                                                <div key={pIdx} className="flex justify-between text-slate-600 dark:text-slate-400 py-0.5">
-                                                    <span>{p.type || t('food_cost.modal_receipt_payment')} {p.originalPaymentStatus && p.originalPaymentStatus !== 'NONE' ? '(Original)' : ''} {p.refundStatus && p.refundStatus !== 'NONE' ? t('food_cost.modal_receipt_refunded') : ''}</span>
-                                                    <span className="font-bold text-slate-800 dark:text-slate-200">${Number(p.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
+                                    {/* Payments Section (aggregated across ALL non-voided checks) */}
+                                    {(() => {
+                                        const allPayments = (orderDetailData.data.checks || [])
+                                            .filter((c: any) => !c?.voided && !c?.deleted)
+                                            .flatMap((c: any) => Array.isArray(c.payments) ? c.payments : [])
+                                        if (allPayments.length === 0) return null
+                                        return (
+                                            <div className="text-xs pt-3 border-t-2 border-dashed border-slate-300 dark:border-slate-700 font-mono">
+                                                <div className="font-bold text-slate-400 mb-1.5 uppercase text-[10px]">{t('food_cost.modal_receipt_payments')}</div>
+                                                {allPayments.map((p: any, pIdx: number) => (
+                                                    <div key={pIdx} className="flex justify-between text-slate-600 dark:text-slate-400 py-0.5">
+                                                        <span>{p.type || t('food_cost.modal_receipt_payment')} {p.originalPaymentStatus && p.originalPaymentStatus !== 'NONE' ? '(Original)' : ''} {p.refundStatus && p.refundStatus !== 'NONE' ? t('food_cost.modal_receipt_refunded') : ''}</span>
+                                                        <span className="font-bold text-slate-800 dark:text-slate-200">${safeNum(p.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )
+                                    })()}
                                 </div>
                             )}
                         </div>

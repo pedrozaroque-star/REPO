@@ -17,7 +17,9 @@
  *   Props desde `app/admin/food-cost/teorico-vs-fisico/page.tsx` -> renderizado interactivo + `@media print`.
  *
  * @notes
- *   - [2026-12-02] Conectados `allDiffPctBodega`, `allEfficiencyPctBodega`, `allTheoCostBodegaUsd` y `allPhysicalCostBodegaUsd` en tarjetas móviles, tabla de sucursales y totales consolidados para que el modo Costo Bodega actualice tanto `$` como `%` y `Eficiencia %`.
+ *   - [2026-12-05] Auditoría profunda TVF (Stage 2):
+ *     * `ExecutiveDishesPanel` guarda `selectedFamilyKey` en lugar de una copia obsoleta del objeto (cero estado congelado al cambiar sucursal/fechas).
+ *     * `ExecutiveStoresRankingPanel`: totales `TOTAL CADENA` calculados estrictamente desde `storeRows` cuando se selecciona 1 tienda (cero mezcla 15-tiendas `$` con 1-tienda `%`), guardia `chainAllPhys > 1` en `chainEff`, eliminadas variables Bodega muertas, `fmtUsd`/`fmtSignedUsd`/`fmtSignedNum` con guardas `Number.isFinite` y umbral anti `+$0`/`-0 lb`, columna Food Cost muestra `Teór. % → Real %` + `Ventas (Receta) %` (y `Real %` visible en móvil aunque falte `ventasFoodCostPct`), etiqueta explícita `Asada` junto a `oz/taco`, `diffUnits: st.meatsDiffBags` en `meatStatus`, conteo visible de `negativeItemsCount` e indicador de tramo multi-día.
  *   - [2026-12-02] Vista móvil nativa en tarjetas (`md:hidden print:hidden`) para Sección 3 (Ranking de Sucursales)
  *     con total consolidado móvil respetando `accessScope` (`chain` / `zone` / `store`), más grid compacto 2 columnas en Sección 1 (Platillos).
  */
@@ -49,6 +51,11 @@ import {
 import { CALIBRATED_PROTEIN_SPECS } from '@/lib/inventory/scoop-weights'
 
 function fmtUsd(val: number, decimals = 0): string {
+  if (!Number.isFinite(val)) return decimals === 0 ? '$0' : `$${(0).toFixed(decimals)}`
+  const threshold = decimals === 0 ? 0.5 : Math.pow(10, -decimals) / 2
+  if (Math.abs(val) < threshold) {
+    return decimals === 0 ? '$0' : `$${(0).toFixed(decimals)}`
+  }
   const abs = Math.abs(val)
   const str = abs.toLocaleString('en-US', {
     minimumFractionDigits: decimals,
@@ -58,7 +65,11 @@ function fmtUsd(val: number, decimals = 0): string {
 }
 
 function fmtSignedUsd(val: number, decimals = 0): string {
-  if (Math.abs(val) < 0.005) return '$0'
+  if (!Number.isFinite(val)) return decimals === 0 ? '$0' : `$${(0).toFixed(decimals)}`
+  const threshold = decimals === 0 ? 0.5 : Math.pow(10, -decimals) / 2
+  if (Math.abs(val) < threshold) {
+    return decimals === 0 ? '$0' : `$${(0).toFixed(decimals)}`
+  }
   const abs = Math.abs(val).toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
@@ -67,7 +78,9 @@ function fmtSignedUsd(val: number, decimals = 0): string {
 }
 
 function fmtSignedNum(val: number, decimals = 1): string {
-  if (Math.abs(val) < 0.05) return '0'
+  if (!Number.isFinite(val)) return '0'
+  const threshold = decimals === 0 ? 0.5 : Math.pow(10, -decimals) / 2
+  if (Math.abs(val) < threshold) return '0'
   const abs = Math.abs(val).toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
@@ -147,7 +160,10 @@ export function ExecutiveDishesPanel({
   dishFamilies: ExecutiveDishFamilySummary[]
 }) {
   const { t } = useLanguage()
-  const [selectedFamily, setSelectedFamily] = useState<ExecutiveDishFamilySummary | null>(null)
+  const [selectedFamilyKey, setSelectedFamilyKey] = useState<ExecutiveDishFamilyKey | null>(null)
+  const selectedFamily = selectedFamilyKey
+    ? dishFamilies.find((f) => f.familyKey === selectedFamilyKey) ?? null
+    : null
 
   return (
     <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-3.5 sm:p-5 mb-5 sm:mb-6 print:shadow-none print:border-slate-300">
@@ -165,12 +181,12 @@ export function ExecutiveDishesPanel({
 
       <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
         {dishFamilies.map((fam) => {
-          const isSelected = selectedFamily?.familyKey === fam.familyKey
+          const isSelected = selectedFamilyKey === fam.familyKey
           return (
             <button
               key={fam.familyKey}
               type="button"
-              onClick={() => setSelectedFamily(isSelected ? null : fam)}
+              onClick={() => setSelectedFamilyKey(isSelected ? null : fam.familyKey)}
               className={`text-left rounded-xl p-2.5 sm:p-3.5 border transition-all min-w-0 cursor-pointer ${
                 isSelected
                   ? 'bg-red-50/70 dark:bg-red-950/25 border-red-400 ring-2 ring-red-500/20'
@@ -216,7 +232,7 @@ export function ExecutiveDishesPanel({
             </h3>
             <button
               type="button"
-              onClick={() => setSelectedFamily(null)}
+              onClick={() => setSelectedFamilyKey(null)}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -257,82 +273,105 @@ export function ExecutiveDishesPanel({
   )
 }
 
+type ExtendedStoreComparisonRow = ExecutiveStoreComparisonRow & {
+  spanDaysPrimary?: number | null
+  spanDays?: number | null
+}
+
 export function ExecutiveStoresRankingPanel({
   storeRows,
   chainVentasFoodCostPct,
   chainTheoPctOfSales,
   chainPhysicalPctOfSales,
+  windowDays,
   selectedStoreId,
   onSelectStore,
   statusThresholds = TVF_STATUS_THRESHOLDS,
   accessScope = 'chain',
 }: {
-  storeRows: ExecutiveStoreComparisonRow[]
+  storeRows: ExtendedStoreComparisonRow[]
   chainVentasFoodCostPct?: number | null
   chainTheoPctOfSales?: number
   chainPhysicalPctOfSales?: number
+  windowDays?: number
   selectedStoreId: string
   onSelectStore: (storeId: string) => void
   statusThresholds?: TvfStatusThresholds
   accessScope?: 'chain' | 'zone' | 'store'
 }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
+  const isEn = language === 'en'
 
   const sortedStores = [...storeRows].sort((a, b) => {
-    const aMeas = a.allMeasuredItemsCount > 0 ? 1 : 0
-    const bMeas = b.allMeasuredItemsCount > 0 ? 1 : 0
-    if (aMeas !== bMeas) return bMeas - aMeas
+    const aTier = a.allMeasuredItemsCount > 0 ? 2 : (a.negativeItemsCount ?? 0) > 0 ? 1 : 0
+    const bTier = b.allMeasuredItemsCount > 0 ? 2 : (b.negativeItemsCount ?? 0) > 0 ? 1 : 0
+    if (aTier !== bTier) return bTier - aTier
     return b.allDiffCostStoreUsd - a.allDiffCostStoreUsd
   })
 
   const chainTotals = storeRows.reduce(
     (acc, r) => {
-      acc.sales += r.netSalesUsd
-      acc.orders += r.orderCount
-      acc.tacos += r.tacosSold
-      acc.burritos += r.burritosSold
-      acc.tortas += r.tortasSold
-      acc.meatsTheoBags += r.meatsTheoBags
-      acc.meatsPhysBags += r.meatsPhysicalBags
-      acc.meatsTheoLbs += r.meatsTheoRawLbs
-      acc.meatsPhysLbs += r.meatsPhysicalRawLbs
-      acc.meatsDiffStore += r.meatsDiffCostStoreUsd
-      acc.meatsDiffBodega += r.meatsDiffCostBodegaUsd
-      acc.meatsEquivTacos += r.meatsEquivTacosDiff
-      acc.allTheoStore += r.allTheoCostStoreUsd
-      acc.allPhysStore += r.allPhysicalCostStoreUsd
-      acc.allTheoBodega += r.allTheoCostBodegaUsd
-      acc.allPhysBodega += r.allPhysicalCostBodegaUsd
-      acc.allDiffStore += r.allDiffCostStoreUsd
-      acc.allDiffBodega += r.allDiffCostBodegaUsd
+      acc.sales += Number.isFinite(r.netSalesUsd) ? r.netSalesUsd : 0
+      acc.orders += Number.isFinite(r.orderCount) ? r.orderCount : 0
+      acc.meatsTheoBags += Number.isFinite(r.meatsTheoBags) ? r.meatsTheoBags : 0
+      acc.meatsPhysBags += Number.isFinite(r.meatsPhysicalBags) ? r.meatsPhysicalBags : 0
+      acc.meatsTheoLbs += Number.isFinite(r.meatsTheoRawLbs) ? r.meatsTheoRawLbs : 0
+      acc.meatsPhysLbs += Number.isFinite(r.meatsPhysicalRawLbs) ? r.meatsPhysicalRawLbs : 0
+      acc.meatsDiffStore += Number.isFinite(r.meatsDiffCostStoreUsd) ? r.meatsDiffCostStoreUsd : 0
+      acc.allTheoStore += Number.isFinite(r.allTheoCostStoreUsd) ? r.allTheoCostStoreUsd : 0
+      acc.allPhysStore += Number.isFinite(r.allPhysicalCostStoreUsd) ? r.allPhysicalCostStoreUsd : 0
+      acc.allDiffStore += Number.isFinite(r.allDiffCostStoreUsd) ? r.allDiffCostStoreUsd : 0
+      acc.negativeItems += r.negativeItemsCount ?? 0
+      if (r.ventasFoodCostPct !== null && r.ventasFoodCostPct !== undefined && Number.isFinite(r.ventasFoodCostPct)) {
+        const impliedSales =
+          r.ventasFoodCostPct > 0 && Number.isFinite(r.ventasFoodCostUsd) && r.ventasFoodCostUsd > 0
+            ? r.ventasFoodCostUsd / (r.ventasFoodCostPct / 100)
+            : Number.isFinite(r.netSalesUsd)
+              ? r.netSalesUsd
+              : 0
+        if (impliedSales > 0) {
+          acc.ventasFcUsd += Number.isFinite(r.ventasFoodCostUsd) ? r.ventasFoodCostUsd : 0
+          acc.ventasFcSales += impliedSales
+        }
+      }
+      if (r.allMeasuredItemsCount > 0 && Number.isFinite(r.matchedSpanSalesUsd) && r.matchedSpanSalesUsd > 0) {
+        acc.matchedSpanSales += r.matchedSpanSalesUsd
+        if (r.theoPctOfSales !== null && Number.isFinite(r.theoPctOfSales)) {
+          acc.weightedTheoPctNum += r.theoPctOfSales * r.matchedSpanSalesUsd
+          acc.weightedTheoSales += r.matchedSpanSalesUsd
+        }
+        if (r.physicalPctOfSales !== null && Number.isFinite(r.physicalPctOfSales)) {
+          acc.weightedPhysPctNum += r.physicalPctOfSales * r.matchedSpanSalesUsd
+          acc.weightedPhysSales += r.matchedSpanSalesUsd
+        }
+      }
       return acc
     },
     {
       sales: 0,
       orders: 0,
-      tacos: 0,
-      burritos: 0,
-      tortas: 0,
       meatsTheoBags: 0,
       meatsPhysBags: 0,
       meatsTheoLbs: 0,
       meatsPhysLbs: 0,
       meatsDiffStore: 0,
-      meatsDiffBodega: 0,
-      meatsEquivTacos: 0,
       allTheoStore: 0,
       allPhysStore: 0,
-      allTheoBodega: 0,
-      allPhysBodega: 0,
       allDiffStore: 0,
-      allDiffBodega: 0,
+      negativeItems: 0,
+      ventasFcUsd: 0,
+      ventasFcSales: 0,
+      matchedSpanSales: 0,
+      weightedTheoPctNum: 0,
+      weightedTheoSales: 0,
+      weightedPhysPctNum: 0,
+      weightedPhysSales: 0,
     }
   )
 
   const chainMeatsDiffLbs = chainTotals.meatsPhysLbs - chainTotals.meatsTheoLbs
   const chainMeatsDiffPctNum =
-    chainTotals.meatsTheoLbs > 0.5 ? ((chainMeatsDiffLbs / chainTotals.meatsTheoLbs) * 100) : null
-  const chainMeatsDiffPct = chainMeatsDiffPctNum !== null ? chainMeatsDiffPctNum.toFixed(1) : '0.0'
+    chainTotals.meatsTheoLbs > 0.5 ? (chainMeatsDiffLbs / chainTotals.meatsTheoLbs) * 100 : null
   const chainAllTheo = chainTotals.allTheoStore
   const chainAllPhys = chainTotals.allPhysStore
   const chainAllDiffPctNum =
@@ -346,24 +385,64 @@ export function ExecutiveStoresRankingPanel({
     statusThresholds
   )
   const chainEff =
-    chainAllPhys > 0 ? ((chainAllTheo / chainAllPhys) * 100).toFixed(1) : null
+    chainAllPhys > 1 ? ((chainAllTheo / chainAllPhys) * 100).toFixed(1) : null
   const isSingleStoreView = storeRows.length === 1 || accessScope === 'store'
   const isZoneView = !isSingleStoreView && accessScope === 'zone'
   const chainMeatsCostDiff = chainTotals.meatsDiffStore
   const chainAllCostDiff = chainTotals.allDiffStore
-  const chainMatchedSpanSales = storeRows.reduce((a, r) => a + (r.matchedSpanSalesUsd || 0), 0)
+
+  // Strictly compute chain footer % from `storeRows` when multi-store rows are rendered while a single store is selected
+  const usePassedChainKpis = selectedStoreId.toLowerCase() === 'all' || isSingleStoreView
+  const computedChainVentasFcPct =
+    chainTotals.ventasFcSales > 0 ? (chainTotals.ventasFcUsd / chainTotals.ventasFcSales) * 100 : null
+  const displayChainVentasFcPct =
+    usePassedChainKpis && chainVentasFoodCostPct !== null && chainVentasFoodCostPct !== undefined && Number.isFinite(chainVentasFoodCostPct)
+      ? chainVentasFoodCostPct
+      : computedChainVentasFcPct
+
+  const computedChainTheoPct =
+    chainTotals.weightedTheoSales > 0
+      ? chainTotals.weightedTheoPctNum / chainTotals.weightedTheoSales
+      : chainTotals.matchedSpanSales > 0
+        ? (chainAllTheo / chainTotals.matchedSpanSales) * 100
+        : null
   const displayChainTheoPct =
-    chainTheoPctOfSales !== undefined
+    usePassedChainKpis && chainTheoPctOfSales !== undefined && Number.isFinite(chainTheoPctOfSales) && chainTheoPctOfSales > 0
       ? chainTheoPctOfSales
-      : chainMatchedSpanSales > 0
-        ? (chainAllTheo / chainMatchedSpanSales) * 100
+      : computedChainTheoPct
+
+  const computedChainPhysPct =
+    chainTotals.weightedPhysSales > 0
+      ? chainTotals.weightedPhysPctNum / chainTotals.weightedPhysSales
+      : chainTotals.matchedSpanSales > 0
+        ? (chainAllPhys / chainTotals.matchedSpanSales) * 100
         : null
   const displayChainPhysPct =
-    chainPhysicalPctOfSales !== undefined
+    usePassedChainKpis && chainPhysicalPctOfSales !== undefined && Number.isFinite(chainPhysicalPctOfSales) && chainPhysicalPctOfSales > 0
       ? chainPhysicalPctOfSales
-      : chainMatchedSpanSales > 0
-        ? (chainAllPhys / chainMatchedSpanSales) * 100
-        : null
+      : computedChainPhysPct
+
+  const getStoreSpanNote = (st: ExtendedStoreComparisonRow): string | null => {
+    const rawSpan = st.spanDaysPrimary ?? st.spanDays
+    const explicitSpan =
+      typeof rawSpan === 'number' && Number.isFinite(rawSpan) && rawSpan > 0 ? rawSpan : null
+    if (explicitSpan !== null && windowDays && explicitSpan !== windowDays) {
+      return `${explicitSpan}${t('tvf.days_span_short')}`
+    }
+    if (
+      st.allMeasuredItemsCount > 0 &&
+      st.matchedSpanSalesUsd > 0 &&
+      st.netSalesUsd > 0 &&
+      Math.abs(st.matchedSpanSalesUsd - st.netSalesUsd) / st.netSalesUsd > 0.15
+    ) {
+      const approxDays = Math.max(1, Math.round((st.matchedSpanSalesUsd / st.netSalesUsd) * (windowDays || 1)))
+      if (windowDays && approxDays !== windowDays) {
+        return `~${approxDays}${t('tvf.days_span_short')}`
+      }
+      return isEn ? 'span≠window' : 'tramo≠filtro'
+    }
+    return null
+  }
 
   const renderStoreColor = (st: VarianceHealthStatus) =>
     st === 'critical'
@@ -401,15 +480,28 @@ export function ExecutiveStoresRankingPanel({
           const stAllEffPct = st.allEfficiencyPct
           const stStatus = st.status
           const meatStatus = evaluateTvfStatusByPct(
-            { hasMeasuredSpan: st.meatsMeasuredCount > 0, diffPct: st.meatsDiffPct },
+            {
+              hasMeasuredSpan: st.meatsMeasuredCount > 0,
+              diffPct: st.meatsDiffPct,
+              diffUnits: st.meatsDiffBags,
+              diffCostStoreUsd: st.meatsDiffCostStoreUsd,
+            },
             statusThresholds
           )
-          const stRealFcPct =
-            st.physicalPctOfSales !== undefined
-              ? st.physicalPctOfSales
-              : st.netSalesUsd > 0 && st.allMeasuredItemsCount > 0
-                ? (st.allPhysicalCostStoreUsd / st.netSalesUsd) * 100
+          const stTheoFcPct =
+            st.theoPctOfSales !== undefined && st.theoPctOfSales !== null && Number.isFinite(st.theoPctOfSales)
+              ? st.theoPctOfSales
+              : st.matchedSpanSalesUsd > 0 && st.allMeasuredItemsCount > 0
+                ? (st.allTheoCostStoreUsd / st.matchedSpanSalesUsd) * 100
                 : null
+          const stRealFcPct =
+            st.physicalPctOfSales !== undefined && st.physicalPctOfSales !== null && Number.isFinite(st.physicalPctOfSales)
+              ? st.physicalPctOfSales
+              : st.matchedSpanSalesUsd > 0 && st.allMeasuredItemsCount > 0
+                ? (st.allPhysicalCostStoreUsd / st.matchedSpanSalesUsd) * 100
+                : null
+          const spanNote = getStoreSpanNote(st)
+          const negCount = st.negativeItemsCount ?? 0
 
           return (
             <div
@@ -427,20 +519,42 @@ export function ExecutiveStoresRankingPanel({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 font-bold text-sm text-slate-900 dark:text-white">
+                  <div className="flex items-center gap-1.5 flex-wrap font-bold text-sm text-slate-900 dark:text-white">
                     <span className="truncate">{st.storeName}</span>
+                    {spanNote && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                        {spanNote}
+                      </span>
+                    )}
+                    {negCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                        {negCount} {isEn ? 'neg.' : 'cons. neg.'}
+                      </span>
+                    )}
                     {!isSingleStoreView && <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
                   </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                     <strong className="text-slate-800 dark:text-slate-200">{fmtUsd(st.netSalesUsd, 0)}</strong>
-                    {st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined && stRealFcPct !== null && (
-                      <>
-                        {' · '}
-                        {t('tvf.st_fc_ventas_short')} {st.ventasFoodCostPct.toFixed(1)}% →{' '}
-                        <strong className={renderStoreColor(stStatus)}>
-                          {t('tvf.st_fc_real_short')} {stRealFcPct.toFixed(1)}%
-                        </strong>
-                      </>
+                    {(stTheoFcPct !== null || stRealFcPct !== null) && (
+                      <span>
+                        ·{' '}
+                        {stTheoFcPct !== null && (
+                          <>
+                            {t('tvf.st_fc_theo_short')} {stTheoFcPct.toFixed(1)}%
+                            {stRealFcPct !== null ? ' → ' : ''}
+                          </>
+                        )}
+                        {stRealFcPct !== null && (
+                          <strong className={renderStoreColor(stStatus)}>
+                            {t('tvf.st_fc_real_short')} {stRealFcPct.toFixed(1)}%
+                          </strong>
+                        )}
+                      </span>
+                    )}
+                    {st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined && Number.isFinite(st.ventasFoodCostPct) && (
+                      <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                        ({t('tvf.st_fc_ventas_short')}: {st.ventasFoodCostPct.toFixed(1)}%)
+                      </span>
                     )}
                   </div>
                 </div>
@@ -459,7 +573,7 @@ export function ExecutiveStoresRankingPanel({
                       <span className={`text-sm font-black ${renderStoreColor(stStatus)}`}>
                         {fmtSignedUsd(allCostDiff, 0)}
                       </span>
-                      {stAllEffPct !== null && (
+                      {stAllEffPct !== null && Number.isFinite(stAllEffPct) && (
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
                           {stAllEffPct.toFixed(1)}%
                         </span>
@@ -476,12 +590,19 @@ export function ExecutiveStoresRankingPanel({
                   </div>
                   {st.meatsMeasuredCount > 0 ? (
                     <div className="mt-0.5">
-                      <span className={`text-sm font-black ${renderStoreColor(meatStatus)}`}>
-                        {fmtSignedUsd(meatCostDiff, 0)}
-                      </span>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-1">
-                        ({fmtSignedNum(st.meatsDiffRawLbs, 0)} {t('tvf.lbs_short')})
-                      </span>
+                      <div>
+                        <span className={`text-sm font-black ${renderStoreColor(meatStatus)}`}>
+                          {fmtSignedUsd(meatCostDiff, 0)}
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-1">
+                          ({fmtSignedNum(st.meatsDiffRawLbs, 0)} {t('tvf.lbs_short')})
+                        </span>
+                      </div>
+                      {st.asadaRealOzPerTaco !== null && Number.isFinite(st.asadaRealOzPerTaco) && (
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Asada: {st.asadaRealOzPerTaco.toFixed(2)} {t('tvf.oz_per_taco_short')}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="text-xs text-slate-400 mt-0.5">—</div>
@@ -504,6 +625,26 @@ export function ExecutiveStoresRankingPanel({
             </span>
             <span className="text-xs font-black text-slate-900 dark:text-white">{fmtUsd(chainTotals.sales, 0)}</span>
           </div>
+          {(displayChainTheoPct !== null || displayChainPhysPct !== null) && (
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              {displayChainTheoPct !== null && (
+                <span>
+                  {t('tvf.st_fc_theo_short')} <strong className="text-slate-700 dark:text-slate-200">{displayChainTheoPct.toFixed(1)}%</strong>
+                  {displayChainPhysPct !== null ? ' → ' : ''}
+                </span>
+              )}
+              {displayChainPhysPct !== null && (
+                <strong className={renderStoreColor(chainAllStatus)}>
+                  {t('tvf.st_fc_real_short')} {displayChainPhysPct.toFixed(1)}%
+                </strong>
+              )}
+              {displayChainVentasFcPct !== null && (
+                <span className="ml-1.5 text-[10px] text-slate-400 dark:text-slate-500">
+                  ({t('tvf.st_fc_ventas_short')}: {displayChainVentasFcPct.toFixed(1)}%)
+                </span>
+              )}
+            </div>
+          )}
           <div className="mt-1.5 flex items-center justify-between text-xs">
             <span className="text-slate-600 dark:text-slate-300">
               {t('tvf.st_col_leak_total')}:{' '}
@@ -538,15 +679,28 @@ export function ExecutiveStoresRankingPanel({
               const stAllEffPct = st.allEfficiencyPct
               const stStatus = st.status
               const meatStatus = evaluateTvfStatusByPct(
-                { hasMeasuredSpan: st.meatsMeasuredCount > 0, diffPct: st.meatsDiffPct },
+                {
+                  hasMeasuredSpan: st.meatsMeasuredCount > 0,
+                  diffPct: st.meatsDiffPct,
+                  diffUnits: st.meatsDiffBags,
+                  diffCostStoreUsd: st.meatsDiffCostStoreUsd,
+                },
                 statusThresholds
               )
-              const stRealFcPct =
-                st.physicalPctOfSales !== undefined
-                  ? st.physicalPctOfSales
-                  : st.netSalesUsd > 0 && st.allMeasuredItemsCount > 0
-                    ? (st.allPhysicalCostStoreUsd / st.netSalesUsd) * 100
+              const stTheoFcPct =
+                st.theoPctOfSales !== undefined && st.theoPctOfSales !== null && Number.isFinite(st.theoPctOfSales)
+                  ? st.theoPctOfSales
+                  : st.matchedSpanSalesUsd > 0 && st.allMeasuredItemsCount > 0
+                    ? (st.allTheoCostStoreUsd / st.matchedSpanSalesUsd) * 100
                     : null
+              const stRealFcPct =
+                st.physicalPctOfSales !== undefined && st.physicalPctOfSales !== null && Number.isFinite(st.physicalPctOfSales)
+                  ? st.physicalPctOfSales
+                  : st.matchedSpanSalesUsd > 0 && st.allMeasuredItemsCount > 0
+                    ? (st.allPhysicalCostStoreUsd / st.matchedSpanSalesUsd) * 100
+                    : null
+              const spanNote = getStoreSpanNote(st)
+              const negCount = st.negativeItemsCount ?? 0
 
               return (
                 <tr
@@ -564,26 +718,38 @@ export function ExecutiveStoresRankingPanel({
                   <td className="py-3.5 px-4 whitespace-nowrap">
                     <div className="flex items-center gap-1.5 font-bold text-sm text-slate-900 dark:text-white">
                       <span>{st.storeName}</span>
+                      {spanNote && (
+                        <span
+                          title={
+                            st.matchedSpanSalesUsd > 0
+                              ? `${isEn ? 'Audited span sales base' : 'Base ventas tramo medido'}: ${fmtUsd(st.matchedSpanSalesUsd, 0)}`
+                              : undefined
+                          }
+                          className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                        >
+                          {spanNote}
+                        </span>
+                      )}
                       {!isSingleStoreView && (
                         <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 print:hidden" />
                       )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                      {fmtUsd(st.netSalesUsd, 0)} · {st.orderCount.toLocaleString('en-US')} {t('tvf.orders_count_fmt')}
+                      {fmtUsd(st.netSalesUsd, 0)} · {(Number.isFinite(st.orderCount) ? st.orderCount : 0).toLocaleString('en-US')} {t('tvf.orders_count_fmt')}
                     </div>
                   </td>
 
-                  {/* 2. Food Cost: Ventas → Real */}
+                  {/* 2. Food Cost: Teórico → Real (+ Ventas Receta) */}
                   <td className="py-3.5 px-4 whitespace-nowrap tabular-nums">
-                    {stRealFcPct !== null || (st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined) ? (
-                      <div className="space-y-1 max-w-[210px]">
+                    {stRealFcPct !== null || stTheoFcPct !== null || (st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined) ? (
+                      <div className="space-y-1 max-w-[230px]">
                         <div className="flex items-baseline gap-1.5 text-xs">
-                          {st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined && (
+                          {stTheoFcPct !== null && (
                             <span className="text-slate-500 dark:text-slate-400">
-                              {t('tvf.st_fc_ventas_short')} <strong className="text-slate-700 dark:text-slate-300">{st.ventasFoodCostPct.toFixed(1)}%</strong>
+                              {t('tvf.st_fc_theo_short')} <strong className="text-slate-700 dark:text-slate-300">{stTheoFcPct.toFixed(1)}%</strong>
                             </span>
                           )}
-                          {st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined && stRealFcPct !== null && (
+                          {stTheoFcPct !== null && stRealFcPct !== null && (
                             <span className="text-slate-400">→</span>
                           )}
                           {stRealFcPct !== null && (
@@ -592,7 +758,7 @@ export function ExecutiveStoresRankingPanel({
                             </span>
                           )}
                         </div>
-                        {stRealFcPct !== null && (
+                        {stRealFcPct !== null && stRealFcPct > 0 && (
                           <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                             <div
                               className={`h-full rounded-full ${
@@ -602,8 +768,13 @@ export function ExecutiveStoresRankingPanel({
                                     ? 'bg-amber-500'
                                     : 'bg-slate-400 dark:bg-slate-500'
                               }`}
-                              style={{ width: `${Math.min(100, Math.max(8, (stRealFcPct / 50) * 100))}%` }}
+                              style={{ width: `${Math.min(100, Math.max(4, (stRealFcPct / 50) * 100))}%` }}
                             />
+                          </div>
+                        )}
+                        {st.ventasFoodCostPct !== null && st.ventasFoodCostPct !== undefined && Number.isFinite(st.ventasFoodCostPct) && (
+                          <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                            {t('tvf.st_fc_ventas_short')}: {st.ventasFoodCostPct.toFixed(1)}%
                           </div>
                         )}
                       </div>
@@ -620,7 +791,7 @@ export function ExecutiveStoresRankingPanel({
                           {fmtSignedUsd(allCostDiff, 0)}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {t('tvf.st_col_efficiency')}: {stAllEffPct !== null ? `${stAllEffPct.toFixed(1)}%` : '—'}
+                          {t('tvf.st_col_efficiency')}: {stAllEffPct !== null && Number.isFinite(stAllEffPct) ? `${stAllEffPct.toFixed(1)}%` : '—'}
                         </div>
                       </>
                     ) : (
@@ -639,8 +810,10 @@ export function ExecutiveStoresRankingPanel({
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {Math.round(st.meatsTheoRawLbs).toLocaleString('en-US')} → {Math.round(st.meatsPhysicalRawLbs).toLocaleString('en-US')} {t('tvf.lbs_short')}
-                          {st.asadaRealOzPerTaco !== null && (
+                          {Math.round(Number.isFinite(st.meatsTheoRawLbs) ? st.meatsTheoRawLbs : 0).toLocaleString('en-US')} →{' '}
+                          {Math.round(Number.isFinite(st.meatsPhysicalRawLbs) ? st.meatsPhysicalRawLbs : 0).toLocaleString('en-US')}{' '}
+                          {t('tvf.lbs_short')}
+                          {st.asadaRealOzPerTaco !== null && Number.isFinite(st.asadaRealOzPerTaco) && (
                             <>
                               {' · '}
                               <span
@@ -651,7 +824,7 @@ export function ExecutiveStoresRankingPanel({
                                     : ''
                                 }
                               >
-                                {st.asadaRealOzPerTaco.toFixed(2)} {t('tvf.oz_per_taco_short')}
+                                Asada {st.asadaRealOzPerTaco.toFixed(2)} {t('tvf.oz_per_taco_short')}
                               </span>
                             </>
                           )}
@@ -664,7 +837,14 @@ export function ExecutiveStoresRankingPanel({
 
                   {/* 5. Estado */}
                   <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                    <StatusPill status={stStatus} />
+                    <div className="flex justify-end">
+                      <StatusPill status={stStatus} />
+                    </div>
+                    {negCount > 0 && (
+                      <div className="text-[10px] font-semibold text-purple-700 dark:text-purple-300 mt-0.5">
+                        {negCount} {isEn ? 'neg. usage item(s)' : 'insumo(s) cons. neg.'}
+                      </div>
+                    )}
                   </td>
                 </tr>
               )
@@ -685,15 +865,23 @@ export function ExecutiveStoresRankingPanel({
                 </div>
               </td>
               <td className="py-3.5 px-4">
-                {chainVentasFoodCostPct !== null && chainVentasFoodCostPct !== undefined && (
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {t('tvf.st_fc_ventas_short')} <strong className="text-slate-800 dark:text-slate-200">{chainVentasFoodCostPct.toFixed(1)}%</strong> →{' '}
-                  </span>
-                )}
-                {displayChainPhysPct !== null && (
-                  <span className={`font-black ${renderStoreColor(chainAllStatus)}`}>
-                    {t('tvf.st_fc_real_short')} {displayChainPhysPct.toFixed(1)}%
-                  </span>
+                <div>
+                  {displayChainTheoPct !== null && (
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {t('tvf.st_fc_theo_short')} <strong className="text-slate-800 dark:text-slate-200">{displayChainTheoPct.toFixed(1)}%</strong>
+                      {displayChainPhysPct !== null ? ' → ' : ''}
+                    </span>
+                  )}
+                  {displayChainPhysPct !== null && (
+                    <span className={`font-black ${renderStoreColor(chainAllStatus)}`}>
+                      {t('tvf.st_fc_real_short')} {displayChainPhysPct.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+                {displayChainVentasFcPct !== null && (
+                  <div className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-0.5">
+                    {t('tvf.st_fc_ventas_short')}: {displayChainVentasFcPct.toFixed(1)}%
+                  </div>
                 )}
               </td>
               <td className="py-3.5 px-4 text-right">
@@ -718,7 +906,14 @@ export function ExecutiveStoresRankingPanel({
                 </div>
               </td>
               <td className="py-3.5 px-4 text-right">
-                <StatusPill status={chainAllStatus} />
+                <div className="flex justify-end">
+                  <StatusPill status={chainAllStatus} />
+                </div>
+                {chainTotals.negativeItems > 0 && (
+                  <div className="text-[10px] font-semibold text-purple-700 dark:text-purple-300 mt-0.5">
+                    {chainTotals.negativeItems} {isEn ? 'neg. usage' : 'cons. neg.'}
+                  </div>
+                )}
               </td>
             </tr>
           </tfoot>

@@ -293,6 +293,7 @@ export interface MeatRecipeIngredient {
   inventory_item_id: string
   quantity: number
   unit: string
+  type?: string
 }
 
 export interface ProteinAllocation {
@@ -310,7 +311,7 @@ const toOz = (quantity: number, unit: string) => {
 const round4 = (val: number) => (Number.isFinite(val) ? Math.round(val * 10000) / 10000 : 0)
 
 export const MEAT_COOKING_YIELDS: Record<keyof typeof ACTIVE_PROTEIN_IDS, number> = {
-  asada: CALIBRATED_PROTEIN_SPECS.asada.yieldPct / 100,       // 51.88% rendimiento real pesado bolsa-a-cocido
+  asada: CALIBRATED_PROTEIN_SPECS.asada.yieldPct / 100,       // 50.5% rendimiento operacional calibrado bolsa-a-cocido (5 lb 0.8 oz = 80.8 oz)
   pastor: CALIBRATED_PROTEIN_SPECS.pastor.yieldPct / 100,     // 60.0% rendimiento real pesado bolsa-a-cocido
   pollo: CALIBRATED_PROTEIN_SPECS.pollo.yieldPct / 100,       // 66.25% rendimiento real pesado bolsa-a-cocido
   cabeza: CALIBRATED_PROTEIN_SPECS.cabeza.yieldPct / 100,     // 100.0% pre-cocida al vapor (bolsa 2.5 lb)
@@ -368,6 +369,27 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
     }
   }
 
+  // Fallback para platillos cárnicos cuyo GUID local/Delivery no existe en `public.recipes` ni en `toast_menu_items`
+  // (ej. "Burrito Asada - Delivery", "Super Burrito Pollo", "Taco Pastor"): evita caer silenciosamente a 0 lbs.
+  if (baseTotalOz <= 0) {
+    const openIdxFallback = text.indexOf('(')
+    const rawBaseFallback = (openIdxFallback >= 0 ? text.slice(0, openIdxFallback) : text).trim()
+    const matchedBaseProt = (Object.entries(strictProteinTerms) as Array<[ActiveProteinKey, string[]]>)
+      .find(([, terms]) => terms.some((term) => hasTermWithLetterBoundary(rawBaseFallback, term)))?.[0]
+    if (matchedBaseProt) {
+      const spec = CALIBRATED_PROTEIN_SPECS[matchedBaseProt]
+      if (/^(?:asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche)$/.test(rawBaseFallback)) {
+        baseTotalOz = 16
+      } else if (/\b(?:tacos?|sopes?|mulitas?)\b/.test(rawBaseFallback)) {
+        baseTotalOz = spec.tacoOz
+      } else if (/\b(?:meat\s*only|only\s*meat)\b/.test(rawBaseFallback)) {
+        baseTotalOz = spec.meatOnlyOz
+      } else if (/\b(?:burritos?|quesadillas?|tortas?|platos?|plates?|nachos?)\b/.test(rawBaseFallback)) {
+        baseTotalOz = spec.burritoOz
+      }
+    }
+  }
+
   if (baseTotalOz <= 0) return null
 
   // 1. Extraer modificadores explícitos de Extra/Doble con proteína específica
@@ -395,7 +417,51 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
     .filter(([, terms]) => terms.some((term) => hasTermWithLetterBoundary(baseDishPart, term)))
     .map(([protein]) => ACTIVE_PROTEIN_IDS[protein])
 
-  const hasExplicitHalfMod = /\b(?:half|mitad)\b|1\s*\/\s*2/.test(modPart)
+  // Solo activar `Half Meat` cuando `half`/`mitad`/`1/2` acompañe a una proteína real —
+  // jamás por "Cut in Half", "Half Flour/Corn", "Half Rice", "Half Beans" o "Half Salsa".
+  const explicitHalfProteinRx =
+    /(?:\b(?:half|mitad)\b|1\s*\/\s*2)\s*(?:de\s+|carne\s+|meat\s+)?(asada|al\s+pastor|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche)\b/gi
+  const explicitHalfProteinIds: string[] = []
+  for (const m of modPart.matchAll(explicitHalfProteinRx)) {
+    const key = m[1].toLowerCase().replace(/^al\s+/, '')
+    const pId = termToProteinId[key]
+    if (pId && !explicitHalfProteinIds.includes(pId)) explicitHalfProteinIds.push(pId)
+  }
+  const hasExplicitHalfNonGrill =
+    /(?:\b(?:half|mitad)\b|1\s*\/\s*2)\s*(?:de\s+|carne\s+|meat\s+)?(?:milane[sz]as?|jamon|salchichas?)\b/i.test(modPart)
+  const hasExplicitHalfMod = explicitHalfProteinIds.length > 0 || hasExplicitHalfNonGrill
+
+  // Modificadores explícitos de exclusión total de carne ("No Meat", "Sin Carne", "Vegetariano")
+  const hasNoMeatMod =
+    /\b(?:no|sin)\s+(?:meat|carne)\b/i.test(modPart) ||
+    (!isVariableMeatDish &&
+      !hasExplicitHalfMod &&
+      /\b(?:vegetariano|vegetarian|veggie|vegie)\b/i.test(modPart))
+  const hasRemovedBaseMeatMod =
+    !isVariableMeatDish &&
+    !hasExplicitHalfMod &&
+    baseDishProteins.length === 1 &&
+    (Object.entries(strictProteinTerms) as Array<[ActiveProteinKey, string[]]>).some(
+      ([protein, terms]) =>
+        ACTIVE_PROTEIN_IDS[protein] === baseDishProteins[0] &&
+        terms.some((term) => new RegExp(`\\b(?:no|sin)\\s+${term}\\b`, 'i').test(modPart))
+    )
+
+  if ((hasNoMeatMod || hasRemovedBaseMeatMod) && !hasExplicitHalfMod) {
+    const portionsOz = new Map<string, number>()
+    const isTacoPlateBaseEarly = /\b(?:taco\s*plates?|plates?\s*of\s*tacos?|platos?\s*de\s*tacos?)\b/i.test(baseDishPart)
+    const isSmallEarly =
+      !isPoundMeatDish &&
+      !isSideOrderDish &&
+      !isTacoPlateBaseEarly &&
+      (baseTotalOz <= 1.6 || /\b(?:tacos?|sopes?|mulitas?)\b/i.test(baseDishPart))
+    for (const extraProteinId of explicitExtraProteinIds) {
+      const spec = getProteinScoopSpec(extraProteinId)
+      const extraOz = isTacoPlateBaseEarly ? round4(spec.tacoOz * 3) : isSmallEarly ? spec.tacoOz : spec.burritoOz
+      portionsOz.set(extraProteinId, round4((portionsOz.get(extraProteinId) || 0) + extraOz))
+    }
+    return { portionsOz, replacedBaseMeat: true }
+  }
 
   // Ponderación explícita cuando cajeros escriben cantidades en Side Order / Carne por libra (ej. "3chorizo 1asada", "2 Asada 1 Pollo")
   const weightedBaseCounts = new Map<string, number>()
@@ -436,9 +502,21 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
         : baseMeats.length > 0
           ? baseMeats.map((ingredient) => ingredient.inventory_item_id)
           : [ACTIVE_PROTEIN_IDS.asada]
+  } else if (explicitHalfProteinIds.length >= 2) {
+    // Si el ticket especifica 2+ proteínas con `Half` explícito (ej. "Burrito Asada (Half Pollo, Half Pastor)"),
+    // repartir exclusivamente entre esas proteínas elegidas (50/50 Pollo + Pastor), nunca 3 vías con la base.
+    selectedBaseProteinIds = Array.from(new Set(explicitHalfProteinIds))
+  } else if (explicitHalfProteinIds.length === 1) {
+    const primaryBaseIds =
+      baseDishProteins.length > 0
+        ? baseDishProteins
+        : baseMeats.length > 0
+          ? baseMeats.map((ingredient) => ingredient.inventory_item_id)
+          : []
+    selectedBaseProteinIds = Array.from(new Set([...primaryBaseIds, ...explicitHalfProteinIds]))
   } else if (baseDishProteins.length > 0 && !hasExplicitHalfMod) {
-    // Si el platillo ya nombra su proteína (ej. "Taco Asada") y NO hay modificador Half/Mitad,
-    // ignorar menciones en notas libres de empaque (ej. "Poner junto con el de Pastor")
+    // Si el platillo ya nombra su proteína (ej. "Taco Asada") y NO hay modificador Half/Mitad de carne,
+    // ignorar menciones en notas libres de empaque (ej. "Cut in Half, poner junto con el de Pastor")
     selectedBaseProteinIds = Array.from(new Set(baseDishProteins))
   } else {
     const detectedBase = (Object.entries(strictProteinTerms) as Array<[ActiveProteinKey, string[]]>)
@@ -480,8 +558,12 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
   const isTacoPlateBase = /\b(?:taco\s*plates?|plates?\s*of\s*tacos?|platos?\s*de\s*tacos?)\b/i.test(baseDishPart)
   const isTacoDish = !isTacoPlateBase && /\btacos?\b/i.test(baseDishPart)
   const isCarneDorada = isTacoDish && /\bcarne\s*dorada\b/i.test(text)
-  const hasHalfNonGrillSide = !isVariableMeatDish && hasExplicitHalfMod && detectNonGrillSideProteinKind(modPart) !== null
-  const isMeatOnlyDish = !isPoundMeatDish && /\b(?:meat\s*only|only\s*meat)\b/i.test(baseDishPart)
+  const hasHalfNonGrillSide = !isVariableMeatDish && hasExplicitHalfNonGrill
+  const isMeatOnlyDish =
+    !isPoundMeatDish &&
+    (/\b(?:meat\s*only|only\s*meat)\b/i.test(baseDishPart) ||
+      (!/\b(?:no|sin)\s+(?:meat\s*only|only\s*meat)\b/i.test(modPart) &&
+        /\b(?:meat\s*only|only\s*meat)\b/i.test(modPart)))
   const isSmallScoopDish =
     !isPoundMeatDish &&
     !isMeatOnlyDish &&
@@ -490,10 +572,26 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
     (baseTotalOz <= 1.6 || /\b(?:tacos?|sopes?|mulitas?)\b/i.test(baseDishPart))
   const isBreakfastDish = /\bhuevos?\b/i.test(baseDishPart)
 
+  const rawBaseProteinIds = new Set<string>(
+    baseMeats
+      .filter((ing) => String(ing.type || '').trim().toLowerCase() === 'raw')
+      .map((ing) => ing.inventory_item_id)
+  )
+
   const getExtraUnitOzForProtein = (proteinId: string): number => {
     const spec = getProteinScoopSpec(proteinId)
-    if (isTacoPlateBase) return round4(spec.tacoOz * 3)
-    return isSmallScoopDish ? spec.tacoOz : spec.burritoOz
+    const cookedExtra = isTacoPlateBase
+      ? round4(spec.tacoOz * 3)
+      : isSmallScoopDish
+        ? spec.tacoOz
+        : spec.burritoOz
+    // Si la receta base de esa proteína está declarada como `'raw'` (ej. Huevos con Chorizo 4 oz crudo),
+    // los callers aplicarán `type === 'raw'` al total devuelto en `portionsOz`: expresar el extra cocido
+    // en onzas crudas equivalentes (`cookedExtra / yieldFactor`) evita subestimarlo ~30%.
+    if (rawBaseProteinIds.has(proteinId) && spec.yieldPct > 0) {
+      return round4(cookedExtra / (spec.yieldPct / 100))
+    }
+    return cookedExtra
   }
 
   const getBaseUnitOzForProtein = (proteinId: string): number => {
@@ -503,9 +601,11 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
     if (isMeatOnlyDish) return spec.meatOnlyOz
     if (isBreakfastDish && baseMeats.length === 1) {
       const baseSpec = getProteinScoopSpec(baseMeats[0].inventory_item_id)
-      if (baseTotalOz > 0 && baseSpec.burritoOz > 0 && Math.abs(baseTotalOz - baseSpec.burritoOz) > 0.25) {
+      const baseIsRaw = rawBaseProteinIds.has(baseMeats[0].inventory_item_id)
+      const baseCookedEquivOz = baseIsRaw ? baseTotalOz * (baseSpec.yieldPct / 100) : baseTotalOz
+      if (baseCookedEquivOz > 0 && baseSpec.burritoOz > 0 && Math.abs(baseCookedEquivOz - baseSpec.burritoOz) > 0.25) {
         if (proteinId === baseMeats[0].inventory_item_id) return baseTotalOz
-        return round4(spec.burritoOz * (baseTotalOz / baseSpec.burritoOz))
+        return round4(spec.burritoOz * (baseCookedEquivOz / baseSpec.burritoOz))
       }
     }
     return spec.burritoOz
@@ -540,6 +640,7 @@ export function parseProteinAllocation(itemName: string, recipeIngredients: Meat
   } else {
     const isUnmodifiedSingleDbBase =
       !isSideOrderDish &&
+      !isMeatOnlyDish &&
       selectedBaseProteinIds.length === 1 &&
       baseMeats.length === 1 &&
       selectedBaseProteinIds[0] === baseMeats[0].inventory_item_id

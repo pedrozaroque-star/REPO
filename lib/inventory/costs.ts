@@ -28,9 +28,12 @@
  * - [2026-11-30] Restaurado soporte de cantidades negativas válidas (`Number.isFinite`) en `food`/`raw`/`cooked`
  *   para modificadores de deducción (`Poco Arroz`, `Poco Frijol`, `1 Tortilla`) y deltas *Half Meat*,
  *   manteniendo guardias contra `NaN`/`Infinity` y cantidades negativas en empaques `cogs_*`.
+ * - [2026-12-05] Corregido conteo de `missingPrices` ante ingredientes huérfanos (`!item`) o conversiones fallidas
+ *   (`cost === 0 && safeQty !== 0`), y alineado el parseo de unidades con prefijo numérico/compuesto (`"2 lb"`, `"6 lb 9 oz"`)
+ *   con `conversions.ts` (`parseUnitString`) para evitar divergencias de 2× entre costo y consumo.
  */
-import { InventoryItem, Recipe } from '@/types/inventory'
-import { calculateRawUsage } from './conversions'
+import { InventoryItem, Recipe, UnitType } from '@/types/inventory'
+import { calculateRawUsage, parseUnitString } from './conversions'
 import { calculateIngredientCost } from './recipe-calculations'
 import { resolveCogsTypeForDiningOption } from './recipe-channels'
 
@@ -87,14 +90,16 @@ export function calculateRecipeCost(
             : resolvedDiningCogs
 
     recipe.ingredients.forEach(ing => {
-        const item = itemMap.get(ing.inventory_item_id)
-        if (!item) return
-
-        // --- Filter Packaging by Dining Option (4 canales canónicos: dine_in, takeout, drive_thru, delivery) ---
-        // Excepción: `virtual-party-tray` incluye siempre su kit completo de charolas, tapas, galones, cajas y utensilios en todos los canales
         const type = String(ing.type || 'food').trim().toLowerCase() || 'food'
+        // Filtrar empaque por canal antes de reportar faltantes de catálogo
         if (type.startsWith('cogs_') && effectiveDiningCogs !== undefined && recipe.id !== 'virtual-party-tray') {
             if (type !== effectiveDiningCogs) return
+        }
+
+        const item = itemMap.get(ing.inventory_item_id)
+        if (!item) {
+            missingPrices++
+            return
         }
 
         // 1. Calculate Raw Usage (Apply Yield)
@@ -110,13 +115,18 @@ export function calculateRecipeCost(
             ? (isPackagingLine && parsedQty < 0 ? 0 : parsedQty)
             : 0
 
+        // Alinear prefijos numéricos/compuestos en ing.unit ("2 lb", "6 lb 9 oz") con conversions.ts
+        const parsedIngUnit = parseUnitString(String(ing.unit || 'pza'))
+        const effectiveQty = parsedIngUnit.factor !== 1 ? safeQty * parsedIngUnit.factor : safeQty
+        const effectiveUnit = (parsedIngUnit.factor !== 1 ? parsedIngUnit.baseUnit : ing.unit) as UnitType
+
         // This returns the amount of RAW product needed in the RECIPE'S unit
         // e.g. Recipe needs 1.5 oz Cooked -> Returns 2.46 oz Raw
         // We STILL call calculateRawUsage ONLY to show in the breakdown UI what the raw "quantity requirement" is.
         // But for COST, we use the central calculator directly.
         const rawUsage = calculateRawUsage(
-            safeQty,
-            ing.unit,
+            effectiveQty,
+            effectiveUnit,
             yieldPct,
             type // 'raw', 'cooked', 'food' or 'cogs_*'
         )
@@ -126,18 +136,15 @@ export function calculateRecipeCost(
         const unitCost = Number.isFinite(parsedUnitCost) ? parsedUnitCost : 0
 
         // Calculate Cost Using Central Logic
-        const rawCost = calculateIngredientCost(safeQty, ing.unit, item, type)
+        const rawCost = calculateIngredientCost(effectiveQty, String(effectiveUnit || 'pza'), item, type)
         const cost = Number.isFinite(rawCost)
             ? (isPackagingLine && rawCost < 0 ? 0 : rawCost)
             : 0
 
-        if (unitCost <= 0 || (cost === 0 && safeQty !== 0)) {
-             // If calculation fails entirely due to missing data or unit cost is missing
-             if (unitCost <= 0) { // Only increment missing price if the unit cost is genuinely 0
-                isMissingPrice = true
-                missingPrices++
-             }
-         }
+        if (unitCost <= 0 || (cost === 0 && effectiveQty !== 0)) {
+            isMissingPrice = true
+            missingPrices++
+        }
 
         const safeBreakdownQty = Number.isFinite(rawUsage.quantity) ? rawUsage.quantity : 0
 

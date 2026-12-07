@@ -17,10 +17,13 @@
  *   Props desde `app/admin/food-cost/teorico-vs-fisico/page.tsx` -> tarjetas móviles + desglose expandible + total consolidado.
  *
  * @notes
+ *   - [2026-12-05] Auditoría profunda TVF (Stage 2):
+ *     * Reemplazado `Math.round()` en fórmulas físicas por `formatPhysicalFormula` (1 decimal solo si hay fracción) e incluido `transferNetUnits` tanto en tarjetas medidas como en `negative_consumption` (principal y desglose por tienda).
+ *     * Agregado selector de orden `Mayor fuga primero | A – Z` en el desglose móvil por tienda (paridad con escritorio), insignias de cobertura (`measuredStoresCount`/`negativeStoresCount`), tramo individual `cell.spanDays` (`t0→t1`) y números de factura QBO (`cell.invoiceNumbers`).
  *   - [2026-12-02] Creación del componente móvil dedicado para mantener `page.tsx` limpio y garantizar cero desbordamiento en iPhone/Android.
  */
 
-import React from 'react'
+import React, { useState } from 'react'
 import { Building2, ChevronDown, ChevronUp } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { formatIsoToUsShort } from '@/lib/us-date-format'
@@ -105,6 +108,27 @@ function fmtSignedPct(val: number | null | undefined, decimals = 1): string {
   return `${val > 0 ? '+' : '-'}${abs}%`
 }
 
+function fmtFormulaQty(val: number | null | undefined): string {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return '0'
+  if (Math.abs(val) < 0.05) return '0'
+  if (Math.abs(val - Math.round(val)) < 0.05) return String(Math.round(val))
+  return val.toFixed(1)
+}
+
+function formatPhysicalFormula(
+  open: number | null | undefined,
+  arrived: number | null | undefined,
+  transferNet: number | null | undefined,
+  close: number | null | undefined
+): string {
+  const o = typeof open === 'number' && Number.isFinite(open) ? open : 0
+  const a = typeof arrived === 'number' && Number.isFinite(arrived) ? arrived : 0
+  const tr = typeof transferNet === 'number' && Number.isFinite(transferNet) ? transferNet : 0
+  const c = typeof close === 'number' && Number.isFinite(close) ? close : 0
+  const trPart = Math.abs(tr) > 0.01 ? `${tr > 0 ? '+' : '−'}${fmtFormulaQty(Math.abs(tr))}` : ''
+  return `${fmtFormulaQty(o)}+${fmtFormulaQty(a)}${trPart}−${fmtFormulaQty(c)}`
+}
+
 function getPctPillClass(
   pct: number | null,
   status?: VarianceHealthStatus,
@@ -123,6 +147,9 @@ function getPctPillClass(
   if (eff === 'negative_consumption') {
     return 'bg-transparent text-purple-700 dark:text-purple-300 border-transparent'
   }
+  if (eff === 'saving') {
+    return 'bg-transparent text-sky-700 dark:text-sky-400 border-transparent'
+  }
   return 'bg-transparent text-slate-500 dark:text-slate-400 border-transparent'
 }
 
@@ -137,6 +164,8 @@ export interface ExecutiveMobileProductCardsProps {
   expandedProductIds: Set<string>
   onToggleExpand: (itemId: string) => void
   onSelectStore: (storeId: string) => void
+  expandedStoreSort?: 'leak' | 'alpha'
+  onChangeExpandedStoreSort?: (mode: 'leak' | 'alpha') => void
   totals: {
     measuredCount: number
     theo: number
@@ -158,10 +187,15 @@ export default function ExecutiveMobileProductCards({
   expandedProductIds,
   onToggleExpand,
   onSelectStore,
+  expandedStoreSort: controlledStoreSort,
+  onChangeExpandedStoreSort,
   totals,
 }: ExecutiveMobileProductCardsProps) {
   const { t, language } = useLanguage()
   const isEn = language === 'en'
+  const [localStoreSort, setLocalStoreSort] = useState<'leak' | 'alpha'>('leak')
+  const expandedStoreSort = controlledStoreSort ?? localStoreSort
+  const setExpandedStoreSort = onChangeExpandedStoreSort ?? setLocalStoreSort
 
   return (
     <div className="md:hidden print:hidden divide-y divide-slate-100 dark:divide-slate-800">
@@ -247,11 +281,7 @@ export default function ExecutiveMobileProductCards({
                       {fmtUsd(physCostVal, 0)}
                     </div>
                     <div className="text-[9px] text-slate-500 dark:text-slate-400 truncate">
-                      {Math.round(r.openingUnits)}+{Math.round(r.arrivedUnits)}
-                      {Math.abs(r.transferNetUnits) > 0.01
-                        ? `${r.transferNetUnits > 0 ? '+' : ''}${Math.round(r.transferNetUnits)}`
-                        : ''}
-                      −{Math.round(r.closingUnits)}
+                      {formatPhysicalFormula(r.openingUnits, r.arrivedUnits, r.transferNetUnits, r.closingUnits)}
                     </div>
                   </>
                 ) : r.status === 'negative_consumption' ? (
@@ -260,7 +290,7 @@ export default function ExecutiveMobileProductCards({
                       {r.physicalUnits.toFixed(1)}
                     </div>
                     <div className="text-[9px] font-bold text-purple-700/90 dark:text-purple-300/90 leading-tight">
-                      {Math.round(r.openingUnits)}+{Math.round(r.arrivedUnits)}−{Math.round(r.closingUnits)}
+                      {formatPhysicalFormula(r.openingUnits, r.arrivedUnits, r.transferNetUnits, r.closingUnits)}
                     </div>
                   </>
                 ) : (
@@ -325,6 +355,16 @@ export default function ExecutiveMobileProductCards({
                     ? t('tvf.salsabar_badge')
                     : t('tvf.pos_recipe_badge')}
                 </span>
+                {r.perStoreBreakdown.length > 1 && (
+                  <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                    {r.measuredStoresCount}/{r.perStoreBreakdown.length} {isEn ? 'stores' : 'tiendas'}
+                  </span>
+                )}
+                {(r.negativeStoresCount ?? 0) > 0 && (
+                  <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 dark:bg-purple-950/50 dark:text-purple-300 dark:border-purple-800">
+                    {r.negativeStoresCount} {isEn ? 'neg.' : 'cons. neg.'}
+                  </span>
+                )}
                 {hasSpanMismatch && (
                   <span className="inline-block px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
                     · {spanDaysLabel}
@@ -364,24 +404,67 @@ export default function ExecutiveMobileProductCards({
             </div>
 
             {/* Desglose por tienda en móvil */}
-            {isExpanded && (
+            {isExpanded && (() => {
+              const sortedCells =
+                expandedStoreSort === 'leak'
+                  ? [...r.perStoreBreakdown].sort((a, b) => {
+                      const aTier = a.hasMeasuredSpan ? 2 : a.status === 'negative_consumption' ? 1 : 0
+                      const bTier = b.hasMeasuredSpan ? 2 : b.status === 'negative_consumption' ? 1 : 0
+                      if (aTier !== bTier) return bTier - aTier
+                      return (b.diffCostStoreUsd ?? -999999) - (a.diffCostStoreUsd ?? -999999)
+                    })
+                  : r.perStoreBreakdown
+
+              return (
               <div className="pt-2 space-y-2">
-                {storeNumericId !== null && r.perStoreBreakdown.length > 1 && (
-                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-300">
-                    <Building2 className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                    <span>
-                      {(accessScope === 'zone'
-                        ? t('tvf.zone_comparison_banner')
-                        : t('tvf.chain_comparison_banner')
-                      )
-                        .replace('{n}', String(r.perStoreBreakdown.length))
-                        .replace('{store}', storeName)}
-                    </span>
+                {r.perStoreBreakdown.length > 1 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {storeNumericId !== null ? (
+                      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-300 flex-1 min-w-0">
+                        <Building2 className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                        <span className="truncate">
+                          {(accessScope === 'zone'
+                            ? t('tvf.zone_comparison_banner')
+                            : t('tvf.chain_comparison_banner')
+                          )
+                            .replace('{n}', String(r.perStoreBreakdown.length))
+                            .replace('{store}', storeName)}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        {r.measuredStoresCount}/{r.perStoreBreakdown.length} {t('tvf.summary_coverage_inline')}
+                      </span>
+                    )}
+                    <div className="inline-flex rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedStoreSort('leak')}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                          expandedStoreSort === 'leak'
+                            ? 'bg-red-600 text-white'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {t('tvf.sort_by_leak')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedStoreSort('alpha')}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                          expandedStoreSort === 'alpha'
+                            ? 'bg-red-600 text-white'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {t('tvf.sort_alpha')}
+                      </button>
+                    </div>
                   </div>
                 )}
 
                 <div className="grid grid-cols-1 gap-2">
-                  {r.perStoreBreakdown.map((cell) => {
+                  {sortedCells.map((cell) => {
                     const isActiveStore = storeNumericId !== null && cell.storeId === storeNumericId
                     const cellDiffUnits = cell.diffUnits ?? 0
                     const cellDiffUsd = cell.diffCostStoreUsd ?? 0
@@ -394,6 +477,9 @@ export default function ExecutiveMobileProductCards({
                         : cell.status === 'warning'
                           ? 'text-amber-700 dark:text-amber-400'
                           : 'text-slate-700 dark:text-slate-300'
+                    const showCellSpan =
+                      cell.spanDays > 0 && (cell.spanDays !== windowDays || cell.spanDays > 1)
+                    const cellInvoices = Array.isArray(cell.invoiceNumbers) ? cell.invoiceNumbers : []
 
                     return (
                       <div
@@ -411,13 +497,19 @@ export default function ExecutiveMobileProductCards({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                             <span className="font-black text-xs text-slate-900 dark:text-white truncate">
                               {cell.storeName}
                             </span>
                             {isActiveStore && (
                               <span className="shrink-0 text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-600 text-white">
                                 {t('tvf.active_store_pill')}
+                              </span>
+                            )}
+                            {showCellSpan && (
+                              <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                {cell.spanDays}{t('tvf.days_span_short')}
+                                {cell.t0 && cell.t1 ? ` (${formatIsoToUsShort(cell.t0)}→${formatIsoToUsShort(cell.t1)})` : ''}
                               </span>
                             )}
                           </div>
@@ -435,15 +527,15 @@ export default function ExecutiveMobileProductCards({
                                   : '—'}
                               </strong>{' '}
                               <span className="text-[10px] text-slate-500">
-                                ({cell.openingUnits ?? 0}+{cell.arrivedUnits}
-                                {Math.abs(cell.transferNetUnits || 0) > 0.01
-                                  ? `${(cell.transferNetUnits || 0) > 0 ? '+' : ''}${Math.round(
-                                      cell.transferNetUnits || 0
-                                    )}`
-                                  : ''}
-                                −{cell.closingUnits ?? 0})
+                                ({formatPhysicalFormula(cell.openingUnits, cell.arrivedUnits, cell.transferNetUnits, cell.closingUnits)})
                               </span>
                             </div>
+                            {cellInvoices.length > 0 && (
+                              <div className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                                QBO: {cellInvoices.slice(0, 3).join(', ')}
+                                {cellInvoices.length > 3 ? ` +${cellInvoices.length - 3}` : ''}
+                              </div>
+                            )}
                             <div className="pt-1 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                               <span className={`font-extrabold ${cellDiffColor}`}>
                                 {t('tvf.card_diff_short')} {fmtSignedNum(cellDiffUnits, 1)} (
@@ -469,8 +561,17 @@ export default function ExecutiveMobileProductCards({
                                 {cell.physicalUnits !== null && Number.isFinite(cell.physicalUnits)
                                   ? cell.physicalUnits.toFixed(1)
                                   : '—'}
-                              </strong>
+                              </strong>{' '}
+                              <span className="text-[10px] text-purple-700/90 dark:text-purple-300/90">
+                                ({formatPhysicalFormula(cell.openingUnits, cell.arrivedUnits, cell.transferNetUnits, cell.closingUnits)})
+                              </span>
                             </div>
+                            {cellInvoices.length > 0 && (
+                              <div className="text-[10px] text-purple-700/80 dark:text-purple-300/80 truncate">
+                                QBO: {cellInvoices.slice(0, 3).join(', ')}
+                                {cellInvoices.length > 3 ? ` +${cellInvoices.length - 3}` : ''}
+                              </div>
+                            )}
                             <div className="text-[10px] font-semibold text-purple-700 dark:text-purple-300">
                               ⚠ {t('tvf.negative_hint')}
                             </div>
@@ -485,7 +586,8 @@ export default function ExecutiveMobileProductCards({
                   })}
                 </div>
               </div>
-            )}
+              )
+            })()}
           </div>
         )
       })}

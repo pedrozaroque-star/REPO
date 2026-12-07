@@ -341,21 +341,12 @@ export function resolveTacoPlateProteinPortion(params: {
   subTacosPerOrder: number
   cookedOzPerOrder: number
 } {
-  const parenGroups = extractTopLevelParentheticalGroups(params.itemName)
-  // Cuando `bundleModifiers: true`, `itemName` ya contiene los modificadores exactos de 1 orden entre paréntesis;
-  // solo usamos `modifierTexts` como respaldo si el nombre vino sin paréntesis.
-  const rawSources =
-    parenGroups.length > 0
-      ? parenGroups.map(normalizeText)
-      : (params.modifierTexts || []).map((m) => normalizeText(String(m || '').replace(/\(\s*in\s+store\s*\)/gi, ' ')))
-
-  const tokens = rawSources
-    .flatMap((src) => src.split(/[,;/]/))
-    .map((s) => s.trim())
-    .filter(Boolean)
+  const parenGroups = extractTopLevelParentheticalGroups(params.itemName).map(normalizeText)
+  const modSources = (params.modifierTexts || []).map((m) =>
+    normalizeText(String(m || '').replace(/\(\s*in\s+store\s*\)/gi, ' '))
+  )
 
   type TacoSlotKind = ActiveProteinKey | 'non_active_taco'
-  const slots: TacoSlotKind[] = []
 
   const proteinPatterns: Array<[ActiveProteinKey, RegExp]> = [
     ['asada', /\basada\b/],
@@ -368,22 +359,72 @@ export function resolveTacoPlateProteinPortion(params: {
     ['buche', /\bbuche\b/],
   ]
 
-  for (const tok of tokens) {
-    let matchedProtein: ActiveProteinKey | null = null
-    for (const [pk, rx] of proteinPatterns) {
-      if (rx.test(tok)) {
-        matchedProtein = pk
-        break
+  const explicitExtraProteinRx =
+    /^(?:extra|doble|double)(?:\s+(?:meat|carne))?(?:[\s:/-]+(?:de\s+)?)?(asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche)\b/
+
+  const extractSlotsAndExtras = (sources: string[]) => {
+    const tokens = sources
+      .flatMap((src) => src.split(/[,;/]/))
+      .map((s) => s.trim())
+      .filter(Boolean)
+
+    const slots: TacoSlotKind[] = []
+    const extraProteins: ActiveProteinKey[] = []
+
+    for (const tok of tokens) {
+      // Ignorar exclusiones explícitas ("No Asada", "Sin Pollo") y notas de empaque
+      if (/^(?:no|sin)\s+/.test(tok)) continue
+
+      // Los modificadores `Extra <Proteína>` NO deben diluir el divisor base de los 3 tacos del plato
+      if (explicitExtraProteinRx.test(tok)) {
+        for (const [pk, rx] of proteinPatterns) {
+          if (rx.test(tok)) {
+            extraProteins.push(pk)
+            break
+          }
+        }
+        continue
+      }
+
+      let matchedProtein: ActiveProteinKey | null = null
+      for (const [pk, rx] of proteinPatterns) {
+        if (rx.test(tok)) {
+          matchedProtein = pk
+          break
+        }
+      }
+      if (matchedProtein) {
+        slots.push(matchedProtein)
+      } else if (/\b(?:vegetariano|vegetarian|veggie|vegie|tripa)\b/.test(tok)) {
+        slots.push('non_active_taco')
       }
     }
-    if (matchedProtein) {
-      slots.push(matchedProtein)
-    } else if (/\b(?:vegetariano|veggie|tripa)\b/.test(tok)) {
-      slots.push('non_active_taco')
-    }
+
+    return { slots, extraProteins }
   }
 
-  if (slots.length === 0) {
+  const parenParsed = extractSlotsAndExtras(parenGroups)
+  const modParsed = extractSlotsAndExtras(modSources)
+
+  // Preferir `modifierTexts` (que preserva la multiplicidad exacta ej. `2× Taco Asada + 1× Taco Pollo`)
+  // sobre `parenGroups` (que deduplica nombres repetidos en `toast-pmix`), siempre que no haya perdido
+  // ninguna proteína presente en `parenGroups` por un GUID sin mapear en `toast_menu_items`.
+  const parenDistinctKinds = new Set<TacoSlotKind>(parenParsed.slots)
+  const modDistinctKinds = new Set<TacoSlotKind>(modParsed.slots)
+  const modCoversAllParenKinds = Array.from(parenDistinctKinds).every((k) => modDistinctKinds.has(k))
+  const useModSlots = modParsed.slots.length > 0 && (parenDistinctKinds.size === 0 || modCoversAllParenKinds)
+  const slots = useModSlots ? modParsed.slots : parenParsed.slots
+
+  // Para extras explícitos por orden (`Extra Pastor`), usar `parenParsed` (escala 1× por orden) cuando exista
+  // para evitar escalar por `soldQty` si `modifierTexts` viene agregado.
+  const extraPerOrderMatches =
+    parenParsed.extraProteins.length > 0
+      ? parenParsed.extraProteins.filter((p) => p === params.proteinKey).length
+      : modParsed.extraProteins.includes(params.proteinKey)
+        ? 1
+        : 0
+
+  if (slots.length === 0 && extraPerOrderMatches === 0) {
     return {
       recognizedSlotsCount: 0,
       subTacosPerOrder: 0,
@@ -392,7 +433,7 @@ export function resolveTacoPlateProteinPortion(params: {
   }
 
   const targetMatches = slots.filter((s) => s === params.proteinKey).length
-  if (targetMatches === 0) {
+  if (targetMatches === 0 && extraPerOrderMatches === 0) {
     return {
       recognizedSlotsCount: slots.length,
       subTacosPerOrder: 0,
@@ -400,17 +441,19 @@ export function resolveTacoPlateProteinPortion(params: {
     }
   }
 
-  const subTacosPerOrder = (3 * targetMatches) / slots.length
-  const combinedNorm = rawSources.join(' ')
+  const baseSubTacosPerOrder = slots.length > 0 ? (3 * targetMatches) / slots.length : 0
+  const combinedNorm = [...parenGroups, ...modSources].join(' ')
   const hasDoubleMeat = /\b(?:double|doble|extra)\s*(?:meat|carne)\b/.test(combinedNorm)
   const hasCarneDorada = /\bcarne\s*dorada\b/.test(combinedNorm)
   const spec = getProteinScoopSpec(params.proteinKey)
   const ozPerSubTaco =
     spec.tacoOz + (hasDoubleMeat ? spec.tacoOz : 0) + (hasCarneDorada ? spec.doradaDeltaOz : 0)
-  const cookedOzPerOrder = Math.round(subTacosPerOrder * ozPerSubTaco * 10000) / 10000
+  const extraOz = extraPerOrderMatches * spec.tacoOz
+  const cookedOzPerOrder = Math.round((baseSubTacosPerOrder * ozPerSubTaco + extraOz) * 10000) / 10000
+  const subTacosPerOrder = baseSubTacosPerOrder + extraPerOrderMatches
 
   return {
-    recognizedSlotsCount: slots.length,
+    recognizedSlotsCount: slots.length > 0 ? slots.length : extraPerOrderMatches,
     subTacosPerOrder,
     cookedOzPerOrder,
   }

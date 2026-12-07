@@ -10,7 +10,7 @@
  *     `6 fl oz` para burritos/tortas/quesadillas/platos/nachos/arroz, `4 fl oz` para frijol molido).
  *   * El peso real cocido en onzas (`oz`) varía por densidad física de cada proteína y acompañamiento (calibración en vivo
  *     verificada en báscula digital):
- *     - Carne Asada (`009W`, 10 lb): `1.0 oz` taco / `3.8 oz` burrito / `7.6 oz` Meat Only / `51.88%` yield
+ *     - Carne Asada (`009W`, 10 lb): `1.0 oz` taco / `3.8 oz` burrito / `7.6 oz` Meat Only / `50.5%` yield
  *     - Pollo (`015W`, 5 lb): `1.0 oz` taco / `4.0 oz` burrito / `8.0 oz` Meat Only / `66.25%` yield
  *     - Pastor (`010W`, 5 lb): `1.1 oz` taco / `4.5 oz` burrito / `9.0 oz` Meat Only / `60.0%` yield
  *     - Cabeza (`011W`, 2.5 lb): `1.3 oz` taco / `4.7 oz` burrito / `9.4 oz` Meat Only / `100.0%` yield
@@ -43,6 +43,8 @@
  *   Pollo `1.0/4.0/8.0`, Pastor `1.1/4.5/9.0`, Cabeza `1.3/4.7/9.4`, Lengua `1.2/4.4/8.8`) con sus tolerancias
  *   actualizadas; rendimientos (`yieldPct`), Carnitas, Buche, Chorizo, Arroz y Frijol Molido sin cambios.
  *   Nuevos rangos consolidados de 8 carnes: `1.5 fl oz` = `1.0–1.3 oz`, `3× Taco Plate` = `3.0–3.9 oz`,
+ * - [2026-12-07] Calibración operacional de rendimiento bolsa-a-cocido para Carne Asada (`009W`): `51.88%` -> `50.5%`
+ *   (`5 lb 0.8 oz` = `80.8 oz` cocidas por bolsa cruda de `10 lb`), absorbiendo `~2.2 oz` de merma real de plancha/tabla.
  *   `6 fl oz` = `3.8–4.7 oz`, `Meat Only (2×6 fl oz)` = `7.6–9.4 oz`.
  */
 
@@ -89,7 +91,7 @@ export const CALIBRATED_PROTEIN_SPECS: Record<CalibratedProteinKey, ProteinScoop
     doradaDeltaOz: 0.3,
     tacoToleranceOz: 0.05,
     burritoToleranceOz: 0.19,
-    yieldPct: 51.88,
+    yieldPct: 50.5,
     bagWeightLbs: 10,
   },
   pollo: {
@@ -398,7 +400,7 @@ export function calcProteinPortionMetrics(args: {
 
 /**
  * Calcula rendimiento físico cocido, número exacto de tacos/burritos por bolsa y costo tienda por porción
- * a partir del peso crudo de la bolsa, rendimiento porcentual (`yieldPct`, ej. `51.88`) y costo tienda por bolsa.
+ * a partir del peso crudo de la bolsa, rendimiento porcentual (`yieldPct`, ej. `50.5`) y costo tienda por bolsa.
  */
 export function calcProteinBagYieldMetrics(args: {
   proteinOrId?: string | null

@@ -85,11 +85,14 @@ export function detectMeasureFromUnitType(unitTypeRaw?: string | null): string |
     const purchaseUnit = stripMeasureDiacritics(unitTypeRaw)
     if (!purchaseUnit) return null
 
-    // Contenedores/unidades de conteo jamás deben reclasificarse como volumen o peso (incl. "12 oz CS", "12 oz Case")
+    // Contenedores puramente de conteo (sin peso/volumen) jamás deben reclasificarse como peso/volumen.
+    // Sin embargo, contenedores que declaran explícitamente su contenido de peso o volumen
+    // (ej. "Bolsa 2 lb", "10 lb Bag", "Caja 440 oz", "1 gal Pail") SÍ deben exponer la unidad física,
+    // excepto empaques de vasos/envases como "12 oz CS" / "12 oz Case" / "16 oz Cup" donde el número describe el tamaño del vaso.
     if (/^(?:bolsas?|bags?|cajas?|cases?|cs|\d+cs|box(?:es)?|packs?|pkgs?|paquetes?|rolls?|rollos?|pails?|units?|per\s+unit|ea|each|pzas?|piezas?|\d+\s*(?:ct|count|pzas?|piezas?|pcs|pieces|rolls?|rollos?|bags?|bolsas?|sheets|dz))$/i.test(purchaseUnit)) {
         return null
     }
-    if (/\b(?:bolsas?|bags?|ct|count|pzas?|piezas?|pcs|pieces|cs|\d+cs|cases?|cajas?|box(?:es)?|packs?|pkgs?|paquetes?|rolls?|rollos?|pails?|sheets|trays?)\b/i.test(purchaseUnit)) {
+    if (/\b(?:ct|count|pzas?|piezas?|pcs|pieces|cs|\d+cs|cases?|box(?:es)?|packs?|pkgs?|paquetes?|rolls?|rollos?|sheets|trays?|cups?|vasos?|lids?|tapas?|trash\s*bags?|liners?|gloves?|guantes?)\b/i.test(purchaseUnit)) {
         return null
     }
 
@@ -119,6 +122,20 @@ export function detectMeasureFromUnitType(unitTypeRaw?: string | null): string |
 
     return null
 }
+
+/**
+ * Extrae el tamaño numérico embebido en `unit_type` (ej. `"Bolsa 2 lb"` -> `2`, `"4.5 oz"` -> `4.5`, `"Caja 440 oz"` -> `440`).
+ */
+function extractPackSizeFromUnitType(unitTypeRaw?: string | null): number {
+    const clean = stripMeasureDiacritics(unitTypeRaw)
+    if (!clean) return NaN
+    const m = clean.match(/(?:^|[\s(-])(\d+(?:\.\d+)?)\s*(?:fl\.?\s*oz|oz|lb|lbs|kg|g|gr|gal|qt|ml|l|lt)\b/)
+    return m ? Number(m[1]) : NaN
+}
+
+const WEIGHT_UNITS = new Set(['lb', 'oz', 'kg', 'g'])
+const VOLUME_UNITS = new Set(['gal', 'qt', 'l', 'ml', 'fl oz'])
+const COUNT_UNITS = new Set(['pza', 'unit', 'dz'])
 
 export function getConversionFactor(rUnit: string, iUnit: string): number {
     const r = normalizeMeasureUnit(rUnit)
@@ -163,9 +180,35 @@ export function getConversionFactor(rUnit: string, iUnit: string): number {
     if (r === 'qt' && i === 'l') return ML_PER_QT / 1000
     if (r === 'l' && i === 'qt') return 1000 / ML_PER_QT
 
+    // Cross-dimension Water-Equivalent Volume <-> Weight (e.g. ml/l/qt/gal <-> lb/kg/g, density ~1 oz/fl oz)
+    // Evita caer silenciosamente a `1` (que inflaría `ml -> lb` en 454× o `gal -> lb` en 8×).
+    if (VOLUME_UNITS.has(r) && WEIGHT_UNITS.has(i)) {
+        const rInFlOz = getConversionFactor(r, 'fl oz')
+        const ozToI = getConversionFactor('oz', i)
+        if (Number.isFinite(rInFlOz) && Number.isFinite(ozToI) && rInFlOz > 0 && ozToI > 0) {
+            return rInFlOz * ozToI
+        }
+    }
+    if (WEIGHT_UNITS.has(r) && VOLUME_UNITS.has(i)) {
+        const rInOz = getConversionFactor(r, 'oz')
+        const flOzToI = getConversionFactor('fl oz', i)
+        if (Number.isFinite(rInOz) && Number.isFinite(flOzToI) && rInOz > 0 && flOzToI > 0) {
+            return rInOz * flOzToI
+        }
+    }
+
     // Count
     if (r === 'dz' && (i === 'pza' || i === 'unit')) return 12
     if ((r === 'pza' || r === 'unit') && i === 'dz') return 1 / 12
+
+    // Incompatibles (ej. `oz` -> `pza` sin peso conocido en el insumo):
+    // devolver `NaN` en vez de `1` silencioso para impedir inflaciones de 16×–454×.
+    if (
+        (WEIGHT_OR_VOLUME_UNITS.has(r) && COUNT_UNITS.has(i)) ||
+        (COUNT_UNITS.has(r) && WEIGHT_OR_VOLUME_UNITS.has(i))
+    ) {
+        return NaN
+    }
 
     return 1
 }
@@ -173,6 +216,8 @@ export function getConversionFactor(rUnit: string, iUnit: string): number {
 export function calculateIngredientCost(recipeQuantity: number, recipeUnit: string, inv: InventoryCostData, recipeType: string = 'cooked'): number {
     const rawCount = Number(recipeQuantity)
     if (!Number.isFinite(rawCount) || rawCount === 0) return 0
+    const normTypeEarly = String(recipeType || 'cooked').trim().toLowerCase()
+    if (rawCount < 0 && normTypeEarly.startsWith('cogs_')) return 0
 
     const parsedCost = Number(inv.purchase_unit_cost)
     const safeUnitCost = Number.isFinite(parsedCost) && parsedCost > 0 ? parsedCost : 0
@@ -182,17 +227,37 @@ export function calculateIngredientCost(recipeQuantity: number, recipeUnit: stri
     let iUnit = normalizeMeasureUnit(inv.unit_measure)
     const rUnit = normalizeMeasureUnit(recipeUnit)
 
+    // Paridad con `conversions.ts`: si `unit_type` es `"5 dz"` y `quantity_per_unit === 60` (`5 * 12`)
+    // mientras `unit_measure === 'dz'`, `effectiveQpu` ya expresa piezas físicas -> no dividir dos veces por 12.
+    if (iUnit === 'dz' && inv.unit_type) {
+        const dzMatch = stripMeasureDiacritics(inv.unit_type).match(/^(\d+(?:\.\d+)?)\s*(?:dz|doz|dozens?|docenas?)\b/)
+        if (dzMatch) {
+            const dzCount = Number(dzMatch[1])
+            if (Number.isFinite(dzCount) && dzCount > 0 && Math.abs(effectiveQpu - dzCount * 12) < 1e-9) {
+                iUnit = 'pza'
+            }
+        }
+    }
+
     // Smart Fallback: If inventory unit is 'pza' or 'unit', try to detect real weight/volume unit from unit_type.
-    // Guard: if `quantity_per_unit === 1` and `unit_type` encodes a multi-unit pack size like "4.5 oz" (e.g. Tortilla Nachos),
-    // scale `effectiveQpu` to 4.5 so both `1 pza` (= full 4.5 oz bag = $1.26) and `1 oz` (= $1.26 / 4.5 = $0.28) calculate accurately.
+    // Guard: if `quantity_per_unit === 1` and `unit_type` encodes a multi-unit pack size like "4.5 oz" or "Bolsa 2 lb",
+    // scale `effectiveQpu` to that pack size so both `1 pza` (= full pack) and `2 oz` (= proportional fraction) calculate accurately.
     if (iUnit === 'pza' || iUnit === 'unit' || !iUnit) {
         const detected = detectMeasureFromUnitType(inv.unit_type)
         if (detected) {
-            iUnit = detected
-            if (effectiveQpu === 1 && inv.unit_type) {
-                const packMatch = stripMeasureDiacritics(inv.unit_type).match(/^(\d+(?:\.\d+)?)\s*(?:fl\.?\s*oz|oz|lb|lbs|kg|g|gr|gal|qt|ml|l|lt)\b/)
-                const parsedPackSize = packMatch ? Number(packMatch[1]) : NaN
-                if (Number.isFinite(parsedPackSize) && parsedPackSize > 0 && parsedPackSize !== 1) {
+            const parsedPackSize = extractPackSizeFromUnitType(inv.unit_type)
+            const isSinglePackContainer = effectiveQpu === 1
+            const matchesExplicitPackSize =
+                Number.isFinite(parsedPackSize) &&
+                parsedPackSize > 0 &&
+                Math.abs(effectiveQpu - parsedPackSize) < 1e-9
+            const isCountContainerWord = /\b(?:bolsas?|bags?|cajas?|pails?)\b/i.test(stripMeasureDiacritics(inv.unit_type))
+            // Solo reclasificar a peso/volumen si `qpu === 1` (empaque unitario como "Bolsa 2 lb" / "4.5 oz"),
+            // si `qpu` coincide con el peso embebido (ej. "Caja 440 oz" con `qpu=440`), o si no es un contenedor multi-pieza
+            // (ej. evita reclasificar "Trash Bag 55 gal" con `qpu=100` bolsas como 100 galones).
+            if (!isCountContainerWord || isSinglePackContainer || matchesExplicitPackSize) {
+                iUnit = detected
+                if (isSinglePackContainer && Number.isFinite(parsedPackSize) && parsedPackSize > 0 && parsedPackSize !== 1) {
                     effectiveQpu = parsedPackSize
                 }
             }
@@ -217,6 +282,8 @@ export function calculateIngredientCost(recipeQuantity: number, recipeUnit: stri
     if ((rUnit === 'pza' || rUnit === 'unit') && WEIGHT_OR_VOLUME_UNITS.has(iUnit)) {
         conversion = effectiveQpu
     }
+
+    if (!Number.isFinite(conversion)) return 0
 
     const cost = (costPerUnit * rawCount * conversion) / yieldFactor
     return Number.isFinite(cost) ? cost : 0
