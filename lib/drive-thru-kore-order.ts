@@ -46,9 +46,9 @@
  *   `detectKoreCashierVerbalTakeoverCue(text)` para instalaciones de un solo cable en `J7` (`Ceiling Speaker A channel`) y
  *   señales silenciosas `KORE_HUMAN_TAKEOVER_OBSERVER_CUE` / `buildKoreHumanTakeoverReleaseCue` para silenciar la voz y tools
  *   de Kore mientras continúa la transcripción pasiva de la situación anómala.
- * - **Café de Olla + Café Regular (`Coffee` 16 oz = $2.59) y Modificadores In-Store Toast POS (Fase 28)**:
- *   * `Coffee` abarca tanto **Café de Olla tradicional** (con nota automática `Café de Olla`) como **Café Regular** todo el día;
- *     `Champurrado` distingue vaso individual de `16 oz` (`$4.09`) vs Caja para Llevar `96 oz` (`$27.89`) cuando piden `"champurrado grande"`.
+ * - **Café Regular (`Coffee` 16 oz = $2.59), Café de Olla (`16 oz` = $3.79 / `Olla 96 oz` = $25.39), Champurrado (`16 oz` = $4.09 / `Olla/Caja 96 oz` = $27.89) y Modificadores In-Store Toast POS (Fase 28)**:
+ *   * `Coffee` ($2.59) es Café Regular 16 oz; `Café de olla` ($3.79) es vaso 16 oz de café tradicional con canela y `Olla Café de olla` ($25.39) es caja térmica 96 oz con 6 vasos 16 oz;
+ *     `Champurrado` distingue vaso individual de `16 oz` (`$4.09`) vs Caja para Llevar / Olla `96 oz` (`$27.89`) cuando piden `"champurrado grande"` o `"olla de champurrado"`.
  *   * Los 32 SKUs de Burrito con carne (`Burritos`, `Super Burritos`, `Meat Only Burritos`, `Meat Only Super Burritos`) soportan
  *     **mitad y mitad (50%/50%)** sin cargo extra (`$0.00`) usando los GUIDs oficiales de caja Toast (`Half Asada..Carnitas`),
  *     eligiendo siempre el SKU base de mayor precio si difieren y registrando `MITAD <CARNE 1> / MITAD <CARNE 2>` en notas.
@@ -1273,12 +1273,12 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
     }
   }
 
-  // Champurrado con tamaño ambiguo ("champurrado grande / mediano / chico") sin especificar vaso 16 oz vs Caja 96 oz:
+  // Champurrado con tamaño ambiguo ("champurrado grande / mediano / chico") sin especificar vaso 16 oz vs Caja/Olla 96 oz:
   if (
     tokens.includes('champurrado') &&
     (tokens.includes('large') || tokens.includes('medium') || tokens.includes('small')) &&
     !tokens.includes('box') &&
-    !/\b(?:16|96)\s*(?:oz|onzas?)?\b|\b(?:vaso|vasito|cup|individual|caja|box|termico)\b/i.test(speechNormalized)
+    !/\b(?:16|96)\s*(?:oz|onzas?)?\b|\b(?:vaso|vasito|cup|individual|caja|box|olla|termico)\b/i.test(speechNormalized)
   ) {
     const champ16 = safeMenu.find((m) => normalizeKoreText(m.name) === 'champurrado')
     const champBox = safeMenu.find(
@@ -1304,7 +1304,7 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
   const norm = normalizeKoreText(speechNormalized)
   // Resolución directa de Café de Olla ($3.79) y Olla Café de Olla 96 oz ($25.39) cuando existen en el menú In-Store
   if (wantsCafeDeOlla || /\bcafe\s+de\s+olla\b/.test(norm)) {
-    const wantsBox96 = /\b(?:caja|box|96\s*oz|96oz|tote|olla\s+cafe|para\s+llevar\s+96)\b/i.test(norm)
+    const wantsBox96 = /\b(?:caja|box|96\s*oz|96oz|tote|olla\s+(?:de\s+)?cafe|para\s+llevar\s+96)\b/i.test(norm)
     const ollaBoxItem = safeMenu.find((m) => /^olla\s+cafe\s+de\s+olla$/i.test(normalizeKoreText(m.name)))
     const ollaCupItem = safeMenu.find((m) => /^cafe\s+de\s+olla$/i.test(normalizeKoreText(m.name)))
     if (wantsBox96 && ollaBoxItem) {
@@ -1312,6 +1312,17 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
     }
     if (!wantsBox96 && ollaCupItem) {
       return { ...empty, item: ollaCupItem, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, wantsCafeDeOlla: true, askedSmallSize }
+    }
+  }
+  // Resolución directa de Olla / Caja 96 oz de Champurrado ("Olla Champurrado", "olla de champurrado", "caja de champurrado", "champurrado 96 oz")
+  if (tokens.includes('champurrado') && /\b(?:olla|caja|box|96\s*oz|96oz|tote)\b/i.test(norm)) {
+    const champBoxItem = safeMenu.find(
+      (m) =>
+        koreCanonicalTokens(m.name).includes('champurrado') &&
+        (koreCanonicalTokens(m.name).includes('box') || /96|olla/i.test(m.name))
+    )
+    if (champBoxItem) {
+      return { ...empty, item: champBoxItem, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
     }
   }
   const exact = safeMenu.filter((m) => normalizeKoreText(m.name) === norm)

@@ -310,6 +310,9 @@ export function inferAppliesToChannels(
   // Reglas exclusivas de telefonía (sin capturar preguntas generales de clientes sobre menú/EBT/horarios)
   const isPhoneOnly =
     /\bno\s+(?:tomamos|levantamos|aceptamos|hacemos|recibimos)\s+(?:ordenes|pedidos)\s+por\s+telefono\b/.test(norm) ||
+    /\b(?:pedidos?\s+telefonicos?|ordenes?\s+telefonicas?|(?:pedir|ordenar|hacer\s+un[a]?\s+(?:orden|pedido)|realizar\s+un[a]?\s+(?:orden|pedido))\s+por\s+telefono|phone\s+orders?|orders?\s+over\s+the\s+phone|order(?:ing)?\s+by\s+phone)\b/.test(
+      norm
+    ) ||
     /\bdo\s+not\s+take\s+(?:orders\s+over\s+the\s+phone|phone\s+orders)\b/.test(norm) ||
     /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|alerta\s+al\s+gerente|devolver\s+la\s+llamada|devuelva\s+la\s+llamada|devolucion\s+de\s+llamada|regresar\s+la\s+llamada|callback\s+request|callback\s+del\s+gerente|flujo\s+de\s+callback|pedir\s+un\s+callback|solicita\s+un\s+callback|solicitud\s+de\s+recado|sin\s+preguntar\s+el\s+motivo)\b/.test(
       norm

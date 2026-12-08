@@ -601,7 +601,8 @@ export async function buildPhoneKoreLivePromptAndGreeting(params: {
   const tomDayEsLive = liveDaysEs[(ptNow.dayOfWeek + 1) % 7]
   const tomDayEnLive = liveDaysEn[(ptNow.dayOfWeek + 1) % 7]
   const yestDateLive = new Date(Date.UTC(Number(ptNow.dateStr.slice(0, 4)), Number(ptNow.dateStr.slice(5, 7)) - 1, Number(ptNow.dateStr.slice(8, 10)) - 1)).toISOString().slice(0, 10)
-  const liveClockHeader = `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA UTC): AHORA ES **${todayDayEsLive.toUpperCase()} ${ptNow.dateStr}, ${breakfastWin.localTimeLabel} PT** (${todayDayEnLive}, ${ptNow.dateStr}, ${breakfastWin.localTimeLabel} PT). HOY = ${todayDayEsLive} ${ptNow.dateStr} | AYER = ${yestDayEsLive} ${yestDateLive} | MAÑANA = ${tomDayEsLive} ${tomorrowDateStr}. ESTADO Y CIERRE ACTIVO AHORA: ${scheduleEval.statusMessageEs} / ${scheduleEval.statusMessageEn}. ⚠️ NUNCA uses UTC para decir "ayer"/"yesterday" a un ticket de HOY ni leas el horario de MAÑANA (${tomDayEsLive}) cuando hoy sigue siendo ${todayDayEsLive}!`
+  const cleanLocalTimePt = breakfastWin.localTimeLabel.replace(/\s*PT\s*$/i, '')
+  const liveClockHeader = `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA UTC): AHORA ES **${todayDayEsLive.toUpperCase()} ${ptNow.dateStr}, ${cleanLocalTimePt} PT** (${todayDayEnLive}, ${ptNow.dateStr}, ${cleanLocalTimePt} PT). HOY = ${todayDayEsLive} ${ptNow.dateStr} | AYER = ${yestDayEsLive} ${yestDateLive} | MAÑANA = ${tomDayEsLive} ${tomorrowDateStr}. ESTADO Y CIERRE ACTIVO AHORA: ${scheduleEval.statusMessageEs} / ${scheduleEval.statusMessageEn}. ⚠️ NUNCA uses UTC para decir "ayer"/"yesterday" a un ticket de HOY ni leas el horario de MAÑANA (${tomDayEsLive}) cuando hoy sigue siendo ${todayDayEsLive}!`
 
   const systemText = [
     liveClockHeader,
@@ -796,10 +797,11 @@ export async function createPhoneKoreLiveSimulatorSession(params: {
     storeId: built.store.id,
     storeDisplayName: built.customerBranchDisplay,
     lang,
+    model: ephemeral.modelUsed || PHONE_KORE_LIVE_MODEL,
     token: ephemeral.token,
     expiresAt: ephemeral.expiresAt,
     wsUrl: `${PHONE_KORE_LIVE_WS_CONSTRAINED_URL}?access_token=${encodeURIComponent(ephemeral.token)}`,
-    setup,
+    setup: ephemeral.effectiveSetup || setup,
     greetingText: built.greetingText,
     greetingPcmBase64: greetingAudio?.pcmBase64 || null,
     greetingSampleRate: greetingAudio?.sampleRate || 24000,

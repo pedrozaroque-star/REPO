@@ -280,6 +280,9 @@ export function inferAppliesToChannels(
 
   if (
     /\bno\s+(?:tomamos|levantamos|aceptamos|hacemos|recibimos)\s+(?:ordenes|pedidos)\s+por\s+telefono\b/.test(combined) ||
+    /\b(?:pedidos?\s+telefonicos?|ordenes?\s+telefonicas?|(?:pedir|ordenar|hacer\s+un[a]?\s+(?:orden|pedido)|realizar\s+un[a]?\s+(?:orden|pedido))\s+por\s+telefono|phone\s+orders?|orders?\s+over\s+the\s+phone|order(?:ing)?\s+by\s+phone)\b/.test(
+      combined
+    ) ||
     /\bdo\s+not\s+take\s+(?:orders\s+over\s+the\s+phone|phone\s+orders)\b/.test(combined) ||
     /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|devolver\s+la\s+llamada|regresar\s+la\s+llamada|callback\s+request)\b/.test(
       combined
@@ -437,7 +440,7 @@ export async function loadActiveKoreLearnedRules(
     .or(`store_id.is.null,store_id.eq.${Math.trunc(storeId)}`)
     .order('evidence_count', { ascending: false })
     .order('updated_at', { ascending: false })
-    .limit(45)
+    .limit(60)
 
   if (error || !Array.isArray(data)) return hit?.rules || []
 

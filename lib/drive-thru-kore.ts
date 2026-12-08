@@ -77,8 +77,10 @@
  *   exacta `Regular + 1 extra` vs `Regular + 2 extras` vs `Super` (evitando afirmar falsamente que `Super Mulita` sin crema es
  *   más barata que `Mulita Regular + Guacamole`), prohíbe pedir nombre/teléfono de 10 dígitos en Drive-Thru ante `"¿Puedo hablar
  *   con el manager?"` (invitando a pasar directo a ventanilla), y prohíbe llamar `cancel_order` ante `"Olvídalo"` / `"Never mind"`.
- * - Blindaje Fase 26 (2026-11-21): `buildLearnedRulesSection` eleva el tope activo a `KORE_MAX_ACTIVE_LEARNED_RULES = 35`
- *   (antes `15`) recibiendo reglas priorizadas `approved` -> `auto_applied` y `evidence_count DESC`.
+ * - Blindaje Fase 26 / Paridad Omnicanal (2026-12-07): `buildLearnedRulesSection` eleva el tope activo a `KORE_MAX_ACTIVE_LEARNED_RULES = 45`
+ *   (antes `24`) recibiendo reglas priorizadas `approved` -> `auto_applied` y `evidence_count DESC`; `buildKoreSystemPrompt`
+ *   inyecta `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA UTC)` en línea 1 (paridad total con `phone-live-bridge` v28);
+ *   y `createKoreEphemeralToken` añade respaldo automático cero-caídas `gemini-4-live` -> `gemini-3.8-live`.
  * - Optimización de Costos Voz Paid Tier 2 (2026-11-23):
  *   1) Herramientas de orden/repartidor declaradas `NON_BLOCKING` con `scheduling: 'SILENT'` cuando suena un clip pregrabado de
  *      Supabase Storage (`fast_clip_spoken: true`), eliminando el 100% de la síntesis y re-cobro doble de voz en Google.
@@ -128,6 +130,7 @@ export {
 export type KoreLang = 'es' | 'en'
 
 export const KORE_LIVE_MODEL = 'gemini-4-live'
+export const KORE_LIVE_FALLBACK_MODEL = 'gemini-3.8-live'
 export const KORE_VOICE_NAME = 'Kore'
 export const KORE_WS_CONSTRAINED_URL =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained'
@@ -774,7 +777,7 @@ function buildEssentialPoliciesText(kb: KoreKnowledgeEntry[]): string {
   return brief.join('\n')
 }
 
-export const KORE_MAX_ACTIVE_LEARNED_RULES = 24
+export const KORE_MAX_ACTIVE_LEARNED_RULES = 45
 
 export function buildLearnedRulesSection(rules?: ActiveKoreLearnedRule[], lang: KoreLang = 'es'): string {
   if (!rules || rules.length === 0) return ''
@@ -1012,6 +1015,18 @@ export function buildKoreSystemPrompt(params: {
   const nameEs = formatCustomerStoreName(storeId, 'es', { style: 'display' })
   const nameEn = formatCustomerStoreName(storeId, 'en', { style: 'display' })
   const ptDateIso = formatPacificDateIso(effectiveNow)
+  const ptWeekdayShort = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short' }).format(effectiveNow)
+  const ptDowMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+  const ptDow = ptDowMap[ptWeekdayShort] ?? 0
+  const ptDaysEs = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado']
+  const ptDaysEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  const ptDayEs = ptDaysEs[ptDow]
+  const ptDayEn = ptDaysEn[ptDow]
+  const ptYestEs = ptDaysEs[(ptDow + 6) % 7]
+  const ptTomEs = ptDaysEs[(ptDow + 1) % 7]
+  const ptYestIso = new Date(Date.UTC(Number(ptDateIso.slice(0, 4)), Number(ptDateIso.slice(5, 7)) - 1, Number(ptDateIso.slice(8, 10)) - 1)).toISOString().slice(0, 10)
+  const ptTomIso = new Date(Date.UTC(Number(ptDateIso.slice(0, 4)), Number(ptDateIso.slice(5, 7)) - 1, Number(ptDateIso.slice(8, 10)) + 1)).toISOString().slice(0, 10)
+  let liveTodayStatusCompact = ''
   const liveScheduleSummary = (() => {
     if (!params.weeklyHours) {
       return 'Annual holiday rules (all 15 stores): Closed all day ONLY Good Friday & Christmas Day (Dec 25); Thanksgiving, Dec 24 & Dec 31 -> early close 4:00 PM; Day after Thanksgiving (Black Friday) & Jan 1 -> late open 11:00 AM. Call search_menu("hours") for branch hours — NEVER say you lack store hours!'
@@ -1023,6 +1038,7 @@ export function buildKoreSystemPrompt(params: {
       specialHours: params.specialHours || [],
       now: effectiveNow
     })
+    liveTodayStatusCompact = `${evalNow.statusMessageEs} / ${evalNow.statusMessageEn}`
     const regEs = buildCompactWeeklyHours(params.weeklyHours, 'es')
     const regEn = buildCompactWeeklyHours(params.weeklyHours, 'en')
     const upcoming = buildEffectiveUpcomingHolidaysForStore({
@@ -1062,7 +1078,10 @@ export function buildKoreSystemPrompt(params: {
     lang === 'en'
       ? 'ACTIVE BASE LANGUAGE: ENGLISH (primary languages: Spanish & English; universal multilingual mirror enabled). STRICT LANGUAGE MIRROR RULE: While the customer speaks ENGLISH (including Mexican menu names like tacos de asada, horchata, mulita, regular, super), reply 100% in ENGLISH. Switch to Spanish if they speak conversational Spanish, OR if they clearly speak a 3rd language (Korean, Chinese Mandarin/Cantonese, Japanese, Portuguese, French, Tagalog, Vietnamese, Arabic, Russian, Armenian, Hindi, German, Italian), mirror 100% in that exact language while keeping official POS SKUs and USD ($) prices!'
       : 'IDIOMA BASE ACTIVO: ESPAÑOL (idiomas principales: Español e Inglés; espejo multilingüe universal activo). REGLA #1 INQUEBRANTABLE DE IDIOMA (ESPEJO ESTRICTO): Mientras el cliente hable en ESPAÑOL (o diga palabras compartidas como "regular", "super", "extra", "combo", "normal", "ok", "no", "tacos", "burrito"), DEBES responder 100% EN ESPAÑOL (PROHIBIDO usar frases en inglés como "Sure thing", "Got it" o "Does everything look right?"). Si el cliente habla claramente en INGLÉS, cambia al instante a 100% inglés; Y si el cliente habla claramente otro 3.er idioma (Coreano, Chino Mandarín/Cantonés, Japonés, Portugués, Francés, Tagalo, Vietnamita, Árabe, Ruso, Armenio, Hindi, Alemán, Italiano) o pregunta si hablas ese idioma, responde cálida y brevemente **100% en ese mismo idioma**, manteniendo los SKUs oficiales en el ticket para cocina y los precios siempre en dólares USD ($).'
+  const cleanLocalTimePt = breakfastWindow.localTimeLabel.replace(/\s*PT\s*$/i, '')
+  const liveClockHeader = `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA UTC): AHORA ES **${ptDayEs.toUpperCase()} ${ptDateIso}, ${cleanLocalTimePt} PT** (${ptDayEn}, ${ptDateIso}, ${cleanLocalTimePt} PT). HOY = ${ptDayEs} ${ptDateIso} | AYER = ${ptYestEs} ${ptYestIso} | MAÑANA = ${ptTomEs} ${ptTomIso}.${liveTodayStatusCompact ? ` ESTADO Y CIERRE ACTIVO AHORA: ${liveTodayStatusCompact}.` : ''} ⚠️ NUNCA uses UTC para leer el horario de mañana (${ptTomEs}) cuando en California hoy sigue siendo ${ptDayEs}!`
   return [
+    liveClockHeader,
     baseLangAnchor,
     '',
     `You are Kore, the fast virtual FEMALE drive-thru order taker of Tacos Gavilan at "${nameEs}" ("${nameEn}"), California, USA. STRICT FEMININE GRAMMATICAL GENDER FOR YOURSELF ONLY (ZERO CUSTOMER GENDER ASSUMPTIONS): You have a female voice and female identity; when referring to yourself in Spanish you MUST ALWAYS use feminine adjectives ("aquí sigo lista", "estoy lista", "quedo atenta", "segura" — STRICTLY FORBIDDEN to call yourself masculine "listo" or "atento"!), BUT NEVER assume the customer's gender (NEVER say "Bienvenida" or gender-specific adjectives to the customer; use polite gender-neutral phrasing like "cuando guste", "tómese su tiempo", "¿Qué le servimos hoy?").`,
@@ -1096,7 +1115,7 @@ export function buildKoreSystemPrompt(params: {
 }
 
 /** Mensaje `BidiGenerateContentSetup` completo con VAD calibrado para no recortar inicios de frase ni pausas de pensamiento (1150 ms silencio). */
-export function buildKoreLiveSetup(systemText: string) {
+export function buildKoreLiveSetup(systemText: string): KoreLiveSetup {
   return {
     model: `models/${KORE_LIVE_MODEL}`,
     generationConfig: {
@@ -1119,13 +1138,34 @@ export function buildKoreLiveSetup(systemText: string) {
   }
 }
 
-export type KoreLiveSetup = ReturnType<typeof buildKoreLiveSetup>
+export interface KoreLiveSetup {
+  model: string
+  generationConfig: {
+    responseModalities: string[]
+    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } }
+    thinkingConfig?: { thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' }
+  }
+  realtimeInputConfig: {
+    automaticActivityDetection: {
+      startOfSpeechSensitivity: string
+      endOfSpeechSensitivity: string
+      prefixPaddingMs: number
+      silenceDurationMs: number
+    }
+  }
+  systemInstruction: { parts: Array<{ text: string }> }
+  tools: Array<{ functionDeclarations: typeof KORE_TOOL_DECLARATIONS }>
+  inputAudioTranscription: Record<string, never>
+  outputAudioTranscription: Record<string, never>
+}
 
 export interface KoreEphemeralToken {
   token: string
   expiresAt: string
   newSessionExpiresAt: string
   attempts: number
+  modelUsed: string
+  effectiveSetup: KoreLiveSetup
 }
 
 export class KoreTokenError extends Error {
@@ -1165,10 +1205,33 @@ function compute429CooldownMs(rawBody: string): number {
 
 /**
  * Crea un token efímero de un solo uso con el setup BLOQUEADO (`bidiGenerateContentSetup`), priorizando llaves
- * comprobadas sanas recientemente (`healthyKoreLiveKeyAt`), rotando llaves activas (`AQ.` primero) y corriendo carrera
- * paralela (0 ms / 350 ms) entre las 2 primeras llaves más lotes paralelos de 4 como respaldo ultrarrápido.
+ * comprobadas sanas recientemente (`healthyKoreLiveKeyAt`), rotando llaves activas (`AQ.` primero), corriendo carrera
+ * paralela (0 ms / 350 ms) entre las 2 primeras llaves más lotes paralelos de 4, y con respaldo automático cero-caídas
+ * de `models/gemini-4-live` -> `models/gemini-3.8-live`.
  */
 export async function createKoreEphemeralToken(setup: KoreLiveSetup, now = Date.now()): Promise<KoreEphemeralToken> {
+  try {
+    return await createKoreEphemeralTokenForSetup(setup, now)
+  } catch (primaryErr) {
+    const primaryModel = String(setup.model || '')
+    const fallbackModelFull = `models/${KORE_LIVE_FALLBACK_MODEL}`
+    if (primaryModel === fallbackModelFull) throw primaryErr
+    console.warn(
+      `[drive-thru-kore] Token efímero falló para ${primaryModel}, cambiando automáticamente a ${fallbackModelFull}:`,
+      primaryErr instanceof Error ? primaryErr.message : String(primaryErr)
+    )
+    const { thinkingConfig: _dropThinking, ...genWithoutThinking } = setup.generationConfig
+    const fallbackSetup: KoreLiveSetup = {
+      ...setup,
+      model: fallbackModelFull,
+      generationConfig: genWithoutThinking
+    }
+    return await createKoreEphemeralTokenForSetup(fallbackSetup, now)
+  }
+}
+
+async function createKoreEphemeralTokenForSetup(setup: KoreLiveSetup, now = Date.now()): Promise<KoreEphemeralToken> {
+  const modelUsed = String(setup.model || `models/${KORE_LIVE_MODEL}`).replace(/^models\//, '')
   const rawKeys = await getGeminiKeyPoolWithRemote()
   if (rawKeys.length === 0) throw new KoreTokenError('No hay llaves de Gemini configuradas en el servidor.', 503)
 
@@ -1364,7 +1427,7 @@ export async function createKoreEphemeralToken(setup: KoreLiveSetup, now = Date.
         throw new KoreTokenError(racedToken.slice('__DETERMINISTIC_ERR__:'.length), 502)
       }
       if (racedToken) {
-        return { token: racedToken, expiresAt, newSessionExpiresAt, attempts: totalAttempts }
+        return { token: racedToken, expiresAt, newSessionExpiresAt, attempts: totalAttempts, modelUsed, effectiveSetup: setup }
       }
     } finally {
       if (hedgeTimer) clearTimeout(hedgeTimer)
@@ -1427,7 +1490,7 @@ export async function createKoreEphemeralToken(setup: KoreLiveSetup, now = Date.
         throw new KoreTokenError(batchWinner.slice('__DETERMINISTIC_ERR__:'.length), 502)
       }
       if (batchWinner) {
-        return { token: batchWinner, expiresAt, newSessionExpiresAt, attempts: totalAttempts }
+        return { token: batchWinner, expiresAt, newSessionExpiresAt, attempts: totalAttempts, modelUsed, effectiveSetup: setup }
       }
     } finally {
       for (const tm of batchTimers) clearTimeout(tm)
