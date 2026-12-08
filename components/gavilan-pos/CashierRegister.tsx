@@ -43,10 +43,12 @@ import {
 import { useLanguage } from '@/lib/i18n'
 import { playPosItemTap, playPosKeyTap } from '@/lib/gavilan-pos/pos-audio'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import DiscountPickerModal from '@/components/gavilan-pos/DiscountPickerModal'
 import {
     isStoreEbtEnabled,
     validateEbtEligibility,
     computeDiscountableCartSplit,
+    isCaliforniaBusinessTuesday,
     consolidateCartLines,
     filterModifiersForDisplay,
     evaluateSpecialRequestPrice,
@@ -55,13 +57,16 @@ import {
 } from '@/lib/gavilan-pos/pos-engine'
 import {
     REGISTER_FAMILIES, MATRIX_COLUMNS, PROTEIN_ORDER, DISCOUNT_PRESETS, PRE_MODIFIER_OPTIONS, applyPreModifierToLabel,
+    formatAppliedDiscountLabel,
     requiredRulesFor, requiredStatusForLine, cartHasUnmetRequired, groupLinesByPlate, groupLinesBySeparator, plateWord,
     lineUnitPrice, lineTotal, nextPlateNumber, nextSeparatorGroupForPlate, normalizeText, itemVisualStyle, formatRegisterCardLabels, classifyModifierBucket,
     smartCashDenominations, classifyBeverageItem, groupBeveragesByFlavor, findCounterpartBeverageSize,
     isMeatOnlyBurrito, findCounterpartBurritoMeatOnly, filterModifiersForItem,
     type RegisterCartLine, type RegisterCatalogItem, type RegisterModifierOption, type RegisterFamilyKey,
-    type DiningMode, type DiscountType, type RegisterLineModifier, type BeverageViewFilter, type BeverageFlavorPair, type PreModifierCode,
+    type DiningMode, type DiscountType, type AppliedDiscount, type RegisterLineModifier, type BeverageViewFilter, type BeverageFlavorPair, type PreModifierCode,
 } from '@/lib/gavilan-pos/register-layout'
+
+export type { AppliedDiscount }
 
 const CATALOG_CACHE_KEY = 'gavilan_pos_register_catalog_v2'
 const QTY_PRESETS = [2, 3, 4, 5, 6, 8, 10, 12]
@@ -128,12 +133,6 @@ export interface CashierRegisterTotals {
     total: number
 }
 
-export interface AppliedDiscount {
-    type: DiscountType
-    pct: number
-    approverName: string
-}
-
 export type QuickTenderMethod = 'CASH' | 'CARD' | 'EBT_FOOD'
 
 export interface CashierRegisterProps {
@@ -177,6 +176,11 @@ export interface CashierRegisterProps {
     onItemRemoved?: (line: RegisterCartLine) => void
     canOpenPriceWithoutPin?: boolean
     onOpenGiftCardModal?: () => void
+    activeCashierName?: string
+    lineDiscounts?: Record<string, { amount: number; label: string }>
+    tacoTuesdayActive?: boolean
+    tacoTuesdayAmount?: number
+    tacoTuesdayTacoCount?: number
 }
 
 type ApprovalMode = { kind: 'DISCOUNT'; type: DiscountType; pct: number } | { kind: 'VOID'; isWaste: boolean }
@@ -197,7 +201,9 @@ export default function CashierRegister(props: CashierRegisterProps) {
         heldOrdersCount = 0, onOpenHeldOrders, onOpenStock86, stockOverrides, onCatalogLoaded,
         isOnline = true, loyaltyPhone = '', onLoyaltyPhoneChange, onItemRemoved,
         canOpenPriceWithoutPin = false, onOpenGiftCardModal,
+        activeCashierName = '', lineDiscounts, tacoTuesdayActive, tacoTuesdayAmount = 0, tacoTuesdayTacoCount = 0,
     } = props
+    const isTacoTuesdayToday = tacoTuesdayActive !== undefined ? tacoTuesdayActive : isCaliforniaBusinessTuesday()
     const { t, language } = useLanguage()
     const isEs = language === 'es'
     const tr = useCallback((k: string, o?: Record<string, unknown>) => t(`gavilan_pos.register.${k}`, o), [t])
@@ -287,6 +293,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
     const [noteOpen, setNoteOpen] = useState(false)
     const [noteText, setNoteText] = useState('')
     const [approval, setApproval] = useState<ApprovalMode | null>(null)
+    const [discountPickerOpen, setDiscountPickerOpen] = useState(false)
     const [pinSetupOpen, setPinSetupOpen] = useState(false)
     const [flash, setFlash] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
     const [lastCashChangeBanner, setLastCashChangeBanner] = useState<{ tendered: number; change: number } | null>(null)
@@ -839,26 +846,70 @@ export default function CashierRegister(props: CashierRegisterProps) {
     const proteinLabel = (p: string) => tr(`proteins.${p}`)
 
     const renderQuickMatrix = () => {
+        const isPc = burritoMeatFilter === 'MEAT_ONLY'
         const compactColPrefix: Partial<Record<RegisterFamilyKey, string>> = {
             tacos: 'Taco',
-            burritos: 'Burrito',
-            super_burritos: 'Super',
+            burritos: isPc ? 'Burrito PC' : 'Burrito',
+            super_burritos: isPc ? 'Super PC' : 'Super',
             tortas: 'Torta',
             sopes: 'Sope',
             mulitas: 'Mulita',
             quesadillas: 'Quesa.',
         }
         return (
-            <div className="overflow-auto">
+            <div className="space-y-2 overflow-auto">
+                {/* High-contrast 1-tap Regular vs Pura Carne switcher for Burrito & Super columns inside Rápido */}
+                <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-white border-2 border-slate-300 shadow-2xs">
+                    <span className="text-[12px] font-extrabold uppercase tracking-wide text-slate-700 pl-1">
+                        {tr('families.burritos')} / {tr('families.super_burritos')}:
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5 min-w-[280px]">
+                        <button
+                            type="button"
+                            aria-pressed={!isPc}
+                            onClick={() => setBurritoMeatFilter('REGULAR')}
+                            className={`min-h-[36px] px-3 rounded-lg border-2 text-[12.5px] font-extrabold transition cursor-pointer ${
+                                !isPc
+                                    ? 'bg-slate-900 border-slate-900 text-white shadow-2xs'
+                                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                            }`}
+                        >
+                            {tr('burrito_filter_regular')}
+                        </button>
+                        <button
+                            type="button"
+                            aria-pressed={isPc}
+                            onClick={() => setBurritoMeatFilter('MEAT_ONLY')}
+                            className={`min-h-[36px] px-3 rounded-lg border-2 text-[12.5px] font-extrabold transition cursor-pointer ${
+                                isPc
+                                    ? 'bg-red-600 border-red-700 text-white shadow-2xs'
+                                    : 'bg-red-50/70 border-red-400 text-red-700 hover:bg-red-100'
+                            }`}
+                        >
+                            {tr('burrito_filter_meat_only')}
+                        </button>
+                    </div>
+                </div>
                 <table className="w-full border-separate" style={{ borderSpacing: 4 }}>
                     <thead>
                         <tr>
                             <th className="w-20" />
-                            {MATRIX_COLUMNS.map(col => (
-                                <th key={col} className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 bg-slate-100 rounded-lg py-1 px-1.5">
-                                    {tr(`families.${col}`)}
-                                </th>
-                            ))}
+                            {MATRIX_COLUMNS.map(col => {
+                                const isBurritoCol = col === 'burritos' || col === 'super_burritos'
+                                const colPcActive = isBurritoCol && isPc
+                                return (
+                                    <th
+                                        key={col}
+                                        className={`text-[11px] font-bold uppercase tracking-wide rounded-lg py-1.5 px-1.5 ${
+                                            colPcActive
+                                                ? 'bg-red-600 text-white'
+                                                : 'text-slate-600 bg-slate-100'
+                                        }`}
+                                    >
+                                        {tr(`families.${col}`)}{colPcActive ? ` · ${tr('burrito_filter_meat_only')}` : ''}
+                                    </th>
+                                )
+                            })}
                         </tr>
                     </thead>
                     <tbody>
@@ -866,7 +917,9 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             <tr key={p}>
                                 <th className="text-left text-[11.5px] font-bold uppercase tracking-wide text-slate-700 pr-1">{proteinLabel(p)}</th>
                                 {MATRIX_COLUMNS.map(col => {
-                                    const it = (itemsByFamily.get(col) || []).find(i => i.protein === p && !i.secondary && !isMeatOnlyBurrito(i.name))
+                                    const isBurritoCol = col === 'burritos' || col === 'super_burritos'
+                                    const wantMeatOnly = isBurritoCol && isPc
+                                    const it = (itemsByFamily.get(col) || []).find(i => i.protein === p && !i.secondary && isMeatOnlyBurrito(i.name) === wantMeatOnly)
                                     const shortTitle = `${compactColPrefix[col] || tr(`families_singular.${col}`)} ${proteinLabel(p)}`
                                     return (
                                         <td key={col} className="align-top">
@@ -1075,33 +1128,49 @@ export default function CashierRegister(props: CashierRegisterProps) {
             <div className="space-y-4">
                 {isBurritoFamily && meatOnlyBurritos.length > 0 ? (
                     <div className="space-y-3">
-                        {/* Clean 2-Way Mode Switcher inside Burritos & Super Burritos (Default: Regular only — zero double-grid clutter) */}
-                        <div className="inline-flex items-center gap-1 bg-slate-200/70 p-1 rounded-xl">
+                        {/* High-Contrast Full-Width 2-Button Switcher inside Burritos & Super Burritos (impossible to miss on POS tablet) */}
+                        <div className="grid grid-cols-2 gap-2.5">
                             <button
                                 type="button"
                                 aria-pressed={burritoMeatFilter === 'REGULAR'}
                                 onClick={() => setBurritoMeatFilter('REGULAR')}
-                                className={`min-h-[38px] px-4 rounded-lg text-[13px] font-bold transition cursor-pointer ${
+                                className={`min-h-[54px] px-4 py-2 rounded-xl border-2 text-[15px] font-extrabold transition cursor-pointer flex items-center justify-between gap-2 shadow-2xs ${
                                     burritoMeatFilter === 'REGULAR'
-                                        ? 'bg-white text-slate-900 shadow-xs'
-                                        : 'text-slate-600 hover:text-slate-900'
+                                        ? 'bg-slate-900 border-slate-900 text-white shadow-sm'
+                                        : 'bg-white border-slate-300 text-slate-800 hover:border-slate-500 hover:bg-slate-50'
                                 }`}
                             >
-                                {regSamplePrice ? `${tr('burrito_filter_regular')} · ${money(regSamplePrice)}` : tr('burrito_filter_regular')}
+                                <span className="uppercase tracking-wide">{tr('burrito_filter_regular')}</span>
+                                {regSamplePrice !== undefined && (
+                                    <span className={`px-2.5 py-0.5 rounded-lg text-[13px] font-extrabold tabular-nums ${
+                                        burritoMeatFilter === 'REGULAR'
+                                            ? 'bg-white/15 text-white'
+                                            : 'bg-slate-100 text-slate-800'
+                                    }`}>
+                                        {money(regSamplePrice)}
+                                    </span>
+                                )}
                             </button>
                             <button
                                 type="button"
                                 aria-pressed={burritoMeatFilter === 'MEAT_ONLY'}
                                 onClick={() => setBurritoMeatFilter('MEAT_ONLY')}
-                                className={`min-h-[38px] px-4 rounded-lg text-[13px] font-bold transition cursor-pointer ${
+                                className={`min-h-[54px] px-4 py-2 rounded-xl border-2 text-[15px] font-extrabold transition cursor-pointer flex items-center justify-between gap-2 shadow-2xs ${
                                     burritoMeatFilter === 'MEAT_ONLY'
-                                        ? 'bg-slate-900 text-white shadow-xs'
-                                        : 'text-slate-600 hover:text-slate-900'
+                                        ? 'bg-red-600 border-red-700 text-white shadow-sm'
+                                        : 'bg-red-50 border-red-500 text-red-800 hover:bg-red-100'
                                 }`}
                             >
-                                {meatOnlySamplePrice
-                                    ? `${tr('burrito_filter_meat_only')} · ${money(meatOnlySamplePrice)}${meatOnlyDelta ? ` (${meatOnlyDelta})` : ''}`
-                                    : tr('burrito_filter_meat_only')}
+                                <span className="uppercase tracking-wide">{tr('burrito_filter_meat_only')}</span>
+                                {meatOnlySamplePrice !== undefined && (
+                                    <span className={`px-2.5 py-0.5 rounded-lg text-[13px] font-extrabold tabular-nums ${
+                                        burritoMeatFilter === 'MEAT_ONLY'
+                                            ? 'bg-white/20 text-white'
+                                            : 'bg-red-600 text-white'
+                                    }`}>
+                                        {money(meatOnlySamplePrice)}{meatOnlyDelta ? ` (${meatOnlyDelta})` : ''}
+                                    </span>
+                                )}
                             </button>
                         </div>
 
@@ -1615,7 +1684,11 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                                             title={!lineIsMeatOnly
                                                                 ? tr('swap_to_meat_only', { price: money(lineBurritoCounterpart.price) })
                                                                 : tr('swap_to_regular_burrito', { price: money(lineBurritoCounterpart.price) })}
-                                                            className="min-h-[28px] px-2 py-0.5 rounded-md border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold shrink-0 cursor-pointer transition"
+                                                            className={`min-h-[30px] px-2.5 py-0.5 rounded-md border text-[11.5px] font-extrabold shrink-0 cursor-pointer transition ${
+                                                                !lineIsMeatOnly
+                                                                    ? 'border-red-400 bg-red-50 hover:bg-red-100 text-red-800'
+                                                                    : 'border-slate-400 bg-slate-100 hover:bg-slate-200 text-slate-800'
+                                                            }`}
                                                         >
                                                             {!lineIsMeatOnly ? tr('swap_meat_only_pill') : tr('swap_regular_pill')}
                                                         </button>
@@ -1627,7 +1700,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                                             title={lineBevMeta.size === 'MEDIUM'
                                                                 ? tr('bev_swap_to_large', { price: money(lineBevCounterpart.price) })
                                                                 : tr('bev_swap_to_medium', { price: money(lineBevCounterpart.price) })}
-                                                            className="min-h-[28px] px-2 py-0.5 rounded-md border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold shrink-0 cursor-pointer transition"
+                                                            className="min-h-[30px] px-2.5 py-0.5 rounded-md border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11.5px] font-bold shrink-0 cursor-pointer transition"
                                                         >
                                                             {lineBevMeta.size === 'MEDIUM' ? tr('bev_swap_short_l') : tr('bev_swap_short_m')}
                                                         </button>
@@ -1665,6 +1738,12 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                                     </div>
                                                 )}
                                                     {unmet && <p className="mt-1 pl-2 text-[12px] font-semibold text-amber-700">{tr('needs_required')}</p>}
+                                                    {lineDiscounts?.[line.id] && lineDiscounts[line.id].amount > 0 && (
+                                                        <div className="mt-1 pl-2 flex items-center justify-between text-[11.5px] font-bold text-emerald-700">
+                                                            <span className="truncate">{lineDiscounts[line.id].label}</span>
+                                                            <span className="tabular-nums shrink-0">−{money(lineDiscounts[line.id].amount)}</span>
+                                                        </div>
+                                                    )}
                                                 </div>
                                                     )
                                                 })}
@@ -1710,8 +1789,8 @@ export default function CashierRegister(props: CashierRegisterProps) {
                         )}
                     </div>
 
-                    {/* Active Order Badges (only shown when actually active: RUSH / Discount / Rewards) */}
-                    {(isRush || appliedDiscount || loyaltyPhone.replace(/\D/g, '').length >= 10 || giftCardSplit.hasGiftCards) && (
+                    {/* Active Order Badges (only shown when actually active: RUSH / Discount / Taco Tuesday / Rewards) */}
+                    {(isRush || appliedDiscount || tacoTuesdayAmount > 0 || loyaltyPhone.replace(/\D/g, '').length >= 10 || giftCardSplit.hasGiftCards) && (
                         <div className="px-2.5 py-1.5 border-t border-slate-100 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
                             {isRush && (
                                 <span className="px-2 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-bold inline-flex items-center gap-1">
@@ -1719,10 +1798,18 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                 </span>
                             )}
                             {appliedDiscount && (
-                                <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-900 text-[11px] font-semibold inline-flex items-center gap-1">
-                                    <BadgePercent size={12} />
-                                    {tr(`discount_${appliedDiscount.type.toLowerCase()}`)} {appliedDiscount.pct}%
+                                <span className="px-2 py-0.5 rounded-md bg-red-50 border border-red-200 text-red-900 text-[11px] font-semibold inline-flex items-center gap-1">
+                                    <button type="button" onClick={() => setDiscountPickerOpen(true)} className="inline-flex items-center gap-1 hover:underline cursor-pointer">
+                                        <BadgePercent size={12} className="text-red-600" />
+                                        <span>{formatAppliedDiscountLabel(appliedDiscount, isEs)}</span>
+                                    </button>
                                     <button type="button" onClick={onClearDiscount} aria-label={tr('remove_discount')} className="ml-0.5 hover:text-red-600 cursor-pointer"><X size={12} /></button>
+                                </span>
+                            )}
+                            {tacoTuesdayAmount > 0 && (
+                                <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1">
+                                    <BadgePercent size={12} className="text-emerald-600" />
+                                    {tr('discount_taco_tuesday_pill', { count: tacoTuesdayTacoCount })} −{money(tacoTuesdayAmount)}
                                 </span>
                             )}
                             {loyaltyPhone.replace(/\D/g, '').length >= 10 && (
@@ -1812,21 +1899,22 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                     <button
                                         type="button"
                                         disabled={cart.length === 0 || cartOnlyGiftCards}
-                                        onClick={() => { setOrderOptionsOpen(false); setApproval({ kind: 'DISCOUNT', type: 'EMPLEADO', pct: DISCOUNT_PRESETS.EMPLEADO.defaultPct }) }}
-                                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                                        onClick={() => { setOrderOptionsOpen(false); setDiscountPickerOpen(true) }}
+                                        className={`col-span-2 min-h-[42px] px-3 rounded-xl border text-[12.5px] font-bold inline-flex items-center justify-between gap-2 disabled:opacity-40 cursor-pointer transition ${
+                                            appliedDiscount
+                                                ? 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100'
+                                                : 'border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-900'
+                                        }`}
                                     >
-                                        <BadgePercent size={13} className="text-slate-500 shrink-0" />
-                                        <span className="truncate">{tr('discount_empleado')} {DISCOUNT_PRESETS.EMPLEADO.defaultPct}%</span>
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        disabled={cart.length === 0 || cartOnlyGiftCards}
-                                        onClick={() => { setOrderOptionsOpen(false); setApproval({ kind: 'DISCOUNT', type: 'POLICIA', pct: DISCOUNT_PRESETS.POLICIA.defaultPct }) }}
-                                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
-                                    >
-                                        <BadgePercent size={13} className="text-slate-500 shrink-0" />
-                                        <span className="truncate">{tr('discount_policia')}</span>
+                                        <span className="inline-flex items-center gap-1.5 truncate">
+                                            <BadgePercent size={14} className="text-red-600 shrink-0" />
+                                            <span className="truncate">{tr('discounts_btn')}</span>
+                                        </span>
+                                        <span className="text-[11px] font-semibold text-slate-500 truncate">
+                                            {appliedDiscount
+                                                ? formatAppliedDiscountLabel(appliedDiscount, isEs)
+                                                : (isTacoTuesdayToday ? 'Taco Tuesday · 7' : '7')}
+                                        </span>
                                     </button>
 
                                     {onToggleRush && (
@@ -2367,6 +2455,32 @@ export default function CashierRegister(props: CashierRegisterProps) {
                 </div>
             )}
 
+            {discountPickerOpen && (
+                <DiscountPickerModal
+                    cart={cart}
+                    selectedLineId={selectedLineId}
+                    appliedDiscount={appliedDiscount}
+                    activeCashierName={activeCashierName}
+                    tacoTuesdayActive={isTacoTuesdayToday}
+                    storeNumber={storeNumber}
+                    orderNumber={orderNumber}
+                    isEs={isEs}
+                    tr={tr}
+                    onApply={(d) => {
+                        onApplyDiscount(d)
+                        setFlash({
+                            tone: 'ok',
+                            text: tr('discount_applied_cashier', {
+                                label: formatAppliedDiscountLabel(d, isEs),
+                                name: d.approverName,
+                            }),
+                        })
+                    }}
+                    onClear={onClearDiscount}
+                    onClose={() => setDiscountPickerOpen(false)}
+                />
+            )}
+
             {approval && (
                 <ManagerPinModal
                     mode={approval}
@@ -2379,7 +2493,8 @@ export default function CashierRegister(props: CashierRegisterProps) {
                         const current = approval
                         setApproval(null)
                         if (current.kind === 'DISCOUNT') {
-                            onApplyDiscount({ type: current.type, pct: current.pct, approverName })
+                            const preset = DISCOUNT_PRESETS[current.type]
+                            onApplyDiscount({ type: current.type, pct: current.pct, fixedAmount: preset?.fixedAmount || 0, scope: preset?.scope || 'CHECK', approverName })
                             setFlash({ tone: 'ok', text: tr('discount_applied', { name: approverName }) })
                         } else if (onVoidLastOrder) {
                             await onVoidLastOrder(approverName, current.isWaste)

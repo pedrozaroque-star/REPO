@@ -17,8 +17,13 @@
  * - **Obligatorios**: Tortilla en Platos y Huevos (default Maíz 72.7%), Queso en Super Nachos (default "on the chips" 96.5%),
  *   estilo de huevo (Huevos Rancheros / Egg, sin default), 3 tacos en Taco Plate, 2 carnes + aguas (3/4/5/6 según tamaño) + 1 tortilla
  *   en Party Trays, 1 carne por libra en "2/6/12 lb Meat".
- * - **Descuentos**: `EMPLEADO` = 50% (regla documentada en `lib/inventory/daily-order-consumption-engine.ts` 2026-09-28).
- *   `POLICIA` = el gerente elige 50% o 100% al autorizar (pendiente de confirmación de política por Carlos).
+ * - **Descuentos Oficiales (Auditoría 12 meses 584,291 tickets + ToastWeb 15 sucursales)**:
+ *   * Automático Martes: `TACO_TUESDAY` (`13.1%` ITEM -> `$2.29 -> $1.99` en los 9 tacos regulares exactos de ToastWeb).
+ *   * Manuales por Platillo (`ITEM`): `SENIOR` (`15%`), `FREE_LARGE_DRINK` (`$3.59` fijo máx 1 unidad), `MANAGER_COMP_ITEM` (`100%`, motivo obligatorio).
+ *   * Manuales por Cuenta (`CHECK`): `EMPLOYEE` (`50%`), `FIRST_RESPONDER` (`50%`), `CATERING_25` (`25%`), `MANAGER_COMP_CHECK` (`100%`, motivo obligatorio).
+ *   * Lealtad acumulable (`nonExclusive: true`): `Cash Reward` (automático vía programa Loyalty, tope `$30.00`).
+ *   * Sin PIN de gerente: todos se aplican directo bajo el nombre de la cajera activa y quedan auditados en `gavilan_pos_discount_approvals` + `gavilan_pos_orders`.
+ *   * Excluidos definitivamente: `Buy One Get One`, `Buy Two Get One`, `Free Flan/Cheesecake Slice`, `Open %`/`Open $` de Rialto y descuentos con 0 usos.
  * - **Drive-Thru Condiments**: solo visibles en modo DRIVE-THRU (99.8% de su uso es Drive-Thru).
  *
  * @dataFlow
@@ -226,17 +231,262 @@ export function requiredRulesFor(family: RegisterFamilyKey | undefined, itemName
 }
 
 // -----------------------------------------------------------------------------
-// Discounts (replace Toast $0.00 "Empleado" / "Policia" buttons)
+// Official Gavilan POS Discounts (Audited 12m 584,291 tickets + ToastWeb 15 stores)
 // -----------------------------------------------------------------------------
-export type DiscountType = 'EMPLEADO' | 'POLICIA'
-export const DISCOUNT_PRESETS: Record<DiscountType, { allowedPcts: number[]; defaultPct: number }> = {
-    EMPLEADO: { allowedPcts: [50], defaultPct: 50 },
-    POLICIA: { allowedPcts: [50, 100], defaultPct: 50 },
+export type DiscountType =
+    | 'TACO_TUESDAY'
+    | 'SENIOR'
+    | 'EMPLOYEE'
+    | 'FIRST_RESPONDER'
+    | 'CATERING_25'
+    | 'FREE_LARGE_DRINK'
+    | 'MANAGER_COMP_CHECK'
+    | 'MANAGER_COMP_ITEM'
+
+export type DiscountValueKind = 'PERCENT' | 'FIXED'
+export type DiscountScope = 'ITEM' | 'CHECK'
+
+export type ManagerCompReasonCode =
+    | 'GUEST_SATISFACTION'
+    | 'EMPLOYEE_REWARD'
+    | 'DISLIKE'
+    | 'OTHER'
+
+export interface ManagerCompReasonOption {
+    code: ManagerCompReasonCode
+    toastName: string
+    labelEs: string
+    labelEn: string
 }
 
-export function isAllowedDiscount(type: string, pct: number): type is DiscountType {
-    const preset = (DISCOUNT_PRESETS as any)[type]
-    return Boolean(preset) && preset.allowedPcts.includes(Number(pct))
+/** Exact 4 ToastWeb Discount Reasons assigned to `Manager Comp.` (Check & Item). */
+export const MANAGER_COMP_REASONS: ManagerCompReasonOption[] = [
+    { code: 'GUEST_SATISFACTION', toastName: 'Guest Satisfaccion', labelEs: 'Satisfacción del Cliente', labelEn: 'Guest Satisfaction' },
+    { code: 'EMPLOYEE_REWARD', toastName: 'Employee Reward', labelEs: 'Recompensa a Empleado', labelEn: 'Employee Reward' },
+    { code: 'DISLIKE', toastName: 'Dislike', labelEs: 'No le gustó al Cliente', labelEn: 'Dislike' },
+    { code: 'OTHER', toastName: 'Other', labelEs: 'Otro', labelEn: 'Other' },
+]
+
+export interface PosDiscountDefinition {
+    type: DiscountType
+    toastName: string
+    valueKind: DiscountValueKind
+    percentage: number
+    fixedAmount: number
+    scope: DiscountScope
+    autoApply: boolean
+    tuesdayOnly: boolean
+    requiresReason: boolean
+    requiresPin: boolean
+    manualSelectable: boolean
+    labelKey: string
+    valueBadge: string
+}
+
+export const OFFICIAL_POS_DISCOUNTS: Record<DiscountType, PosDiscountDefinition> = {
+    TACO_TUESDAY: {
+        type: 'TACO_TUESDAY',
+        toastName: 'Taco Tuesday',
+        valueKind: 'PERCENT',
+        percentage: 13.1,
+        fixedAmount: 0,
+        scope: 'ITEM',
+        autoApply: true,
+        tuesdayOnly: true,
+        requiresReason: false,
+        requiresPin: false,
+        manualSelectable: false,
+        labelKey: 'discount_taco_tuesday',
+        valueBadge: '13.1% ($1.99)',
+    },
+    SENIOR: {
+        type: 'SENIOR',
+        toastName: 'Senior Discount',
+        valueKind: 'PERCENT',
+        percentage: 15,
+        fixedAmount: 0,
+        scope: 'ITEM',
+        autoApply: false,
+        tuesdayOnly: false,
+        requiresReason: false,
+        requiresPin: false,
+        manualSelectable: true,
+        labelKey: 'discount_senior',
+        valueBadge: '15%',
+    },
+    EMPLOYEE: {
+        type: 'EMPLOYEE',
+        toastName: 'Employee Discount',
+        valueKind: 'PERCENT',
+        percentage: 50,
+        fixedAmount: 0,
+        scope: 'CHECK',
+        autoApply: false,
+        tuesdayOnly: false,
+        requiresReason: false,
+        requiresPin: false,
+        manualSelectable: true,
+        labelKey: 'discount_employee',
+        valueBadge: '50%',
+    },
+    FIRST_RESPONDER: {
+        type: 'FIRST_RESPONDER',
+        toastName: 'First Responder Discount',
+        valueKind: 'PERCENT',
+        percentage: 50,
+        fixedAmount: 0,
+        scope: 'CHECK',
+        autoApply: false,
+        tuesdayOnly: false,
+        requiresReason: false,
+        requiresPin: false,
+        manualSelectable: true,
+        labelKey: 'discount_first_responder',
+        valueBadge: '50%',
+    },
+    CATERING_25: {
+        type: 'CATERING_25',
+        toastName: '25% Off - Catering',
+        valueKind: 'PERCENT',
+        percentage: 25,
+        fixedAmount: 0,
+        scope: 'CHECK',
+        autoApply: false,
+        tuesdayOnly: false,
+        requiresReason: false,
+        requiresPin: false,
+        manualSelectable: true,
+        labelKey: 'discount_catering_25',
+        valueBadge: '25%',
+    },
+    FREE_LARGE_DRINK: {
+        type: 'FREE_LARGE_DRINK',
+        toastName: 'Free Large Drink',
+        valueKind: 'FIXED',
+        percentage: 0,
+        fixedAmount: 3.59,
+        scope: 'ITEM',
+        autoApply: false,
+        tuesdayOnly: false,
+        requiresReason: false,
+        requiresPin: false,
+        manualSelectable: true,
+        labelKey: 'discount_free_large_drink',
+        valueBadge: '-$3.59',
+    },
+    MANAGER_COMP_ITEM: {
+        type: 'MANAGER_COMP_ITEM',
+        toastName: 'Manager Comp.',
+        valueKind: 'PERCENT',
+        percentage: 100,
+        fixedAmount: 0,
+        scope: 'ITEM',
+        autoApply: false,
+        tuesdayOnly: false,
+        requiresReason: true,
+        requiresPin: false,
+        manualSelectable: true,
+        labelKey: 'discount_manager_comp_item',
+        valueBadge: '100%',
+    },
+    MANAGER_COMP_CHECK: {
+        type: 'MANAGER_COMP_CHECK',
+        toastName: 'Manager Comp.',
+        valueKind: 'PERCENT',
+        percentage: 100,
+        fixedAmount: 0,
+        scope: 'CHECK',
+        autoApply: false,
+        tuesdayOnly: false,
+        requiresReason: true,
+        requiresPin: false,
+        manualSelectable: true,
+        labelKey: 'discount_manager_comp_check',
+        valueBadge: '100%',
+    },
+}
+
+/** Ordered list of manual discounts shown in the Cashier POS picker (by real operational volume). */
+export const MANUAL_POS_DISCOUNTS: PosDiscountDefinition[] = [
+    OFFICIAL_POS_DISCOUNTS.SENIOR,
+    OFFICIAL_POS_DISCOUNTS.EMPLOYEE,
+    OFFICIAL_POS_DISCOUNTS.FIRST_RESPONDER,
+    OFFICIAL_POS_DISCOUNTS.CATERING_25,
+    OFFICIAL_POS_DISCOUNTS.FREE_LARGE_DRINK,
+    OFFICIAL_POS_DISCOUNTS.MANAGER_COMP_ITEM,
+    OFFICIAL_POS_DISCOUNTS.MANAGER_COMP_CHECK,
+]
+
+/** Exact 9 regular tacos configured in ToastWeb for Taco Tuesday auto-apply (13.1% off -> $2.29 to $1.99). */
+export const TACO_TUESDAY_ELIGIBLE_NAMES = new Set<string>([
+    'taco asada',
+    'taco pastor',
+    'taco chorizo',
+    'taco pollo',
+    'taco cabeza',
+    'taco lengua',
+    'taco carnitas',
+    'taco buche',
+    'taco vegetariano',
+])
+
+export function isTacoTuesdayEligibleItem(item: { name: string; price?: number; unitPrice?: number }): boolean {
+    const unit = Number(item.unitPrice ?? item.price ?? 0)
+    if (!Number.isFinite(unit) || unit <= 0) return false
+    return TACO_TUESDAY_ELIGIBLE_NAMES.has(normalizeText(item.name))
+}
+
+export interface AppliedDiscount {
+    type: DiscountType
+    pct: number
+    fixedAmount?: number
+    scope: DiscountScope
+    targetLineIds?: string[]
+    approverName: string
+    reasonCode?: ManagerCompReasonCode | null
+    reasonLabel?: string | null
+}
+
+export const DISCOUNT_PRESETS: Record<DiscountType, { allowedPcts: number[]; defaultPct: number; fixedAmount: number; scope: DiscountScope }> = {
+    TACO_TUESDAY: { allowedPcts: [13.1], defaultPct: 13.1, fixedAmount: 0, scope: 'ITEM' },
+    SENIOR: { allowedPcts: [15], defaultPct: 15, fixedAmount: 0, scope: 'ITEM' },
+    EMPLOYEE: { allowedPcts: [50], defaultPct: 50, fixedAmount: 0, scope: 'CHECK' },
+    FIRST_RESPONDER: { allowedPcts: [50], defaultPct: 50, fixedAmount: 0, scope: 'CHECK' },
+    CATERING_25: { allowedPcts: [25], defaultPct: 25, fixedAmount: 0, scope: 'CHECK' },
+    FREE_LARGE_DRINK: { allowedPcts: [0], defaultPct: 0, fixedAmount: 3.59, scope: 'ITEM' },
+    MANAGER_COMP_ITEM: { allowedPcts: [100], defaultPct: 100, fixedAmount: 0, scope: 'ITEM' },
+    MANAGER_COMP_CHECK: { allowedPcts: [100], defaultPct: 100, fixedAmount: 0, scope: 'CHECK' },
+}
+
+export function isAllowedDiscount(type: string, pct?: number, fixedAmount?: number): type is DiscountType {
+    const def = (OFFICIAL_POS_DISCOUNTS as Record<string, PosDiscountDefinition | undefined>)[type]
+    if (!def) return false
+    if (def.valueKind === 'FIXED') {
+        const amt = fixedAmount !== undefined ? Number(fixedAmount) : def.fixedAmount
+        return Math.abs(amt - def.fixedAmount) < 0.005 && (pct === undefined || Number(pct) === 0)
+    }
+    const p = pct !== undefined ? Number(pct) : def.percentage
+    return Math.abs(p - def.percentage) < 0.01
+}
+
+export function isValidManagerCompReason(code: unknown): code is ManagerCompReasonCode {
+    return MANAGER_COMP_REASONS.some(r => r.code === String(code || ''))
+}
+
+export function formatAppliedDiscountLabel(d: AppliedDiscount, isEs: boolean): string {
+    const def = OFFICIAL_POS_DISCOUNTS[d.type]
+    if (!def) return `${d.type} ${d.pct}%`
+    const reasonText = d.reasonCode
+        ? MANAGER_COMP_REASONS.find(r => r.code === d.reasonCode)?.[isEs ? 'labelEs' : 'labelEn'] || d.reasonLabel
+        : d.reasonLabel
+    if (def.type === 'MANAGER_COMP_CHECK' || def.type === 'MANAGER_COMP_ITEM') {
+        const scopeTag = def.scope === 'ITEM' ? (isEs ? 'Platillo' : 'Item') : (isEs ? 'Cuenta' : 'Check')
+        return reasonText ? `Manager Comp. (${scopeTag} · ${reasonText})` : `Manager Comp. (${scopeTag} 100%)`
+    }
+    if (def.valueKind === 'FIXED') {
+        return `${def.toastName} (-$${def.fixedAmount.toFixed(2)})`
+    }
+    return `${def.toastName} (${def.percentage}%)`
 }
 
 // -----------------------------------------------------------------------------

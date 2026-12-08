@@ -356,11 +356,15 @@ class TerminalPrefsTest {
         assertFalse(HardwareBridge.isValidBluetoothMac(""))
         assertFalse(HardwareBridge.isValidBluetoothMac(null))
 
-        assertEquals(4, GuardianManager.OEM_HIDE_BAR_ACTIONS.size)
-        assertEquals(4, GuardianManager.OEM_SHOW_BAR_ACTIONS.size)
-        assertTrue(GuardianManager.OEM_HIDE_BAR_ACTIONS.contains("com.youngfeel.hide_nav_bar"))
-        assertTrue(GuardianManager.OEM_HIDE_BAR_ACTIONS.contains("com.allwinner.hide_nav_bar"))
-        assertTrue(GuardianManager.OEM_SHOW_BAR_ACTIONS.contains("com.youngfeel.show_nav_bar"))
-        assertTrue(GuardianManager.OEM_SHOW_BAR_ACTIONS.contains("com.allwinner.show_nav_bar"))
+        assertEquals(2, GuardianManager.OEM_HIDE_NAV_ACTIONS.size)
+        assertEquals(2, GuardianManager.OEM_SHOW_NAV_ACTIONS.size)
+        assertTrue(GuardianManager.OEM_HIDE_NAV_ACTIONS.contains("com.youngfeel.hide_nav_bar"))
+        assertTrue(GuardianManager.OEM_HIDE_NAV_ACTIONS.contains("com.allwinner.hide_nav_bar"))
+        assertTrue(GuardianManager.OEM_SHOW_NAV_ACTIONS.contains("com.youngfeel.show_nav_bar"))
+        assertTrue(GuardianManager.OEM_SHOW_NAV_ACTIONS.contains("com.allwinner.show_nav_bar"))
+        // Regression lock: YoungFeel YF_031B Android 14 ROM has inverted status-bar broadcast names
+        assertEquals("com.youngfeel.show_status_bar", GuardianManager.YOUNGFEEL_HIDE_TOPBAR_ACTION)
+        assertEquals("com.youngfeel.hide_status_bar", GuardianManager.YOUNGFEEL_SHOW_TOPBAR_ACTION)
+        assertEquals("statusbar_disp_f", GuardianManager.OEM_SETTING_STATUSBAR_DISP)
     }
 }

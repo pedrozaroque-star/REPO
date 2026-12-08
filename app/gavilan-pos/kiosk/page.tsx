@@ -33,6 +33,8 @@ import { formatCustomerStoreName, resolveCustomerStoreMeta } from '@/lib/custome
 import { getStoreTaxRatePct } from '@/lib/gavilan-pos/kds-drivethru'
 import {
     REGISTER_FAMILIES,
+    OFFICIAL_POS_DISCOUNTS,
+    isTacoTuesdayEligibleItem,
     itemVisualStyle,
     formatRegisterCardLabels,
     requiredRulesFor,
@@ -320,13 +322,10 @@ export default function GavilanPosKioskPage() {
     }, [catalog, activeFamily])
 
     const effectivePriceFor = (item: RegisterCatalogItem): { price: number; isDeal: boolean } => {
-        const isSingleRegularTaco =
-            item.family === 'tacos' &&
-            item.price > 1.99 &&
-            item.price <= 4.5 &&
-            !/lengua|cabeza|fish|camaron|plate|plato|combo|order|orden|3\s*tacos|4\s*tacos|party|tray|charola/i.test(item.name)
-        if (isTacoTuesday && isSingleRegularTaco) {
-            return { price: 1.99, isDeal: true }
+        if (isTacoTuesday && isTacoTuesdayEligibleItem(item)) {
+            const disc = Math.round(item.price * (OFFICIAL_POS_DISCOUNTS.TACO_TUESDAY.percentage / 100) * 100) / 100
+            const dealPrice = Math.max(0, Math.round((item.price - disc) * 100) / 100)
+            return { price: dealPrice, isDeal: true }
         }
         return { price: item.price, isDeal: false }
     }

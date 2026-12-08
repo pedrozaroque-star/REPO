@@ -22,7 +22,12 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { getServerUser } from '@/lib/auth-server'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
 import { verifyRonosPin } from '@/lib/delivery-armor'
-import { isAllowedDiscount } from '@/lib/gavilan-pos/register-layout'
+import {
+    OFFICIAL_POS_DISCOUNTS,
+    MANAGER_COMP_REASONS,
+    isAllowedDiscount,
+    isValidManagerCompReason,
+} from '@/lib/gavilan-pos/register-layout'
 import type { PosJobCode } from '@/lib/gavilan-pos/pos-engine'
 import {
     MANAGER_ROLES,
@@ -176,6 +181,52 @@ export async function POST(req: Request) {
                 { ok: false, error: 'PIN no encontrado en RONOS ni en PINs de gerente.' },
                 { status: 401 }
             )
+        }
+
+        if (action === 'LOG_CASHIER_DISCOUNT') {
+            if (!user) {
+                return NextResponse.json({ ok: false, error: 'No autenticado. Inicia sesión nuevamente.' }, { status: 401 })
+            }
+            const approvalType = String(body?.approvalType || '').trim()
+            const discountPct = Number(body?.discountPct ?? 0)
+            const fixedAmount = Number(body?.fixedAmount ?? 0)
+            if (!isAllowedDiscount(approvalType, discountPct, fixedAmount)) {
+                return NextResponse.json({ ok: false, error: 'Tipo o valor de descuento no permitido en el catálogo oficial.' }, { status: 400 })
+            }
+            const def = OFFICIAL_POS_DISCOUNTS[approvalType]
+            if (def.requiresReason && !isValidManagerCompReason(body?.reasonCode)) {
+                return NextResponse.json({ ok: false, error: 'Motivo de cortesía obligatorio no válido.' }, { status: 400 })
+            }
+            const reasonObj = body?.reasonCode ? MANAGER_COMP_REASONS.find(r => r.code === body.reasonCode) : null
+            const cashierName = String(body?.cashierName || user.name || user.email || 'Cajera').trim().slice(0, 120)
+            const requesterEmail = String(user.email || 'pos-terminal@tacosgavilan.com').trim().toLowerCase()
+            const storeNumber = Number.isFinite(Number(body?.storeNumber)) ? Number(body.storeNumber) : null
+            const noteParts = [
+                'CASHIER_NO_PIN',
+                `scope=${def.scope}`,
+                def.valueKind === 'FIXED' ? `fixed=$${def.fixedAmount.toFixed(2)}` : `pct=${def.percentage}%`,
+                reasonObj ? `reason=${reasonObj.toastName}` : null,
+                body?.targetItems ? `items=${String(body.targetItems).slice(0, 120)}` : null,
+            ].filter(Boolean)
+
+            const { data: logRow, error: logErr } = await supabaseAdmin
+                .from('gavilan_pos_discount_approvals')
+                .insert({
+                    client_order_id: body?.clientOrderId ? String(body.clientOrderId).slice(0, 120) : null,
+                    store_number: storeNumber,
+                    business_date: getCaliforniaBusinessDate(),
+                    discount_type: approvalType,
+                    discount_pct: def.valueKind === 'PERCENT' ? def.percentage : 0,
+                    approver_name: cashierName,
+                    approver_email: requesterEmail,
+                    requested_by_email: requesterEmail,
+                    note: noteParts.join(' | ').slice(0, 300),
+                })
+                .select('id')
+                .single()
+            if (logErr) throw logErr
+
+            return NextResponse.json({ ok: true, approverName: cashierName, approvalId: logRow?.id })
         }
 
         if (action === 'VERIFY') {

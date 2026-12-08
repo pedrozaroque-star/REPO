@@ -44,18 +44,19 @@ class GuardianManager(
     companion object {
         const val ACTION_INSTALL_COMMITTED = "com.tacosgavilan.pos.OTA_INSTALL_COMMITTED"
         const val OEM_SETTING_HIDE_NAVBAR = "hide_navbar"
-        val OEM_HIDE_BAR_ACTIONS = listOf(
+        const val OEM_SETTING_STATUSBAR_DISP = "statusbar_disp_f"
+        val OEM_HIDE_NAV_ACTIONS = listOf(
             "com.youngfeel.hide_nav_bar",
-            "com.allwinner.hide_nav_bar",
-            "com.youngfeel.hide_status_bar",
-            "com.allwinner.hide_status_bar"
+            "com.allwinner.hide_nav_bar"
         )
-        val OEM_SHOW_BAR_ACTIONS = listOf(
+        val OEM_SHOW_NAV_ACTIONS = listOf(
             "com.youngfeel.show_nav_bar",
-            "com.allwinner.show_nav_bar",
-            "com.youngfeel.show_status_bar",
-            "com.allwinner.show_status_bar"
+            "com.allwinner.show_nav_bar"
         )
+        const val YOUNGFEEL_HIDE_TOPBAR_ACTION = "com.youngfeel.show_status_bar"
+        const val YOUNGFEEL_SHOW_TOPBAR_ACTION = "com.youngfeel.hide_status_bar"
+        const val ALLWINNER_HIDE_TOPBAR_ACTION = "com.allwinner.hide_status_bar"
+        const val ALLWINNER_SHOW_TOPBAR_ACTION = "com.allwinner.show_status_bar"
         private const val MAX_OTA_APK_BYTES = 100L * 1024L * 1024L // 100 MB safety cap
         private const val WATCHDOG_RESTART_DELAY_MS = 1500L
         @Volatile
@@ -89,29 +90,70 @@ class GuardianManager(
     fun isStatusBarDisabled(): Boolean = statusBarDisabledState
 
     /**
+     * Reads YoungFeel/Rockchip OEM `Settings.System.statusbar_disp_f`:
+     * On YF_031B Android 14 firmware, `1` = top StatusBar hidden (`persist.sys.yfHideTopBar=1`),
+     * `0` = top StatusBar forced visible (`add TopBar`), `-1` = non-YoungFeel device.
+     */
+    fun readOemStatusBarDispSetting(): Int {
+        return try {
+            Settings.System.getInt(appContext.contentResolver, OEM_SETTING_STATUSBAR_DISP, -1)
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    /**
+     * YoungFeel Android 14 (`YF_031B` / RK3576S) ROM has inverted status-bar broadcast names in
+     * `CentralSurfaces`: `com.youngfeel.show_status_bar` sets `yfHideTopBar=1` (HIDES top bar),
+     * whereas `com.youngfeel.hide_status_bar` / `com.allwinner.hide_status_bar` sets `yfHideTopBar=0`
+     * and calls `add TopBar` (re-adding the 33px semi-transparent dark overlay that blocks header taps).
+     */
+    fun isYoungFeelInvertedStatusBarRom(): Boolean {
+        return Build.MODEL.startsWith("YF_", ignoreCase = true) || readOemStatusBarDispSetting() != -1
+    }
+
+    /**
      * Sends verified zero-permission Rockchip / YoungFeel / Allwinner OEM system broadcasts to
-     * suppress the custom persistent bottom navigation bar (`NavigationBar0 1920x66`) and status bar.
+     * suppress the custom persistent bottom navigation bar (`NavigationBar0 1920x66`) and top status bar.
      * Safe no-op on stock AOSP / Samsung tablets that do not register these broadcasts.
      */
     fun suppressOemSystemBars() {
-        for (action in OEM_HIDE_BAR_ACTIONS) {
+        for (action in OEM_HIDE_NAV_ACTIONS) {
             try {
                 appContext.sendBroadcast(Intent(action))
             } catch (_: Throwable) {
             }
         }
+        val topBarHideAction = if (isYoungFeelInvertedStatusBarRom()) {
+            YOUNGFEEL_HIDE_TOPBAR_ACTION
+        } else {
+            ALLWINNER_HIDE_TOPBAR_ACTION
+        }
+        try {
+            appContext.sendBroadcast(Intent(topBarHideAction))
+        } catch (_: Throwable) {
+        }
     }
 
     /**
-     * Restores the Rockchip / YoungFeel / Allwinner OEM bottom navigation bar and status bar when
+     * Restores the Rockchip / YoungFeel / Allwinner OEM bottom navigation bar and top status bar when
      * Kiosk mode is temporarily paused via the 5-tap Manager PIN gate.
      */
     fun restoreOemSystemBars() {
-        for (action in OEM_SHOW_BAR_ACTIONS) {
+        for (action in OEM_SHOW_NAV_ACTIONS) {
             try {
                 appContext.sendBroadcast(Intent(action))
             } catch (_: Throwable) {
             }
+        }
+        val topBarShowAction = if (isYoungFeelInvertedStatusBarRom()) {
+            YOUNGFEEL_SHOW_TOPBAR_ACTION
+        } else {
+            ALLWINNER_SHOW_TOPBAR_ACTION
+        }
+        try {
+            appContext.sendBroadcast(Intent(topBarShowAction))
+        } catch (_: Throwable) {
         }
     }
 

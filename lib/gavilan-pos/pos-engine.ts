@@ -34,7 +34,17 @@
  *   `app/gavilan-pos/reports/page.tsx` y `lib/gavilan-pos/escpos-builder.ts`.
  */
 
-import { type RegisterCartLine, type RegisterLineModifier, lineUnitPrice, lineTotal, normalizeText } from '@/lib/gavilan-pos/register-layout'
+import {
+    type RegisterCartLine,
+    type RegisterLineModifier,
+    type AppliedDiscount,
+    OFFICIAL_POS_DISCOUNTS,
+    MANAGER_COMP_REASONS,
+    isTacoTuesdayEligibleItem,
+    lineUnitPrice,
+    lineTotal,
+    normalizeText,
+} from '@/lib/gavilan-pos/register-layout'
 import { computeShiftXReport, getStoreTaxRatePct, type ShiftXReportOrderInput, type ShiftXReportCashEventInput } from '@/lib/gavilan-pos/kds-drivethru'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
 
@@ -283,6 +293,153 @@ export function computeDiscountableCartSplit(lines: RegisterCartLine[]): {
     }
 }
 
+export interface ComputedOrderDiscountMath {
+    rawSubtotal: number
+    foodSubtotal: number
+    giftCardSubtotal: number
+    hasGiftCards: boolean
+    manualDiscountAmount: number
+    tacoTuesdayAmount: number
+    tacoTuesdayTacoCount: number
+    loyaltyDiscountAmount: number
+    totalDiscount: number
+    subtotal: number
+    lineDiscounts: Record<string, { amount: number; label: string }>
+    discountLabel: string | null
+    discountReason: string | null
+}
+
+/**
+ * Canonical Gavilan POS discount math engine (100% aligned with ToastWeb rules + 12m ticket audit):
+ * - Enforces `discountGiftCards = false` across ALL check, item, Taco Tuesday, and Loyalty discounts.
+ * - Auto-applies `Taco Tuesday` (13.1% -> $2.29 to $1.99) ONLY on California business Tuesday for the 9 regular tacos.
+ * - Enforces ToastWeb non-stacking (`Allow with other discounts = false`) between Check discounts / same-line manual discounts and Taco Tuesday.
+ * - Allows stackable Loyalty `Cash Reward` (`nonExclusive = true`) capped at remaining discountable food subtotal.
+ */
+export function computeOrderDiscountMath(
+    lines: RegisterCartLine[],
+    appliedDiscount: AppliedDiscount | null,
+    options?: { isTuesday?: boolean; loyaltyDiscountUsd?: number; isEs?: boolean }
+): ComputedOrderDiscountMath {
+    const split = computeDiscountableCartSplit(lines)
+    const isTuesday = Boolean(options?.isTuesday)
+    const isEs = Boolean(options?.isEs)
+    const lineDiscounts: Record<string, { amount: number; label: string }> = {}
+    const manuallyDiscountedIds = new Set<string>()
+
+    let manualDiscountAmount = 0
+    let manualCheckSupersedesTacoTuesday = false
+    let manualLabelPart: string | null = null
+
+    if (split.foodSubtotal > 0 && appliedDiscount) {
+        const def = OFFICIAL_POS_DISCOUNTS[appliedDiscount.type]
+        if (def) {
+            const reasonObj = appliedDiscount.reasonCode
+                ? MANAGER_COMP_REASONS.find(r => r.code === appliedDiscount.reasonCode)
+                : null
+            const reasonText = reasonObj ? (isEs ? reasonObj.labelEs : reasonObj.labelEn) : (appliedDiscount.reasonLabel || null)
+            const reasonToast = reasonObj ? reasonObj.toastName : (appliedDiscount.reasonLabel || null)
+
+            if (def.scope === 'CHECK') {
+                manualCheckSupersedesTacoTuesday = true
+                manualDiscountAmount = r2(Math.min(split.foodSubtotal, (split.foodSubtotal * def.percentage) / 100))
+                if (manualDiscountAmount > 0) {
+                    manualLabelPart = def.type === 'MANAGER_COMP_CHECK'
+                        ? (reasonToast ? `Manager Comp. (${reasonToast})` : 'Manager Comp.')
+                        : def.toastName
+                }
+            } else {
+                const targetIds = new Set(appliedDiscount.targetLineIds || [])
+                const eligibleTargets = (lines || []).filter(l => targetIds.has(l.id) && !isGiftCardCartLine(l))
+                if (def.valueKind === 'FIXED') {
+                    // ToastWeb `Free Large Drink` ($3.59 FIXED ITEM) deducts up to $3.59 on 1 targeted item
+                    const target = eligibleTargets[0]
+                    if (target) {
+                        const disc = r2(Math.min(def.fixedAmount, lineTotal(target)))
+                        if (disc > 0) {
+                            manualDiscountAmount = disc
+                            lineDiscounts[target.id] = { amount: disc, label: def.toastName }
+                            manuallyDiscountedIds.add(target.id)
+                            manualLabelPart = def.toastName
+                        }
+                    }
+                } else {
+                    let sum = 0
+                    for (const target of eligibleTargets) {
+                        const disc = r2((lineTotal(target) * def.percentage) / 100)
+                        if (disc > 0) {
+                            sum += disc
+                            const lineLbl = def.type === 'MANAGER_COMP_ITEM'
+                                ? (reasonText ? `Manager Comp. (${reasonText})` : 'Manager Comp.')
+                                : `${def.toastName} (${def.percentage}%)`
+                            lineDiscounts[target.id] = { amount: disc, label: lineLbl }
+                            manuallyDiscountedIds.add(target.id)
+                        }
+                    }
+                    manualDiscountAmount = r2(Math.min(split.foodSubtotal, sum))
+                    if (manualDiscountAmount > 0) {
+                        manualLabelPart = def.type === 'MANAGER_COMP_ITEM'
+                            ? (reasonToast ? `Manager Comp. — Item (${reasonToast})` : 'Manager Comp. — Item')
+                            : `${def.toastName} (${def.percentage}%)`
+                    }
+                }
+            }
+        }
+    }
+
+    let tacoTuesdayAmount = 0
+    let tacoTuesdayTacoCount = 0
+    if (isTuesday && !manualCheckSupersedesTacoTuesday && split.foodSubtotal > 0) {
+        const pct = OFFICIAL_POS_DISCOUNTS.TACO_TUESDAY.percentage
+        for (const line of lines || []) {
+            if (isGiftCardCartLine(line) || manuallyDiscountedIds.has(line.id)) continue
+            if (!isTacoTuesdayEligibleItem(line)) continue
+            const qty = Math.max(1, Number(line.qty) || 1)
+            const perUnitDisc = r2(line.unitPrice * (pct / 100))
+            const disc = r2(Math.min(lineTotal(line), perUnitDisc * qty))
+            if (disc > 0) {
+                tacoTuesdayAmount = r2(tacoTuesdayAmount + disc)
+                tacoTuesdayTacoCount += qty
+                lineDiscounts[line.id] = { amount: disc, label: 'Taco Tuesday' }
+            }
+        }
+    }
+
+    const remainingAfterStandard = r2(Math.max(0, split.foodSubtotal - manualDiscountAmount - tacoTuesdayAmount))
+    const reqLoyalty = Math.max(0, Number(options?.loyaltyDiscountUsd || 0))
+    const loyaltyDiscountAmount = r2(Math.min(remainingAfterStandard, Number.isFinite(reqLoyalty) ? reqLoyalty : 0))
+
+    const totalDiscount = r2(Math.min(split.foodSubtotal, manualDiscountAmount + tacoTuesdayAmount + loyaltyDiscountAmount))
+    const subtotal = r2(Math.max(0, split.rawSubtotal - totalDiscount))
+
+    const labelParts: string[] = []
+    if (manualLabelPart) labelParts.push(manualLabelPart)
+    if (tacoTuesdayAmount > 0) labelParts.push('Taco Tuesday')
+    if (loyaltyDiscountAmount > 0) labelParts.push('Cash Reward')
+
+    const discountLabel = totalDiscount > 0 && labelParts.length > 0 ? labelParts.join(' + ') : null
+    const auditCashier = appliedDiscount?.approverName?.trim()
+    const discountReason = discountLabel
+        ? (manualLabelPart && auditCashier ? `${discountLabel} (${auditCashier})` : discountLabel)
+        : null
+
+    return {
+        rawSubtotal: split.rawSubtotal,
+        foodSubtotal: split.foodSubtotal,
+        giftCardSubtotal: split.giftCardSubtotal,
+        hasGiftCards: split.hasGiftCards,
+        manualDiscountAmount,
+        tacoTuesdayAmount,
+        tacoTuesdayTacoCount,
+        loyaltyDiscountAmount,
+        totalDiscount,
+        subtotal,
+        lineDiscounts,
+        discountLabel,
+        discountReason,
+    }
+}
+
 // =============================================================================
 // 4. OFFLINE SAF CAP, SPECIAL REQUEST PRICE GUARD & SIGNATURE THRESHOLD
 // =============================================================================
@@ -413,7 +570,7 @@ export const POS_JOB_PERMISSIONS: Record<PosJobCode, PosJobPermissions> = {
         jobCode: 'CASHIER',
         labelEs: 'Cajero (Cashier)',
         labelEn: 'Cashier',
-        canDiscountWithoutPin: false,
+        canDiscountWithoutPin: true,
         canVoidWithoutPin: false,
         canRefundWithoutPin: false,
         canNoSaleWithoutPin: false,

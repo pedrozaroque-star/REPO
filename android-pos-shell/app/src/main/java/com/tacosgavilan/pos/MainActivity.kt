@@ -140,6 +140,7 @@ class MainActivity : AppCompatActivity() {
     private var loaderPreviewActive: Boolean = false
     private var hasCompletedInitialPageLoad: Boolean = false
     private var hideNavbarObserver: ContentObserver? = null
+    private var statusBarDispObserver: ContentObserver? = null
     private var hardwareEventsReceiver: BroadcastReceiver? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var pinToneGenerator: ToneGenerator? = null
@@ -2432,6 +2433,11 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {
         }
         try {
+            statusBarDispObserver?.let { contentResolver.unregisterContentObserver(it) }
+            statusBarDispObserver = null
+        } catch (_: Throwable) {
+        }
+        try {
             ViewCompat.setOnApplyWindowInsetsListener(window.decorView, null)
         } catch (_: Throwable) {
         }
@@ -2487,6 +2493,22 @@ class MainActivity : AppCompatActivity() {
             }
             contentResolver.registerContentObserver(uri, false, observer)
             hideNavbarObserver = observer
+        } catch (_: Throwable) {
+        }
+
+        // 1b) Observe YoungFeel OEM `Settings.System.statusbar_disp_f` (`0` = visible, `1` = hidden)
+        //     so the 33px top StatusBar can never stay stuck over the Caja/KDS header bar.
+        try {
+            val sbUri = Settings.System.getUriFor(GuardianManager.OEM_SETTING_STATUSBAR_DISP)
+            val sbObserver = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    if (!prefs.isKioskTemporarilyPaused() && guardian.readOemStatusBarDispSetting() == 0) {
+                        scheduleDebouncedImmersiveReapply()
+                    }
+                }
+            }
+            contentResolver.registerContentObserver(sbUri, false, sbObserver)
+            statusBarDispObserver = sbObserver
         } catch (_: Throwable) {
         }
 
@@ -2649,16 +2671,18 @@ class MainActivity : AppCompatActivity() {
                 window.isStatusBarContrastEnforced = false
                 window.isNavigationBarContrastEnforced = false
             }
-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                )
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    )
+            }
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.hide(WindowInsetsCompat.Type.systemBars())
             controller.systemBarsBehavior =

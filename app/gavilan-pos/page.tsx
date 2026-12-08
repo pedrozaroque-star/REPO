@@ -41,12 +41,14 @@ import {
     computeEqualSplitLegs,
     computeGroupSplitLegs,
     formatSplitTenderReceiptLabel,
+    formatAppliedDiscountLabel,
     SPLIT_TENDER_METHOD_META,
     type RegisterCartLine,
     type SplitPaymentMode,
     type SplitTenderMethod,
     type SplitTenderLeg,
 } from '@/lib/gavilan-pos/register-layout'
+import { computeOrderDiscountMath, isCaliforniaBusinessTuesday } from '@/lib/gavilan-pos/pos-engine'
 import {
     LayoutGrid, UtensilsCrossed, Monitor, Tv, Printer, CreditCard, Truck, HardDrive,
     BookOpen, Search, Store, CheckCircle2, AlertTriangle, Loader2, ArrowUpRight,
@@ -808,21 +810,29 @@ export default function GavilanPosEcosystemPage() {
 
     const currentTaxRate = activeStore ? activeStore.taxRate : 10.25 // LA County default 10.25%
 
-    // Base Cart Subtotal & Discount Math
+    const isTacoTuesday = useMemo(() => isCaliforniaBusinessTuesday(), [])
+
+    // Auto-clear stale ITEM-scope discount if all targeted lines were removed from the cart
+    useEffect(() => {
+        if (!appliedDiscount || appliedDiscount.scope !== 'ITEM') return
+        const targets = appliedDiscount.targetLineIds || []
+        if (targets.length === 0) return
+        const cartIds = new Set(cart.map(l => l.id))
+        if (!targets.some(id => cartIds.has(id))) {
+            setAppliedDiscount(null)
+            setDiscountPct(0)
+            setDiscountReason('')
+        }
+    }, [cart, appliedDiscount])
+
+    // Base Cart Subtotal & Discount Math (canonical ToastWeb rules + discountGiftCards = false)
     const baseCartMath = useMemo(() => {
-        let rawSubtotal = 0
-        for (const item of cart) {
-            rawSubtotal += lineTotal(item)
-        }
-        const discountDollar = Number(((rawSubtotal * discountPct) / 100).toFixed(2))
-        const totalDiscount = Number(Math.min(rawSubtotal, discountDollar + appliedLoyaltyDiscount).toFixed(2))
-        const subtotal = Number(Math.max(0, rawSubtotal - totalDiscount).toFixed(2))
-        return {
-            rawSubtotal: Number(rawSubtotal.toFixed(2)),
-            totalDiscount,
-            subtotal,
-        }
-    }, [cart, discountPct, appliedLoyaltyDiscount])
+        return computeOrderDiscountMath(cart, appliedDiscount, {
+            isTuesday: isTacoTuesday,
+            loyaltyDiscountUsd: appliedLoyaltyDiscount,
+            isEs,
+        })
+    }, [cart, appliedDiscount, isTacoTuesday, appliedLoyaltyDiscount, isEs])
 
     // Active Split Tender Legs across all 4 Split Modes (BY_AMOUNT / BY_EQUAL / BY_PLATE / BY_ITEM)
     const activeSplitLegs = useMemo<SplitTenderLeg[]>(() => {
@@ -1064,7 +1074,7 @@ export default function GavilanPosEcosystemPage() {
     const handleApplyDiscount = (d: AppliedDiscount) => {
         setAppliedDiscount(d)
         setDiscountPct(d.pct)
-        setDiscountReason(`${d.type} ${d.pct}% (Autorizó: ${d.approverName})`)
+        setDiscountReason(`${formatAppliedDiscountLabel(d, isEs)} (${d.approverName})`)
     }
 
     const handleClearDiscount = () => {
@@ -1227,8 +1237,8 @@ export default function GavilanPosEcosystemPage() {
                 split_secondary_method: resolvedSplitSecondaryMethodSummary,
                 cash_collected_amount: effectiveIsSplitEbt ? multiTenderSummary.cashAppliedTotal : (activeTender === 'CASH' ? effectiveTotal : 0),
                 discount_amount: cartTotals.totalDiscount,
-                discount_reason: discountReason || null,
-                manager_pin_used: appliedDiscount?.approverName || null,
+                discount_reason: baseCartMath.discountReason || discountReason || null,
+                manager_pin_used: appliedDiscount?.approverName || (baseCartMath.tacoTuesdayAmount > 0 ? 'Sistema (Taco Tuesday)' : null),
                 loyalty_phone: loyaltyPhoneInput || null,
                 created_at: new Date().toISOString()
             }
@@ -1261,8 +1271,8 @@ export default function GavilanPosEcosystemPage() {
                 splitSecondaryAmount: effectiveIsSplitEbt ? effectiveSecondaryDue : 0,
                 splitSecondaryMethod: resolvedSplitSecondaryMethodSummary,
                 discountAmount: cartTotals.totalDiscount,
-                discountReason: discountReason || null,
-                managerPinUsed: appliedDiscount?.approverName || null,
+                discountReason: baseCartMath.discountReason || discountReason || null,
+                managerPinUsed: appliedDiscount?.approverName || (baseCartMath.tacoTuesdayAmount > 0 ? 'Sistema (Taco Tuesday)' : null),
                 loyaltyPhone: loyaltyPhoneInput || null,
             })
 
@@ -2559,6 +2569,10 @@ export default function GavilanPosEcosystemPage() {
                                 appliedDiscount={appliedDiscount}
                                 onApplyDiscount={handleApplyDiscount}
                                 onClearDiscount={handleClearDiscount}
+                                lineDiscounts={baseCartMath.lineDiscounts}
+                                tacoTuesdayActive={isTacoTuesday}
+                                tacoTuesdayAmount={baseCartMath.tacoTuesdayAmount}
+                                tacoTuesdayTacoCount={baseCartMath.tacoTuesdayTacoCount}
                                 onCharge={() => setPaymentSheetOpen(true)}
                                 onOpenSplitPayment={() => {
                                     setSelectedTender('SPLIT_EBT_MIXED')

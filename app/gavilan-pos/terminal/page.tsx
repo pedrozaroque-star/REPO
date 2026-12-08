@@ -34,7 +34,7 @@ import {
     Wifi, WifiOff, Printer, Settings, Lock, Unlock, RefreshCw, Maximize2,
     CheckCircle2, AlertTriangle, X, CreditCard, Banknote, Landmark, Split,
     Delete, ExternalLink, Search, Inbox, ShieldCheck, Server, RotateCcw, Monitor, Ban, PauseCircle, Car, Flame,
-    Receipt, ClipboardCheck, Gift, Phone, Clock, UserCheck, KeyRound, Coffee, Menu,
+    Receipt, ClipboardCheck, Gift, Phone, Clock, UserCheck, KeyRound, Coffee, Menu, Globe,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { playPosSuccessChime } from '@/lib/gavilan-pos/pos-audio'
@@ -58,6 +58,8 @@ import {
     validateGiftCardNumber,
     validateGiftCardLoadAmount,
     computeDiscountableCartSplit,
+    computeOrderDiscountMath,
+    isCaliforniaBusinessTuesday,
     evaluateOfflineSafCap,
     requiresCardSignatureOrAutoPrint,
     getEffectiveJobPermissions,
@@ -554,20 +556,26 @@ export default function GavilanPosTerminalPage() {
     }, [nativeInfo])
 
     // ------------------------------------------------------------------ cart & multi-tender math
-    const baseCartMath = useMemo(() => {
-        // Strictly enforce ToastWeb fraud fix: discountGiftCards = false
-        const split = computeDiscountableCartSplit(cart)
-        const totalDiscount = appliedDiscount ? Number(((split.foodSubtotal * appliedDiscount.pct) / 100).toFixed(2)) : 0
-        const subtotal = Number(Math.max(0, split.rawSubtotal - totalDiscount).toFixed(2))
-        return {
-            rawSubtotal: split.rawSubtotal,
-            foodSubtotal: split.foodSubtotal,
-            giftCardSubtotal: split.giftCardSubtotal,
-            hasGiftCards: split.hasGiftCards,
-            totalDiscount,
-            subtotal,
+    const isTacoTuesday = useMemo(() => isCaliforniaBusinessTuesday(currentBusinessDate || undefined), [currentBusinessDate])
+
+    // Auto-clear stale ITEM-scope discount if all targeted lines were removed from the cart
+    useEffect(() => {
+        if (!appliedDiscount || appliedDiscount.scope !== 'ITEM') return
+        const targets = appliedDiscount.targetLineIds || []
+        if (targets.length === 0) return
+        const cartIds = new Set(cart.map(l => l.id))
+        if (!targets.some(id => cartIds.has(id))) {
+            setAppliedDiscount(null)
         }
     }, [cart, appliedDiscount])
+
+    const baseCartMath = useMemo(() => {
+        // Canonical Gavilan POS discount math (ToastWeb exact rules + discountGiftCards = false)
+        return computeOrderDiscountMath(cart, appliedDiscount, {
+            isTuesday: isTacoTuesday,
+            isEs,
+        })
+    }, [cart, appliedDiscount, isTacoTuesday, isEs])
 
     const ebtStoreEnabled = useMemo(() => isStoreEbtEnabled(config.storeNumber), [config.storeNumber])
     const ebtEligibility = useMemo(() => validateEbtEligibility(config.storeNumber, isOnline), [config.storeNumber, isOnline])
@@ -872,7 +880,7 @@ export default function GavilanPosTerminalPage() {
             })),
             rawSubtotal: baseCartMath.rawSubtotal,
             totalDiscount: baseCartMath.totalDiscount,
-            discountLabel: appliedDiscount ? `${appliedDiscount.type} ${appliedDiscount.pct}%` : null,
+            discountLabel: baseCartMath.discountLabel,
             subtotal: baseCartMath.subtotal,
             taxRatePct: cartTotals.isEbtFood ? 0 : currentTaxRate,
             taxAmount: cartTotals.tax,
@@ -1140,8 +1148,8 @@ export default function GavilanPosTerminalPage() {
                 splitSecondaryAmount: isSplit ? multiTenderSummary.nonEbtPaid : 0,
                 splitSecondaryMethod: splitSecSummary,
                 discountAmount: baseCartMath.totalDiscount,
-                discountReason: appliedDiscount ? `${appliedDiscount.type} ${appliedDiscount.pct}%` : null,
-                managerPinUsed: overrideApprover,
+                discountReason: baseCartMath.discountReason,
+                managerPinUsed: overrideApprover || (baseCartMath.tacoTuesdayAmount > 0 ? 'Sistema (Taco Tuesday)' : null),
                 loyaltyPhone: cleanLoyalty,
                 isRush,
             }
@@ -1398,8 +1406,8 @@ export default function GavilanPosTerminalPage() {
                 vehicleType: vehicleType || 'N/A',
                 vehicleColor: vehicleColor || 'N/A',
                 discountAmount: baseCartMath.totalDiscount,
-                discountReason: appliedDiscount ? `${appliedDiscount.type} ${appliedDiscount.pct}%` : null,
-                managerPinUsed: appliedDiscount?.approverName || null,
+                discountReason: baseCartMath.discountReason,
+                managerPinUsed: appliedDiscount?.approverName || (baseCartMath.tacoTuesdayAmount > 0 ? 'Sistema (Taco Tuesday)' : null),
                 isRush,
             }
             const persistRes = await sendPosMutation('CREATE_ORDER', orderPayload)
@@ -1490,8 +1498,8 @@ export default function GavilanPosTerminalPage() {
                 isHeld: true,
                 isRush,
                 discountAmount: baseCartMath.totalDiscount,
-                discountReason: appliedDiscount ? `${appliedDiscount.type} ${appliedDiscount.pct}%` : null,
-                managerPinUsed: appliedDiscount?.approverName || null,
+                discountReason: baseCartMath.discountReason,
+                managerPinUsed: appliedDiscount?.approverName || (baseCartMath.tacoTuesdayAmount > 0 ? 'Sistema (Taco Tuesday)' : null),
                 loyaltyPhone: cleanLoyalty,
                 stationCode: cart[0]?.prepStation || 'PARRILLA',
                 createdOffline: !isOnline,
@@ -1585,8 +1593,8 @@ export default function GavilanPosTerminalPage() {
                 isHeld: false,
                 isRush,
                 discountAmount: baseCartMath.totalDiscount,
-                discountReason: appliedDiscount ? `${appliedDiscount.type} ${appliedDiscount.pct}%` : null,
-                managerPinUsed: appliedDiscount?.approverName || null,
+                discountReason: baseCartMath.discountReason,
+                managerPinUsed: appliedDiscount?.approverName || (baseCartMath.tacoTuesdayAmount > 0 ? 'Sistema (Taco Tuesday)' : null),
                 loyaltyPhone: cleanLoyalty,
                 stationCode: cart[0]?.prepStation || 'PARRILLA',
                 createdOffline: !isOnline,
@@ -2100,8 +2108,8 @@ export default function GavilanPosTerminalPage() {
 
     return (
         <div className="fixed inset-0 z-40 bg-slate-100 text-slate-900 flex flex-col overflow-hidden select-none touch-manipulation [-webkit-tap-highlight-color:transparent]">
-            {/* ===== CALM, MINIMAL TERMINAL HEADER BAR (48px — ZERO CLUTTER, ZERO RAINBOW) ===== */}
-            <header className="relative h-12 shrink-0 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2">
+            {/* ===== CALM, MINIMAL TERMINAL HEADER BAR (56px — ZERO CLUTTER, ZERO RAINBOW, CLEAR OF TOP BEZEL) ===== */}
+            <header className="relative h-14 shrink-0 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                     <span className="h-9 w-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden p-0.5">
                         <img
@@ -2157,7 +2165,7 @@ export default function GavilanPosTerminalPage() {
                         <button
                             type="button"
                             onClick={() => setHeldModalOpen(true)}
-                            className="h-9 px-3 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-900 text-[12px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                            className="h-10 px-3 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-900 text-[12px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
                         >
                             <PauseCircle size={14} className="text-slate-600" />
                             <span>{tt('held_orders_btn', { count: heldOrders.length })}</span>
@@ -2167,7 +2175,7 @@ export default function GavilanPosTerminalPage() {
                     <button
                         type="button"
                         onClick={() => setLookupModalOpen(true)}
-                        className="h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                        className="h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
                         <Receipt size={14} className="text-slate-500" />
                         <span className="hidden md:inline">{tt('lookup_btn')}</span>
@@ -2179,7 +2187,7 @@ export default function GavilanPosTerminalPage() {
                             setTimeClockInitialMode('TIMECLOCK')
                             setTimeClockModalOpen(true)
                         }}
-                        className={`h-9 px-3 rounded-lg border text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer transition shrink-0 ${
+                        className={`h-10 px-3 rounded-lg border text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer transition shrink-0 ${
                             timeclockBadgeStats.breakAlertCount > 0
                                 ? 'border-red-300 bg-red-50 text-red-900 font-bold'
                                 : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
@@ -2205,7 +2213,7 @@ export default function GavilanPosTerminalPage() {
                             setTimeClockInitialMode('PASSCODE_LOCK')
                             setTimeClockModalOpen(true)
                         }}
-                        className="h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                        className="h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
                         <Lock size={14} className="text-slate-500" />
                         <span className="hidden md:inline">{tt('lock_pin_btn')}</span>
@@ -2213,9 +2221,19 @@ export default function GavilanPosTerminalPage() {
 
                     <button
                         type="button"
+                        onClick={() => setLanguage(isEs ? 'en' : 'es')}
+                        title={isEs ? 'Cambiar idioma a English' : 'Switch language to Español'}
+                        className="h-10 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition"
+                    >
+                        <Globe size={14} className="text-red-600 shrink-0" />
+                        <span>{isEs ? 'EN' : 'ES'}</span>
+                    </button>
+
+                    <button
+                        type="button"
                         aria-expanded={topMenuOpen}
                         onClick={() => setTopMenuOpen(o => !o)}
-                        className={`h-9 px-3 rounded-lg border text-[12px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition ${
+                        className={`h-10 px-3 rounded-lg border text-[12px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition ${
                             topMenuOpen
                                 ? 'bg-slate-900 border-slate-900 text-white'
                                 : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
@@ -2231,7 +2249,7 @@ export default function GavilanPosTerminalPage() {
             {topMenuOpen && (
                 <div className="fixed inset-0 z-[75]" onClick={() => setTopMenuOpen(false)}>
                     <div
-                        className="absolute top-12 right-3 w-80 bg-white rounded-2xl border border-slate-200 shadow-2xl p-3 space-y-2"
+                        className="absolute top-14 right-3 w-80 bg-white rounded-2xl border border-slate-200 shadow-2xl p-3 space-y-2"
                         onClick={e => e.stopPropagation()}
                     >
                         <div className="flex items-center justify-between px-1 pb-1.5 border-b border-slate-100">
@@ -2439,6 +2457,11 @@ export default function GavilanPosTerminalPage() {
                     appliedDiscount={appliedDiscount}
                     onApplyDiscount={d => setAppliedDiscount(d)}
                     onClearDiscount={() => setAppliedDiscount(null)}
+                    activeCashierName={activeCashierName}
+                    lineDiscounts={baseCartMath.lineDiscounts}
+                    tacoTuesdayActive={isTacoTuesday}
+                    tacoTuesdayAmount={baseCartMath.tacoTuesdayAmount}
+                    tacoTuesdayTacoCount={baseCartMath.tacoTuesdayTacoCount}
                     onCharge={() => {
                         setSelectedTender('CARD')
                         setTipAmount(0)
