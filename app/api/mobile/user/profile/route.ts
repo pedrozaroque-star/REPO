@@ -18,6 +18,7 @@
  * @notes
  * - Sincronizado con `AuthContext.updateProfile`, `app/(tabs)/account.tsx` (V1) y `components/customer-app-v2/*` (V2).
  * - [2026-11-30] Wave 1A: `maxDuration = 30`, eliminación de `.ilike`, validación de colisión telefónica multi-formato (`+1`/`1`/10 dígitos), bloqueo de cambio de correo sin verificación OTP y remoción de fugas `err.message` en HTTP 500.
+ * - [2026-12-08] UX Batch 4: Permite limpiar explícitamente el teléfono opcional (`phone: null` o `""`) en cuentas autenticadas por correo restableciendo el placeholder único `em_...` (oculto en respuesta vía `normalizeDisplayPhone`), preservando el teléfono en cuentas telefónicas o cuando `phone` no viene en el payload.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -181,8 +182,12 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
       typeof body.email === 'string'
         ? normalizeMobileEmail(body.email).slice(0, 120)
         : ''
-    const hasPhoneField =
-      body.phone !== undefined && body.phone !== null && String(body.phone).trim().length > 0
+    const hasPhoneProperty = 'phone' in body && body.phone !== undefined
+    const isClearingPhone =
+      hasPhoneProperty &&
+      (body.phone === null ||
+        (typeof body.phone === 'string' && body.phone.trim().length === 0))
+    const hasPhoneField = hasPhoneProperty && !isClearingPhone
     const rawPhone10 = normalizePhone10Optional(body.phone)
 
     if (rawEmail.length > 0 && !isValidMobileEmail(rawEmail)) {
@@ -286,6 +291,8 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
       const nextPhoneDb =
         rawPhone10.length === 10
           ? rawPhone10
+          : isClearingPhone && isEmailAuthenticatedAccount
+          ? buildUniqueEmailPhonePlaceholder(authResult.userId)
           : existingUser.phone || buildUniqueEmailPhonePlaceholder(authResult.userId)
 
       const nextEmail = isEmailAuthenticatedAccount
