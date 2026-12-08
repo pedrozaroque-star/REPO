@@ -862,7 +862,7 @@ export const KorePhoneLiveSimulator = forwardRef<
                   ))
 
               if (concluded) {
-                const waitMs = Math.min(8000, (playbackRef.current?.remainingMs || 0) + 320)
+                const waitMs = Math.min(8000, (playbackRef.current?.remainingMs || 0) + 650)
                 if (autoHangupTimerRef.current !== null) window.clearTimeout(autoHangupTimerRef.current)
                 autoHangupTimerRef.current = window.setTimeout(() => {
                   if (myGen === sessionGenRef.current && statusRef.current === 'live') {

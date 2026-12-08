@@ -375,9 +375,59 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
   if (Array.isArray(inStoreRows) && inStoreRows.length > 0) {
     const existingNames = new Set(items.map((it) => it.name.toLowerCase().trim()))
     const coffeeMods = items.find((it) => it.name.toLowerCase().trim() === 'coffee')?.modifierGroups || []
+    const meatByPoundModGroups = [
+      {
+        guid: 'instore:group:meat_by_pound_choice',
+        name: 'Meat Choice (Carne)',
+        required: true,
+        minSelections: 1,
+        maxSelections: 1,
+        multiSelect: false,
+        options: [
+          { guid: 'instore:opt:meat_asada', name: 'Asada', price: 0 },
+          { guid: 'instore:opt:meat_pastor', name: 'Pastor', price: 0 },
+          { guid: 'instore:opt:meat_pollo', name: 'Pollo', price: 0 },
+          { guid: 'instore:opt:meat_cabeza', name: 'Cabeza', price: 0 },
+          { guid: 'instore:opt:meat_lengua', name: 'Lengua', price: 0 },
+          { guid: 'instore:opt:meat_buche', name: 'Buche', price: 0 },
+          { guid: 'instore:opt:meat_chorizo', name: 'Chorizo', price: 0 },
+          { guid: 'instore:opt:meat_carnitas', name: 'Carnitas', price: 0 }
+        ]
+      },
+      {
+        guid: 'instore:group:meat_by_pound_condiments',
+        name: 'Complimentary Condiments',
+        required: false,
+        minSelections: 0,
+        maxSelections: 5,
+        multiSelect: true,
+        options: [
+          { guid: 'instore:opt:cond_salsa_roja', name: 'Salsa Roja', price: 0 },
+          { guid: 'instore:opt:cond_salsa_verde', name: 'Salsa Verde', price: 0 },
+          { guid: 'instore:opt:cond_onions_cilantro', name: 'Onions & Cilantro', price: 0 },
+          { guid: 'instore:opt:cond_limes', name: 'Limes', price: 0 },
+          { guid: 'instore:opt:cond_jalapenos', name: 'Pickled Jalapeños', price: 0 }
+        ]
+      }
+    ]
+    const salsa20ozModGroups = [
+      {
+        guid: 'instore:group:salsa_20oz_choice',
+        name: 'Salsa Choice',
+        required: true,
+        minSelections: 1,
+        maxSelections: 1,
+        multiSelect: false,
+        options: [
+          { guid: 'instore:opt:salsa20_roja', name: 'Salsa Roja', price: 0 },
+          { guid: 'instore:opt:salsa20_verde', name: 'Salsa Verde', price: 0 }
+        ]
+      }
+    ]
     const mapInStoreGroupToCat = (g: string): string | null => {
       const low = g.toLowerCase()
-      if (low.includes('catering') || low.includes('dt condiments') || low.includes('notifs')) return null
+      if (low.includes('dt condiments') || low.includes('notifs')) return null
+      if (low.includes('catering')) return 'Meat by the Pound & Catering'
       if (low.includes('misc. drinks')) return 'Misc. Drinks'
       if (low.includes('lg. fountain')) return 'Large Drinks'
       if (low.includes('md. fountain')) return 'Medium Drinks'
@@ -401,11 +451,13 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
       const lowNm = nm.toLowerCase()
       const pr = Number(row.price)
       if (!nm || !Number.isFinite(pr) || pr <= 0) continue
-      if (/separator|test item|papelito|olla champurrado|torta de huevo\/asada/i.test(lowNm)) continue
+      if (/separator|test item|papelito|olla champurrado|torta de huevo\/asada|^\d+\s*-\s*\d+\s*people$|^gallon\s+agua$/i.test(lowNm)) continue
       if (existingNames.has(lowNm)) continue
       const cat = mapInStoreGroupToCat(String(row.group_name || ''))
       if (!cat) continue
       existingNames.add(lowNm)
+      const isMeatByPound = /^(?:2|6|12)\s*lb\s+meat$/i.test(nm)
+      const isSalsa20 = /^20\s*oz\.?\s*salsa$/i.test(nm)
       items.push({
         guid: String(row.guid || `instore:${lowNm}`),
         name: nm,
@@ -415,8 +467,20 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
           ? /olla\s+caf/i.test(nm)
             ? '96 oz To-Go Box of traditional Café de Olla (includes six 16 oz hot cups with lids).'
             : '16 oz hot cup of traditional spiced Café de Olla.'
-          : '',
-        modifierGroups: /caf[eé]\s+de\s+olla/i.test(nm) ? coffeeMods : []
+          : isMeatByPound
+            ? /^2\s*lb/i.test(nm)
+              ? '2 lb prepared meat of choice (~20-30 street tacos / 5-7 people). Includes complimentary salsas, onion/cilantro & limes (tortillas sold separately).'
+              : /^6\s*lb/i.test(nm)
+                ? '6 lb prepared meat of choice (~60-90 street tacos / 15-20 people). Includes complimentary salsas, onion/cilantro & limes.'
+                : '12 lb prepared meat of choice (~120-180 street tacos / 30-40 people). Includes complimentary salsas, onion/cilantro & limes.'
+            : '',
+        modifierGroups: /caf[eé]\s+de\s+olla/i.test(nm)
+          ? coffeeMods
+          : isMeatByPound
+            ? meatByPoundModGroups
+            : isSalsa20
+              ? salsa20ozModGroups
+              : []
       })
     }
   }
@@ -600,7 +664,8 @@ const OFFICIAL_CATEGORY_PREP_GUIDE: Readonly<Record<string, string>> = Object.fr
   Desserts: 'individual Flan & Cheesecake ONLY (no birthday cakes, no churros)',
   'Medium Drinks': '22 oz (Mediana — our starting size; NEVER say "chica" or "small")',
   'Large Drinks': '32 oz (Grande)',
-  'Misc. Drinks': 'Bottled Water ($1.19), 16 oz Regular Coffee ($2.59), 16 oz traditional Café de Olla ($3.79), 96 oz Olla Café de Olla Box ($25.39, incl. 6x 16 oz cups), 16 oz Champurrado ($4.09), 96 oz Champurrado To-Go Box ($27.89, incl. 6x 16 oz cups; 2+ boxes = 40 min prep), 128 oz Aguas Frescas Gallon ($14.59)'
+  'Misc. Drinks': 'Bottled Water ($1.19), 16 oz Regular Coffee ($2.59), 16 oz traditional Café de Olla ($3.79), 96 oz Olla Café de Olla Box ($25.39, incl. 6x 16 oz cups), 16 oz Champurrado ($4.09), 96 oz Champurrado To-Go Box ($27.89, incl. 6x 16 oz cups; 2+ boxes = 40 min prep), 128 oz Aguas Frescas Gallon ($14.59)',
+  'Meat by the Pound & Catering': 'IN-STORE & DRIVE-THRU ONLY (NOT online — ONLY the 4 complete Fiesta Platters are online): 2 lb Meat ($25.69, ~20-30 street tacos / 5-7 people), 6 lb Meat ($63.79, 15-20 people), 12 lb Meat ($117.29, 30-40 people) — choice of 8 meats, INCLUDES complimentary salsas, onion/cilantro & limes! Tortillas & trays sold separately (Dz. Tortillas Maiz $4.49 / Harina $6.69, Half/Full Tray Rice/Beans $26.79/$40.29, 20 oz. Salsa $6.69, 1 lb Guacamole $11.69, Full Flan/Cheesecake $27.89).'
 })
 
 function findPaidOptionCents(item: KoreMenuItem | undefined, optionPattern: RegExp): number | null {
@@ -1094,7 +1159,7 @@ export function buildKoreSystemPrompt(params: {
     '5. SILENT TOOLS FIRST, ZERO PHANTOM EDITS, PRESERVE TURN-1 MODIFIERS & CACHED FAST-CLIPS: NEVER speak before calling a tool — call tools SILENTLY first! NEVER claim you added/changed/removed onions, cilantro, salsa or any modifier WITHOUT actually calling add_item/update_item and receiving ok:true! When a customer orders multiple items with distinct modifiers in Turn 1 (e.g. "3 tacos de asada con todo, un burrito con cebolla y con chile y un burrito partido en dos") and you clarify meat or Regular/Super first, NEVER drop their Turn-1 modifiers ("Con Todo", "Con Cebolla", "con chile", "Partido en Dos") when adding each line! NEVER call search_menu for dishes in LIVE MENU below. If toolResponse has fast_clip_spoken:true, remain 100% SILENT until the customer speaks next! When customer says "regular", ALWAYS use the Regular SKU (NEVER Super!).',
     '6. BURRITOS (INCLUDING 50/50 HALF-AND-HALF!), QUESADILLAS/MULITAS, HONEST MATH & DRINKS: (a) Cut-off phrase ("Quiero"/"Quiero una"/"I want a"): NEVER guess; say "Adelante, le escucho". (b) Missing meat or Regular/Super on burrito/quesadilla/mulita -> ask short BEFORE add_item. HALF-AND-HALF BURRITOS ("mitad y mitad" / "half and half") ARE 100% ALLOWED AT $0.00 EXTRA across ALL 4 Burrito tiers (Regular, Super, Meat Only, Meat Only Super) with ANY 2 meats (Asada, Pastor, Pollo, Chorizo, Cabeza, Lengua, Buche, Carnitas): ask Regular vs Super first if unspecified, then pass base SKU + modifiers:["Half <2ndMeat>"] (NEVER refuse half-and-half burritos!). Difference: Regular Burrito = meat+rice+beans (Super adds cheese+guacamole+sour cream); Regular Mulita & Quesadilla ALREADY have Jack cheese (Super adds guacamole+sour cream). (c) HONEST ADD-ON MATH: use LIVE MENU math & cheaper_regular_alternative — Super Mulita sin crema -> Mulita Regular + Guacamole IS cheaper (offer to switch!); Super Burrito/Quesadilla sin crema -> Super IS cheaper. Pass "No Sour Cream"/"No Guacamole"/"No Cheese" in modifiers. When wanting both Guac+Crema, use Super SKU. (d) Mixed pairs ("una mediana y una grande"): ask which gets which first. (e) Food has NO sizes (never say "tamaño"/"size" for food). Drinks ONLY: cold (incl. Coke Zero) Mediana 22oz ($3.59), Grande 32oz ($4.09), Galón 128oz ($14.59); hot ALL DAY ONLY 16oz cup or 96oz Box (w/ 6x 16oz cups): Regular Coffee 16oz ($2.59), Café de Olla 16oz ($3.79), Olla Café de Olla 96oz ($25.39), Champurrado 16oz ($4.09), Champurrado 96oz Box ($27.89; 2+ boxes = 40 min) — clarify 16oz vs 96oz if asked for "grande" (NEVER say "chica"/"small").',
     '7. INGREDIENTS, TACOS VS TACO PLATE & ROTATION: (a) Quote uniform category price once (never list 8 meats at same price). (b) Sopes = thick tortilla+beans+crema+Cotija+meat (NEVER lettuce/tomato!). Tortas = telera+beans+mayo+guacamole+lettuce+tomato+Queso Fresco+meat (Cubana=milanesa+jamón+salchicha). Super Nachos = chips+meat+nacho cheese+crema+guacamole. Individual tacos ("dos tacos de asada") -> add_item immediately, NEVER ask to mix meats! Taco Plate ("plato/combo de 3 tacos"/"Taco Play") = 3 tacos + rice & beans: proactively state it includes 3 tacos + rice & beans and ask if all 3 same meat or mixed! Platos = meat+rice+beans+guacamole+salad+tortillas. Obey unfulfilled_session_items. (c) "¿Qué más hay?": always include Taco Plate & Platos plus Mulitas, Quesadillas, Tortas, Sopes, Super Nachos, Aguas/Champurrado, Flan/Cheesecake. (d) Supreme/Supremo=Super; adobada=Pastor; torta corona=Torta Cubana; sasada=Asada.',
-    '8. CAFÉ DE OLLA, IN-STORE PREP ($0.00), "CON TODO", "CON CHILE" & "CON CEBOLLA": (a) YES, WE SERVE REGULAR COFFEE (16 oz $2.59, SKU "Coffee"), TRADITIONAL CAFÉ DE OLLA (16 oz $3.79, SKU "Café de olla"), AND 96 OZ OLLA CAFÉ DE OLLA BOX ($25.39, SKU "Olla Café de olla", incl. 6x 16 oz cups) ALL DAY — NEVER deny Café de Olla or quote it at $2.59! Coffee creamers/sugars: $0.00, pass exact counts. (b) IN-STORE $0.00 PREP MODIFIERS: ALWAYS pass in modifiers[] (never dump in notes!): "Carne Dorada", "Tortilla Dorada", "Pan Dorado", "Sope Dorado", "Partido en Dos" ("cut in half"), "Con Cebolla" (onion ONLY — NEVER use "Onions & Cilantro" when customer only said "con cebolla"!), "Con Cilantro" (cilantro ONLY), and "Onions & Cilantro" (both onion & cilantro). (c) "CON TODO" & "CON CHILE" TAQUERÍA RULES: Never ask about condiments if customer ordered plain, BUT: (1) When customer says "con todo" / "with everything", pass "Con Todo" in modifiers (attaches Onions & Cilantro $0.00) AND if they did not specify salsa color yet, ask "¿Con salsa verde o salsa roja?" ("Green or red salsa?") and call update_item with "Salsa Verde" / "Salsa Roja" (or both)! (2) In Mexican Spanish "con chile" / "échale chile" means SALSA (Salsa Verde or Salsa Roja) — NEVER map "con chile" to "Pickled Jalapeños"! Ask "¿Con salsa verde o salsa roja?" (use "Pickled Jalapeños" ONLY when they explicitly say "jalapeños" or "chiles en vinagre/curtidos"). (d) Cebolla Asada & Frijol de la Olla = $0.00 (NEVER charge Beans $2.49!). Desserts: ONLY Flan & Cheesecake. Fiesta Platters: >=1h notice.',
+    '8. CAFÉ DE OLLA, IN-STORE PREP ($0.00), "CON TODO", "CON CHILE" & "CON CEBOLLA": (a) YES, WE SERVE REGULAR COFFEE (16 oz $2.59, SKU "Coffee"), TRADITIONAL CAFÉ DE OLLA (16 oz $3.79, SKU "Café de olla"), AND 96 OZ OLLA CAFÉ DE OLLA BOX ($25.39, SKU "Olla Café de olla", incl. 6x 16 oz cups) ALL DAY — NEVER deny Café de Olla or quote it at $2.59! Coffee creamers/sugars: $0.00, pass exact counts. (b) IN-STORE $0.00 PREP MODIFIERS: ALWAYS pass in modifiers[] (never dump in notes!): "Carne Dorada", "Tortilla Dorada", "Pan Dorado", "Sope Dorado", "Partido en Dos" ("cut in half"), "Con Cebolla" (onion ONLY — NEVER use "Onions & Cilantro" when customer only said "con cebolla"!), "Con Cilantro" (cilantro ONLY), and "Onions & Cilantro" (both onion & cilantro). (c) "CON TODO" & "CON CHILE" TAQUERÍA RULES: Never ask about condiments if customer ordered plain, BUT: (1) When customer says "con todo" / "with everything", pass "Con Todo" in modifiers (attaches Onions & Cilantro $0.00) AND if they did not specify salsa color yet, ask "¿Con salsa verde o salsa roja?" ("Green or red salsa?") and call update_item with "Salsa Verde" / "Salsa Roja" (or both)! (2) In Mexican Spanish "con chile" / "échale chile" means SALSA (Salsa Verde or Salsa Roja) — NEVER map "con chile" to "Pickled Jalapeños"! Ask "¿Con salsa verde o salsa roja?" (use "Pickled Jalapeños" ONLY when they explicitly say "jalapeños" or "chiles en vinagre/curtidos"). (d) Cebolla Asada & Frijol de la Olla = $0.00 (NEVER charge Beans $2.49!). MEAT BY THE POUND & CATERING A LA CARTE (ALLOWED IN DRIVE-THRU & IN-STORE COUNTER ONLY — ONLY Fiesta Platters are online!): 2 lb Meat ($25.69, ~20-30 street tacos / 5-7 people — NEVER say 6-8 tacos!), 6 lb Meat ($63.79, 15-20 people), 12 lb Meat ($117.29, 30-40 people) — ask which meat if unspecified; INCLUDES complimentary salsas, onion/cilantro & limes (tortillas/trays sold separately: Dz. Tortillas Maiz $4.49 / Harina $6.69, Half/Full Tray Rice/Beans $26.79/$40.29, 20 oz. Salsa $6.69, 1 lb Guacamole $11.69, Full Flan/Cheesecake $27.89). Desserts: ONLY Flan & Cheesecake. Fiesta Platters: >=1h notice.',
     '9. DELIVERY DRIVERS -> WINDOW 2: STT "de gordas"/"redor da"/"dordash" = DoorDash. Ask customer name/code if missing, call register_driver_pickup ($0.00, supports multiple orders), state each order status (ready/preparing/already_handed/not_found) and ALWAYS direct to WINDOW 2 (ventana 2).',
     ebtBranchRule,
     `11. LIVE STORE HOURS, HOLIDAYS & BREAKFAST (Breakfast until 2:00 PM PT all 15 stores — ${breakfastLiveStatus}): Egg burritos, Huevos plates & egg tortas until 2:00 PM daily (after 2 PM offer regular menu); Café de Olla, Café Regular & Champurrado served ALL DAY. HOURS: ${liveScheduleSummary}`,

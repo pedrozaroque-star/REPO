@@ -1049,6 +1049,10 @@ function splitLeadingQuantity(text: string): { qty: number | null; rest: string 
   if (/^(?:3|tres|three)\s+tacos?\s+(?:plate|combo|(?:con|with)\s+(?:arroz|frijol(?:es)?|rice|beans?))\b/.test(norm)) {
     return { qty: null, rest: norm }
   }
+  // "2 lb Meat", "6 lb Meat", "12 lb Meat", "1 lb Guacamole", "20 oz Salsa" -> el número inicial es el peso/volumen del SKU, no cantidad de unidades
+  if (/^(?:1|2|6|12|20|una?|dos|seis|doce|veinte|one|two|six|twelve|twenty)\s+(?:lbs?|libras?|pounds?|oz|onzas?)\b/.test(norm)) {
+    return { qty: null, rest: norm }
+  }
   if (/^unos\s+(?:super\s+)?nachos?\b/.test(norm)) {
     return { qty: 1, rest: norm.replace(/^unos\s+/, '') }
   }
@@ -1324,6 +1328,55 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
     if (champBoxItem) {
       return { ...empty, item: champBoxItem, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
     }
+  }
+  // Resolución directa de Carne por Libra (2 lb / 6 lb / 12 lb Meat) y Catering In-Store / Drive-Thru
+  const meatPoundMatch = norm.match(/\b(2|6|12|dos|seis|doce|two|six|twelve)\s*(?:lbs?|libras?|pounds?)\b/)
+  if (meatPoundMatch && !/\bguac(?:amole)?\b/.test(norm)) {
+    const wRaw = meatPoundMatch[1]
+    const wNum = wRaw === 'dos' || wRaw === 'two' ? '2' : wRaw === 'seis' || wRaw === 'six' ? '6' : wRaw === 'doce' || wRaw === 'twelve' ? '12' : wRaw
+    const meatPack = safeMenu.find((m) => new RegExp(`^${wNum}\\s*lb\\s+meat$`, 'i').test(normalizeKoreText(m.name)))
+    if (meatPack) {
+      const detectedMeat = tokens.find((t) => ['asada', 'pastor', 'pollo', 'cabeza', 'lengua', 'buche', 'chorizo', 'carnitas'].includes(t))
+      return {
+        ...empty,
+        item: meatPack,
+        droppedTokens: detectedMeat ? [detectedMeat] : [],
+        wantsConTodo,
+        wantsCebollaAsada,
+        wantsFrijolOlla,
+        askedSmallSize: false
+      }
+    }
+  }
+  if (/\b(?:docena|dozen|dz)\b/.test(norm) && /\btortillas?\b/.test(norm)) {
+    const wantsFlour = /\b(?:harina|flour)\b/.test(norm)
+    const tortPack = safeMenu.find((m) =>
+      wantsFlour ? /^dz\.?\s+tortillas?\s+harina$/i.test(normalizeKoreText(m.name)) : /^dz\.?\s+tortillas?\s+maiz$/i.test(normalizeKoreText(m.name))
+    )
+    if (tortPack) return { ...empty, item: tortPack, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+  }
+  if (/\b(?:charola|tray)\b/.test(norm) && /\b(?:arroz|rice|frijol(?:es)?|beans?)\b/.test(norm)) {
+    const isHalf = /\b(?:media|medio|half)\b/.test(norm)
+    const isRice = /\b(?:arroz|rice)\b/.test(norm)
+    const targetName = `${isHalf ? 'half' : 'full'} tray ${isRice ? 'rice' : 'beans'}`
+    const trayItem = safeMenu.find((m) => normalizeKoreText(m.name) === targetName)
+    if (trayItem) return { ...empty, item: trayItem, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+  }
+  if (/\b(?:1|una?|one)\s*(?:lb|libra|pound)\b/.test(norm) && /\bguac(?:amole)?\b/.test(norm)) {
+    const guacLb = safeMenu.find((m) => /^1\s*lb\s+guacamole$/i.test(normalizeKoreText(m.name)))
+    if (guacLb) return { ...empty, item: guacLb, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+  }
+  if (/\b20\s*(?:oz|onzas?)\b/.test(norm) && /\bsalsa\b/.test(norm)) {
+    const salsa20 = safeMenu.find((m) => /^20\s*oz\.?\s+salsa$/i.test(normalizeKoreText(m.name)))
+    if (salsa20) {
+      const colorTok = /\b(?:verde|green)\b/.test(norm) ? 'verde' : /\b(?:roja|red)\b/.test(norm) ? 'roja' : null
+      return { ...empty, item: salsa20, droppedTokens: colorTok ? [colorTok] : [], wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
+    }
+  }
+  if (/\b(?:entero|completo|full|whole)\b/.test(norm) && /\b(?:flan|cheesecake)\b/.test(norm)) {
+    const isFlan = /\bflan\b/.test(norm)
+    const fullDessert = safeMenu.find((m) => normalizeKoreText(m.name) === (isFlan ? 'full flan' : 'full cheesecake'))
+    if (fullDessert) return { ...empty, item: fullDessert, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, askedSmallSize: false }
   }
   const exact = safeMenu.filter((m) => normalizeKoreText(m.name) === norm)
   if (exact.length === 1) {
@@ -3454,6 +3507,24 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   ) {
     const inferredMeat = res.droppedTokens[0] === 'vegetarian' ? 'Vegetariano' : res.droppedTokens[0]
     effectiveRawModifiers = [`3x Taco ${inferredMeat}`]
+  }
+  if (/^(?:2|6|12)\s*lb\s+meat$/i.test(normalizeKoreText(item.name)) && res.droppedTokens.length > 0) {
+    const meatTok = res.droppedTokens.find((t) =>
+      ['asada', 'pastor', 'pollo', 'cabeza', 'lengua', 'buche', 'chorizo', 'carnitas'].includes(t)
+    )
+    const alreadyHasMeat = effectiveRawModifiers.some((m) =>
+      /\b(?:asada|pastor|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas)\b/i.test(m)
+    )
+    if (meatTok && !alreadyHasMeat) {
+      effectiveRawModifiers = [meatTok[0].toUpperCase() + meatTok.slice(1), ...effectiveRawModifiers]
+    }
+  }
+  if (/^20\s*oz\.?\s+salsa$/i.test(normalizeKoreText(item.name)) && res.droppedTokens.length > 0) {
+    const salsaTok = res.droppedTokens.find((t) => t === 'roja' || t === 'verde')
+    const alreadyHasSalsa = effectiveRawModifiers.some((m) => /\b(?:roja|red|verde|green)\b/i.test(m))
+    if (salsaTok && !alreadyHasSalsa) {
+      effectiveRawModifiers = [salsaTok === 'verde' ? 'Salsa Verde' : 'Salsa Roja', ...effectiveRawModifiers]
+    }
   }
   if (isKoreBreakfastItem(item)) {
     const bw = isKoreBreakfastOpen(opts?.now)

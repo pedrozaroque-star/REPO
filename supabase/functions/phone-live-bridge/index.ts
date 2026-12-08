@@ -94,6 +94,13 @@
  *   Champurrado (16 oz $4.09) + Olla/Caja Champurrado (96 oz con 6 vasos de 16 oz, $27.89; 2+ cajas = 40 min prep), e inyecta el 100%
  *   de platillos exclusivos de mostrador Toast POS (Coke Zero, Burrito Beans/Cheese, Burrito Rice/Beans, Burrito Huevos Mexicana,
  *   Huevos con Asada, línea de Jamón/Queso/Salchicha, Super Nachos No Carne, Pan Tostado y sides individuales) en prompt y search_menu_item_price.
+ * - v29 (2026-12-08, Cero Despedidas Cortadas en Gemini 4 Live — b20da028 / 56c59d79):
+ *   Erradica el corte a mitad de despedida ("Perfecto, gracias por llamar a Tacos..." / "Que tengas una excelente..."):
+ *   (1) Distingue `hadOpenAssistantSpeechBeforeTool` (Gemini 4 Live invocó `end_call` mientras aún transmitía audio de la frase) vs despedida
+ *       ya completada (`isBridgeCompleteFarewellSentence`), PROHIBIENDO cerrar `gws` antes de `sc.turnComplete === true` cuando hay habla abierta;
+ *   (2) Instruye invocar `end_call` EN SILENCIO PRIMERO (antes de hablar) para reproducir el clip cacheado íntegro y, si aún así habló primero,
+ *       envía `toolResponse` pidiendo completar únicamente las palabras faltantes sin repetir y espera `turnComplete` + flush + `mark`;
+ *   (3) Eleva el colchón post-`mark` PSTN de 250 ms -> >= 650 ms (respetando `outboundAudioDrainUntilMs`) y timeout dinámico de drenado.
  */
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
@@ -2828,7 +2835,7 @@ const LIVE_TOOL_DECLARATIONS = [
     name: "end_call",
     behavior: "BLOCKING",
     description:
-      "Invócala ÚNICAMENTE al final cuando el cliente confirme explícitamente que ya terminó o se despide ('es todo, gracias', 'no gracias, bye', 'adiós', 'hasta luego', 'eso es todo, gracias', 'that is all, thank you'). ESTRICTAMENTE PROHIBIDO invocarla si el cliente solo dijo 'okay, gracias', o si expresó frustración, queja o dijo 'me voy con la competencia' / '¿por qué me cuelgas?' sin despedirse explícitamente.",
+      "Invócala EN SILENCIO ANTES de empezar a decir la despedida (JAMÁS a mitad de una frase) y ÚNICAMENTE al final cuando el cliente confirme explícitamente que ya terminó o se despide ('es todo, gracias', 'no gracias, bye', 'adiós', 'hasta luego', 'eso es todo, gracias', 'that is all, thank you'). ESTRICTAMENTE PROHIBIDO invocarla si el cliente solo dijo 'okay, gracias', o si expresó frustración, queja o dijo 'me voy con la competencia' / '¿por qué me cuelgas?' sin despedirse explícitamente.",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -3095,7 +3102,7 @@ async function buildBridgeSystemPromptAndData(
     `   - **RECITA EL MENÚ POR VOZ**: Si preguntan qué vendemos o el menú completo, NUNCA los mandes a tacosgavilan.com a verlo ni omitas categorías: incluye **Taco Plate (3 tacos con arroz y frijol)**, **Platos completos**, **Desayunos (hasta 2 PM)**, **Tacos, Burritos (Regular, Super y Meat Only), Quesadillas, Mulitas, Tortas (Asada, Pastor, Milanesa, Cubana, etc.), Sopes (sin lechuga), Super Nachos**, **8 carnes** (Asada, Pastor, Pollo, Cabeza, Lengua, Buche, Chorizo, Carnitas), **Aguas Frescas (Horchata, Jamaica, Piña, Tamarindo), sodas, agua, Café y Champurrado todo el día**, **Flan y Cheesecake** individuales y **Fiesta Platters**.`,
     `   - Jamás digas 'tamaño'/'size' en comida: es **Regular** o **Super** (Burrito Reg = carne/arroz/frijol; Super +queso/guacamole/crema; Mulita/Quesadilla Reg ya llevan queso y Super +guacamole/crema). **BURRITOS MITAD Y MITAD ($0.00 EXTRA)**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) SÍ se puede combinar mitad y mitad (50%/50%) de 2 carnes sin cargo extra, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos. **CAFÉ Y CHAMPURRADO TODO EL DÍA (SOLO 2 TAMAÑOS: VASO 16 OZ Y CAJA/OLLA 96 OZ CON 6 VASOS DE 16 OZ Y TAPAS)**: (1) **Café Regular (Coffee) 16 oz = $2.59**; (2) **Café de Olla tradicional con canela 16 oz = $3.79** (JAMÁS digas $2.59 ni lo niegues!); (3) **Olla/Caja Café de Olla 96 oz = $25.39**; (4) **Champurrado 16 oz = $4.09**; (5) **Olla/Caja Champurrado 96 oz = $27.89** en tienda/online ($33.49 en apps; equivale a 6 vasos de 16 oz u 8 de 12 oz; **2+ cajas requieren 40 min** de prep). Complementos de café ($0.00): Coffee Mate, Liquid Creamer, Splenda, Sugar in the Raw. Bebidas frías (incluye **Coke Zero**): SOLO **Mediana 22 oz ($3.59)**, **Grande 32 oz ($4.09)** y **Galón 128 oz ($14.59)** (PROHIBIDO 'chica'/'small'). Postres: SOLO **Flan y Cheesecake** (individuales o enteros en catering; sin pasteles de cumpleaños ni ingreso de pasteles externos, sin churros/menudo/birria/pozole/suadero/tripa/alcohol ni descuentos por volumen). Prep pickup ~7-15 min; nacimos en 1992 (Gage y Main, LA); animales de servicio bienvenidos; empleo en tienda o tacosgavilan.com. Para dudas detalladas invoca \`search_menu_item_price\`.`,
     `   - **Fiesta Platters**: en caja, **tacosgavilan.com** (pickup o delivery vía order.online) o Uber Eats/DoorDash/Grubhub con **1h de anticipación** (invoca SIEMPRE \`get_fiesta_platter_packages\`). **Si necesitan comida para grupo en MENOS de 1h**, NO cierres la venta: ofrece **(a)** pasar al mostrador${store.has_drive_thru ? " o Drive-Thru" : ""} por órdenes individuales al momento, **O (b)** registrar \`create_manager_callback\` (\`urgency: 'high'\`) para que el gerente revise capacidad de cocina.`,
-    `   - **CARNE POR LIBRA Y CATERING EN TIENDA (In-Store Catering — JAMÁS digas "no vendemos carne por peso")**: En mostrador SÍ vendemos carne preparada por libra (**2 lb Meat $25.69**, **6 lb Meat $63.79**, **12 lb Meat $117.29**, **Side Order Carne $5.59**), charolas individuales de arroz o frijol (**Half Tray Rice/Beans $26.79**, **Full Tray Rice/Beans $40.29**), **1 lb Guacamole ($11.69)**, **20 oz Salsa ($6.69)**, **Docena Tortillas Maíz ($4.49) / Harina ($6.69)**, **Galón de Agua ($14.59)**, **Full Flan / Full Cheesecake ($27.89)** y **Caja Champurrado 96 oz ($27.89, 3/4 galón — rinde ~6 vasos de 16 oz u 8 vasos de 12 oz; NO vendemos galón de 128 oz de Champurrado)**.`,
+    `   - **CARNE POR LIBRA Y CATERING EN TIENDA (In-Store Catering — JAMÁS digas "no vendemos carne por peso"; SOLO Fiesta Platters están en línea)**: ÚNICAMENTE en tienda (mostrador o Drive-Thru — NO están en línea ni se toman por teléfono; para 6 lb o 12 lb sugiere ~1h o aviso al gerente) vendemos carne preparada por libra (**2 lb Meat $25.69** [rinde ~20–30 tacos callejeros / 5–7 personas — JAMÁS digas 6–8 tacos!], **6 lb Meat $63.79** [15–20 personas / ~60–90 tacos], **12 lb Meat $117.29** [30–40 personas / ~120–180 tacos], **Side Order Carne $5.59**; SÍ incluye condimentos de cortesía — salsas, cebolla/cilantro y limones; tortillas aparte), charolas individuales de arroz o frijol (**Half Tray Rice/Beans $26.79**, **Full Tray Rice/Beans $40.29**), **1 lb Guacamole ($11.69)**, **20 oz Salsa ($6.69)**, **Docena Tortillas Maíz ($4.49) / Harina ($6.69)**, **Galón de Agua ($14.59)**, **Full Flan / Full Cheesecake ($27.89)** y **Caja Champurrado 96 oz ($27.89, 3/4 galón — rinde ~6 vasos de 16 oz u 8 vasos de 12 oz; NO vendemos galón de 128 oz de Champurrado)**.`,
     `   - **Aclaraciones clave de menú, Postmates, estilo y alérgenos**: **Postmates** opera bajo **Uber Eats** (trátalo igual que Uber Eats). **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso!), frijoles, arroz y aguacate** (se puede pedir sin queso). **Honestidad de alérgenos/vegetarianos**: JAMÁS afirmes que los frijoles llevan manteca si no está confirmado, y JAMÁS asegures que quitar frijoles a un platillo con queso, crema o mayonesa lo hace "completamente libre de productos animales" (recomienda consultar directo en mostrador para restricciones estrictas). **Estilo natural estricto**: en inglés di SIEMPRE **"manager on duty"** (JAMÁS "manager in turn"); NUNCA digas **"Por el momento"**, **"Para comunicarte con..."**, **"ni para bebidas alcohólicas"** (no vendemos alcohol) ni **"¿Te gustaría ordenar una / agregarlos?"**; para cumplidos/felicitaciones puras agradece con calidez SIN crear alertas de urgencia alta al gerente. **Frijoles de la olla** (vasito cortesía $0) sí se pueden incluir gratis como condimento en ES y EN (si dicen solo 'add beans' en delivery, aclara brevemente si desean el vasito cortesía de frijoles de la olla $0 o un lado pagado de frijoles refritos que se pide en su app).`,
     `   - Fonética STT: 'fe de la hoya'/'cafe de la hoya'/'cafe hoy'='café de olla', 'torta corona'/'crota'='torta cubana', 'sasada'/'a sada'/'salad burrito'/'pasada'/'hadas'='asada', 'adobada'/'al pasture'/'super nachos pasta'/'tacos de pasta'='pastor', 'muleta'/'malita'/'molita'/'multa (en comida)'='mulita', 'soapy'='sope', 'cheta'/'or chata'='horchata', 'san purrado'/'porrado'='champurrado', 'a plan'/'plans'='flan', 'whole/pot beans'='frijol de la olla ($0)', 'Dortmund'/'Todash'='DoorDash', 'Taco's Galley'='Tacos Gavilan', 'host'/'post'='Toast', 'ibt'/'evt'/'abc'='EBT', 'dritro'/'have driver'='Drive-Thru', 'costado'/'namás'/'nomás'/'madre todo'='es todo', 'Centralia Washington'='Central y Washington'.`,
     `7. RECADOS AL GERENTE Y VALIDACIÓN DE TICKET (CERO TRANSFERENCIAS — PROHIBIDO PROMETER CONECTAR):`,
@@ -3109,7 +3116,7 @@ async function buildBridgeSystemPromptAndData(
     `   - **Fiesta Platters en plataformas (carnes/aguas/tortillas que la app no dejó elegir)**: si en Uber Eats, DoorDash, Grubhub o Online no pudo seleccionar todas las carnes/productos que quiere dentro del total de su paquete (1 sola carne o varias en libras exactas: 15-20=6 lb, 20-25=7.5 lb, 25-30=10 lb, 30-40=12 lb; ej. 12 lb = 4 Asada, 4 Pollo, 4 Pastor), pide plataforma, nombre, código/orden, tamaño y desglose exacto e **INVOCA \`send_fiesta_platter_prep_alert\`** directo a los cocineros en la tableta PREPARADOR.`,
     `   - **Faltantes / orden mal en tienda, DT o web**: pide **1) qué faltó/estuvo mal + ticket, 2) fecha, 3) nombre, 4) confirmar teléfono**, advirtiendo 1 vez que sin ticket es poco probable verificarlo. En cuanto dé número de ticket **INVOCA DE INMEDIATO \`validate_order_ticket\`** (con \`target_store_id\` si compró en otra sucursal). Si no conserva ticket usa \`'SIN TICKET'\` sin bucle. Si encuentra su comida durante la llamada, re-invoca \`create_manager_callback\` indicando que la encontró para auto-cerrar la alerta. Ejecuta la herramienta en silencio ANTES de confirmar y luego ${callbackOutcome}`,
     `   - **Objetos olvidados, empleados, proveedores o hablar con gerente**: pide nombre, confirma teléfono y motivo breve -> \`create_manager_callback\` en español y ${callbackOutcome}`,
-    `8. CERO CUELGUES ANTE FRUSTRACIÓN Y CIERRE LIMPIO: Ignora ruido vial sin sentido. Si piden repetir lista, repítela completa. **PROHIBIDO \`end_call\`** si hay frustración, queja, 'me voy con la competencia', '¿por qué me colgaste?' o simple 'okay, gracias' (pregunta '¿Te puedo ayudar con algo más?'). Solo tras despedida explícita ('es todo, gracias', 'adiós', 'bye', 'that is all, thank you'), despídete en 1 oración sin preguntas e invoca \`end_call\`.`,
+    `8. CERO CUELGUES ANTE FRUSTRACIÓN Y CIERRE LIMPIO: Ignora ruido vial sin sentido. Si piden repetir lista, repítela completa. **PROHIBIDO \`end_call\`** si hay frustración, queja, 'me voy con la competencia', '¿por qué me colgaste?' o simple 'okay, gracias' (pregunta '¿Te puedo ayudar con algo más?'). Solo tras despedida explícita ('es todo, gracias', 'adiós', 'bye', 'that is all, thank you'), invoca \`end_call\` EN SILENCIO ANTES de empezar a hablar la despedida (JAMÁS llames \`end_call\` a mitad de una frase); tras confirmación despídete en 1 oración completa sin preguntas.`,
     "",
     `CHAROLAS FIESTA PLATTER:`,
     trayLines,
@@ -3424,6 +3431,25 @@ function shouldAllowEndCall(lastUserText: string, prevAssistantText: string): bo
     return false
   }
   return false
+}
+
+function isBridgeCompleteFarewellSentence(rawText: string): boolean {
+  const clean = sanitizeBridgeAssistantTranscriptText(rawText)
+  if (!clean || clean.includes("?")) return false
+  const words = clean.split(/\s+/).filter(Boolean)
+  if (words.length < 4) return false
+  if (!/[.!¡]$/.test(clean)) return false
+  const norm = normalizeSearch(clean)
+  if (
+    /\b(?:a\s+tacos|en\s+tacos|de\s+tacos|una\s+excelente|un\s+excelente|un\s+buen|have\s+a\s+great|have\s+a\s+wonderful|calling\s+tacos|for\s+calling|gracias\s+por|que\s+tengas|espero\s+que)$/.test(
+      norm
+    )
+  ) {
+    return false
+  }
+  return /\b(?:tacos\s+gavilan|excelente\s+(?:dia|tarde|noche)|buen(?:a|as)?\s+(?:dia|tarde|tardes|noche|noches)|wonderful\s+(?:day|evening|night)|great\s+(?:day|evening|night|rest\s+of\s+your\s+day)|good\s+(?:day|evening|night|rest\s+of\s+your\s+day)|hasta\s+luego|adios|cuidate|take\s+care|goodbye|bye)\b/.test(
+    norm
+  )
 }
 
 const BRIDGE_MEANINGFUL_NON_LATIN_SPEECH_RE =
@@ -6771,10 +6797,17 @@ function handleTwilioWebSocket(req: Request): Response {
 
           if (pendingEndCall || looksLikeCleanFarewell) {
             awaitingHangupMark = markName
+            const drainWaitMs = Math.max(8500, Math.max(0, outboundAudioDrainUntilMs - Date.now()) + 3000)
             if (hangupTimer) clearTimeout(hangupTimer)
             hangupTimer = setTimeout(() => {
               void hangupTwilioCallCleanly()
-            }, 6500)
+            }, drainWaitMs)
+            if (pendingEndCall) {
+              geminiClosingForHangup = true
+              try {
+                if (gws.readyState === WebSocket.OPEN) gws.close(1000, "end_call_turn_complete")
+              } catch {}
+            }
           } else if (
             Date.now() - workerStartedAtMs >= WORKER_CPU_REFRESH_AFTER_MS &&
             !awaitingRefreshMark &&
@@ -6794,6 +6827,8 @@ function handleTwilioWebSocket(req: Request): Response {
 
       const fCalls = msg?.toolCall?.functionCalls
       if (Array.isArray(fCalls) && fCalls.length > 0 && bridgeData) {
+        const openAssistantBeforeTool = sanitizeBridgeAssistantTranscriptText(openAssistantText)
+        const hadOpenAssistantSpeechBeforeTool = openAssistantBeforeTool.length > 0
         flushOpenUserTurn()
         flushOpenAssistantTurn()
         const dataRef = bridgeData
@@ -6878,9 +6913,11 @@ function handleTwilioWebSocket(req: Request): Response {
                 break
               }
             }
-            const alreadySpokeFarewell = transcript
-              .slice(lastUserIdx + 1)
-              .some((e) => e.role === "assistant" && String(e.text || "").trim().length > 0)
+            const alreadySpokeCompleteFarewell =
+              !hadOpenAssistantSpeechBeforeTool &&
+              transcript
+                .slice(lastUserIdx + 1)
+                .some((e) => e.role === "assistant" && isBridgeCompleteFarewellSentence(String(e.text || "")))
 
             const armHangupAndCloseGemini = (closeReason: string) => {
               const tail = outResampler.flush()
@@ -6890,17 +6927,42 @@ function handleTwilioWebSocket(req: Request): Response {
                 twilioWs.send(JSON.stringify({ event: "mark", streamSid, mark: { name: markName } }))
               }
               awaitingHangupMark = markName
+              const drainWaitMs = Math.max(8500, Math.max(0, outboundAudioDrainUntilMs - Date.now()) + 3000)
               if (hangupTimer) clearTimeout(hangupTimer)
               hangupTimer = setTimeout(() => {
                 void hangupTwilioCallCleanly()
-              }, 6500)
+              }, drainWaitMs)
               geminiClosingForHangup = true
               try {
                 if (gws.readyState === WebSocket.OPEN) gws.close(1000, closeReason)
               } catch {}
             }
 
-            if (alreadySpokeFarewell) {
+            // v29 CRITICAL FIX: si Gemini 4 Live llamó end_call A MITAD DE LA DESPEDIDA (ej. "Perfecto, gracias por llamar a Tacos"),
+            // PROHIBIDO cerrar gws — mantenerlo abierto, enviar toolResponse pidiendo concluir solo las palabras faltantes
+            // y esperar sc.turnComplete + Twilio mark antes de colgar.
+            if (hadOpenAssistantSpeechBeforeTool) {
+              if (functionResponses[0]?.response && typeof functionResponses[0].response === "object") {
+                functionResponses[0].response = {
+                  ...functionResponses[0].response,
+                  already_speaking_farewell: true,
+                  instruction:
+                    activeLang === "en"
+                      ? `You already started saying "${openAssistantBeforeTool}". Finish ONLY the remaining words of that goodbye smoothly (ending with Tacos Gavilan and a warm wish) and STOP immediately — do NOT repeat from the beginning or start a second goodbye.`
+                      : `Ya empezaste a decir "${openAssistantBeforeTool}". Completa ÚNICAMENTE las palabras que faltan de esa despedida con naturalidad (cerrando con Tacos Gavilan y un buen deseo) y DETENTE de inmediato — NO repitas desde el inicio ni empieces otra despedida.`
+                }
+              }
+              if (hangupTimer) clearTimeout(hangupTimer)
+              hangupTimer = setTimeout(() => {
+                void hangupTwilioCallCleanly()
+              }, 10500)
+              if (!closed && gws.readyState === WebSocket.OPEN) {
+                gws.send(JSON.stringify({ toolResponse: { functionResponses } }))
+              }
+              return
+            }
+
+            if (alreadySpokeCompleteFarewell) {
               armHangupAndCloseGemini("end_call_already_spoken")
               return
             }
@@ -7366,9 +7428,10 @@ function handleTwilioWebSocket(req: Request): Response {
           clearTimeout(hangupTimer)
           hangupTimer = null
         }
+        const pstnCushionMs = Math.min(4000, Math.max(650, Math.max(0, outboundAudioDrainUntilMs - Date.now()) + 500))
         setTimeout(() => {
           void hangupTwilioCallCleanly()
-        }, 250)
+        }, pstnCushionMs)
       } else if (awaitingRefreshMark && mName === awaitingRefreshMark) {
         awaitingRefreshMark = ""
         if (refreshTimer) {
@@ -7470,7 +7533,7 @@ Deno.serve(async (req: Request) => {
     JSON.stringify({
       ok: true,
       service: "tacos-gavilan-phone-live-bridge",
-      version: "v28",
+      version: "v29",
       model: "gemini-4-live",
       voice: "Kore",
       region: "us-west-1"
