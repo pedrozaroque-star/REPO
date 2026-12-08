@@ -101,6 +101,8 @@
  *     Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) y `onClick` nativo + `data-no-touch-booster="true"` en el botón `TABLETA` (eliminando `bindInstantTap`/`onPointerDown` que perdía *transient user activation* en Chrome Android y caía en CSS falso). Prioriza `document.documentElement.requestFullscreen({ navigationUI: 'hide' })`, distingue `isNativeFullscreen` real vs Modo Tableta y ofrece autorreparación en el siguiente toque confiable + pill de recuperación `Pantalla Completa`.
  *   - VENTANA DE 30 MIN + DISMISS SILENCIOSO DE ÓRDENES FANTASMA (2026-12-02, Slauson #147):
  *     Reduce la ventana visible de órdenes `IN_PROGRESS` de `90 min` a `30 min` (`PREP_ORDER_WINDOW_MINUTES = 30`) y añade botón separado `Quitar orden atrasada` (solo visible `>= 15 min`, excluido del radar magnético con `data-no-proximity="true"`) que invoca `PATCH /api/order-ready/orders` con `silentDismiss: true` (cero anuncio por bocina) protegido por `shouldIgnoreStaleToastRevert` en `lib/order-ready-sync.ts`.
+ *   - AUTO-FULLSCREEN + CANDADO CON PIN DE MANAGER (2026-12-08):
+ *     Activa `autoLockOnTouchTablet: true` y `requirePinToExit: true` en `useTabletFullscreen`: al abrir en tableta táctil (o PWA) inicia bloqueada en Modo Tableta, engancha fullscreen nativo automáticamente en el primer toque y bloquea `SALIR`, `ESC` y gesto Atrás Android hasta validar un PIN real de Manager/Asistente/Shift Leader/Supervisor/Admin vía `POST /api/preparador/verify-manager-pin` (`ManagerExitPinModal`).
  */
 'use client'
 
@@ -112,7 +114,7 @@ import DuplicateTabBanner from '@/components/DuplicateTabBanner'
 import { useTabLeaderGuard } from '@/lib/tab-leader-guard'
 import { useTabletFullscreen } from '@/lib/tablet-fullscreen'
 import { 
-    Loader2, ChevronLeft, ChevronRight, Flame, BarChart3, SlidersHorizontal, UtensilsCrossed
+    Loader2, ChevronLeft, ChevronRight, Flame, BarChart3, SlidersHorizontal, UtensilsCrossed, Maximize2
 } from 'lucide-react'
 import {
     getAdaptiveProximityRadiusPx,
@@ -124,6 +126,7 @@ import {
 } from '@/lib/kitchen-touch'
 import PreparadorTopRail from '@/components/preparador/PreparadorTopRail'
 import PreparadorManagerSheet from '@/components/preparador/PreparadorManagerSheet'
+import ManagerExitPinModal from '@/components/preparador/ManagerExitPinModal'
 import PreparadorGrillPanel, { type GrillMeatEditRequest } from '@/components/preparador/PreparadorGrillPanel'
 import PreparadorOrdersAndSupplies from '@/components/preparador/PreparadorOrdersAndSupplies'
 import PreparadorModals from '@/components/preparador/PreparadorModals'
@@ -246,6 +249,8 @@ export default function PreparadorPage() {
     const [prepTheme, setPrepTheme] = useState<'day' | 'night'>('day')
     const isDark = prepTheme === 'night'
     const [supplyFeedback, setSupplyFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+    const [pinModalMode, setPinModalMode] = useState<'unlock' | 'setup' | null>(null)
+    const [pinToastMsg, setPinToastMsg] = useState<string | null>(null)
     const [elapsedNowMs, setElapsedNowMs] = useState<number>(() => Date.now())
     const [liveClockText, setLiveClockText] = useState<string>('')
     const [ordersHasOverflow, setOrdersHasOverflow] = useState<boolean>(false)
@@ -2508,10 +2513,17 @@ export default function PreparadorPage() {
         isFullscreen,
         needsFullscreenRetry,
         isNativeUnsupported,
+        isExitLocked,
         toggleFullscreen,
         retryNativeFullscreen,
+        unlockAndExitFullscreen,
     } = useTabletFullscreen({
         containerRef,
+        autoLockOnTouchTablet: true,
+        requirePinToExit: true,
+        onExitAttempt: () => {
+            setPinModalMode('unlock')
+        },
         onNativeChange: () => {
             cardRectsCacheRef.current = null
             fetchReadyOrdersRef.current?.(false, true)
@@ -3230,6 +3242,7 @@ export default function PreparadorPage() {
             <PreparadorTopRail
                 isDark={isDark}
                 isFullscreen={isFullscreen}
+                isExitLocked={isExitLocked}
                 needsFullscreenRetry={needsFullscreenRetry}
                 isNativeUnsupported={isNativeUnsupported}
                 hideCookingPanel={hideCookingPanel}
@@ -3263,6 +3276,26 @@ export default function PreparadorPage() {
                 onToggleFullscreen={toggleFullscreen}
                 onRetryNativeFullscreen={retryNativeFullscreen}
             />
+
+            {/* 1a. FRANJA 1-TOQUE PARA OCULTAR BARRA CHROME (0px en PWA / una vez en Fullscreen nativo) */}
+            {isFullscreen && needsFullscreenRetry && !isNativeUnsupported && (
+                <button
+                    type="button"
+                    data-no-proximity="true"
+                    data-no-touch-booster="true"
+                    data-fullscreen-retry="true"
+                    onClick={retryNativeFullscreen}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className={`w-full px-3 py-2 flex items-center justify-center gap-2 text-xs sm:text-sm font-black uppercase tracking-wide shrink-0 cursor-pointer touch-manipulation select-none border-b ${
+                        isDark
+                            ? 'bg-[#B45309] hover:bg-[#D97706] text-white border-[#F59E0B]'
+                            : 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border-[#D97706]'
+                    }`}
+                >
+                    <Maximize2 className="w-4 h-4 shrink-0" />
+                    <span>{t('prep.pinLock.tapForFullscreenStrip')}</span>
+                </button>
+            )}
 
             {/* 1b. AVISO COMPACTO ANTI-PESTAÑAS DUPLICADAS (0px cuando solo hay 1 pestaña abierta, fuera de data-orders-hit-zone) */}
             <DuplicateTabBanner
@@ -3481,7 +3514,7 @@ export default function PreparadorPage() {
             {/* 4. BARRA DE NAVEGACIÓN INFERIOR MÓVIL (< lg) */}
             <nav
                 data-no-proximity="true"
-                className={`lg:hidden h-14 px-2 border-t grid grid-cols-4 gap-1 shrink-0 z-30 ${
+                className={`lg:hidden h-14 px-2 border-t grid ${isFullscreen ? 'grid-cols-3' : 'grid-cols-4'} gap-1 shrink-0 z-30 ${
                     isDark ? 'bg-[#181A1F] border-[#2C3038]' : 'bg-white border-[#D8D0C2]'
                 }`}
             >
@@ -3515,14 +3548,16 @@ export default function PreparadorPage() {
                     <BarChart3 className="w-4 h-4" />
                     <span>{t('prep.resumen')}</span>
                 </button>
-                <button
-                    type="button"
-                    onClick={() => setShowMobileSettingsDrawer(true)}
-                    className="flex flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-black uppercase opacity-70"
-                >
-                    <SlidersHorizontal className="w-4 h-4" />
-                    <span>{t('prep.ajustes')}</span>
-                </button>
+                {!isFullscreen && (
+                    <button
+                        type="button"
+                        onClick={() => setShowMobileSettingsDrawer(true)}
+                        className="flex flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-black uppercase opacity-70"
+                    >
+                        <SlidersHorizontal className="w-4 h-4" />
+                        <span>{t('prep.ajustes')}</span>
+                    </button>
+                )}
             </nav>
 
             {/* 5. MANAGER CONTROL SHEET (oculto automáticamente en Modo Tableta / Kiosco, regla U54) */}
@@ -3539,6 +3574,9 @@ export default function PreparadorPage() {
                 viewMode={viewMode}
                 wakingUpTablet={wakingUpTablet}
                 isSmartAutoVoiceStore={isSmartAutoVoiceStore}
+                canConfigurePin={['admin', 'supervisor', 'manager', 'gerente', 'general_manager', 'asistente', 'assistant'].includes(
+                    (user?.role || '').toLowerCase()
+                )}
                 onClose={() => setShowMobileSettingsDrawer(false)}
                 onChangeStore={(nextId) => {
                     if (!isSuper) return
@@ -3559,6 +3597,7 @@ export default function PreparadorPage() {
                 onOpenInfo={() => setShowInfoModal(true)}
                 onOpenBackKitchen={() => window.open('/inventory/preparador/bodega', '_blank')}
                 onWakeUpTablet={() => void handleWakeUpTablet()}
+                onOpenPinSetup={() => setPinModalMode('setup')}
             />
 
             {/* 6. MODALES OPERATIVOS (100% Paridad Funcional) */}
@@ -3613,6 +3652,37 @@ export default function PreparadorPage() {
                 showInfoModal={showInfoModal}
                 onCloseInfoModal={() => setShowInfoModal(false)}
             />
+
+            {/* 7. MODAL DE PIN DE MANAGER (desbloqueo de Fullscreen y configuración personal de PIN) */}
+            <ManagerExitPinModal
+                open={pinModalMode !== null}
+                mode={pinModalMode || 'unlock'}
+                isDark={isDark}
+                storeId={Number.isInteger(numericStoreId) && numericStoreId > 0 ? numericStoreId : null}
+                storeName={currentStoreName ? formatStoreDisplayName(currentStoreName) : undefined}
+                onClose={() => setPinModalMode(null)}
+                onUnlocked={(info) => {
+                    unlockAndExitFullscreen()
+                    setPinToastMsg(
+                        `${t('prep.pinLock.unlockedToastPrefix')} ${info.approverName} (${info.approverRole})`
+                    )
+                    setTimeout(() => setPinToastMsg(null), 5000)
+                }}
+                onPinSaved={(approverName) => {
+                    setPinToastMsg(`${t('prep.pinLock.setupSavedToastPrefix')} ${approverName}`)
+                    setTimeout(() => setPinToastMsg(null), 4500)
+                }}
+            />
+
+            {pinToastMsg && (
+                <div
+                    role="status"
+                    data-no-proximity="true"
+                    className="fixed bottom-4 right-4 z-[100060] max-w-sm rounded-xl px-4 py-3 text-xs sm:text-sm font-extrabold shadow-xl border bg-[#ECFDF5] border-[#6EE7B7] text-[#065F46] dark:bg-[#0F291A] dark:border-[#1E5233] dark:text-[#86EFAC]"
+                >
+                    {pinToastMsg}
+                </div>
+            )}
         </div>
     )
 }

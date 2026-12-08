@@ -23,6 +23,7 @@ import {
   Clock,
   ExternalLink,
   HelpCircle,
+  KeyRound,
   Lock,
   Moon,
   Sun,
@@ -47,6 +48,7 @@ export interface PreparadorManagerSheetProps {
   viewMode: '30min' | 'tramos'
   wakingUpTablet: boolean
   isSmartAutoVoiceStore: boolean
+  canConfigurePin?: boolean
   onClose: () => void
   onChangeStore: (nextStoreId: string) => void
   onChangeDate: (nextDate: string) => void
@@ -60,6 +62,7 @@ export interface PreparadorManagerSheetProps {
   onOpenInfo: () => void
   onOpenBackKitchen: () => void
   onWakeUpTablet: () => void
+  onOpenPinSetup?: () => void
 }
 
 export default function PreparadorManagerSheet({
@@ -75,6 +78,7 @@ export default function PreparadorManagerSheet({
   viewMode,
   wakingUpTablet,
   isSmartAutoVoiceStore,
+  canConfigurePin = false,
   onClose,
   onChangeStore,
   onChangeDate,
@@ -88,6 +92,7 @@ export default function PreparadorManagerSheet({
   onOpenInfo,
   onOpenBackKitchen,
   onWakeUpTablet,
+  onOpenPinSetup,
 }: PreparadorManagerSheetProps) {
   const { t, language, setLanguage } = useLanguage()
   const [showKitchenTimersModal, setShowKitchenTimersModal] = useState(false)
@@ -348,6 +353,23 @@ export default function PreparadorManagerSheet({
                   </span>
                   <Clock className="w-4 h-4 opacity-60 shrink-0" />
                 </button>
+
+                {canConfigurePin && onOpenPinSetup && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose()
+                      onOpenPinSetup()
+                    }}
+                    className={`w-full h-11 px-3 rounded-lg text-xs font-black uppercase tracking-wide flex items-center justify-between cursor-pointer active:scale-[0.99] ${actionBtn}`}
+                  >
+                    <span className="inline-flex items-center gap-2 truncate">
+                      <KeyRound className="w-4 h-4 text-[#C8371A] shrink-0" />
+                      <span className="truncate">{t('prep.pinLock.configureManagerPinBtn')}</span>
+                    </span>
+                    <Lock className="w-4 h-4 opacity-60 shrink-0" />
+                  </button>
+                )}
 
                 <button
                   type="button"

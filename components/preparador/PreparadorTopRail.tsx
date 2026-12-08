@@ -27,6 +27,7 @@
 
 import React from 'react'
 import {
+  Lock,
   Maximize2,
   Minimize2,
   RefreshCw,
@@ -42,6 +43,7 @@ import { formatStoreDisplayName } from '@/lib/store-display'
 export interface PreparadorTopRailProps {
   isDark: boolean
   isFullscreen: boolean
+  isExitLocked?: boolean
   needsFullscreenRetry?: boolean
   isNativeUnsupported?: boolean
   hideCookingPanel: boolean
@@ -69,6 +71,7 @@ export interface PreparadorTopRailProps {
 export default function PreparadorTopRail({
   isDark,
   isFullscreen,
+  isExitLocked = false,
   needsFullscreenRetry = false,
   isNativeUnsupported = false,
   hideCookingPanel,
@@ -141,8 +144,13 @@ export default function PreparadorTopRail({
           </span>
           <button
             type="button"
-            onClick={onOpenManagerSheet}
-            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-extrabold truncate cursor-pointer active:scale-95 ${pillMuted}`}
+            disabled={isFullscreen}
+            onClick={() => {
+              if (!isFullscreen) onOpenManagerSheet()
+            }}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-extrabold truncate ${
+              isFullscreen ? 'cursor-default' : 'cursor-pointer active:scale-95'
+            } ${pillMuted}`}
           >
             <Store className="w-3 h-3 shrink-0 opacity-70" />
             <span className="truncate max-w-[120px]">{displayStore}</span>
@@ -184,9 +192,23 @@ export default function PreparadorTopRail({
             onClick={onToggleFullscreen}
             onContextMenu={(e) => e.preventDefault()}
             className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer active:scale-95 touch-manipulation select-none ${btnNeutral}`}
-            title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
+            title={
+              isFullscreen && isExitLocked
+                ? t('prep.pinLock.exitLockedTooltip')
+                : isNativeUnsupported
+                  ? t('prep.iosPwaHint')
+                  : t('prep.tabletMode')
+            }
           >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            {isFullscreen ? (
+              isExitLocked ? (
+                <Lock className="w-4 h-4 text-[#C8371A] dark:text-[#FCA5A5]" />
+              ) : (
+                <Minimize2 className="w-4 h-4" />
+              )
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
           </button>
           {!isFullscreen && (
             <button
@@ -373,7 +395,13 @@ export default function PreparadorTopRail({
             data-fullscreen-exit={isFullscreen ? 'true' : undefined}
             onClick={onToggleFullscreen}
             onContextMenu={(e) => e.preventDefault()}
-            title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
+            title={
+              isFullscreen && isExitLocked
+                ? t('prep.pinLock.exitLockedTooltip')
+                : isNativeUnsupported
+                  ? t('prep.iosPwaHint')
+                  : t('prep.tabletMode')
+            }
             className={`h-[38px] px-3.5 rounded-lg text-xs xl:text-sm font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
               isFullscreen
                 ? btnNeutral
@@ -384,7 +412,11 @@ export default function PreparadorTopRail({
           >
             {isFullscreen ? (
               <>
-                <Minimize2 className="w-4 h-4 shrink-0" />
+                {isExitLocked ? (
+                  <Lock className="w-4 h-4 shrink-0 text-[#C8371A] dark:text-[#FCA5A5]" />
+                ) : (
+                  <Minimize2 className="w-4 h-4 shrink-0" />
+                )}
                 <span>{t('prep.shortExitBtn')}</span>
               </>
             ) : (
