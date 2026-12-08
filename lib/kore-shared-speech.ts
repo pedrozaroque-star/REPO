@@ -255,10 +255,15 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     .replace(/\badobadas?\b/gi, 'pastor')
     .replace(/\badobados?\b/gi, 'pastor')
     .replace(/\blinguas?\b/gi, (m) => (/s$/i.test(m) ? 'lenguas' : 'lengua'))
-    // Plataformas de delivery con colisión STT ("Dortmund" / "Door Dash" -> "DoorDash")
-    .replace(/\b(?:dortmund|door\s+dash|dordash|ordash)\b/gi, 'DoorDash')
-    // Variantes STT reales auditadas en 249 llamadas (molita, fiesta plarer, super boleto, Centralia Washington)
+    // Plataformas de delivery con colisión STT ("Dortmund" / "Door Dash" / "Todash" -> "DoorDash")
+    .replace(/\b(?:dortmund|door\s+dash|dordash|ordash|todash)\b/gi, 'DoorDash')
+    // Variantes STT reales auditadas en 426 llamadas (molita, multa en contexto de comida, fiesta plarer, super boleto, Centralia Washington)
     .replace(/\bmolita(s?)\b/gi, 'mulita$1')
+    .replace(
+      /\b((?:s[uú]per|regular|una|unas|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2}|falt[oó]\s+una)\s+)multa(s?)(?=\s+(?:de\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|queso|carne)|regular|s[uú]per|con\s+todo|sin\s+(?:cebolla|cilantro|guacamole|crema|queso)))/gi,
+      '$1mulita$2'
+    )
+    .replace(/\b(s[uú]per|regular)\s+multa(s?)\b/gi, '$1 mulita$2')
     .replace(/\bfiesta\s+plarer(s?)\b/gi, 'fiesta platter$1')
     .replace(/\bparty\s+packet(s?)\b/gi, 'party tray$1')
     .replace(/\bs[uú]per\s+boleto(s?)\b/gi, 'super burrito$1')
@@ -1325,7 +1330,7 @@ export function isKoreBreakfastCategory(category: string | null | undefined): bo
 }
 
 const EXPLICIT_PHONE_GOODBYE_RE =
-  /\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|eso\s+seria\s+todo|todo\s+esto|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|nada\s+mas|namas|nomas|no\s+mas|no,?\s*(?:gracias|por\s+ahora|necesito)|nao,?\s*thank(?:s|\s+you)|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|nothing\s+else|not\s+at\s+all|no,?\s*thank(?:s|\s+you)|(?:im|were)\s+(?:good|fine|all\s+set)|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b/i
+  /\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|eso\s+seria\s+todo|todo\s+esto|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|madre\s+todo|ya\s+suficiente|nada\s+mas|namas|nomas|no\s+mas|solamente\s+(?:muchas\s+)?gracias|no,?\s*(?:gracias|por\s+ahora|necesito)|nao,?\s*thank(?:s|\s+you)|igualmente|likewise|same\s+to\s+you|you\s+too|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|nothing\s+else|not\s+at\s+all|no,?\s*thank(?:s|\s+you)|(?:im|were)\s+(?:good|fine|all\s+set)|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b/i
 
 const PHONE_ACK_ONLY_NO_GOODBYE_RE =
   /^(?:(?:ok(?:ay)?|okey|vale|sale|bien|bueno|esta\s+bien|de\s+acuerdo|muy\s+bien|perfecto|entendido|claro|listo|excelente|genial|va|ya|aha|aja|sip?|yeah?|yep|got\s+it|alright|all\s+right|sounds\s+good|very\s+good|good|nice|cool|fine)(?:[\s,]+(?:muchas\s+)?(?:gracias|thank\s+you|thanks|por\s+favor))?|(?:muchas\s+)?gracias|thank\s+you(?:\s+very\s+much|\s+so\s+much)?|thanks(?:\s+a\s+lot)?)$/i
@@ -1355,7 +1360,7 @@ export function shouldAllowPhoneEndCall(lastUserText: string, prevAssistantText 
   const normA = foldSpeechCompare(prevAssistantText)
   if (
     PHONE_OFFERED_FURTHER_HELP_RE.test(normA) &&
-    /^(?:no|nop|nope|nao|nah|todo\s+bien|ya\s+no|ningun[ao]?|namas|nomas|no\s+mas|no\s+estaba|no\s+esta\s+todo|esta\s+bien(?:\s+(?:muchas\s+)?gracias)?|muchas\s+gracias|gracias|thank\s+you|thanks)$/i.test(
+    /^(?:no|nop|nope|nao|nah|todo\s+bien|ya\s+no|ningun[ao]?|namas|nomas|no\s+mas|solamente|suficiente|ya\s+suficiente|igualmente|likewise|same\s+to\s+you|you\s+too|no\s+estaba|no\s+esta\s+todo|esta\s+bien(?:\s+(?:muchas\s+)?gracias)?|muchas\s+gracias|gracias|thank\s+you|thanks)$/i.test(
       normU
     )
   ) {
@@ -1611,6 +1616,41 @@ export function normalizePhoneCallbackReasonToSpanish(rawReason: string): string
   }
   if (/^lost\s+item(?:\s+in(?:side)?\s+the\s+store)?\.?$/i.test(clean)) {
     return 'Reporta un objeto olvidado dentro de la sucursal.'
+  }
+  const lostObjMatch = clean.match(
+    /^(?:the\s+)?(?:caller|customer)?\s*(?:reported\s+(?:that\s+)?(?:he|she|they)\s+)?(?:lost|left|forgot)\s+(?:his|her|their|a|an|my|the)\s+(wallet|purse|phone|cell\s*phone|iphone|keys|car\s+keys|id|identification|driver'?s?\s+license|credit\s+card|debit\s+card|card|bag|backpack|glasses|sunglasses|hat|jacket|item)\b/i
+  )
+  if (lostObjMatch) {
+    const objKey = lostObjMatch[1].toLowerCase().replace(/\s+/g, ' ')
+    const objMap: Record<string, string> = {
+      wallet: 'su cartera',
+      purse: 'su bolsa/cartera',
+      phone: 'su teléfono celular',
+      'cell phone': 'su teléfono celular',
+      cellphone: 'su teléfono celular',
+      iphone: 'su teléfono celular',
+      keys: 'sus llaves',
+      'car keys': 'las llaves de su auto',
+      id: 'su identificación',
+      identification: 'su identificación',
+      'driver license': 'su licencia/identificación',
+      "driver's license": 'su licencia/identificación',
+      'drivers license': 'su licencia/identificación',
+      'credit card': 'su tarjeta bancaria',
+      'debit card': 'su tarjeta bancaria',
+      card: 'su tarjeta',
+      bag: 'su bolsa',
+      backpack: 'su mochila',
+      glasses: 'sus lentes',
+      sunglasses: 'sus lentes de sol',
+      hat: 'su gorra/sombrero',
+      jacket: 'su chamarra',
+      item: 'un objeto personal'
+    }
+    return `Reporta que olvidó o perdió ${objMap[objKey] || 'un objeto personal'} en la sucursal.`
+  }
+  if (/^(?:the\s+)?(?:caller|customer)\s+(?:wants?\s+to\s+)?(?:share|leave|express|give)\s+(?:positive\s+)?(?:feedback|compliment|appreciation|praise)\b/i.test(clean)) {
+    return 'Llamó para compartir felicitaciones y agradecimiento al equipo de la sucursal.'
   }
   if (/^(?:the\s+)?(?:caller|customer)\s+(?:does\s+not\s+consent(?:\s+to\s+(?:talk|speak|talking|speaking))?|refused\s+to\s+(?:talk|speak)|does\s+not\s+want\s+to\s+(?:talk|speak))\s+(?:to|with)\s+(?:an?\s+)?ai\b/i.test(clean)) {
     return 'Prefiere atención directa con una persona o gerente en turno.'
@@ -2032,13 +2072,36 @@ export function shouldRejectCandidateLearningFinding(candidate: KoreCandidateQua
   ) {
     return true
   }
+  // b.20 Blindaje Forense v26 (auditoría 177 llamadas dic 3-7):
+  // - Bloquear "24 horas" de anticipación para Fiesta Platters (regla oficial: 1 hora).
+  // - Bloquear "taco de panza" (no existe en menú; igual que tripa/suadero/birria).
+  // - Bloquear reglas que obliguen a dictar 10 dígitos en vez de confirmar Caller ID o que prohíban registrar recados SIN TICKET.
+  // - Bloquear reglas que obliguen callback del gerente en consultas estándar de empleo.
+  // - Bloquear reglas que prohíban usar validate_order_ticket en estatus de delivery o que sugieran modificar cocina en órdenes READY/PACKED_AND_SEALED.
+  // - Bloquear reglas que exijan preguntar "¿algo más?" después de una despedida explícita.
+  if (
+    (/\b(?:fiesta\s+platters?|party\s+trays?|charolas?|catering)\b/.test(normAll) &&
+      /\b(?:24\s*(?:horas?|hrs?|hours?)|veinticuatro\s+horas)\b/.test(normRule)) ||
+    /\b(?:tacos?\s+de\s+panza|carne\s+de\s+panza)\b/.test(normRule) ||
+    /\bsin\s+el\s+(?:ticket\s+|numero\s+de\s+ticket\s+)?no\s+es\s+posible\s+(?:procesar|registrar|levantar|enviar)\b/.test(normRule) ||
+    (/\b(?:dictar|pedir|solicitar|exigir)\b[^.!?]{0,40}\b(?:10\s+digitos|numero\s+completo)\b/.test(normRule) &&
+      /\b(?:siempre|obligatorio|en\s+lugar\s+de\s+(?:usar|confirmar)\s+(?:el\s+)?caller\s+id|sin\s+usar\s+caller\s+id)\b/.test(normRule)) ||
+    (/\b(?:empleo|trabajo|vacantes?|solicitud\s+de\s+empleo|job\s+application|hiring)\b/.test(normAll) &&
+      /\b(?:siempre\s+(?:registrar|crear|ofrecer)|obligatorio)\b[^.!?]{0,50}\b(?:create_manager_callback|callback|recado\s+al\s+gerente)\b/.test(normRule)) ||
+    (/\bvalidate_order_ticket\b/.test(normRule) && /\b(?:no\s+us(?:ar|es)|prohibido\s+usar|evita\s+usar)\b/.test(normRule)) ||
+    (/\b(?:packed_and_sealed|ya\s+empacada|ya\s+sellada|ready)\b/.test(normRule) &&
+      /\b(?:permitir|si\s+se\s+puede|modificar\s+ingredientes\s+de\s+cocina)\b/.test(normRule))
+  ) {
+    return true
+  }
+
   if (isSttSynonymItem) {
     if (
       /\b(?:shit|fuck|fucking|bitch|asshole|mierda|chinga|chingada|puta|verga|pendej[oa])\b/.test(normAll) ||
       /\b(?:finalizar\s+(?:la\s+)?llamada|cerrar\s+(?:la\s+)?llamada|procede\s+a\s+cerrar|colgar\s+(?:la\s+)?llamada|end_call|hang\s+up)\b/.test(
         normRule
       ) ||
-      /\b(?:birria|menudo|pozole|churros?|suadero|tripa|pastel(?:es)?\s+de\s+cumpleanos)\b/.test(normRule) ||
+      /\b(?:birria|menudo|pozole|churros?|suadero|tripa|panza|pastel(?:es)?\s+de\s+cumpleanos)\b/.test(normRule) ||
       (/\bcheta\b/.test(normAll) && /\bmulita\b/.test(normRule)) ||
       (/\bpasta\b/.test(normAll) && !/\bpastor\b/.test(normRule)) ||
       (/\bno\s+esta\s+todo\b/.test(normAll) && /\bes\s+todo\b/.test(normRule))

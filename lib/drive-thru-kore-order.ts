@@ -1302,6 +1302,18 @@ export function resolveKoreMenuItem(menu: KoreMenuItem[], rawName: unknown): Kor
   }
 
   const norm = normalizeKoreText(speechNormalized)
+  // Resolución directa de Café de Olla ($3.79) y Olla Café de Olla 96 oz ($25.39) cuando existen en el menú In-Store
+  if (wantsCafeDeOlla || /\bcafe\s+de\s+olla\b/.test(norm)) {
+    const wantsBox96 = /\b(?:caja|box|96\s*oz|96oz|tote|olla\s+cafe|para\s+llevar\s+96)\b/i.test(norm)
+    const ollaBoxItem = safeMenu.find((m) => /^olla\s+cafe\s+de\s+olla$/i.test(normalizeKoreText(m.name)))
+    const ollaCupItem = safeMenu.find((m) => /^cafe\s+de\s+olla$/i.test(normalizeKoreText(m.name)))
+    if (wantsBox96 && ollaBoxItem) {
+      return { ...empty, item: ollaBoxItem, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, wantsCafeDeOlla: true, askedSmallSize }
+    }
+    if (!wantsBox96 && ollaCupItem) {
+      return { ...empty, item: ollaCupItem, wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, wantsCafeDeOlla: true, askedSmallSize }
+    }
+  }
   const exact = safeMenu.filter((m) => normalizeKoreText(m.name) === norm)
   if (exact.length === 1) {
     return { ...empty, item: exact[0], wantsConTodo, wantsCebollaAsada, wantsFrijolOlla, wantsCafeDeOlla, askedSmallSize }
@@ -1830,6 +1842,16 @@ function buildSpokenBaseItemName(line: KoreOrderLine, lang: 'es' | 'en'): string
     return `${qty} ${noun}${moEs} mitad ${m1} y mitad ${m2}`
   }
 
+  if (normName === 'cafe de olla') {
+    return lang === 'en'
+      ? `${qty} 16 oz ${plural ? 'cups of café de olla' : 'café de olla'}`
+      : `${qty} ${plural ? 'cafés de olla' : 'café de olla'} de 16 onzas`
+  }
+  if (normName === 'olla cafe de olla') {
+    return lang === 'en'
+      ? `${qty} 96 oz café de olla ${plural ? 'boxes' : 'to-go box'}`
+      : `${qty} ${plural ? 'cajas' : 'caja'} de café de olla de 96 onzas`
+  }
   if (normName === 'coffee') {
     const isOlla = /\bcaf[eé]\s+de\s+(?:la\s+)?olla\b/i.test(noteStr)
     if (lang === 'en') {

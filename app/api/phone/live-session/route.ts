@@ -94,7 +94,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, ...session }, { status: 200, headers: NO_STORE_HEADERS })
   } catch (err: unknown) {
     const status = err instanceof KoreTokenError ? err.status : 500
-    const errMsg = err instanceof Error ? err.message : String(err || 'No se pudo iniciar la sesión Kore 3.8 Live.')
+    const errMsg = err instanceof Error ? err.message : String(err || 'No se pudo iniciar la sesión Kore 4 Live.')
     console.error('[api/phone/live-session] Error:', errMsg)
     return NextResponse.json(
       { ok: false, error: errMsg },

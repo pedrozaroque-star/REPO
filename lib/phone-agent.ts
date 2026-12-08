@@ -8499,13 +8499,12 @@ export function resolveCanonicalPreparedReply(params: {
       const coffeeHit = liveMenuItems.find(
         (m: any) => /^coffee$/i.test(String(m?.name || '').trim()) && Number.isFinite(Number(m?.price)) && Number(m?.price) > 0
       )
-      const coffeePrice = coffeeHit ? ` ($${Number(coffeeHit.price).toFixed(2)} dólares más impuestos)` : ''
-      const coffeePriceEn = coffeeHit ? ` ($${Number(coffeeHit.price).toFixed(2)} plus tax)` : ''
+      const regP = coffeeHit ? Number(coffeeHit.price).toFixed(2) : '2.59'
       return {
         replyText:
           lang === 'en'
-            ? `At all our locations we serve both traditional spiced Café de Olla and regular coffee in a 16-ounce cup all day${coffeePriceEn}. Can I help with anything else?`
-            : `En todas nuestras sucursales manejamos tanto Café de Olla tradicional como Café Regular en vaso térmico de 16 onzas durante todo el día${coffeePrice}. ¿Algo más?`
+            ? `At all our locations we serve traditional spiced Café de Olla all day in a 16-ounce cup for $3.79 or a 96-ounce To-Go Box with six 16-ounce cups for $25.39, plus regular 16-ounce coffee for $${regP}, all plus tax. Can I help with anything else?`
+            : `En todas nuestras sucursales manejamos Café de Olla tradicional todo el día en vaso de 16 onzas por $3.79 o en caja de 96 onzas con 6 vasos de 16 onzas por $25.39, y Café Regular de 16 onzas por $${regP}, más impuestos. ¿Algo más?`
       }
     }
     case 'burrito_half_and_half':
@@ -8520,8 +8519,8 @@ export function resolveCanonicalPreparedReply(params: {
       return {
         replyText:
           lang === 'en'
-            ? 'We serve fresh Horchata, Jamaica, Pineapple, and Tamarind aguas frescas in 22, 32, and 128 oz gallons, plus 16 oz Café de Olla, regular coffee, and Champurrado, and a 96 oz Champurrado box. Anything else?'
-            : 'Tenemos aguas frescas naturales de Horchata, Jamaica, Piña y Tamarindo en 22 onzas, 32 onzas y galón de 128 onzas, además de Café de Olla, Café Regular y Champurrado en 16 onzas y caja de 96 onzas. ¿Algo más?'
+            ? 'We serve fresh Horchata, Jamaica, Pineapple, and Tamarind aguas frescas and sodas (including Coke Zero) in 22 oz ($3.59), 32 oz ($4.09), and 128 oz gallons ($14.59), plus 16 oz Regular Coffee ($2.59), Café de Olla ($3.79 or 96 oz box $25.39), and Champurrado ($4.09 or 96 oz box $27.89). Anything else?'
+            : 'Tenemos aguas frescas naturales de Horchata, Jamaica, Piña y Tamarindo y sodas (incluyendo Coke Zero) en 22 onzas ($3.59), 32 onzas ($4.09) y galón de 128 onzas ($14.59), además de Café Regular 16 oz ($2.59), Café de Olla 16 oz ($3.79) o caja 96 oz ($25.39), y Champurrado 16 oz ($4.09) o caja 96 oz ($27.89). ¿Algo más?'
       }
     case 'desserts': {
       if (!isGlobalKbTopicCanonicalUntouched(knowledgeBase, store.id, 'menu', /postres oficiales/i)) return null
@@ -9312,7 +9311,7 @@ ${holidaysContextLine ? holidaysContextLine + '\n' : ''}- Dirección exacta para
     const safeE164 = callerTen10 && !ownTenSet.has(callerTen10) ? `+1${callerTen10}` : null
     const last4Sp = safeE164 ? formatLast4ForSpeech(safeE164) : null
     if (!safeE164 || !last4Sp) return ''
-    return `\n- IDENTIFICADOR DE TELÉFONO ACTIVO (Caller ID — SOLO ÚLTIMOS 4 DÍGITOS, PRIVACIDAD ESTRICTA DE NOMBRE): Twilio detectó ${safeE164} (terminado en ${last4Sp}). PROHIBIDO hacer dictar los 10 dígitos: pide SIEMPRE su nombre de viva voz y en la misma pregunta confirma únicamente si podemos contactarle al mismo número terminado en ${last4Sp} ("¿Me compartes tu nombre y me confirmas si te podemos contactar a este mismo número terminado en ${last4Sp}, o prefieres otro?" / "May I have your name, and is this number ending in ${last4Sp} the best one to reach you, or would you prefer another?") y envía caller_phone="CALLER_ID" si acepta. Por privacidad, JAMÁS adivines ni asumas el nombre de quien llama.`
+    return `\n- IDENTIFICADOR DE TELÉFONO ACTIVO (Caller ID — SOLO ÚLTIMOS 4 DÍGITOS, PRIVACIDAD ESTRICTA DE NOMBRE): El identificador de llamadas detectó ${safeE164} (terminado en ${last4Sp}). PROHIBIDO mencionar proveedores técnicos (Twilio/Gemini/Supabase) y PROHIBIDO hacer dictar los 10 dígitos: pide SIEMPRE su nombre de viva voz y en la misma pregunta confirma únicamente si podemos contactarle al mismo número terminado en ${last4Sp} ("¿Me compartes tu nombre y me confirmas si te podemos contactar a este mismo número terminado en ${last4Sp}, o prefieres otro?" / "May I have your name, and is this number ending in ${last4Sp} the best one to reach you, or would you prefer another?") y envía caller_phone="CALLER_ID" si acepta. Por privacidad, JAMÁS adivines ni asumas el nombre de quien llama.\n- BEBIDAS CALIENTES (TODO EL DÍA, 2 TAMAÑOS: 16 OZ Y CAJA 96 OZ CON 6 VASOS DE 16 OZ): Café Regular 16 oz ($2.59), Café de Olla 16 oz ($3.79), Olla Café de Olla 96 oz ($25.39), Champurrado 16 oz ($4.09), Olla/Caja Champurrado 96 oz ($27.89 tienda/online, $33.49 apps; 2+ cajas = 40 min prep).\n- CATERING Y MENÚ ADICIONAL EN MOSTRADOR (In Store): Carne por libra (2 lb Meat $25.69, 6 lb Meat $63.79, 12 lb Meat $117.29, Side Order Carne $5.59), Half/Full Tray arroz o frijol ($26.79 / $40.29), 1 lb Guacamole ($11.69), 20 oz Salsa ($6.69), Dz. Tortillas Maíz ($4.49) / Harina ($6.69), Galón Agua ($14.59), Full Flan / Full Cheesecake ($27.89), Medium/Large Coke Zero ($3.59 / $4.09), Burrito Beans/Cheese ($6.09), Burrito Rice/Beans ($6.09), Burrito Huevos Mexicana ($9.19), Huevos con Asada ($10.59), Mulita Jamón ($4.79), Quesadilla Jamón ($9.19), Super Quesadilla Jamón ($10.59), Plato Jamón ($10.59), Super Nachos No Carne ($7.69), Torta Jamón/Queso/Salchicha ($9.69), Pan Tostado ($2.59 / c/ Frijol y Queso $3.39) y Sides (Egg $2.59, Beans/Rice $2.49, Tortillas Harina/Maíz $1.59, Cotija/Nacho Cheese/Queso Fresco $2.39).`
   })()}
 ${parkingNotesBlock}${priorCallbackNote}
 ${storesDirectoryBlock}

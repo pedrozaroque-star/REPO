@@ -44,6 +44,7 @@ export function WelcomeGateStage({
     setOtpStep,
     setAuthError,
     setAuthSheet,
+    trackSupportClick,
   } = ctrl
 
   const topPad = fullscreenNative
@@ -150,7 +151,11 @@ export function WelcomeGateStage({
             {t('mobile_legal.nav_terms')}
           </Link>
           <span className="text-white/30">·</span>
-          <Link href="/app/support" className="text-[#FFC72C] hover:underline">
+          <Link
+            href="/app/support"
+            onClick={() => trackSupportClick('v2_welcome_support_link')}
+            className="text-[#FFC72C] hover:underline"
+          >
             {t('mobile_legal.nav_support')}
           </Link>
         </div>

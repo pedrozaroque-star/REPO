@@ -682,7 +682,7 @@ export const KorePhoneLiveSimulator = forwardRef<
 
         setupTimerRef.current = window.setTimeout(() => {
           if (myGen === sessionGenRef.current && statusRef.current === 'connecting') {
-            setErrorMsg('Tiempo de espera agotado conectando con Kore 3.8 Live. Intenta de nuevo.')
+            setErrorMsg('Tiempo de espera agotado conectando con Kore 4 Live. Intenta de nuevo.')
             void endCallRef.current()
           }
         }, SETUP_TIMEOUT_MS)
@@ -990,7 +990,7 @@ export const KorePhoneLiveSimulator = forwardRef<
         setErrorMsg(
           err instanceof Error && err.message
             ? err.message
-            : 'No se pudo conectar con Kore 3.8 Live.'
+            : 'No se pudo conectar con Kore 4 Live.'
         )
       }
     },
@@ -1101,7 +1101,7 @@ export const KorePhoneLiveSimulator = forwardRef<
             <div className="text-sm font-black flex items-center gap-2">
               <span>Tacos Gavilan — {storeDisplayName}</span>
               <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-black tracking-wide">
-                KORE 3.8 LIVE
+                KORE 4 LIVE
               </span>
             </div>
             <div className="text-xs text-slate-400">
@@ -1306,7 +1306,7 @@ export const KorePhoneLiveSimulator = forwardRef<
                     b.role === 'user' ? 'text-emerald-100' : 'text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
-                  {b.role === 'user' ? t('phone_agent.caller_label') : 'Kore 3.8 Live'}
+                  {b.role === 'user' ? t('phone_agent.caller_label') : 'Kore 4 Live'}
                 </span>
                 {b.latencyMs !== undefined && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">

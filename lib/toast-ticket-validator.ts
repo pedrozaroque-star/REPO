@@ -120,6 +120,9 @@ export interface ValidateStoreOrderTicketResult {
   matchedByCustomer?: boolean
   ticketNumber: string
   businessDate: string
+  relativeDateEs?: string
+  relativeDateEn?: string
+  nameOnlyLookup?: boolean
   storeName: string
   storeNameEn: string
   channel?: string
@@ -1085,21 +1088,53 @@ async function queryLiveToastTicket(
  * `delivery_packing_audits`, `gavilan_pos_orders`, `delivery_platform_orders`, `app_orders`) y solo si no
  * aparece ahí, consultando secuencialmente la API en vivo de Toast POS (`/orders/v2/ordersBulk`).
  */
+function formatTicketRelativeDateLabels(businessDate: string, now: Date): { es: string; en: string } {
+  const todayBiz = getCaliforniaBusinessDate(now)
+  const yestBiz = shiftIsoDateDays(todayBiz, -1)
+  const [yy, mm, dd] = businessDate.split('-').map(Number)
+  const dt = new Date(Date.UTC(yy || 2026, (mm || 1) - 1, dd || 1, 12, 0, 0))
+  const dow = Number.isNaN(dt.getTime()) ? 0 : dt.getUTCDay()
+  const dayNamesEs = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado']
+  const dayNamesEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  const monthsEs = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
+  const monthsEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+  const humanEs = `${dayNamesEs[dow]} ${dd} de ${monthsEs[(mm || 1) - 1] || ''} de ${yy}`
+  const humanEn = `${dayNamesEn[dow]}, ${monthsEn[(mm || 1) - 1] || ''} ${dd}, ${yy}`
+  if (businessDate === todayBiz) {
+    return { es: `HOY (${humanEs})`, en: `TODAY (${humanEn})` }
+  }
+  if (businessDate === yestBiz) {
+    return { es: `AYER (${humanEs})`, en: `YESTERDAY (${humanEn})` }
+  }
+  return { es: `el ${humanEs} (${businessDate})`, en: `${humanEn} (${businessDate})` }
+}
+
 export async function validateStoreOrderTicket(
   params: ValidateStoreOrderTicketParams
 ): Promise<ValidateStoreOrderTicketResult> {
   const { storeId, ticketOrOrderNumber, purchaseDateText, customerName, now = new Date() } = params
   const businessDate = resolveTicketBusinessDate(purchaseDateText, now)
+  const relDate = formatTicketRelativeDateLabels(businessDate, now)
   const store = await getStoreTicketMeta(storeId)
-  const parsed = cleanSpokenTicketNumber(ticketOrOrderNumber)
-  const cleanCustomer = String(customerName || '').trim()
+  const rawTkTrim = String(ticketOrOrderNumber || '').trim()
+  const looksLikePersonNameNotCode =
+    Boolean(rawTkTrim) &&
+    !/\d/.test(rawTkTrim) &&
+    !/^(?:sin\s*ticket|no\s*ticket)$/i.test(rawTkTrim) &&
+    !/^[A-F0-9]{4,6}$/i.test(rawTkTrim) &&
+    (/\s/.test(rawTkTrim) || rawTkTrim.length >= 6 || !/^[A-F]+$/i.test(rawTkTrim))
+  const parsed = cleanSpokenTicketNumber(looksLikePersonNameNotCode ? '' : rawTkTrim)
+  const cleanCustomer = String(customerName || (looksLikePersonNameNotCode ? rawTkTrim : '')).trim()
+  const isNameOnlyLookup = Boolean(cleanCustomer.length >= 3 && (!parsed.ticketNumber || parsed.isNoTicket || looksLikePersonNameNotCode))
 
-  if (parsed.isNoTicket) {
+  if (parsed.isNoTicket && cleanCustomer.length < 3) {
     return {
       ok: true,
       skippedNoTicket: true,
       ticketNumber: 'SIN TICKET',
       businessDate,
+      relativeDateEs: relDate.es,
+      relativeDateEn: relDate.en,
       storeName: store.customerNameEs,
       storeNameEn: store.customerNameEn
     }
@@ -1109,8 +1144,10 @@ export async function validateStoreOrderTicket(
     return {
       ok: true,
       found: false,
-      ticketNumber: String(ticketOrOrderNumber || '').trim(),
+      ticketNumber: rawTkTrim,
       businessDate,
+      relativeDateEs: relDate.es,
+      relativeDateEn: relDate.en,
       storeName: store.customerNameEs,
       storeNameEn: store.customerNameEn,
       toastNetworkError: false,
@@ -1130,14 +1167,16 @@ export async function validateStoreOrderTicket(
           found: true,
           ticketNumber: instantHit.ticketNumber,
           businessDate,
+          relativeDateEs: relDate.es,
+          relativeDateEn: relDate.en,
           storeName: store.customerNameEs,
           storeNameEn: store.customerNameEn,
           channel: instantHit.channel || 'POS Sucursal',
           itemsSummary: instantHit.itemsSummary || '',
           matchedSource: instantHit.source,
           toastNetworkError: false,
-          messageEs: `El ticket #${instantHit.ticketNumber} del ${businessDate} en ${store.customerNameEs} SÍ existe en nuestro sistema (${instantHit.channel}${instantHit.itemsSummary ? `: ${instantHit.itemsSummary}` : ''}). Confirma con amabilidad que ya localizaste su orden en el sistema y pídele únicamente lo que falte (nombre y teléfono real de 10 dígitos) para enviar la alerta prioritaria al gerente.`,
-          messageEn: `Ticket #${instantHit.ticketNumber} on ${businessDate} at ${store.customerNameEn} WAS FOUND in our system (${instantHit.channel}${instantHit.itemsSummary ? `: ${instantHit.itemsSummary}` : ''}). Kindly confirm that you located their order in our system and ask only for any remaining info (name and valid 10-digit phone number) to send the priority alert to the manager.`
+          messageEs: `El ticket #${instantHit.ticketNumber} de ${relDate.es} en ${store.customerNameEs} SÍ existe en nuestro sistema (${instantHit.channel}${instantHit.itemsSummary ? `: ${instantHit.itemsSummary}` : ''}). Confirma con amabilidad que ya localizaste su orden de ${relDate.es} y pídele únicamente lo que falte (nombre y teléfono) para enviar la alerta prioritaria al gerente.`,
+          messageEn: `Ticket #${instantHit.ticketNumber} from ${relDate.en} at ${store.customerNameEn} WAS FOUND in our system (${instantHit.channel}${instantHit.itemsSummary ? `: ${instantHit.itemsSummary}` : ''}). Confirm you located their order from ${relDate.en} (DO NOT mislabel today's order as yesterday) and ask only for any remaining info.`
         }
       }
     }
@@ -1163,6 +1202,8 @@ export async function validateStoreOrderTicket(
       matchedByCustomer: Boolean(cleanCustomer && !parsed.ticketNumber),
       ticketNumber: hit.ticketNumber,
       businessDate,
+      relativeDateEs: relDate.es,
+      relativeDateEn: relDate.en,
       storeName: store.customerNameEs,
       storeNameEn: store.customerNameEn,
       channel,
@@ -1172,8 +1213,8 @@ export async function validateStoreOrderTicket(
       matchedSource: hit.source,
       observedRange,
       toastNetworkError: false,
-      messageEs: `La orden #${hit.ticketNumber}${custSuffixEs} del ${businessDate} en ${store.customerNameEs} SÍ existe en nuestro sistema (${channel}${statusSuffixEs}${itemsSummary ? `: ${itemsSummary}` : ''}). Confirma con claridad este dato real y pídele únicamente lo que falte (nombre y teléfono real de 10 dígitos si aplica) para el gerente.`,
-      messageEn: `Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ''} on ${businessDate} at ${store.customerNameEn} WAS FOUND in our system (${channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ''}${itemsSummary ? `: ${itemsSummary}` : ''}). Confirm these real details and ask only for any remaining info.`
+      messageEs: `La orden #${hit.ticketNumber}${custSuffixEs} de ${relDate.es} en ${store.customerNameEs} SÍ existe en nuestro sistema (${channel}${statusSuffixEs}${itemsSummary ? `: ${itemsSummary}` : ''}). Confirma con claridad este dato real (menciona ${relDate.es} con exactitud${hit.statusText ? '' : ' y NO inventes estatus como "lista para recoger" si no se incluye arriba'}) y pídele únicamente lo que falte para el gerente.`,
+      messageEn: `Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ''} from ${relDate.en} at ${store.customerNameEn} WAS FOUND in our system (${channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ''}${itemsSummary ? `: ${itemsSummary}` : ''}). Confirm these real details clearly using ${relDate.en} (NEVER mislabel today as yesterday${hit.statusText ? '' : ' and DO NOT invent a status like "ready for pickup" when none is provided'}) and ask only for any remaining info.`
     }
   }
 
@@ -1237,16 +1278,36 @@ export async function validateStoreOrderTicket(
     }
   }
 
+  if (isNameOnlyLookup) {
+    return {
+      ok: true,
+      found: false,
+      nameOnlyLookup: true,
+      ticketNumber: '',
+      businessDate,
+      relativeDateEs: relDate.es,
+      relativeDateEn: relDate.en,
+      storeName: store.customerNameEs,
+      storeNameEn: store.customerNameEn,
+      observedRange: mergedRange,
+      toastNetworkError: false,
+      messageEs: `No se encontró una orden activa a nombre de "${cleanCustomer}" de ${relDate.es} en ${store.customerNameEs}. Pídele amablemente el código de 4 caracteres de su app (DoorDash/Uber Eats/Grubhub) o el número de ticket de su recibo, o confirma su teléfono para enviar una alerta prioritaria al gerente.`,
+      messageEn: `No active order was found under "${cleanCustomer}" from ${relDate.en} at ${store.customerNameEn}. Kindly ask for the 4-character order code from their app (DoorDash/Uber Eats/Grubhub) or receipt ticket number, or confirm their phone number to send a priority alert to the manager on duty.`
+    }
+  }
+
   return {
     ok: true,
     found: false,
     ticketNumber: parsed.ticketNumber || cleanCustomer,
     businessDate,
+    relativeDateEs: relDate.es,
+    relativeDateEn: relDate.en,
     storeName: store.customerNameEs,
     storeNameEn: store.customerNameEn,
     observedRange: mergedRange,
     toastNetworkError: false,
-    messageEs: `El ticket #${parsed.ticketNumber || cleanCustomer} NO existe ni aparece registrado en ${businessDate} en ${store.customerNameEs}${rangeHintEs}. Informa con amabilidad y claridad al cliente que ese número de ticket no aparece en nuestro sistema para esa fecha/sucursal, y pídele verificar el número impreso en la parte superior de su recibo, confirmar en qué sucursal o fecha compró, o indicar si pidió por Uber Eats/DoorDash.`,
-    messageEn: `Ticket #${parsed.ticketNumber || cleanCustomer} DOES NOT exist and is not registered on ${businessDate} at ${store.customerNameEn}${rangeHintEn}. Kindly and clearly let the caller know that this ticket number does not appear in our system for that date and location, and ask them to double-check the number printed at the top of their receipt, confirm which location or date they ordered from, or let you know if they ordered through Uber Eats or DoorDash.`
+    messageEs: `El ticket #${parsed.ticketNumber || cleanCustomer} NO existe ni aparece registrado en ${relDate.es} en ${store.customerNameEs}${rangeHintEs}. Informa con amabilidad y claridad al cliente que ese número de ticket no aparece en nuestro sistema para esa fecha/sucursal, y pídele verificar el número impreso en la parte superior de su recibo, confirmar en qué sucursal o fecha compró, o indicar si pidió por Uber Eats/DoorDash.`,
+    messageEn: `Ticket #${parsed.ticketNumber || cleanCustomer} DOES NOT exist and is not registered for ${relDate.en} at ${store.customerNameEn}${rangeHintEn}. Kindly and clearly let the caller know that this ticket number does not appear in our system for that date and location, and ask them to double-check the number printed at the top of their receipt, confirm which location or date they ordered from, or let you know if they ordered through Uber Eats or DoorDash.`
   }
 }

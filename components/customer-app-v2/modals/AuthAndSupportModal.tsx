@@ -43,6 +43,8 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
     handleSendOtp,
     handleVerifyOtp,
     currentStore,
+    trackPhoneClick,
+    trackSupportClick,
   } = ctrl
 
   return (
@@ -250,6 +252,7 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
             <div className="space-y-2.5">
               <a
                 href={`tel:${currentStore.phone.replace(/[^\d+]/g, '')}`}
+                onClick={() => trackPhoneClick(currentStore.id, 'v2_support_call')}
                 className="w-full py-3 px-4 rounded-xl bg-[#DA291C] text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2"
               >
                 <Phone size={14} className="text-[#FDC82F]" />
@@ -260,6 +263,7 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
 
               <a
                 href="mailto:support@tacosgavilan.com"
+                onClick={() => trackSupportClick('v2_support_email')}
                 className="w-full py-3 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center justify-center gap-2"
               >
                 <Mail size={14} className="text-[#FFC72C]" />
@@ -268,6 +272,7 @@ export function AuthAndSupportModal({ ctrl }: { ctrl: CustomerAppV2Controller })
 
               <Link
                 href="/app/support"
+                onClick={() => trackSupportClick('v2_support_directory')}
                 className="w-full py-3 px-4 rounded-xl bg-black/50 border border-white/15 text-[#FFC72C] text-xs font-bold flex items-center justify-center gap-2"
               >
                 <span>{t('mobile_legal.v2_support_open_directory')}</span>

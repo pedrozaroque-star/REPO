@@ -76,6 +76,24 @@
  *   en validate_order_ticket + búsqueda por nombre en SIN TICKET, teléfono alterno estricto de 10 dígitos sin caer al Caller ID, port de
  *   userExplicitWrongOrderEvidence + FECHA NO RECORDADA, anti-spam en flag_unanswered_question, cierre limpio sin latigazos (todo gracias, happy holidays,
  *   costado, não, one star/yelp en frustración), sanitizador de <speech>{pause} y prefijos Devanagari mixtos, y bloqueo anti-salto a portugués/inglés.
+ * - v26 (2026-12-07, Auditoría Forense 177 llamadas dic 3-7 + Anclaje Temporal California Anti-UTC):
+ *   (1) Reloj en vivo de California (America/Los_Angeles — IGNORA UTC) en línea 1 del prompt, turno inicial, resume=1 y get_store_hours_and_status
+ *       + etiquetas relativas explícitas HOY/TODAY y AYER/YESTERDAY en validate_order_ticket (erradica e4f4152c sáb 11:56 PM y 3326aa07 "from yesterday");
+ *   (2) Catálogo Catering en Tienda / Carne por Libra (2/6/12 lb Meat, Half/Full Trays, 1 lb Guac, Tortillas, Full Flan/Cheesecake, 96oz Champurrado) en prompt y search_menu_item_price;
+ *   (3) Sanitizador contra fugas <function:end_call{... (2da3d0fa), guardia en vivo anti-promesas falsas sin tool call (c5888eba/c044de61),
+ *       snapshot estructurado de estado en resume=1 (cero amnesia en llamadas largas), bloqueo de "Valued Customer"/teléfonos >10 dígitos/"SIN TICKET (SIN TICKET)",
+ *       regreso a español en "no español" (ccaa80e7), cierre limpio (igualmente/likewise/madre todo/suficiente), sobrescritura de phone_calls.caller_name con nombre spoken,
+ *       búsqueda por nombre limpia en validate_order_ticket, cero mención de Twilio/proveedores internos, y métrica honesta resolved_by_ai.
+ * - v27 (2026-12-07, Migración en Vivo a Gemini 4 Live):
+ *   Actualiza el motor bidireccional de `models/gemini-3.8-live` -> `models/gemini-4-live` con `thinkingConfig: { thinkingLevel: "MINIMAL" }`
+ *   (mismo precio por token, -23% a -27% latencia real en audio y tool calls), respaldo automático cero-caídas a `models/gemini-3.8-live`,
+ *   y candados conductuales verificados en benchmark real (siempre decir "Drive-Thru" jamás "autoservicio", cero muletillas iniciales y prohibido
+ *   inventar estatus "lista para recoger / ready for pickup" cuando validate_order_ticket no devuelve statusText).
+ * - v28 (2026-12-07, Catálogo 100% Completo Online + Mostrador In-Store + Café/Champurrado Exactos):
+ *   Corrige Café Regular (16 oz $2.59) vs Café de Olla (16 oz $3.79) + Olla Café de Olla (Caja 96 oz con 6 vasos de 16 oz, $25.39) +
+ *   Champurrado (16 oz $4.09) + Olla/Caja Champurrado (96 oz con 6 vasos de 16 oz, $27.89; 2+ cajas = 40 min prep), e inyecta el 100%
+ *   de platillos exclusivos de mostrador Toast POS (Coke Zero, Burrito Beans/Cheese, Burrito Rice/Beans, Burrito Huevos Mexicana,
+ *   Huevos con Asada, línea de Jamón/Queso/Salchicha, Super Nachos No Carne, Pan Tostado y sides individuales) en prompt y search_menu_item_price.
  */
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
@@ -118,7 +136,8 @@ interface BridgeSecrets {
 
 const SUPABASE_URL = (Deno.env.get("SUPABASE_URL") || "https://ywwwdcvgfculqmcfkihq.supabase.co").replace(/\/+$/, "")
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || ""
-const GEMINI_LIVE_MODEL = "models/gemini-3.8-live"
+const GEMINI_LIVE_MODEL = "models/gemini-4-live"
+const GEMINI_LIVE_FALLBACK_MODEL = "models/gemini-3.8-live"
 const GEMINI_WS_BASE =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
@@ -230,11 +249,25 @@ function isJunkCnamName(raw: string | null | undefined): boolean {
   const s = String(raw || "").trim()
   if (!s) return true
   if (s.length <= 3) return true
-  if (/^[A-Za-z],\s*[A-Za-z]$/.test(s)) return true
-  if (/^(?:wireless\s+caller|unknown|anonymous|unavailable|private|spam|scam|toll\s+free|cell\s+phone|restricted|name\s+unavailable)$/i.test(s)) {
+  if (/^[A-Za-z],\s*[A-Za-z]{1,}$/.test(s)) return true
+  if (/[A-Za-z],\s*[A-Za-z]{1,2}$/.test(s)) return true
+  if (/^(?:wireless\s+caller|wireless\s+call|california\s+call|los\s+angeles\s+ca|unknown|unknown\s+name|anonymous|unavailable|private|spam|scam|toll\s+free|cell\s+phone|restricted|name\s+unavailable|valued\s+customer|loyal\s+customer)$/i.test(s)) {
     return true
   }
   return false
+}
+
+function sanitizeBridgeAssistantTranscriptText(raw: string): string {
+  return String(raw || "")
+    .replace(/<\/?speech[^>]*>/gi, "")
+    .replace(/\{\s*pause\s*\}/gi, " ")
+    .replace(/<\/?\s*(?:function|call|tool_call|tool_code|invoke)(?:\s*:\s*[a-z0-9_]+)?\s*\{[^}]*\}>?/gi, " ")
+    .replace(/<\/?\s*(?:function|call|tool_call|tool_code|invoke)(?:\s*:\s*[a-z0-9_]+)?\s*\{[^}\n.]*\.?/gi, " ")
+    .replace(/<\/?\s*(?:function|call|tool_call|tool_code|invoke)\b[^>\n]*>?/gi, " ")
+    .replace(/\b(?:function_call|tool_code|end_call)\s*\{[^}\n.]*\}?\.?/gi, " ")
+    .replace(/<[^>]{1,60}>/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
 }
 
 function truncateWordSafe(text: string, maxLen: number): string {
@@ -354,6 +387,115 @@ function expandStreetAddress(raw: string, lang: PhoneLang): string {
 
 const BRIDGE_DAY_NAMES_ES = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"] as const
 const BRIDGE_DAY_NAMES_EN = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const
+const BRIDGE_MONTH_NAMES_ES = [
+  "enero", "febrero", "marzo", "abril", "mayo", "junio",
+  "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
+] as const
+const BRIDGE_MONTH_NAMES_EN = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"
+] as const
+
+function formatBridgeHumanDate(isoDate: string, lang: PhoneLang): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate
+  const [yy, mm, dd] = isoDate.split("-").map(Number)
+  const dt = new Date(Date.UTC(yy, (mm || 1) - 1, dd || 1, 12, 0, 0))
+  const dow = Number.isNaN(dt.getTime()) ? 0 : dt.getUTCDay()
+  if (lang === "en") {
+    return `${BRIDGE_DAY_NAMES_EN[dow]}, ${BRIDGE_MONTH_NAMES_EN[(mm || 1) - 1] || ""} ${dd}, ${yy}`
+  }
+  return `${BRIDGE_DAY_NAMES_ES[dow]} ${dd} de ${BRIDGE_MONTH_NAMES_ES[(mm || 1) - 1] || ""} de ${yy}`
+}
+
+function formatBridgeRelativeDate(
+  targetIso: string,
+  pt = getPacificNow(),
+  lang: PhoneLang = "es"
+): string {
+  const todayBiz = pt.businessDate
+  const yestBiz = addBridgeUtcDays(todayBiz, -1)
+  const twoDaysAgoBiz = addBridgeUtcDays(todayBiz, -2)
+  const human = formatBridgeHumanDate(targetIso, lang)
+  if (targetIso === todayBiz) {
+    return lang === "en" ? `TODAY (${human})` : `HOY (${human})`
+  }
+  if (targetIso === yestBiz) {
+    return lang === "en" ? `YESTERDAY (${human})` : `AYER (${human})`
+  }
+  if (targetIso === twoDaysAgoBiz) {
+    return lang === "en" ? `2 days ago (${human})` : `antier / hace 2 días (${human})`
+  }
+  return lang === "en" ? `${human} (${targetIso})` : `el ${human} (${targetIso})`
+}
+
+function buildBridgeActiveClosingLabel(
+  store: any,
+  schedEval: ReturnType<typeof evaluateStoreSchedule>,
+  next7Days: BridgeResolvedDayInfo[]
+): { es: string; en: string } {
+  const storeIdNum = Number(store?.id)
+  if (!schedEval.isOpenNow) {
+    return {
+      es: `CERRADO AHORA (${schedEval.statusEs})`,
+      en: `CLOSED NOW (${schedEval.statusEn})`
+    }
+  }
+  const activeClose = (schedEval as any).todayCloseFmt || next7Days[0]?.closeFmt || ""
+  if ((schedEval as any).isSpilloverActive) {
+    if (storeIdNum === 6) {
+      return {
+        es: schedEval.statusEs,
+        en: schedEval.statusEn
+      }
+    }
+    return {
+      es: `ABIERTO en turno nocturno de anoche — CIERRA ESTA MADRUGADA ${atTimeEsBridge(activeClose)}`,
+      en: `OPEN on last night's late-night shift — CLOSES AT ${activeClose} TONIGHT`
+    }
+  }
+  const todayInfo = next7Days[0]
+  if (storeIdNum === 6 && todayInfo && !todayInfo.sameCloseAllServices) {
+    if ((schedEval as any).isStore6DriveThruOnlyNow) {
+      return {
+        es: `SOLO DRIVE-THRU AHORA (Comedor YA cerró ${atTimeEsBridge(todayInfo.diningRoomCloseFmt)}; Drive-Thru cierra ${atTimeEsBridge(todayInfo.driveThruCloseFmt)})`,
+        en: `DRIVE-THRU ONLY NOW (Dining Room ALREADY closed at ${todayInfo.diningRoomCloseFmt}; Drive-Thru closes at ${todayInfo.driveThruCloseFmt})`
+      }
+    }
+    return {
+      es: `ABIERTO AHORA — HOY CIERRA: Comedor ${atTimeEsBridge(todayInfo.diningRoomCloseFmt)} y Drive-Thru ${atTimeEsBridge(todayInfo.driveThruCloseFmt)}`,
+      en: `OPEN NOW — CLOSES TONIGHT: Dining Room at ${todayInfo.diningRoomCloseFmt}, Drive-Thru at ${todayInfo.driveThruCloseFmt}`
+    }
+  }
+  return {
+    es: `ABIERTO AHORA — HOY CIERRA ${atTimeEsBridge(activeClose)}`,
+    en: `OPEN NOW — CLOSES TONIGHT AT ${activeClose}`
+  }
+}
+
+function buildBridgeLiveClockHeader(
+  store: any,
+  schedEval: ReturnType<typeof evaluateStoreSchedule>,
+  next7Days: BridgeResolvedDayInfo[],
+  pt = getPacificNow()
+): string {
+  const time12 = fmt12h(`${pt.hour}:${pt.minute}`)
+  const todayEs = BRIDGE_DAY_NAMES_ES[pt.dayOfWeek]
+  const todayEn = BRIDGE_DAY_NAMES_EN[pt.dayOfWeek]
+  const yestEs = BRIDGE_DAY_NAMES_ES[pt.yesterdayDayOfWeek]
+  const yestEn = BRIDGE_DAY_NAMES_EN[pt.yesterdayDayOfWeek]
+  const tomDate = addBridgeUtcDays(pt.dateStr, 1)
+  const tomDow = (pt.dayOfWeek + 1) % 7
+  const tomEs = BRIDGE_DAY_NAMES_ES[tomDow]
+  const tomEn = BRIDGE_DAY_NAMES_EN[tomDow]
+  const activeClose = buildBridgeActiveClosingLabel(store, schedEval, next7Days)
+  return [
+    `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA TU RELOJ INTERNO UTC):`,
+    `   • AHORA MISMO: **${formatBridgeHumanDate(pt.dateStr, "es").toUpperCase()}, ${time12} PT** (${formatBridgeHumanDate(pt.dateStr, "en")}, ${time12} PT).`,
+    `   • ANCLA DE FECHAS: **HOY = ${todayEs} ${pt.dateStr}** (${todayEn}) | **AYER = ${yestEs} ${pt.yesterdayDateStr}** (${yestEn}) | **MAÑANA = ${tomEs} ${tomDate}** (${tomEn}) | **JORNADA LABORAL (6:00 AM–5:59 AM PT) = ${pt.businessDate}**.`,
+    `   • ESTADO Y CIERRE ACTIVO EN ESTE INSTANTE: **${activeClose.es}** / **${activeClose.en}**.`,
+    `   • ⚠️ LEY ANTI-ERROR DE FECHA Y HORA (CRÍTICO): Después de las 4:00 PM PT, UTC ya avanzó al día siguiente (${tomDate}), PERO en California **HOY SIGUE SIENDO ${todayEs.toUpperCase()} ${pt.dateStr}**. **JAMÁS** llames "ayer"/"yesterday" a una orden del ${pt.businessDate} (ES DE HOY), y **JAMÁS** leas el horario de MAÑANA (${tomEs}) para responder "¿a qué hora cierran hoy?" (usa SIEMPRE el cierre activo de arriba o invoca \`get_store_hours_and_status\`).`
+  ].join("\n")
+}
 
 function getPacificNow(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -1828,7 +1970,13 @@ function detectBridgeExplicitEnglishRequest(text: string): boolean {
 function detectBridgeExplicitSpanishRequest(text: string): boolean {
   const norm = normalizeSearch(text)
   if (!norm) return false
-  return /\b(en\s+espanol|habla\s+espanol|hablas\s+espanol|speak\s+spanish|in\s+spanish|spanish\s+please|prefiero\s+espanol)\b/i.test(
+  if (
+    /^(?:no[,\.\s]+)?(?:en\s+)?espanol(?:\s+por\s+favor)?$/i.test(norm) ||
+    /^(?:no[,\.\s]+)?habl(?:o|ame|a|as)?\s+espanol\b/i.test(norm)
+  ) {
+    return true
+  }
+  return /\b(en\s+espanol|habla\s+espanol|hablas\s+espanol|speak\s+spanish|in\s+spanish|spanish\s+please|prefiero\s+espanol|mejor\s+(?:en\s+)?espanol|cambia\s+a\s+espanol|regresa\s+a\s+espanol|solo\s+espanol)\b/i.test(
     norm
   )
 }
@@ -2703,7 +2851,57 @@ type BridgePromptData = {
   systemText: string
 }
 
-const prewarmedBridgeCache = new Map<string, { at: number; data: BridgePromptData }>()
+const BRIDGE_INSTORE_CATERING_ITEMS: Array<{
+  name: string
+  category: string
+  price: number
+  keywords: string
+  description: string
+}> = [
+  { name: "2 lb Meat", category: "Catering (In Store)", price: 25.69, keywords: "carne libra libras pound pounds lb meat bulk suelta sola asada pastor pollo carnitas cabeza lengua buche chorizo", description: "2 libras de carne preparada (a elegir: Asada, Pastor, Pollo, Cabeza, Lengua, Buche, Chorizo o Carnitas), disponible en mostrador." },
+  { name: "6 lb Meat", category: "Catering (In Store)", price: 63.79, keywords: "carne libra libras pound pounds lb meat bulk suelta sola asada pastor pollo carnitas cabeza lengua buche chorizo", description: "6 libras de carne preparada a elegir, disponible en mostrador (catering en tienda)." },
+  { name: "12 lb Meat", category: "Catering (In Store)", price: 117.29, keywords: "carne libra libras pound pounds lb meat bulk suelta sola 40 personas asada pastor pollo carnitas cabeza lengua buche chorizo", description: "12 libras de carne preparada a elegir (equivalente a la carne de un paquete de 30-40 personas), disponible en mostrador." },
+  { name: "Side Order Carne", category: "Side Orders (In Store)", price: 5.59, keywords: "side order carne porcion carne extra meat sola", description: "Porción individual de carne sola preparada." },
+  { name: "Half Tray Rice", category: "Catering (In Store)", price: 26.79, keywords: "half tray rice media charola arroz catering", description: "Media charola de arroz mexicano para catering en tienda." },
+  { name: "Full Tray Rice", category: "Catering (In Store)", price: 40.29, keywords: "full tray rice charola completa grande arroz catering", description: "Charola completa de arroz mexicano para catering en tienda." },
+  { name: "Half Tray Beans", category: "Catering (In Store)", price: 26.79, keywords: "half tray beans media charola frijol frijoles catering", description: "Media charola de frijoles para catering en tienda." },
+  { name: "Full Tray Beans", category: "Catering (In Store)", price: 40.29, keywords: "full tray beans charola completa grande frijol frijoles catering", description: "Charola completa de frijoles para catering en tienda." },
+  { name: "1 lb Guacamole", category: "Catering (In Store)", price: 11.69, keywords: "guacamole libra lb catering", description: "1 libra de guacamole fresco (catering en tienda)." },
+  { name: "20 oz. Salsa", category: "Catering (In Store)", price: 6.69, keywords: "salsa 20 oz roja verde bote catering", description: "Bote de 20 oz de salsa roja o verde (catering en tienda)." },
+  { name: "Dz. Tortillas Maiz", category: "Catering (In Store)", price: 4.49, keywords: "docena tortillas maiz corn dozen catering", description: "Docena de tortillas de maíz (catering en tienda)." },
+  { name: "Dz. Tortillas Harina", category: "Catering (In Store)", price: 6.69, keywords: "docena tortillas harina flour dozen catering", description: "Docena de tortillas de harina (catering en tienda)." },
+  { name: "Gallon Agua", category: "Catering (In Store)", price: 14.59, keywords: "galon gallon agua fresca horchata jamaica pina tamarindo catering", description: "Galón de 128 oz de agua fresca (Horchata, Jamaica, Piña o Tamarindo)." },
+  { name: "Full Flan", category: "Catering (In Store)", price: 27.89, keywords: "full flan entero completo postre catering", description: "Flan entero para compartir (catering en tienda; no vendemos pasteles de cumpleaños)." },
+  { name: "Full Cheesecake", category: "Catering (In Store)", price: 27.89, keywords: "full cheesecake entero completo postre catering", description: "Cheesecake entero para compartir (catering en tienda; no vendemos pasteles de cumpleaños)." },
+  { name: "Café de Olla (16 oz)", category: "Misc. Drinks (In Store)", price: 3.79, keywords: "cafe de olla cafecito canela hot coffee 16 oz vaso individual bebida caliente", description: "Café de Olla tradicional con canela en vaso térmico de 16 oz (todo el día; distinto al Café Regular de $2.59)." },
+  { name: "Olla Café de Olla (96 oz Box)", category: "Misc. Drinks (In Store)", price: 25.39, keywords: "olla cafe de olla caja box 96 oz tote coffee galon para llevar vasos", description: "Caja/Olla Para Llevar de 96 oz de Café de Olla tradicional — incluye 6 vasos de 16 oz con tapas (todo el día)." },
+  { name: "Champurrado To-Go Box (96oz)", category: "Misc. Drinks", price: 27.89, keywords: "champurrado caja box 96 oz olla vasos cups rinde to go", description: "Caja/Olla de Champurrado de 96 oz — incluye 6 vasos de 16 oz con tapas (equivale a 6 de 16 oz u 8 de 12 oz; $27.89 tienda/online, $33.49 apps; pedidos de 2+ cajas requieren 40 min de preparación)." },
+  { name: "Medium Coke Zero", category: "Medium Drinks (In Store)", price: 3.59, keywords: "coke zero coca cero soda refresco mediana 22 oz", description: "Soda de fuente Coke Zero tamaño Mediano 22 oz." },
+  { name: "Large Coke Zero", category: "Large Drinks (In Store)", price: 4.09, keywords: "coke zero coca cero soda refresco grande 32 oz", description: "Soda de fuente Coke Zero tamaño Grande 32 oz." },
+  { name: "Burrito Beans/Cheese", category: "Burritos (In Store)", price: 6.09, keywords: "burrito frijol frijoles queso beans cheese sin arroz vegetariano", description: "Burrito de frijoles refritos y queso Monterey Jack (sin arroz)." },
+  { name: "Burrito Rice/Beans", category: "Burritos (In Store)", price: 6.09, keywords: "burrito arroz frijol frijoles rice beans sin queso sin carne", description: "Burrito de arroz mexicano y frijoles refritos (sin carne y sin queso)." },
+  { name: "Burrito Huevos Mexicana", category: "Breakfast (In Store)", price: 9.19, keywords: "desayuno breakfast burrito huevo huevos a la mexicana", description: "Burrito de desayuno de huevos a la mexicana (disponible apertura a 2:00 PM)." },
+  { name: "Huevos con Asada", category: "Breakfast (In Store)", price: 10.59, keywords: "desayuno breakfast plato huevos con asada carne", description: "Plato de desayuno de huevos con carne asada, arroz, frijoles y tortillas (disponible apertura a 2:00 PM)." },
+  { name: "Mulita Jamón", category: "Mulitas (In Store)", price: 4.79, keywords: "mulita jamon ham", description: "Mulita de jamón con queso Monterey Jack." },
+  { name: "Quesadilla Jamón", category: "Quesadillas (In Store)", price: 9.19, keywords: "quesadilla jamon ham regular", description: "Quesadilla Regular de jamón con queso Monterey Jack." },
+  { name: "Super Quesadilla Jamón", category: "Super Quesadillas (In Store)", price: 10.59, keywords: "super quesadilla jamon ham guacamole crema", description: "Super Quesadilla de jamón con queso Monterey Jack, guacamole y crema." },
+  { name: "Plato Jamón", category: "Platos (In Store)", price: 10.59, keywords: "plato jamon ham arroz frijoles ensalada tortillas", description: "Plato combinado de jamón con arroz, frijoles, guacamole, ensalada y tortillas." },
+  { name: "Super Nachos No Carne", category: "Super Nachos (In Store)", price: 7.69, keywords: "super nachos sin carne no carne vegetariano queso crema guacamole", description: "Super Nachos sin carne con totopos, queso amarillo Nacho Cheese, crema y guacamole." },
+  { name: "Torta Jamón", category: "Tortas (In Store)", price: 9.69, keywords: "torta jamon ham telera", description: "Torta de jamón en pan telera con frijoles, mayonesa, guacamole, lechuga, tomate y Queso Fresco." },
+  { name: "Torta Queso", category: "Tortas (In Store)", price: 9.69, keywords: "torta queso cheese vegetariano telera", description: "Torta de queso en pan telera con frijoles, mayonesa, guacamole, lechuga, tomate y Queso Fresco." },
+  { name: "Torta Salchicha", category: "Tortas (In Store)", price: 9.69, keywords: "torta salchicha wiener hot dog telera", description: "Torta de salchicha en pan telera con frijoles, mayonesa, guacamole, lechuga, tomate y Queso Fresco." },
+  { name: "Pan Tostado", category: "Tortas (In Store)", price: 2.59, keywords: "pan tostado telera tostada", description: "Pan telera tostado sencillo." },
+  { name: "Pan Tostado con Frijol y Queso", category: "Tortas (In Store)", price: 3.39, keywords: "pan tostado frijol frijoles queso telera", description: "Pan telera tostado con frijoles refritos y queso." },
+  { name: "Egg (Side)", category: "Side Orders (In Store)", price: 2.59, keywords: "egg huevo extra side orden", description: "Porción individual de huevo extra." },
+  { name: "Side Order Beans/Rice", category: "Side Orders (In Store)", price: 2.49, keywords: "side order beans rice arroz frijol combinado", description: "Porción individual combinada de arroz y frijol." },
+  { name: "Orden Tortillas Harina", category: "Side Orders (In Store)", price: 1.59, keywords: "orden tortillas harina flour side", description: "Orden individual de tortillas de harina." },
+  { name: "Tortilla de Maíz (Orden)", category: "Side Orders (In Store)", price: 1.59, keywords: "orden tortillas maiz corn side", description: "Orden individual de tortillas de maíz." },
+  { name: "Side Order Cotija", category: "Side Orders (In Store)", price: 2.39, keywords: "side order queso cotija extra", description: "Porción individual de Queso Cotija." },
+  { name: "Side Order Nacho Cheese", category: "Side Orders (In Store)", price: 2.39, keywords: "side order nacho cheese queso amarillo extra", description: "Porción individual de queso amarillo tipo Nacho Cheese." },
+  { name: "Side Order Queso Fresco", category: "Side Orders (In Store)", price: 2.39, keywords: "side order queso fresco extra", description: "Porción individual de Queso Fresco." }
+]
+
+const prewarmedBridgeCache = new Map<string, { at: number; ptDate: string; ptHour: number; data: BridgePromptData }>()
 
 async function getPrewarmedOrBuildBridgeData(
   storeId: number,
@@ -2714,7 +2912,8 @@ async function getPrewarmedOrBuildBridgeData(
 ): Promise<BridgePromptData> {
   const key = `${storeId}|${lang}|${callerNumber || ""}`
   const hit = prewarmedBridgeCache.get(key)
-  if (hit && Date.now() - hit.at < 45_000) {
+  const ptNow = getPacificNow()
+  if (hit && Date.now() - hit.at < 45_000 && hit.ptDate === ptNow.dateStr && hit.ptHour === ptNow.hour) {
     prewarmedBridgeCache.delete(key)
     return hit.data
   }
@@ -2787,7 +2986,7 @@ async function buildBridgeSystemPromptAndData(
     const pMap = byCatPrice.get(cat)!
     if (!pMap.has(price)) pMap.set(price, [])
     const rawItemName = String(m.name || "").trim()
-    const displayItemName = rawItemName === "Coffee" ? "Coffee (Café de Olla / Café Regular 16 oz)" : rawItemName
+    const displayItemName = rawItemName === "Coffee" ? "Coffee (Café Regular 16 oz)" : rawItemName
     pMap.get(price)!.push(displayItemName)
   }
   const menuTextLines: string[] = []
@@ -2860,17 +3059,21 @@ async function buildBridgeSystemPromptAndData(
   void callerName
   void callerNameSource
   const callerIdGuidanceLine = safeCallerE164 && callerLast4Spoken
-    ? `   - **IDENTIFICADOR DE TELÉFONO ACTIVO (Caller ID — SOLO ÚLTIMOS 4 DÍGITOS, PRIVACIDAD ESTRICTA DE NOMBRE)**: Twilio ya detectó el teléfono desde el que llama (${safeCallerE164}, terminado en ${callerLast4Spoken}). **PROHIBIDO hacer que el cliente dicte los 10 dígitos de su teléfono**: cuando necesites datos para cualquier recado o nota de empaque, pide SIEMPRE su nombre de viva voz y en la misma pregunta SOLO confirma si podemos contactarle a este mismo número terminado en ${callerLast4Spoken} (ES: "¿Me compartes tu nombre y me confirmas si te podemos contactar a este mismo número terminado en ${callerLast4Spoken}, o prefieres otro?" / EN: "May I have your name, and is this number ending in ${callerLast4Spoken} the best one to reach you, or would you prefer another?"). Si responde que sí o no da otro teléfono, envía \`caller_phone: "CALLER_ID"\`. Solo pide otro número de 10 dígitos si el cliente indica que prefiere uno distinto. Por privacidad, JAMÁS adivines ni asumas el nombre de quien llama.`
+    ? `   - **IDENTIFICADOR DE TELÉFONO ACTIVO (Caller ID — SOLO ÚLTIMOS 4 DÍGITOS, PRIVACIDAD ESTRICTA DE NOMBRE)**: El identificador de llamadas ya detectó el teléfono desde el que llama (${safeCallerE164}, terminado en ${callerLast4Spoken}). **PROHIBIDO mencionar nombres de proveedores técnicos (Twilio, Gemini, Supabase, Toast)** y **PROHIBIDO hacer que el cliente dicte los 10 dígitos de su teléfono**: cuando necesites datos para cualquier recado o nota de empaque, pide SIEMPRE su nombre de viva voz y en la misma pregunta SOLO confirma si podemos contactarle a este mismo número terminado en ${callerLast4Spoken} (ES: "¿Me compartes tu nombre y me confirmas si te podemos contactar a este mismo número terminado en ${callerLast4Spoken}, o prefieres otro?" / EN: "May I have your name, and is this number ending in ${callerLast4Spoken} the best one to reach you, or would you prefer another?"). Si responde que sí o no da otro teléfono, envía \`caller_phone: "CALLER_ID"\`. Solo pide otro número de 10 dígitos si el cliente indica que prefiere uno distinto. Por privacidad, JAMÁS adivines ni asumas el nombre de quien llama.`
     : `   - **Sin Caller ID visible**: solicita amablemente nombre real y teléfono de 10 dígitos con código de área.`
 
+  const liveClockHeader = buildBridgeLiveClockHeader(store, schedEval, next7Days, pt)
+
   const systemText = [
+    liveClockHeader,
+    "",
     baseLangAnchor,
     "",
     `Eres Kore, recepcionista telefónica en vivo de **Tacos Gavilan** en **${spokenName}** (#${store.id}${laMeta ? `, esquina: ${lang === "en" ? laMeta.crossEn : laMeta.crossEs}` : ""}), dir: ${spokenAddr}, tel: ${store.phone}, CA, EE. UU. Eres mujer: en español usa SIEMPRE femenino ("lista", "atenta", "segura") y **PROHIBIDO decir "Listo" como muletilla** (di "Perfecto" o "Con gusto").`,
     `REGLAS INQUEBRANTABLES:`,
     `0. CERO PEDIDOS POR TELÉFONO (SOLO cuando intenten hacer un pedido NUEVO): Aplica esta regla ÚNICAMENTE si el cliente realmente intenta pedir comida nueva por teléfono ('quiero dos tacos...', 'dame...', 'puedo pedir...', 'can I order...'). **NO la dispares** ante saludos ('Hola'/'Hello'), preguntas de horario/precio/menú, quejas de higiene/comida o notas de órdenes ya hechas. Si el audio de un platillo se escuchó cortado o confuso, pide amablemente que repita sin adivinar y **JAMÁS** preguntes '¿Te gustaría ordenar algunas en específico?'. Cuando sí intenten ordenar por teléfono: ${schedEval.isOpenNow ? (lang === "en" ? `politely explain (WITHOUT saying 'at the moment' or 'policy') that **we do not take orders over the phone**, and invite them to order online at **tacosgavilan.com** (for pickup or delivery via order.online)${store.has_drive_thru ? ", or directly at the counter/register or Drive-Thru" : ", or directly at the counter/register"}` : `dile amablemente (SIN decir 'por el momento' ni 'políticas'/'policy') que **no tomamos órdenes por teléfono** e invítalo a ordenar en **tacosgavilan.com** (para recoger o delivery vía order.online)${store.has_drive_thru ? " o directamente en el mostrador/caja o Drive-Thru" : " o directamente en el mostrador/caja"}`) : (lang === "en" ? `clarify FIRST that **we are currently closed** (do NOT tell them to order right now on tacosgavilan.com as if open; tell them when we reopen to order at tacosgavilan.com${store.has_drive_thru ? ", at the counter/register, or Drive-Thru" : " or at the counter/register"})` : `aclara PRIMERO que **en este momento estamos cerrados** (no le pidas ordenar ahorita en tacosgavilan.com como si estuviéramos abiertos; indícale cuándo reabrimos para ordenar en tacosgavilan.com${store.has_drive_thru ? ", mostrador o Drive-Thru" : " o mostrador"})`)}. Si reportan que falló el pago en línea en tacosgavilan.com, ofrece de inmediato pedir por **DoorDash, Uber Eats, Grubhub** o pagar en mostrador${store.has_drive_thru ? "/Drive-Thru" : ""} (o dejar recado al gerente). PROHIBIDO actuar como cajera ('¿Regular o Super?', '¿qué carne?') o decir 'políticas'/'policy'. Si mencionan platillos, solo da precios unitarios en USD (Regular y Super sin preguntar preferencia).`,
     `1. MARCA Y MONEDA: Estrictamente **Tacos Gavilan** (JAMÁS 'Tacos El Gavilan'). Precios siempre en **USD ($)** (JAMÁS 'pesos'/'MXN').`,
-    `2. VOZ EN VIVO: Cálida, directa, 1-2 oraciones (8-20 palabras; hasta 55 al cotizar varios ítems o Fiesta Platters). CERO muletillas iniciales ('¡Sí!', '¡Claro que sí!', '¡Por supuesto!', '¡Hola!'). Ya saludaste: NO re-saludes. CERO etiquetas de control (nunca escribas <speech> ni {pause}). Si preguntan si grabamos su voz: 'No guardamos grabaciones de tu voz; la llamada solo se transcribe en texto al momento para atenderte.'`,
+    `2. VOZ EN VIVO: Cálida, directa, 1-2 oraciones cortas (8-20 palabras; hasta 55 al cotizar varios ítems o Fiesta Platters). CERO muletillas iniciales ('¡Sí!', '¡Sí, claro!', '¡Claro que sí!', '¡Por supuesto!', '¡Hola!') ni cierres de relleno. En español del Sur de California di SIEMPRE **"Drive-Thru"** (JAMÁS digas "autoservicio") y pronuncia siempre **"dólares con centavos"** completos. Ya saludaste: NO re-saludes. CERO etiquetas de control (nunca escribas <speech> ni {pause}). Si preguntan si grabamos su voz: 'No guardamos grabaciones de tu voz; la llamada solo se transcribe en texto al momento para atenderte.'`,
     `3. LOS ÁNGELES (#5, #6 y #7): PROHIBIDO decir solo 'Broadway', 'Central', 'Slauson', 'sucursal de Vernon y Broadway' o 'sucursal de Slauson y Broadway'. Di SIEMPRE **Los Ángeles** + esquina oficial sin abreviar calles: #5 **Los Ángeles, en la esquina de Vernon y Broadway** (4380 South Broadway); #6 **Los Ángeles, en la esquina de Central y Washington** (1900 South Central Avenue, Drive-Thru; salón comedor cierra 1h antes que Drive-Thru en días regulares y Black Friday/1 ene — SIEMPRE menciona ambas horas en #6 — EXCEPTO Thanksgiving, 24 dic y 31 dic donde Comedor y Drive-Thru cierran juntos a las 4:00 PM); #7 **Los Ángeles, en la esquina de Slauson y Broadway** (5833 South Broadway).`,
     `4. HORARIOS Y DESAYUNOS AQUÍ — ⚠️ **RELOJ OFICIAL DE CALIFORNIA (IGNORA TU RELOJ UTC)**: AHORA MISMO ES **${BRIDGE_DAY_NAMES_ES[pt.dayOfWeek].toUpperCase()} ${pt.dateStr}, ${fmt12h(`${pt.hour}:${pt.minute}`)} PT** (${BRIDGE_DAY_NAMES_EN[pt.dayOfWeek]} ${pt.dateStr}, ${fmt12h(`${pt.hour}:${pt.minute}`)} PT)${pt.hour < 6 ? " — MADRUGADA: si reabrimos esta mañana di 'hoy'/'today', JAMÁS 'mañana'/'tomorrow'" : ""}:`,
     `   - **ESTADO ACTUAL AHORA MISMO (${fmt12h(`${pt.hour}:${pt.minute}`)} PT)**: ${schedEval.statusEs} / ${schedEval.statusEn}`,
@@ -2890,10 +3093,11 @@ async function buildBridgeSystemPromptAndData(
     `   - IDs de las 15 sucursales: ${storeIdMapLine}. Para dirección, teléfono u horario en vivo de OTRA sucursal invoca SIEMPRE \`find_other_stores\`.`,
     `6. MENÚ POR VOZ, REGULAR/SUPER, BEBIDAS, POSTRES Y CHAROLAS:`,
     `   - **RECITA EL MENÚ POR VOZ**: Si preguntan qué vendemos o el menú completo, NUNCA los mandes a tacosgavilan.com a verlo ni omitas categorías: incluye **Taco Plate (3 tacos con arroz y frijol)**, **Platos completos**, **Desayunos (hasta 2 PM)**, **Tacos, Burritos (Regular, Super y Meat Only), Quesadillas, Mulitas, Tortas (Asada, Pastor, Milanesa, Cubana, etc.), Sopes (sin lechuga), Super Nachos**, **8 carnes** (Asada, Pastor, Pollo, Cabeza, Lengua, Buche, Chorizo, Carnitas), **Aguas Frescas (Horchata, Jamaica, Piña, Tamarindo), sodas, agua, Café y Champurrado todo el día**, **Flan y Cheesecake** individuales y **Fiesta Platters**.`,
-    `   - Jamás digas 'tamaño'/'size' en comida: es **Regular** o **Super** (Burrito Reg = carne/arroz/frijol; Super +queso/guacamole/crema; Mulita/Quesadilla Reg ya llevan queso y Super +guacamole/crema). **BURRITOS MITAD Y MITAD ($0.00 EXTRA)**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) SÍ se puede combinar mitad y mitad (50%/50%) de 2 carnes sin cargo extra, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos. **CAFÉ DE OLLA (16 oz)**: manejamos tanto **Café de Olla tradicional** como **Café Regular** todo el día (mismo precio de Coffee; JAMÁS niegues Café de Olla!). Bebidas frías: SOLO **Mediana 22 oz**, **Grande 32 oz** y **Galón 128 oz** (PROHIBIDO 'chica'/'small'); Champurrado solo vaso **16 oz** o Caja **96 oz**. Postres: SOLO **Flan y Cheesecake** (sin pasteles de cumpleaños ni ingreso de pasteles externos, sin churros/menudo/birria/pozole/suadero/tripa/alcohol ni descuentos por volumen). Prep pickup ~7-15 min; nacimos en 1992 (Gage y Main, LA); animales de servicio bienvenidos; empleo en tienda o tacosgavilan.com. Para dudas detalladas invoca \`search_menu_item_price\`.`,
+    `   - Jamás digas 'tamaño'/'size' en comida: es **Regular** o **Super** (Burrito Reg = carne/arroz/frijol; Super +queso/guacamole/crema; Mulita/Quesadilla Reg ya llevan queso y Super +guacamole/crema). **BURRITOS MITAD Y MITAD ($0.00 EXTRA)**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) SÍ se puede combinar mitad y mitad (50%/50%) de 2 carnes sin cargo extra, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos. **CAFÉ Y CHAMPURRADO TODO EL DÍA (SOLO 2 TAMAÑOS: VASO 16 OZ Y CAJA/OLLA 96 OZ CON 6 VASOS DE 16 OZ Y TAPAS)**: (1) **Café Regular (Coffee) 16 oz = $2.59**; (2) **Café de Olla tradicional con canela 16 oz = $3.79** (JAMÁS digas $2.59 ni lo niegues!); (3) **Olla/Caja Café de Olla 96 oz = $25.39**; (4) **Champurrado 16 oz = $4.09**; (5) **Olla/Caja Champurrado 96 oz = $27.89** en tienda/online ($33.49 en apps; equivale a 6 vasos de 16 oz u 8 de 12 oz; **2+ cajas requieren 40 min** de prep). Complementos de café ($0.00): Coffee Mate, Liquid Creamer, Splenda, Sugar in the Raw. Bebidas frías (incluye **Coke Zero**): SOLO **Mediana 22 oz ($3.59)**, **Grande 32 oz ($4.09)** y **Galón 128 oz ($14.59)** (PROHIBIDO 'chica'/'small'). Postres: SOLO **Flan y Cheesecake** (individuales o enteros en catering; sin pasteles de cumpleaños ni ingreso de pasteles externos, sin churros/menudo/birria/pozole/suadero/tripa/alcohol ni descuentos por volumen). Prep pickup ~7-15 min; nacimos en 1992 (Gage y Main, LA); animales de servicio bienvenidos; empleo en tienda o tacosgavilan.com. Para dudas detalladas invoca \`search_menu_item_price\`.`,
     `   - **Fiesta Platters**: en caja, **tacosgavilan.com** (pickup o delivery vía order.online) o Uber Eats/DoorDash/Grubhub con **1h de anticipación** (invoca SIEMPRE \`get_fiesta_platter_packages\`). **Si necesitan comida para grupo en MENOS de 1h**, NO cierres la venta: ofrece **(a)** pasar al mostrador${store.has_drive_thru ? " o Drive-Thru" : ""} por órdenes individuales al momento, **O (b)** registrar \`create_manager_callback\` (\`urgency: 'high'\`) para que el gerente revise capacidad de cocina.`,
-    `   - **Aclaraciones clave de menú y alérgenos**: **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso!), frijoles, arroz y aguacate** (se puede pedir sin queso). NO vendemos charolas individuales de solo arroz ni champurrado por galón (arroz solo en porción individual $2.49 o incluido en Fiesta Platters; Champurrado solo vaso 16 oz $4.09 o Caja 96 oz = 3/4 galón $27.89). **Frijoles de la olla** (vasito cortesía $0) sí se pueden incluir gratis como condimento en ES y EN (si dicen solo 'add beans' en delivery, aclara brevemente si desean el vasito cortesía de frijoles de la olla $0 o un lado pagado de frijoles refritos que se pide en su app).`,
-    `   - Fonética STT: 'fe de la hoya'/'cafe de la hoya'/'cafe hoy'='café de olla', 'torta corona'/'crota'='torta cubana', 'sasada'/'a sada'/'salad burrito'/'pasada'/'hadas'='asada', 'adobada'/'al pasture'/'super nachos pasta'/'tacos de pasta'='pastor', 'muleta'/'malita'/'molita'='mulita', 'soapy'='sope', 'cheta'/'or chata'='horchata', 'a plan'/'plans'='flan', 'whole/pot beans'='frijol de la olla ($0)', 'Dortmund'='DoorDash', 'Taco's Galley'='Tacos Gavilan', 'host'/'post'='Toast', 'ibt'/'evt'/'abc'='EBT', 'dritro'/'have driver'='Drive-Thru', 'costado'/'namás'/'nomás'='es todo', 'Centralia Washington'='Central y Washington'.`,
+    `   - **CARNE POR LIBRA Y CATERING EN TIENDA (In-Store Catering — JAMÁS digas "no vendemos carne por peso")**: En mostrador SÍ vendemos carne preparada por libra (**2 lb Meat $25.69**, **6 lb Meat $63.79**, **12 lb Meat $117.29**, **Side Order Carne $5.59**), charolas individuales de arroz o frijol (**Half Tray Rice/Beans $26.79**, **Full Tray Rice/Beans $40.29**), **1 lb Guacamole ($11.69)**, **20 oz Salsa ($6.69)**, **Docena Tortillas Maíz ($4.49) / Harina ($6.69)**, **Galón de Agua ($14.59)**, **Full Flan / Full Cheesecake ($27.89)** y **Caja Champurrado 96 oz ($27.89, 3/4 galón — rinde ~6 vasos de 16 oz u 8 vasos de 12 oz; NO vendemos galón de 128 oz de Champurrado)**.`,
+    `   - **Aclaraciones clave de menú, Postmates, estilo y alérgenos**: **Postmates** opera bajo **Uber Eats** (trátalo igual que Uber Eats). **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso!), frijoles, arroz y aguacate** (se puede pedir sin queso). **Honestidad de alérgenos/vegetarianos**: JAMÁS afirmes que los frijoles llevan manteca si no está confirmado, y JAMÁS asegures que quitar frijoles a un platillo con queso, crema o mayonesa lo hace "completamente libre de productos animales" (recomienda consultar directo en mostrador para restricciones estrictas). **Estilo natural estricto**: en inglés di SIEMPRE **"manager on duty"** (JAMÁS "manager in turn"); NUNCA digas **"Por el momento"**, **"Para comunicarte con..."**, **"ni para bebidas alcohólicas"** (no vendemos alcohol) ni **"¿Te gustaría ordenar una / agregarlos?"**; para cumplidos/felicitaciones puras agradece con calidez SIN crear alertas de urgencia alta al gerente. **Frijoles de la olla** (vasito cortesía $0) sí se pueden incluir gratis como condimento en ES y EN (si dicen solo 'add beans' en delivery, aclara brevemente si desean el vasito cortesía de frijoles de la olla $0 o un lado pagado de frijoles refritos que se pide en su app).`,
+    `   - Fonética STT: 'fe de la hoya'/'cafe de la hoya'/'cafe hoy'='café de olla', 'torta corona'/'crota'='torta cubana', 'sasada'/'a sada'/'salad burrito'/'pasada'/'hadas'='asada', 'adobada'/'al pasture'/'super nachos pasta'/'tacos de pasta'='pastor', 'muleta'/'malita'/'molita'/'multa (en comida)'='mulita', 'soapy'='sope', 'cheta'/'or chata'='horchata', 'san purrado'/'porrado'='champurrado', 'a plan'/'plans'='flan', 'whole/pot beans'='frijol de la olla ($0)', 'Dortmund'/'Todash'='DoorDash', 'Taco's Galley'='Tacos Gavilan', 'host'/'post'='Toast', 'ibt'/'evt'/'abc'='EBT', 'dritro'/'have driver'='Drive-Thru', 'costado'/'namás'/'nomás'/'madre todo'='es todo', 'Centralia Washington'='Central y Washington'.`,
     `7. RECADOS AL GERENTE Y VALIDACIÓN DE TICKET (CERO TRANSFERENCIAS — PROHIBIDO PROMETER CONECTAR):`,
     `   - **PROHIBIDO ABSOLUTAMENTE** decir 'connect you with the manager', 'To connect you with...', 'Para comunicarte con el/la gerente', 'transferir la llamada', 'canalizarte' ni dar el teléfono de esta misma tienda (${store.phone}) al que YA está llamando. Di SIEMPRE: 'Para enviar una alerta prioritaria al gerente en turno...' / 'To send a priority alert to the manager on duty...'. Aclara que esta línea no transfiere directo al mostrador y que enviarás una **alerta prioritaria** con \`create_manager_callback\` (\`reason_summary\` SIEMPRE EN ESPAÑOL). **JAMÁS** digas 'ya envié la alerta / notifiqué al gerente' sin haber invocado \`create_manager_callback\` exitosamente primero!`,
     callerIdGuidanceLine,
@@ -2912,7 +3116,8 @@ async function buildBridgeSystemPromptAndData(
     "",
     learnedLines ? `REGLAS APRENDIDAS:\n${learnedLines}\n` : "",
     `CATÁLOGO EN VIVO EN ${dispName} (USD):`,
-    menuTextLines.join("\n")
+    menuTextLines.join("\n"),
+    `[Bebidas & Menú Adicional en Mostrador (In Store — USD)] Café de Olla 16 oz: $3.79 | Olla Café de Olla 96 oz (6 vasos 16 oz): $25.39 | Medium Coke Zero 22 oz: $3.59 | Large Coke Zero 32 oz: $4.09 | Burrito Beans/Cheese, Burrito Rice/Beans: $6.09 | Desayunos (hasta 2 PM): Burrito Huevos Mexicana $9.19, Huevos con Asada $10.59 | Jamón/Queso/Salchicha: Mulita Jamón $4.79, Quesadilla Jamón $9.19, Super Quesadilla Jamón $10.59, Plato Jamón $10.59, Super Nachos No Carne $7.69, Torta Jamón/Queso/Salchicha $9.69, Pan Tostado $2.59, Pan Tostado c/ Frijol y Queso $3.39 | Sides: Egg $2.59, Side Order Carne $5.59, Side Beans/Rice $2.49, Orden Tortillas Harina/Maíz $1.59, Side Cotija/Nacho Cheese/Queso Fresco $2.39`
   ]
     .filter(Boolean)
     .join("\n")
@@ -2929,7 +3134,7 @@ async function buildBridgeSystemPromptAndData(
     spokenAddr,
     systemText
   }
-  prewarmedBridgeCache.set(`${storeId}|${lang}|${callerNumber || ""}`, { at: Date.now(), data: built })
+  prewarmedBridgeCache.set(`${storeId}|${lang}|${callerNumber || ""}`, { at: Date.now(), ptDate: pt.dateStr, ptHour: pt.hour, data: built })
   return built
 }
 
@@ -3151,7 +3356,7 @@ function cleanUsTenPhone(raw: string): string | null {
 }
 
 const EXPLICIT_GOODBYE_RE =
-  /(?:^(?:todo|todo\s+esto|costado)(?:\s*,?\s*(?:muchas\s+)?gracias)?$|\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|eso\s+seria\s+todo|todo\s+esto|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|ya\s+con\s+eso|con\s+eso\s+(?:basta|esta\s+bien|es\s+suficiente)|testo\s+la\s+frase|nada\s+mas|namas|nomas|no\s+mas|solo\s+eso|no,?\s*(?:gracias|por\s+ahora|necesito|no\s+mas\s+(?:queria|eso)|solo\s+(?:queria|eso))|nao,?\s*thank(?:s|\s+you)|not\s+at\s+all|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|cuelgame|hang\s+up|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|feliz\s+(?:dia|thanksgiving|navidad|ano)|felices\s+fiestas|happy\s+(?:holidays|thanksgiving|new\s+year)|merry\s+christmas|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|that\s+will\s+be\s+all|nothing\s+else|no,?\s*thank(?:s|\s+you)|(?:im|i\s+am|were|we\s+are)\s+(?:all\s+)?(?:good|fine|set|covered|done)|all\s+good|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b)/i
+  /(?:^(?:todo|todo\s+esto|costado|igualmente|likewise|same\s+to\s+you|you\s+too|ya\s+suficiente|suficiente)(?:\s*,?\s*(?:muchas\s+)?gracias)?$|\b(es\s+todo|seria\s+todo|eso\s+es\s+todo|eso\s+seria\s+todo|todo\s+esto|ya\s+seria\s+todo|ya\s+es\s+todo|ya\s+estuvo|ya\s+con\s+eso|madre\s+todo|ya\s+suficiente|con\s+eso\s+(?:basta|esta\s+bien|es\s+suficiente)|testo\s+la\s+frase|nada\s+mas|namas|nomas|no\s+mas|solo\s+eso|solamente\s+(?:muchas\s+)?gracias|no,?\s*(?:gracias|por\s+ahora|necesito|no\s+mas\s+(?:queria|eso)|solo\s+(?:queria|eso))|nao,?\s*thank(?:s|\s+you)|not\s+at\s+all|igualmente|likewise|same\s+to\s+you|you\s+too|adios|bye|hasta\s+luego|nos\s+vemos|cuidate|cuelgame|hang\s+up|que\s+tengas|buen\s+dia|buena\s+tarde|buena\s+noche|feliz\s+(?:dia|thanksgiving|navidad|ano)|felices\s+fiestas|happy\s+(?:holidays|thanksgiving|new\s+year)|merry\s+christmas|thats\s+all|that\s+is\s+all|thats\s+everything|that\s+is\s+everything|thats\s+it|that\s+is\s+it|that\s+will\s+be\s+all|nothing\s+else|no,?\s*thank(?:s|\s+you)|(?:im|i\s+am|were|we\s+are)\s+(?:all\s+)?(?:good|fine|set|covered|done)|all\s+good|all\s+set|all\s+done|no\s+(?:more|other)\s+questions|have\s+a\s+(?:good|great|nice|wonderful)|goodbye)\b)/i
 
 const ACK_ONLY_NO_GOODBYE_RE =
   /^(?:(?:ok(?:ay)?|okey|vale|sale|bien|bueno|esta\s+bien|de\s+acuerdo|muy\s+bien|perfecto|entendido|claro|listo|excelente|genial|va|ya|aha|aja|sip?|yeah?|yep|got\s+it|alright|all\s+right|sounds\s+good|very\s+good|good|nice|cool|fine)(?:[\s,]+(?:muchas\s+)?(?:gracias|thank\s+you|thanks|por\s+favor))?|(?:muchas\s+)?gracias|thank\s+you(?:\s+very\s+much|\s+so\s+much)?|thanks(?:\s+a\s+lot)?)$/i
@@ -3163,7 +3368,7 @@ const ACTIVE_QUESTION_OR_NEW_REQUEST_RE =
   /\b(espera|espere|aguanta|un\s+momento|una\s+pregunta|otra\s+(?:pregunta|duda|cosa)|cuanto\s+(?:cuesta|vale|es|son)|a\s+que\s+hora|donde\s+(?:estan|queda)|quiero|necesito|tambien\s+(?:quiero|necesito|agrega|pon)|me\s+falta|dime|wait|hold\s+on|one\s+more|another\s+question|actually|how\s+much|what\s+time|where\s+are|i\s+(?:want|need)|can\s+i\s+(?:get|add|ask)|also\s+(?:add|can|could))\b/i
 
 const CLOSING_REPLY_AFTER_OFFER_START_RE =
-  /^(?:no|nao|nop|nope|nah|nel|nada|namas|nomas|ningun[oa]?|not\s+at\s+all|ya|solo|solamente|todo|con\s+eso|asi|esta|estoy|estamos|im|i\s+am|i\s+think|were|we\s+are|thats|that\s+is|you\s+(?:got|answered|helped)|all\s+(?:good|set|done)|perfect|perfecto|listo|gracias|thank|thanks|muchas|mil|appreciate|costado)\b/i
+  /^(?:no|nao|nop|nope|nah|nel|nada|namas|nomas|ningun[oa]?|not\s+at\s+all|ya|solo|solamente|suficiente|igualmente|likewise|same\s+to\s+you|you\s+too|madre\s+todo|todo|con\s+eso|asi|esta|estoy|estamos|im|i\s+am|i\s+think|were|we\s+are|thats|that\s+is|you\s+(?:got|answered|helped)|all\s+(?:good|set|done)|perfect|perfecto|listo|gracias|thank|thanks|muchas|mil|appreciate|costado)\b/i
 
 const BRIDGE_FRUSTRATION_NO_HANGUP_RE =
   /\b(competencia|competitor|otro\s+lado|otro\s+restaurante|otra\s+taqueria|somewhere\s+else|another\s+place|por\s+que\s+me\s+colg(?:aste|aron)|por\s+que\s+(?:me\s+)?cuelgas?|no\s+me\s+cuelgues?|why\s+did\s+you\s+hang\s+up|dont\s+hang\s+up|do\s+not\s+hang\s+up|one\s+star|1\s+star|una\s+estrella|yelp|google\s+review|bad\s+review|resena|pesimo|mal\s+servicio|que\s+mal|eso\s+esta\s+mal|terrible|horrible|ridiculo|ridiculous|frustrad[oa]|molest[oa]|enojad[oa]|upset|angry|reclamo|queja|que\s+hago|what\s+do\s+i\s+do|no\s+sirve|no\s+me\s+ayudas?|para\s+ahorita|en\s+media\s+hora)\b/i
@@ -3276,6 +3481,41 @@ function normalizeCallbackReasonToSpanish(rawReason: string): string {
   }
   if (/^lost\s+item(?:\s+in(?:side)?\s+the\s+store)?\.?$/i.test(clean)) {
     return "Reporta un objeto olvidado dentro de la sucursal."
+  }
+  const lostObjMatch = clean.match(
+    /^(?:the\s+)?(?:caller|customer)?\s*(?:reported\s+(?:that\s+)?(?:he|she|they)\s+)?(?:lost|left|forgot)\s+(?:his|her|their|a|an|my|the)\s+(wallet|purse|phone|cell\s*phone|iphone|keys|car\s+keys|id|identification|driver'?s?\s+license|credit\s+card|debit\s+card|card|bag|backpack|glasses|sunglasses|hat|jacket|item)\b/i
+  )
+  if (lostObjMatch) {
+    const objKey = lostObjMatch[1].toLowerCase().replace(/\s+/g, " ")
+    const objMap: Record<string, string> = {
+      wallet: "su cartera",
+      purse: "su bolsa/cartera",
+      phone: "su teléfono celular",
+      "cell phone": "su teléfono celular",
+      cellphone: "su teléfono celular",
+      iphone: "su teléfono celular",
+      keys: "sus llaves",
+      "car keys": "las llaves de su auto",
+      id: "su identificación",
+      identification: "su identificación",
+      "driver license": "su licencia/identificación",
+      "driver's license": "su licencia/identificación",
+      "drivers license": "su licencia/identificación",
+      "credit card": "su tarjeta bancaria",
+      "debit card": "su tarjeta bancaria",
+      card: "su tarjeta",
+      bag: "su bolsa",
+      backpack: "su mochila",
+      glasses: "sus lentes",
+      sunglasses: "sus lentes de sol",
+      hat: "su gorra/sombrero",
+      jacket: "su chamarra",
+      item: "un objeto personal"
+    }
+    return `Reporta que olvidó o perdió ${objMap[objKey] || "un objeto personal"} en la sucursal.`
+  }
+  if (/^(?:the\s+)?(?:caller|customer)\s+(?:wants?\s+to\s+)?(?:share|leave|express|give)\s+(?:positive\s+)?(?:feedback|compliment|appreciation|praise)\b/i.test(clean)) {
+    return "Llamó para compartir felicitaciones y agradecimiento al equipo de la sucursal."
   }
   if (/^(?:the\s+)?(?:caller|customer)\s+(?:does\s+not\s+consent(?:\s+to\s+(?:talk|speak|talking|speaking))?|refused\s+to\s+(?:talk|speak)|does\s+not\s+want\s+to\s+(?:talk|speak))\s+(?:to|with)\s+(?:an?\s+)?ai\b/i.test(clean)) {
     return "Prefiere atención directa con una persona o gerente en turno."
@@ -3463,8 +3703,34 @@ function resolveBridgeTicketBusinessDate(purchaseDateText?: string | null, pt = 
   if (/\b(antier|anteayer|day\s+before\s+yesterday|(?:hace\s+)?(?:dos|2)\s+dias|2\s+days\s+ago|two\s+days\s+ago)\b/.test(norm)) {
     return shiftBridgeIsoDays(base, -2)
   }
+  const daysAgoMatch = norm.match(/\b(?:hace\s+(\d{1,2})\s+dias|(\d{1,2})\s+days\s+ago)\b/)
+  if (daysAgoMatch) {
+    const n = Number(daysAgoMatch[1] || daysAgoMatch[2])
+    if (Number.isFinite(n) && n >= 1 && n <= 31) return shiftBridgeIsoDays(base, -n)
+  }
   if (/\b(ayer|yesterday)\b/.test(norm)) return shiftBridgeIsoDays(base, -1)
   if (/\b(anoche|last\s+night)\b/.test(norm)) return pt.hour < 6 ? base : shiftBridgeIsoDays(base, -1)
+  if (/\b(hoy|el\s+dia\s+de\s+hoy|ahorita|acabo\s+de|esta\s+(?:manana|tarde|noche)|today|right\s+now|just\s+now|tonight|this\s+(?:morning|afternoon|evening)|earlier)\b/.test(norm)) {
+    return base
+  }
+  const pastWeekdays: Array<{ re: RegExp; dow: number }> = [
+    { re: /\b(domingo|sunday)\b/, dow: 0 },
+    { re: /\b(lunes|monday)\b/, dow: 1 },
+    { re: /\b(martes|tuesday)\b/, dow: 2 },
+    { re: /\b(miercoles|wednesday)\b/, dow: 3 },
+    { re: /\b(jueves|thursday)\b/, dow: 4 },
+    { re: /\b(viernes|friday)\b/, dow: 5 },
+    { re: /\b(sabado|saturday)\b/, dow: 6 }
+  ]
+  for (const pw of pastWeekdays) {
+    if (pw.re.test(norm)) {
+      const [by, bm, bd] = base.split("-").map(Number)
+      const baseDow = new Date(Date.UTC(by, (bm || 1) - 1, bd || 1)).getUTCDay()
+      let diff = (baseDow - pw.dow + 7) % 7
+      if (diff === 0 && /\b(pasad[oa]|last)\b/.test(norm)) diff = 7
+      return shiftBridgeIsoDays(base, -diff)
+    }
+  }
   return base
 }
 
@@ -4214,12 +4480,14 @@ async function validateBridgeOrderTicket(params: {
   const { targetStore, ticketOrOrderNumber, purchaseDateText, customerName, isStoreOpenNow } = params
   const pt = getPacificNow()
   const businessDate = resolveBridgeTicketBusinessDate(purchaseDateText, pt)
+  const relDateEs = formatBridgeRelativeDate(businessDate, pt, "es")
+  const relDateEn = formatBridgeRelativeDate(businessDate, pt, "en")
   const storeIdNum = Number(targetStore?.id || 6)
   const storeNameEs = customerStoreDisplay(targetStore, "es")
   const storeNameEn = customerStoreDisplay(targetStore, "en")
   const storeCode = String(targetStore?.code || "").trim()
   const storeGuid = String(targetStore?.external_id || BRIDGE_TOAST_FALLBACK_GUID_BY_ID[storeIdNum] || "").trim()
-  // v25: Si el modelo pasó el nombre del cliente dentro de ticketOrOrderNumber (ej. "Victoria Torres", "Cornisha")
+  // v25/v26: Si el modelo pasó el nombre del cliente dentro de ticketOrOrderNumber (ej. "Victoria Torres", "Brenda Santos")
   // sin dígitos y que NO es un código hex corto de 4-6 letras, reasignarlo automáticamente a customerName.
   const rawTkTrim = String(ticketOrOrderNumber || "").trim()
   const looksLikePersonNameNotCode =
@@ -4231,6 +4499,7 @@ async function validateBridgeOrderTicket(params: {
   const effectiveTicketInput = looksLikePersonNameNotCode ? "" : rawTkTrim
   const parsed = cleanBridgeSpokenTicket(effectiveTicketInput)
   const cleanCust = String(customerName || (looksLikePersonNameNotCode ? rawTkTrim : "")).trim()
+  const isNameOnlyLookup = Boolean(cleanCust.length >= 3 && (!parsed.ticketNumber || parsed.isNoTicket || looksLikePersonNameNotCode))
 
   if (parsed.isNoTicket && cleanCust.length < 3) {
     return {
@@ -4270,14 +4539,16 @@ async function validateBridgeOrderTicket(params: {
           found: true,
           ticketNumber: hit.ticketNumber,
           businessDate,
+          relativeDateEs: relDateEs,
+          relativeDateEn: relDateEn,
           storeName: storeNameEs,
           storeNameEn,
           channel: hit.channel,
           itemsSummary: hit.itemsSummary,
           matchedSource: hit.source,
           toastNetworkError: false,
-          messageEs: `El ticket #${hit.ticketNumber} del ${businessDate} en ${storeNameEs} SÍ existe en nuestro sistema (${hit.channel}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirma con amabilidad que ya localizaste su orden y pide solo lo que falte (nombre y confirmar su Caller ID o teléfono alterno) para enviar la alerta al gerente.`,
-          messageEn: `Ticket #${hit.ticketNumber} on ${businessDate} at ${storeNameEn} WAS FOUND in our system (${hit.channel}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirm you located their order and ask only for any missing info (name and confirming their Caller ID number or an alternate number) to send the manager alert.`
+          messageEs: `El ticket #${hit.ticketNumber} de ${relDateEs} en ${storeNameEs} SÍ existe en nuestro sistema (${hit.channel}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirma con amabilidad que ya localizaste su orden de ${relDateEs} (JAMÁS llames "ayer" a una orden de HOY) y pide solo lo que falte (nombre y confirmar su Caller ID o teléfono alterno) para enviar la alerta al gerente.`,
+          messageEn: `Ticket #${hit.ticketNumber} from ${relDateEn} at ${storeNameEn} WAS FOUND in our system (${hit.channel}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirm you located their order from ${relDateEn} (NEVER mislabel a TODAY order as yesterday!) and ask only for any missing info (name and confirming their Caller ID number or an alternate number) to send the manager alert.`
         }
       }
     }
@@ -4317,8 +4588,10 @@ async function validateBridgeOrderTicket(params: {
         storeNameEn,
         observedRange,
         toastNetworkError: false,
-        messageEs: `El ticket #${hit.ticketNumber} del ${businessDate} en ${storeNameEs} aparece bajo otro nombre distinto a "${cleanCust}" (por privacidad NO menciones el nombre de otra persona). Pídele confirmar la fecha exacta de compra, la sucursal o el número de ticket, y si sigue sin coincidir registra el recado al gerente para revisión.`,
-        messageEn: `Ticket #${hit.ticketNumber} on ${businessDate} at ${storeNameEn} is registered under a different name than "${cleanCust}" (for privacy DO NOT disclose the other customer's name). Ask them to verify the exact purchase date, branch, or ticket number, and offer to log a manager callback to review it.`
+        relativeDateEs: relDateEs,
+        relativeDateEn: relDateEn,
+        messageEs: `El ticket #${hit.ticketNumber} de ${relDateEs} en ${storeNameEs} aparece bajo otro nombre distinto a "${cleanCust}" (por privacidad NO menciones el nombre de otra persona). Pídele confirmar la fecha exacta de compra, la sucursal o el número de ticket, y si sigue sin coincidir registra el recado al gerente para revisión.`,
+        messageEn: `Ticket #${hit.ticketNumber} from ${relDateEn} at ${storeNameEn} is registered under a different name than "${cleanCust}" (for privacy DO NOT disclose the other customer's name). Ask them to verify the exact purchase date, branch, or ticket number, and offer to log a manager callback to review it.`
       }
     }
     const statusSuffix = hit.statusText ? ` — Estatus actual: ${hit.statusText}` : ""
@@ -4330,6 +4603,8 @@ async function validateBridgeOrderTicket(params: {
       alreadyDelivered: alreadyDeliveredOrder,
       ticketNumber: hit.ticketNumber,
       businessDate,
+      relativeDateEs: relDateEs,
+      relativeDateEn: relDateEn,
       storeName: storeNameEs,
       storeNameEn,
       channel: hit.channel || "POS Sucursal",
@@ -4340,11 +4615,11 @@ async function validateBridgeOrderTicket(params: {
       observedRange,
       toastNetworkError: false,
       messageEs: alreadyDeliveredOrder
-        ? `⚠️ La orden #${hit.ticketNumber}${custSuffix} del ${businessDate} en ${storeNameEs} YA FUE ENTREGADA y salió de la tienda (${hit.channel}${statusSuffix}). Informa esto al cliente DE INMEDIATO y NO le pidas condimentos ni modificaciones para esta orden.`
-        : `La orden #${hit.ticketNumber}${custSuffix} del ${businessDate} en ${storeNameEs} SÍ existe en nuestro sistema (${hit.channel}${statusSuffix}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirma con claridad este dato real y pide únicamente lo que falte (nombre y confirmar su Caller ID o teléfono alterno si aplica) para el gerente.`,
+        ? `⚠️ La orden #${hit.ticketNumber}${custSuffix} de ${relDateEs} en ${storeNameEs} YA FUE ENTREGADA y salió de la tienda (${hit.channel}${statusSuffix}). Informa esto al cliente DE INMEDIATO y NO le pidas condimentos ni modificaciones para esta orden.`
+        : `La orden #${hit.ticketNumber}${custSuffix} de ${relDateEs} en ${storeNameEs} SÍ existe en nuestro sistema (${hit.channel}${statusSuffix}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirma con claridad este dato real usando ${relDateEs} (JAMÁS digas "ayer" si es de HOY${hit.statusText ? "" : ' y NO inventes estatus como "lista para recoger" si no se incluye arriba'}) y pide únicamente lo que falte (nombre y confirmar su Caller ID o teléfono alterno si aplica) para el gerente.`,
       messageEn: alreadyDeliveredOrder
-        ? `⚠️ Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} on ${businessDate} at ${storeNameEn} WAS ALREADY DELIVERED and has left the store (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}). Tell the caller immediately that it already left and DO NOT ask for condiments or modifications.`
-        : `Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} on ${businessDate} at ${storeNameEn} WAS FOUND in our system (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirm these real details clearly and ask only for any missing info.`
+        ? `⚠️ Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} from ${relDateEn} at ${storeNameEn} WAS ALREADY DELIVERED and has left the store (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}). Tell the caller immediately that it already left and DO NOT ask for condiments or modifications.`
+        : `Order #${hit.ticketNumber}${hit.customerName ? ` under ${hit.customerName}` : ""} from ${relDateEn} at ${storeNameEn} WAS FOUND in our system (${hit.channel}${hit.statusText ? ` — Status: ${hit.statusText}` : ""}${hit.itemsSummary ? `: ${hit.itemsSummary}` : ""}). Confirm these real details clearly using ${relDateEn} (NEVER mislabel a TODAY order as yesterday${hit.statusText ? "" : ' and DO NOT invent a status like "ready for pickup" when none is provided'}!) and ask only for any missing info.`
     }
   }
 
@@ -4419,17 +4694,36 @@ async function validateBridgeOrderTicket(params: {
       messageEn: `Because ${storeNameEn} has not opened yet today (${businessDate}), scheduled orders are not yet synced into the active live queue (**DO NOT tell the caller the order does not exist**). Warmly clarify today's opening time and offer to log a priority alert for the manager ('create_manager_callback') or adjust their pickup time once open.`
     }
   }
+  if (isNameOnlyLookup) {
+    return {
+      ok: true,
+      found: false,
+      nameOnlyLookup: true,
+      ticketNumber: "",
+      businessDate,
+      relativeDateEs: relDateEs,
+      relativeDateEn: relDateEn,
+      storeName: storeNameEs,
+      storeNameEn,
+      observedRange: range,
+      toastNetworkError: false,
+      messageEs: `No apareció una orden activa a nombre de "${cleanCust}" de ${relDateEs} en ${storeNameEs}. Pídele amablemente el código de 4 caracteres de su app (DoorDash/Uber Eats/Grubhub) o el número de ticket de su recibo, o confirma su teléfono para enviar una alerta prioritaria al gerente en turno.`,
+      messageEn: `No active order was found under "${cleanCust}" from ${relDateEn} at ${storeNameEn}. Kindly ask for the 4-character order code from their app (DoorDash/Uber Eats/Grubhub) or receipt ticket number, or confirm their phone number to send a priority alert to the manager on duty.`
+    }
+  }
   return {
     ok: true,
     found: false,
     ticketNumber: parsed.ticketNumber || cleanCust,
     businessDate,
+    relativeDateEs: relDateEs,
+    relativeDateEn: relDateEn,
     storeName: storeNameEs,
     storeNameEn,
     observedRange: range,
     toastNetworkError: false,
-    messageEs: `El ticket #${parsed.ticketNumber || cleanCust} NO existe ni aparece registrado en ${businessDate} en ${storeNameEs}${rangeHintEs}. Informa con amabilidad y claridad al cliente que ese número de ticket no aparece en nuestro sistema para esa fecha/sucursal, y pídele verificar el número impreso en la parte superior de su recibo, confirmar en qué sucursal o fecha compró, o indicar si pidió por Uber Eats/DoorDash.`,
-    messageEn: `Ticket #${parsed.ticketNumber || cleanCust} DOES NOT exist and is not registered on ${businessDate} at ${storeNameEn}${rangeHintEn}. Kindly and clearly let the caller know that this ticket number does not appear in our system for that date and location, and ask them to double-check the number printed at the top of their receipt, confirm which location or date they ordered from, or let you know if they ordered through Uber Eats or DoorDash.`
+    messageEs: `El ticket #${parsed.ticketNumber || cleanCust} NO existe ni aparece registrado en ${relDateEs} en ${storeNameEs}${rangeHintEs}. Informa con amabilidad y claridad al cliente que ese número de ticket no aparece en nuestro sistema para esa fecha/sucursal, y pídele verificar el número impreso en la parte superior de su recibo, confirmar en qué sucursal o fecha compró, o indicar si pidió por Uber Eats/DoorDash.`,
+    messageEn: `Ticket #${parsed.ticketNumber || cleanCust} DOES NOT exist and is not registered for ${relDateEn} at ${storeNameEn}${rangeHintEn}. Kindly and clearly let the caller know that this ticket number does not appear in our system for that date and location, and ask them to double-check the number printed at the top of their receipt, confirm which location or date they ordered from, or let you know if they ordered through Uber Eats or DoorDash.`
   }
 }
 
@@ -4889,8 +5183,23 @@ async function executeLiveTool(params: {
         breakfastAvailableUntil: "2:00 PM",
         isBreakfastOpenNow: pt.isBreakfastOpen && schedEval.isOpenNow,
         isOpenNow: schedEval.isOpenNow,
+        isSpilloverActive: Boolean((schedEval as any).isSpilloverActive),
+        currentPacificTime12h: fmt12h(`${pt.hour}:${pt.minute}`),
+        currentPacificDateTimeEs: `${formatBridgeHumanDate(pt.dateStr, "es")}, ${fmt12h(`${pt.hour}:${pt.minute}`)} PT`,
+        currentPacificDateTimeEn: `${formatBridgeHumanDate(pt.dateStr, "en")}, ${fmt12h(`${pt.hour}:${pt.minute}`)} PT`,
+        currentWeekdayEs: BRIDGE_DAY_NAMES_ES[pt.dayOfWeek],
+        currentWeekdayEn: BRIDGE_DAY_NAMES_EN[pt.dayOfWeek],
+        businessDate: pt.businessDate,
         todayDate: pt.dateStr,
+        yesterdayDate: pt.yesterdayDateStr,
+        yesterdayWeekdayEs: BRIDGE_DAY_NAMES_ES[pt.yesterdayDayOfWeek],
+        yesterdayWeekdayEn: BRIDGE_DAY_NAMES_EN[pt.yesterdayDayOfWeek],
         tomorrowDate: next7Days[1]?.dateStr || null,
+        tomorrowWeekdayEs: next7Days[1]?.dayEs || null,
+        tomorrowWeekdayEn: next7Days[1]?.dayEn || null,
+        activeClosingTonightEs: buildBridgeActiveClosingLabel(store, schedEval, next7Days).es,
+        activeClosingTonightEn: buildBridgeActiveClosingLabel(store, schedEval, next7Days).en,
+        utcAntiDriftRule: `IGNORE UTC. In California right now it is ${BRIDGE_DAY_NAMES_EN[pt.dayOfWeek]} ${pt.dateStr} ${fmt12h(`${pt.hour}:${pt.minute}`)} PT. Quote activeClosingTonight for tonight's closing time.`,
         statusEs: schedEval.statusEs,
         statusEn: schedEval.statusEn,
         todaySchedule: next7Days[0] || null,
@@ -4953,28 +5262,54 @@ async function executeLiveTool(params: {
       !/\bfrijol(?:es)?\b|\bbeans?\b/.test(qNorm) &&
       /\b(?:cafe|cafecito|coffee|olla|hoya)\b/.test(qNorm)
     const asksHalfBurrito = /\bburritos?\b/.test(qNorm) && /\b(?:mitad|half|50|dos\s+carnes|two\s+meats|campechano)\b/.test(qNorm)
-    const tokens = qNorm
-      .split(/\s+/)
-      .filter((w) => w.length >= 3 && !(asksCoffeeOrOlla && w === "olla"))
-    const scored = menuItems
+    const tokens = qNorm.split(/\s+/).filter((w) => w.length >= 2)
+    const asksBulkMeatOrCatering = /\b(?:lb|lbs|libra|libras|pound|pounds|peso|carne\s+sola|solo\s+carne|meat\s+only|half\s+tray|full\s+tray|charola|media\s+charola|docena|dozen|tortillas|full\s+flan|full\s+cheesecake|guacamole\s+1|salsa\s+20|96\s*oz|champurrado)\b/.test(qNorm)
+    const cateringScored = BRIDGE_INSTORE_CATERING_ITEMS
+      .map((c) => {
+        const hay = normalizeSearch(`${c.name} ${c.category} ${c.keywords} ${c.description}`)
+        let score = qNorm && hay.includes(qNorm) ? 14 : 0
+        for (const tk of tokens) if (hay.includes(tk)) score += 4
+        if (asksCoffeeOrOlla && /cafe\s+de\s+olla/i.test(normalizeSearch(c.name))) {
+          score += 32
+        }
+        if (asksBulkMeatOrCatering && /\b(?:lb\s+meat|tray|guacamole|salsa|tortillas|flan|cheesecake|champurrado)\b/i.test(c.name)) {
+          score += /\b(?:meat|carne|lb|libra|pound|peso|sola)\b/.test(qNorm) && /lb\s+meat/i.test(c.name) ? 20 : 2
+        }
+        return {
+          m: { name: c.name, category_name: c.category, price: c.price, description: c.description },
+          score
+        }
+      })
+      .filter((x) => x.score > 0)
+
+    const menuScored = menuItems
       .map((m) => {
         const isCoffeeSku = normalizeSearch(m.name) === "coffee"
         const hay = normalizeSearch(`${m.name} ${m.category_name} ${m.description || ""}`)
         let score = qNorm && hay.includes(qNorm) ? 10 : 0
         for (const tk of tokens) if (hay.includes(tk)) score += 3
-        if (asksCoffeeOrOlla && isCoffeeSku) score += 30
+        if (asksCoffeeOrOlla && isCoffeeSku) score += 24
         return { m, score }
       })
       .filter((x) => x.score > 0)
+
+    const seenNames = new Set<string>()
+    const scored = [...cateringScored, ...menuScored]
       .sort((a, b) => b.score - a.score)
+      .filter(({ m }) => {
+        const k = normalizeSearch(m.name)
+        if (seenNames.has(k)) return false
+        seenNames.add(k)
+        return true
+      })
       .slice(0, 12)
       .map(({ m }) => ({
-        name: m.name === "Coffee" ? "Coffee (Café de Olla / Café Regular 16 oz)" : m.name,
+        name: m.name === "Coffee" ? "Coffee (Café Regular 16 oz)" : m.name,
         category: m.category_name,
         priceUsd: `$${Number(m.price).toFixed(2)} USD`,
         description:
           m.name === "Coffee"
-            ? "16 oz hot cup — serves BOTH traditional spiced Café de Olla AND Café Regular all day at the same price."
+            ? "16 oz hot Regular Coffee ($2.59 USD, all day). Note: Traditional spiced Café de Olla is $3.79 (16 oz) or $25.39 (96 oz Box with 6x 16 oz cups)."
             : m.description || ""
       }))
 
@@ -5219,8 +5554,13 @@ async function executeLiveTool(params: {
         fabricatedTenthDigit = true
       }
     }
+    const argTooManyDigits =
+      Boolean(rawPhone) &&
+      rawPhone.toUpperCase() !== "CALLER_ID" &&
+      (rawPhoneDigits.length > 11 || (rawPhoneDigits.length === 11 && !rawPhoneDigits.startsWith("1")))
     const userAttemptedIncompleteAlternatePhone =
       fabricatedTenthDigit ||
+      argTooManyDigits ||
       (Boolean(rawPhone) &&
         rawPhone.toUpperCase() !== "CALLER_ID" &&
         !validArgE164 &&
@@ -5243,7 +5583,7 @@ async function executeLiveTool(params: {
           missingCallerPhone: true,
           incompleteAlternatePhone: userAttemptedIncompleteAlternatePhone,
           message: userAttemptedIncompleteAlternatePhone
-            ? `El número alterno dictado ("${rawPhone}") está incompleto (${rawPhoneDigits.length} dígitos en vez de 10). Pídele amablemente que repita los 10 dígitos completos con código de área antes de confirmar el recado.`
+            ? `El número alterno dictado ("${rawPhone}") es inválido (${rawPhoneDigits.length} dígitos en vez de 10). Pídele amablemente que repita los 10 dígitos exactos con código de área antes de confirmar el recado.`
             : last4Hint
               ? `Confirma si podemos llamarle a este mismo número terminado en ${last4Hint} (enviando caller_phone='CALLER_ID') o pídele el número alterno completo de 10 dígitos.`
               : "Pídele amablemente su número telefónico real de 10 dígitos con código de área antes de guardar el recado."
@@ -5257,7 +5597,7 @@ async function executeLiveTool(params: {
     if (
       !callerName ||
       callerName.length < 2 ||
-      /^(cliente|customer|caller|unknown|persona|usuario|n\/a|na|none|anonymous|anonimo|desconocido|not provided|driver)$/i.test(
+      /^(cliente|customer|valued\s+customer|loyal\s+customer|guest|client|caller(?:\s+\d+)?|unknown|persona|usuario|n\/a|na|none|anonymous|anonimo|desconocido|not\s+provided|driver)$/i.test(
         normalizeSearch(callerName)
       )
     ) {
@@ -5302,7 +5642,20 @@ async function executeLiveTool(params: {
 
     const validUrgencies = new Set(["normal", "medium", "high", "urgent", "critical"])
     const rawUrgency = String(toolArgs?.urgency || "high").trim().toLowerCase()
-    const urgency = category === "condiments_note" ? "normal" : validUrgencies.has(rawUrgency) ? rawUrgency : "high"
+    const isPureCompliment =
+      category === "other" &&
+      /\b(?:felicit|agradec|compliment|appreciation|praise|love\s+tacos\s+gavilan|grateful|happy\s+with\s+the\s+team)\b/i.test(
+        normalizeSearch(String(toolArgs?.reason_summary || ""))
+      ) &&
+      !/\b(?:queja|reclamo|falt|mal|complaint|missing|wrong|refund|cobro|lost|perdi)\b/i.test(
+        normalizeSearch(String(toolArgs?.reason_summary || ""))
+      )
+    const urgency =
+      category === "condiments_note" || isPureCompliment
+        ? "normal"
+        : validUrgencies.has(rawUrgency)
+          ? rawUrgency
+          : "high"
 
     const fullUserContext = allUserText || recentUserText
     const rawTicketArg = String(toolArgs?.ticket_or_order_number || "").trim()
@@ -5423,10 +5776,11 @@ async function executeLiveTool(params: {
     const destSchedEval =
       Number(destStore.id) === Number(store.id) ? schedEval : evaluateStoreSchedule(destStore, specialHours, pt)
 
+    const cleanOrderDateForTicket = /^sin\s*ticket$/i.test(rawOrderDate) ? "" : rawOrderDate
     const ticketFormatted =
-      rawTicket && rawOrderDate && !normalizeSearch(rawTicket).includes(normalizeSearch(rawOrderDate))
-        ? `${rawTicket} (${rawOrderDate})`
-        : rawTicket || (rawOrderDate ? `SIN TICKET (${rawOrderDate})` : null)
+      rawTicket && cleanOrderDateForTicket && !normalizeSearch(rawTicket).includes(normalizeSearch(cleanOrderDateForTicket))
+        ? `${rawTicket} (${cleanOrderDateForTicket})`
+        : rawTicket || (cleanOrderDateForTicket ? `SIN TICKET (${cleanOrderDateForTicket})` : null)
 
     const baseReason = normalizeCallbackReasonToSpanish(String(toolArgs?.reason_summary || "Solicita hablar con el gerente en turno."))
     const taggedReason =
@@ -5595,7 +5949,8 @@ async function executeLiveTool(params: {
       resolved_by_ai: wasAutoResolved,
       primary_intent: category
     }
-    if (!callHasExistingName) {
+    void callHasExistingName
+    if (callerName && !isJunkCnamName(callerName)) {
       callPatch.caller_name = callerName
       callPatch.caller_name_source = "spoken"
     }
@@ -5754,6 +6109,8 @@ function handleTwilioWebSocket(req: Request): Response {
   let suppressNoiseReplyTurn = false
   let suppressForeignOutputTurn = false
   let foreignOutputRecoveryCount = 0
+  let callbackToolCalledInTurn = false
+  let falsePromiseRecoverySentCount = 0
   let bridgeData: Awaited<ReturnType<typeof buildBridgeSystemPromptAndData>> | null = null
   let secretsCache: BridgeSecrets | null = null
 
@@ -5777,7 +6134,7 @@ function handleTwilioWebSocket(req: Request): Response {
       const normRobocallCheck = normalizeSearch(clean)
       if (
         !isSpamRobocallCall &&
-        /\b(?:personal\s+loan|underwriting|prepayment\s+penalties|file\s+has\s+completed\s+review|resolution\s+specialist|press\s+(?:two|2)\s+to\s+be\s+connected|debt\s+relief|merchant\s+cash\s+advance|auto\s+warranty|extended\s+warranty|reduce\s+the\s+interest|accruing\s+on\s+your\s+balance|business\s+funding\s+department|approved\s+for\s+a\s+(?:personal|business)\s+loan)\b/i.test(
+        /\b(?:personal\s+loan|underwriting|prepayment\s+penalties|file\s+has\s+completed\s+review|resolution\s+specialist|press\s+(?:two|2)\s+to\s+be\s+connected|debt\s+relief|merchant\s+cash\s+advance|auto\s+warranty|extended\s+warranty|reduce\s+the\s+interest|accruing\s+on\s+your\s+balance|business\s+funding\s+department|approved\s+for\s+a\s+(?:personal|business)\s+loan|suck\s+my\s+dick|lick\s+my\s+(?:balls|pussy|dick)|chupame\s+la\s+verga|verga\s+en\s+la\s+boca|masturbat)\b/i.test(
           normRobocallCheck
         )
       ) {
@@ -5863,7 +6220,7 @@ function handleTwilioWebSocket(req: Request): Response {
   }
 
   const flushOpenAssistantTurn = () => {
-    const clean = openAssistantText.replace(/\s+/g, " ").trim()
+    const clean = sanitizeBridgeAssistantTranscriptText(openAssistantText)
     if (clean) {
       transcript.push({ role: "assistant", text: clean, timestamp: openAssistantStartedAtIso || new Date().toISOString() })
     }
@@ -6024,16 +6381,24 @@ function handleTwilioWebSocket(req: Request): Response {
     )
     // v25: Métrica honesta de AI_Resolved — no marcar como resuelta si fue spam/robocall, si el cliente colgó sin respuesta
     // post-saludo, o si abandonó en medio de una toma de datos para recado/gerente/orden.
-    const abandonedDuringIntake =
-      postGreetingAssistantTurns.length > 0 &&
+    const lastAssistantRawText = String(postGreetingAssistantTurns[postGreetingAssistantTurns.length - 1]?.text || "")
+    const unfulfilledCallbackPromise =
+      !effectiveCb &&
       !latestDeliveryNoteSummary &&
-      /\b(?:me\s+compartes\s+tu\s+nombre|may\s+i\s+have\s+your\s+name|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing|topic\s+or\s+reason|reason\s+for\s+your\s+call|motivo\s+de\s+tu\s+llamada|details\s+of\s+the\s+issue)\b/.test(
+      /(?:(?:ya\s+)?(?:envie|mande|registre|registrare|deje|dejare|cree|notifique)\s+(?:la\s+|una\s+|tu\s+|su\s+)?(?:alerta(?:\s+prioritaria)?|recado|informacion|solicitud)|(?:i\s+have|ive)\s+(?:registered|logged|sent|submitted|created)\s+(?:your\s+)?(?:information|info|priority\s+alert|alert|callback|request)|manager\s+on\s+duty\s+(?:has\s+received|will\s+receive)\s+(?:the\s+|your\s+)?priority\s+alert)/i.test(
         lastAssistantReplyNorm
-      ) &&
-      !shouldAllowEndCall(
-        safeUserTurns[safeUserTurns.length - 1]?.text || "",
-        postGreetingAssistantTurns[postGreetingAssistantTurns.length - 1]?.text || ""
       )
+    const abandonedDuringIntake =
+      unfulfilledCallbackPromise ||
+      (postGreetingAssistantTurns.length > 0 &&
+        !latestDeliveryNoteSummary &&
+        /\b(?:me\s+compartes\s+tu\s+nombre|por\s+favor\s+comparteme|may\s+i\s+have\s+your\s+name|could\s+you\s+please\s+share|podrias\s+repetir|no\s+alcanzo\s+a\s+entender|en\s+que\s+te\s+puedo\s+apoyar|specific\s+topic|what\s+topic|best\s+(?:one|number)\s+to\s+reach|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing|topic\s+or\s+reason|reason\s+for\s+your\s+call|motivo\s+de\s+tu\s+llamada|details\s+of\s+the\s+issue)\b/.test(
+          lastAssistantReplyNorm
+        ) &&
+        !shouldAllowEndCall(
+          safeUserTurns[safeUserTurns.length - 1]?.text || "",
+          lastAssistantRawText
+        ))
     const isSpamOutcome =
       isSpamRobocallCall ||
       String(existing?.primary_intent || latestIntent || "").toLowerCase() === "spam"
@@ -6068,10 +6433,10 @@ function handleTwilioWebSocket(req: Request): Response {
       patch.primary_intent = "spam"
     }
     const existingNameIsJunk = isJunkCnamName(existing?.caller_name)
-    if (latestCallbackCallerName && (!existing?.caller_name || existingNameIsJunk)) {
+    if (latestCallbackCallerName && !isJunkCnamName(latestCallbackCallerName)) {
       patch.caller_name = latestCallbackCallerName
       patch.caller_name_source = "spoken"
-    } else if (!existing?.caller_name && callerName) {
+    } else if ((!existing?.caller_name || existingNameIsJunk) && callerName && !isJunkCnamName(callerName)) {
       patch.caller_name = callerName
       patch.caller_name_source = callerNameSource || "twilio_cnam"
     }
@@ -6281,7 +6646,9 @@ function handleTwilioWebSocket(req: Request): Response {
             const sanitizedOutChunk = outChunk
               .replace(/<\/?speech[^>]*>/gi, "")
               .replace(/\{\s*pause\s*\}/gi, " ")
-              .replace(/<[^>]{1,40}>/g, "")
+              .replace(/<\/?\s*(?:function|call|tool_call|tool_code|invoke)(?:\s*:\s*[a-z0-9_]+)?\s*\{[^}]*\}>?/gi, " ")
+              .replace(/<\/?\s*(?:function|call|tool_call|tool_code|invoke)(?:\s*:\s*[a-z0-9_]+)?\s*\{[^}\n.]*\.?/gi, " ")
+              .replace(/<[^>]{1,60}>/g, "")
             openAssistantText += sanitizedOutChunk
           }
         }
@@ -6352,9 +6719,42 @@ function handleTwilioWebSocket(req: Request): Response {
           const tail = outResampler.flush()
           if (tail.length > 0) sendMulawToTwilio(tail)
 
-          const lastSpoken = openAssistantText.trim()
+          const lastSpoken = sanitizeBridgeAssistantTranscriptText(openAssistantText)
           flushOpenUserTurn()
           flushOpenAssistantTurn()
+
+          // v26 Guardia en vivo contra promesas falsas sin ejecución de create_manager_callback (c5888eba / c044de61)
+          const spokeUnbackedCallbackPromise =
+            !hadCallback &&
+            !callbackToolCalledInTurn &&
+            !latestDeliveryNoteSummary &&
+            falsePromiseRecoverySentCount < 1 &&
+            /(?:(?:ya\s+)?(?:envi[eé]|mand[eé]|registr[eé]|registrar[eé]|dej[eé]|dejar[eé]|cre[eé]|notifiq[uú]e)\s+(?:la\s+|una\s+|tu\s+|su\s+)?(?:alerta(?:\s+prioritaria)?|recado|informaci[oó]n|solicitud)|(?:i(?:'ve|\s+have)?\s+(?:registered|logged|sent|submitted|created)\s+(?:your\s+)?(?:information|info|priority\s+alert|alert|callback|request)|manager\s+on\s+duty\s+(?:has\s+received|will\s+receive)\s+(?:the\s+|your\s+)?priority\s+alert))/i.test(
+              lastSpoken
+            )
+          callbackToolCalledInTurn = false
+          if (spokeUnbackedCallbackPromise && gws.readyState === WebSocket.OPEN) {
+            falsePromiseRecoverySentCount++
+            try {
+              gws.send(
+                JSON.stringify({
+                  clientContent: {
+                    turns: [
+                      {
+                        role: "user",
+                        parts: [
+                          {
+                            text: "[SYSTEM GUARD — CALLBACK TOOL NOT EXECUTED YET]: You just told the caller you sent or registered a manager alert, BUT you did NOT execute create_manager_callback! Call create_manager_callback SILENTLY RIGHT NOW with the caller's real spoken name, caller_phone='CALLER_ID' (or their alternate 10-digit phone), and reason_summary in Spanish. If you do not have their real name yet, politely ask for their name right now."
+                          }
+                        ]
+                      }
+                    ],
+                    turnComplete: true
+                  }
+                })
+              )
+            } catch {}
+          }
 
           const markName = `turn_${++turnCounter}`
           if (streamSid && twilioWs.readyState === WebSocket.OPEN) {
@@ -6410,6 +6810,7 @@ function handleTwilioWebSocket(req: Request): Response {
           for (const fc of fCalls) {
             const tName = String(fc?.name || "")
             const tArgs = fc?.args && typeof fc.args === "object" ? fc.args : {}
+            if (tName === "create_manager_callback") callbackToolCalledInTurn = true
             const execRes = await executeBridgeTool({
               toolName: tName,
               toolArgs: tArgs,
@@ -6737,10 +7138,28 @@ function handleTwilioWebSocket(req: Request): Response {
           const dialogTurns = transcript.filter(
             (e) => (e.role === "user" || e.role === "assistant") && String(e.text || "").trim().length > 0
           ).slice(-18)
+          const resumePt = getPacificNow()
+          const resumeNext7 = buildBridgeEffectiveNext7Days(bridgeData.store, bridgeData.specialHours, resumePt)
+          const resumeSched = evaluateStoreSchedule(bridgeData.store, bridgeData.specialHours, resumePt)
+          const resumeActiveClose = buildBridgeActiveClosingLabel(bridgeData.store, resumeSched, resumeNext7)
+          const stateFacts: string[] = [
+            `LIVE CALIFORNIA CLOCK (IGNORE UTC): ${formatBridgeHumanDate(resumePt.dateStr, activeLang)}, ${fmt12h(`${resumePt.hour}:${resumePt.minute}`)} PT | TODAY=${resumePt.dateStr} | BUSINESS_DATE=${resumePt.businessDate} | ACTIVE_STATUS=${activeLang === "en" ? resumeActiveClose.en : resumeActiveClose.es}`
+          ]
+          if (latestCallbackCallerName && !isJunkCnamName(latestCallbackCallerName)) {
+            stateFacts.push(`CONFIRMED CALLER NAME: "${latestCallbackCallerName}" (DO NOT ask for their name again!)`)
+          }
+          if (hadCallback) {
+            stateFacts.push(
+              `MANAGER CALLBACK ALREADY SAVED: id=${latestCallbackId || "active"}, summary="${latestCallbackSummary || "registered"}"${latestCallbackTicket ? `, ticket=${latestCallbackTicket}` : ""} (DO NOT re-ask fields already given; only call create_manager_callback again if the caller adds new details.)`
+            )
+          }
+          if (latestDeliveryNoteSummary) {
+            stateFacts.push(`DELIVERY NOTE ALREADY SENT: "${latestDeliveryNoteSummary}"`)
+          }
           const resumeBanner =
             activeLang === "en"
-              ? "[SEAMLESS AUDIO CHANNEL REFRESH — DO NOT RE-GREET. STAY STRICTLY LOCKED IN ENGLISH. Continue naturally from the conversation below and listen to the caller.]"
-              : "[RECONEXIÓN TRANSPARENTE DE AUDIO — NO VUELVAS A SALUDAR. Mantén el idioma activo y continúa la conversación exactamente donde quedó escuchando al cliente.]"
+              ? `[SEAMLESS AUDIO CHANNEL REFRESH — DO NOT RE-GREET. STAY STRICTLY LOCKED IN ENGLISH. STATE SNAPSHOT: ${stateFacts.join(" | ")}. Continue naturally from the conversation below and listen to the caller.]`
+              : `[RECONEXIÓN TRANSPARENTE DE AUDIO — NO VUELVAS A SALUDAR. Mantén el idioma activo. ESTADO ACTIVO DE LA LLAMADA: ${stateFacts.join(" | ")}. Continúa exactamente donde quedó la conversación escuchando al cliente.]`
           resumedTurnsSeed = [{ role: "user", parts: [{ text: resumeBanner }] }]
           for (const d of dialogTurns) {
             const r: "user" | "model" = d.role === "assistant" ? "model" : "user"
@@ -6759,7 +7178,8 @@ function handleTwilioWebSocket(req: Request): Response {
             responseModalities: ["AUDIO"],
             speechConfig: {
               voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } }
-            }
+            },
+            thinkingConfig: { thinkingLevel: "MINIMAL" }
           },
           realtimeInputConfig: {
             automaticActivityDetection: {
@@ -6790,7 +7210,18 @@ function handleTwilioWebSocket(req: Request): Response {
               return clip
             })
 
-        const connectedGws = await connectGeminiLiveWithHedge(secretsCache.geminiKeys, setupPayload)
+        const connectedGws = await connectGeminiLiveWithHedge(secretsCache.geminiKeys, setupPayload).catch(async (primaryErr) => {
+          console.warn("[phone-live-bridge] gemini-4-live handshake failed, falling back to gemini-3.8-live:", String(primaryErr))
+          const fallbackPayload = {
+            ...setupPayload,
+            model: GEMINI_LIVE_FALLBACK_MODEL,
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: setupPayload.generationConfig.speechConfig
+            }
+          }
+          return await connectGeminiLiveWithHedge(secretsCache.geminiKeys, fallbackPayload)
+        })
         await promptPromise.catch(() => null)
 
         if (closed) {
@@ -6804,11 +7235,15 @@ function handleTwilioWebSocket(req: Request): Response {
         attachGeminiHandlers(connectedGws)
 
         // Sembrar historial previo (en resume=1) o saludo ya dicho (en inicio) para continuidad exacta
+        const initPt = getPacificNow()
+        const initNext7 = buildBridgeEffectiveNext7Days(bridgeData.store, bridgeData.specialHours, initPt)
+        const initActiveClose = buildBridgeActiveClosingLabel(bridgeData.store, bridgeData.schedEval, initNext7)
+        const initConnectBanner = `[TELEPHONE LINE CONNECTED | LIVE CALIFORNIA CLOCK (IGNORE UTC): ${formatBridgeHumanDate(initPt.dateStr, activeLang)}, ${fmt12h(`${initPt.hour}:${initPt.minute}`)} PT | TODAY=${initPt.dateStr} | BUSINESS_DATE=${initPt.businessDate} | ${activeLang === "en" ? initActiveClose.en : initActiveClose.es}]`
         connectedGws.send(
           JSON.stringify({
             clientContent: {
               turns: resumedTurnsSeed || [
-                { role: "user", parts: [{ text: "[TELEPHONE LINE CONNECTED]" }] },
+                { role: "user", parts: [{ text: initConnectBanner }] },
                 { role: "model", parts: [{ text: bridgeData.greetings.fullGreeting }] }
               ],
               turnComplete: false
@@ -7035,8 +7470,8 @@ Deno.serve(async (req: Request) => {
     JSON.stringify({
       ok: true,
       service: "tacos-gavilan-phone-live-bridge",
-      version: "v25",
-      model: "gemini-3.8-live",
+      version: "v28",
+      model: "gemini-4-live",
       voice: "Kore",
       region: "us-west-1"
     }),

@@ -75,6 +75,7 @@ export function HomeShowcaseTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
     currentOrderOnlineUrl,
     currentFiestaPlatterUrl,
     recordOrderHandoff,
+    trackPhoneClick,
   } = ctrl
 
   const allLiveItems = useMemo(() => {
@@ -211,6 +212,7 @@ export function HomeShowcaseTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
           <div className="flex items-center gap-1.5 shrink-0">
             <a
               href={`tel:${currentStore.phone.replace(/[^\d+]/g, '')}`}
+              onClick={() => trackPhoneClick(currentStore.id, 'v2_home_call')}
               className="px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-white/15 text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
               title={currentStore.phone}
             >

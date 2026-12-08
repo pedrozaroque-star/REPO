@@ -5628,7 +5628,7 @@ async function getKoreDrivethruSimulationsTool(args: any, viewerUser?: any): Pro
     out += `• **Sucursales con Drive-Thru (${dtStores.length})**: ${dtStores.map((s: any) => `#${s.id} ${storeMap.get(Number(s.id))}`).join(', ')}\n`;
     out += `• **Simulaciones mostradas**: ${list.length} (Confirmadas: ${confirmedCount} | Canceladas: ${cancelledCount} | Abandonadas: ${abandonedCount} | Intervención Cajera A1: **${cashierCount}** | Analizadas: **${analyzedCount}/${list.length}**)\n`;
     out += `• **Aprendizaje Continuo (\`after()\` post-sesión inmediato + cron 5:25 AM PT)**: Reglas activas = **${activeRules.length}** | Sincronizadas con Llamadas (\`phone_knowledge_base\`) = **${syncedToPhone.length}** | Dudas pendientes = **${pendingDoubts.length}**\n`;
-    out += `• **Modo**: 100% Simulación (Gemini Live \`gemini-3.8-live\`, voz \`Kore\`; no se envía a Toast POS)\n\n`;
+    out += `• **Modo**: 100% Simulación (Gemini Live \`gemini-4-live\`, voz \`Kore\`; no se envía a Toast POS)\n\n`;
 
     if (pendingDoubts.length > 0) {
       out += `### ❓ Dudas Pendientes de Definir Criterio (${pendingDoubts.length}):\n`;

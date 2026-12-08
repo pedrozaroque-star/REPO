@@ -75,6 +75,8 @@ export function StoresTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
     buildBranchOrderUrl,
     recordOrderHandoff,
     setActiveTab,
+    trackPhoneClick,
+    trackStoreViewClick,
   } = ctrl
 
   const [expandedHoursStoreId, setExpandedHoursStoreId] = useState<number | null>(null)
@@ -194,6 +196,7 @@ export function StoresTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
                   </p>
                   <a
                     href={`tel:${st.phone.replace(/[^\d+]/g, '')}`}
+                    onClick={() => trackPhoneClick(st.id, 'v2_stores_call')}
                     className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFC72C] hover:underline mt-0.5"
                   >
                     <Phone size={10} />
@@ -219,9 +222,12 @@ export function StoresTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
 
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    if (!hoursExpanded) {
+                      trackStoreViewClick(st.id, 'v2_stores_hours')
+                    }
                     setExpandedHoursStoreId(hoursExpanded ? null : st.id)
-                  }
+                  }}
                   className="inline-flex items-center gap-1 text-white/70 hover:text-white font-bold cursor-pointer"
                 >
                   <Clock size={11} />

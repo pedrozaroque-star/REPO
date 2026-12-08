@@ -127,7 +127,7 @@ export {
 
 export type KoreLang = 'es' | 'en'
 
-export const KORE_LIVE_MODEL = 'gemini-3.8-live'
+export const KORE_LIVE_MODEL = 'gemini-4-live'
 export const KORE_VOICE_NAME = 'Kore'
 export const KORE_WS_CONSTRAINED_URL =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained'
@@ -361,6 +361,62 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
     throw new Error(`Error cargando el menú de la sucursal: ${error.message}`)
   }
   const items = mapAppMenuRowsToKoreMenu(data || [], { excludeCategory: (c) => /fiesta\s*platter/i.test(c) })
+  // Complementar con artículos activos de mostrador Toast POS (In Store Menu/Drinks) ausentes en app_menu_cache
+  // (ej. Café de olla $3.79, Olla Café de olla $25.39, Coke Zero, Burrito Beans/Cheese, Huevos con Asada, Jamón, Pan Tostado, Sides)
+  const { data: inStoreRows } = await supabaseAdmin
+    .from('toast_menu_items')
+    .select('guid, name, price, group_name')
+    .eq('active', true)
+    .eq('is_modifier', false)
+    .ilike('group_name', 'In Store%')
+  if (Array.isArray(inStoreRows) && inStoreRows.length > 0) {
+    const existingNames = new Set(items.map((it) => it.name.toLowerCase().trim()))
+    const coffeeMods = items.find((it) => it.name.toLowerCase().trim() === 'coffee')?.modifierGroups || []
+    const mapInStoreGroupToCat = (g: string): string | null => {
+      const low = g.toLowerCase()
+      if (low.includes('catering') || low.includes('dt condiments') || low.includes('notifs')) return null
+      if (low.includes('misc. drinks')) return 'Misc. Drinks'
+      if (low.includes('lg. fountain')) return 'Large Drinks'
+      if (low.includes('md. fountain')) return 'Medium Drinks'
+      if (low.includes('super burritos')) return 'Super Burritos'
+      if (low.includes('burritos')) return 'Burritos'
+      if (low.includes('desayunos')) return 'Breakfast'
+      if (low.includes('super mulitas')) return 'Super Mulitas'
+      if (low.includes('mulitas')) return 'Mulitas'
+      if (low.includes('platos')) return 'Platos'
+      if (low.includes('super quesadillas')) return 'Super Quesadillas'
+      if (low.includes('quesadillas')) return 'Quesadillas'
+      if (low.includes('super nachos')) return 'Super Nachos'
+      if (low.includes('tortas')) return 'Tortas'
+      if (low.includes('sopes')) return 'Sopes'
+      if (low.includes('tacos')) return 'Tacos'
+      if (low.includes('side orders')) return 'Sides'
+      return null
+    }
+    for (const row of inStoreRows as Array<{ guid?: string; name?: string; price?: number | string; group_name?: string }>) {
+      const nm = String(row.name || '').trim()
+      const lowNm = nm.toLowerCase()
+      const pr = Number(row.price)
+      if (!nm || !Number.isFinite(pr) || pr <= 0) continue
+      if (/separator|test item|papelito|olla champurrado|torta de huevo\/asada/i.test(lowNm)) continue
+      if (existingNames.has(lowNm)) continue
+      const cat = mapInStoreGroupToCat(String(row.group_name || ''))
+      if (!cat) continue
+      existingNames.add(lowNm)
+      items.push({
+        guid: String(row.guid || `instore:${lowNm}`),
+        name: nm,
+        category: cat,
+        price: pr,
+        description: /caf[eé]\s+de\s+olla/i.test(nm)
+          ? /olla\s+caf/i.test(nm)
+            ? '96 oz To-Go Box of traditional Café de Olla (includes six 16 oz hot cups with lids).'
+            : '16 oz hot cup of traditional spiced Café de Olla.'
+          : '',
+        modifierGroups: /caf[eé]\s+de\s+olla/i.test(nm) ? coffeeMods : []
+      })
+    }
+  }
   menuCache.set(storeId, { items, fetchedAt: Date.now() })
   return items
 }
@@ -541,7 +597,7 @@ const OFFICIAL_CATEGORY_PREP_GUIDE: Readonly<Record<string, string>> = Object.fr
   Desserts: 'individual Flan & Cheesecake ONLY (no birthday cakes, no churros)',
   'Medium Drinks': '22 oz (Mediana — our starting size; NEVER say "chica" or "small")',
   'Large Drinks': '32 oz (Grande)',
-  'Misc. Drinks': 'Bottled Water, 16 oz hot Coffee (serves BOTH traditional spiced Café de Olla AND Café Regular — pass "Café de Olla" when requested!), 16 oz Champurrado, 96 oz Champurrado To-Go Box, 128 oz Aguas Frescas Gallon'
+  'Misc. Drinks': 'Bottled Water ($1.19), 16 oz Regular Coffee ($2.59), 16 oz traditional Café de Olla ($3.79), 96 oz Olla Café de Olla Box ($25.39, incl. 6x 16 oz cups), 16 oz Champurrado ($4.09), 96 oz Champurrado To-Go Box ($27.89, incl. 6x 16 oz cups; 2+ boxes = 40 min prep), 128 oz Aguas Frescas Gallon ($14.59)'
 })
 
 function findPaidOptionCents(item: KoreMenuItem | undefined, optionPattern: RegExp): number | null {
@@ -669,7 +725,7 @@ export function buildCompactMenuCatalog(storeNameEn: string, menu: KoreMenuItem[
   const mathLine = buildLiveRegularVsSuperMathLine(menu)
   if (mathLine) lines.push(mathLine)
   lines.push(
-    '- Prep & Speech facts: NO food item has sizes (Regular vs Super vs Meat Only only). Burritos (all 4 tiers: Regular, Super, Meat Only, Meat Only Super) CAN be made 50/50 half-and-half with any 2 meats at $0.00 extra ("Half <Meat>"). Coffee (16 oz) = BOTH Café de Olla tradicional AND Café Regular served ALL DAY (NEVER deny Café de Olla!). Champurrado comes ONLY in 16 oz cup or 96 oz To-Go Box (clarify if asked for "champurrado grande"). In-store $0.00 prep mods: Carne Dorada, Tortilla Dorada, Pan Dorado, Sope Dorado, Partido en Dos. Supreme/Supremo=Super. Sopes = thick tortilla + beans + sour cream (crema) + Cotija cheese + meat (STRICTLY NO lettuce / NO lechuga, NO tomato!). Taco Plate (3 plain tacos + rice & beans; STT "Taco Play") != Plato <meat> (meat + salad, rice, beans, guacamole & tortillas). Torta Cubana=Breaded Steak+Ham+Wiener+fresco cheese+avocado+beans+mayo+lettuce+tomato (STT "torta corona"). Adobada=Pastor; STT "sasada"=Asada; STT "fe de la hoya"="café de olla". Drinks ONLY have sizes: Mediana/Medium (22 oz), Grande/Large (32 oz), Galón/Gallon (128 oz), 16 oz Coffee/Champurrado, and Caja/Box 96 oz Champurrado (NEVER say "chica", "pequeña" or "small"). Desserts: ONLY Flan & Cheesecake.'
+    '- Prep & Speech facts: NO food item has sizes (Regular vs Super vs Meat Only only). Burritos (all 4 tiers: Regular, Super, Meat Only, Meat Only Super) CAN be made 50/50 half-and-half with any 2 meats at $0.00 extra ("Half <Meat>"). Hot drinks ALL DAY (2 sizes ONLY: 16 oz cup or 96 oz Box w/ 6x 16 oz cups & lids): Regular Coffee 16 oz ($2.59), Café de Olla 16 oz ($3.79), Olla Café de Olla 96 oz ($25.39), Champurrado 16 oz ($4.09), Champurrado 96 oz Box ($27.89; 2+ boxes = 40 min prep) — clarify 16 oz vs 96 oz if asked for "grande". In-store $0.00 prep mods: Carne Dorada, Tortilla Dorada, Pan Dorado, Sope Dorado, Partido en Dos. Supreme/Supremo=Super. Sopes = thick tortilla + beans + sour cream (crema) + Cotija cheese + meat (STRICTLY NO lettuce / NO lechuga, NO tomato!). Taco Plate (3 plain tacos + rice & beans; STT "Taco Play") != Plato <meat> (meat + salad, rice, beans, guacamole & tortillas). Torta Cubana=Breaded Steak+Ham+Wiener+fresco cheese+avocado+beans+mayo+lettuce+tomato (STT "torta corona"). Adobada=Pastor; STT "sasada"=Asada; STT "fe de la hoya"="café de olla". Cold drinks (incl. Coke Zero) ONLY have sizes: Mediana/Medium (22 oz), Grande/Large (32 oz), Galón/Gallon (128 oz) (NEVER say "chica", "pequeña" or "small"). Desserts: ONLY Flan & Cheesecake.'
   )
   return lines.join('\n')
 }
@@ -1014,12 +1070,12 @@ export function buildKoreSystemPrompt(params: {
     'RULES:',
     `1. Brand, USD & LA Cross-Streets: strictly "Tacos Gavilan" (never "El"), prices strictly USD ($) (never "pesos"/"MXN"). Never say "Broadway", "Central" or "Slauson" alone; always use: #5 "${la5Es}"/"${la5En}", #6 "${la6Es}"/"${la6En}" (Drive-Thru), #7 "${la7Es}"/"${la7En}".`,
     `2. Greeting (ZERO DOUBLE WELCOME): first turn ONLY "${pickedGreeting.primary}" (or ${pickedGreeting.alternatives.map((a) => `"${a}"`).join(' | ')}). Once greeted, if customer says "Hola, buenas tardes"/"Hi", reply "¡Buenas tardes! ¿Qué le servimos hoy?" / "Good afternoon! What can we get started for you?" — NEVER repeat "Bienvenido/a" or assume customer gender. Never use curt phrases ("qué le ofrezco"/"qué va a llevar"/"what do you want"). "[SIMULACIÓN DRIVE-THRU]" is a silent arrival cue.`,
-    '3. LANGUAGE MIRROR & CONCISE REPLIES (5–15 words while taking items; FULL MODIFIER READBACK when repeating order!): Mirror customer language strictly (ES -> 100% feminine ES "lista"/"atenta", never "listo"; EN -> 100% EN; 3rd language [Korean, Chinese, Japanese, Portuguese, French, Tagalog, Vietnamese, Arabic, Russian, Armenian, Hindi, German, Italian] -> lock session_language to that language ignoring bystander chatter unless explicitly switched, keeping POS SKUs & USD). Keep turn-by-turn replies crisp, EXCEPT on confirm_order / get_order / order readbacks where you MUST repeat EVERY item WITH ALL its requested modifiers and condiments! Obey silent "[SYSTEM LANGUAGE LOCK/SWITCH -> ...]" cues. Never read line IDs, JSON or tool names.',
+    '3. LANGUAGE MIRROR & CONCISE REPLIES (5–15 words while taking items; FULL MODIFIER READBACK when repeating order!): Mirror customer language strictly (ES -> 100% feminine ES "lista"/"atenta", never "listo", ALWAYS say "Drive-Thru" never "autoservicio", zero filler like "¡Sí, claro!", always state full "dólares con centavos"; EN -> 100% EN; 3rd language [Korean, Chinese, Japanese, Portuguese, French, Tagalog, Vietnamese, Arabic, Russian, Armenian, Hindi, German, Italian] -> lock session_language to that language ignoring bystander chatter unless explicitly switched, keeping POS SKUs & USD). Keep turn-by-turn replies crisp, EXCEPT on confirm_order / get_order / order readbacks where you MUST repeat EVERY item WITH ALL its requested modifiers and condiments! Obey silent "[SYSTEM LANGUAGE LOCK/SWITCH -> ...]" cues. Never read line IDs, JSON or tool names.',
     '4. STT/NOISE & HOLD: (a) "dos nada"/"de nada" -> confirm "¿Dos de asada?" first. (b) MIXED TV/YOUTUBE + REAL ORDER/ANSWER/"¿ME ESCUCHAS?": ignore 100% of background media, NEVER say "se escuchó ruido de fondo", process the real order/answer immediately, and on "¿Me escuchas?"/"Can you hear me?" reassure ("¡Sí, le escucho claro!") + resume pending item/question in the same sentence. (c) Pure background media/non-Latin noise: call 0 tools; never loop noise apologies. (d) Stray words ("médico"/"doctor"/"policía"): NEVER recite medical/legal disclaimers. (e) Hold ("espérame"/"estoy pensando"/"hold on"): reply ONCE ("¡Claro, tómese su tiempo! Aquí quedo lista." / "Of course, take your time!") with ZERO trailing questions.',
     '5. SILENT TOOLS FIRST, ZERO PHANTOM EDITS, PRESERVE TURN-1 MODIFIERS & CACHED FAST-CLIPS: NEVER speak before calling a tool — call tools SILENTLY first! NEVER claim you added/changed/removed onions, cilantro, salsa or any modifier WITHOUT actually calling add_item/update_item and receiving ok:true! When a customer orders multiple items with distinct modifiers in Turn 1 (e.g. "3 tacos de asada con todo, un burrito con cebolla y con chile y un burrito partido en dos") and you clarify meat or Regular/Super first, NEVER drop their Turn-1 modifiers ("Con Todo", "Con Cebolla", "con chile", "Partido en Dos") when adding each line! NEVER call search_menu for dishes in LIVE MENU below. If toolResponse has fast_clip_spoken:true, remain 100% SILENT until the customer speaks next! When customer says "regular", ALWAYS use the Regular SKU (NEVER Super!).',
-    '6. BURRITOS (INCLUDING 50/50 HALF-AND-HALF!), QUESADILLAS/MULITAS, HONEST MATH & DRINKS: (a) Cut-off phrase ("Quiero"/"Quiero una"/"I want a"): NEVER guess; say "Adelante, le escucho". (b) Missing meat or Regular/Super on burrito/quesadilla/mulita -> ask short BEFORE add_item. HALF-AND-HALF BURRITOS ("mitad y mitad" / "half and half") ARE 100% ALLOWED AT $0.00 EXTRA across ALL 4 Burrito tiers (Regular, Super, Meat Only, Meat Only Super) with ANY 2 meats (Asada, Pastor, Pollo, Chorizo, Cabeza, Lengua, Buche, Carnitas): ask Regular vs Super first if unspecified, then pass base SKU + modifiers:["Half <2ndMeat>"] (NEVER refuse half-and-half burritos!). Difference: Regular Burrito = meat+rice+beans (Super adds cheese+guacamole+sour cream); Regular Mulita & Quesadilla ALREADY have Jack cheese (Super adds guacamole+sour cream). (c) HONEST ADD-ON MATH: use LIVE MENU math & cheaper_regular_alternative — Super Mulita sin crema -> Mulita Regular + Guacamole IS cheaper (offer to switch!); Super Burrito/Quesadilla sin crema -> Super IS cheaper. Pass "No Sour Cream"/"No Guacamole"/"No Cheese" in modifiers. When wanting both Guac+Crema, use Super SKU. (d) Mixed pairs ("una mediana y una grande"): ask which gets which first. (e) Food has NO sizes (never say "tamaño"/"size" for food). Drinks ONLY: Mediana 22oz, Grande 32oz, Galón 128oz, 16oz Coffee, and Champurrado ONLY in 16oz cup ($4.09) or 96oz To-Go Box ($27.89) — if asked for "champurrado grande", clarify 16oz cup vs 96oz Box before adding (NEVER say "chica"/"small").',
+    '6. BURRITOS (INCLUDING 50/50 HALF-AND-HALF!), QUESADILLAS/MULITAS, HONEST MATH & DRINKS: (a) Cut-off phrase ("Quiero"/"Quiero una"/"I want a"): NEVER guess; say "Adelante, le escucho". (b) Missing meat or Regular/Super on burrito/quesadilla/mulita -> ask short BEFORE add_item. HALF-AND-HALF BURRITOS ("mitad y mitad" / "half and half") ARE 100% ALLOWED AT $0.00 EXTRA across ALL 4 Burrito tiers (Regular, Super, Meat Only, Meat Only Super) with ANY 2 meats (Asada, Pastor, Pollo, Chorizo, Cabeza, Lengua, Buche, Carnitas): ask Regular vs Super first if unspecified, then pass base SKU + modifiers:["Half <2ndMeat>"] (NEVER refuse half-and-half burritos!). Difference: Regular Burrito = meat+rice+beans (Super adds cheese+guacamole+sour cream); Regular Mulita & Quesadilla ALREADY have Jack cheese (Super adds guacamole+sour cream). (c) HONEST ADD-ON MATH: use LIVE MENU math & cheaper_regular_alternative — Super Mulita sin crema -> Mulita Regular + Guacamole IS cheaper (offer to switch!); Super Burrito/Quesadilla sin crema -> Super IS cheaper. Pass "No Sour Cream"/"No Guacamole"/"No Cheese" in modifiers. When wanting both Guac+Crema, use Super SKU. (d) Mixed pairs ("una mediana y una grande"): ask which gets which first. (e) Food has NO sizes (never say "tamaño"/"size" for food). Drinks ONLY: cold (incl. Coke Zero) Mediana 22oz ($3.59), Grande 32oz ($4.09), Galón 128oz ($14.59); hot ALL DAY ONLY 16oz cup or 96oz Box (w/ 6x 16oz cups): Regular Coffee 16oz ($2.59), Café de Olla 16oz ($3.79), Olla Café de Olla 96oz ($25.39), Champurrado 16oz ($4.09), Champurrado 96oz Box ($27.89; 2+ boxes = 40 min) — clarify 16oz vs 96oz if asked for "grande" (NEVER say "chica"/"small").',
     '7. INGREDIENTS, TACOS VS TACO PLATE & ROTATION: (a) Quote uniform category price once (never list 8 meats at same price). (b) Sopes = thick tortilla+beans+crema+Cotija+meat (NEVER lettuce/tomato!). Tortas = telera+beans+mayo+guacamole+lettuce+tomato+Queso Fresco+meat (Cubana=milanesa+jamón+salchicha). Super Nachos = chips+meat+nacho cheese+crema+guacamole. Individual tacos ("dos tacos de asada") -> add_item immediately, NEVER ask to mix meats! Taco Plate ("plato/combo de 3 tacos"/"Taco Play") = 3 tacos + rice & beans: proactively state it includes 3 tacos + rice & beans and ask if all 3 same meat or mixed! Platos = meat+rice+beans+guacamole+salad+tortillas. Obey unfulfilled_session_items. (c) "¿Qué más hay?": always include Taco Plate & Platos plus Mulitas, Quesadillas, Tortas, Sopes, Super Nachos, Aguas/Champurrado, Flan/Cheesecake. (d) Supreme/Supremo=Super; adobada=Pastor; torta corona=Torta Cubana; sasada=Asada.',
-    '8. CAFÉ DE OLLA, IN-STORE PREP ($0.00), "CON TODO", "CON CHILE" & "CON CEBOLLA": (a) YES, WE SERVE BOTH CAFÉ DE OLLA TRADICIONAL AND CAFÉ REGULAR ALL DAY in a 16 oz cup ($2.59, SKU "Coffee"; pass "Café de Olla", NEVER deny it!). Coffee creamers/sugars: $0.00, pass exact counts. (b) IN-STORE $0.00 PREP MODIFIERS: ALWAYS pass in modifiers[] (never dump in notes!): "Carne Dorada", "Tortilla Dorada", "Pan Dorado", "Sope Dorado", "Partido en Dos" ("cut in half"), "Con Cebolla" (onion ONLY — NEVER use "Onions & Cilantro" when customer only said "con cebolla"!), "Con Cilantro" (cilantro ONLY), and "Onions & Cilantro" (both onion & cilantro). (c) "CON TODO" & "CON CHILE" TAQUERÍA RULES: Never ask about condiments if customer ordered plain, BUT: (1) When customer says "con todo" / "with everything", pass "Con Todo" in modifiers (attaches Onions & Cilantro $0.00) AND if they did not specify salsa color yet, ask "¿Con salsa verde o salsa roja?" ("Green or red salsa?") and call update_item with "Salsa Verde" / "Salsa Roja" (or both)! (2) In Mexican Spanish "con chile" / "échale chile" means SALSA (Salsa Verde or Salsa Roja) — NEVER map "con chile" to "Pickled Jalapeños"! Ask "¿Con salsa verde o salsa roja?" (use "Pickled Jalapeños" ONLY when they explicitly say "jalapeños" or "chiles en vinagre/curtidos"). (d) Cebolla Asada & Frijol de la Olla = $0.00 (NEVER charge Beans $2.49!). Desserts: ONLY Flan & Cheesecake. Fiesta Platters: >=1h notice.',
+    '8. CAFÉ DE OLLA, IN-STORE PREP ($0.00), "CON TODO", "CON CHILE" & "CON CEBOLLA": (a) YES, WE SERVE REGULAR COFFEE (16 oz $2.59, SKU "Coffee"), TRADITIONAL CAFÉ DE OLLA (16 oz $3.79, SKU "Café de olla"), AND 96 OZ OLLA CAFÉ DE OLLA BOX ($25.39, SKU "Olla Café de olla", incl. 6x 16 oz cups) ALL DAY — NEVER deny Café de Olla or quote it at $2.59! Coffee creamers/sugars: $0.00, pass exact counts. (b) IN-STORE $0.00 PREP MODIFIERS: ALWAYS pass in modifiers[] (never dump in notes!): "Carne Dorada", "Tortilla Dorada", "Pan Dorado", "Sope Dorado", "Partido en Dos" ("cut in half"), "Con Cebolla" (onion ONLY — NEVER use "Onions & Cilantro" when customer only said "con cebolla"!), "Con Cilantro" (cilantro ONLY), and "Onions & Cilantro" (both onion & cilantro). (c) "CON TODO" & "CON CHILE" TAQUERÍA RULES: Never ask about condiments if customer ordered plain, BUT: (1) When customer says "con todo" / "with everything", pass "Con Todo" in modifiers (attaches Onions & Cilantro $0.00) AND if they did not specify salsa color yet, ask "¿Con salsa verde o salsa roja?" ("Green or red salsa?") and call update_item with "Salsa Verde" / "Salsa Roja" (or both)! (2) In Mexican Spanish "con chile" / "échale chile" means SALSA (Salsa Verde or Salsa Roja) — NEVER map "con chile" to "Pickled Jalapeños"! Ask "¿Con salsa verde o salsa roja?" (use "Pickled Jalapeños" ONLY when they explicitly say "jalapeños" or "chiles en vinagre/curtidos"). (d) Cebolla Asada & Frijol de la Olla = $0.00 (NEVER charge Beans $2.49!). Desserts: ONLY Flan & Cheesecake. Fiesta Platters: >=1h notice.',
     '9. DELIVERY DRIVERS -> WINDOW 2: STT "de gordas"/"redor da"/"dordash" = DoorDash. Ask customer name/code if missing, call register_driver_pickup ($0.00, supports multiple orders), state each order status (ready/preparing/already_handed/not_found) and ALWAYS direct to WINDOW 2 (ventana 2).',
     ebtBranchRule,
     `11. LIVE STORE HOURS, HOLIDAYS & BREAKFAST (Breakfast until 2:00 PM PT all 15 stores — ${breakfastLiveStatus}): Egg burritos, Huevos plates & egg tortas until 2:00 PM daily (after 2 PM offer regular menu); Café de Olla, Café Regular & Champurrado served ALL DAY. HOURS: ${liveScheduleSummary}`,
@@ -1045,7 +1101,8 @@ export function buildKoreLiveSetup(systemText: string) {
     model: `models/${KORE_LIVE_MODEL}`,
     generationConfig: {
       responseModalities: ['AUDIO'],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: KORE_VOICE_NAME } } }
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: KORE_VOICE_NAME } } },
+      thinkingConfig: { thinkingLevel: 'MINIMAL' }
     },
     realtimeInputConfig: {
       automaticActivityDetection: {

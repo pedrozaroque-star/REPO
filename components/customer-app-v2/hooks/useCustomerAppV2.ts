@@ -28,10 +28,11 @@
 
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLanguage } from '@/lib/i18n'
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
 import { sortStoresAlphabetically } from '@/lib/store-display'
+import { trackWebAppEvent, trackWebAppOpenOnce } from '../lib/webTelemetry'
 import {
   V2_STORES,
   buildBranchFiestaPlatterUrl,
@@ -70,6 +71,21 @@ const DEMO_PREVIEW_USER: V2UserProfile = {
 }
 
 const DEFAULT_STORE_ID = V2_STORES[0]?.id ?? 6
+
+function mapV2TabToScreen(tab: MainTab): string {
+  switch (tab) {
+    case 'home':
+      return 'home'
+    case 'order':
+      return 'menu'
+    case 'stores':
+      return 'stores'
+    case 'cravings':
+      return 'favorites'
+    case 'account':
+      return 'account'
+  }
+}
 
 export function useCustomerAppV2(props: CustomerAppV2ProProps) {
   const {
@@ -172,6 +188,67 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
   const [v2DeleteModalOpen, setV2DeleteModalOpen] = useState(false)
   const [deletingV2Account, setDeletingV2Account] = useState(false)
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null)
+
+  const favoriteDishIdsRef = useRef<string[]>(favoriteDishIds)
+  favoriteDishIdsRef.current = favoriteDishIds
+  const selectedStoreIdRef = useRef<number>(selectedStoreId)
+  selectedStoreIdRef.current = selectedStoreId
+  const lastTrackedScreenRef = useRef<string | null>(null)
+  const lastTrackedAuthSheetRef = useRef<V2AuthSheet>(null)
+
+  // Emit cold app_open once per web session
+  useEffect(() => {
+    const initialScreen = stage === 'main' ? mapV2TabToScreen(activeTab) : stage
+    trackWebAppOpenOnce({
+      language: lang,
+      store_id: selectedStoreIdRef.current,
+      screen: initialScreen,
+      source: isDemoPreview ? 'v2_demo_preview' : 'v2_web_app',
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Track screen_view when stage or activeTab changes
+  useEffect(() => {
+    const screenName =
+      stage === 'main'
+        ? mapV2TabToScreen(activeTab)
+        : stage === 'hello'
+          ? 'welcome'
+          : 'stories'
+    if (lastTrackedScreenRef.current === screenName) return
+    lastTrackedScreenRef.current = screenName
+    trackWebAppEvent({
+      event: 'screen_view',
+      language: lang,
+      store_id: selectedStoreIdRef.current,
+      screen: screenName,
+      source: isDemoPreview ? 'v2_demo_tab' : 'v2_web_tab',
+    })
+  }, [activeTab, isDemoPreview, lang, stage])
+
+  // Track login screen view & support sheet opens
+  useEffect(() => {
+    if (authSheet === lastTrackedAuthSheetRef.current) return
+    lastTrackedAuthSheetRef.current = authSheet
+    if (authSheet === 'sms-otp') {
+      trackWebAppEvent({
+        event: 'screen_view',
+        language: lang,
+        store_id: selectedStoreIdRef.current,
+        screen: 'login',
+        source: 'v2_auth_modal',
+      })
+    } else if (authSheet === 'contact-support') {
+      trackWebAppEvent({
+        event: 'support_click',
+        language: lang,
+        store_id: selectedStoreIdRef.current,
+        screen: stage === 'main' ? mapV2TabToScreen(activeTab) : stage,
+        source: 'v2_contact_support_modal',
+      })
+    }
+  }, [activeTab, authSheet, lang, stage])
 
   // Sync external Tester Drawer props cleanly without touching real session or localStorage
   useEffect(() => {
@@ -474,9 +551,19 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
     }, 4500)
   }, [])
 
-  const selectStoreSafely = useCallback((nextStoreId: number) => {
-    setSelectedStoreId(nextStoreId)
-  }, [])
+  const selectStoreSafely = useCallback(
+    (nextStoreId: number) => {
+      setSelectedStoreId(nextStoreId)
+      trackWebAppEvent({
+        event: 'store_view',
+        language: lang,
+        store_id: nextStoreId,
+        screen: stage === 'main' ? mapV2TabToScreen(activeTab) : stage,
+        source: 'v2_store_select',
+      })
+    },
+    [activeTab, lang, stage]
+  )
 
   const recordOrderHandoff = useCallback(
     (
@@ -516,6 +603,17 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
         return
       }
 
+      const isFiestaPlatter =
+        provider === 'toast_online' || targetUrl.includes('order.toasttab.com')
+      trackWebAppEvent({
+        event: isFiestaPlatter ? 'fiesta_platter_click' : 'order_click',
+        language: lang,
+        store_id: targetStore.id,
+        channel: isFiestaPlatter ? 'toast_fiesta_platter' : 'order_online',
+        screen: mapV2TabToScreen(activeTab),
+        source: isFiestaPlatter ? 'v2_web_fiesta' : 'v2_web_order',
+      })
+
       const entry: OrderSessionRecord = {
         id: `${targetStore.id}-${Date.now()}`,
         storeId: targetStore.id,
@@ -550,10 +648,12 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
       })
     },
     [
+      activeTab,
       buildBranchOrderUrl,
       currentStore,
       fulfillmentMode,
       isDemoPreview,
+      lang,
       selectStoreSafely,
       selectedStoreId,
       showTransientWrapperWarning,
@@ -564,6 +664,14 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
   const toggleFavoriteDish = useCallback(
     (dishId: string, e?: React.MouseEvent) => {
       if (e) e.stopPropagation()
+      const existed = favoriteDishIdsRef.current.includes(dishId)
+      trackWebAppEvent({
+        event: existed ? 'favorite_remove' : 'favorite_add',
+        language: lang,
+        store_id: currentStore.id,
+        screen: stage === 'main' ? mapV2TabToScreen(activeTab) : stage,
+        source: 'v2_web_favorite',
+      })
       setFavoriteDishIds((prev) => {
         const next = prev.includes(dishId)
           ? prev.filter((id) => id !== dishId)
@@ -590,7 +698,7 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
         return next
       })
     },
-    [currentStore.id, isDemoPreview, v2AccessToken]
+    [activeTab, currentStore.id, isDemoPreview, lang, stage, v2AccessToken]
   )
 
   const saveLiveItemToServerFavorites = useCallback(
@@ -624,6 +732,13 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
           throw new Error(data.error || t('mobile_legal.v2_fav_sync_error'))
         }
         setServerFavorites((prev) => [data.favorite, ...prev])
+        trackWebAppEvent({
+          event: 'favorite_add',
+          language: lang,
+          store_id: currentStore.id,
+          screen: mapV2TabToScreen(activeTab),
+          source: 'v2_server_favorite',
+        })
         showTransientWrapperNotice(`${item.name} — ${t('mobile_legal.v2_customizer_saved_fav')}`)
       } catch (err) {
         setFavoritesError(err instanceof Error ? err.message : t('mobile_legal.v2_fav_sync_error'))
@@ -631,7 +746,7 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
         setFavoritesSyncing(false)
       }
     },
-    [currentStore.id, isDemoPreview, showTransientWrapperNotice, t, v2AccessToken]
+    [activeTab, currentStore.id, isDemoPreview, lang, showTransientWrapperNotice, t, v2AccessToken]
   )
 
   const deleteServerFavorite = useCallback(
@@ -649,13 +764,20 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
           throw new Error(data.error || t('mobile_legal.v2_fav_sync_error'))
         }
         setServerFavorites((prev) => prev.filter((f) => f.id !== favoriteId))
+        trackWebAppEvent({
+          event: 'favorite_remove',
+          language: lang,
+          store_id: currentStore.id,
+          screen: mapV2TabToScreen(activeTab),
+          source: 'v2_server_favorite',
+        })
       } catch (err) {
         setFavoritesError(err instanceof Error ? err.message : t('mobile_legal.v2_fav_sync_error'))
       } finally {
         setFavoritesSyncing(false)
       }
     },
-    [isDemoPreview, t, v2AccessToken]
+    [activeTab, currentStore.id, isDemoPreview, lang, t, v2AccessToken]
   )
 
   const handleClearRecentOrderSessions = useCallback(() => {
@@ -830,6 +952,13 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
         setAuthError(null)
         setStage('main')
         setActiveTab('home')
+        trackWebAppEvent({
+          event: data?.isNewUser ? 'signup_success' : 'login_success',
+          language: lang,
+          store_id: selectedStoreIdRef.current,
+          screen: 'login',
+          source: authMethod === 'email' ? 'v2_web_email_otp' : 'v2_web_sms_otp',
+        })
         showTransientWrapperNotice(t('mobile_legal.v2_auth_signed_in_toast'))
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : t('mobile_legal.v2_auth_verify_failed'))
@@ -1020,8 +1149,68 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
   )
 
   const toggleLang = useCallback(() => {
-    setLanguage(lang === 'en' ? 'es' : 'en')
-  }, [lang, setLanguage])
+    const nextLang: 'es' | 'en' = lang === 'en' ? 'es' : 'en'
+    setLanguage(nextLang)
+    trackWebAppEvent({
+      event: 'language_change',
+      language: nextLang,
+      store_id: selectedStoreIdRef.current,
+      screen: stage === 'main' ? mapV2TabToScreen(activeTab) : stage,
+      source: 'v2_web_lang_toggle',
+    })
+  }, [activeTab, lang, setLanguage, stage])
+
+  const trackPhoneClick = useCallback(
+    (storeId?: number, source = 'v2_web_call') => {
+      trackWebAppEvent({
+        event: 'phone_click',
+        language: lang,
+        store_id: storeId ?? selectedStoreIdRef.current,
+        screen: stage === 'main' ? mapV2TabToScreen(activeTab) : stage,
+        source,
+      })
+    },
+    [activeTab, lang, stage]
+  )
+
+  const trackDirectionsClick = useCallback(
+    (storeId?: number, source = 'v2_web_directions') => {
+      trackWebAppEvent({
+        event: 'directions_click',
+        language: lang,
+        store_id: storeId ?? selectedStoreIdRef.current,
+        screen: stage === 'main' ? mapV2TabToScreen(activeTab) : stage,
+        source,
+      })
+    },
+    [activeTab, lang, stage]
+  )
+
+  const trackSupportClick = useCallback(
+    (source = 'v2_web_support') => {
+      trackWebAppEvent({
+        event: 'support_click',
+        language: lang,
+        store_id: selectedStoreIdRef.current,
+        screen: stage === 'main' ? mapV2TabToScreen(activeTab) : stage,
+        source,
+      })
+    },
+    [activeTab, lang, stage]
+  )
+
+  const trackStoreViewClick = useCallback(
+    (storeId: number, source = 'v2_web_store_view') => {
+      trackWebAppEvent({
+        event: 'store_view',
+        language: lang,
+        store_id: storeId,
+        screen: stage === 'main' ? mapV2TabToScreen(activeTab) : stage,
+        source,
+      })
+    },
+    [activeTab, lang, stage]
+  )
 
   return {
     lang,
@@ -1135,6 +1324,10 @@ export function useCustomerAppV2(props: CustomerAppV2ProProps) {
     handleSignOutV2,
     handleConfirmDeleteV2Account,
     handleSelectShowcaseDish,
+    trackPhoneClick,
+    trackDirectionsClick,
+    trackSupportClick,
+    trackStoreViewClick,
   }
 }
 

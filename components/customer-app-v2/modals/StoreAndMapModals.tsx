@@ -81,6 +81,8 @@ export function StoreAndMapModals({
     fulfillmentMode,
     buildBranchOrderUrl,
     recordOrderHandoff,
+    trackPhoneClick,
+    trackDirectionsClick,
   } = ctrl
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
@@ -554,6 +556,7 @@ export function StoreAndMapModals({
                   <div className="flex items-center justify-between gap-2">
                     <a
                       href={`tel:${mapFocusedStore.phone.replace(/[^\d+]/g, '')}`}
+                      onClick={() => trackPhoneClick(mapFocusedStore.id, 'v2_map_call')}
                       className="inline-flex items-center gap-1.5 text-[#FFC72C] font-bold hover:underline"
                     >
                       <Phone size={12} />
@@ -585,6 +588,7 @@ export function StoreAndMapModals({
                     href={buildPlatformDirectionsUrl(mapFocusedStore.address)}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => trackDirectionsClick(mapFocusedStore.id, 'v2_map_directions')}
                     className="py-2.5 px-3 rounded-xl bg-white/8 hover:bg-white/15 text-[#FFC72C] text-xs font-extrabold uppercase tracking-wider border border-[#FFC72C]/35 flex items-center justify-center gap-1.5"
                   >
                     <Navigation size={13} />

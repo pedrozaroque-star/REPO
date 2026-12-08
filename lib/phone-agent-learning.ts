@@ -311,14 +311,17 @@ export function inferAppliesToChannels(
   const isPhoneOnly =
     /\bno\s+(?:tomamos|levantamos|aceptamos|hacemos|recibimos)\s+(?:ordenes|pedidos)\s+por\s+telefono\b/.test(norm) ||
     /\bdo\s+not\s+take\s+(?:orders\s+over\s+the\s+phone|phone\s+orders)\b/.test(norm) ||
-    /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|devolver\s+la\s+llamada|devolucion\s+de\s+llamada|regresar\s+la\s+llamada|callback\s+request|flujo\s+de\s+callback|pedir\s+un\s+callback|solicita\s+un\s+callback|sin\s+preguntar\s+el\s+motivo)\b/.test(
+    /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|alerta\s+al\s+gerente|devolver\s+la\s+llamada|devuelva\s+la\s+llamada|devolucion\s+de\s+llamada|regresar\s+la\s+llamada|callback\s+request|callback\s+del\s+gerente|flujo\s+de\s+callback|pedir\s+un\s+callback|solicita\s+un\s+callback|solicitud\s+de\s+recado|sin\s+preguntar\s+el\s+motivo)\b/.test(
+      norm
+    ) ||
+    /\b(?:create_manager_callback|send_delivery_armor_order_note|validate_order_ticket|request_toast_pickup_time_change|coordinate_wrong_store_order|notas?\s+de\s+entrega|notas?\s+de\s+empaque|numero\s+de\s+ticket|soporte\s+de\s+la\s+aplicacion|numero\s+marcado|linea\s+telefonica|llamada\s+telefonica|transferencia\s+telefonica)\b/.test(
       norm
     ) ||
     /\b(?:desvio\s+condicional|spectrum\s+landline|att\s+wireless|at\s+t\s+wireless|forwardedfrom|ring\s+timeout|numero\s+twilio|taco\s*s?\s+galley)\b/.test(
       norm
     ) ||
     /\b(?:colgar\s+(?:la\s+)?llamada|terminar\s+(?:la\s+)?llamada|finalizar\s+(?:la\s+)?llamada|cerrar\s+(?:la\s+)?llamada|cierre\s+de\s+(?:la\s+)?llamada|despedir\s+(?:la\s+)?llamada|transferir\s+(?:la\s+)?llamada|llamada\s+de\s+vuelta|contactar\s+a\s+alguien\s+en\s+la\s+tienda|toma\s+de\s+pedido\s+por\s+voz|encargado\s+de\s+catering|caller\s+id|ultimos\s+4\s+digitos|hang\s+up\s+the\s+call|end\s+the\s+call|close\s+the\s+call|goodbye\s+intent)\b/.test(norm) ||
-    /\bhablar\s+con\s+(?:el\s+|un\s+|una\s+)?(?:manager|gerente|representante|persona|empleado)\b/.test(norm)
+    /\bhablar\s+con\s+(?:el\s+|un\s+|una\s+)?(?:manager|gerente|representante|persona|empleado|alguien)\b/.test(norm)
   if (isPhoneOnly) return 'phone_only'
 
   // v25: los sinónimos STT extraídos de audio telefónico 8kHz solo aplican a Drive-Thru ('both')

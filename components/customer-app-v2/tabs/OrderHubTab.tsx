@@ -66,6 +66,8 @@ export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
     recentOrderSessions,
     stores,
     handleClearRecentOrderSessions,
+    trackPhoneClick,
+    trackDirectionsClick,
   } = ctrl
 
   const formatSessionTime = (iso: string) => {
@@ -270,6 +272,7 @@ export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
           <div className="grid grid-cols-2 gap-2">
             <a
               href={`tel:${currentStore.phone.replace(/[^\d+]/g, '')}`}
+              onClick={() => trackPhoneClick(currentStore.id, 'v2_order_call')}
               className="py-2.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-white text-[11px] font-bold flex items-center justify-center gap-1.5"
             >
               <Phone size={12} className="text-[#FFC72C]" />
@@ -279,6 +282,7 @@ export function OrderHubTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
               href={buildPlatformDirectionsUrl(currentStore.address)}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => trackDirectionsClick(currentStore.id, 'v2_order_directions')}
               className="py-2.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-[#FFC72C] text-[11px] font-bold flex items-center justify-center gap-1.5"
             >
               <Navigation size={12} />

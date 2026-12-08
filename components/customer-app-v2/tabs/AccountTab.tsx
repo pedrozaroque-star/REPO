@@ -69,6 +69,7 @@ export function AccountTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
     handleClearRecentOrderSessions,
     setDeleteAccountError,
     setV2DeleteModalOpen,
+    trackSupportClick,
   } = ctrl
 
   return (
@@ -342,6 +343,7 @@ export function AccountTab({ ctrl }: { ctrl: CustomerAppV2Controller }) {
 
         <Link
           href="/app/support"
+          onClick={() => trackSupportClick('v2_account_support_link')}
           className="w-full py-2.5 px-3 rounded-xl bg-white/8 hover:bg-white/15 text-white text-xs font-bold flex items-center justify-between"
         >
           <span>{t('mobile_legal.v2_support_link')}</span>

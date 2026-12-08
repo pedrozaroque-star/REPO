@@ -1,12 +1,13 @@
 /**
  * @module app/app/page
- * @description Módulo "App Clientes" — Centro de Pruebas y Versiones de la Aplicación Móvil de Tacos Gavilan.
+ * @description Módulo "App Clientes" — Centro de Pruebas, Versiones y Métricas de la Aplicación Móvil de Tacos Gavilan.
  * Al hacer clic en "App Clientes" en la barra lateral izquierda (`AppSidebar`), se abre en el panel derecho
- * principal el laboratorio interactivo con pestañas para probar cada versión:
+ * principal el laboratorio interactivo con pestañas para probar cada versión y consultar métricas en vivo:
  *   1. Versión 1
  *   2. Versión 2
  *   3. Comparar Lado a Lado (Versión 1 vs Versión 2)
- *   4. TEST FULLSCREEN (Vista Teléfono Real 100% al ras sin barras del sistema TEG)
+ *   4. Métricas (`?v=metrics` o `?tab=metrics` — Uso real Android/iOS/Web, 15 sucursales, usuarios y Google Play)
+ *   5. TEST FULLSCREEN (Vista Teléfono Real 100% al ras sin barras del sistema TEG)
  *
  * @businessRules
  * - **Marca Oficial**: Tacos Gavilan (presentación 1:1 de marca y colores corporativos #50050a y #FDC82F).
@@ -16,7 +17,7 @@
  * - **Preservación Total de Versión 1**: La Versión 1 carga intacto `/app/index.html?nosplash=1`.
  *
  * @dataFlow
- * - Lee `?v=1|2|compare` y `?fullscreen=1|test=1` desde `useSearchParams()` -> Renderiza el panel derecho con pestañas o vista TEST FULLSCREEN.
+ * - Lee `?v=1|2|compare|metrics`, `?tab=metrics` y `?fullscreen=1|test=1` desde `useSearchParams()` -> Renderiza el panel derecho con pestañas, `AppMetricsDashboard` o vista TEST FULLSCREEN.
  *
  * @notes
  * - Incluye controles rápidos en la columna izquierda del área de trabajo y un cajón móvil flotante dentro de TEST FULLSCREEN
@@ -48,6 +49,7 @@ import {
   SlidersHorizontal,
   EyeOff,
   X,
+  BarChart3,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useLanguage } from '@/lib/i18n'
@@ -56,8 +58,9 @@ import CustomerAppV2Pro, {
   type MainTab,
   type V2AuthSheet,
 } from '@/components/CustomerAppV2Pro'
+import AppMetricsDashboard from '@/components/app-clientes/AppMetricsDashboard'
 
-type ActiveVersionTab = 'v1' | 'v2' | 'compare'
+type ActiveVersionTab = 'v1' | 'v2' | 'compare' | 'metrics'
 
 function getLaStatusClock(): string {
   try {
@@ -147,14 +150,16 @@ function IPhoneStatusBarWithIsland({
 function AppClientesWorkspaceContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { language } = useLanguage()
+  const { language, t } = useLanguage()
   const isEn = language === 'en'
 
   const vParam = searchParams.get('v')
+  const tabParam = searchParams.get('tab')
   const fullscreenParam =
     searchParams.get('fullscreen') === '1' || searchParams.get('test') === '1'
 
   const [activeTab, setActiveTab] = useState<ActiveVersionTab>(() => {
+    if (vParam === 'metrics' || tabParam === 'metrics') return 'metrics'
     if (vParam === '1') return 'v1'
     if (vParam === 'compare') return 'compare'
     return 'v2'
@@ -191,10 +196,11 @@ function AppClientesWorkspaceContent() {
   }, [])
 
   useEffect(() => {
-    if (vParam === '1') setActiveTab('v1')
+    if (vParam === 'metrics' || tabParam === 'metrics') setActiveTab('metrics')
+    else if (vParam === '1') setActiveTab('v1')
     else if (vParam === '2') setActiveTab('v2')
     else if (vParam === 'compare') setActiveTab('compare')
-  }, [vParam])
+  }, [vParam, tabParam])
 
   useEffect(() => {
     setIsFullscreenMode(fullscreenParam)
@@ -245,7 +251,8 @@ function AppClientesWorkspaceContent() {
 
   const handleSelectTab = (tab: ActiveVersionTab) => {
     setActiveTab(tab)
-    const vQuery = tab === 'v1' ? '1' : tab === 'v2' ? '2' : 'compare'
+    const vQuery =
+      tab === 'v1' ? '1' : tab === 'v2' ? '2' : tab === 'compare' ? 'compare' : 'metrics'
     router.replace(`/app?v=${vQuery}`, { scroll: false })
   }
 
@@ -546,6 +553,7 @@ function AppClientesWorkspaceContent() {
       {/* =====================================================================
           BANNER SUPERIOR MÓVIL: ACCESO DE 1 TOQUE A TEST FULLSCREEN EN TELÉFONO
          ===================================================================== */}
+      {activeTab !== 'metrics' && (
       <div className="bg-gradient-to-r from-[#50050a] via-[#6b0910] to-[#3d0307] rounded-2xl border-2 border-[#FDC82F] p-4 shadow-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-2xl bg-[#FDC82F] text-[#121212] flex items-center justify-center shrink-0 shadow-md">
@@ -590,6 +598,7 @@ function AppClientesWorkspaceContent() {
           </button>
         </div>
       </div>
+      )}
 
       {/* =====================================================================
           ENCABEZADO Y PESTAÑAS DE MÓDULO (Estilo idéntico a Centro de Actividades)
@@ -686,6 +695,19 @@ function AppClientesWorkspaceContent() {
 
           <button
             type="button"
+            onClick={() => handleSelectTab('metrics')}
+            className={`flex items-center gap-2 py-3.5 text-xs sm:text-sm font-bold border-b-2 transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === 'metrics'
+                ? 'border-red-600 text-red-600 dark:text-red-400'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <BarChart3 size={16} />
+            <span>{t('app_metrics.tab_metrics')}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => enterTestFullscreen(activeTab === 'v1' ? 'v1' : 'v2')}
             className="flex items-center gap-2 py-3.5 text-xs sm:text-sm font-black border-b-2 border-transparent text-[#50050a] dark:text-[#FDC82F] hover:text-orange-600 transition-all whitespace-nowrap cursor-pointer"
           >
@@ -696,8 +718,11 @@ function AppClientesWorkspaceContent() {
       </div>
 
       {/* =====================================================================
-          CUERPO PRINCIPAL DEL PANEL DERECHO: COLUMNA DE OPCIONES + SIMULADOR EN VIVO
+          CUERPO PRINCIPAL DEL PANEL DERECHO: MÉTRICAS O SIMULADOR EN VIVO
          ===================================================================== */}
+      {activeTab === 'metrics' ? (
+        <AppMetricsDashboard />
+      ) : (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* COLUMNA IZQUIERDA (Opciones para calar cada versión y sus pantallas) */}
         <div className="xl:col-span-4 space-y-4">
@@ -1276,6 +1301,7 @@ function AppClientesWorkspaceContent() {
           )}
         </div>
       </div>
+      )}
 
       {/* Modal para Probar el Splash Oficial de Tacos Gavilan (Logo Circular con Anillo Blanco al Ras) */}
       <AnimatePresence>
