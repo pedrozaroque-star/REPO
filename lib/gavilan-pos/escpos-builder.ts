@@ -30,6 +30,7 @@
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
 import { groupLinesByPlate, groupLinesBySeparator, lineTotal, plateWord, type DiningMode, type RegisterCartLine } from '@/lib/gavilan-pos/register-layout'
 import {
+    GAVILAN_POS_TIPS_ENABLED,
     evaluateBulkPrepTimePolicy,
     getBulkHotBeverageOllaMultiplier,
     isBulkHotBeverage96Oz,
@@ -433,10 +434,8 @@ export function buildEscPosPayload(input: EscPosReceiptPayload): { bytes: Uint8A
             const sepGroups = groupLinesBySeparator(grp.lines)
             for (let sgIdx = 0; sgIdx < sepGroups.length; sgIdx++) {
                 const sg = sepGroups[sgIdx]
-                if (sepGroups.length > 1) {
-                    pushBytes(out, BOLD_ON)
-                    pushText(out, `--- SEPARADO · GRUPO ${sgIdx + 1} ---\n`)
-                    pushBytes(out, BOLD_OFF)
+                if (sgIdx > 0) {
+                    pushText(out, `${'-'.repeat(W)}\n`)
                 }
                 for (const line of sg.lines) {
                     pushBytes(out, BOLD_ON)
@@ -509,21 +508,28 @@ export function buildEscPosPayload(input: EscPosReceiptPayload): { bytes: Uint8A
             pushText(out, `-- ${plateWord(input.diningOption, true)} ${grp.plate} --\n`)
             pushBytes(out, BOLD_OFF)
         }
-        for (const line of grp.lines) {
-            const totalStr = `$${lineTotal(line).toFixed(2)}`
-            pushText(out, `${padColumns(`${line.qty}x ${line.name}`, totalStr, W)}\n`)
-            if (isBulkHotBeverage96Oz(line.name)) {
-                const totalOz = line.qty * Math.max(1, getBulkHotBeverageOllaMultiplier(line.name)) * 96
-                pushBytes(out, INVERT_ON)
-                pushText(out, ` ! CAJA 96OZ/OLLA (${totalOz}oz) NO VASO ! \n`)
-                pushBytes(out, INVERT_OFF)
+        const sepGroups = groupLinesBySeparator(grp.lines)
+        for (let sgIdx = 0; sgIdx < sepGroups.length; sgIdx++) {
+            const sg = sepGroups[sgIdx]
+            if (sgIdx > 0) {
+                pushText(out, `${'-'.repeat(W)}\n`)
             }
-            for (const m of line.modifiers) {
-                const countPrefix = (m.count || 1) > 1 ? `${m.count}x ` : ''
-                const extraStr = m.price > 0 ? `+$${(m.price * (m.count || 1)).toFixed(2)}` : ''
-                if (m.isAlert) pushBytes(out, INVERT_ON)
-                pushText(out, `${padColumns(`   ${countPrefix}${m.name}`, extraStr, W)}\n`)
-                if (m.isAlert) pushBytes(out, INVERT_OFF)
+            for (const line of sg.lines) {
+                const totalStr = `$${lineTotal(line).toFixed(2)}`
+                pushText(out, `${padColumns(`${line.qty}x ${line.name}`, totalStr, W)}\n`)
+                if (isBulkHotBeverage96Oz(line.name)) {
+                    const totalOz = line.qty * Math.max(1, getBulkHotBeverageOllaMultiplier(line.name)) * 96
+                    pushBytes(out, INVERT_ON)
+                    pushText(out, ` ! CAJA 96OZ/OLLA (${totalOz}oz) NO VASO ! \n`)
+                    pushBytes(out, INVERT_OFF)
+                }
+                for (const m of line.modifiers) {
+                    const countPrefix = (m.count || 1) > 1 ? `${m.count}x ` : ''
+                    const extraStr = m.price > 0 ? `+$${(m.price * (m.count || 1)).toFixed(2)}` : ''
+                    if (m.isAlert) pushBytes(out, INVERT_ON)
+                    pushText(out, `${padColumns(`   ${countPrefix}${m.name}`, extraStr, W)}\n`)
+                    if (m.isAlert) pushBytes(out, INVERT_OFF)
+                }
             }
         }
     }
@@ -534,7 +540,7 @@ export function buildEscPosPayload(input: EscPosReceiptPayload): { bytes: Uint8A
         pushText(out, `${padColumns(input.discountLabel || 'Descuento', `-$${input.totalDiscount.toFixed(2)}`, W)}\n`)
     }
     pushText(out, `${padColumns(`Tax (${input.taxRatePct.toFixed(2)}%)`, `$${input.taxAmount.toFixed(2)}`, W)}\n`)
-    if (typeof input.tipAmount === 'number' && input.tipAmount > 0) {
+    if (GAVILAN_POS_TIPS_ENABLED && typeof input.tipAmount === 'number' && input.tipAmount > 0) {
         pushText(out, `${padColumns('Propina / Tip', `$${input.tipAmount.toFixed(2)}`, W)}\n`)
     }
     pushBytes(out, BOLD_ON)
@@ -903,12 +909,14 @@ export function buildEscPosZReportPayload(
     pushText(out, `${padColumns('Offline SAF', `${report.paymentDetails.offlineSafCount} (${usd(report.paymentDetails.offlineSafTotal)})`, W)}\n`)
     pushText(out, lineSep)
 
-    // 5. SERVER_TIP_OUTS
-    sectionHead(5, 'PROPINAS (SERVER_TIP_OUTS)')
-    pushText(out, `${padColumns('Propinas Tarjeta', usd(report.serverTipOuts.cardTips), W)}\n`)
-    pushText(out, `${padColumns('Propinas Efectivo Decl.', usd(report.serverTipOuts.declaredCashTips), W)}\n`)
-    pushText(out, `${padColumns('Total Propinas', usd(report.serverTipOuts.totalTips), W)}\n`)
-    pushText(out, lineSep)
+    // 5. SERVER_TIP_OUTS (hidden while GAVILAN_POS_TIPS_ENABLED = false)
+    if (GAVILAN_POS_TIPS_ENABLED) {
+        sectionHead(5, 'PROPINAS (SERVER_TIP_OUTS)')
+        pushText(out, `${padColumns('Propinas Tarjeta', usd(report.serverTipOuts.cardTips), W)}\n`)
+        pushText(out, `${padColumns('Propinas Efectivo Decl.', usd(report.serverTipOuts.declaredCashTips), W)}\n`)
+        pushText(out, `${padColumns('Total Propinas', usd(report.serverTipOuts.totalTips), W)}\n`)
+        pushText(out, lineSep)
+    }
 
     // 6. TOTAL_VOID
     sectionHead(6, 'ANULACIONES (TOTAL_VOID)')
@@ -927,7 +935,9 @@ export function buildEscPosZReportPayload(
     // 8. CREDIT_CARD_BREAKDOWN
     sectionHead(8, 'TARJETAS Y GIFT CARDS')
     pushText(out, `${padColumns('Tarjetas Ventas', usd(report.creditCardBreakdown.cardSales), W)}\n`)
-    pushText(out, `${padColumns('Tarjetas + Propinas', usd(report.creditCardBreakdown.cardTotalWithTips), W)}\n`)
+    if (GAVILAN_POS_TIPS_ENABLED) {
+        pushText(out, `${padColumns('Tarjetas + Propinas', usd(report.creditCardBreakdown.cardTotalWithTips), W)}\n`)
+    }
     pushText(out, `${padColumns('Gift Cards (8627)', usd(report.creditCardBreakdown.giftCardSales), W)}\n`)
     pushText(out, lineSep)
 

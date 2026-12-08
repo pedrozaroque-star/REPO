@@ -427,9 +427,10 @@ export default function GavilanPosTerminalPage() {
                 cache: 'no-store',
                 credentials: 'include',
                 headers: getPosAuthHeaders(false),
-                signal: AbortSignal.timeout(15_000),
+                signal: AbortSignal.timeout(6_000),
             })
             if (!res.ok) return
+            setIsOnline(true)
             const data = await res.json()
             if (Array.isArray(data?.stores) && data.stores.length > 0) {
                 const mapped: TerminalStoreInfo[] = data.stores.map((s: any) => ({
@@ -462,7 +463,8 @@ export default function GavilanPosTerminalPage() {
                 setOrderCounter(prev => Math.max(prev, maxOrd + 1))
             }
         } catch {
-            // keep cached stores and offline operation
+            // True network/server timeout: flip offline immediately while preserving cached stores & active shift data
+            setIsOnline(false)
         }
     }, [config.storeNumber])
 
@@ -470,6 +472,60 @@ export default function GavilanPosTerminalPage() {
         if (!configHydrated) return
         void loadTerminalOverview(config.storeNumber)
     }, [configHydrated, config.storeNumber, loadTerminalOverview])
+
+    // Visibility-safe 10s server-reachability reconnect probe ONLY while !isOnline
+    // (fixes store Wi-Fi where navigator.onLine stays true while local server/internet is unreachable)
+    useEffect(() => {
+        if (!configHydrated || isOnline) return
+        let ctrl: AbortController | null = null
+        let timeoutId: number | null = null
+        let inFlight = false
+        const probeServer = async () => {
+            if (inFlight) return
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+            inFlight = true
+            ctrl?.abort()
+            if (timeoutId !== null) window.clearTimeout(timeoutId)
+            ctrl = new AbortController()
+            timeoutId = window.setTimeout(() => ctrl?.abort(), 4_000)
+            try {
+                const res = await fetch(
+                    `/api/gavilan-pos/overview?store=${encodeURIComponent(String(config.storeNumber))}&timeclockDate=current`,
+                    {
+                        cache: 'no-store',
+                        credentials: 'include',
+                        headers: getPosAuthHeaders(false),
+                        signal: ctrl.signal,
+                    }
+                )
+                if (res.ok) {
+                    setIsOnline(true)
+                    void loadTerminalOverview(config.storeNumber)
+                }
+            } catch {
+                // still unreachable; retry in 10s
+            } finally {
+                inFlight = false
+                if (timeoutId !== null) {
+                    window.clearTimeout(timeoutId)
+                    timeoutId = null
+                }
+            }
+        }
+        const iv = window.setInterval(() => {
+            void probeServer()
+        }, 10_000)
+        const onVisChange = () => {
+            if (document.visibilityState === 'visible') void probeServer()
+        }
+        document.addEventListener('visibilitychange', onVisChange)
+        return () => {
+            window.clearInterval(iv)
+            document.removeEventListener('visibilitychange', onVisChange)
+            if (timeoutId !== null) window.clearTimeout(timeoutId)
+            ctrl?.abort()
+        }
+    }, [configHydrated, isOnline, config.storeNumber, loadTerminalOverview])
 
     // Auto-clear notice banner after 6s
     useEffect(() => {
@@ -719,13 +775,16 @@ export default function GavilanPosTerminalPage() {
             const data = await res.json().catch(() => ({}))
             if (!res.ok || !data?.ok) {
                 // HTTP 4xx/5xx from live server must NEVER silently fake-queue into offline SAF!
+                setIsOnline(true)
                 const errMsg = String(data?.error || `HTTP ${res.status}`)
                 setTerminalNotice({ tone: 'err', text: errMsg })
                 return { ok: false, queuedOffline: false, error: errMsg }
             }
+            setIsOnline(true)
             return { ok: true, queuedOffline: false, error: null as string | null }
         } catch (err: any) {
             // Only true network disconnection / timeout enters offline SAF outbox
+            setIsOnline(false)
             enqueueOutboxEvent(event)
             return { ok: true, queuedOffline: true, error: err?.message || null }
         }
@@ -1712,7 +1771,7 @@ export default function GavilanPosTerminalPage() {
                             qty: 2,
                             prepStation: 'PARRILLA',
                             plate: 1,
-                            modifiers: [{ name: 'Sin Cebolla', price: 0, kind: 'CHIP', groupKey: 'chips', isAlert: true }],
+                            modifiers: [{ name: 'Con cebolla', price: 0, kind: 'CHIP', groupKey: 'chips', isAlert: false }],
                         },
                         {
                             id: 'test-2',
@@ -2065,20 +2124,29 @@ export default function GavilanPosTerminalPage() {
                             {activeCashierName}
                         </span>
                     )}
-                    {offlineOutbox.length > 0 ? (
+                    {!isOnline ? (
+                        <span className="h-7 px-2.5 rounded-md border border-amber-400 bg-amber-100 text-amber-950 text-[11.5px] font-extrabold flex items-center gap-1.5 shrink-0">
+                            <WifiOff size={12} className="text-amber-800 shrink-0" />
+                            <span>
+                                {offlineOutbox.length > 0
+                                    ? tt('offline_queued_badge', { count: offlineOutbox.length })
+                                    : tt('offline_mode_badge')}
+                            </span>
+                        </span>
+                    ) : offlineOutbox.length > 0 ? (
                         <button
                             type="button"
                             onClick={() => void flushOfflineOutbox()}
                             disabled={syncingOutbox}
-                            className="h-7 px-2 rounded-md border border-amber-300 bg-amber-50 text-amber-900 text-[11.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                            className="h-7 px-2.5 rounded-md border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[11.5px] font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0 transition"
                         >
                             <RefreshCw size={12} className={syncingOutbox ? 'animate-spin' : ''} />
-                            <span>{syncingOutbox ? tt('syncing') : tt('offline_queue_badge', { count: offlineOutbox.length })}</span>
+                            <span>{syncingOutbox ? tt('syncing') : tt('sync_pending_badge', { count: offlineOutbox.length })}</span>
                         </button>
                     ) : (
                         <span
-                            title={isOnline ? tt('status_online') : tt('status_offline')}
-                            className={`h-2.5 w-2.5 rounded-full shrink-0 ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                            title={tt('status_online')}
+                            className="h-2.5 w-2.5 rounded-full shrink-0 bg-emerald-500"
                         />
                     )}
                 </div>
@@ -3574,6 +3642,8 @@ export default function GavilanPosTerminalPage() {
                 authHeaders={getPosAuthHeaders(false)}
                 activeCashierName={activeCashierName}
                 activeCashierJob={clockedInJob}
+                isOnline={isOnline}
+                onNetworkStatusChange={setIsOnline}
                 onUnlockRegister={(empName, job) => {
                     lastActivityAtRef.current = Date.now()
                     setLockReason(null)

@@ -43,6 +43,19 @@ class GuardianManager(
 ) {
     companion object {
         const val ACTION_INSTALL_COMMITTED = "com.tacosgavilan.pos.OTA_INSTALL_COMMITTED"
+        const val OEM_SETTING_HIDE_NAVBAR = "hide_navbar"
+        val OEM_HIDE_BAR_ACTIONS = listOf(
+            "com.youngfeel.hide_nav_bar",
+            "com.allwinner.hide_nav_bar",
+            "com.youngfeel.hide_status_bar",
+            "com.allwinner.hide_status_bar"
+        )
+        val OEM_SHOW_BAR_ACTIONS = listOf(
+            "com.youngfeel.show_nav_bar",
+            "com.allwinner.show_nav_bar",
+            "com.youngfeel.show_status_bar",
+            "com.allwinner.show_status_bar"
+        )
         private const val MAX_OTA_APK_BYTES = 100L * 1024L * 1024L // 100 MB safety cap
         private const val WATCHDOG_RESTART_DELAY_MS = 1500L
         @Volatile
@@ -74,6 +87,45 @@ class GuardianManager(
     }
 
     fun isStatusBarDisabled(): Boolean = statusBarDisabledState
+
+    /**
+     * Sends verified zero-permission Rockchip / YoungFeel / Allwinner OEM system broadcasts to
+     * suppress the custom persistent bottom navigation bar (`NavigationBar0 1920x66`) and status bar.
+     * Safe no-op on stock AOSP / Samsung tablets that do not register these broadcasts.
+     */
+    fun suppressOemSystemBars() {
+        for (action in OEM_HIDE_BAR_ACTIONS) {
+            try {
+                appContext.sendBroadcast(Intent(action))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Restores the Rockchip / YoungFeel / Allwinner OEM bottom navigation bar and status bar when
+     * Kiosk mode is temporarily paused via the 5-tap Manager PIN gate.
+     */
+    fun restoreOemSystemBars() {
+        for (action in OEM_SHOW_BAR_ACTIONS) {
+            try {
+                appContext.sendBroadcast(Intent(action))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Reads YoungFeel/Rockchip OEM `Settings.System.hide_navbar`:
+     * `1` = hidden, `0` = visible, `-1` = setting not present (non-YoungFeel device).
+     */
+    fun readOemHideNavbarSetting(): Int {
+        return try {
+            Settings.System.getInt(appContext.contentResolver, OEM_SETTING_HIDE_NAVBAR, -1)
+        } catch (_: Throwable) {
+            -1
+        }
+    }
 
     /**
      * Resolves the stock Android Home launcher (e.g. `com.android.launcher3/.uioverrides.QuickstepLauncher`),
@@ -236,6 +288,7 @@ class GuardianManager(
                         statusBarDisabledState = disabled
                     } catch (_: Throwable) {
                     }
+                    suppressOemSystemBars()
                     if (!isLockTaskActive()) {
                         try {
                             activity.startLockTask()
@@ -256,6 +309,7 @@ class GuardianManager(
                         statusBarDisabledState = false
                     } catch (_: Throwable) {
                     }
+                    restoreOemSystemBars()
                 }
             } else if (forceStartLockTask) {
                 try {
@@ -294,6 +348,7 @@ class GuardianManager(
             }
         } catch (_: Throwable) {
         }
+        restoreOemSystemBars()
     }
 
     fun resumeKioskLock(activity: Activity) {
@@ -333,6 +388,24 @@ class GuardianManager(
                 admin,
                 appContext.packageName,
                 Manifest.permission.CAMERA,
+                DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun tryAutoGrantBluetoothPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        return try {
+            val dpm = appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                ?: return false
+            if (!dpm.isDeviceOwnerApp(appContext.packageName)) return false
+            val admin = GavilanDeviceAdminReceiver.componentName(appContext)
+            dpm.setPermissionGrantState(
+                admin,
+                appContext.packageName,
+                Manifest.permission.BLUETOOTH_CONNECT,
                 DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
             )
         } catch (_: Throwable) {
@@ -513,6 +586,7 @@ class GuardianManager(
             put("isDeviceOwner", isDeviceOwner())
             put("isLockTaskActive", isLockTaskActive())
             put("statusBarDisabled", isStatusBarDisabled())
+            put("oemHideNavbarSetting", readOemHideNavbarSetting())
             put("allowAdbDebugging", prefs.isAllowAdbDebugging())
             put("disallowVolumeAdjust", prefs.isDisallowVolumeAdjust())
             put("kioskTemporarilyPaused", prefs.isKioskTemporarilyPaused())
@@ -594,6 +668,13 @@ class GuardianManager(
             }
 
             val responseCode = connection.responseCode
+            val finalUrl = connection.url?.toString().orEmpty()
+            if (finalUrl.isNotEmpty() && !OriginSecurityPolicy.isAllowedOtaUrl(finalUrl)) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("status", "INSECURE_OTA_REDIRECT")
+                    .put("message", "OTA bloqueado: redireccion hacia URL insegura no permitida.")
+            }
             if (responseCode !in 200..299) {
                 return JSONObject()
                     .put("ok", false)

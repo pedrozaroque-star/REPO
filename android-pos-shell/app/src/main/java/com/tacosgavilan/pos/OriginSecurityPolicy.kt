@@ -74,6 +74,20 @@ object OriginSecurityPolicy {
     }
 
     /**
+     * Checks whether a URL belongs to a trusted Tacos Gavilan / private RFC1918 LAN origin
+     * suitable for offline disk caching (rejects `about:blank`, `chrome-error://`, Supabase, and public third-party hosts).
+     */
+    fun isTrustedAppUrl(
+        url: String?,
+        configuredServerBase: String = BuildConfig.DEFAULT_LOCAL_BASE,
+        customOverrideUrl: String = ""
+    ): Boolean {
+        val clean = url?.trim().orEmpty()
+        if (clean.isEmpty() || clean.equals("about:blank", ignoreCase = true)) return false
+        return isAllowedWebOrigin(clean, configuredServerBase, customOverrideUrl)
+    }
+
+    /**
      * Enforces HTTPS for all non-RFC1918 OTA APK download URLs.
      * Private RFC1918 LAN hosts (e.g. Store Edge Hub) may serve SHA-256 verified APKs over HTTP or HTTPS.
      */

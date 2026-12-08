@@ -32,6 +32,7 @@ class TerminalPrefs(context: Context) {
         private const val KEY_MANAGER_PIN_HASH = "guardian_manager_pin_hash"
         private const val KEY_KIOSK_TEMP_PAUSED = "guardian_kiosk_temp_paused"
         private const val KEY_LAST_OTA_STATUS = "guardian_last_ota_status"
+        private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
 
         const val MODE_POS = "POS"
         const val MODE_KDS = "KDS"
@@ -105,6 +106,8 @@ class TerminalPrefs(context: Context) {
             StoreOption(16, "#16 — Downey")
         )
 
+        val VALID_STORE_NUMBERS: Set<Int> = STORE_OPTIONS.map { it.number }.toSet()
+
         fun normalizeDeviceMode(raw: String?): String {
             return when (raw?.trim()?.uppercase()) {
                 MODE_KDS, "KITCHEN", STATION_DT_WINDOW, STATION_DT_PREP -> MODE_KDS
@@ -135,7 +138,10 @@ class TerminalPrefs(context: Context) {
         }
 
         fun normalizeStoreNumber(raw: Int): Int {
-            return raw.coerceIn(1, 16)
+            if (raw in VALID_STORE_NUMBERS) return raw
+            if (raw == 2) return DEFAULT_STORE_NUMBER
+            val clamped = raw.coerceIn(1, 16)
+            return if (clamped in VALID_STORE_NUMBERS) clamped else DEFAULT_STORE_NUMBER
         }
 
         fun normalizeServerBase(raw: String?): String {
@@ -312,6 +318,12 @@ class TerminalPrefs(context: Context) {
 
     fun setLastOtaStatus(statusJson: String) {
         sp.edit().putString(KEY_LAST_OTA_STATUS, statusJson).apply()
+    }
+
+    fun getLastSeenVersionCode(): Int = sp.getInt(KEY_LAST_SEEN_VERSION_CODE, 0)
+
+    fun setLastSeenVersionCode(versionCode: Int) {
+        sp.edit().putInt(KEY_LAST_SEEN_VERSION_CODE, versionCode).apply()
     }
 
     fun getResolvedTargetUrl(): String = buildTargetUrl(

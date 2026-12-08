@@ -2,10 +2,10 @@
 chcp 65001 >nul
 setlocal
 set "ADB=%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"
-set "APK=%~dp0dist\GavilanPOS-KDS-Guardian-v1.3.3.apk"
+set "APK=%~dp0dist\GavilanPOS-KDS-Guardian-v1.3.7.apk"
 
 echo ====================================================================
-echo   TACOS GAVILAN — INSTALADOR POS / KDS / GUARDIAN v1.3.3 (ANDROID 14)
+echo   TACOS GAVILAN — INSTALADOR POS / KDS / GUARDIAN v1.3.7 (ANDROID 14)
 echo ====================================================================
 echo.
 if not exist "%ADB%" (
@@ -22,7 +22,7 @@ if not exist "%APK%" (
 echo 1. Buscando tableta conectada por USB o ADB Red...
 "%ADB%" devices -l
 echo.
-set /p DO_INSTALL="Instalar GavilanPOS-KDS-Guardian-v1.3.3.apk en la tableta conectada? (S/N): "
+set /p DO_INSTALL="Instalar GavilanPOS-KDS-Guardian-v1.3.7.apk en la tableta conectada? (S/N): "
 if /I not "%DO_INSTALL%"=="S" goto :EOF
 
 echo.
@@ -46,5 +46,5 @@ echo.
 echo 4. Abriendo Tacos Gavilan POS / KDS / Guardian en la tableta...
 "%ADB%" shell am start -n com.tacosgavilan.pos/.MainActivity --es open_mode SELECTOR
 echo.
-echo [LISTO] Gavilan POS / KDS / Guardian v1.3.3 instalada y ejecutandose.
+echo [LISTO] Gavilan POS / KDS / Guardian v1.3.7 instalada y ejecutandose.
 pause

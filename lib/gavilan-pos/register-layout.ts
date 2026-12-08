@@ -10,10 +10,10 @@
  *   (For Here / To Go / Drive Thru / Phone) en `pmix_daily_cache` (349 días × 15 tiendas, validado 1:1 contra tickets).
  * - **Orden fijo de proteínas (muscle memory)**: Asada → Pastor → Pollo → Cabeza → Lengua → Carnitas → Buche → Chorizo,
  *   igual en TODAS las pestañas (los POS QSR — Simphony / NP6 — no mueven botones de posición).
- * - **Ocultos**: 12 variantes de Tripa con 0 ventas en 349 días, `Test Item` (prueba de POS, no comida),
- *   14 separadores (reemplazados por la acción "Separar plato/bolsa") y `Empleado`/`Policia`
+ * - **Ocultos**: 13 variantes de Tripa descontinuadas permanentemente (`active = false`), `Test Item` (prueba de POS, no comida),
+ *   14 separadores (reemplazados por la acción "Separador" / "Separar plato/bolsa") y `Empleado`/`Policia`
  *   (reemplazados por descuento autorizado con PIN de gerente).
- * - **"Más…"**: botones con < 0.15 unidades/día en toda la cadena (ej. Taco Tripa, Plato Jamón, Full Flan).
+ * - **"Más…"**: botones con < 0.15 unidades/día en toda la cadena (ej. Plato Jamón, Mulita Jamón, Full Flan).
  * - **Obligatorios**: Tortilla en Platos y Huevos (default Maíz 72.7%), Queso en Super Nachos (default "on the chips" 96.5%),
  *   estilo de huevo (Huevos Rancheros / Egg, sin default), 3 tacos en Taco Plate, 2 carnes + aguas (3/4/5/6 según tamaño) + 1 tortilla
  *   en Party Trays, 1 carne por libra en "2/6/12 lb Meat".
@@ -125,8 +125,8 @@ export function hiddenReasonFor(itemName: string, guid?: string): HiddenReason |
     if (/separator/.test(n) || /^-{2,}/.test(String(itemName).trim())) return 'SEPARATOR_REPLACED_BY_ACTION'
     if (n === 'empleado' || n === 'policia') return 'DISCOUNT_REPLACED_BY_MANAGER_APPROVAL'
     if (n === 'test item' || n === 'test') return 'POS_TEST_ITEM'
-    // Tripa: 0 unidades en 349 días en todas sus variantes excepto Taco Tripa (35 u → "Más…")
-    if (/\btripa\b/.test(n) && n !== 'taco tripa') return 'NEVER_SOLD_349D'
+    // Tripa descontinuada permanentemente en Tacos Gavilan (todas las variantes ocultas)
+    if (/\btripa\b/.test(n)) return 'NEVER_SOLD_349D'
     if (guid && DUPLICATE_GUIDS_TO_HIDE[guid]) return 'DUPLICATE_GUID'
     return null
 }
@@ -141,7 +141,7 @@ export const DUPLICATE_GUIDS_TO_HIDE: Record<string, string> = {
 
 /** < 0.15 units/day chain-wide in 349 days → shown under "Más…" at the end of the family grid. */
 export const SECONDARY_ITEMS = new Set([
-    'taco tripa', 'plato jamon', 'mulita jamon', 'full flan', 'full cheesecake',
+    'plato jamon', 'mulita jamon', 'full flan', 'full cheesecake',
 ])
 
 export function isSecondaryItem(itemName: string): boolean {
@@ -210,7 +210,7 @@ export const REQUIRED_GROUP_RULES: RequiredGroupRule[] = [
     { groupKey: 'meat_lbs', optionGroup: 'meat_pick', labelKey: 'meat_lbs', family: 'catering', appliesTo: /^2 lb meat$/, min: 2, max: 2, allowRepeat: true },
     { groupKey: 'meat_lbs', optionGroup: 'meat_pick', labelKey: 'meat_lbs', family: 'catering', appliesTo: /^6 lb meat$/, min: 6, max: 6, allowRepeat: true },
     { groupKey: 'meat_lbs', optionGroup: 'meat_pick', labelKey: 'meat_lbs', family: 'catering', appliesTo: /^12 lb meat$/, min: 12, max: 12, allowRepeat: true },
-    { groupKey: 'tray_meat', optionGroup: 'meat_pick', labelKey: 'meat_pick', family: 'catering', appliesTo: /^\d+ - \d+ people$/, min: 2, max: 2, allowRepeat: true },
+    { groupKey: 'tray_meat', optionGroup: 'meat_pick', labelKey: 'meat_pick', family: 'catering', appliesTo: /^\d+ - \d+ people$/, min: 1, max: 3, allowRepeat: true },
     { groupKey: 'tray_agua', optionGroup: 'agua_pick', labelKey: 'agua_pick', family: 'catering', appliesTo: /^15 - 20 people$/, min: 3, max: 3, allowRepeat: true },
     { groupKey: 'tray_agua', optionGroup: 'agua_pick', labelKey: 'agua_pick', family: 'catering', appliesTo: /^20 - 25 people$/, min: 4, max: 4, allowRepeat: true },
     { groupKey: 'tray_agua', optionGroup: 'agua_pick', labelKey: 'agua_pick', family: 'catering', appliesTo: /^25 - 30 people$/, min: 5, max: 5, allowRepeat: true },
@@ -409,6 +409,8 @@ export function parseContainerModifier(rawLabel: string): ParsedContainerModifie
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/\*{2,}/g, '')
+        .trim()
+        .replace(/^[\[\(]+|[\]\)]+$/g, '')
         .trim()
         .toUpperCase()
     if (!clean) return null

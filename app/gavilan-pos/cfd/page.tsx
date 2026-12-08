@@ -26,6 +26,7 @@ import {
     PenTool, Award, ShoppingBag, ShieldCheck, Globe, RotateCcw,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { formatCustomerStoreName, resolveCustomerStoreMeta } from '@/lib/customer-store-names'
 import {
     CFD_CHANNEL_NAME,
@@ -42,6 +43,23 @@ import {
 import { GAVILAN_POS_TIPS_ENABLED, computeTipPresets, requiresCardSignatureOrAutoPrint } from '@/lib/gavilan-pos/pos-engine'
 
 const usd = (n: number) => `$${(Number.isFinite(n) ? n : 0).toFixed(2)}`
+
+function isCaliforniaDeadHoursCfd(): boolean {
+    try {
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/Los_Angeles',
+            hour12: false,
+            hour: '2-digit',
+            minute: '2-digit',
+        }).formatToParts(new Date())
+        const h = Number(parts.find(p => p.type === 'hour')?.value || 0)
+        const m = Number(parts.find(p => p.type === 'minute')?.value || 0)
+        const mins = h * 60 + m
+        return mins >= 4 * 60 + 15 && mins <= 6 * 60 + 59
+    } catch {
+        return false
+    }
+}
 
 export default function GavilanPosCfdPage() {
     const { language, setLanguage, t } = useLanguage()
@@ -140,14 +158,17 @@ export default function GavilanPosCfdPage() {
         }
     }, [paramsHydrated, storeNumber, terminalId])
 
-    // Optional lightweight cross-device polling fallback (initial hydrate + backs off to 15s when Supabase Realtime is SUBSCRIBED)
+    // Optional lightweight cross-device polling fallback (initial hydrate + backs off to 15s when Supabase Realtime is SUBSCRIBED, 60s in dead hours 04:15-06:59 PT)
     useEffect(() => {
         if (!paramsHydrated) return
         let controller: AbortController | null = null
+        let timeoutId: number | null = null
         const poll = async () => {
             if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
             controller?.abort()
+            if (timeoutId !== null) window.clearTimeout(timeoutId)
             controller = new AbortController()
+            timeoutId = window.setTimeout(() => controller?.abort(), 15_000)
             try {
                 const headers: Record<string, string> = {}
                 const tok = window.localStorage.getItem('teg_token')
@@ -163,13 +184,19 @@ export default function GavilanPosCfdPage() {
                 }
             } catch {
                 // ignore abort/offline
+            } finally {
+                if (timeoutId !== null) {
+                    window.clearTimeout(timeoutId)
+                    timeoutId = null
+                }
             }
         }
         void poll()
-        const pollMs = realtimeConnected ? 15_000 : 3_000
+        const pollMs = isCaliforniaDeadHoursCfd() ? 60_000 : realtimeConnected ? 15_000 : 3_000
         const iv = window.setInterval(() => { void poll() }, pollMs)
         return () => {
             window.clearInterval(iv)
+            if (timeoutId !== null) window.clearTimeout(timeoutId)
             controller?.abort()
         }
     }, [paramsHydrated, storeNumber, terminalId, realtimeConnected])
@@ -308,7 +335,11 @@ export default function GavilanPosCfdPage() {
             </header>
 
             {/* Main Content */}
-            {isThankYou && snapshot ? (
+            {!paramsHydrated ? (
+                <main className="flex-1 flex items-center justify-center p-6">
+                    <SurpriseLoader size="md" message={tc('loading_cfd')} />
+                </main>
+            ) : isThankYou && snapshot ? (
                 <main className="flex-1 flex items-center justify-center p-6 max-w-2xl w-full mx-auto">
                     <section className="w-full bg-white rounded-3xl border border-emerald-300 p-8 shadow-sm text-center space-y-5">
                         <div className="h-16 w-16 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto">
@@ -316,7 +347,7 @@ export default function GavilanPosCfdPage() {
                         </div>
                         <div className="space-y-1">
                             <h2 className="text-3xl font-extrabold text-slate-900">
-                                {isEs ? '¡Gracias por tu orden!' : 'Thank you for your order!'}
+                                {tc('thank_you_title')}
                             </h2>
                             <p className="text-sm text-slate-500">{customerStoreDisplay}</p>
                         </div>
@@ -443,7 +474,7 @@ export default function GavilanPosCfdPage() {
                         {/* Totals Footer */}
                         <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 space-y-1.5 text-sm">
                             <div className="flex justify-between text-slate-600">
-                                <span>Subtotal</span>
+                                <span>{tc('subtotal_label')}</span>
                                 <span className="tabular-nums font-semibold">{usd(snapshot.subtotal)}</span>
                             </div>
                             {snapshot.totalDiscount > 0 && (
@@ -453,7 +484,7 @@ export default function GavilanPosCfdPage() {
                                 </div>
                             )}
                             <div className="flex justify-between text-slate-600">
-                                <span>Tax ({snapshot.taxRatePct.toFixed(2)}%)</span>
+                                <span>{tc('tax_label')} ({snapshot.taxRatePct.toFixed(2)}%)</span>
                                 <span className="tabular-nums font-semibold">{usd(snapshot.taxAmount)}</span>
                             </div>
                             {selectedTip > 0 && (
@@ -463,7 +494,7 @@ export default function GavilanPosCfdPage() {
                                 </div>
                             )}
                             <div className="flex justify-between items-baseline pt-2 border-t border-slate-200">
-                                <span className="text-lg font-extrabold text-slate-900">TOTAL USD</span>
+                                <span className="text-lg font-extrabold text-slate-900">{tc('total_usd_label')}</span>
                                 <span className="text-3xl font-extrabold tabular-nums text-red-600">
                                     {usd(snapshot.subtotal + snapshot.taxAmount + selectedTip)}
                                 </span>
@@ -646,7 +677,7 @@ export default function GavilanPosCfdPage() {
                                         onClick={() => handleReceiptPick(receiptChoice)}
                                         className="h-10 px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:bg-slate-300 text-white text-xs font-bold cursor-pointer"
                                     >
-                                        {isEs ? 'Enviar' : 'Send'}
+                                        {tc('send_btn')}
                                     </button>
                                 </div>
                             )}

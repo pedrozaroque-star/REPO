@@ -209,7 +209,26 @@ export default function CashierRegister(props: CashierRegisterProps) {
     const [catalogError, setCatalogError] = useState('')
 
     const loadCatalog = useCallback(async () => {
-        setCatalogState('loading')
+        // Hydrate from local cache immediately if browser reports offline (0ms spinner)
+        let cachedFallback: { items: RegisterCatalogItem[]; modifiers: RegisterModifierOption[] } | null = null
+        try {
+            const rawCached = JSON.parse(window.localStorage.getItem(CATALOG_CACHE_KEY) || 'null')
+            if (rawCached?.items?.length) {
+                cachedFallback = { items: rawCached.items, modifiers: rawCached.modifiers || [] }
+            }
+        } catch { /* corrupted cache */ }
+
+        if (cachedFallback && typeof navigator !== 'undefined' && !navigator.onLine) {
+            setItems(cachedFallback.items)
+            onCatalogLoaded?.(cachedFallback.items)
+            setModifiers(cachedFallback.modifiers)
+            setCatalogState('cache')
+            return
+        }
+
+        if (!cachedFallback) {
+            setCatalogState('loading')
+        }
         try {
             const headers: Record<string, string> = {}
             try {
@@ -222,7 +241,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
                 cache: 'no-store',
                 credentials: 'include',
                 headers,
-                signal: AbortSignal.timeout(15_000),
+                signal: AbortSignal.timeout(6_000),
             })
             const data = await res.json()
             if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`)
@@ -233,16 +252,13 @@ export default function CashierRegister(props: CashierRegisterProps) {
             setCatalogState('live')
             try { window.localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ items: loadedItems, modifiers: data.modifiers, savedAt: data.generatedAt })) } catch { /* storage full */ }
         } catch (err: any) {
-            try {
-                const cached = JSON.parse(window.localStorage.getItem(CATALOG_CACHE_KEY) || 'null')
-                if (cached?.items?.length) {
-                    setItems(cached.items)
-                    onCatalogLoaded?.(cached.items)
-                    setModifiers(cached.modifiers || [])
-                    setCatalogState('cache')
-                    return
-                }
-            } catch { /* corrupted cache */ }
+            if (cachedFallback) {
+                setItems(cachedFallback.items)
+                onCatalogLoaded?.(cachedFallback.items)
+                setModifiers(cachedFallback.modifiers)
+                setCatalogState('cache')
+                return
+            }
             setCatalogError(err?.message || 'error')
             setCatalogState('error')
         }
@@ -764,12 +780,12 @@ export default function CashierRegister(props: CashierRegisterProps) {
                 disabled={!item.inStock}
                 onClick={() => addItem(item)}
                 aria-label={`${item.name} ${money(item.price)}`}
-                className={`relative overflow-hidden touch-manipulation ${compactHeight ? 'min-h-[60px] px-2.5 py-1.5' : 'min-h-[92px] px-3.5 py-3'} rounded-xl border text-left flex flex-col justify-between ${compactHeight ? 'gap-0.5' : 'gap-2'} transition active:scale-[0.98] select-none ${
+                className={`relative overflow-hidden touch-manipulation ${compactHeight ? 'min-h-[60px] px-2.5 py-1.5' : 'min-h-[92px] px-3.5 py-3'} rounded-xl border-2 text-left flex flex-col justify-between ${compactHeight ? 'gap-0.5' : 'gap-2'} transition active:scale-[0.98] select-none ${
                     item.inStock
                         ? isOlla96
-                            ? 'bg-purple-50/60 border-purple-300 hover:border-purple-500 cursor-pointer'
-                            : 'bg-white border-slate-200 hover:border-slate-400 active:bg-slate-50 cursor-pointer'
-                        : 'bg-slate-100 border-slate-200 opacity-60 cursor-not-allowed'
+                            ? 'bg-purple-50/70 border-purple-400 hover:border-purple-600 shadow-xs cursor-pointer'
+                            : 'bg-white border-slate-300 shadow-xs hover:border-slate-500 active:bg-slate-100 cursor-pointer'
+                        : 'bg-slate-100 border-slate-300 opacity-60 cursor-not-allowed'
                 }`}
             >
                 {!item.inStock && (
@@ -873,7 +889,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
         return (
             <div
                 key={pair.flavorKey}
-                className="rounded-xl border border-slate-200 bg-white p-3 flex flex-col justify-between gap-2.5"
+                className="rounded-xl border-2 border-slate-300 bg-white shadow-xs p-3 flex flex-col justify-between gap-2.5"
             >
                 <span className="text-[15px] font-bold text-slate-900 leading-tight truncate">
                     {isEs ? pair.displayEs : pair.displayEn}
@@ -967,11 +983,11 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             </span>
                         </div>
                         {beverageViewFilter === 'PAIRED' ? (
-                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                                 {aguasFrescas.map(pair => renderPairedFlavorCard(pair))}
                             </div>
                         ) : (
-                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                                 {pickSingleSize(aguasFrescas, beverageViewFilter === 'LARGE_ONLY' ? 'LARGE' : 'MEDIUM').map(({ pair, item }) =>
                                     renderItemButton(
                                         item,
@@ -993,11 +1009,11 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             </span>
                         </div>
                         {beverageViewFilter === 'PAIRED' ? (
-                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                                 {sodasFountain.map(pair => renderPairedFlavorCard(pair))}
                             </div>
                         ) : (
-                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                                 {pickSingleSize(sodasFountain, beverageViewFilter === 'LARGE_ONLY' ? 'LARGE' : 'MEDIUM').map(({ pair, item }) =>
                                     renderItemButton(
                                         item,
@@ -1018,7 +1034,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                 {tr('bev_sec_hot')}
                             </span>
                         </div>
-                        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
                             {hotAndBottled.map(pair =>
                                 pair.singleItem ? renderItemButton(pair.singleItem, isEs ? pair.displayEs : pair.displayEn, false) : null
                             )}
@@ -1089,7 +1105,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             </button>
                         </div>
 
-                        <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
+                        <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3">
                             {(burritoMeatFilter === 'MEAT_ONLY' ? meatOnlyBurritos : regularBurritos).map(it => renderItemButton(it))}
                         </div>
                     </div>
@@ -1101,27 +1117,27 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             { key: 'tortas', label: tr('desayuno_sec_tortas'), items: desTortas },
                             ...(desOther.length > 0 ? [{ key: 'other', label: tr('families.desayunos'), items: desOther }] : []),
                         ].filter(sec => sec.items.length > 0).map((sec, idx) => (
-                            <div key={sec.key} className={`space-y-2 ${idx > 0 ? 'pt-2 border-t border-slate-200/80' : ''}`}>
-                                <span className="px-1 text-[11.5px] font-bold uppercase tracking-wide text-slate-500 block">
+                            <div key={sec.key} className={`space-y-2 ${idx > 0 ? 'pt-2 border-t border-slate-300' : ''}`}>
+                                <span className="px-1 text-[11.5px] font-bold uppercase tracking-wide text-slate-600 block">
                                     {sec.label}
                                 </span>
-                                <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
+                                <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3">
                                     {sec.items.map(it => renderItemButton(it))}
                                 </div>
                             </div>
                         ))}
                     </div>
                 ) : (
-                    <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
+                    <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3">
                         {primary.map(it => renderItemButton(it))}
                     </div>
                 )}
                 {secondary.length > 0 && (
                     <div>
-                        <button type="button" onClick={() => setShowMore(s => !s)} className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-[12.5px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer">
+                        <button type="button" onClick={() => setShowMore(s => !s)} className="min-h-[40px] px-3.5 rounded-xl border-2 border-slate-300 bg-white shadow-2xs text-[12.5px] font-semibold text-slate-700 hover:border-slate-500 hover:bg-slate-50 cursor-pointer">
                             {showMore ? tr('less') : tr('more', { count: secondary.length })}
                         </button>
-                        {showMore && <div className="mt-2.5 grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">{secondary.map(it => renderItemButton(it))}</div>}
+                        {showMore && <div className="mt-3 grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3">{secondary.map(it => renderItemButton(it))}</div>}
                     </div>
                 )}
                 {list.length === 0 && catalogState !== 'loading' && <p className="text-sm text-slate-500">{tr('empty_family')}</p>}
@@ -1389,7 +1405,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
             {/* ===== BODY (Toast Quick Order ON STEROIDS: 30% Check Ticket | 17% Color-Coded Category Rail | 53% Flat Item Tiles + Slide-Over Modifier Sheet) ===== */}
             <div className="flex-1 min-h-0 grid grid-cols-[minmax(328px,30%)_minmax(188px,17%)_1fr] gap-0">
                 {/* ---- COLUMN 1 (~30%): TOAST CHECK TICKET PANEL ---- */}
-                <section className="min-h-0 flex flex-col bg-white border-r border-slate-200" aria-label={tr('ticket')}>
+                <section className="min-h-0 flex flex-col bg-white border-r-2 border-slate-300" aria-label={tr('ticket')}>
                     {/* Clean Toast Receipt Header (#Order, Dining Option Pills, Guest/Car Input) */}
                     <div className="px-2.5 py-2 bg-white border-b border-slate-200 space-y-1.5 shrink-0">
                         <div className="flex items-center justify-between gap-1.5">
@@ -1504,10 +1520,16 @@ export default function CashierRegister(props: CashierRegisterProps) {
                         {plateGroups.map(group => {
                             const isTargetPlate = group.plate === currentPlate
                             const sepGroups = groupLinesBySeparator(group.lines)
-                            const showSepHeaders = sepGroups.length > 1 || (isTargetPlate && currentSeparatorGroup > 1)
                             const groupUnits = group.lines.reduce((s, l) => s + l.qty, 0)
                             return (
-                                <div key={group.plate} className={`space-y-1.5 ${(plateCount > 1 || currentPlate > 1) ? 'p-1.5 rounded-xl bg-slate-50 border border-slate-200' : ''}`}>
+                                <div
+                                    key={group.plate}
+                                    className={`space-y-1.5 ${
+                                        (plateCount > 1 || currentPlate > 1)
+                                            ? `p-2 rounded-xl border-2 ${isTargetPlate ? 'bg-slate-100 border-slate-900 shadow-xs' : 'bg-slate-100/75 border-slate-300'}`
+                                            : ''
+                                    }`}
+                                >
                                     {(plateCount > 1 || currentPlate > 1) && (
                                         <button
                                             type="button"
@@ -1515,39 +1537,58 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                                 setCurrentPlate(group.plate)
                                                 setCurrentSeparatorGroup(sepGroups[sepGroups.length - 1]?.separatorGroup || 1)
                                             }}
-                                            className={`w-full px-2.5 py-1.5 rounded-lg text-[12px] font-bold tracking-wide flex items-center justify-between cursor-pointer transition ${
-                                                isTargetPlate ? 'bg-slate-900 text-white shadow-2xs' : 'bg-slate-200/80 text-slate-800 hover:bg-slate-200'
+                                            className={`w-full px-2.5 py-2 rounded-lg text-[13px] font-extrabold uppercase tracking-wide flex items-center justify-between cursor-pointer transition ${
+                                                isTargetPlate
+                                                    ? 'border border-slate-900 bg-slate-900 text-white'
+                                                    : 'border border-slate-400 border-l-[6px] border-l-slate-950 bg-slate-200 hover:bg-slate-300/80 text-slate-950'
                                             }`}
                                         >
                                             <span className="inline-flex items-center gap-1.5">
-                                                {diningOption === 'FOR HERE' ? <UtensilsCrossed size={12} /> : <ShoppingBag size={12} />}
+                                                {diningOption === 'FOR HERE' ? <UtensilsCrossed size={13} /> : <ShoppingBag size={13} />}
                                                 <span>{pWord} {group.plate}</span>
-                                                <span className={`px-1.5 py-0.2 rounded text-[10.5px] font-bold tabular-nums ${isTargetPlate ? 'bg-white/20 text-white' : 'bg-white text-slate-700'}`}>
+                                                <span
+                                                    className={`px-2 py-0.5 rounded text-[11px] font-black tabular-nums ${
+                                                        isTargetPlate
+                                                            ? 'bg-white text-slate-950'
+                                                            : 'bg-white border border-slate-400 text-slate-950'
+                                                    }`}
+                                                >
                                                     {groupUnits}
                                                 </span>
                                             </span>
-                                            {isTargetPlate && <span className="text-[11px] font-medium opacity-95">{tr('active_plate_badge')}</span>}
+                                            {isTargetPlate && (
+                                                <span className="px-2 py-0.5 rounded bg-white/15 text-white text-[10.5px] font-bold">
+                                                    {tr('active_plate_badge')}
+                                                </span>
+                                            )}
                                         </button>
                                     )}
                                     {sepGroups.map((sg, sgIdx) => {
                                         const isTargetSep = isTargetPlate && sg.separatorGroup === currentSeparatorGroup
                                         return (
                                             <div key={`${group.plate}-sep-${sg.separatorGroup}`} className="space-y-1">
-                                                {showSepHeaders && (
+                                                {sgIdx > 0 && (
                                                     <button
                                                         type="button"
                                                         onClick={() => { setCurrentPlate(group.plate); setCurrentSeparatorGroup(sg.separatorGroup) }}
-                                                        className={`w-full px-2 py-1 rounded-md border border-dashed text-[11px] font-bold tracking-wide flex items-center justify-between cursor-pointer transition ${
+                                                        aria-label={tr('separate_group')}
+                                                        className={`w-full my-1.5 px-2 py-1.5 rounded-lg border flex items-center gap-2 cursor-pointer transition ${
                                                             isTargetSep
-                                                                ? 'border-red-500 bg-red-50 text-red-800'
-                                                                : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                                                                ? 'bg-slate-200 border-slate-900 shadow-2xs'
+                                                                : 'bg-slate-200/80 border-slate-400 hover:border-slate-700'
                                                         }`}
                                                     >
-                                                        <span className="inline-flex items-center gap-1">
+                                                        <span aria-hidden="true" className="flex-1 border-t-[3px] border-dashed border-slate-950" />
+                                                        <span className="px-2.5 py-0.5 rounded border-2 border-slate-950 bg-white text-slate-950 text-[11px] font-black uppercase tracking-[0.12em] leading-none shrink-0 inline-flex items-center gap-1">
                                                             <Scissors size={11} />
-                                                            <span>{tr('separator_badge', { n: sgIdx + 1 })}</span>
+                                                            <span>{tr('separator_divider')}</span>
                                                         </span>
-                                                        {isTargetSep && <span className="text-[10px] font-semibold">{tr('active_plate_badge')}</span>}
+                                                        <span aria-hidden="true" className="flex-1 border-t-[3px] border-dashed border-slate-950" />
+                                                        {isTargetSep && (
+                                                            <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold shrink-0">
+                                                                {tr('active_plate_badge')}
+                                                            </span>
+                                                        )}
                                                     </button>
                                                 )}
                                                 {sg.lines.map(line => {
@@ -1631,25 +1672,39 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                         )
                                     })}
                                     {isTargetPlate && currentSeparatorGroup > (sepGroups[sepGroups.length - 1]?.separatorGroup || 1) && (
-                                        <div className="px-2 py-1 rounded-md border border-dashed border-red-500 bg-red-50 text-red-800 text-[11px] font-bold flex items-center justify-between">
-                                            <span className="inline-flex items-center gap-1">
-                                                <Scissors size={11} />
-                                                <span>{tr('separator_badge', { n: sepGroups.length + 1 })}</span>
-                                            </span>
-                                            <span className="text-[10px] font-semibold">{tr('active_plate_badge')}</span>
+                                        <div className="space-y-1.5">
+                                            <div className="w-full my-1.5 px-2 py-1.5 rounded-lg border bg-slate-200 border-slate-900 shadow-2xs flex items-center gap-2">
+                                                <span aria-hidden="true" className="flex-1 border-t-[3px] border-dashed border-slate-950" />
+                                                <span className="px-2.5 py-0.5 rounded border-2 border-slate-950 bg-white text-slate-950 text-[11px] font-black uppercase tracking-[0.12em] leading-none shrink-0 inline-flex items-center gap-1">
+                                                    <Scissors size={11} />
+                                                    <span>{tr('separator_divider')}</span>
+                                                </span>
+                                                <span aria-hidden="true" className="flex-1 border-t-[3px] border-dashed border-slate-950" />
+                                                <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold shrink-0">
+                                                    {tr('active_plate_badge')}
+                                                </span>
+                                            </div>
+                                            <div className="rounded-lg border-2 border-dashed border-slate-400 bg-white py-1.5 px-2 text-center text-[11px] font-semibold text-slate-600">
+                                                {tr('sep_empty_hint')}
+                                            </div>
                                         </div>
                                     )}
                                 </div>
                             )
                         })}
                         {cart.length > 0 && currentPlate > (plateGroups[plateGroups.length - 1]?.plate || 1) && (
-                            <div className="p-1.5 rounded-xl bg-slate-50 border border-slate-300">
-                                <div className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[12px] font-bold tracking-wide flex items-center justify-between">
+                            <div className="p-2 rounded-xl bg-slate-100 border-2 border-slate-900 shadow-xs space-y-1.5">
+                                <div className="w-full px-2.5 py-2 rounded-lg border border-slate-900 bg-slate-900 text-white text-[13px] font-extrabold uppercase tracking-wide flex items-center justify-between">
                                     <span className="inline-flex items-center gap-1.5">
-                                        {diningOption === 'FOR HERE' ? <UtensilsCrossed size={12} /> : <ShoppingBag size={12} />}
+                                        {diningOption === 'FOR HERE' ? <UtensilsCrossed size={13} /> : <ShoppingBag size={13} />}
                                         <span>{pWord} {currentPlate}</span>
                                     </span>
-                                    <span className="text-[11px] font-medium opacity-95">{tr('active_plate_badge')}</span>
+                                    <span className="px-2 py-0.5 rounded bg-white/15 text-white text-[10.5px] font-bold">
+                                        {tr('active_plate_badge')}
+                                    </span>
+                                </div>
+                                <div className="rounded-lg border-2 border-dashed border-slate-400 bg-white py-2 px-2 text-center text-[11.5px] font-semibold text-slate-600">
+                                    {tr('bag_empty_hint', { word: pWord, n: currentPlate })}
                                 </div>
                             </div>
                         )}
@@ -1929,9 +1984,9 @@ export default function CashierRegister(props: CashierRegisterProps) {
                 </section>
 
                 {/* ---- COLUMN 2 (~17%): TOAST COLOR-CODED CATEGORY RAIL ---- */}
-                <nav className="min-h-0 overflow-y-auto bg-slate-100 border-r border-slate-200 p-1.5 flex flex-col gap-1.5" aria-label={tr('categories')}>
+                <nav className="min-h-0 overflow-y-auto bg-slate-200/80 border-r-2 border-slate-300 p-1.5 flex flex-col gap-1.5" aria-label={tr('categories')}>
                     {/* Menu Group Quick Tabs (In Store / Drinks / Breakfast / Fiesta Trays) */}
-                    <div className="grid grid-cols-2 gap-1 bg-white p-1 rounded-xl border border-slate-200 shrink-0">
+                    <div className="grid grid-cols-2 gap-1 bg-white p-1 rounded-xl border border-slate-300 shadow-2xs shrink-0">
                         {[
                             { key: 'instore', label: tr('menu_tab_instore'), target: lastFoodTab, active: activeTab !== 'bebidas' && activeTab !== 'desayunos' && activeTab !== 'catering' && activeTab !== 'quick' },
                             { key: 'drinks', label: tr('menu_tab_drinks'), target: 'bebidas' as const, active: activeTab === 'bebidas' },
@@ -1957,10 +2012,10 @@ export default function CashierRegister(props: CashierRegisterProps) {
                         type="button"
                         aria-pressed={activeTab === 'quick'}
                         onClick={() => { setActiveTab('quick'); setSearchQuery(''); setModifierSheetOpen(false) }}
-                        className={`w-full min-h-[38px] shrink-0 rounded-lg px-2.5 text-left text-[12px] flex items-center justify-center gap-1.5 border transition cursor-pointer ${
+                        className={`w-full min-h-[38px] shrink-0 rounded-lg px-2.5 text-left text-[12px] flex items-center justify-center gap-1.5 transition cursor-pointer ${
                             activeTab === 'quick' && !searchQuery
-                                ? 'bg-slate-900 border-slate-900 text-white font-bold'
-                                : 'bg-white border-slate-200 text-slate-700 font-semibold hover:bg-slate-50'
+                                ? 'bg-slate-900 border-[1.5px] border-slate-900 text-white font-bold shadow-xs'
+                                : 'bg-white border-[1.5px] border-slate-300 shadow-2xs text-slate-800 font-semibold hover:border-slate-500 hover:bg-slate-50'
                         }`}
                     >
                         <Zap size={13} className="shrink-0" />
@@ -1977,10 +2032,10 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                     type="button"
                                     aria-pressed={isActive}
                                     onClick={() => { setActiveTab(f.key); setLastFoodTab(f.key); setBurritoMeatFilter('REGULAR'); setShowMore(false); setSearchQuery(''); setModifierSheetOpen(false) }}
-                                    className={`w-full min-h-[38px] rounded-lg px-3 py-1 text-left text-[13px] flex items-center justify-between gap-1.5 border transition cursor-pointer ${
+                                    className={`w-full min-h-[38px] rounded-lg px-3 py-1 text-left text-[13px] flex items-center justify-between gap-1.5 transition cursor-pointer ${
                                         isActive
-                                            ? 'bg-red-600 border-red-600 text-white font-bold shadow-2xs'
-                                            : 'bg-white border-slate-200 text-slate-800 font-medium hover:border-slate-300 hover:bg-slate-50'
+                                            ? 'bg-red-600 border-[1.5px] border-red-700 text-white font-bold shadow-xs'
+                                            : 'bg-white border-[1.5px] border-slate-300 shadow-2xs text-slate-900 font-semibold hover:border-slate-500 hover:bg-slate-50'
                                     }`}
                                 >
                                     <span className="leading-snug truncate">{tr(`families.${f.labelKey}`)}</span>
@@ -1990,17 +2045,17 @@ export default function CashierRegister(props: CashierRegisterProps) {
                     </div>
                 </nav>
 
-                {/* ---- COLUMN 3 (~53%): TOAST FLAT COLOR-CODED ITEM TILES + SLIDE-OVER MODIFIER SHEET ---- */}
-                <section className="relative min-h-0 flex flex-col bg-slate-50/70 overflow-hidden">
-                    {/* Single-Row Calm Search + Qty + Separate Bag Bar (never wraps onto 2 rows) */}
-                    <div className="flex items-center gap-1.5 px-3 py-2 bg-white border-b border-slate-200 shrink-0">
-                        <div className="relative flex-1 max-w-[240px]">
+                {/* ---- COLUMN 3 (~53%): TOAST FLAT COLOR-CODED ITEM TILES + BOTTOM SEPARATOR/BAG DOCK + SLIDE-OVER MODIFIER SHEET ---- */}
+                <section className="relative min-h-0 flex flex-col bg-slate-200/75 overflow-hidden">
+                    {/* Single-Row Calm Search + Qty Bar (never wraps onto 2 rows) */}
+                    <div className="flex items-center gap-1.5 px-3 py-2 bg-white border-b-2 border-slate-300 shrink-0">
+                        <div className="relative flex-1 max-w-[260px]">
                             <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                             <input
                                 value={searchQuery}
                                 onChange={e => setSearchQuery(e.target.value)}
                                 placeholder={tr('search_placeholder')}
-                                className="w-full h-9 pl-8 pr-7 rounded-lg border border-slate-200 text-[12.5px] font-medium text-slate-900 placeholder:text-slate-400 bg-slate-50 focus:bg-white focus:border-slate-400 outline-none"
+                                className="w-full h-9 pl-8 pr-7 rounded-lg border border-slate-300 text-[12.5px] font-medium text-slate-900 placeholder:text-slate-400 bg-slate-50 focus:bg-white focus:border-slate-500 outline-none"
                                 aria-label={tr('search_placeholder')}
                             />
                             {searchQuery && (
@@ -2018,7 +2073,7 @@ export default function CashierRegister(props: CashierRegisterProps) {
                         <div className="flex items-center gap-1 shrink-0">
                             {[2, 3, 4, 5].map(q => (
                                 <button key={q} type="button" aria-pressed={pendingQty === q} onClick={() => setPendingQty(pendingQty === q ? null : q)}
-                                    className={`h-9 min-w-[36px] px-2 rounded-lg border text-[12.5px] tabular-nums cursor-pointer transition ${pendingQty === q ? 'bg-slate-900 border-slate-900 text-white font-bold' : 'bg-white border-slate-200 text-slate-700 font-semibold hover:bg-slate-50'}`}>
+                                    className={`h-9 min-w-[36px] px-2 rounded-lg border text-[12.5px] tabular-nums cursor-pointer transition ${pendingQty === q ? 'bg-slate-900 border-slate-900 text-white font-bold' : 'bg-white border-slate-300 text-slate-800 font-semibold hover:bg-slate-50'}`}>
                                     ×{q}
                                 </button>
                             ))}
@@ -2035,29 +2090,17 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             <button
                                 type="button"
                                 onClick={() => { setCustomQtyDraft(pendingQty ? String(pendingQty) : ''); setCustomQtyOpen(true) }}
-                                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
                                 <Hash size={12} /><span>{tr('custom_qty')}</span>
                             </button>
                         </div>
 
-                        <div className="ml-auto flex items-center gap-1.5 shrink-0">
-                            {catalogState === 'cache' && <span className="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-bold">{tr('catalog_offline')}</span>}
-                            <button type="button" onClick={separateSubGroup} disabled={cart.length === 0}
-                                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold flex items-center gap-1.5 disabled:opacity-35 cursor-pointer">
-                                <Scissors size={13} className="text-slate-600" />
-                                <span>{tr('separate_group')}</span>
-                                {currentSeparatorGroup > 1 && (
-                                    <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10.5px] font-bold">{currentSeparatorGroup}</span>
-                                )}
-                            </button>
-                            <button type="button" onClick={separatePlate} disabled={cart.length === 0}
-                                className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[12px] font-semibold flex items-center gap-1.5 disabled:opacity-35 cursor-pointer">
-                                {diningOption === 'FOR HERE' ? <UtensilsCrossed size={13} className="text-slate-600" /> : <ShoppingBag size={13} className="text-slate-600" />}
-                                <span>{diningOption === 'FOR HERE' ? tr('separate_plate', { word: pWord }) : tr('new_bag', { word: pWord })}</span>
-                                <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10.5px] font-bold">{currentPlate}</span>
-                            </button>
-                        </div>
+                        {catalogState === 'cache' && (
+                            <div className="ml-auto flex items-center shrink-0">
+                                <span className="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-bold">{tr('catalog_offline')}</span>
+                            </div>
+                        )}
                     </div>
 
                     {/* Main Flat Color-Coded Item Grid / Search Results / Quick Matrix */}
@@ -2076,11 +2119,11 @@ export default function CashierRegister(props: CashierRegisterProps) {
                             searchQuery.trim() ? (
                                 <div className="space-y-2.5">
                                     <div className="flex items-center justify-between">
-                                        <span className="text-[12.5px] font-semibold uppercase tracking-wide text-slate-500">
+                                        <span className="text-[12.5px] font-semibold uppercase tracking-wide text-slate-600">
                                             {tr('search_results_title', { count: searchResults.length })}
                                         </span>
                                     </div>
-                                    <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
+                                    <div className="grid grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3">
                                         {searchResults.map(it => renderItemButton(it))}
                                     </div>
                                 </div>
@@ -2090,6 +2133,43 @@ export default function CashierRegister(props: CashierRegisterProps) {
                                 renderFamilyGrid(activeTab)
                             )
                         )}
+                    </div>
+
+                    {/* Dedicated High-Contrast Bottom Dock for Separator & New BAG / Split PLATE (la botonera) */}
+                    <div className="shrink-0 px-3 py-2.5 bg-white border-t-2 border-slate-300 flex items-center gap-3">
+                        <button
+                            type="button"
+                            onClick={separateSubGroup}
+                            disabled={cart.length === 0}
+                            className={`min-h-[54px] flex-1 px-4 rounded-xl border-2 text-[15px] font-black tracking-wide flex items-center justify-center gap-2 transition select-none touch-manipulation ${
+                                cart.length > 0
+                                    ? 'bg-slate-900 hover:bg-slate-800 border-slate-950 text-white shadow-sm cursor-pointer active:scale-[0.99]'
+                                    : 'bg-slate-100 border-dashed border-slate-400 text-slate-600 cursor-not-allowed'
+                            }`}
+                        >
+                            <Scissors size={18} />
+                            <span>{tr('separate_group')}</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={separatePlate}
+                            disabled={cart.length === 0}
+                            className={`min-h-[54px] flex-1 px-4 rounded-xl border-2 text-[15px] font-black tracking-wide flex items-center justify-center gap-2 transition select-none touch-manipulation ${
+                                cart.length > 0
+                                    ? 'bg-white hover:bg-slate-100 border-slate-900 text-slate-950 shadow-sm cursor-pointer active:scale-[0.99]'
+                                    : 'bg-slate-100 border-dashed border-slate-400 text-slate-600 cursor-not-allowed'
+                            }`}
+                        >
+                            {diningOption === 'FOR HERE' ? <UtensilsCrossed size={18} /> : <ShoppingBag size={18} />}
+                            <span>{diningOption === 'FOR HERE' ? tr('separate_plate', { word: pWord }) : tr('new_bag', { word: pWord })}</span>
+                            <span
+                                className={`px-2 py-0.5 rounded-md text-[12px] font-black tabular-nums ${
+                                    cart.length > 0 ? 'bg-slate-900 text-white' : 'bg-slate-300 text-slate-700'
+                                }`}
+                            >
+                                {currentPlate}
+                            </span>
+                        </button>
                     </div>
 
                     {/* ===== TOAST INSTANT SLIDE-OVER MODIFIER SHEET (with Top Pre-Modifier Ribbon & Green DONE Button) ===== */}

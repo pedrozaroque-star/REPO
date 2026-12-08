@@ -49,7 +49,7 @@ import {
 } from '@/lib/gavilan-pos/register-layout'
 import {
     LayoutGrid, UtensilsCrossed, Monitor, Tv, Printer, CreditCard, Truck, HardDrive,
-    BookOpen, Search, Store, CheckCircle2, AlertTriangle, Sparkles, ArrowUpRight,
+    BookOpen, Search, Store, CheckCircle2, AlertTriangle, Loader2, ArrowUpRight,
     Plus, Minus, Trash2, Check, X, RefreshCw, Wifi, ShieldCheck, DollarSign,
     Sliders, Flame, Clock, Volume2, QrCode, Split, Eye, Send, Terminal,
     FileCode, Lock, Users, KeyRound, Layers, ChevronRight, Zap, Play, Pause,
@@ -154,7 +154,7 @@ const CURATED_GAVILAN_ITEMS: PosMenuItem[] = [
     { guid: 'tg-7', name: 'Burrito Especial Gavilan', groupName: 'Burritos', basePrice: 13.29, deliveryPrice: 15.68, prepStation: 'LINEA', taxInherited: true, inStock: true, buttonColor: 'bg-emerald-50 border-emerald-200 text-emerald-900', channels: { pos: true, kiosk: true, online: true, delivery: true } },
     { guid: 'tg-8', name: 'Quesadilla Grande con Carne', groupName: 'Quesadillas & Mulitas', basePrice: 12.49, deliveryPrice: 14.74, prepStation: 'PARRILLA', taxInherited: true, inStock: true, buttonColor: 'bg-yellow-50 border-yellow-200 text-yellow-900', channels: { pos: true, kiosk: true, online: true, delivery: true } },
     { guid: 'tg-9', name: 'Mulita de Asada', groupName: 'Quesadillas & Mulitas', basePrice: 4.69, deliveryPrice: 5.53, prepStation: 'PARRILLA', taxInherited: true, inStock: true, buttonColor: 'bg-yellow-50 border-yellow-200 text-yellow-900', channels: { pos: true, kiosk: true, online: true, delivery: true } },
-    { guid: 'tg-10', name: 'Vampiro de Pastor', groupName: 'Quesadillas & Mulitas', basePrice: 4.69, deliveryPrice: 5.53, prepStation: 'PARRILLA', taxInherited: true, inStock: true, buttonColor: 'bg-orange-50 border-orange-200 text-orange-900', channels: { pos: true, kiosk: true, online: true, delivery: true } },
+    { guid: 'tg-10', name: 'Mulita de Pastor', groupName: 'Quesadillas & Mulitas', basePrice: 4.69, deliveryPrice: 5.53, prepStation: 'PARRILLA', taxInherited: true, inStock: true, buttonColor: 'bg-orange-50 border-orange-200 text-orange-900', channels: { pos: true, kiosk: true, online: true, delivery: true } },
     { guid: 'tg-11', name: 'Combo #1 (3 Tacos + Arroz y Frijol + Bebida)', groupName: 'Combos & Platos', basePrice: 14.99, deliveryPrice: 17.69, prepStation: 'LINEA', taxInherited: true, inStock: true, buttonColor: 'bg-blue-50 border-blue-200 text-blue-900', channels: { pos: true, kiosk: true, online: true, delivery: true } },
     { guid: 'tg-12', name: 'Party Tray 20-25 Personas (Asada y Pollo)', groupName: 'Party Trays', basePrice: 245.79, deliveryPrice: 290.03, prepStation: 'LINEA', taxInherited: true, inStock: true, buttonColor: 'bg-purple-50 border-purple-200 text-purple-900', channels: { pos: true, kiosk: true, online: true, delivery: true } },
     { guid: 'tg-13', name: 'Agua de Horchata (Large 32oz)', groupName: 'Aguas & Bebidas', basePrice: 4.49, deliveryPrice: 5.30, prepStation: 'BEBIDAS', taxInherited: true, inStock: true, buttonColor: 'bg-cyan-50 border-cyan-200 text-cyan-900', channels: { pos: true, kiosk: true, online: true, delivery: true } },
@@ -166,7 +166,7 @@ const AVAILABLE_MODIFIERS = [
     { name: 'Con Todo (Cilantro y Cebolla)', price: 0, isAlert: false },
     { name: '*** SIN CEBOLLA ***', price: 0, isAlert: true },
     { name: '*** SIN CILANTRO ***', price: 0, isAlert: true },
-    { name: 'Tortilla de Maíz Recién Hecha', price: 0, isAlert: false },
+    { name: 'Tortilla de Maíz', price: 0, isAlert: false },
     { name: 'Tortilla de Harina', price: 0, isAlert: false },
     { name: 'Extra Carne (+Asada)', price: 2.25, isAlert: true },
     { name: 'Extra Aguacate / Guacamole', price: 1.50, isAlert: false },
@@ -299,7 +299,7 @@ export default function GavilanPosEcosystemPage() {
     const [giftCardCode, setGiftCardCode] = useState<string>('GAV-8842-2026')
     const [discountPct, setDiscountPct] = useState<number>(0)
     const [discountReason, setDiscountReason] = useState<string>('')
-    const [managerPinInput, setManagerPinInput] = useState<string>('1425')
+    const [managerPinInput, setManagerPinInput] = useState<string>('')
     const [voidIsWaste, setVoidIsWaste] = useState<boolean>(true)
     const [loyaltyPhoneInput, setLoyaltyPhoneInput] = useState<string>('323-555-0148')
     const [appliedLoyaltyDiscount, setAppliedLoyaltyDiscount] = useState<number>(0)
@@ -334,7 +334,7 @@ export default function GavilanPosEcosystemPage() {
     // Drive-Thru Multi-Station States (Speaker + OCB + Sequential FIFO Queue + Window)
     const [dtLane, setDtLane] = useState<number>(1)
     const [dtPreFireStreaming, setDtPreFireStreaming] = useState<boolean>(true)
-    const [selectedDtOrderId, setSelectedDtOrderId] = useState<string>('SEED-1044')
+    const [selectedDtOrderId, setSelectedDtOrderId] = useState<string>('')
     const [dtWindowTender, setDtWindowTender] = useState<'CARD_NFC' | 'EBT_CALFRESH' | 'CASH' | 'SPLIT_EBT_MIXED'>('EBT_CALFRESH')
 
     // Warehouse Lab (La Bodega Central) Phase 2 Idempotency, LAN IP & Physical Printer Scanner States
@@ -516,6 +516,7 @@ export default function GavilanPosEcosystemPage() {
                 method: 'POST',
                 credentials: 'include',
                 headers: getPosAuthHeaders(true),
+                signal: AbortSignal.timeout(15_000),
                 body: JSON.stringify({ action, ...payload })
             })
             const data = await res.json()
@@ -554,6 +555,7 @@ export default function GavilanPosEcosystemPage() {
                 method: 'POST',
                 credentials: 'include',
                 headers: getPosAuthHeaders(true),
+                signal: AbortSignal.timeout(15_000),
                 body: JSON.stringify({
                     action: 'SYNC_OFFLINE_OUTBOX',
                     events: offlineOutbox
@@ -585,14 +587,18 @@ export default function GavilanPosEcosystemPage() {
         }
     }
 
-    // Fetch real overview data from Supabase (with automatic LocalStorage Offline Cache fallback)
+    // Fetch real overview data from Supabase (with automatic LocalStorage Offline Cache fallback + AbortController)
     useEffect(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        const ctrl = new AbortController()
+        const timeoutId = typeof window !== 'undefined' ? window.setTimeout(() => ctrl.abort(), 15_000) : null
         async function loadOverview() {
             setLoadingData(true)
             try {
                 const res = await fetch('/api/gavilan-pos/overview', {
                     credentials: 'include',
                     headers: getPosAuthHeaders(false),
+                    signal: ctrl.signal,
                 })
                 const data = await res.json()
                 if (data?.ok) {
@@ -691,10 +697,15 @@ export default function GavilanPosEcosystemPage() {
                     }
                 } catch {}
             } finally {
+                if (timeoutId !== null && typeof window !== 'undefined') window.clearTimeout(timeoutId)
                 setLoadingData(false)
             }
         }
-        loadOverview()
+        void loadOverview()
+        return () => {
+            if (timeoutId !== null && typeof window !== 'undefined') window.clearTimeout(timeoutId)
+            ctrl.abort()
+        }
     }, [])
 
     // Bump KDS order (persists to Supabase + updates Guest Order Ready TV + broadcasts to LAN tabs)
@@ -1371,7 +1382,7 @@ export default function GavilanPosEcosystemPage() {
             id: 'kiosk_tv',
             label: t('gavilan_pos.nav_kiosk_tv'),
             subtitle: t('gavilan_pos.nav_kiosk_tv_desc'),
-            icon: <Sparkles size={18} />,
+            icon: <Tv size={18} />,
             color: 'text-cyan-600',
             activeBg: 'bg-cyan-50/90 border-cyan-200 text-cyan-950',
             badge: 'KIOSK+TV'
@@ -1770,8 +1781,8 @@ export default function GavilanPosEcosystemPage() {
                             {/* Top Hero Banner */}
                             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                                 <div>
-                                    <div className="flex items-center gap-2 text-xs font-bold text-blue-600 uppercase tracking-wider">
-                                        <Sparkles size={14} />
+                                    <div className="flex items-center gap-2 text-xs font-bold text-red-600 uppercase tracking-wider">
+                                        <LayoutGrid size={14} />
                                         <span>{isEs ? 'Centro de Comando Unificado — Reemplazo de Toast Home & Publishing' : 'Unified Command Center — Replaces Toast Home & Publishing'}</span>
                                     </div>
                                     <h2 className="text-xl font-black text-slate-900 mt-1">
@@ -3236,7 +3247,7 @@ export default function GavilanPosEcosystemPage() {
                                         >
                                             {pinPadStatus === 'WAITING_PIN_TAP' ? (
                                                 <>
-                                                    <RefreshCw size={18} className="animate-spin" />
+                                                    <Loader2 size={18} className="animate-spin" />
                                                     <span>Esperando Tap / Chip / PIN en Lector PAX A35...</span>
                                                 </>
                                             ) : pinPadStatus === 'APPROVED' ? (
@@ -3298,10 +3309,10 @@ export default function GavilanPosEcosystemPage() {
                                         }`}
                                     >
                                         <Zap size={14} className={dtPreFireStreaming ? 'text-amber-600' : 'text-slate-400'} />
-                                        <span>{dtPreFireStreaming ? '⚡ Pre-Fire KDS en Altavoz: ACTIVO (-45s espera)' : 'Pre-Fire KDS: Manual'}</span>
+                                        <span>{dtPreFireStreaming ? 'Pre-Fire KDS en Altavoz: ACTIVO (-45s espera)' : 'Pre-Fire KDS: Manual'}</span>
                                     </button>
                                     <span className="px-3 py-2 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-black">
-                                        ⏱️ SLA Promedio Hoy: 94s (Meta &lt; 120s)
+                                        SLA Promedio Hoy: 94s (Meta &lt; 120s)
                                     </span>
                                 </div>
                             </div>
@@ -3311,7 +3322,7 @@ export default function GavilanPosEcosystemPage() {
                                 <div className="flex items-center justify-between">
                                     <div>
                                         <h3 className="text-sm font-black text-slate-900">
-                                            🚗 Tira Visual de Fila de Autos en el Carril (`gavilan_pos_orders` • FIFO Queue)
+                                            Tira Visual de Fila de Autos en el Carril (`gavilan_pos_orders` • FIFO Queue)
                                         </h3>
                                         <p className="text-[11px] text-slate-500">
                                             Haz clic en cualquier vehículo de la fila para inspeccionarlo en la Ventanilla de Cobro, agregar bebidas de último segundo o cobrar con EBT / Tarjeta / Efectivo.
@@ -3351,19 +3362,19 @@ export default function GavilanPosEcosystemPage() {
                                                                 ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
                                                                 : 'bg-amber-100 text-amber-900 border-amber-300'
                                                         }`}>
-                                                            {stage === 'AT_PAY_WINDOW' ? '🪟 EN VENTANILLA #1' : '🚗 EN FILA DRIVE-THRU'}
+                                                            {stage === 'AT_PAY_WINDOW' ? 'EN VENTANILLA #1' : 'EN FILA DRIVE-THRU'}
                                                         </span>
                                                     </div>
                                                     <p className="text-xs font-extrabold text-slate-900">
                                                         {String(car.customer_name || '').replace(/AUTO #\d+ — [A-Z_]+ [A-Z_]+/i, `ORDEN DRIVE-THRU #${car.order_number}`)}
                                                     </p>
                                                     <div className="flex items-center justify-between text-[11px] text-slate-600">
-                                                        <span>📦 {(Array.isArray(car.items) ? car.items.length : 2)} platillos en orden</span>
+                                                        <span>{(Array.isArray(car.items) ? car.items.length : 2)} platillos en orden</span>
                                                         <span className="font-black text-slate-900 tabular-nums">${Number(car.total_amount || 0).toFixed(2)}</span>
                                                     </div>
                                                     <div className="pt-1.5 border-t border-slate-200/80 flex items-center justify-between text-[10px] font-bold text-slate-500">
-                                                        <span>🎙️ Altavoz: {car.sos_speaker_sec || 34}s</span>
-                                                        <span>🍳 KDS: {car.kds_status === 'BUMPED' ? '✅ LISTO EN EXPO' : '🔥 COCINANDO EN PARRILLA'}</span>
+                                                        <span>Altavoz: {car.sos_speaker_sec || 34}s</span>
+                                                        <span>KDS: {car.kds_status === 'BUMPED' ? 'LISTO EN EXPO' : 'COCINANDO EN PARRILLA'}</span>
                                                     </div>
                                                 </div>
                                             )
@@ -3382,7 +3393,7 @@ export default function GavilanPosEcosystemPage() {
                                             <h3 className="text-sm font-black text-slate-900">Toma de Orden + Adelanto a Parrilla</h3>
                                         </div>
                                         <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-black">
-                                            🟡 PRE-FIRE KDS
+                                            PRE-FIRE KDS
                                         </span>
                                     </div>
 
@@ -3500,7 +3511,7 @@ export default function GavilanPosEcosystemPage() {
                                         className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer shadow-xs flex items-center justify-center gap-2"
                                     >
                                         <Send size={15} />
-                                        <span>🚗 ENVIAR ORDEN A VENTANILLA DE COBRO (HOLD FOR WINDOW + KDS)</span>
+                                        <span>ENVIAR ORDEN A VENTANILLA DE COBRO (HOLD FOR WINDOW + KDS)</span>
                                     </button>
                                 </div>
 
@@ -3544,7 +3555,7 @@ export default function GavilanPosEcosystemPage() {
                                             <span>Con Tax: ${cartTotals.total.toFixed(2)}</span>
                                         </div>
                                         <p className="text-sm font-black uppercase tracking-wide">
-                                            👉 ¡POR FAVOR AVANCE A LA VENTANILLA #1!
+                                            ¡POR FAVOR AVANCE A LA VENTANILLA #1!
                                         </p>
                                     </div>
                                 </div>
@@ -3623,9 +3634,9 @@ export default function GavilanPosEcosystemPage() {
                                                     {/* Window Tender Selector */}
                                                     <div className="grid grid-cols-3 gap-1.5 text-xs">
                                                         {[
-                                                            { id: 'EBT_CALFRESH', label: '🏛️ EBT (0% Tax)' },
-                                                            { id: 'CARD_NFC', label: '💳 Tarjeta/NFC' },
-                                                            { id: 'CASH', label: '💶 Efectivo' }
+                                                            { id: 'EBT_CALFRESH', label: 'EBT (0% Tax)' },
+                                                            { id: 'CARD_NFC', label: 'Tarjeta/NFC' },
+                                                            { id: 'CASH', label: 'Efectivo' }
                                                         ].map(wt => (
                                                             <button
                                                                 key={wt.id}
@@ -3705,7 +3716,7 @@ export default function GavilanPosEcosystemPage() {
                             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                                 <div>
                                     <div className="flex items-center gap-2 text-xs font-bold text-cyan-700 uppercase tracking-wider">
-                                        <Sparkles size={14} />
+                                        <Monitor size={14} />
                                         <span>Ecosistema de Comedor, Auto-Pedido & Catering Programado (100% Conectado a Supabase)</span>
                                     </div>
                                     <h2 className="text-xl font-black text-slate-900 mt-1">
@@ -3717,7 +3728,7 @@ export default function GavilanPosEcosystemPage() {
                                 </div>
                                 {voiceAnnounceStatus && (
                                     <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-black">
-                                        🔊 {voiceAnnounceStatus}
+                                        {voiceAnnounceStatus}
                                     </span>
                                 )}
                             </div>
@@ -3738,7 +3749,7 @@ export default function GavilanPosEcosystemPage() {
 
                                         <div className="p-3.5 rounded-xl bg-cyan-50/60 border border-cyan-200 space-y-2 text-xs">
                                             <p className="font-extrabold text-cyan-950">
-                                                🤖 Motor de Upsell Automático antes del Pago:
+                                                Motor de Upsell Automático antes del Pago:
                                             </p>
                                             <label className="flex items-center justify-between p-2.5 rounded-xl bg-white border border-cyan-200 cursor-pointer">
                                                 <div>
@@ -3763,7 +3774,7 @@ export default function GavilanPosEcosystemPage() {
                                                         : 'bg-slate-50 border-slate-200 text-slate-700'
                                                 }`}
                                             >
-                                                💳 Apple Pay / Tarjeta
+                                                Apple Pay / Tarjeta
                                             </button>
                                             <button
                                                 onClick={() => setKioskTender('EBT_CALFRESH')}
@@ -3773,7 +3784,7 @@ export default function GavilanPosEcosystemPage() {
                                                         : 'bg-slate-50 border-slate-200 text-slate-700'
                                                 }`}
                                             >
-                                                🏛️ EBT CalFresh (0% Tax)
+                                                EBT CalFresh (0% Tax)
                                             </button>
                                         </div>
                                     </div>
@@ -3787,7 +3798,7 @@ export default function GavilanPosEcosystemPage() {
                                             const tax = kioskTender === 'EBT_CALFRESH' ? 0 : Number(((sub * currentTaxRate) / 100).toFixed(2))
                                             const tot = Number((sub + tax).toFixed(2))
                                             const kioskItems = [
-                                                { id: 'k-1', name: 'Combo #1 (3 Tacos Asada + Arroz y Frijol)', qty: 1, unitPrice: 14.99, station: 'PARRILLA' as const, modifiers: ['CON TODO', 'MAÍZ RECIÉN HECHA'] },
+                                                { id: 'k-1', name: 'Taco Plate (3 Tacos Asada + Rice & Beans)', qty: 1, unitPrice: 14.99, station: 'PARRILLA' as const, modifiers: ['CON CEBOLLA', 'CORN TORTILLA'] },
                                                 { id: 'k-2', name: 'Taco al Pastor', qty: 1, unitPrice: 3.49, station: 'PARRILLA' as const, modifiers: ['SALSA ROJA'] },
                                                 ...(kioskUpsellAccepted ? [{ id: 'k-3', name: 'Upsell: Horchata 32oz + Guacamole', qty: 1, unitPrice: 5.99, station: 'BEBIDAS' as const, modifiers: ['SMART UPSELL KIOSK'] }] : [])
                                             ]
@@ -3838,7 +3849,7 @@ export default function GavilanPosEcosystemPage() {
                                         }}
                                         className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-black cursor-pointer shadow-xs"
                                     >
-                                        🖥️ Crear Orden en Kiosco (${(18.48 + (kioskUpsellAccepted ? 5.99 : 0)).toFixed(2)}) → KDS &amp; TV Comedor
+                                        Crear Orden en Kiosco (${(18.48 + (kioskUpsellAccepted ? 5.99 : 0)).toFixed(2)}) → KDS &amp; TV Comedor
                                     </button>
                                 </div>
 
@@ -3856,7 +3867,7 @@ export default function GavilanPosEcosystemPage() {
                                         <div className="grid grid-cols-2 gap-3">
                                             <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
                                                 <span className="text-[10px] font-black uppercase text-amber-800 block">
-                                                    🔥 PREPARANDO ({rawOrders.filter(o => o.kds_status === 'IN_PREP' && !o.is_voided).length})
+                                                    PREPARANDO ({rawOrders.filter(o => o.kds_status === 'IN_PREP' && !o.is_voided).length})
                                                 </span>
                                                 <div className="space-y-1 max-h-40 overflow-y-auto">
                                                     {rawOrders.filter(o => o.kds_status === 'IN_PREP' && !o.is_voided).slice(0, 6).map((o: any) => (
@@ -3895,7 +3906,7 @@ export default function GavilanPosEcosystemPage() {
 
                                             <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-300 space-y-1.5">
                                                 <span className="text-[10px] font-black uppercase text-emerald-800 block">
-                                                    ✅ LISTO PARA RECOGER ({rawOrders.filter(o => o.kds_status === 'BUMPED' && !o.is_voided).length})
+                                                    LISTO PARA RECOGER ({rawOrders.filter(o => o.kds_status === 'BUMPED' && !o.is_voided).length})
                                                 </span>
                                                 <div className="space-y-1 max-h-40 overflow-y-auto">
                                                     {rawOrders.filter(o => o.kds_status === 'BUMPED' && !o.is_voided).slice(0, 6).map((o: any) => (
@@ -3910,7 +3921,7 @@ export default function GavilanPosEcosystemPage() {
                                     </div>
 
                                     <p className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                                        💡 Al hacer <strong>Bump</strong> en el KDS de Expo (o clic en <em>Marcar Lista →</em>), el número pasa a la columna verde y anuncia por voz al cliente.
+                                        Al hacer <strong>Bump</strong> en el KDS de Expo (o clic en <em>Marcar Lista →</em>), el número pasa a la columna verde y anuncia por voz al cliente.
                                     </p>
                                 </div>
 
@@ -4003,7 +4014,7 @@ export default function GavilanPosEcosystemPage() {
                                                             }}
                                                             className="px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black cursor-pointer shrink-0"
                                                         >
-                                                            🔥 Auto-Fire KDS
+                                                            Auto-Fire KDS
                                                         </button>
                                                     )}
                                                 </div>
@@ -4065,7 +4076,7 @@ export default function GavilanPosEcosystemPage() {
                                         }}
                                         className="w-full py-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black cursor-pointer shadow-xs"
                                     >
-                                        📅 Programar Party Tray (${cateringPackage === '15-20' ? '201.99' : cateringPackage === '20-25' ? '245.79' : cateringPackage === '25-30' ? '301.69' : '373.89'}) en Supabase
+                                        Programar Party Tray (${cateringPackage === '15-20' ? '201.99' : cateringPackage === '20-25' ? '245.79' : cateringPackage === '25-30' ? '301.69' : '373.89'}) en Supabase
                                     </button>
                                 </div>
                             </div>
@@ -4119,11 +4130,11 @@ export default function GavilanPosEcosystemPage() {
                             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-wrap items-center justify-between gap-4">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                     {[
-                                        { id: 'ALL_EXPO', label: '📋 EXPO / EMPAQUE (Nivel 2 - Todo)' },
-                                        { id: 'PARRILLA', label: '🔥 PARRILLA / TAQUERO (Nivel 1)' },
-                                        { id: 'LINEA', label: '🥗 LÍNEA / PREPARACIÓN (Nivel 1)' },
-                                        { id: 'TORTILLAS', label: '🫓 TORTILLAS' },
-                                        { id: 'BEBIDAS', label: '🥤 AGUAS / BEBIDAS' }
+                                        { id: 'ALL_EXPO', label: 'EXPO / EMPAQUE (Nivel 2 - Todo)' },
+                                        { id: 'PARRILLA', label: 'PARRILLA / TAQUERO (Nivel 1)' },
+                                        { id: 'LINEA', label: 'LÍNEA / PREPARACIÓN (Nivel 1)' },
+                                        { id: 'TORTILLAS', label: 'TORTILLAS' },
+                                        { id: 'BEBIDAS', label: 'AGUAS / BEBIDAS' }
                                     ].map(st => (
                                         <button
                                             key={st.id}
@@ -4405,7 +4416,7 @@ export default function GavilanPosEcosystemPage() {
                                     <div className="w-full max-w-[310px] bg-[#FEFEFA] border border-slate-300 rounded-lg p-4 shadow-md font-mono text-[11px] text-slate-900 space-y-2">
                                         {receiptConfig.showLogo && (
                                             <div className="text-center border-b border-dashed border-slate-300 pb-2">
-                                                <p className="text-sm font-black tracking-tight">🦅 TACOS GAVILAN</p>
+                                                <p className="text-sm font-black tracking-tight">TACOS GAVILAN</p>
                                                 <p className="text-[10px] text-slate-600">{formatCustomerStoreName({ id: activeStore?.storeNumber || 14, name: activeStore?.name || 'Lynwood' }, isEs ? 'es' : 'en')} • {CANONICAL_POS_STORE_PHONES[activeStore?.storeNumber || 14] || '(424) 785-5535'}</p>
                                             </div>
                                         )}
@@ -4547,6 +4558,7 @@ export default function GavilanPosEcosystemPage() {
                                                             method: 'POST',
                                                             credentials: 'include',
                                                             headers: getPosAuthHeaders(true),
+                                                            signal: AbortSignal.timeout(15_000),
                                                             body: JSON.stringify({
                                                                 action: 'TEST_TCP_PRINT',
                                                                 targetIpPort: printerTargetIp,
@@ -4595,7 +4607,7 @@ export default function GavilanPosEcosystemPage() {
                                                     : 'bg-amber-50 border-amber-200 text-amber-950'
                                             }`}>
                                                 <p className="font-extrabold">
-                                                    {tcpPrintResult.connected ? `✓ Impresora ${tcpPrintResult.target} Alcanzada` : `⚡ Paquete Binario Generado (${tcpPrintResult.bytesLength} bytes)`}
+                                                    {tcpPrintResult.connected ? `✓ Impresora ${tcpPrintResult.target} Alcanzada` : `Paquete Binario Generado (${tcpPrintResult.bytesLength} bytes)`}
                                                 </p>
                                                 <p className="text-[10px]">{tcpPrintResult.message}</p>
                                                 <p className="font-mono text-[9px] bg-white/80 p-1.5 rounded border border-slate-200 break-all">
@@ -4830,7 +4842,7 @@ export default function GavilanPosEcosystemPage() {
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                                     <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1.5">
                                         <p className="font-extrabold text-emerald-950">
-                                            ✅ Camino A (Meta Principal — $0 USD/mes): Certificación Directa como &quot;In-House Enterprise POS&quot;
+                                            Camino A (Meta Principal — $0 USD/mes): Certificación Directa como &quot;In-House Enterprise POS&quot;
                                         </p>
                                         <p className="text-[11px] text-emerald-900 leading-relaxed">
                                             Ni <strong>Uber Eats (`developer.uber.com`)</strong>, ni <strong>DoorDash (`developer.doordash.com`)</strong>, ni <strong>Grubhub (`developer.grubhub.com`)</strong> cobran mensualidad por usar sus APIs directas. A un restaurante de 1 sola tienda casi no le abren el portal directo, pero <strong>Tacos Gavilan (15 sucursales y ~$12 Millones USD/año en delivery)</strong> califica como cadena Enterprise con software propio. El único requisito es pasar su prueba técnica en <strong>Sandbox (Homologación)</strong> en La Bodega Central: demostrar que nuestro servidor responde Webhooks en &lt;2 segundos, actualiza el menú y marca agotados (`86ing`).
@@ -4838,7 +4850,7 @@ export default function GavilanPosEcosystemPage() {
                                     </div>
                                     <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
                                         <p className="font-extrabold text-amber-950">
-                                            🛡️ Camino B (Plan de Respaldo Temporal — ~$50 a $75/mes): Agregador Puente (`Deliverect` / `Otter`)
+                                            Camino B (Plan de Respaldo Temporal — ~$50 a $75/mes): Agregador Puente (`Deliverect` / `Otter`)
                                         </p>
                                         <p className="text-[11px] text-amber-900 leading-relaxed">
                                             Si alguna de las 3 plataformas tardara varias semanas en revisar y aprobar nuestra homologación directa durante el piloto, no detenemos el proyecto: podemos conectar temporalmente un puente agregador certificado (como <strong>Deliverect</strong> u <strong>Otter API</strong>) solo mientras nos liberan las llaves de producción directas, y apagarlo en cuanto queden activas las 3 conexiones directas de <strong>$0/mes</strong>.
@@ -4887,6 +4899,7 @@ export default function GavilanPosEcosystemPage() {
                                                     method: 'POST',
                                                     credentials: 'include',
                                                     headers: getPosAuthHeaders(true),
+                                                    signal: AbortSignal.timeout(15_000),
                                                     body: JSON.stringify({
                                                         action: 'VERIFY_IDEMPOTENCY_LAB',
                                                         storeNumber: activeStore?.storeNumber || 14
@@ -4909,7 +4922,7 @@ export default function GavilanPosEcosystemPage() {
                                         <span>
                                             {runningIdempotencyLab
                                                 ? 'Probando 3 Reintentos en Supabase...'
-                                                : '⚡ Probar Idempotencia Fase 2 en Vivo (3 Reintentos = 0 Duplicados)'}
+                                                : 'Probar Idempotencia Fase 2 en Vivo (3 Reintentos = 0 Duplicados)'}
                                         </span>
                                     </button>
                                 </div>
@@ -4918,7 +4931,7 @@ export default function GavilanPosEcosystemPage() {
                                     <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
                                         <div className="space-y-0.5">
                                             <p className="font-black text-emerald-950">
-                                                ✅ CRITERIO FASE 2 VERIFICADO EN SUPABASE POSTGRESQL: CERO ÓRDENES DUPLICADAS AL RECONECTAR RED
+                                                CRITERIO FASE 2 VERIFICADO EN SUPABASE POSTGRESQL: CERO ÓRDENES DUPLICADAS AL RECONECTAR RED
                                             </p>
                                             <p className="text-[11px] text-emerald-900">
                                                 ID Único: <code>{idempotencyLabResult.clientOrderId}</code> • Se enviaron <strong>{idempotencyLabResult.attemptsSent} intentos idénticos</strong> simulando reconexión tras corte de internet en La Bodega Central → Intento #1: <strong>Insertado</strong> | Intento #2: <strong>Replay Idempotente Detectado</strong> | Intento #3: <strong>Replay Idempotente Detectado</strong>.
@@ -4980,7 +4993,7 @@ export default function GavilanPosEcosystemPage() {
                                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs pt-1">
                                     <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1">
                                         <p className="font-extrabold text-rose-950">
-                                            🔒 Inventario Real Device Hub (`Lynwood` y `LA Central` • Renueva `15-Nov-2026`)
+                                            Inventario Real Device Hub (`Lynwood` y `LA Central` • Renueva `15-Nov-2026`)
                                         </p>
                                         <p className="text-[11px] text-rose-900 leading-relaxed">
                                             • <strong>LA Central (`ID: 614050`, `$1,004/mes`):</strong> 7x `14&quot; Toast Flex` (`C-1` a `C-7`, Android 12L, Firmware `3.0.55`, App `2.119.1`), 2x `KDS Flex`, 3x Kioscos `15&quot; Elo V4` (`$90/mes` c/u), 4x `TP200` + 2x `Epson L90`.<br />
@@ -4989,7 +5002,7 @@ export default function GavilanPosEcosystemPage() {
                                     </div>
                                     <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
                                         <p className="font-extrabold text-emerald-950">
-                                            ♻️ Subred `192.168.192.x` descubierta: Cómo probar `P-168` a `P-175` sin desconfigurarlas
+                                            Subred `192.168.192.x` descubierta: Cómo probar `P-168` a `P-175` sin desconfigurarlas
                                         </p>
                                         <p className="text-[11px] text-emerald-900 leading-relaxed">
                                             En tus capturas (`C-1` = `192.168.192.69`), los nombres <strong>`P-168` a `P-175`</strong> significan que las impresoras tienen IP fija <strong>`192.168.192.168` a `.175`</strong> (ej. `Lynwood P-168 L90` = `.168`, `Lynwood P-172 TP200` = `.172`). <strong>¡No las resetees a fábrica en la bodega!</strong> Así las pruebas en `192.168.192.1xx:9100` y al regresarlas a la tienda siguen funcionando al instante.
@@ -4997,7 +5010,7 @@ export default function GavilanPosEcosystemPage() {
                                     </div>
                                     <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1">
                                         <p className="font-extrabold text-blue-950">
-                                            🏛️ Lector EBT Independiente Actual (`Cero Bloqueo`) + Lector de Tarjetas Bancarias
+                                            Lector EBT Independiente Actual (`Cero Bloqueo`) + Lector de Tarjetas Bancarias
                                         </p>
                                         <p className="text-[11px] text-blue-900 leading-relaxed">
                                             <strong>¡Gran ventaja operativa!</strong> Como tus lectores de <strong>EBT (`CalFresh RMP`) ya son independientes</strong> al lector oficial de Toast, <strong>se quedan tal cual están hoy</strong> sin tocar tu permiso `USDA FNS`: en Gavilan POS tocas <em>EBT CalFresh</em>, el sistema quita el Tax a `$0.00` automáticamente y cobras en tu lector EBT actual. Para Visa/Mastercard/Apple Pay/Google Pay solo conectamos 1 lector bancario `Interchange++` (`PAX A35` o `Stripe S700 / Fiserv`).
@@ -5006,17 +5019,17 @@ export default function GavilanPosEcosystemPage() {
                                 </div>
 
                                 {/* WAREHOUSE PHYSICAL TEST BENCH: EPSON L90 + TOAST TP200 + RJ12 CASH DRAWER + TABLET LAN URL */}
-                                <div className="p-4 rounded-2xl bg-slate-900 text-white space-y-3">
-                                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-700 pb-3">
+                                <div className="p-4 rounded-2xl bg-white border border-slate-200 border-l-4 border-l-red-600 text-slate-900 shadow-2xs space-y-3">
+                                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 pb-3">
                                         <div>
-                                            <span className="text-[10px] font-black uppercase text-amber-400">
-                                                🧪 Banco de Pruebas Físicas en La Bodega Central • Contexto Claude + Codex
+                                            <span className="text-[10px] font-black uppercase text-red-600">
+                                                Banco de Pruebas Físicas en La Bodega Central • Laboratorio LAN
                                             </span>
-                                            <h4 className="text-sm font-black text-white mt-0.5">
+                                            <h4 className="text-sm font-black text-slate-900 mt-0.5">
                                                 Prueba Directa de `Toast TP200` (Recibo 80mm), `Epson TM-L90` (Etiqueta Bolsa) y Cajón `RJ12`
                                             </h4>
-                                            <p className="text-[11px] text-slate-300 mt-0.5">
-                                                Para abrir <strong>Gavilan POS</strong> en el navegador de una tableta conectada al mismo Wi-Fi/Router de la bodega, entra a: <code className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 font-black">{localLanInfo.posLanUrl}</code>
+                                            <p className="text-[11px] text-slate-600 mt-0.5">
+                                                Para abrir <strong>Gavilan POS</strong> en el navegador de una tableta conectada al mismo Wi-Fi/Router de la bodega, entra a: <code className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-red-700 font-black">{localLanInfo.posLanUrl}</code>
                                             </p>
                                         </div>
                                         <div className="flex flex-wrap items-center gap-2">
@@ -5025,7 +5038,7 @@ export default function GavilanPosEcosystemPage() {
                                                 value={printerTargetIp}
                                                 onChange={(e) => setPrinterTargetIp(e.target.value)}
                                                 placeholder="IP:Puerto (ej. 192.168.1.200:9100)"
-                                                className="px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-600 text-xs font-mono font-bold text-white"
+                                                className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-xs font-mono font-bold text-slate-900"
                                             />
                                             <button
                                                 disabled={scanningWarehouseLan}
@@ -5036,6 +5049,7 @@ export default function GavilanPosEcosystemPage() {
                                                             method: 'POST',
                                                             credentials: 'include',
                                                             headers: getPosAuthHeaders(true),
+                                                            signal: AbortSignal.timeout(15_000),
                                                             body: JSON.stringify({ action: 'SCAN_WAREHOUSE_PRINTERS' })
                                                         })
                                                         const data = await res.json()
@@ -5055,31 +5069,31 @@ export default function GavilanPosEcosystemPage() {
                                                 }}
                                                 className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer"
                                             >
-                                                {scanningWarehouseLan ? '🔍 Escaneando Subred...' : '🔍 1. Escanear Red Local (:9100)'}
+                                                {scanningWarehouseLan ? 'Escaneando Subred...' : '1. Escanear Red Local (:9100)'}
                                             </button>
                                         </div>
                                     </div>
 
                                     {lastScanSubnet && (
-                                        <div className="p-2.5 rounded-xl bg-slate-800 border border-slate-700 text-xs flex flex-wrap items-center justify-between gap-2">
+                                        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
                                             <span>
                                                 Subred escaneada: <strong>{lastScanSubnet}</strong> (+ IPs estáticas de fábrica <code>192.168.192.168</code>)
                                             </span>
                                             {discoveredPrinters.length > 0 ? (
                                                 <div className="flex flex-wrap items-center gap-1.5">
-                                                    <span className="text-emerald-400 font-black">¡{discoveredPrinters.length} Impresora(s) encontrada(s)!</span>
+                                                    <span className="text-emerald-700 font-black">¡{discoveredPrinters.length} Impresora(s) encontrada(s)!</span>
                                                     {discoveredPrinters.map(p => (
                                                         <button
                                                             key={p.ipPort}
                                                             onClick={() => setPrinterTargetIp(p.ipPort)}
-                                                            className="px-2 py-0.5 rounded bg-emerald-500 text-slate-950 font-black text-[11px] cursor-pointer"
+                                                            className="px-2 py-0.5 rounded bg-emerald-600 text-white font-black text-[11px] cursor-pointer"
                                                         >
                                                             Usar {p.ipPort} ({p.latencyMs}ms)
                                                         </button>
                                                     ))}
                                                 </div>
                                             ) : (
-                                                <span className="text-amber-300 font-bold">
+                                                <span className="text-amber-700 font-bold">
                                                     0 impresoras detectadas en :9100 en este momento (conecta la Epson L90 o TP200 por cable Ethernet al router).
                                                 </span>
                                             )}
@@ -5090,17 +5104,17 @@ export default function GavilanPosEcosystemPage() {
                                         {[
                                             {
                                                 profile: 'TP200_80MM',
-                                                label: '🖨️ 2. Probar Toast TP200 (Recibo 80mm + Abrir Cajón)',
+                                                label: '2. Probar Toast TP200 (Recibo 80mm + Abrir Cajón)',
                                                 btnClass: 'bg-emerald-600 hover:bg-emerald-500 text-white'
                                             },
                                             {
                                                 profile: 'EPSON_L90_LABEL',
-                                                label: '🏷️ 3. Probar Epson TM-L90 (Etiqueta Adhesiva Bolsa)',
+                                                label: '3. Probar Epson TM-L90 (Etiqueta Adhesiva Bolsa)',
                                                 btnClass: 'bg-blue-600 hover:bg-blue-500 text-white'
                                             },
                                             {
                                                 profile: 'DRAWER_ONLY',
-                                                label: '🔓 4. Probar Solo Abrir Cajón RJ12 (Pulso Pin 2 + Pin 5)',
+                                                label: '4. Probar Solo Abrir Cajón RJ12 (Pulso Pin 2 + Pin 5)',
                                                 btnClass: 'bg-purple-600 hover:bg-purple-500 text-white'
                                             }
                                         ].map(btn => (
@@ -5114,6 +5128,7 @@ export default function GavilanPosEcosystemPage() {
                                                             method: 'POST',
                                                             credentials: 'include',
                                                             headers: getPosAuthHeaders(true),
+                                                            signal: AbortSignal.timeout(15_000),
                                                             body: JSON.stringify({
                                                                 action: 'TEST_TCP_PRINT',
                                                                 targetIpPort: printerTargetIp,
@@ -5155,11 +5170,11 @@ export default function GavilanPosEcosystemPage() {
                                     {tcpPrintResult && (
                                         <div className={`p-3 rounded-xl border text-xs ${
                                             tcpPrintResult.connected
-                                                ? 'bg-emerald-950/90 border-emerald-500 text-emerald-200'
-                                                : 'bg-slate-800 border-slate-600 text-slate-200'
+                                                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                                : 'bg-slate-50 border-slate-300 text-slate-800'
                                         }`}>
                                             <p className="font-black">{tcpPrintResult.message}</p>
-                                            <p className="font-mono text-[10px] text-slate-400 mt-1 break-all">
+                                            <p className="font-mono text-[10px] text-slate-600 mt-1 break-all">
                                                 HEX ESC/POS ({tcpPrintResult.bytesLength} bytes): {tcpPrintResult.hexPreview}
                                             </p>
                                         </div>
@@ -5278,7 +5293,7 @@ export default function GavilanPosEcosystemPage() {
                                     <div className="flex items-center justify-between">
                                         <div>
                                             <h3 className="text-sm font-extrabold text-slate-900">
-                                                💵 Arqueo Ciego de Caja en Vivo (Corte Z → Supabase `gavilan_pos_cash_closeouts`)
+                                                Arqueo Ciego de Caja en Vivo (Corte Z → Supabase `gavilan_pos_cash_closeouts`)
                                             </h3>
                                             <p className="text-[11px] text-slate-500">
                                                 Conectado al Libro Mayor de Gaveta: Efectivo Esperado Dinámico = <strong>${liveDrawerExpectedCash.toFixed(2)}</strong> (Fondo Inicial + Ventas Cash - Sangrías a Caja Fuerte - Pay-Outs).
@@ -5395,7 +5410,7 @@ export default function GavilanPosEcosystemPage() {
                                         <div>
                                             <span className="text-[10px] font-black uppercase text-emerald-700">Libro Mayor de Gaveta en Vivo → Caja Fuerte</span>
                                             <h3 className="text-sm font-black text-slate-900">
-                                                🏦 Sangrías (`Cash Drops`), Gastos Menores (`Pay-Outs`) y Aperturas `No-Sale`
+                                                Sangrías (`Cash Drops`), Gastos Menores (`Pay-Outs`) y Aperturas `No-Sale`
                                             </h3>
                                         </div>
                                         <span className="px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-black">
@@ -5417,10 +5432,10 @@ export default function GavilanPosEcosystemPage() {
                                                 }}
                                                 className="w-full mt-0.5 px-2 py-1.5 rounded-xl border border-slate-200 font-bold text-slate-900 bg-slate-50"
                                             >
-                                                <option value="CASH_DROP">🏦 Sangría (Cash Drop a Caja Fuerte)</option>
-                                                <option value="PAY_OUT">🧾 Gasto Menor (Pay-Out con Recibo)</option>
-                                                <option value="PAY_IN">➕ Ingreso Cambio (Pay-In)</option>
-                                                <option value="NO_SALE">🔓 Apertura Sin Venta (No-Sale)</option>
+                                                <option value="CASH_DROP">Sangría (Cash Drop a Caja Fuerte)</option>
+                                                <option value="PAY_OUT">Gasto Menor (Pay-Out con Recibo)</option>
+                                                <option value="PAY_IN">Ingreso Cambio (Pay-In)</option>
+                                                <option value="NO_SALE">Apertura Sin Venta (No-Sale)</option>
                                             </select>
                                         </div>
                                         <div>
@@ -5457,7 +5472,7 @@ export default function GavilanPosEcosystemPage() {
                                                 amount: amt,
                                                 reason: newCashEventReason,
                                                 performed_by: closeoutCashierName,
-                                                manager_pin_used: '1425',
+                                                manager_pin_used: managerPinInput.trim() || null,
                                                 created_at: new Date().toISOString()
                                             }
                                             setCashEvents(prev => [localEv, ...prev])
@@ -5468,7 +5483,7 @@ export default function GavilanPosEcosystemPage() {
                                                 amount: amt,
                                                 reason: newCashEventReason,
                                                 performedBy: closeoutCashierName,
-                                                managerPinUsed: '1425'
+                                                managerPinUsed: managerPinInput.trim() || null
                                             })
                                         }}
                                         className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer"
@@ -5504,7 +5519,7 @@ export default function GavilanPosEcosystemPage() {
                                         <div>
                                             <span className="text-[10px] font-black uppercase text-blue-700">Reloj Checador en Caja POS → Sincronizado con RONOS &amp; Breaks AI</span>
                                             <h3 className="text-sm font-black text-slate-900">
-                                                ⏱️ Ponchadas de Turno + Ley de California (5ta Hora Meal Break § 512)
+                                                Ponchadas de Turno + Ley de California (5ta Hora Meal Break § 512)
                                             </h3>
                                         </div>
                                         <span className={`px-2.5 py-1 rounded-xl text-[10px] font-black border ${
@@ -5512,7 +5527,7 @@ export default function GavilanPosEcosystemPage() {
                                                 ? 'bg-rose-100 text-rose-900 border-rose-300'
                                                 : 'bg-blue-50 text-blue-800 border-blue-200'
                                         }`}>
-                                            {tcShiftElapsedMins >= 299 ? '⚠️ ALERTA 5TA HORA CA' : `Turno: ${Math.floor(tcShiftElapsedMins / 60)}h ${tcShiftElapsedMins % 60}m`}
+                                            {tcShiftElapsedMins >= 299 ? 'ALERTA 5TA HORA CA' : `Turno: ${Math.floor(tcShiftElapsedMins / 60)}h ${tcShiftElapsedMins % 60}m`}
                                         </span>
                                     </div>
 
@@ -5542,10 +5557,10 @@ export default function GavilanPosEcosystemPage() {
                                                 onChange={(e) => setTcPunchType(e.target.value as any)}
                                                 className="w-full mt-0.5 px-2 py-1.5 rounded-xl border border-slate-200 font-bold text-slate-900 bg-slate-50"
                                             >
-                                                <option value="CLOCK_IN">🟢 Entrada (Clock In)</option>
-                                                <option value="START_REST_BREAK_10">☕ Descanso 10m (Pagado)</option>
-                                                <option value="START_MEAL_BREAK_30">🍽️ Comida 30m (CA § 512)</option>
-                                                <option value="CLOCK_OUT">🔴 Salida + Firma Descansos</option>
+                                                <option value="CLOCK_IN">Entrada (Clock In)</option>
+                                                <option value="START_REST_BREAK_10">Descanso 10m (Pagado)</option>
+                                                <option value="START_MEAL_BREAK_30">Comida 30m (CA § 512)</option>
+                                                <option value="CLOCK_OUT">Salida + Firma Descansos</option>
                                             </select>
                                         </div>
                                         <div>
@@ -5609,7 +5624,7 @@ export default function GavilanPosEcosystemPage() {
                                                         ? 'bg-rose-100 text-rose-800'
                                                         : 'bg-emerald-100 text-emerald-800'
                                                 }`}>
-                                                    {tc.meal_penalty_warning ? '⚠️ >5h Meal Penalty' : '✓ RONOS OK'}
+                                                    {tc.meal_penalty_warning ? '>5h Meal Penalty' : '✓ RONOS OK'}
                                                 </span>
                                             </div>
                                         ))}

@@ -954,15 +954,19 @@ function estimateKdsItemHeightPx(
     isTv: boolean,
     hasBulkAlarm?: (itemName: string) => boolean
 ): number {
-    let h = isTv ? 38 : 31
+    let h = isTv ? 40 : 33
     const visibleMods = showGroupedUi
         ? filterNonContainerModifiers(item.modifiers || [])
         : item.modifiers || []
     if (visibleMods.length > 0) {
-        const totalChars = visibleMods.reduce((sum, m) => sum + modifierTextOf(m).length + 3, 0)
-        const charsPerRow = isTv ? 20 : 24
-        const rows = Math.max(1, Math.ceil(totalChars / charsPerRow))
-        h += rows * (isTv ? 21 : 17) + 2
+        // Each modifier renders cleanly on its own indented line (Toast KDS style)
+        const lineH = isTv ? 22 : 18
+        let rows = 0
+        for (const m of visibleMods) {
+            const len = modifierTextOf(m).length
+            rows += Math.max(1, Math.ceil(len / (isTv ? 22 : 26)))
+        }
+        h += rows * lineH + 3
     }
     if (hasBulkAlarm && hasBulkAlarm(item.name)) {
         h += isTv ? 30 : 24
@@ -972,11 +976,12 @@ function estimateKdsItemHeightPx(
 
 /**
  * Packs KDS tickets strictly inside the measured viewport height (`Zero Vertical Scroll`),
- * flowing strictly Left → Right (oldest at Col 1 Top, advancing left as tickets are bumped):
- * - Short tickets stack top-to-bottom within a column (exact Toast KDS layout).
- * - Whole tickets that don't fit in the remaining bottom space advance cleanly to the next column right.
- * - Tall tickets exceeding 1 full column automatically split into consecutive columns right with
- *   `CONT. (2/2)` headers and `(cont.)` bag/plate preservation — zero clipping, zero vertical scrolling.
+ * flowing strictly **Left → Right, Row-First** (exact Toast KDS progression):
+ * - Tickets #1..#N fill the top row Left → Right across all visible columns first (`Col 1 → Col 2 → ... → Col N`).
+ * - Once the top row of the current page is filled, subsequent short tickets fill Row 2 Left → Right into
+ *   columns with remaining vertical room (`Zero Vertical Scroll`).
+ * - Tall tickets exceeding 1 full column automatically split across consecutive columns to the right with
+ *   `CONT. (2/2)` headers — zero clipping, zero vertical scrolling.
  */
 export function buildKdsColumnLayout<
     TTicket extends KdsLayoutTicketInput<TItem>,
@@ -985,37 +990,38 @@ export function buildKdsColumnLayout<
     tickets: TTicket[],
     options: KdsColumnLayoutOptions
 ): KdsColumnLayoutResult<TTicket, TItem> {
-    const colGapPx = 8
-    const ticketGapPx = 8
-    const minColWidth = options.isTv ? 250 : 206
+    const colGapPx = 10
+    const ticketGapPx = 10
+    const minColWidth = options.isTv ? 280 : 240
     const safeBoardW = Math.max(minColWidth, Number(options.boardWidthPx) || 1080)
     const safeBoardH = Math.max(320, Number(options.boardHeightPx) || 680)
     const visibleColumns = Math.max(
         1,
-        Math.min(6, Math.floor((safeBoardW + colGapPx) / (minColWidth + colGapPx)))
+        Math.min(5, Math.floor((safeBoardW + colGapPx) / (minColWidth + colGapPx)))
     )
-    const maxColH = Math.max(260, safeBoardH - 8)
+    const maxColH = Math.max(260, safeBoardH - 44)
 
-    const baseFirstHeaderH = options.isTv ? 96 : 84
-    const contHeaderH = options.isTv ? 42 : 36
+    // Calibrated heights for clean Toast-style cards (2-line header + centered dining option + crisp dashed separators / monochrome bag headers)
+    const baseFirstHeaderH = options.isTv ? 88 : 76
+    const contHeaderH = options.isTv ? 32 : 28
     const contFooterH = options.isTv ? 28 : 24
     const finalFooterH = options.hasDtWindowFooter ? 88 : 0
-    const containerHeaderH = options.isTv ? 28 : 24
-    const containerBoxChromeH = 8
-    const sepHeaderH = options.isTv ? 24 : 21
+    const sepLineH = options.isTv ? 40 : 34
+    const bagHeaderH = options.isTv ? 42 : 36
 
     const columns: Array<Array<KdsTicketSlice<TTicket, TItem>>> = []
     const colUsedH: number[] = []
 
-    const ensureColumn = (idx: number) => {
-        while (columns.length <= idx) {
+    const ensurePage = (pageIdx: number) => {
+        const needed = (pageIdx + 1) * visibleColumns
+        while (columns.length < needed) {
             columns.push([])
             colUsedH.push(0)
         }
     }
 
-    let curCol = 0
-    ensureColumn(0)
+    let curPage = 0
+    ensurePage(0)
 
     for (let tIdx = 0; tIdx < tickets.length; tIdx++) {
         const ticket = tickets[tIdx]
@@ -1045,29 +1051,21 @@ export function buildKdsColumnLayout<
             }
         }
 
-        // Compute total height if rendered as a single unsplit ticket
+        // Compute total height if rendered as a single unsplit ticket (flat white body + dashed separators + optional monochrome bag headers)
         const calcBlocksHeight = (sliceEntries: FlatTicketEntry<TItem>[], isFirstPart: boolean): number => {
-            let h = isFirstPart ? firstHeaderH : contHeaderH
-            if (grouped.showGroupedUi) h += 16 // outer recessed padding (p-2)
-            let prevPlate = -1
-            let prevSepKey = ''
-            for (const ent of sliceEntries) {
-                if (ent.container.plate !== prevPlate) {
-                    if (grouped.hasMultiContainers) {
-                        h += containerHeaderH + containerBoxChromeH
-                    } else if (grouped.showGroupedUi) {
-                        h += containerBoxChromeH
-                    }
-                    prevPlate = ent.container.plate
-                    prevSepKey = ''
+            let h = (isFirstPart ? firstHeaderH : contHeaderH) + 12 // vertical body padding
+            let prevPlate: number | null = null
+            let prevGroupKey = ''
+            for (let i = 0; i < sliceEntries.length; i++) {
+                const ent = sliceEntries[i]
+                const groupKey = `${ent.container.plate}:${ent.subgroup.separatorGroup}`
+                if (grouped.hasMultiContainers && (prevPlate === null || ent.container.plate !== prevPlate)) {
+                    h += bagHeaderH
+                } else if (i > 0 && grouped.showGroupedUi && groupKey !== prevGroupKey) {
+                    h += sepLineH
                 }
-                const sepKey = `${ent.container.plate}:${ent.subgroup.separatorGroup}`
-                if (sepKey !== prevSepKey) {
-                    if (ent.container.hasSeparators) {
-                        h += sepHeaderH
-                    }
-                    prevSepKey = sepKey
-                }
+                prevPlate = ent.container.plate
+                prevGroupKey = groupKey
                 h += ent.itemHeightPx
             }
             return h
@@ -1118,13 +1116,44 @@ export function buildKdsColumnLayout<
             return out
         }
 
-        // Case 1 & 2: Fits completely inside a single column (no split needed)
+        // Case 1 & 2: Fits completely inside a single column -> Row-First Left → Right placement
         if (entries.length === 0 || fullTicketH <= maxColH) {
-            const gapNeeded = columns[curCol].length > 0 ? ticketGapPx : 0
-            if (columns[curCol].length > 0 && colUsedH[curCol] + gapNeeded + fullTicketH > maxColH) {
-                curCol += 1
-                ensureColumn(curCol)
+            let chosenCol = -1
+            let searchPage = curPage
+            while (chosenCol === -1) {
+                ensurePage(searchPage)
+                const pageStart = searchPage * visibleColumns
+                const pageEnd = pageStart + visibleColumns
+
+                // Pass 1 (Top Row First, strictly Left → Right): find the first empty column on this page
+                for (let c = pageStart; c < pageEnd; c++) {
+                    if (columns[c].length === 0) {
+                        chosenCol = c
+                        break
+                    }
+                }
+
+                // Pass 2 (Row 2, Row 3... strictly Left → Right): find the shallowest column with vertical room
+                if (chosenCol === -1) {
+                    let bestDepth = Number.POSITIVE_INFINITY
+                    for (let c = pageStart; c < pageEnd; c++) {
+                        const addGap = columns[c].length > 0 ? ticketGapPx : 0
+                        if (colUsedH[c] + addGap + fullTicketH <= maxColH) {
+                            const depth = columns[c].length
+                            if (depth < bestDepth) {
+                                bestDepth = depth
+                                chosenCol = c
+                            }
+                        }
+                    }
+                }
+
+                if (chosenCol === -1) {
+                    searchPage += 1
+                }
             }
+            curPage = Math.max(curPage, Math.floor(chosenCol / visibleColumns))
+
             const slice: KdsTicketSlice<TTicket, TItem> = {
                 sliceKey: `${ticket.key}::p1`,
                 ticket,
@@ -1139,18 +1168,13 @@ export function buildKdsColumnLayout<
                 containers: buildContainersForSlice(entries, new Set(), new Set()),
                 estimatedHeightPx: fullTicketH,
             }
-            const addGap = columns[curCol].length > 0 ? ticketGapPx : 0
-            columns[curCol].push(slice)
-            colUsedH[curCol] += addGap + fullTicketH
+            const addGap = columns[chosenCol].length > 0 ? ticketGapPx : 0
+            columns[chosenCol].push(slice)
+            colUsedH[chosenCol] += addGap + fullTicketH
             continue
         }
 
-        // Case 3: Tall ticket exceeds 1 full column -> start cleanly at top of a fresh column and split across consecutive columns
-        if (columns[curCol].length > 0) {
-            curCol += 1
-            ensureColumn(curCol)
-        }
-
+        // Case 3: Tall ticket exceeds 1 full column -> pre-slice cleanly, then place contiguously Left → Right
         const ticketSlices: Array<KdsTicketSlice<TTicket, TItem>> = []
         const seenPlates = new Set<number>()
         const seenSubgroups = new Set<string>()
@@ -1158,29 +1182,23 @@ export function buildKdsColumnLayout<
 
         while (cursor < entries.length) {
             const isFirstPart = ticketSlices.length === 0
-            let usedH = isFirstPart ? firstHeaderH : contHeaderH
-            if (grouped.showGroupedUi) usedH += 16
+            let usedH = (isFirstPart ? firstHeaderH : contHeaderH) + 12
 
             const sliceEntries: FlatTicketEntry<TItem>[] = []
-            let openPlate = -1
-            let openSepKey = ''
+            let openPlate: number | null = null
+            let openGroupKey = ''
 
             while (cursor < entries.length) {
                 const ent = entries[cursor]
                 const isLastOverallItem = cursor === entries.length - 1
                 const reserveBottom = isLastOverallItem ? finalFooterH : contFooterH
 
+                const groupKey = `${ent.container.plate}:${ent.subgroup.separatorGroup}`
                 let deltaH = ent.itemHeightPx
-                if (ent.container.plate !== openPlate) {
-                    if (grouped.hasMultiContainers) {
-                        deltaH += containerHeaderH + containerBoxChromeH
-                    } else if (grouped.showGroupedUi) {
-                        deltaH += containerBoxChromeH
-                    }
-                }
-                const sepKey = `${ent.container.plate}:${ent.subgroup.separatorGroup}`
-                if (sepKey !== openSepKey && ent.container.hasSeparators) {
-                    deltaH += sepHeaderH
+                if (grouped.hasMultiContainers && (openPlate === null || ent.container.plate !== openPlate)) {
+                    deltaH += bagHeaderH
+                } else if (sliceEntries.length > 0 && grouped.showGroupedUi && groupKey !== openGroupKey) {
+                    deltaH += sepLineH
                 }
 
                 // Always guarantee >= 1 item per slice so we never loop forever on narrow heights
@@ -1191,7 +1209,7 @@ export function buildKdsColumnLayout<
                 sliceEntries.push(ent)
                 usedH += deltaH
                 openPlate = ent.container.plate
-                openSepKey = sepKey
+                openGroupKey = groupKey
                 cursor += 1
             }
 
@@ -1205,12 +1223,12 @@ export function buildKdsColumnLayout<
             }
 
             const partIndex = ticketSlices.length + 1
-            const slice: KdsTicketSlice<TTicket, TItem> = {
+            ticketSlices.push({
                 sliceKey: `${ticket.key}::p${partIndex}`,
                 ticket,
                 ticketIndex: tIdx,
                 partIndex,
-                totalParts: 1, // backfilled after loop
+                totalParts: 1, // backfilled below
                 isContinuation: partIndex > 1,
                 continuesNext: hasMore,
                 showGroupedUi: grouped.showGroupedUi,
@@ -1218,17 +1236,7 @@ export function buildKdsColumnLayout<
                 hasAnySeparators: grouped.hasAnySeparators,
                 containers: sliceContainers,
                 estimatedHeightPx: sliceHeight,
-            }
-
-            ticketSlices.push(slice)
-            ensureColumn(curCol)
-            columns[curCol].push(slice)
-            colUsedH[curCol] += sliceHeight
-
-            if (hasMore) {
-                curCol += 1
-                ensureColumn(curCol)
-            }
+            })
         }
 
         const totalParts = ticketSlices.length
@@ -1236,14 +1244,57 @@ export function buildKdsColumnLayout<
             s.totalParts = totalParts
             s.continuesNext = s.partIndex < totalParts
         }
+
+        // Find first contiguous run of empty columns for the multi-part ticket (preferring same page)
+        let startCol = -1
+        let searchPage = curPage
+        while (startCol === -1) {
+            ensurePage(searchPage)
+            const pageStart = searchPage * visibleColumns
+            const pageEnd = pageStart + visibleColumns
+            const spanOnPage = Math.min(totalParts, visibleColumns)
+            for (let c = pageStart; c <= pageEnd - spanOnPage; c++) {
+                let allEmpty = true
+                for (let k = 0; k < spanOnPage; k++) {
+                    if (columns[c + k].length > 0) {
+                        allEmpty = false
+                        break
+                    }
+                }
+                if (allEmpty) {
+                    startCol = c
+                    break
+                }
+            }
+            if (startCol === -1) {
+                searchPage += 1
+            }
+        }
+
+        for (let i = 0; i < ticketSlices.length; i++) {
+            const targetCol = startCol + i
+            ensurePage(Math.floor(targetCol / visibleColumns))
+            columns[targetCol].push(ticketSlices[i])
+            colUsedH[targetCol] += ticketSlices[i].estimatedHeightPx
+        }
+        curPage = Math.max(curPage, Math.floor((startCol + ticketSlices.length - 1) / visibleColumns))
     }
 
-    const nonEmptyColumns = columns.filter(col => col.length > 0)
-    const totalPages = Math.max(1, Math.ceil(nonEmptyColumns.length / visibleColumns))
+    // Trim trailing completely empty pages while preserving column alignment inside used pages
+    let lastNonEmptyCol = -1
+    for (let i = columns.length - 1; i >= 0; i--) {
+        if (columns[i].length > 0) {
+            lastNonEmptyCol = i
+            break
+        }
+    }
+    const totalPages = lastNonEmptyCol < 0 ? 1 : Math.floor(lastNonEmptyCol / visibleColumns) + 1
+    const totalColsToRender = lastNonEmptyCol < 0 ? 0 : Math.max(visibleColumns, lastNonEmptyCol + 1)
+    const trimmedColumns = lastNonEmptyCol < 0 ? [] : columns.slice(0, totalColsToRender)
 
     return {
         visibleColumns,
-        columns: nonEmptyColumns,
+        columns: trimmedColumns,
         totalPages,
     }
 }

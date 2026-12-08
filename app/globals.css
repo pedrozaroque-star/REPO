@@ -203,19 +203,29 @@ a,
     }
 }
 
-/* Gavilan KDS: >= 5 min overdue ticket header blinks cleanly between RED and BLACK */
-@keyframes kds-overdue-red-black {
-    0%, 49% {
+/* Gavilan KDS: >= 5 min overdue ticket header stays unmistakably RED with subtle high-contrast pulse */
+@keyframes kds-overdue-red-pulse {
+    0%, 50% {
         background-color: #dc2626;
     }
-    50%, 100% {
-        background-color: #111827;
+    51%, 100% {
+        background-color: #b91c1c;
     }
 }
 
 .kds-overdue-blink {
     background-color: #dc2626;
-    animation: kds-overdue-red-black 1s linear infinite;
+    animation: kds-overdue-red-pulse 1.2s ease-in-out infinite;
+}
+
+/* Gavilan KDS: smooth finger-swipe horizontal scroll container with clean hidden scrollbar */
+.kds-swipe-track {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
+}
+.kds-swipe-track::-webkit-scrollbar {
+    display: none;
 }
 
 /* Impresión limpia con fidelidad cromática (Certificados SOP, Hoja de Control y Bitácoras) */

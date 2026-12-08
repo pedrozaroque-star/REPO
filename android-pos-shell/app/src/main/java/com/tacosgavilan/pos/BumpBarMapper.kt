@@ -31,6 +31,8 @@ object BumpBarMapper {
             KeyEvent.KEYCODE_R -> BumpKey("R", "R", "KeyR", keyCode)
             KeyEvent.KEYCODE_A -> BumpKey("A", "A", "KeyA", keyCode)
             KeyEvent.KEYCODE_P -> BumpKey("P", "P", "KeyP", keyCode)
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP -> BumpKey("PREV_PAGE", "ArrowLeft", "ArrowLeft", keyCode)
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN -> BumpKey("NEXT_PAGE", "ArrowRight", "ArrowRight", keyCode)
             else -> null
         }
     }

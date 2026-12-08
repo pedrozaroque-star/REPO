@@ -5,19 +5,18 @@
  *              (`#14 Lynwood` y `#8 Hollywood`, 2026-12-04) para preservar al 100% la memoria visual de los cocineros.
  *
  * @businessRules
- * - Colores exactos de Toast KDS (`item.kdsColor` convertido de entero ARGB firmado de Toast):
- *   * Tacos: `#FFFFFF` (blanco, texto negro)
- *   * Mulitas y Super Mulitas: `#155387` (azul marino oscuro, texto blanco)
- *   * Sopes: `#CCFFCC` (verde menta claro, texto negro)
- *   * Burritos, Pura Carne Burritos, Super Burritos y Super PC Burritos: `#FFDDB8` (durazno/naranja claro, texto negro)
- *   * Tortas: `#B8DFFF` (azul cielo claro, texto negro)
- *   * Quesadillas: `#3BA6FF` (azul brillante, texto negro)
- *   * Super Quesadillas: `#F27979` (rojo coral/salmón, texto negro)
- *   * Platos: `#F7E40F` (amarillo intenso, texto negro)
- *   * Super Nachos: `#FFFA91` (amarillo pastel, texto negro)
- *   * Desayunos: `#FFCFCF` (rosa claro, texto negro)
- *   * Bebidas (Medium, Large, Misc.) y DT Condiments: `#501C82` (morado oscuro, texto blanco)
- *   * Side Orders, Postres, Catering y Taco Plate: `#FFFFFF` (blanco, texto negro)
+ * - Colores calibrados 1:1 a pantalla real de Toast KDS (100% texto negro `#000000`, cero texto blanco):
+ *   * Tacos, Side Orders, Postres, Catering y Taco Plate: `#FFFFFF` (blanco, texto negro)
+ *   * Mulitas y Super Mulitas: `#64A6E8` (azul cielo medio, texto negro)
+ *   * Sopes: `#CDECC8` (verde menta pastel, texto negro)
+ *   * Burritos, Pura Carne Burritos, Super Burritos y Super PC Burritos: `#E9CBB3` (durazno/tan claro, texto negro)
+ *   * Tortas y Pan Tostado: `#C5DCF2` (azul bebé suave, texto negro)
+ *   * Quesadillas: `#6DBDF9` (azul cielo brillante, texto negro)
+ *   * Super Quesadillas: `#EEA09A` (coral pastel, texto negro)
+ *   * Platos: `#EED154` (amarillo dorado, texto negro)
+ *   * Super Nachos: `#EAE6B0` (amarillo limón pastel, texto negro)
+ *   * Desayunos: `#F6C8C8` (rosa suave, texto negro)
+ *   * Bebidas (Medium, Large, Misc., Ollas) y DT Condiments: `#A888E0` (lavanda suave, texto negro)
  * - Nombres de cocina exactos de Toast (`item.kitchenName`): `A`, `PAS`, `CHO`, `PO`, `CAB`, `LEN`, `CAR`, `BU`, `Veg`,
  *   `BUR A`, `BUR PC A`, `S-B A`, `S-B PC A`, `TOR A`, `SOP A`, `MUL A`, `S MUL A`, `Q A`, `S-Q A`, `PLT A`,
  *   `Nach A`, `Orden Aguacate`, `Lg. Horch`, `Md. Horch`, etc.
@@ -27,7 +26,7 @@
  *
  * @notes
  * - Incluye normalizador inteligente para nombres de 3PD/legacy (`Taco de Lengua` -> `LEN`, `Burrito Especial Asada` -> `S-B A`,
- *   `Quesadilla de Pollo` -> `Q PO`, `Combo Platillo Asada` -> `PLT A`) para garantizar consistencia 100% entre canales.
+ *   `Quesadilla de Pollo` -> `Q PO`, `Plato de Asada` -> `PLT A`) para garantizar consistencia 100% entre canales.
  */
 
 export interface ToastKdsItemVisual {

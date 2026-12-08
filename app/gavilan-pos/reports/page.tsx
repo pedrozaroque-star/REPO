@@ -99,9 +99,16 @@ export default function GavilanPosReportsPage() {
     }, [selectedStore, businessDate, t])
 
     useEffect(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         const ctrl = new AbortController()
-        void fetchLiveOverview(ctrl.signal)
-        return () => ctrl.abort()
+        const timeoutId = typeof window !== 'undefined' ? window.setTimeout(() => ctrl.abort(), 15_000) : null
+        void fetchLiveOverview(ctrl.signal).finally(() => {
+            if (timeoutId !== null && typeof window !== 'undefined') window.clearTimeout(timeoutId)
+        })
+        return () => {
+            if (timeoutId !== null && typeof window !== 'undefined') window.clearTimeout(timeoutId)
+            ctrl.abort()
+        }
     }, [fetchLiveOverview])
 
     const activeStoreMeta = useMemo(

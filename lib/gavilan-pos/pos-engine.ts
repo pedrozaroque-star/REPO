@@ -1210,7 +1210,7 @@ export function classifyItemSalesCategory(itemName: string): string {
     if (/\bburrito\b/.test(n)) return 'Burritos'
     if (/\btorta\b/.test(n)) return 'Tortas'
     if (/\bquesadilla\b/.test(n)) return 'Quesadillas'
-    if (/\bmulita\b|\bvampiro\b/.test(n)) return 'Mulitas'
+    if (/\bmulita\b/.test(n)) return 'Mulitas'
     if (/\bsope\b|\bhuarache\b/.test(n)) return 'Sopes'
     if (/\bplato\b|\bcombo\b/.test(n)) return 'Platos'
     if (/\bnacho\b/.test(n)) return 'Nachos'

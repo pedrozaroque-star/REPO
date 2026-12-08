@@ -3,27 +3,42 @@ package com.tacosgavilan.pos
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.SoundEffectConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -35,6 +50,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -55,6 +71,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -95,6 +112,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: TerminalPrefs
     private lateinit var guardian: GuardianManager
+    private lateinit var offlineWebCache: OfflineWebCache
     private lateinit var bridge: HardwareBridge
     private val pinGuard = PinAttemptGuard()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -102,6 +120,9 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var currentWebViewUrl: String = ""
+    @Volatile
+    private var forceOfflineForTest: Boolean = false
+    private var mainFrameHadError: Boolean = false
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var pendingWebPermissionResources: Array<String>? = null
 
@@ -118,9 +139,35 @@ class MainActivity : AppCompatActivity() {
 
     private var loaderPreviewActive: Boolean = false
     private var hasCompletedInitialPageLoad: Boolean = false
+    private var hideNavbarObserver: ContentObserver? = null
+    private var hardwareEventsReceiver: BroadcastReceiver? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var pinToneGenerator: ToneGenerator? = null
+    private var lastInsetsRehideMs: Long = 0L
+    private var consecutiveInsetsRehideCount: Int = 0
+    private var lastInsetsWindowStartMs: Long = 0L
+
     private val hideLoaderSettledRunnable = Runnable {
         if (!loaderPreviewActive && ::surpriseLoaderView.isInitialized) {
             surpriseLoaderView.hide(fadeOut = true)
+        }
+    }
+    private val reapplyImmersiveRunnable = Runnable {
+        if (!isFinishing && !isDestroyed && ::prefs.isInitialized && !prefs.isKioskTemporarilyPaused()) {
+            applyImmersiveFullscreen()
+        }
+    }
+    private val offlineAutoRetryRunnable = Runnable {
+        if (
+            !isFinishing &&
+            !isDestroyed &&
+            ::offlineOverlay.isInitialized &&
+            offlineOverlay.visibility == View.VISIBLE &&
+            modeSelectorOverlay.visibility != View.VISIBLE &&
+            pinGateOverlay.visibility != View.VISIBLE &&
+            prefs.isModeConfigured()
+        ) {
+            loadConfiguredUrl(isBackgroundRetry = true)
         }
     }
 
@@ -207,13 +254,23 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        applyImmersiveFullscreen()
 
         prefs = TerminalPrefs(this)
         guardian = GuardianManager(this, prefs)
         guardian.installCrashWatchdog()
         guardian.acquireKeepAliveWakeLock()
+        offlineWebCache = OfflineWebCache(
+            context = applicationContext,
+            configuredServerBaseProvider = { prefs.getServerBase() },
+            customOverrideUrlProvider = { prefs.getCustomOverrideUrl() }
+        )
         bridge = HardwareBridge(this, prefs, guardian, pinGuard)
+
+        if (prefs.isKioskTemporarilyPaused()) {
+            showSystemBars()
+        } else {
+            applyImmersiveFullscreen()
+        }
 
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#F8FAFC"))
@@ -221,6 +278,13 @@ class MainActivity : AppCompatActivity() {
         val root = rootContainer
 
         webView = createConfiguredWebView()
+        if (prefs.getLastSeenVersionCode() != BuildConfig.VERSION_CODE) {
+            try {
+                webView.clearCache(true)
+            } catch (_: Throwable) {
+            }
+            prefs.setLastSeenVersionCode(BuildConfig.VERSION_CODE)
+        }
         surpriseLoaderView = SurpriseLoaderView(this)
         offlineOverlay = buildOfflineOverlay()
         modeSelectorOverlay = buildModeSelectorOverlay()
@@ -269,8 +333,11 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Apply Gavilan Guardian policy (Device Owner Lock Task + Status Bar suppression, ADB kept enabled by default)
+        // Apply Gavilan Guardian policy (Device Owner Lock Task + Status Bar / OEM Nav Bar suppression, ADB kept enabled by default)
         guardian.applyGuardianPolicy(this, forceStartLockTask = false)
+        registerImmersiveGuards()
+        registerHardwareBroadcastReceiver()
+        registerNetworkReconnectCallback()
 
         // Process ADB / launcher intent extras first (supports automated screen switching across all 6 roles)
         if (!handleLaunchIntent(intent)) {
@@ -402,13 +469,25 @@ class MainActivity : AppCompatActivity() {
                     return false
                 }
 
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    return offlineWebCache.intercept(request, forceOffline = forceOfflineForTest)
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    if (!url.isNullOrBlank()) {
+                    val isErrorDoc = url?.startsWith("chrome-error://") == true
+                    val isBlankDoc = url.equals("about:blank", ignoreCase = true)
+                    if (!url.isNullOrBlank() && !isErrorDoc && !isBlankDoc) {
+                        mainFrameHadError = false
                         currentWebViewUrl = url
                     }
                     if (
+                        !isErrorDoc &&
                         !loaderPreviewActive &&
+                        offlineOverlay.visibility != View.VISIBLE &&
                         modeSelectorOverlay.visibility != View.VISIBLE &&
                         pinGateOverlay.visibility != View.VISIBLE &&
                         surpriseLoaderView.visibility != View.VISIBLE
@@ -426,18 +505,33 @@ class MainActivity : AppCompatActivity() {
 
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                     super.doUpdateVisitedHistory(view, url, isReload)
-                    if (!url.isNullOrBlank()) {
+                    if (!url.isNullOrBlank() && !url.startsWith("chrome-error://")) {
                         currentWebViewUrl = url
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    val isErrorDoc = mainFrameHadError || url?.startsWith("chrome-error://") == true
+                    if (isErrorDoc) {
+                        if (!loaderPreviewActive) {
+                            mainHandler.removeCallbacks(hideLoaderSettledRunnable)
+                            surpriseLoaderView.hide(fadeOut = false)
+                        }
+                        if (
+                            modeSelectorOverlay.visibility != View.VISIBLE &&
+                            pinGateOverlay.visibility != View.VISIBLE
+                        ) {
+                            offlineOverlay.visibility = View.VISIBLE
+                        }
+                        return
+                    }
                     if (!url.isNullOrBlank()) {
                         currentWebViewUrl = url
                     }
                     hasCompletedInitialPageLoad = true
                     CookieManager.getInstance().flush()
+                    mainHandler.removeCallbacks(offlineAutoRetryRunnable)
                     offlineOverlay.visibility = View.GONE
                     if (!loaderPreviewActive) {
                         mainHandler.removeCallbacks(hideLoaderSettledRunnable)
@@ -450,18 +544,22 @@ class MainActivity : AppCompatActivity() {
                     request: WebResourceRequest?,
                     error: WebResourceError?
                 ) {
-                    if (
-                        request?.isForMainFrame == true &&
-                        modeSelectorOverlay.visibility != View.VISIBLE &&
-                        pinGateOverlay.visibility != View.VISIBLE
-                    ) {
-                        mainHandler.removeCallbacks(hideLoaderSettledRunnable)
-                        if (!loaderPreviewActive) {
-                            surpriseLoaderView.hide(fadeOut = false)
+                    if (request?.isForMainFrame == true) {
+                        mainFrameHadError = true
+                        if (
+                            modeSelectorOverlay.visibility != View.VISIBLE &&
+                            pinGateOverlay.visibility != View.VISIBLE
+                        ) {
+                            mainHandler.removeCallbacks(hideLoaderSettledRunnable)
+                            if (!loaderPreviewActive) {
+                                surpriseLoaderView.hide(fadeOut = false)
+                            }
+                            offlineMessage.text =
+                                "No se pudo conectar a:\n${prefs.getResolvedTargetUrl()}\n\nDetalle: ${error?.description ?: "Sin red"}\n\nReintentando automaticamente cada 6s..."
+                            offlineOverlay.visibility = View.VISIBLE
+                            mainHandler.removeCallbacks(offlineAutoRetryRunnable)
+                            mainHandler.postDelayed(offlineAutoRetryRunnable, 6_000L)
                         }
-                        offlineMessage.text =
-                            "No se pudo conectar a:\n${prefs.getResolvedTargetUrl()}\n\nDetalle: ${error?.description ?: "Sin red"}"
-                        offlineOverlay.visibility = View.VISIBLE
                     }
                 }
 
@@ -517,6 +615,16 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            dispatchWebEvent("gavilan-usb-event", "{action:'ATTACHED',vendorId:${device?.vendorId ?: 0},productId:${device?.productId ?: 0}}")
+            return
+        }
         handleLaunchIntent(intent)
     }
 
@@ -535,6 +643,7 @@ class MainActivity : AppCompatActivity() {
         val rawKdsStation = intent.getStringExtra("kds_station")?.trim().orEmpty()
         val rawStation = intent.getStringExtra("station")?.trim().orEmpty()
         val rawServerBase = intent.getStringExtra("server_base")?.trim().orEmpty()
+        val hasForceOfflineExtra = intent.hasExtra("test_force_offline")
 
         val extraStoreInt = when {
             intent.hasExtra("store_number") -> {
@@ -553,15 +662,36 @@ class MainActivity : AppCompatActivity() {
             rawKdsStation.isEmpty() &&
             rawStation.isEmpty() &&
             rawServerBase.isEmpty() &&
-            extraStoreInt <= 0
+            extraStoreInt <= 0 &&
+            !hasForceOfflineExtra
         ) {
             return false
+        }
+
+        // Transient test flag (NEVER persisted to SharedPreferences) for live offline disk-boot verification
+        if (hasForceOfflineExtra) {
+            @Suppress("DEPRECATION")
+            val rawExtra = intent.extras?.get("test_force_offline")
+            forceOfflineForTest = when (rawExtra) {
+                is Boolean -> rawExtra
+                is String -> rawExtra.trim().equals("true", ignoreCase = true)
+                else -> intent.getBooleanExtra("test_force_offline", false)
+            }
+            if (forceOfflineForTest && ::webView.isInitialized) {
+                try {
+                    // Clear Chromium RAM cache only (never touches persistent pos_offline_cache on disk)
+                    webView.clearCache(false)
+                } catch (_: Throwable) {
+                }
+            }
+        } else if (rawOpenMode.isNotEmpty()) {
+            forceOfflineForTest = false
         }
 
         // Explicit ADB/system intent resets any Manager PIN lockout cooldown cleanly
         pinGuard.reset()
 
-        if (extraStoreInt in 1..16) {
+        if (extraStoreInt in TerminalPrefs.VALID_STORE_NUMBERS) {
             prefs.setStoreNumber(extraStoreInt)
         }
         if (rawServerBase.startsWith("http://") || rawServerBase.startsWith("https://")) {
@@ -626,6 +756,7 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
             "KIOSK", "KIOSCO" -> {
+                loaderPreviewActive = false
                 prefs.saveConfiguration(
                     modeConfigured = true,
                     deviceMode = TerminalPrefs.MODE_KIOSK,
@@ -643,6 +774,7 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
             "KDS", "KITCHEN", TerminalPrefs.STATION_DT_WINDOW, TerminalPrefs.STATION_DT_PREP -> {
+                loaderPreviewActive = false
                 val targetKdsStation = when {
                     rawOpenMode == TerminalPrefs.STATION_DT_WINDOW -> TerminalPrefs.STATION_DT_WINDOW
                     rawOpenMode == TerminalPrefs.STATION_DT_PREP -> TerminalPrefs.STATION_DT_PREP
@@ -667,6 +799,7 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
             else -> {
+                loaderPreviewActive = false
                 if (rawStation.isNotEmpty()) prefs.setStationId(rawStation)
                 if (rawKdsStation.isNotEmpty()) {
                     prefs.saveConfiguration(
@@ -679,6 +812,18 @@ class MainActivity : AppCompatActivity() {
                         customOverrideUrl = "",
                         kioskStationId = prefs.getKioskStationId()
                     )
+                    prefs.setKioskTemporarilyPaused(false)
+                    guardian.applyGuardianPolicy(this, forceStartLockTask = false)
+                    hideAllNativeOverlays()
+                    loadConfiguredUrl()
+                    return true
+                }
+                if (
+                    prefs.isModeConfigured() &&
+                    (rawServerBase.isNotEmpty() || extraStoreInt > 0 || rawStation.isNotEmpty() || hasForceOfflineExtra)
+                ) {
+                    prefs.setKioskTemporarilyPaused(false)
+                    guardian.applyGuardianPolicy(this, forceStartLockTask = false)
                     hideAllNativeOverlays()
                     loadConfiguredUrl()
                     return true
@@ -879,7 +1024,8 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply {
                         if (cIdx > 0) leftMargin = dp(8)
                     }
-                    setOnClickListener {
+                    setOnClickListener { clickedView ->
+                        playPinKeyFeedback(clickedView)
                         when (label) {
                             "BORRAR" -> {
                                 if (pinBuffer.isNotEmpty()) {
@@ -932,9 +1078,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ensurePinToneGenerator(): ToneGenerator? {
+        if (pinToneGenerator != null) return pinToneGenerator
+        return try {
+            ToneGenerator(AudioManager.STREAM_MUSIC, 70).also { pinToneGenerator = it }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun playPinKeyFeedback(view: View?, toneType: Int = ToneGenerator.TONE_PROP_BEEP, durationMs: Int = 35) {
+        try {
+            view?.playSoundEffect(SoundEffectConstants.CLICK)
+            view?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        } catch (_: Throwable) {
+        }
+        try {
+            ensurePinToneGenerator()?.startTone(toneType, durationMs)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun submitManagerPin() {
         val remainingMs = pinGuard.getRemainingLockoutMs()
         if (remainingMs > 0L) {
+            playPinKeyFeedback(null, ToneGenerator.TONE_PROP_NACK, 120)
             val remainingSec = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
             pinBuffer = ""
             updatePinDisplay()
@@ -944,12 +1112,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (prefs.verifyManagerPin(pinBuffer)) {
+            playPinKeyFeedback(null, ToneGenerator.TONE_PROP_ACK, 65)
             pinGuard.reset()
             pinBuffer = ""
             pinErrorView.visibility = View.INVISIBLE
             pinGateOverlay.visibility = View.GONE
             showServerSelectorDialog()
         } else {
+            playPinKeyFeedback(null, ToneGenerator.TONE_PROP_NACK, 120)
             val res = pinGuard.recordFailedAttempt()
             pinBuffer = ""
             updatePinDisplay()
@@ -1170,7 +1340,7 @@ class MainActivity : AppCompatActivity() {
         cfdCardRefs = buildRoleCard(
             roleTag = "DISPLAY CLIENTE",
             title = "PANTALLA CLIENTE (CFD)",
-            description = "Total en vivo, programa de puntos/telefono y propina",
+            description = "Total en vivo, ahorros EBT y puntos Gavilan Rewards",
             onSelect = {
                 hideSoftKeyboard()
                 draftRoleChoice = RoleChoice.CFD
@@ -1624,6 +1794,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val clearCacheBtn = Button(this).apply {
+            text = "Limpiar Cache"
+            isAllCaps = false
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#334155"))
+            background = roundedBox("#FFFFFF", "#CBD5E1", 1, 8)
+            minHeight = dp(36)
+            minimumHeight = dp(36)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(8) }
+            setOnClickListener {
+                clearWebViewCache(reloadAfter = prefs.isModeConfigured())
+                Toast.makeText(this@MainActivity, "Cache WebView limpiada", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         val changePinBtn = Button(this).apply {
             text = "Cambiar PIN"
             isAllCaps = false
@@ -1639,6 +1829,7 @@ class MainActivity : AppCompatActivity() {
 
         guardianBar.addView(guardianInfoCol)
         guardianBar.addView(allowAdbCheckBox)
+        guardianBar.addView(clearCacheBtn)
         guardianBar.addView(changePinBtn)
         card.addView(guardianBar)
 
@@ -1755,14 +1946,19 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 hideSoftKeyboard()
                 pauseKioskTemporarily()
-                try {
-                    startActivity(
-                        Intent(android.provider.Settings.ACTION_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                } catch (_: Throwable) {
-                    exitToAndroidLauncher()
-                }
+                refreshGuardianTelemetry()
+                // Give Android 14 ActivityTaskManager ~180ms to complete stopLockTask()
+                // before opening Android System Settings.
+                mainHandler.postDelayed({
+                    try {
+                        startActivity(
+                            Intent(android.provider.Settings.ACTION_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    } catch (_: Throwable) {
+                        exitToAndroidLauncher()
+                    }
+                }, 180L)
             }
         }
 
@@ -2215,21 +2411,46 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        consecutiveInsetsRehideCount = 0
+        guardian.acquireKeepAliveWakeLock()
         guardian.applyGuardianPolicy(this, forceStartLockTask = false)
         if (prefs.isKioskTemporarilyPaused()) {
             showSystemBars()
         } else {
             applyImmersiveFullscreen()
-            mainHandler.postDelayed({
-                if (!isFinishing && !isDestroyed && !prefs.isKioskTemporarilyPaused()) {
-                    applyImmersiveFullscreen()
-                }
-            }, 300L)
+            mainHandler.postDelayed(reapplyImmersiveRunnable, 300L)
         }
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(hideLoaderSettledRunnable)
+        mainHandler.removeCallbacks(reapplyImmersiveRunnable)
+        mainHandler.removeCallbacks(offlineAutoRetryRunnable)
+        try {
+            hideNavbarObserver?.let { contentResolver.unregisterContentObserver(it) }
+            hideNavbarObserver = null
+        } catch (_: Throwable) {
+        }
+        try {
+            ViewCompat.setOnApplyWindowInsetsListener(window.decorView, null)
+        } catch (_: Throwable) {
+        }
+        try {
+            hardwareEventsReceiver?.let { unregisterReceiver(it) }
+            hardwareEventsReceiver = null
+        } catch (_: Throwable) {
+        }
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            networkCallback?.let { cm?.unregisterNetworkCallback(it) }
+            networkCallback = null
+        } catch (_: Throwable) {
+        }
+        try {
+            pinToneGenerator?.release()
+            pinToneGenerator = null
+        } catch (_: Throwable) {
+        }
         guardian.releaseKeepAliveWakeLock()
         super.onDestroy()
     }
@@ -2237,11 +2458,185 @@ class MainActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            consecutiveInsetsRehideCount = 0
             if (prefs.isKioskTemporarilyPaused()) {
                 showSystemBars()
             } else {
                 applyImmersiveFullscreen()
             }
+        }
+    }
+
+    private fun scheduleDebouncedImmersiveReapply() {
+        if (isFinishing || isDestroyed || !::prefs.isInitialized || prefs.isKioskTemporarilyPaused()) return
+        mainHandler.removeCallbacks(reapplyImmersiveRunnable)
+        mainHandler.postDelayed(reapplyImmersiveRunnable, 150L)
+    }
+
+    private fun registerImmersiveGuards() {
+        // 1) Observe Rockchip / YoungFeel OEM `Settings.System.hide_navbar` so any bottom-edge swipe-up
+        //    that flips `hide_navbar` back to `0` is suppressed again within ~150ms.
+        try {
+            val uri = Settings.System.getUriFor(GuardianManager.OEM_SETTING_HIDE_NAVBAR)
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    if (!prefs.isKioskTemporarilyPaused() && guardian.readOemHideNavbarSetting() == 0) {
+                        scheduleDebouncedImmersiveReapply()
+                    }
+                }
+            }
+            contentResolver.registerContentObserver(uri, false, observer)
+            hideNavbarObserver = observer
+        } catch (_: Throwable) {
+        }
+
+        // 2) Observe WindowInsets so transient or OEM navigation/status bars re-hide automatically
+        //    whenever Kiosk is active and the soft keyboard (IME) is NOT open.
+        try {
+            ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
+                if (
+                    ::prefs.isInitialized &&
+                    !prefs.isKioskTemporarilyPaused() &&
+                    !insets.isVisible(WindowInsetsCompat.Type.ime())
+                ) {
+                    val navVisible = insets.isVisible(WindowInsetsCompat.Type.navigationBars())
+                    val statusVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars())
+                    if (navVisible || statusVisible) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastInsetsWindowStartMs > 5_000L) {
+                            lastInsetsWindowStartMs = now
+                            consecutiveInsetsRehideCount = 0
+                        }
+                        if (now - lastInsetsRehideMs >= 450L && consecutiveInsetsRehideCount < 4) {
+                            lastInsetsRehideMs = now
+                            consecutiveInsetsRehideCount += 1
+                            scheduleDebouncedImmersiveReapply()
+                        }
+                    } else {
+                        consecutiveInsetsRehideCount = 0
+                    }
+                }
+                ViewCompat.onApplyWindowInsets(view, insets)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun dispatchWebEvent(eventName: String, detailJsonLiteral: String) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                try {
+                    val js = "window.dispatchEvent(new CustomEvent('$eventName',{detail:$detailJsonLiteral}));"
+                    webView.evaluateJavascript(js, null)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun registerHardwareBroadcastReceiver() {
+        try {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    val action = intent?.action ?: return
+                    when (action) {
+                        HardwareBridge.ACTION_USB_PERMISSION -> {
+                            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                            val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                            }
+                            dispatchWebEvent(
+                                "gavilan-usb-permission",
+                                "{granted:$granted,vendorId:${device?.vendorId ?: 0},productId:${device?.productId ?: 0}}"
+                            )
+                            runOnUiThread {
+                                val msg = if (granted) {
+                                    "Permiso USB concedido — impresora termica lista"
+                                } else {
+                                    "Permiso USB denegado por el usuario"
+                                }
+                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        Intent.ACTION_POWER_CONNECTED -> {
+                            dispatchWebEvent("gavilan-power-event", "{connected:true,timestamp:${System.currentTimeMillis()}}")
+                        }
+                        Intent.ACTION_POWER_DISCONNECTED -> {
+                            dispatchWebEvent("gavilan-power-event", "{connected:false,timestamp:${System.currentTimeMillis()}}")
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(HardwareBridge.ACTION_USB_PERMISSION)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+            }
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            hardwareEventsReceiver = receiver
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun registerNetworkReconnectCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    mainHandler.post {
+                        if (
+                            !isFinishing &&
+                            !isDestroyed &&
+                            ::offlineOverlay.isInitialized &&
+                            offlineOverlay.visibility == View.VISIBLE &&
+                            modeSelectorOverlay.visibility != View.VISIBLE &&
+                            pinGateOverlay.visibility != View.VISIBLE &&
+                            prefs.isModeConfigured()
+                        ) {
+                            mainHandler.removeCallbacks(offlineAutoRetryRunnable)
+                            loadConfiguredUrl()
+                        }
+                    }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun getOfflineCacheStats(): OfflineWebCache.CacheStats {
+        return if (::offlineWebCache.isInitialized) {
+            offlineWebCache.getStats()
+        } else {
+            OfflineWebCache.CacheStats(0, 0L, 0L, OfflineWebCache.DEFAULT_MAX_CACHE_BYTES)
+        }
+    }
+
+    fun isForceOfflineForTest(): Boolean = forceOfflineForTest
+
+    fun clearWebViewCache(reloadAfter: Boolean) {
+        try {
+            if (::webView.isInitialized) {
+                webView.clearCache(true)
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            if (::offlineWebCache.isInitialized) {
+                offlineWebCache.clearAll()
+            }
+        } catch (_: Throwable) {
+        }
+        if (reloadAfter && prefs.isModeConfigured()) {
+            hideAllNativeOverlays()
+            loadConfiguredUrl()
         }
     }
 
@@ -2256,10 +2651,21 @@ class MainActivity : AppCompatActivity() {
             }
             window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                )
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.hide(WindowInsetsCompat.Type.systemBars())
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (::guardian.isInitialized && ::prefs.isInitialized && !prefs.isKioskTemporarilyPaused()) {
+                guardian.suppressOemSystemBars()
+            }
             window.decorView.requestApplyInsets()
         } catch (_: Throwable) {
         }
@@ -2268,14 +2674,20 @@ class MainActivity : AppCompatActivity() {
     @Suppress("DEPRECATION")
     private fun showSystemBars() {
         try {
+            mainHandler.removeCallbacks(reapplyImmersiveRunnable)
             window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.show(WindowInsetsCompat.Type.systemBars())
+            if (::guardian.isInitialized) {
+                guardian.restoreOemSystemBars()
+            }
         } catch (_: Throwable) {
         }
     }
 
     fun enableKioskLock(forceStart: Boolean) {
+        consecutiveInsetsRehideCount = 0
         prefs.setKioskTemporarilyPaused(false)
         applyImmersiveFullscreen()
         guardian.applyGuardianPolicy(this, forceStartLockTask = forceStart)
@@ -2420,9 +2832,11 @@ class MainActivity : AppCompatActivity() {
         surpriseLoaderView.hide(fadeOut = true)
     }
 
-    fun loadConfiguredUrl() {
+    fun loadConfiguredUrl(isBackgroundRetry: Boolean = false) {
         loaderPreviewActive = false
+        mainFrameHadError = false
         mainHandler.removeCallbacks(hideLoaderSettledRunnable)
+        mainHandler.removeCallbacks(offlineAutoRetryRunnable)
         applyOrientationForCurrentMode()
         offlineTitle.text = when (prefs.getDeviceMode()) {
             TerminalPrefs.MODE_KDS -> "Tacos Gavilan — Pantalla KDS (${prefs.getKdsStation()}) — Esperando servidor"
@@ -2430,16 +2844,22 @@ class MainActivity : AppCompatActivity() {
             TerminalPrefs.MODE_KIOSK -> "Tacos Gavilan — Kiosco Auto-Pedido (${prefs.getKioskStationId()}) — Esperando servidor"
             else -> "Tacos Gavilan — Caja POS (${prefs.getStationId()}) — Esperando servidor"
         }
-        offlineOverlay.visibility = View.GONE
-        surpriseLoaderView.show(
-            message = resolveLoaderMessageForCurrentMode(),
-            subMessage = "Tacos Gavilan",
-            phaseMode = SurpriseLoaderMath.PhaseMode.AUTO,
-            enableSafetyTimeout = true,
-            overlayMode = hasCompletedInitialPageLoad
-        )
+        if (!isBackgroundRetry) {
+            offlineOverlay.visibility = View.GONE
+            surpriseLoaderView.show(
+                message = resolveLoaderMessageForCurrentMode(),
+                subMessage = "Tacos Gavilan",
+                phaseMode = SurpriseLoaderMath.PhaseMode.AUTO,
+                enableSafetyTimeout = true,
+                overlayMode = hasCompletedInitialPageLoad
+            )
+        }
         val targetUrl = prefs.getResolvedTargetUrl()
         currentWebViewUrl = targetUrl
+        try {
+            webView.stopLoading()
+        } catch (_: Throwable) {
+        }
         webView.loadUrl(targetUrl)
         webView.requestFocus()
     }

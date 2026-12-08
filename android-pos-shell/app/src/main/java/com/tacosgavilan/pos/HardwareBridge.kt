@@ -1,8 +1,14 @@
 package com.tacosgavilan.pos
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbEndpoint
@@ -15,12 +21,14 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.webkit.JavascriptInterface
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
@@ -39,6 +47,19 @@ class HardwareBridge(
     companion object {
         const val ACTION_USB_PERMISSION = "com.tacosgavilan.pos.USB_PERMISSION"
         private val ALLOWED_PORTS = setOf(9100, 9101, 9102)
+        private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+        private val KNOWN_THERMAL_PRINTER_VIDS = setOf(1208, 1305, 5380, 7531, 1155)
+        private val DRAWER_DUAL_KICK_BYTES = byteArrayOf(
+            0x1B, 0x40,                                    // ESC @ (init)
+            0x1B, 0x70, 0x00, 0x19, 0xFA.toByte(),         // ESC p 0 (RJ12 Pin 2)
+            0x1B, 0x70, 0x01, 0x19, 0xFA.toByte()          // ESC p 1 (RJ12 Pin 5)
+        )
+        private val BLUETOOTH_MAC_REGEX = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+
+        fun isValidBluetoothMac(mac: String?): Boolean {
+            if (mac.isNullOrBlank()) return false
+            return BLUETOOTH_MAC_REGEX.matches(mac.trim())
+        }
         private val TOAST_FACTORY_IPS = listOf(
             "192.168.192.168",
             "192.168.192.169",
@@ -107,12 +128,26 @@ class HardwareBridge(
         }
     }
 
+    private fun hasBulkOutEndpoint(dev: UsbDevice): Boolean {
+        for (i in 0 until dev.interfaceCount) {
+            val iface = dev.getInterface(i)
+            for (e in 0 until iface.endpointCount) {
+                val ep = iface.getEndpoint(e)
+                if (ep.direction == UsbConstants.USB_DIR_OUT && ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     internal fun findUsbPrinters(): List<UsbDevice> {
         val usbManager = activity.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
         return usbManager.deviceList.values.filter { dev ->
-            (0 until dev.interfaceCount).any { idx ->
+            val isPrinterClass = (0 until dev.interfaceCount).any { idx ->
                 dev.getInterface(idx).interfaceClass == UsbConstants.USB_CLASS_PRINTER
             }
+            isPrinterClass || (dev.vendorId in KNOWN_THERMAL_PRINTER_VIDS && hasBulkOutEndpoint(dev))
         }
     }
 
@@ -134,6 +169,7 @@ class HardwareBridge(
             put("isDeviceOwner", status.optBoolean("isDeviceOwner", false))
             put("isLockTaskActive", status.optBoolean("isLockTaskActive", false))
             put("statusBarDisabled", status.optBoolean("statusBarDisabled", false))
+            put("oemHideNavbarSetting", status.optInt("oemHideNavbarSetting", -1))
             put("allowAdbDebugging", status.optBoolean("allowAdbDebugging", true))
             put("kioskTemporarilyPaused", status.optBoolean("kioskTemporarilyPaused", false))
             put("networkType", status.optString("networkType", "NONE"))
@@ -281,6 +317,32 @@ class HardwareBridge(
         return true
     }
 
+    @JavascriptInterface
+    fun clearWebViewCache(): Boolean {
+        if (!isCallerOriginTrusted()) return false
+        activity.runOnUiThread { activity.clearWebViewCache(reloadAfter = false) }
+        return true
+    }
+
+    @JavascriptInterface
+    fun clearWebViewCacheAndReload(): Boolean {
+        if (!isCallerOriginTrusted()) return false
+        activity.runOnUiThread { activity.clearWebViewCache(reloadAfter = true) }
+        return true
+    }
+
+    @JavascriptInterface
+    fun getOfflineCacheStats(): String {
+        val stats = activity.getOfflineCacheStats()
+        return JSONObject().apply {
+            put("fileCount", stats.fileCount)
+            put("totalBytes", stats.totalBytes)
+            put("lastCachedAtMs", stats.lastCachedAtMs)
+            put("maxBytes", stats.maxBytes)
+            put("forceOffline", activity.isForceOfflineForTest())
+        }.toString()
+    }
+
     /**
      * Native Android audible chime for KDS new-ticket alerts. Works immediately after boot
      * on batteryless KDS screens even before a first touchscreen tap unlocks WebView AudioContext.
@@ -350,6 +412,14 @@ class HardwareBridge(
      */
     @JavascriptInterface
     fun queryPrinterStatus(host: String?, port: Int): String {
+        if (!isCallerOriginTrusted()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("reachable", false)
+                put("statusSummary", "UNTRUSTED_ORIGIN")
+                put("message", "Consulta de impresora bloqueada: origen WebView no autorizado.")
+            }.toString()
+        }
         val cleanHost = host?.trim().orEmpty()
         if (!isPrivateRfc1918Ipv4(cleanHost)) {
             return JSONObject().apply {
@@ -431,8 +501,14 @@ class HardwareBridge(
     }
 
     @JavascriptInterface
-    fun printEscPosTcp(host: String, port: Int, base64Data: String): String {
-        val cleanHost = host.trim()
+    fun printEscPosTcp(host: String?, port: Int, base64Data: String?): String {
+        if (!isCallerOriginTrusted()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("message", "Impresion TCP bloqueada: origen WebView no autorizado.")
+            }.toString()
+        }
+        val cleanHost = host?.trim().orEmpty()
         if (!isPrivateRfc1918Ipv4(cleanHost)) {
             return JSONObject().apply {
                 put("ok", false)
@@ -446,8 +522,16 @@ class HardwareBridge(
             }.toString()
         }
 
+        val cleanBase64 = base64Data?.trim().orEmpty()
+        if (cleanBase64.isEmpty()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("message", "Paquete ESC/POS Base64 vacio.")
+            }.toString()
+        }
+
         val bytes = try {
-            Base64.decode(base64Data, Base64.DEFAULT)
+            Base64.decode(cleanBase64, Base64.DEFAULT)
         } catch (e: Throwable) {
             return JSONObject().apply {
                 put("ok", false)
@@ -485,14 +569,36 @@ class HardwareBridge(
     }
 
     @JavascriptInterface
-    fun printEscPosUsb(base64Data: String): String {
+    fun kickCashDrawerTcp(host: String?, port: Int): String {
+        val b64 = Base64.encodeToString(DRAWER_DUAL_KICK_BYTES, Base64.NO_WRAP)
+        return printEscPosTcp(host, port, b64)
+    }
+
+    @JavascriptInterface
+    fun kickCashDrawerUsb(): String {
+        val b64 = Base64.encodeToString(DRAWER_DUAL_KICK_BYTES, Base64.NO_WRAP)
+        return printEscPosUsb(b64)
+    }
+
+    @JavascriptInterface
+    fun printEscPosUsb(base64Data: String?): String {
+        if (!isCallerOriginTrusted()) {
+            return JSONObject().put("ok", false).put("message", "Impresion USB bloqueada: origen WebView no autorizado.").toString()
+        }
         val usbManager = activity.getSystemService(Context.USB_SERVICE) as? UsbManager
             ?: return JSONObject().put("ok", false).put("message", "UsbManager no disponible.").toString()
 
+        val cleanBase64 = base64Data?.trim().orEmpty()
+        if (cleanBase64.isEmpty()) {
+            return JSONObject().put("ok", false).put("message", "Paquete ESC/POS Base64 vacio.").toString()
+        }
         val bytes = try {
-            Base64.decode(base64Data, Base64.DEFAULT)
+            Base64.decode(cleanBase64, Base64.DEFAULT)
         } catch (e: Throwable) {
             return JSONObject().put("ok", false).put("message", "Error Base64: ${e.message}").toString()
+        }
+        if (bytes.isEmpty() || bytes.size > 65536) {
+            return JSONObject().put("ok", false).put("message", "Tamano de paquete ESC/POS invalido (${bytes.size} bytes).").toString()
         }
 
         val printers = findUsbPrinters()
@@ -500,15 +606,19 @@ class HardwareBridge(
             ?: return JSONObject().put("ok", false).put("message", "No se detecto ninguna impresora termica en los puertos USB.").toString()
 
         if (!usbManager.hasPermission(device)) {
-            val pi = PendingIntent.getBroadcast(
-                activity,
-                0,
-                Intent(ACTION_USB_PERMISSION).setPackage(activity.packageName),
-                PendingIntent.FLAG_IMMUTABLE
-            )
+            // Android 12–14 (API 31–34): UsbManager populates EXTRA_DEVICE & EXTRA_PERMISSION_GRANTED
+            // on the PendingIntent, requiring FLAG_MUTABLE with an explicit package-scoped Intent.
+            val permIntent = Intent(ACTION_USB_PERMISSION).setPackage(activity.packageName)
+            val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pi = PendingIntent.getBroadcast(activity, 4015, permIntent, piFlags)
             usbManager.requestPermission(device, pi)
             return JSONObject().apply {
                 put("ok", false)
+                put("permissionRequested", true)
                 put("message", "Acepta el permiso USB en la pantalla de Android y vuelve a tocar Imprimir.")
             }.toString()
         }
@@ -574,8 +684,133 @@ class HardwareBridge(
         }
     }
 
+    private fun hasBluetoothConnectPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val granted = ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.BLUETOOTH_CONNECT
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return true
+        return guardian.tryAutoGrantBluetoothPermission()
+    }
+
+    private fun getBluetoothAdapter(): BluetoothAdapter? {
+        return try {
+            val bm = activity.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bm?.adapter
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @JavascriptInterface
+    fun listBluetoothPrinters(): String {
+        if (!isCallerOriginTrusted()) {
+            return JSONObject().put("ok", false).put("printers", JSONArray())
+                .put("message", "Consulta Bluetooth bloqueada: origen WebView no autorizado.").toString()
+        }
+        val adapter = getBluetoothAdapter()
+            ?: return JSONObject().put("ok", false).put("printers", JSONArray())
+                .put("message", "Este dispositivo no cuenta con adaptador Bluetooth.").toString()
+        if (!adapter.isEnabled) {
+            return JSONObject().put("ok", false).put("printers", JSONArray())
+                .put("message", "Bluetooth esta apagado. Activalo en Ajustes Android y vincula la impresora.").toString()
+        }
+        if (!hasBluetoothConnectPermission()) {
+            return JSONObject().put("ok", false).put("printers", JSONArray())
+                .put("message", "Permiso BLUETOOTH_CONNECT no concedido en Android 14.").toString()
+        }
+        return try {
+            val list = JSONArray()
+            val bonded = adapter.bondedDevices ?: emptySet()
+            for (dev in bonded) {
+                val major = dev.bluetoothClass?.majorDeviceClass ?: 0
+                val isPrinter = major == BluetoothClass.Device.Major.IMAGING
+                list.put(JSONObject().apply {
+                    put("name", dev.name ?: "Dispositivo Bluetooth")
+                    put("address", dev.address ?: "")
+                    put("isLikelyPrinter", isPrinter)
+                })
+            }
+            JSONObject().apply {
+                put("ok", true)
+                put("printers", list)
+                put("message", "Dispositivos Bluetooth vinculados encontrados: ${list.length()}.")
+            }.toString()
+        } catch (e: Throwable) {
+            JSONObject().put("ok", false).put("printers", JSONArray())
+                .put("message", "Error listando impresoras Bluetooth: ${e.message ?: "desconocido"}").toString()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @JavascriptInterface
+    fun printEscPosBluetooth(macAddress: String?, base64Data: String?): String {
+        if (!isCallerOriginTrusted()) {
+            return JSONObject().put("ok", false)
+                .put("message", "Impresion Bluetooth bloqueada: origen WebView no autorizado.").toString()
+        }
+        val cleanMac = macAddress?.trim()?.uppercase().orEmpty()
+        if (!isValidBluetoothMac(cleanMac)) {
+            return JSONObject().put("ok", false)
+                .put("message", "Direccion MAC Bluetooth invalida (formato esperado AA:BB:CC:DD:EE:FF).").toString()
+        }
+        val cleanBase64 = base64Data?.trim().orEmpty()
+        if (cleanBase64.isEmpty()) {
+            return JSONObject().put("ok", false).put("message", "Paquete ESC/POS Base64 vacio.").toString()
+        }
+        val bytes = try {
+            Base64.decode(cleanBase64, Base64.DEFAULT)
+        } catch (e: Throwable) {
+            return JSONObject().put("ok", false).put("message", "Error decodificando ESC/POS Base64: ${e.message}").toString()
+        }
+        if (bytes.isEmpty() || bytes.size > 65536) {
+            return JSONObject().put("ok", false)
+                .put("message", "Tamano de paquete ESC/POS invalido (${bytes.size} bytes).").toString()
+        }
+        val adapter = getBluetoothAdapter()
+            ?: return JSONObject().put("ok", false).put("message", "Adaptador Bluetooth no disponible.").toString()
+        if (!adapter.isEnabled) {
+            return JSONObject().put("ok", false).put("message", "Bluetooth apagado en el dispositivo.").toString()
+        }
+        if (!hasBluetoothConnectPermission()) {
+            return JSONObject().put("ok", false).put("message", "Permiso BLUETOOTH_CONNECT no concedido.").toString()
+        }
+        return try {
+            val device = adapter.getRemoteDevice(cleanMac)
+            val socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            socket.use { sock ->
+                sock.connect()
+                val out = sock.outputStream
+                out.write(bytes)
+                out.flush()
+            }
+            JSONObject().apply {
+                put("ok", true)
+                put("target", cleanMac)
+                put("bytesSent", bytes.size)
+                put("message", "Impresion Bluetooth SPP exitosa en $cleanMac (${bytes.size} bytes ESC/POS).")
+            }.toString()
+        } catch (e: Throwable) {
+            JSONObject().apply {
+                put("ok", false)
+                put("target", cleanMac)
+                put("message", "Error imprimiendo por Bluetooth ($cleanMac): ${e.message ?: "conexion fallida"}.")
+            }.toString()
+        }
+    }
+
     @JavascriptInterface
     fun scanLanPrinters(subnetPrefix: String?): String {
+        if (!isCallerOriginTrusted()) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("scannedSubnet", "")
+                put("printers", JSONArray())
+                put("message", "Escaneo LAN bloqueado: origen WebView no autorizado.")
+            }.toString()
+        }
         val localIp = detectLocalIpv4()
         val requestedPrefix = subnetPrefix?.trim().orEmpty()
         val resolvedPrefix = requestedPrefix.ifEmpty {
@@ -643,6 +878,7 @@ class HardwareBridge(
 
     @JavascriptInterface
     fun enterKioskMode(): Boolean {
+        if (!isCallerOriginTrusted()) return false
         activity.runOnUiThread { activity.enableKioskLock(true) }
         return true
     }
@@ -662,6 +898,7 @@ class HardwareBridge(
 
     @JavascriptInterface
     fun setDeviceMode(mode: String?, station: String?): Boolean {
+        if (!isCallerOriginTrusted()) return false
         val rawMode = mode?.trim()?.uppercase().orEmpty()
         val isDirectDtMode = rawMode == TerminalPrefs.STATION_DT_WINDOW || rawMode == TerminalPrefs.STATION_DT_PREP
         val cleanMode = when {
@@ -743,6 +980,7 @@ class HardwareBridge(
 
     @JavascriptInterface
     fun openServerConfigDialog() {
+        if (!isCallerOriginTrusted()) return
         activity.runOnUiThread { activity.showServerSelectorDialog() }
     }
 

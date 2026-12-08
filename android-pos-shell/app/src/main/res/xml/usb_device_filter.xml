@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- USB Printer Class (0x07) covers Epson, Star, Toast TP200, Bixolon, Sunmi thermal printers -->
+    <!-- USB Printer Class (0x07) covers standard ESC/POS printers -->
     <usb-device class="7" />
+    <!-- Known thermal printer vendor IDs (covers Epson TM-L90/TM-T88, Star, Bixolon, Citizen, Toast TP200/Rongta in vendor-specific mode) -->
+    <usb-device vendor-id="1208" />
+    <usb-device vendor-id="1305" />
+    <usb-device vendor-id="5380" />
+    <usb-device vendor-id="7531" />
+    <usb-device vendor-id="1155" />
 </resources>

@@ -575,7 +575,7 @@ function inferPrepStation(groupName: string, itemName: string): 'PARRILLA' | 'LI
     if (g.includes('tortilla') || g.includes('maiz') || g.includes('harina')) {
         return 'TORTILLAS'
     }
-    if (g.includes('taco') || g.includes('mulita') || g.includes('vampiro') || g.includes('asada') || g.includes('pastor') || g.includes('pollo') || g.includes('cabeza') || g.includes('lengua')) {
+    if (g.includes('taco') || g.includes('mulita') || g.includes('sope') || g.includes('quesadilla') || g.includes('asada') || g.includes('pastor') || g.includes('pollo') || g.includes('cabeza') || g.includes('lengua')) {
         return 'PARRILLA'
     }
     return 'LINEA'
@@ -900,150 +900,7 @@ export async function GET(req: NextRequest) {
             }
         })
 
-        // 5. Ensure Drive-Thru Queue & Scheduled Catering seed orders exist in gavilan_pos_orders
-        const v2SeedOrders = [
-            {
-                client_order_id: 'SEED-1042',
-                order_number: 1042,
-                store_number: 14,
-                business_date: currentBusinessDate,
-                dining_option: 'FOR_HERE',
-                customer_name: 'CLIENTE MOSTRADOR',
-                items: [
-                    { id: 'seed-1', name: 'Taco Asada (Maíz)', qty: 4, unitPrice: 3.79, modifiers: ['CON TODO', 'SALSA ROJA'], station: 'PARRILLA' },
-                    { id: 'seed-2', name: 'Mulita de Pastor', qty: 1, unitPrice: 5.49, modifiers: ['SIN CEBOLLA', 'BIEN DORADA'], station: 'PARRILLA' },
-                    { id: 'seed-3', name: 'Agua de Horchata Grande', qty: 2, unitPrice: 4.59, modifiers: ['POCO HIELO'], station: 'BEBIDAS' },
-                ],
-                subtotal: 29.83,
-                tax_rate: 10.25,
-                tax_amount: 3.06,
-                total_amount: 32.89,
-                payment_method: 'CARD_NFC',
-                payment_capture_mode: 'ONLINE_AUTH',
-                kds_status: 'IN_PREP',
-                station_code: 'PARRILLA',
-                prep_seconds: 125,
-                created_offline: false,
-                power_source_mode: 'AC_GRID',
-                drive_thru_stage: 'COMPLETED',
-            },
-            {
-                client_order_id: 'SEED-1043',
-                order_number: 1043,
-                store_number: 14,
-                business_date: currentBusinessDate,
-                dining_option: 'UBER_EATS',
-                customer_name: 'UBER #8F2A (MIGUEL R.)',
-                items: [
-                    { id: 'seed-4', name: 'Burrito Especial Asada', qty: 2, unitPrice: 12.99, modifiers: ['SIN FRIJOL', 'EXTRA QUESO'], station: 'LINEA' },
-                    { id: 'seed-5', name: 'Quesadilla de Pollo', qty: 1, unitPrice: 11.49, modifiers: ['CORTADA EN 4'], station: 'PARRILLA' },
-                ],
-                subtotal: 37.47,
-                tax_rate: 10.25,
-                tax_amount: 3.84,
-                total_amount: 41.31,
-                payment_method: 'UBER_EATS_API',
-                payment_capture_mode: 'ONLINE_AUTH',
-                kds_status: 'IN_PREP',
-                station_code: 'LINEA',
-                prep_seconds: 220,
-                created_offline: false,
-                power_source_mode: 'AC_GRID',
-                drive_thru_stage: 'COMPLETED',
-            },
-            {
-                client_order_id: 'SEED-1044',
-                order_number: 1044,
-                store_number: 14,
-                business_date: currentBusinessDate,
-                dining_option: 'DRIVE_THRU',
-                customer_name: 'ORDEN DRIVE-THRU #1044 (VENTANILLA)',
-                items: [
-                    { id: 'seed-6', name: 'Combo Platillo Asada', qty: 1, unitPrice: 15.99, modifiers: ['TORTILLA RECIÉN HECHA MAÍZ'], station: 'PARRILLA' },
-                    { id: 'seed-7', name: 'Taco de Lengua', qty: 2, unitPrice: 4.79, modifiers: ['CON TODO'], station: 'PARRILLA' },
-                ],
-                subtotal: 25.57,
-                tax_rate: 0,
-                tax_amount: 0,
-                total_amount: 25.57,
-                payment_method: 'EBT_CALFRESH',
-                payment_capture_mode: 'PENDING_WINDOW',
-                kds_status: 'IN_PREP',
-                station_code: 'PARRILLA',
-                prep_seconds: 64,
-                created_offline: false,
-                power_source_mode: 'AC_GRID',
-                drive_thru_lane: 1,
-                vehicle_type: 'N/A',
-                vehicle_color: 'N/A',
-                drive_thru_stage: 'AT_PAY_WINDOW',
-                sos_speaker_sec: 32,
-                sos_window_sec: 28,
-            },
-            {
-                client_order_id: 'SEED-DT-1045',
-                order_number: 1045,
-                store_number: 14,
-                business_date: currentBusinessDate,
-                dining_option: 'DRIVE_THRU',
-                customer_name: 'ORDEN DRIVE-THRU #1045 (ALTAVOZ)',
-                items: [
-                    { id: 'seed-dt-1', name: 'Taco Pastor (Maíz)', qty: 6, unitPrice: 3.79, modifiers: ['CON TODO', 'SALSA VERDE'], station: 'PARRILLA' },
-                    { id: 'seed-dt-2', name: 'Vampiro de Asada', qty: 2, unitPrice: 5.99, modifiers: ['BIEN DORADO'], station: 'PARRILLA' },
-                    { id: 'seed-dt-3', name: 'Agua de Piña Grande', qty: 2, unitPrice: 4.59, modifiers: ['NORMAL'], station: 'BEBIDAS' },
-                ],
-                subtotal: 43.90,
-                tax_rate: 10.25,
-                tax_amount: 4.50,
-                total_amount: 48.40,
-                payment_method: 'PENDING_WINDOW',
-                payment_capture_mode: 'PENDING_WINDOW',
-                kds_status: 'IN_PREP',
-                station_code: 'PARRILLA',
-                prep_seconds: 41,
-                created_offline: false,
-                power_source_mode: 'AC_GRID',
-                drive_thru_lane: 1,
-                vehicle_type: 'N/A',
-                vehicle_color: 'N/A',
-                drive_thru_stage: 'IN_CAR_QUEUE',
-                sos_speaker_sec: 38,
-                sos_window_sec: 0,
-            },
-            {
-                client_order_id: 'SEED-CAT-1046',
-                order_number: 1046,
-                store_number: 14,
-                business_date: currentBusinessDate,
-                dining_option: 'TAKEOUT',
-                customer_name: 'PARTY TRAY — FAMILIA MENDOZA (310-555-0192)',
-                items: [
-                    { id: 'seed-cat-1', name: 'Party Tray 30-40 Personas (Asada, Pastor, Pollo)', qty: 1, unitPrice: 373.89, modifiers: ['MAÍZ RECIÉN HECHA (25 DOC)', '10 LBS ARROZ Y FRIJOL', '6 GAL AGUA FRESCA'], station: 'PARRILLA' },
-                ],
-                subtotal: 373.89,
-                tax_rate: 10.25,
-                tax_amount: 38.32,
-                total_amount: 412.21,
-                payment_method: 'CARD_NFC',
-                payment_capture_mode: 'ONLINE_AUTH',
-                kds_status: 'SCHEDULED_HOLD',
-                station_code: 'PARRILLA',
-                prep_seconds: 0,
-                created_offline: false,
-                power_source_mode: 'AC_GRID',
-                drive_thru_stage: 'COMPLETED',
-                is_scheduled_catering: true,
-                scheduled_pickup_time: '17:30 PM (Auto-Fire 16:45 PM)',
-                prep_lead_time_mins: 45,
-                loyalty_phone: '310-555-0192',
-            },
-        ]
-
-        if (allowSeedOnGet) {
-            await supabase
-                .from('gavilan_pos_orders')
-                .upsert(v2SeedOrders, { onConflict: 'client_order_id', ignoreDuplicates: true })
-        }
+        // 5. Real POS orders from gavilan_pos_orders (strictly zero mock/seed order injection on GET)
 
         const businessDateParam = req.nextUrl.searchParams.get('businessDate')?.trim() || ''
         const validBusinessDate =
@@ -1107,10 +964,10 @@ export async function GET(req: NextRequest) {
                     business_date: currentBusinessDate,
                     terminal_id: 'POS-CAJA-1',
                     event_type: 'STARTING_BANK',
-                    amount: 300.00,
+                    amount: 250.00,
                     reason: 'Fondo Inicial de Apertura de Turno AM (6:00 AM)',
-                    performed_by: 'María G. (Cajera)',
-                    manager_pin_used: '1425',
+                    performed_by: 'Cajera Turno AM',
+                    manager_pin_used: null,
                     created_offline: false,
                 },
                 {
@@ -1121,7 +978,7 @@ export async function GET(req: NextRequest) {
                     amount: 450.00,
                     reason: 'Sangría de Efectivo #1 a Caja Fuerte (Smart Safe Drop)',
                     performed_by: 'Sistema de Monitoreo',
-                    manager_pin_used: '1425',
+                    manager_pin_used: null,
                     created_offline: false,
                 },
                 {
@@ -1132,7 +989,7 @@ export async function GET(req: NextRequest) {
                     amount: 24.50,
                     reason: 'Compra urgente de hielo extra para estación de aguas (Recibo #881)',
                     performed_by: 'Sistema de Monitoreo',
-                    manager_pin_used: '1425',
+                    manager_pin_used: null,
                     created_offline: false,
                 },
             ]
@@ -2690,19 +2547,24 @@ export async function POST(req: NextRequest) {
 
         if (action === 'VERIFY_IDEMPOTENCY_LAB') {
             const testClientId = `WAREHOUSE-LAB-IDEMP-${Date.now()}`
+            const labStoreNum = Number(body.storeNumber || 14)
+            const labTaxRate = getStoreTaxRatePct(labStoreNum)
+            const labSub = Number((4 * 2.29).toFixed(2))
+            const labTax = Number(((labSub * labTaxRate) / 100).toFixed(2))
+            const labTotal = Number((labSub + labTax).toFixed(2))
             const samplePayload = {
                 clientOrderId: testClientId,
                 orderNumber: 9901,
-                storeNumber: Number(body.storeNumber || 14),
+                storeNumber: labStoreNum,
                 diningOption: 'TO_GO',
                 customerName: 'LABORATORIO BODEGA CENTRAL (PRUEBA REINTENTO 3X)',
                 items: [
-                    { id: 'tg-1', name: 'Taco de Asada', qty: 4, unitPrice: 3.49, station: 'PARRILLA', modifiers: ['CON TODO'] },
+                    { id: 'tg-taco-asada', name: 'Taco Asada', qty: 4, unitPrice: 2.29, station: 'PARRILLA', modifiers: ['Con cebolla'] },
                 ],
-                subtotal: 13.96,
-                taxRate: 10.25,
-                taxAmount: 1.43,
-                totalAmount: 15.39,
+                subtotal: labSub,
+                taxRate: labTaxRate,
+                taxAmount: labTax,
+                totalAmount: labTotal,
                 paymentMethod: 'CARD_NFC',
                 paymentCaptureMode: 'ONLINE_AUTH',
                 createdOffline: true,

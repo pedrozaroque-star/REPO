@@ -35,8 +35,11 @@ import {
     REGISTER_FAMILIES,
     itemVisualStyle,
     formatRegisterCardLabels,
+    requiredRulesFor,
     type RegisterCatalogItem,
+    type RegisterModifierOption,
     type RegisterFamilyKey,
+    type RequiredGroupRule,
 } from '@/lib/gavilan-pos/register-layout'
 import { CFD_DEFAULT_UPSELLS, type CfdUpsellItem } from '@/lib/gavilan-pos/cfd-sync'
 import {
@@ -70,50 +73,19 @@ const IDLE_WARN_SECONDS = 45
 const IDLE_RESET_SECONDS = 60
 const usd = (n: number) => `$${(Number.isFinite(n) ? n : 0).toFixed(2)}`
 
-const KIOSK_PROTEIN_CHOICES: Array<{ id: string; es: string; en: string; price: number }> = [
-    { id: 'asada', es: 'Asada', en: 'Asada (Steak)', price: 0 },
-    { id: 'pastor', es: 'Pastor', en: 'Al Pastor', price: 0 },
-    { id: 'pollo', es: 'Pollo', en: 'Chicken', price: 0 },
-    { id: 'carnitas', es: 'Carnitas', en: 'Carnitas', price: 0 },
-    { id: 'cabeza', es: 'Cabeza', en: 'Cabeza', price: 0 },
-    { id: 'lengua', es: 'Lengua', en: 'Lengua', price: 0 },
-    { id: 'chorizo', es: 'Chorizo', en: 'Chorizo', price: 0 },
-    { id: 'buche', es: 'Buche', en: 'Buche', price: 0 },
-]
-
-const KIOSK_TORTILLA_CHOICES: Array<{ id: string; es: string; en: string; label: string }> = [
-    { id: 'maiz', es: 'Maíz (Hecha a Mano)', en: 'Handmade Corn', label: 'TORTILLA MAIZ' },
-    { id: 'harina', es: 'Harina', en: 'Flour Tortilla', label: 'TORTILLA HARINA' },
-]
-
-const KIOSK_SALSA_CHOICES: Array<{ id: string; es: string; en: string; label: string }> = [
-    { id: 'roja', es: 'Salsa Roja', en: 'Red Salsa', label: 'SALSA ROJA' },
-    { id: 'verde', es: 'Salsa Verde', en: 'Green Salsa', label: 'SALSA VERDE' },
-    { id: 'aparte', es: 'Salsa Aparte', en: 'Salsa on Side', label: 'SALSA APARTE' },
-    { id: 'sin', es: 'Sin Salsa', en: 'No Salsa', label: 'SIN SALSA' },
-]
-
-const KIOSK_EXCLUSION_CHOICES: Array<{ id: string; es: string; en: string; label: string }> = [
-    { id: 'sin_cebolla', es: 'Sin Cebolla', en: 'No Onion', label: 'SIN CEBOLLA' },
-    { id: 'sin_cilantro', es: 'Sin Cilantro', en: 'No Cilantro', label: 'SIN CILANTRO' },
-    { id: 'sin_frijol', es: 'Sin Frijol', en: 'No Beans', label: 'SIN FRIJOL' },
-    { id: 'sin_arroz', es: 'Sin Arroz', en: 'No Rice', label: 'SIN ARROZ' },
-    { id: 'sin_queso', es: 'Sin Queso', en: 'No Cheese', label: 'SIN QUESO' },
-    { id: 'sin_crema', es: 'Sin Crema', en: 'No Sour Cream', label: 'SIN CREMA' },
-]
-
-const KIOSK_EXTRA_CHOICES: Array<{ id: string; es: string; en: string; label: string; price: number }> = [
-    { id: 'extra_queso', es: 'Extra Queso (3 oz)', en: 'Extra Jack Cheese (3 oz)', label: 'Extra Jack Cheese 3 oz', price: 1.99 },
-    { id: 'extra_aguacate', es: 'Aguacate', en: 'Avocado', label: 'Avocado', price: 1.99 },
-    { id: 'extra_guacamole', es: 'Extra Aguacate (3 oz)', en: 'Extra Avocado (3 oz)', label: 'Extra Aguacate 3 oz', price: 2.39 },
-    { id: 'extra_carne', es: 'Doble Carne', en: 'Double Meat', label: 'Double Meat', price: 5.59 },
-]
-
-const KIOSK_ICE_CHOICES: Array<{ id: string; es: string; en: string; label: string }> = [
-    { id: 'normal_ice', es: 'Hielo Normal', en: 'Regular Ice', label: '' },
-    { id: 'light_ice', es: 'Poco Hielo', en: 'Light Ice', label: 'POCO HIELO' },
-    { id: 'no_ice', es: 'Sin Hielo', en: 'No Ice', label: 'SIN HIELO' },
-]
+/** Real Tacos Gavilan menu modifiers are loaded 100% live from `/api/gavilan-pos/register-catalog` (`gavilan_pos_register_modifiers`). Zero mock arrays. */
+function kioskRequiredGroupTitle(rule: RequiredGroupRule, isEs: boolean): string {
+    switch (rule.labelKey) {
+        case 'tortilla': return isEs ? 'Tortilla (Obligatorio)' : 'Tortilla (Required)'
+        case 'taco_pick': return isEs ? `Elige ${rule.min} Tacos` : `Choose ${rule.min} Tacos`
+        case 'egg_style': return isEs ? 'Estilo de Huevo (Obligatorio)' : 'Egg Style (Required)'
+        case 'queso_nachos': return isEs ? 'Queso en Nachos (Obligatorio)' : 'Nacho Cheese (Required)'
+        case 'meat_pick': return isEs ? (rule.min > 1 ? `Elige ${rule.min} Carnes` : 'Elige tu Carne') : (rule.min > 1 ? `Choose ${rule.min} Meats` : 'Choose Your Meat')
+        case 'meat_lbs': return isEs ? `Elige ${rule.min} Libras de Carne` : `Choose ${rule.min} lbs of Meat`
+        case 'agua_pick': return isEs ? (rule.min > 1 ? `Elige ${rule.min} Aguas Frescas` : 'Elige tu Agua Fresca') : (rule.min > 1 ? `Choose ${rule.min} Aguas Frescas` : 'Choose Your Agua Fresca')
+        default: return isEs ? 'Opción Obligatoria' : 'Required Choice'
+    }
+}
 
 function nextKioskOrderNumber(storeNumber: number, stationId: string): number {
     const businessDate = getCaliforniaBusinessDate()
@@ -150,6 +122,7 @@ export default function GavilanPosKioskPage() {
     const [diningOption, setDiningOption] = useState<'FOR_HERE' | 'TO_GO'>('FOR_HERE')
     const [activeFamily, setActiveFamily] = useState<RegisterFamilyKey>('tacos')
     const [catalog, setCatalog] = useState<RegisterCatalogItem[]>([])
+    const [catalogModifiers, setCatalogModifiers] = useState<RegisterModifierOption[]>([])
     const [catalogLoading, setCatalogLoading] = useState(true)
     const [cart, setCart] = useState<KioskCartItem[]>([])
     const [guestName, setGuestName] = useState('')
@@ -168,15 +141,11 @@ export default function GavilanPosKioskPage() {
     const [confirmedOrderNum, setConfirmedOrderNum] = useState<number>(7001)
     const [confirmedPointsEarned, setConfirmedPointsEarned] = useState<number>(0)
 
-    // Light Mode Modifier Picker Modal state
+    // Real DB-driven Modifier Picker Modal state (gavilan_pos_register_modifiers + requiredRulesFor)
     const [customizingItem, setCustomizingItem] = useState<RegisterCatalogItem | null>(null)
     const [modalQty, setModalQty] = useState<number>(1)
-    const [modalProteinId, setModalProteinId] = useState<string>('')
-    const [modalTortillaId, setModalTortillaId] = useState<string>('maiz')
-    const [modalSalsaId, setModalSalsaId] = useState<string>('roja')
-    const [modalIceId, setModalIceId] = useState<string>('normal_ice')
-    const [modalExclusions, setModalExclusions] = useState<string[]>([])
-    const [modalExtras, setModalExtras] = useState<string[]>([])
+    const [modalRequiredPicks, setModalRequiredPicks] = useState<Record<string, RegisterModifierOption[]>>({})
+    const [modalSelectedChipIds, setModalSelectedChipIds] = useState<string[]>([])
 
     // Idle auto-reset timer (visibility-safe)
     const lastInteractionRef = useRef<number>(Date.now())
@@ -236,9 +205,19 @@ export default function GavilanPosKioskPage() {
         return () => window.clearInterval(iv)
     }, [stage, resetSession])
 
-    // Load register catalog with localStorage offline fallback
-    const loadCatalog = useCallback(async () => {
+    // Load register catalog with localStorage offline fallback & AbortController protection
+    const loadCatalog = useCallback(async (externalSignal?: AbortSignal) => {
         setCatalogLoading(true)
+        const ctrl = new AbortController()
+        const onExternalAbort = () => ctrl.abort()
+        if (externalSignal) {
+            if (externalSignal.aborted) {
+                setCatalogLoading(false)
+                return
+            }
+            externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+        }
+        const timeoutId = typeof window !== 'undefined' ? window.setTimeout(() => ctrl.abort(), 15_000) : null
         try {
             const headers: Record<string, string> = {}
             const tok = typeof window !== 'undefined' ? window.localStorage.getItem('teg_token') : null
@@ -246,34 +225,44 @@ export default function GavilanPosKioskPage() {
             const res = await fetch('/api/gavilan-pos/register-catalog', {
                 credentials: 'include',
                 headers,
-                signal: AbortSignal.timeout(15_000),
+                signal: ctrl.signal,
             })
             if (!res.ok) throw new Error(`HTTP ${res.status}`)
             const data = await res.json()
             if (Array.isArray(data?.items) && data.items.length > 0) {
                 setCatalog(data.items)
+                if (Array.isArray(data?.modifiers)) setCatalogModifiers(data.modifiers)
                 try { window.localStorage.setItem(KIOSK_CATALOG_CACHE_KEY, JSON.stringify(data)) } catch { /* ignore */ }
                 return
             }
-        } catch {
+        } catch (err: any) {
+            if (err?.name === 'AbortError' && externalSignal?.aborted) return
             try {
                 const cached = window.localStorage.getItem(KIOSK_CATALOG_CACHE_KEY)
                 if (cached) {
                     const parsed = JSON.parse(cached)
                     if (Array.isArray(parsed?.items)) setCatalog(parsed.items)
+                    if (Array.isArray(parsed?.modifiers)) setCatalogModifiers(parsed.modifiers)
                 }
             } catch { /* ignore */ }
         } finally {
+            if (timeoutId !== null && typeof window !== 'undefined') window.clearTimeout(timeoutId)
+            if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
             setCatalogLoading(false)
         }
     }, [])
 
-    useEffect(() => { void loadCatalog() }, [loadCatalog])
+    useEffect(() => {
+        const ctrl = new AbortController()
+        void loadCatalog(ctrl.signal)
+        return () => ctrl.abort()
+    }, [loadCatalog])
 
     // Flush any offline-queued Kiosk loyalty earn events on mount and when connectivity returns
     useEffect(() => {
         const flushKioskLoyaltyOutbox = async () => {
             if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) return
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
             let queued: Array<{ id: string; action: string; payload: Record<string, any> }> = []
             try {
                 const raw = window.localStorage.getItem(KIOSK_LOYALTY_OUTBOX_KEY)
@@ -375,67 +364,93 @@ export default function GavilanPosKioskPage() {
         }
     }
 
-    const needsKioskProteinPicker = (item: RegisterCatalogItem): boolean => {
-        const n = item.name.toLowerCase().trim()
-        return n === 'side order carne' || n === 'taco plate'
-    }
-
     const isHotOrBottledDrink = (item: RegisterCatalogItem): boolean =>
         item.family === 'bebidas' && /\b(champurrado|caf[eé]|coffee|olla|bottled water)\b/i.test(item.name)
 
-    const needsKioskTortillaPicker = (item: RegisterCatalogItem): boolean => {
-        const n = item.name.toLowerCase().trim()
-        if (item.family === 'platos') return /^plato\b/.test(n)
-        if (item.family === 'desayunos') return /^huevos\b/.test(n)
-        return item.family === 'tacos' || item.family === 'mulitas'
-    }
+    const getFamilyModifiers = useCallback(
+        (item: RegisterCatalogItem) => {
+            const reqRules = requiredRulesFor(item.family, item.name)
+            const famMods = catalogModifiers.filter(m => m.family === item.family)
+            const reqOptionsByGroup = new Map<string, RegisterModifierOption[]>()
+            for (const rule of reqRules) {
+                reqOptionsByGroup.set(
+                    rule.groupKey,
+                    famMods.filter(m => m.kind === 'REQUIRED' && m.groupKey === rule.optionGroup)
+                )
+            }
+            const rawChips = famMods.filter(m => m.kind === 'CHIP' && m.groupKey === 'chips')
+            // For hot/bottled drinks hide ice chips; for cold fountain drinks hide coffee creamers/sweeteners
+            const filteredChips = item.family === 'bebidas'
+                ? rawChips.filter(m => {
+                    const isIce = /\bice\b/i.test(m.label)
+                    const isCoffeeMod = /creamer|splenda|sugar|coffee mate/i.test(m.label)
+                    if (isHotOrBottledDrink(item)) return /coffee|caf[eé]/i.test(item.name) ? isCoffeeMod : false
+                    return isIce
+                })
+                : rawChips
+            const freeChips = filteredChips.filter(m => Number(m.price || 0) <= 0)
+            const paidChips = filteredChips.filter(m => Number(m.price || 0) > 0)
+            return { reqRules, reqOptionsByGroup, freeChips, paidChips }
+        },
+        [catalogModifiers]
+    )
 
     const openItemCustomizer = (item: RegisterCatalogItem) => {
         bumpActivity()
         setCustomizingItem(item)
         setModalQty(1)
-        setModalProteinId(needsKioskProteinPicker(item) ? 'asada' : '')
-        setModalTortillaId('maiz')
-        setModalSalsaId('roja')
-        setModalIceId('normal_ice')
-        setModalExclusions([])
-        setModalExtras([])
+        const { reqRules, reqOptionsByGroup } = getFamilyModifiers(item)
+        const initialReq: Record<string, RegisterModifierOption[]> = {}
+        for (const rule of reqRules) {
+            const opts = reqOptionsByGroup.get(rule.groupKey) || []
+            const def = opts.find(o => o.isDefault)
+            if (def && rule.max === 1) {
+                initialReq[rule.groupKey] = [def]
+            } else {
+                initialReq[rule.groupKey] = []
+            }
+        }
+        setModalRequiredPicks(initialReq)
+        setModalSelectedChipIds([])
     }
 
-    const toggleModalList = (setter: React.Dispatch<React.SetStateAction<string[]>>, id: string) => {
+    const toggleModalChip = (id: string) => {
         bumpActivity()
-        setter(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]))
+        setModalSelectedChipIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]))
+    }
+
+    const pickRequiredOption = (rule: RequiredGroupRule, opt: RegisterModifierOption) => {
+        bumpActivity()
+        setModalRequiredPicks(prev => {
+            const curr = prev[rule.groupKey] || []
+            if (rule.max === 1) {
+                return { ...prev, [rule.groupKey]: [opt] }
+            }
+            if (curr.length >= rule.max) return prev
+            return { ...prev, [rule.groupKey]: [...curr, opt] }
+        })
+    }
+
+    const removeRequiredOption = (groupKey: string, idx: number) => {
+        bumpActivity()
+        setModalRequiredPicks(prev => {
+            const curr = prev[groupKey] || []
+            return { ...prev, [groupKey]: curr.filter((_, i) => i !== idx) }
+        })
     }
 
     const computeModalModifiers = (item: RegisterCatalogItem): KioskModifierSelection[] => {
         const selected: KioskModifierSelection[] = []
-        if (item.family === 'bebidas') {
-            if (!isHotOrBottledDrink(item)) {
-                const ice = KIOSK_ICE_CHOICES.find(x => x.id === modalIceId)
-                if (ice && ice.label) selected.push({ label: ice.label, price: 0 })
+        const { reqRules, freeChips, paidChips } = getFamilyModifiers(item)
+        for (const rule of reqRules) {
+            for (const opt of modalRequiredPicks[rule.groupKey] || []) {
+                selected.push({ label: opt.label, price: Number(opt.price || 0) })
             }
-            return selected
         }
-        if (needsKioskProteinPicker(item) && modalProteinId) {
-            const p = KIOSK_PROTEIN_CHOICES.find(x => x.id === modalProteinId)
-            if (p) selected.push({ label: p.es.toUpperCase(), price: p.price })
-        }
-        if (item.family === 'postres' || item.family === 'sides' || item.family === 'dt_condiments') {
-            return selected
-        }
-        if (needsKioskTortillaPicker(item)) {
-            const tort = KIOSK_TORTILLA_CHOICES.find(x => x.id === modalTortillaId)
-            if (tort) selected.push({ label: tort.label, price: 0 })
-        }
-        const salsa = KIOSK_SALSA_CHOICES.find(x => x.id === modalSalsaId)
-        if (salsa) selected.push({ label: salsa.label, price: 0 })
-        for (const exId of modalExclusions) {
-            const ex = KIOSK_EXCLUSION_CHOICES.find(x => x.id === exId)
-            if (ex) selected.push({ label: ex.label, price: 0 })
-        }
-        for (const extId of modalExtras) {
-            const ext = KIOSK_EXTRA_CHOICES.find(x => x.id === extId)
-            if (ext) selected.push({ label: ext.label, price: ext.price })
+        const chipById = new Map([...freeChips, ...paidChips].map(c => [c.id, c]))
+        for (const id of modalSelectedChipIds) {
+            const opt = chipById.get(id)
+            if (opt) selected.push({ label: opt.label, price: Number(opt.price || 0) })
         }
         return selected
     }
@@ -1125,17 +1140,18 @@ export default function GavilanPosKioskPage() {
                 </main>
             )}
 
-            {/* Clean Light Mode Modifier Picker Modal (Protein, Tortilla, Salsa, Exclusions, Paid Extras / Ice) */}
+            {/* Clean Light Mode Modifier Picker Modal — 100% Real Tacos Gavilan DB Modifiers (gavilan_pos_register_modifiers) */}
             {customizingItem && (() => {
                 const { price: basePrice, isDeal } = effectivePriceFor(customizingItem)
+                const { reqRules, reqOptionsByGroup, freeChips, paidChips } = getFamilyModifiers(customizingItem)
                 const previewMods = computeModalModifiers(customizingItem)
                 const extrasSum = previewMods.reduce((s, m) => s + m.price, 0)
                 const modalLineTotal = Number(((basePrice + extrasSum) * modalQty).toFixed(2))
-                const isDrink = customizingItem.family === 'bebidas'
-                const showIcePicker = isDrink && !isHotOrBottledDrink(customizingItem)
-                const isSimpleSide = customizingItem.family === 'postres' || customizingItem.family === 'sides' || customizingItem.family === 'dt_condiments'
-                const showProteinPicker = needsKioskProteinPicker(customizingItem)
-                const showTortillaPicker = needsKioskTortillaPicker(customizingItem)
+                const missingRequired = reqRules.some(r => {
+                    const opts = reqOptionsByGroup.get(r.groupKey) || []
+                    if (opts.length === 0) return false
+                    return (modalRequiredPicks[r.groupKey] || []).length < r.min
+                })
                 return (
                     <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4" role="dialog" aria-modal="true">
                         <div className="w-full max-w-2xl max-h-[90vh] bg-white rounded-3xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
@@ -1164,166 +1180,113 @@ export default function GavilanPosKioskPage() {
                             </div>
 
                             <div className="flex-1 overflow-y-auto p-6 space-y-5">
-                                {showIcePicker && (
-                                    <div className="space-y-2">
-                                        <div className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-                                            {isEs ? 'Preferencia de Hielo' : 'Ice Preference'}
-                                        </div>
-                                        <div className="grid grid-cols-3 gap-2">
-                                            {KIOSK_ICE_CHOICES.map(ch => {
-                                                const active = modalIceId === ch.id
-                                                return (
-                                                    <button
-                                                        key={ch.id}
-                                                        type="button"
-                                                        onClick={() => { bumpActivity(); setModalIceId(ch.id) }}
-                                                        className={`h-12 px-3 rounded-xl border text-xs font-bold cursor-pointer transition ${
-                                                            active
-                                                                ? 'bg-red-600 text-white border-red-600'
-                                                                : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-                                                        }`}
-                                                    >
-                                                        {isEs ? ch.es : ch.en}
-                                                    </button>
-                                                )
-                                            })}
-                                        </div>
-                                    </div>
-                                )}
-
-                                {showProteinPicker && (
-                                    <div className="space-y-2">
-                                        <div className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-                                            {isEs ? 'Elige tu Carne / Proteína' : 'Choose Your Protein'}
-                                        </div>
-                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                            {KIOSK_PROTEIN_CHOICES.map(p => {
-                                                const active = modalProteinId === p.id
-                                                return (
-                                                    <button
-                                                        key={p.id}
-                                                        type="button"
-                                                        onClick={() => { bumpActivity(); setModalProteinId(p.id) }}
-                                                        className={`min-h-[48px] px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition flex flex-col items-center justify-center ${
-                                                            active
-                                                                ? 'bg-red-600 text-white border-red-600'
-                                                                : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-                                                        }`}
-                                                    >
-                                                        <span>{isEs ? p.es : p.en}</span>
-                                                        {p.price > 0 && <span className="text-[10px] opacity-90">+${p.price.toFixed(2)}</span>}
-                                                    </button>
-                                                )
-                                            })}
-                                        </div>
-                                    </div>
-                                )}
-
-                                {showTortillaPicker && (
-                                    <div className="space-y-2">
-                                        <div className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-                                            {isEs ? 'Tortilla' : 'Tortilla'}
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-2">
-                                            {KIOSK_TORTILLA_CHOICES.map(tort => {
-                                                const active = modalTortillaId === tort.id
-                                                return (
-                                                    <button
-                                                        key={tort.id}
-                                                        type="button"
-                                                        onClick={() => { bumpActivity(); setModalTortillaId(tort.id) }}
-                                                        className={`h-12 px-3 rounded-xl border text-xs font-bold cursor-pointer transition ${
-                                                            active
-                                                                ? 'bg-red-600 text-white border-red-600'
-                                                                : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-                                                        }`}
-                                                    >
-                                                        {isEs ? tort.es : tort.en}
-                                                    </button>
-                                                )
-                                            })}
-                                        </div>
-                                    </div>
-                                )}
-
-                                {!isDrink && !isSimpleSide && (
-                                    <>
-                                        <div className="space-y-2">
-                                            <div className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-                                                {isEs ? 'Salsa' : 'Salsa'}
+                                {reqRules.map(rule => {
+                                    const opts = reqOptionsByGroup.get(rule.groupKey) || []
+                                    if (opts.length === 0) return null
+                                    const picked = modalRequiredPicks[rule.groupKey] || []
+                                    return (
+                                        <div key={rule.groupKey} className="space-y-2">
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+                                                    {kioskRequiredGroupTitle(rule, isEs)}
+                                                </span>
+                                                <span className={`text-[11px] font-bold tabular-nums ${picked.length >= rule.min ? 'text-emerald-700' : 'text-red-600'}`}>
+                                                    {picked.length}/{rule.min}
+                                                </span>
                                             </div>
-                                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                                {KIOSK_SALSA_CHOICES.map(s => {
-                                                    const active = modalSalsaId === s.id
+                                            {rule.max > 1 && picked.length > 0 && (
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {picked.map((p, idx) => (
+                                                        <button
+                                                            key={`${p.id}-${idx}`}
+                                                            type="button"
+                                                            onClick={() => removeRequiredOption(rule.groupKey, idx)}
+                                                            className="px-2.5 py-1 rounded-full bg-red-50 border border-red-300 text-red-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                                        >
+                                                            <span>{p.label}</span>
+                                                            <X size={12} />
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
+                                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                                {opts.map(opt => {
+                                                    const isSelected = rule.max === 1 && picked[0]?.id === opt.id
+                                                    const disabled = rule.max > 1 && picked.length >= rule.max
                                                     return (
                                                         <button
-                                                            key={s.id}
+                                                            key={opt.id}
                                                             type="button"
-                                                            onClick={() => { bumpActivity(); setModalSalsaId(s.id) }}
-                                                            className={`h-11 px-3 rounded-xl border text-xs font-bold cursor-pointer transition ${
-                                                                active
+                                                            disabled={disabled}
+                                                            onClick={() => pickRequiredOption(rule, opt)}
+                                                            className={`h-12 px-3 rounded-xl border text-xs font-bold cursor-pointer transition disabled:opacity-40 ${
+                                                                isSelected
                                                                     ? 'bg-red-600 text-white border-red-600'
                                                                     : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
                                                             }`}
                                                         >
-                                                            {isEs ? s.es : s.en}
+                                                            {opt.label}
                                                         </button>
                                                     )
                                                 })}
                                             </div>
                                         </div>
+                                    )
+                                })}
 
-                                        <div className="space-y-2">
-                                            <div className="text-xs font-extrabold uppercase tracking-wide text-rose-700">
-                                                {isEs ? 'Quitar Ingredientes (SIN)' : 'Remove Ingredients (NO)'}
-                                            </div>
-                                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                                                {KIOSK_EXCLUSION_CHOICES.map(ex => {
-                                                    const active = modalExclusions.includes(ex.id)
-                                                    return (
-                                                        <button
-                                                            key={ex.id}
-                                                            type="button"
-                                                            onClick={() => toggleModalList(setModalExclusions, ex.id)}
-                                                            className={`h-11 px-3 rounded-xl border text-xs font-bold cursor-pointer transition ${
-                                                                active
-                                                                    ? 'bg-rose-600 text-white border-rose-600'
-                                                                    : 'bg-rose-50/40 text-rose-900 border-rose-200 hover:bg-rose-50'
-                                                            }`}
-                                                        >
-                                                            {isEs ? ex.es : ex.en}
-                                                        </button>
-                                                    )
-                                                })}
-                                            </div>
+                                {freeChips.length > 0 && (
+                                    <div className="space-y-2">
+                                        <div className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+                                            {isEs ? 'Opciones de Preparación' : 'Preparation Options'}
                                         </div>
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                            {freeChips.map(opt => {
+                                                const active = modalSelectedChipIds.includes(opt.id)
+                                                return (
+                                                    <button
+                                                        key={opt.id}
+                                                        type="button"
+                                                        onClick={() => toggleModalChip(opt.id)}
+                                                        className={`h-11 px-3 rounded-xl border text-xs font-bold cursor-pointer transition ${
+                                                            active
+                                                                ? 'bg-slate-900 text-white border-slate-900'
+                                                                : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+                                                        }`}
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                )
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
 
-                                        <div className="space-y-2">
-                                            <div className="text-xs font-extrabold uppercase tracking-wide text-emerald-800">
-                                                {isEs ? 'Agregar Extras (+USD)' : 'Add Paid Extras (+USD)'}
-                                            </div>
-                                            <div className="grid grid-cols-2 gap-2">
-                                                {KIOSK_EXTRA_CHOICES.map(ext => {
-                                                    const active = modalExtras.includes(ext.id)
-                                                    return (
-                                                        <button
-                                                            key={ext.id}
-                                                            type="button"
-                                                            onClick={() => toggleModalList(setModalExtras, ext.id)}
-                                                            className={`h-12 px-3 rounded-xl border text-xs font-bold cursor-pointer transition flex items-center justify-between ${
-                                                                active
-                                                                    ? 'bg-emerald-600 text-white border-emerald-600'
-                                                                    : 'bg-emerald-50/40 text-emerald-950 border-emerald-200 hover:bg-emerald-50'
-                                                            }`}
-                                                        >
-                                                            <span>{isEs ? ext.es : ext.en}</span>
-                                                            <span className="tabular-nums">+${ext.price.toFixed(2)}</span>
-                                                        </button>
-                                                    )
-                                                })}
-                                            </div>
+                                {paidChips.length > 0 && (
+                                    <div className="space-y-2">
+                                        <div className="text-xs font-extrabold uppercase tracking-wide text-emerald-800">
+                                            {isEs ? 'Agregar Extras (+USD)' : 'Add Paid Extras (+USD)'}
                                         </div>
-                                    </>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            {paidChips.map(opt => {
+                                                const active = modalSelectedChipIds.includes(opt.id)
+                                                return (
+                                                    <button
+                                                        key={opt.id}
+                                                        type="button"
+                                                        onClick={() => toggleModalChip(opt.id)}
+                                                        className={`h-12 px-3 rounded-xl border text-xs font-bold cursor-pointer transition flex items-center justify-between gap-2 ${
+                                                            active
+                                                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                                                : 'bg-emerald-50/40 text-emerald-950 border-emerald-200 hover:bg-emerald-50'
+                                                        }`}
+                                                    >
+                                                        <span className="truncate">{opt.label}</span>
+                                                        <span className="tabular-nums shrink-0">+${opt.price.toFixed(2)}</span>
+                                                    </button>
+                                                )
+                                            })}
+                                        </div>
+                                    </div>
                                 )}
                             </div>
 
@@ -1347,8 +1310,9 @@ export default function GavilanPosKioskPage() {
                                 </div>
                                 <button
                                     type="button"
+                                    disabled={missingRequired}
                                     onClick={confirmAddCustomizedItem}
-                                    className="flex-1 min-w-[200px] h-12 px-5 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                                    className="flex-1 min-w-[200px] h-12 px-5 rounded-2xl bg-red-600 hover:bg-red-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer"
                                 >
                                     <span>{isEs ? 'Agregar al Pedido' : 'Add to Order'}</span>
                                     <span className="tabular-nums">· {usd(modalLineTotal)}</span>

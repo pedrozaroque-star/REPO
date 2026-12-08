@@ -11,8 +11,8 @@ android {
         applicationId = "com.tacosgavilan.pos"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.3.5"
+        versionCode = 12
+        versionName = "1.3.7"
 
         buildConfigField("String", "DEFAULT_LOCAL_BASE", "\"http://192.168.0.204:3000\"")
         buildConfigField("String", "DEFAULT_CLOUD_BASE", "\"https://tacosgavilan.vercel.app\"")

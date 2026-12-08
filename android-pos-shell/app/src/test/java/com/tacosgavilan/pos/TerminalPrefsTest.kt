@@ -85,6 +85,13 @@ class TerminalPrefsTest {
         assertEquals("https://tacosgavilan.vercel.app/gavilan-pos/kds?mode=KITCHEN&station=PARRILLA&store=14", overrideUrl)
         assertEquals(16, TerminalPrefs.normalizeStoreNumber(99))
         assertEquals(1, TerminalPrefs.normalizeStoreNumber(0))
+        // Phantom store #2 does not exist (15 active stores: 1, 3..16) -> must fall back to #14 Lynwood
+        assertEquals(TerminalPrefs.DEFAULT_STORE_NUMBER, TerminalPrefs.normalizeStoreNumber(2))
+        assertEquals(15, TerminalPrefs.VALID_STORE_NUMBERS.size)
+        assertFalse(2 in TerminalPrefs.VALID_STORE_NUMBERS)
+        for (s in TerminalPrefs.STORE_OPTIONS) {
+            assertEquals(s.number, TerminalPrefs.normalizeStoreNumber(s.number))
+        }
     }
 
     @Test
@@ -179,6 +186,10 @@ class TerminalPrefsTest {
         val recall = BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_R)
         val allDay = BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_A)
         val pullForward = BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_P)
+        val prevPage = BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_DPAD_LEFT)
+        val nextPage = BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_DPAD_RIGHT)
+        val pageUp = BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_PAGE_UP)
+        val pageDown = BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_PAGE_DOWN)
 
         assertNotNull(topDigit1)
         assertEquals("1", topDigit1!!.key)
@@ -192,6 +203,12 @@ class TerminalPrefsTest {
         assertEquals("R", recall!!.key)
         assertEquals("A", allDay!!.key)
         assertEquals("P", pullForward!!.key)
+        assertEquals("PREV_PAGE", prevPage!!.key)
+        assertEquals("ArrowLeft", prevPage.domKey)
+        assertEquals("NEXT_PAGE", nextPage!!.key)
+        assertEquals("ArrowRight", nextPage.domKey)
+        assertEquals("PREV_PAGE", pageUp!!.key)
+        assertEquals("NEXT_PAGE", pageDown!!.key)
         assertNull(BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_VOLUME_UP))
         assertNull(BumpBarMapper.mapKeyCode(KeyEvent.KEYCODE_Z))
 
@@ -326,5 +343,24 @@ class TerminalPrefsTest {
         assertEquals(0.0f, SurpriseLoaderMath.evaluateLogo(frozenYaT).alpha, 1e-3f)
         assertEquals(1.0f, SurpriseLoaderMath.evaluateYaEsta(frozenYaT).alpha, 1e-3f)
         assertEquals(1.10f, SurpriseLoaderMath.evaluateYaEsta(frozenYaT).scale, 1e-3f)
+    }
+
+    @Test
+    fun validatesBluetoothMacAddressesAndOemBarBroadcastPairs() {
+        assertTrue(HardwareBridge.isValidBluetoothMac("AA:BB:CC:DD:EE:FF"))
+        assertTrue(HardwareBridge.isValidBluetoothMac("00:11:22:33:44:55"))
+        assertTrue(HardwareBridge.isValidBluetoothMac("a1:b2:c3:d4:e5:f6"))
+        assertFalse(HardwareBridge.isValidBluetoothMac("AA-BB-CC-DD-EE-FF"))
+        assertFalse(HardwareBridge.isValidBluetoothMac("AA:BB:CC:DD:EE"))
+        assertFalse(HardwareBridge.isValidBluetoothMac("GG:BB:CC:DD:EE:FF"))
+        assertFalse(HardwareBridge.isValidBluetoothMac(""))
+        assertFalse(HardwareBridge.isValidBluetoothMac(null))
+
+        assertEquals(4, GuardianManager.OEM_HIDE_BAR_ACTIONS.size)
+        assertEquals(4, GuardianManager.OEM_SHOW_BAR_ACTIONS.size)
+        assertTrue(GuardianManager.OEM_HIDE_BAR_ACTIONS.contains("com.youngfeel.hide_nav_bar"))
+        assertTrue(GuardianManager.OEM_HIDE_BAR_ACTIONS.contains("com.allwinner.hide_nav_bar"))
+        assertTrue(GuardianManager.OEM_SHOW_BAR_ACTIONS.contains("com.youngfeel.show_nav_bar"))
+        assertTrue(GuardianManager.OEM_SHOW_BAR_ACTIONS.contains("com.allwinner.show_nav_bar"))
     }
 }

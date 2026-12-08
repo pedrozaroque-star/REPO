@@ -82,6 +82,7 @@ import {
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import { supabase } from '@/lib/supabase'
+import SurpriseLoader from '@/components/SurpriseLoader'
 import { formatStoreDisplayName, sortStoresAlphabetically } from '@/lib/store-display'
 import {
     getNativeAndroidBridge,
@@ -237,12 +238,12 @@ interface KdsDisplayTicket {
     bumpedAtMs: number | null
     elapsedSeconds: number
     elapsedMinutes: number
-    isSeed: boolean
     allItems: KdsOrderItem[]
     visibleItems: KdsOrderItem[]
 }
 
-const KDS_CONFIG_STORAGE_KEY = 'gavilan_pos_kds_config_v1'
+const KDS_CONFIG_STORAGE_KEY = 'gavilan_pos_kds_config_v2'
+const KDS_CONFIG_LEGACY_KEY = 'gavilan_pos_kds_config_v1'
 const KDS_STORES_CACHE_KEY = 'gavilan_pos_kds_stores_v1'
 const KDS_DT_QUEUE_ORDER_KEY = 'gavilan_pos_dt_queue_order_v1'
 const KDS_POLL_ACTIVE_MS = 5_000
@@ -254,7 +255,7 @@ const DEFAULT_KDS_CONFIG: KdsConfig = {
     station: 'ALL_EXPO',
     storeNumber: 14,
     audioEnabled: true,
-    showAllDay: true,
+    showAllDay: false,
     allDayMode: 'item',
     excludeDriveThruOnExpo: false,
     tvMode: false,
@@ -281,10 +282,54 @@ const FALLBACK_STORES: KdsStoreInfo[] = [
     { id: '16', storeNumber: 16, name: 'Downey' },
 ]
 
+function formatKdsModifierDisplay(raw: string): string {
+    const clean = String(raw || '').trim()
+    if (!clean) return ''
+    // Convert shouting ALL-CAPS strings ("SIN FRIJOL", "CON CEBOLLA") to crisp Toast-style Title Case
+    const letters = clean.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/g, '')
+    if (letters.length >= 3 && letters === letters.toUpperCase()) {
+        return clean
+            .toLowerCase()
+            .replace(/(^|[\s(\/-])([a-záéíóúüñ])/g, (_, sep: string, ch: string) => sep + ch.toUpperCase())
+    }
+    return clean
+}
+
+function formatKdsChannelDisplay(raw: string): string {
+    const clean = String(raw || '').trim()
+    if (!clean) return ''
+    const upper = clean.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ')
+    if (upper === 'DOORDASH' || upper === 'DOOR DASH') return 'DoorDash'
+    if (upper === 'UBER EATS' || upper === 'UBEREATS') return 'Uber Eats'
+    if (upper === 'GRUBHUB' || upper === 'GRUB HUB') return 'Grubhub'
+    if (upper === 'DRIVE-THRU' || upper === 'DRIVE THRU') return 'Drive-Thru'
+    if (upper === 'PARA AQUI') return 'Para Aquí'
+    if (upper === 'FOR HERE') return 'For Here'
+    if (upper === 'PARA LLEVAR') return 'Para Llevar'
+    if (upper === 'TO GO') return 'To Go'
+    if (upper === 'KIOSCO') return 'Kiosco'
+    if (upper === 'KIOSK') return 'Kiosk'
+    if (upper === 'APP') return 'App'
+    return formatKdsModifierDisplay(clean)
+}
+
+function isGenericOrderGuestName(name: string | null | undefined, orderNumber: string | number): boolean {
+    const clean = String(name || '').trim()
+    if (!clean) return true
+    const norm = clean.toUpperCase().replace(/\s+/g, ' ')
+    if (norm === 'GUEST' || norm === 'CLIENTE' || norm === 'WALK-IN' || norm === 'MOSTRADOR') return true
+    const cleanNum = String(orderNumber || '').trim().toUpperCase()
+    if (cleanNum && (norm === `ORDEN #${cleanNum}` || norm === `ORDEN ${cleanNum}` || norm === `ORDER #${cleanNum}` || norm === `ORDER ${cleanNum}` || norm === `TICKET #${cleanNum}` || norm === `#${cleanNum}`)) {
+        return true
+    }
+    return false
+}
+
 function loadKdsConfig(): KdsConfig {
     if (typeof window === 'undefined') return { ...DEFAULT_KDS_CONFIG }
     try {
-        const raw = window.localStorage.getItem(KDS_CONFIG_STORAGE_KEY)
+        const rawV2 = window.localStorage.getItem(KDS_CONFIG_STORAGE_KEY)
+        const raw = rawV2 || window.localStorage.getItem(KDS_CONFIG_LEGACY_KEY)
         if (!raw) return { ...DEFAULT_KDS_CONFIG }
         const parsed = JSON.parse(raw)
         if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_KDS_CONFIG }
@@ -301,7 +346,8 @@ function loadKdsConfig(): KdsConfig {
                 ? storeNum
                 : DEFAULT_KDS_CONFIG.storeNumber,
             audioEnabled: typeof parsed.audioEnabled === 'boolean' ? parsed.audioEnabled : true,
-            showAllDay: typeof parsed.showAllDay === 'boolean' ? parsed.showAllDay : true,
+            // Only honor saved showAllDay from v2+; v1 migrated sessions open full-width (Toast default)
+            showAllDay: rawV2 && typeof parsed.showAllDay === 'boolean' ? parsed.showAllDay : false,
             allDayMode: parsed.allDayMode === 'modifiers' ? 'modifiers' : 'item',
             excludeDriveThruOnExpo: Boolean(parsed.excludeDriveThruOnExpo),
             tvMode: Boolean(parsed.tvMode),
@@ -550,7 +596,7 @@ function getChannelMeta(
     }
     if (channel === 'KIOSK') {
         return {
-            label: isEs ? 'KIOSCO' : 'KIOSK',
+            label: tk('channel_kiosk'),
             badgeClass: 'bg-sky-100 border-sky-400 text-sky-950',
             stripeClass: 'border-l-sky-500',
             isDriveThru: false,
@@ -634,6 +680,7 @@ export default function GavilanPosKdsPage() {
     const [isOnline, setIsOnline] = useState(true)
     const [authExpired, setAuthExpired] = useState(false)
     const [isPolling, setIsPolling] = useState(false)
+    const [initialLoaded, setInitialLoaded] = useState(false)
     const [realtimeConnected, setRealtimeConnected] = useState(false)
     const [deadHoursMode, setDeadHoursMode] = useState(false)
     const [wakeLockActive, setWakeLockActive] = useState(false)
@@ -892,6 +939,7 @@ export default function GavilanPosKdsPage() {
             }
             inFlightPollRef.current = false
             setIsPolling(false)
+            setInitialLoaded(true)
         }
     }, [])
 
@@ -1108,17 +1156,8 @@ export default function GavilanPosKdsPage() {
             const bumpedAtMs = o.bumped_at ? Date.parse(o.bumped_at) : null
             const validBumpedMs = bumpedAtMs && Number.isFinite(bumpedAtMs) ? bumpedAtMs : null
 
-            const isSeed = clientOrderId.startsWith('SEED-')
-            const rawAgeSec = Math.max(0, Math.floor((nowMs - sentAtMsRaw) / 1000))
-            const sessionDeltaSec = Math.max(0, Math.floor((nowMs - sessionMountedMsRef.current) / 1000))
-            const elapsedSeconds =
-                isSeed && rawAgeSec > 3600
-                    ? Math.max(15, Number(o.prep_seconds || 90)) + sessionDeltaSec
-                    : rawAgeSec
-            const effectiveSentAtMs =
-                isSeed && rawAgeSec > 3600
-                    ? nowMs - elapsedSeconds * 1000
-                    : sentAtMsRaw
+            const elapsedSeconds = Math.max(0, Math.floor((nowMs - sentAtMsRaw) / 1000))
+            const effectiveSentAtMs = sentAtMsRaw
 
             const rawColor = String(o.vehicle_color || '').trim()
             const rawType = String(o.vehicle_type || '').trim()
@@ -1171,7 +1210,6 @@ export default function GavilanPosKdsPage() {
                 bumpedAtMs: validBumpedMs,
                 elapsedSeconds,
                 elapsedMinutes: elapsedSeconds / 60,
-                isSeed,
                 allItems,
                 visibleItems,
             }
@@ -1480,6 +1518,7 @@ export default function GavilanPosKdsPage() {
                     qty: it.qty,
                     prepStation: mapStationToPrepStation(it.station),
                     plate: it.plate,
+                    separatorGroup: it.separatorGroup,
                     modifiers: it.modifiers.map(m => ({
                         name: m.baseLabel || m.cleanLabel,
                         price: m.price,
@@ -2207,10 +2246,52 @@ export default function GavilanPosKdsPage() {
     )
     const displayedPrimaryTickets = viewMode === 'active' ? dtMainQueueTickets : completedTickets
 
-    // Measure exact live KDS board dimensions for Zero-Scroll Multi-Column Packing & Next-Column Continuation
+    // Measure exact live KDS board dimensions for Zero-Vertical-Scroll Multi-Column Packing & Finger Horizontal Swipe
     const boardContainerRef = useRef<HTMLDivElement | null>(null)
+    const boardScrollRef = useRef<HTMLDivElement | null>(null)
     const [boardSize, setBoardSize] = useState<{ width: number; height: number }>({ width: 1080, height: 660 })
     const [colPage, setColPage] = useState(0)
+    const [scrollEdges, setScrollEdges] = useState<{ canLeft: boolean; canRight: boolean }>({
+        canLeft: false,
+        canRight: false,
+    })
+
+    // Swipe-safe gesture tracking: prevents accidental ticket bumps while swiping horizontally with finger or mouse
+    const lastBoardSwipeAtRef = useRef<number>(0)
+    const scrollRafRef = useRef<number | null>(null)
+    const boardTouchRef = useRef<{
+        startX: number
+        startY: number
+        startScrollLeft: number
+        didSwipe: boolean
+        isMultiTouch: boolean
+    }>({
+        startX: 0,
+        startY: 0,
+        startScrollLeft: 0,
+        didSwipe: false,
+        isMultiTouch: false,
+    })
+    const cardPointerStartRef = useRef<{
+        pointerId: number
+        x: number
+        y: number
+        scrollLeft: number
+        ticketKey: string
+    } | null>(null)
+    const mouseDragRef = useRef<{
+        active: boolean
+        pointerId: number
+        startX: number
+        startScrollLeft: number
+        didDrag: boolean
+    }>({
+        active: false,
+        pointerId: -1,
+        startX: 0,
+        startScrollLeft: 0,
+        didDrag: false,
+    })
 
     useEffect(() => {
         const el = boardContainerRef.current
@@ -2242,30 +2323,69 @@ export default function GavilanPosKdsPage() {
                 hasTicketExtraHeader: key => {
                     const t = displayedPrimaryTickets.find(x => x.key === key)
                     if (!t) return 0
+                    const hasGuestSub = Boolean(
+                        (t.isDriveThru && t.vehicleLabel) || !isGenericOrderGuestName(t.customerName, t.orderNumber)
+                    )
+                    const hasRow2 = hasGuestSub || (isDtWindow && t.isPendingWindowPay)
                     const bulk = evaluateBulkPrepTimePolicy(
                         t.visibleItems.map(it => ({ name: it.name, qty: it.qty })),
                         t.channel === 'DOORDASH' || t.channel === 'UBER_EATS' || t.channel === 'GRUBHUB'
                             ? 'DELIVERY'
                             : 'PICKUP'
                     )
-                    return bulk.bulkOllasQty >= 1 && viewMode === 'active' ? 24 : 0
+                    return (hasRow2 ? 22 : 0) + (bulk.bulkOllasQty >= 1 && viewMode === 'active' ? 24 : 0)
                 },
             }),
         [displayedPrimaryTickets, boardSize.height, boardSize.width, isTv, isEs, isDtWindow, viewMode]
     )
 
-    useEffect(() => {
-        setColPage(prev => Math.min(prev, Math.max(0, columnLayout.totalPages - 1)))
+    const syncBoardScrollState = useCallback(() => {
+        const el = boardScrollRef.current
+        if (!el) return
+        const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth)
+        const left = el.scrollLeft
+        const canLeft = left > 8
+        const canRight = maxScroll - left > 8
+        setScrollEdges(prev => (prev.canLeft === canLeft && prev.canRight === canRight ? prev : { canLeft, canRight }))
+        const pageWidth = Math.max(1, el.clientWidth)
+        const nextPage = maxScroll <= 4 ? 0 : Math.min(columnLayout.totalPages - 1, Math.round(left / pageWidth))
+        setColPage(prev => (prev === nextPage ? prev : nextPage))
     }, [columnLayout.totalPages])
 
+    useEffect(() => {
+        const raf = window.requestAnimationFrame(() => syncBoardScrollState())
+        return () => window.cancelAnimationFrame(raf)
+    }, [columnLayout.columns.length, columnLayout.visibleColumns, boardSize.width, viewMode, syncBoardScrollState])
+
+    // Reset horizontal swipe position when switching store, station, or active/completed view
+    useEffect(() => {
+        if (boardScrollRef.current) {
+            boardScrollRef.current.scrollLeft = 0
+        }
+        setColPage(0)
+        setScrollEdges({ canLeft: false, canRight: columnLayout.columns.length > columnLayout.visibleColumns })
+    }, [config.storeNumber, config.station, viewMode])
+
+    useEffect(() => {
+        return () => {
+            if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current)
+        }
+    }, [])
+
+    const scrollBoardByPage = useCallback((delta: -1 | 1) => {
+        const el = boardScrollRef.current
+        if (!el) return
+        const step = Math.max(240, el.clientWidth - 20)
+        const target = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, el.scrollLeft + delta * step))
+        lastBoardSwipeAtRef.current = Date.now()
+        el.scrollTo({ left: target, behavior: 'smooth' })
+    }, [])
+
+    const hasHorizontalOverflow = columnLayout.columns.length > columnLayout.visibleColumns
     const safeColPage = Math.min(colPage, Math.max(0, columnLayout.totalPages - 1))
-    const visibleColumnSlice = useMemo(() => {
-        const start = safeColPage * columnLayout.visibleColumns
-        return columnLayout.columns.slice(start, start + columnLayout.visibleColumns)
-    }, [columnLayout.columns, columnLayout.visibleColumns, safeColPage])
 
     return (
-        <div className="fixed inset-0 z-40 bg-slate-50 text-slate-900 flex flex-col overflow-hidden select-none touch-manipulation">
+        <div className="fixed inset-0 z-40 bg-[#DDE3EA] text-slate-900 flex flex-col overflow-hidden select-none touch-manipulation">
             {/* ===== COMPACT SINGLE-ROW 52px TOAST "NEW KDS VIEW" TOP BAR (100% FIT AT 1396px / 220dpi) ===== */}
             <header className="h-[52px] shrink-0 bg-white border-b-2 border-slate-200 px-2 flex items-center justify-between gap-1 overflow-x-auto">
                 {/* Left: Official Tacos Gavilan Logo + Store + Station Switcher */}
@@ -2360,111 +2480,64 @@ export default function GavilanPosKdsPage() {
                     </div>
                 </div>
 
-                {/* Right: Active/Done, Avg SOS, Solo Mostrador/3PD, ALL DAY, RECALL, TV 10ft, Audio, Refresh, ES/EN, Settings */}
-                <div className="flex items-center gap-1 shrink-0">
-                    {/* Recently Fulfilled Toggle Button (Toast-style: turns black when ON, stays in green recall view until toggled OFF) */}
-                    <button
-                        type="button"
-                        onClick={() => setViewMode(v => (v === 'completed' ? 'active' : 'completed'))}
-                        aria-pressed={viewMode === 'completed'}
-                        className={`h-8 px-2 rounded-lg border text-[11px] font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
-                            viewMode === 'completed'
-                                ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
-                                : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
-                        }`}
-                    >
-                        <Clock size={12} className={viewMode === 'completed' ? 'text-emerald-400' : 'text-slate-500'} />
-                        <span>{tk('recently_fulfilled_btn')}</span>
-                        <span
-                            className={`px-1.5 py-0.2 rounded text-[10px] font-black tabular-nums ${
-                                viewMode === 'completed'
-                                    ? 'bg-emerald-500/25 text-emerald-200'
-                                    : 'bg-slate-100 text-slate-700'
-                            }`}
-                        >
-                            {completedTickets.length}
-                        </span>
-                    </button>
-
-                    {/* Avg SOS Timer Pill */}
-                    <span
-                        title={isEs ? 'Tiempo promedio activo (SOS)' : 'Average active ticket SOS'}
-                        className="hidden xl:inline-flex items-center gap-1 h-8 px-1.5 rounded-lg bg-slate-50 border border-slate-300 text-[11px] font-extrabold text-slate-900 tabular-nums shrink-0"
-                    >
-                        <Clock size={11} className="text-red-600" />
-                        <span className="hidden 2xl:inline text-slate-500 font-bold">SOS</span>
-                        <span className="font-mono">{formatTimerClock(avgActiveSosSec)}</span>
-                    </span>
-
-                    {/* ALL_EXPO Counter / 3PD Only Filter */}
-                    {config.station === 'ALL_EXPO' && (
-                        <button
-                            type="button"
-                            onClick={() => updateConfig({ excludeDriveThruOnExpo: !config.excludeDriveThruOnExpo })}
-                            title={
-                                isEs
-                                    ? 'Oculta comandas Drive-Thru en Expo para evitar doble cocina'
-                                    : 'Hide Drive-Thru tickets on Expo to prevent double-cooking'
-                            }
-                            className={`h-8 w-8 2xl:w-auto 2xl:px-2 rounded-lg border text-[11px] font-extrabold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                                config.excludeDriveThruOnExpo
-                                    ? 'bg-blue-600 border-blue-600 text-white'
-                                    : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
-                            }`}
-                        >
-                            <Filter size={12} />
-                            <span className="hidden 2xl:inline">
-                                {isEs ? 'Solo Mostrador / 3PD' : 'Counter / 3PD'}
-                            </span>
-                        </button>
-                    )}
-
-                    {/* ALL DAY Panel Toggle */}
+                {/* Right: Clean Toast-style 3 Primary Actions (All day view · Recently fulfilled · Recall) + Settings */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                    {/* 1. All day view */}
                     <button
                         type="button"
                         onClick={() => updateConfig({ showAllDay: !config.showAllDay })}
                         title={tk('all_day_toggle_btn')}
-                        className={`h-8 px-1.5 rounded-lg border text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                        className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
                             config.showAllDay
-                                ? 'border-red-300 bg-red-50 text-red-800'
-                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                ? 'bg-slate-900 border-slate-900 text-white shadow-2xs'
+                                : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
                         }`}
                     >
-                        {config.showAllDay ? <PanelRightClose size={12} /> : <PanelRightOpen size={12} />}
-                        <span>ALL DAY</span>
+                        {config.showAllDay ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
+                        <span>{tk('all_day_view_btn')}</span>
                     </button>
 
-                    {/* RECALL Button */}
+                    {/* 2. Recently fulfilled (stays black while ON, green recall board until toggled OFF) */}
+                    <button
+                        type="button"
+                        onClick={() => setViewMode(v => (v === 'completed' ? 'active' : 'completed'))}
+                        aria-pressed={viewMode === 'completed'}
+                        className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                            viewMode === 'completed'
+                                ? 'bg-slate-900 border-slate-900 text-white shadow-2xs'
+                                : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        <Clock size={13} className={viewMode === 'completed' ? 'text-emerald-400' : 'text-slate-600'} />
+                        <span>{tk('recently_fulfilled_btn')}</span>
+                        {completedTickets.length > 0 && (
+                            <span
+                                className={`px-1.5 py-0.2 rounded text-[10.5px] font-black tabular-nums ${
+                                    viewMode === 'completed'
+                                        ? 'bg-emerald-500/25 text-emerald-200'
+                                        : 'bg-slate-100 text-slate-700'
+                                }`}
+                            >
+                                {completedTickets.length}
+                            </span>
+                        )}
+                    </button>
+
+                    {/* 3. Recall */}
                     <button
                         type="button"
                         disabled={recallBusy}
                         onClick={() => void handleRecallOrder()}
                         title={tk('recall_last_btn')}
-                        className="h-8 px-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                     >
-                        <RotateCcw size={12} />
-                        <span className="hidden 2xl:inline">RECALL</span>
-                        <span className="px-1 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono font-bold text-slate-600">
-                            R
-                        </span>
+                        <RotateCcw size={13} />
+                        <span>{tk('recall_short_btn')}</span>
                     </button>
 
-                    {/* TV HDMI 10ft Large-Font Mode Toggle */}
-                    <button
-                        type="button"
-                        onClick={() => updateConfig({ tvMode: !config.tvMode })}
-                        title={isEs ? 'Modo TV HDMI 10 pies (letra grande)' : 'TV HDMI 10ft Large-Font Mode'}
-                        className={`h-8 w-8 2xl:w-auto 2xl:px-2 rounded-lg border text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
-                            config.tvMode
-                                ? 'border-red-600 bg-red-600 text-white'
-                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
-                    >
-                        <Monitor size={13} />
-                        <span className="hidden 2xl:inline">TV 10ft</span>
-                    </button>
+                    <span className="h-5 w-px bg-slate-200 shrink-0" />
 
-                    {/* Audio Chime Toggle */}
+                    {/* Compact Secondary Utilities: Audio, Refresh, ES/EN, Settings (TV 10ft & Filters inside Settings) */}
                     <button
                         type="button"
                         onClick={() => {
@@ -2475,34 +2548,31 @@ export default function GavilanPosKdsPage() {
                         title={config.audioEnabled ? tk('chime_on') : tk('chime_off')}
                         className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center cursor-pointer ${
                             config.audioEnabled
-                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                ? 'border-slate-300 bg-white text-emerald-700 hover:bg-slate-50'
                                 : 'border-slate-200 bg-slate-50 text-slate-400'
                         }`}
                     >
                         {config.audioEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
                     </button>
 
-                    {/* Manual Refresh */}
                     <button
                         type="button"
                         onClick={() => void fetchKdsOverview(true)}
                         disabled={isPolling}
                         title={tk('refresh_now')}
-                        className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+                        className="h-8 w-8 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
                     >
                         <RefreshCw size={13} className={isPolling ? 'animate-spin' : ''} />
                     </button>
 
-                    {/* ES/EN Toggle */}
                     <button
                         type="button"
                         onClick={() => setLanguage(isEs ? 'en' : 'es')}
-                        className="h-8 px-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10.5px] font-extrabold text-slate-800 cursor-pointer"
+                        className="h-8 px-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-extrabold text-slate-800 cursor-pointer"
                     >
                         {isEs ? 'ES' : 'EN'}
                     </button>
 
-                    {/* Settings Gear */}
                     <button
                         type="button"
                         onClick={() => {
@@ -2577,7 +2647,11 @@ export default function GavilanPosKdsPage() {
                             </div>
                         )}
 
-                        {displayedPrimaryTickets.length === 0 && dtPulledForwardTickets.length === 0 ? (
+                        {!initialLoaded && rawOrders.length === 0 ? (
+                            <div className="h-full min-h-[340px] flex items-center justify-center">
+                                <SurpriseLoader size="md" message={tk('loading_orders')} />
+                            </div>
+                        ) : displayedPrimaryTickets.length === 0 && dtPulledForwardTickets.length === 0 ? (
                             <div className="h-full min-h-[340px] flex items-center justify-center">
                                 <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3 shadow-2xs">
                                     <div className="h-12 w-12 mx-auto rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center">
@@ -2615,17 +2689,147 @@ export default function GavilanPosKdsPage() {
                                 </div>
                             </div>
                         ) : (
-                            <div
-                                className="flex-1 min-h-0 h-full grid gap-2.5 overflow-hidden"
-                                style={{
-                                    gridTemplateColumns: `repeat(${columnLayout.visibleColumns}, minmax(0, 1fr))`,
-                                }}
-                            >
-                                {visibleColumnSlice.map((colSlices, colIdx) => (
-                                    <div
-                                        key={`col-${safeColPage}-${colIdx}`}
-                                        className="min-w-0 h-full flex flex-col gap-2.5 overflow-hidden"
+                            <div className="relative flex-1 min-h-0 h-full overflow-hidden">
+                                {/* Left Edge Swipe Hint (bottom-left pill inside reserved 44px bottom margin so it NEVER covers ticket items) */}
+                                {scrollEdges.canLeft && (
+                                    <button
+                                        type="button"
+                                        onClick={() => scrollBoardByPage(-1)}
+                                        aria-label={tk('swipe_left_aria')}
+                                        className="absolute left-3 bottom-1.5 z-20 h-9 px-3 rounded-full bg-slate-900/90 hover:bg-slate-950 text-white shadow-md border border-white/20 inline-flex items-center gap-1 backdrop-blur-xs cursor-pointer transition-opacity"
                                     >
+                                        <ChevronLeft size={17} strokeWidth={2.8} />
+                                        <span className="text-xs font-extrabold tracking-wide leading-none">
+                                            {tk('swipe_prev')}
+                                        </span>
+                                    </button>
+                                )}
+
+                                {/* Right Edge Swipe Hint (bottom-right pill inside reserved 44px bottom margin so it NEVER covers ticket items) */}
+                                {scrollEdges.canRight && (
+                                    <button
+                                        type="button"
+                                        onClick={() => scrollBoardByPage(1)}
+                                        aria-label={tk('swipe_right_aria')}
+                                        className="absolute right-3 bottom-1.5 z-20 h-9 px-3 rounded-full bg-slate-900/90 hover:bg-slate-950 text-white shadow-md border border-white/20 inline-flex items-center gap-1 backdrop-blur-xs cursor-pointer transition-opacity"
+                                    >
+                                        <span className="text-xs font-extrabold tracking-wide leading-none">
+                                            {tk('swipe_more')}
+                                        </span>
+                                        <ChevronRight size={17} strokeWidth={2.8} />
+                                    </button>
+                                )}
+
+                                <div
+                                    ref={boardScrollRef}
+                                    onScroll={() => {
+                                        lastBoardSwipeAtRef.current = Date.now()
+                                        boardTouchRef.current.didSwipe = true
+                                        if (scrollRafRef.current !== null) return
+                                        scrollRafRef.current = window.requestAnimationFrame(() => {
+                                            scrollRafRef.current = null
+                                            syncBoardScrollState()
+                                        })
+                                    }}
+                                    onTouchStart={e => {
+                                        const el = boardScrollRef.current
+                                        if (e.touches.length > 1) {
+                                            boardTouchRef.current.isMultiTouch = true
+                                            boardTouchRef.current.didSwipe = true
+                                            return
+                                        }
+                                        const t = e.touches[0]
+                                        boardTouchRef.current = {
+                                            startX: t.clientX,
+                                            startY: t.clientY,
+                                            startScrollLeft: el ? el.scrollLeft : 0,
+                                            didSwipe: false,
+                                            isMultiTouch: false,
+                                        }
+                                    }}
+                                    onTouchMove={e => {
+                                        const g = boardTouchRef.current
+                                        if (e.touches.length > 1) {
+                                            g.isMultiTouch = true
+                                            g.didSwipe = true
+                                            return
+                                        }
+                                        const t = e.touches[0]
+                                        const dist = Math.hypot(t.clientX - g.startX, t.clientY - g.startY)
+                                        const scrollDrift = Math.abs((boardScrollRef.current?.scrollLeft || 0) - g.startScrollLeft)
+                                        if (dist > 10 || scrollDrift > 2) {
+                                            g.didSwipe = true
+                                            lastBoardSwipeAtRef.current = Date.now()
+                                        }
+                                    }}
+                                    onTouchEnd={() => {
+                                        window.setTimeout(() => {
+                                            boardTouchRef.current.didSwipe = false
+                                            boardTouchRef.current.isMultiTouch = false
+                                        }, 0)
+                                    }}
+                                    onTouchCancel={() => {
+                                        boardTouchRef.current.didSwipe = true
+                                        lastBoardSwipeAtRef.current = Date.now()
+                                        window.setTimeout(() => {
+                                            boardTouchRef.current.didSwipe = false
+                                            boardTouchRef.current.isMultiTouch = false
+                                        }, 50)
+                                    }}
+                                    onPointerDown={e => {
+                                        if (e.pointerType !== 'mouse' || e.button !== 0 || !hasHorizontalOverflow) return
+                                        const targetEl = e.target as HTMLElement | null
+                                        if (targetEl?.closest('button, input, select')) return
+                                        const el = boardScrollRef.current
+                                        if (!el) return
+                                        mouseDragRef.current = {
+                                            active: true,
+                                            pointerId: e.pointerId,
+                                            startX: e.clientX,
+                                            startScrollLeft: el.scrollLeft,
+                                            didDrag: false,
+                                        }
+                                    }}
+                                    onPointerMove={e => {
+                                        const m = mouseDragRef.current
+                                        if (!m.active || e.pointerType !== 'mouse' || m.pointerId !== e.pointerId) return
+                                        const dx = e.clientX - m.startX
+                                        if (!m.didDrag && Math.abs(dx) > 8) {
+                                            m.didDrag = true
+                                            lastBoardSwipeAtRef.current = Date.now()
+                                        }
+                                        if (m.didDrag && boardScrollRef.current) {
+                                            boardScrollRef.current.scrollLeft = m.startScrollLeft - dx
+                                            lastBoardSwipeAtRef.current = Date.now()
+                                        }
+                                    }}
+                                    onPointerUp={e => {
+                                        if (mouseDragRef.current.active && mouseDragRef.current.pointerId === e.pointerId) {
+                                            mouseDragRef.current.active = false
+                                            window.setTimeout(() => {
+                                                mouseDragRef.current.didDrag = false
+                                            }, 0)
+                                        }
+                                    }}
+                                    onPointerLeave={() => {
+                                        mouseDragRef.current.active = false
+                                    }}
+                                    className={`kds-swipe-track h-full w-full flex flex-nowrap gap-2.5 overflow-x-auto overflow-y-hidden ${
+                                        hasHorizontalOverflow ? 'cursor-grab active:cursor-grabbing' : ''
+                                    }`}
+                                    style={{
+                                        touchAction: hasHorizontalOverflow ? 'pan-x' : 'manipulation',
+                                        overscrollBehaviorX: 'contain',
+                                    }}
+                                >
+                                    {columnLayout.columns.map((colSlices, colIdx) => (
+                                        <div
+                                            key={`col-${colIdx}`}
+                                            className="shrink-0 h-full flex flex-col gap-2.5 overflow-hidden"
+                                            style={{
+                                                width: `calc((100% - ${(columnLayout.visibleColumns - 1) * 10}px) / ${columnLayout.visibleColumns})`,
+                                            }}
+                                        >
                                         {colSlices.map(slice => {
                                             const ticket = slice.ticket
                                             const idx = slice.ticketIndex
@@ -2635,23 +2839,80 @@ export default function GavilanPosKdsPage() {
                                             const bumpKeyNum = !slice.isContinuation && viewMode === 'active' && idx < 9 ? idx + 1 : null
                                             const isAtWindow = ticket.driveThruStage === 'AT_PAY_WINDOW'
                                             const isOverdue5Min = viewMode === 'active' && ticket.elapsedSeconds >= 300
+                                            const isWarn3Min = viewMode === 'active' && ticket.elapsedSeconds >= 180 && ticket.elapsedSeconds < 300
                                             const isArmedForBump = armedBumpTicketKey === ticket.key
 
-                                            // Tacos Gavilan Kitchen Standard:
-                                            // - Recently Fulfilled (viewMode === 'completed'): dark header + SOFT GREEN ticket body (#d9ead3), double-tap recalls & stays in screen
-                                            // - Overdue (>= 5:00 / 300s) or RUSH: blinks RED <-> BLACK in sync across ALL continuation parts
-                                            // - Recalled active ticket: solid RED header (#dc2626) so cooks spot it immediately
-                                            // - Normal active (< 5:00): solid BLACK header (#111827) with crisp white text
+                                            // Toast KDS Standard Time-Color Progression:
+                                            // - Recently Fulfilled (viewMode === 'completed'): dark charcoal header + SOFT GREEN ticket body (#d9ead3), double-tap recalls & stays in screen
+                                            // - >= 5:00 (300s) or RUSH: unmistakable pulsing RED header (#dc2626 <-> #991b1b, never black!)
+                                            // - Recalled active ticket: solid RED header (#dc2626) + centered RECALLED label
+                                            // - 3:00–4:59 (180–299s): Toast GOLDEN YELLOW header (#EAB308) with crisp black text
+                                            // - < 3:00: Toast CHARCOAL BLACK header (#1F2937) with crisp white text
                                             const isFulfilledView = viewMode === 'completed'
                                             const bannerBgClass = isFulfilledView
-                                                ? 'bg-[#111827] text-white'
+                                                ? 'bg-[#1F2937] text-white'
                                                 : isOverdue5Min || ticket.isRush
                                                     ? 'kds-overdue-blink text-white'
                                                     : isRecalled
-                                                        ? 'bg-red-600 text-white'
-                                                        : 'bg-[#111827] text-white'
+                                                        ? 'bg-[#DC2626] text-white'
+                                                        : isWarn3Min
+                                                            ? 'bg-[#EAB308] text-slate-950'
+                                                            : 'bg-[#1F2937] text-white'
 
-                                            const isDarkBanner = true
+                                            const isLightBanner = !isFulfilledView && isWarn3Min && !isOverdue5Min && !ticket.isRush && !isRecalled
+                                            const guestSubLabel = channelMeta.isDriveThru && ticket.vehicleLabel
+                                                ? ticket.vehicleLabel + (ticket.driveThruLane ? ` · ${tk('lane_label', { lane: ticket.driveThruLane })}` : '')
+                                                : !isGenericOrderGuestName(ticket.customerName, ticket.orderNumber)
+                                                    ? ticket.customerName
+                                                    : ''
+
+                                            const bulkPolicy = viewMode === 'active'
+                                                ? evaluateBulkPrepTimePolicy(
+                                                    ticket.visibleItems.map(it => ({ name: it.name, qty: it.qty })),
+                                                    ticket.channel === 'DOORDASH' || ticket.channel === 'UBER_EATS' || ticket.channel === 'GRUBHUB'
+                                                        ? 'DELIVERY'
+                                                        : 'PICKUP'
+                                                )
+                                                : null
+
+                                            // Flatten groups into crisp high-contrast dashed separators (zero "1", zero colors) + monochrome BOLSA/PLATO dividers when multi-bag
+                                            const flatRenderUnits: Array<
+                                                | { kind: 'bag'; key: string; label: string; isContinued: boolean; isFirstInSlice: boolean }
+                                                | { kind: 'sep'; key: string }
+                                                | { kind: 'item'; key: string; item: KdsOrderItem }
+                                            > = []
+                                            let prevGroupSig = ''
+                                            slice.containers.forEach((container, cIdx) => {
+                                                if (slice.hasMultiContainers) {
+                                                    flatRenderUnits.push({
+                                                        kind: 'bag',
+                                                        key: `${slice.sliceKey}::bag::${container.plate}::${cIdx}`,
+                                                        label: container.label,
+                                                        isContinued: container.isContinuedFromPrev,
+                                                        isFirstInSlice: flatRenderUnits.length === 0,
+                                                    })
+                                                }
+                                                container.subgroups.forEach((sg, sgIdx) => {
+                                                    const groupSig = `${container.plate}:${sg.separatorGroup}`
+                                                    const needSep = slice.hasMultiContainers
+                                                        ? sgIdx > 0
+                                                        : slice.showGroupedUi && flatRenderUnits.length > 0 && groupSig !== prevGroupSig
+                                                    if (needSep) {
+                                                        flatRenderUnits.push({
+                                                            kind: 'sep',
+                                                            key: `${slice.sliceKey}::sep::${cIdx}::${sgIdx}`,
+                                                        })
+                                                    }
+                                                    prevGroupSig = groupSig
+                                                    sg.items.forEach((item, iIdx) => {
+                                                        flatRenderUnits.push({
+                                                            kind: 'item',
+                                                            key: `${slice.sliceKey}::${item.id}::${cIdx}::${sgIdx}::${iIdx}`,
+                                                            item,
+                                                        })
+                                                    })
+                                                })
+                                            })
 
                                             return (
                                                 <article
@@ -2659,454 +2920,402 @@ export default function GavilanPosKdsPage() {
                                                     onPointerDown={e => {
                                                         const targetEl = e.target as HTMLElement | null
                                                         if (targetEl?.closest('button, input, select')) return
+                                                        cardPointerStartRef.current = {
+                                                            pointerId: e.pointerId,
+                                                            x: e.clientX,
+                                                            y: e.clientY,
+                                                            scrollLeft: boardScrollRef.current?.scrollLeft || 0,
+                                                            ticketKey: ticket.key,
+                                                        }
+                                                    }}
+                                                    onPointerCancel={() => {
+                                                        cardPointerStartRef.current = null
+                                                    }}
+                                                    onPointerUp={e => {
+                                                        const start = cardPointerStartRef.current
+                                                        cardPointerStartRef.current = null
+                                                        if (!start || start.pointerId !== e.pointerId || start.ticketKey !== ticket.key) return
+                                                        const targetEl = e.target as HTMLElement | null
+                                                        if (targetEl?.closest('button, input, select')) return
+                                                        // Swipe-safe guard: NEVER fire bump/recall if user swiped horizontally or during momentum cooldown
+                                                        const movePx = Math.hypot(e.clientX - start.x, e.clientY - start.y)
+                                                        const scrollDrift = Math.abs((boardScrollRef.current?.scrollLeft || 0) - start.scrollLeft)
+                                                        if (
+                                                            boardTouchRef.current.didSwipe ||
+                                                            boardTouchRef.current.isMultiTouch ||
+                                                            mouseDragRef.current.didDrag ||
+                                                            movePx > 10 ||
+                                                            scrollDrift > 2 ||
+                                                            Date.now() - lastBoardSwipeAtRef.current < 320
+                                                        ) {
+                                                            return
+                                                        }
                                                         handleTicketDoubleTap(ticket)
                                                     }}
-                                                    className={`shrink-0 ${isFulfilledView ? 'bg-[#d9ead3]' : 'bg-white'} rounded-xl border ${
+                                                    title={bumpKeyNum !== null ? tk('key_hint', { num: bumpKeyNum }) : undefined}
+                                                    className={`shrink-0 ${isFulfilledView ? 'bg-[#D9EAD3]' : 'bg-white'} rounded-md border ${
                                                         isArmedForBump
                                                             ? isFulfilledView
                                                                 ? 'border-emerald-700 ring-2 ring-emerald-600/50'
                                                                 : 'border-slate-900 ring-2 ring-slate-900/40'
                                                             : isFulfilledView
                                                                 ? 'border-emerald-400/90'
-                                                                : 'border-slate-300'
-                                                    } border-l-[5px] shadow-xs flex flex-col overflow-hidden transition-shadow touch-manipulation select-none cursor-pointer ${
-                                                        isFulfilledView ? 'border-l-emerald-600' : channelMeta.stripeClass
-                                                    }`}
+                                                                : 'border-slate-300/90'
+                                                    } shadow-sm flex flex-col overflow-hidden transition-shadow touch-manipulation select-none cursor-pointer`}
                                                 >
-                                                    {/* ===== SOLID BLACK HEADER (BLINKS RED/BLACK >= 5 MIN) + CONTINUATION BADGE ===== */}
-                                                    <div className={`px-3 ${slice.isContinuation ? 'py-1.5' : 'py-2'} flex items-center justify-between gap-2 ${bannerBgClass}`}>
-                                                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                                                            {bumpKeyNum !== null && (
-                                                                <span
-                                                                    className="h-6 min-w-[24px] px-1.5 rounded-md bg-white text-slate-900 font-mono text-xs font-black inline-flex items-center justify-center shrink-0 shadow-2xs"
-                                                                    title={tk('key_hint', { num: bumpKeyNum })}
-                                                                >
-                                                                    {bumpKeyNum}
-                                                                </span>
-                                                            )}
-                                                            {!slice.isContinuation && isDtStation && viewMode === 'active' && (
-                                                                <span className="px-1.5 py-0.5 rounded bg-white/20 text-white text-[10.5px] font-black uppercase tracking-wide shrink-0">
-                                                                    {tk('dt_car_seq', { num: idx + 1 })}
-                                                                </span>
-                                                            )}
-                                                            <span className={`${isTv ? 'text-2xl' : 'text-xl'} font-black tabular-nums leading-none tracking-tight`}>
-                                                                #{ticket.orderNumber}
-                                                            </span>
-                                                            {slice.isContinuation && (
-                                                                <span className="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10.5px] font-black uppercase tracking-wide shrink-0">
-                                                                    {tk('continued_header', { part: slice.partIndex, total: slice.totalParts })}
-                                                                </span>
-                                                            )}
-                                                            {!slice.isContinuation && ticket.isRush && viewMode === 'active' && (
-                                                                <span className="px-1.5 py-0.5 rounded bg-white text-red-700 text-[10px] font-black uppercase inline-flex items-center gap-0.5 shrink-0">
-                                                                    <Flame size={10} />
-                                                                    <span>{tk('rush_badge')}</span>
-                                                                </span>
-                                                            )}
-                                                            {!slice.isContinuation && isRecalled && viewMode === 'active' && (
-                                                                <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-black uppercase shrink-0">
-                                                                    {tk('recalled_badge')}
-                                                                </span>
-                                                            )}
-                                                        </div>
-
-                                                        {/* Right: Queue Reorder + Rush + Giant Monospace Live Timer */}
-                                                        <div className="flex items-center gap-1 shrink-0">
-                                                            {!slice.isContinuation && isDtWindow && viewMode === 'active' && dtMainQueueTickets.length > 1 && (
-                                                                <div className="inline-flex items-center gap-0.5">
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={idx === 0}
-                                                                        onClick={() => handleMoveDtCar(ticket.key, 'up')}
-                                                                        title={isEs ? 'Subir auto en fila' : 'Move car up in queue'}
-                                                                        className="h-6 w-6 rounded bg-white/20 hover:bg-white/30 text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
-                                                                    >
-                                                                        <ChevronUp size={13} />
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={idx >= dtMainQueueTickets.length - 1}
-                                                                        onClick={() => handleMoveDtCar(ticket.key, 'down')}
-                                                                        title={isEs ? 'Bajar auto en fila' : 'Move car down in queue'}
-                                                                        className="h-6 w-6 rounded bg-white/20 hover:bg-white/30 text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
-                                                                    >
-                                                                        <ChevronDown size={13} />
-                                                                    </button>
-                                                                </div>
-                                                            )}
-                                                            {!slice.isContinuation && viewMode === 'active' && (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => void handleToggleRush(ticket)}
-                                                                    title={tk('rush_toggle_btn')}
-                                                                    className={`h-6 w-6 rounded inline-flex items-center justify-center cursor-pointer ${
-                                                                        ticket.isRush
-                                                                            ? 'bg-white text-red-600'
-                                                                            : 'bg-white/15 hover:bg-white/25 text-white/90'
-                                                                    }`}
-                                                                >
-                                                                    <Flame size={12} />
-                                                                </button>
-                                                            )}
-                                                            <span
-                                                                className={`font-mono font-black tabular-nums leading-none tracking-tight inline-flex items-center gap-1 ${
-                                                                    isTv ? 'text-2xl' : 'text-lg'
-                                                                } ${isDarkBanner ? 'text-white' : 'text-slate-800'}`}
-                                                    >
-                                                        {viewMode === 'active'
-                                                            ? formatTimerClock(ticket.elapsedSeconds)
-                                                            : formatBumpedClock(ticket.bumpedAtMs)}
-                                                    </span>
-                                                </div>
-                                            </div>
-
-                                            {/* ===== CHANNEL, GUEST/VEHICLE & PAYMENT STATUS SUB-STRIP (PART 1 ONLY) ===== */}
-                                            {!slice.isContinuation && (
-                                            <div className={`px-2.5 py-1.5 border-b space-y-1 ${isFulfilledView ? 'bg-[#cde4c6] border-emerald-400/60' : 'bg-slate-50 border-slate-200'}`}>
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    <span
-                                                        className={`px-2 py-0.5 rounded border text-[10.5px] font-black uppercase tracking-wide ${channelMeta.badgeClass}`}
-                                                    >
-                                                        {channelMeta.label}
-                                                    </span>
-
-                                                    {/* Payment Status Pill right inside header metadata (Toast New KDS View) */}
-                                                    {viewMode === 'active' && (
-                                                        <span
-                                                            className={`px-2 py-0.5 rounded border text-[10.5px] font-extrabold tracking-wide ${
-                                                                ticket.isPendingWindowPay
-                                                                    ? 'bg-amber-100 border-amber-500 text-amber-950 animate-pulse'
-                                                                    : 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                                                    {/* ===== CONTINUATION STRIP (SUBTLE NEUTRAL) vs PART 1 TOAST-STYLE COLORED HEADER ===== */}
+                                                    {slice.isContinuation ? (
+                                                        <div
+                                                            className={`px-2.5 py-1 border-b border-dashed flex items-center justify-between gap-2 ${
+                                                                isFulfilledView
+                                                                    ? 'bg-[#c5dfb9] border-emerald-500/70 text-slate-800'
+                                                                    : 'bg-slate-100 border-slate-400 text-slate-700'
                                                             }`}
                                                         >
-                                                            {ticket.isPendingWindowPay
-                                                                ? `${tk('dt_pay_window_badge')} · $${ticket.totalAmount.toFixed(2)}`
-                                                                : isEs
-                                                                    ? 'PAGADO'
-                                                                    : 'PAID'}
-                                                        </span>
-                                                    )}
-
-                                                    {ticket.hasPaidExtras && viewMode === 'active' && (
-                                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-500 text-amber-950 text-[10px] font-black tracking-wide inline-flex items-center gap-0.5">
-                                                            <DollarSign size={10} strokeWidth={2.8} />
-                                                            <span>{isEs ? 'EXTRA PAGADO' : 'PAID EXTRA'}</span>
-                                                        </span>
-                                                    )}
-
-                                                    {(() => {
-                                                        const bulkPolicy = evaluateBulkPrepTimePolicy(
-                                                            ticket.visibleItems.map(it => ({ name: it.name, qty: it.qty })),
-                                                            ticket.channel === 'DOORDASH' || ticket.channel === 'UBER_EATS' || ticket.channel === 'GRUBHUB'
-                                                                ? 'DELIVERY'
-                                                                : 'PICKUP'
-                                                        )
-                                                        if (bulkPolicy.bulkOllasQty >= 2 && viewMode === 'active') {
-                                                            return (
-                                                                <span className="px-1.5 py-0.5 rounded bg-purple-700 border border-purple-900 text-white text-[10px] font-black tracking-wide inline-flex items-center gap-1 animate-pulse">
-                                                                    <AlertTriangle size={10} strokeWidth={2.8} />
-                                                                    <span>
-                                                                        {isEs
-                                                                            ? `${bulkPolicy.estimatedPrepMinutes} MIN PREP · ${bulkPolicy.bulkOllasQty} OLLAS (${bulkPolicy.bulkOllasTotalOz}oz)`
-                                                                            : `${bulkPolicy.estimatedPrepMinutes} MIN PREP · ${bulkPolicy.bulkOllasQty} POTS (${bulkPolicy.bulkOllasTotalOz}oz)`}
-                                                                    </span>
-                                                                </span>
-                                                            )
-                                                        }
-                                                        if (bulkPolicy.bulkOllasQty === 1 && viewMode === 'active') {
-                                                            return (
-                                                                <span className="px-1.5 py-0.5 rounded bg-purple-100 border border-purple-500 text-purple-950 text-[10px] font-black tracking-wide inline-flex items-center gap-1">
-                                                                    <AlertTriangle size={10} strokeWidth={2.8} />
-                                                                    <span>{isEs ? 'CAJA 96oz (NO VASO)' : '96oz BOX (NOT CUP)'}</span>
-                                                                </span>
-                                                            )
-                                                        }
-                                                        return null
-                                                    })()}
-
-                                                    {isDtWindow && isAtWindow && viewMode === 'active' && (
-                                                        <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-black uppercase">
-                                                            {tk('dt_stage_window')}
-                                                        </span>
-                                                    )}
-                                                </div>
-
-                                                {/* Guest / Vehicle + Lane + Item Count */}
-                                                <div className="flex items-center justify-between gap-2 text-xs">
-                                                    <div className="flex items-center gap-1.5 min-w-0 truncate">
-                                                        {channelMeta.isDriveThru && ticket.vehicleLabel ? (
-                                                            <span className="inline-flex items-center gap-1 font-extrabold text-slate-900 truncate">
-                                                                <Car size={12} className="text-red-600 shrink-0" />
-                                                                <span className="truncate">{ticket.vehicleLabel}</span>
+                                                            <span className={`${isTv ? 'text-[14px]' : 'text-[12px]'} font-bold tracking-tight truncate`}>
+                                                                {tk('continued_strip', {
+                                                                    num: ticket.orderNumber,
+                                                                    part: slice.partIndex,
+                                                                    total: slice.totalParts,
+                                                                })}
                                                             </span>
-                                                        ) : (
-                                                            <span className="font-bold text-slate-800 truncate">
-                                                                {ticket.customerName}
-                                                            </span>
-                                                        )}
-                                                        {channelMeta.isDriveThru && ticket.driveThruLane && (
-                                                            <span className="px-1.5 py-0.2 rounded bg-white border border-amber-300 text-amber-900 text-[10px] font-bold shrink-0">
-                                                                {tk('lane_label', { lane: ticket.driveThruLane })}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                    <span className="text-[11px] font-bold text-slate-500 tabular-nums shrink-0">
-                                                        {tk('items_count', {
-                                                            count: ticket.visibleItems.reduce((sum, it) => sum + it.qty, 0),
-                                                        })}
-                                                    </span>
-                                                </div>
-
-                                                {/* Drive-Thru Screen 1 Live Kitchen Readiness Bar (synced from Screen 2!) */}
-                                                {isDtWindow && viewMode === 'active' && (
-                                                    <div className="pt-0.5 space-y-1">
-                                                        <div className="flex items-center justify-between text-[11px] font-extrabold">
-                                                            <span className={ticket.readiness.allReady ? 'text-emerald-700' : 'text-slate-700'}>
-                                                                {ticket.readiness.allReady
-                                                                    ? tk('dt_kitchen_ready_badge')
-                                                                    : tk('dt_readiness_label', {
-                                                                        ready: ticket.readiness.readyItems,
-                                                                        total: ticket.readiness.totalItems,
-                                                                    })}
-                                                            </span>
-                                                            <span className="tabular-nums text-slate-600">{ticket.readiness.pct}%</span>
                                                         </div>
-                                                        <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
-                                                            <div
-                                                                className={`h-full rounded-full transition-all duration-300 ${
-                                                                    ticket.readiness.allReady ? 'bg-emerald-600' : 'bg-blue-600'
-                                                                }`}
-                                                                style={{ width: `${ticket.readiness.pct}%` }}
-                                                            />
-                                                        </div>
-                                                    </div>
-                                                )}
-                                            </div>
-                                            )}
-
-                                            {/* ===== AUTHENTIC TOAST KDS: PURE WHITE (OR GREEN FULFILLED) ITEMS + ULTRA-SIMPLE NEUTRAL GROUPS ===== */}
-                                            <div className={
-                                                slice.showGroupedUi
-                                                    ? `flex-1 p-1.5 space-y-1.5 ${isFulfilledView ? 'bg-[#cde4c6]/70' : 'bg-slate-50/80'}`
-                                                    : `flex-1 divide-y ${isFulfilledView ? 'bg-[#d9ead3] divide-emerald-300/60' : 'bg-white divide-slate-100'}`
-                                            }>
-                                                {slice.containers.map(container => {
-                                                    const renderItemRow = (item: KdsOrderItem, itemIdx: number) => {
-                                                        const isDone = item.done
-                                                        const toastVisual = resolveToastKdsItemVisual(item.name)
-                                                        const hasToastHighlight = toastVisual.bgHex !== '#FFFFFF'
-                                                        const displayMods = slice.showGroupedUi
-                                                            ? filterNonContainerModifiers(item.modifiers)
-                                                            : item.modifiers
-                                                        return (
-                                                            <div
-                                                                key={`${slice.sliceKey}::${item.id}::${itemIdx}`}
-                                                                onClick={e => {
-                                                                    if (viewMode === 'active' && isDtPrep) {
-                                                                        e.stopPropagation()
-                                                                        void handleToggleItemReady(ticket, item)
-                                                                    }
-                                                                }}
-                                                                className={`px-2.5 py-1 transition-colors ${
-                                                                    isFulfilledView
-                                                                        ? 'bg-transparent'
-                                                                        : isDone
-                                                                            ? 'bg-emerald-50/85 text-emerald-900'
-                                                                            : 'bg-white'
-                                                                }`}
-                                                            >
+                                                    ) : (
+                                                        <div className={`px-2.5 pt-1.5 pb-1.5 space-y-1 ${bannerBgClass}`}>
+                                                            <div className="flex items-center justify-between gap-2">
                                                                 <div className="flex items-center gap-1.5 min-w-0">
-                                                                    {isFulfilledView && (
-                                                                        <span
-                                                                            aria-hidden="true"
-                                                                            className="h-2 w-2 rounded-full bg-emerald-700 shrink-0"
-                                                                        />
+                                                                    {isDtStation && viewMode === 'active' && (
+                                                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase shrink-0 ${isLightBanner ? 'bg-black/15 text-slate-950' : 'bg-white/20 text-white'}`}>
+                                                                            {tk('dt_car_seq', { num: idx + 1 })}
+                                                                        </span>
                                                                     )}
-                                                                    <span
-                                                                        className={`${isTv ? 'min-w-[26px] text-[22px]' : 'min-w-[22px] text-[18px]'} font-black tabular-nums leading-none inline-flex items-center justify-center shrink-0 ${
-                                                                            isDone && !isFulfilledView
-                                                                                ? 'text-emerald-700'
-                                                                                : item.qty >= 2
-                                                                                    ? 'text-red-600'
-                                                                                    : 'text-slate-950'
-                                                                        }`}
-                                                                    >
-                                                                        {isDone && !isFulfilledView ? <Check size={isTv ? 18 : 14} strokeWidth={3} /> : item.qty}
+                                                                    <span className={`${isTv ? 'text-2xl' : 'text-[18px]'} font-bold tabular-nums leading-none tracking-tight`}>
+                                                                        #{ticket.orderNumber}
                                                                     </span>
-                                                                    <span
-                                                                        style={
-                                                                            !isDone && hasToastHighlight
-                                                                                ? {
-                                                                                    backgroundColor: toastVisual.bgHex,
-                                                                                    color: '#000000',
-                                                                                }
-                                                                                : undefined
-                                                                        }
-                                                                        className={`${isTv ? 'text-[19px] font-black' : 'text-[15.5px] font-black'} leading-snug tracking-tight ${
-                                                                            !isDone && hasToastHighlight
-                                                                                ? 'flex-1 px-1.5 py-0.5 rounded-[4px]'
-                                                                                : ''
-                                                                        } ${
-                                                                            isDone && !isFulfilledView ? 'line-through text-emerald-800/70' : !hasToastHighlight ? 'text-black' : ''
-                                                                        }`}
-                                                                    >
-                                                                        {toastVisual.kitchenName}
-                                                                    </span>
+                                                                    {ticket.isRush && viewMode === 'active' && (
+                                                                        <span className="px-1.5 py-0.5 rounded bg-white text-red-700 text-[10px] font-black uppercase inline-flex items-center gap-0.5 shrink-0">
+                                                                            <Flame size={10} />
+                                                                            <span>{tk('rush_badge')}</span>
+                                                                        </span>
+                                                                    )}
                                                                 </div>
 
-                                                                {isBulkHotBeverage96Oz(item.name) && (
-                                                                    <div className="mt-1 pl-6">
-                                                                        <span className={`${isTv ? 'px-2 py-0.5 text-xs' : 'px-1.5 py-0.5 text-[10.5px]'} rounded bg-purple-100 border border-purple-600 text-purple-950 font-black tracking-wide inline-flex items-center gap-1`}>
-                                                                            <AlertTriangle size={isTv ? 13 : 11} strokeWidth={2.8} />
+                                                                {/* Right: Drive-Thru Reorder + Subtle Rush + Live Timer */}
+                                                                <div className="flex items-center gap-1 shrink-0">
+                                                                    {isDtWindow && viewMode === 'active' && dtMainQueueTickets.length > 1 && (
+                                                                        <div className="inline-flex items-center gap-0.5">
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={idx === 0}
+                                                                                onClick={() => handleMoveDtCar(ticket.key, 'up')}
+                                                                                title={tk('dt_move_up_title')}
+                                                                                className={`h-5 w-5 rounded inline-flex items-center justify-center cursor-pointer disabled:opacity-35 ${isLightBanner ? 'bg-black/10 hover:bg-black/20 text-slate-950' : 'bg-white/20 hover:bg-white/30 text-white'}`}
+                                                                            >
+                                                                                <ChevronUp size={12} />
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={idx >= dtMainQueueTickets.length - 1}
+                                                                                onClick={() => handleMoveDtCar(ticket.key, 'down')}
+                                                                                title={tk('dt_move_down_title')}
+                                                                                className={`h-5 w-5 rounded inline-flex items-center justify-center cursor-pointer disabled:opacity-35 ${isLightBanner ? 'bg-black/10 hover:bg-black/20 text-slate-950' : 'bg-white/20 hover:bg-white/30 text-white'}`}
+                                                                            >
+                                                                                <ChevronDown size={12} />
+                                                                            </button>
+                                                                        </div>
+                                                                    )}
+                                                                    {viewMode === 'active' && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => void handleToggleRush(ticket)}
+                                                                            title={tk('rush_toggle_btn')}
+                                                                            className={`h-5 w-5 rounded inline-flex items-center justify-center cursor-pointer ${
+                                                                                ticket.isRush
+                                                                                    ? 'bg-white text-red-600'
+                                                                                    : isLightBanner
+                                                                                        ? 'bg-black/10 hover:bg-black/20 text-slate-900'
+                                                                                        : 'bg-white/15 hover:bg-white/25 text-white/85'
+                                                                            }`}
+                                                                        >
+                                                                            <Flame size={11} />
+                                                                        </button>
+                                                                    )}
+                                                                    <span className={`font-mono font-bold tabular-nums leading-none tracking-tight ${isTv ? 'text-2xl' : 'text-[17px]'}`}>
+                                                                        {viewMode === 'active'
+                                                                            ? formatTimerClock(ticket.elapsedSeconds)
+                                                                            : formatBumpedClock(ticket.bumpedAtMs)}
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+
+                                                            {/* Row 2 of Header: Optional Guest/Vehicle left + NOT PAID badge ONLY on DT_WINDOW */}
+                                                            {(guestSubLabel || (isDtWindow && ticket.isPendingWindowPay)) && (
+                                                                <div className="flex items-center justify-between gap-2 min-h-[20px]">
+                                                                    <span className={`text-[12px] font-semibold truncate ${isLightBanner ? 'text-slate-900' : 'text-white/95'}`}>
+                                                                        {guestSubLabel}
+                                                                    </span>
+                                                                    {isDtWindow && ticket.isPendingWindowPay && (
+                                                                        <span className="px-1.5 py-0.5 rounded-[3px] text-[10.5px] font-extrabold tracking-wide inline-flex items-center gap-1 shrink-0 bg-white text-red-700 border border-red-400">
+                                                                            <X size={11} strokeWidth={3} className="text-red-600" />
+                                                                            <span>{tk('badge_not_paid')}</span>
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    )}
+
+                                                    {/* ===== CENTERED LARGE DINING OPTION TITLE (EXACT TOAST STYLE, PART 1 ONLY) ===== */}
+                                                    {!slice.isContinuation && (
+                                                        <div className={`px-2.5 pt-2 pb-1 text-center ${isFulfilledView ? 'bg-[#D9EAD3]' : 'bg-white'}`}>
+                                                            <div className={`${isTv ? 'text-2xl' : 'text-[21px]'} font-bold leading-tight text-slate-950 tracking-tight`}>
+                                                                {formatKdsChannelDisplay(channelMeta.label)}
+                                                            </div>
+                                                            {isRecalled && viewMode === 'active' && (
+                                                                <div className={`mt-0.5 ${isTv ? 'text-lg' : 'text-[15px]'} font-extrabold uppercase tracking-wide text-red-600`}>
+                                                                    {tk('recalled_badge')}
+                                                                </div>
+                                                            )}
+                                                            {(ticket.hasPaidExtras || (bulkPolicy && bulkPolicy.bulkOllasQty >= 1) || (isDtWindow && isAtWindow)) && viewMode === 'active' && (
+                                                                <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+                                                                    {ticket.hasPaidExtras && (
+                                                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-500 text-amber-950 text-[10px] font-black inline-flex items-center gap-0.5">
+                                                                            <DollarSign size={10} strokeWidth={2.8} />
+                                                                            <span>{tk('badge_paid_extra')}</span>
+                                                                        </span>
+                                                                    )}
+                                                                    {bulkPolicy && bulkPolicy.bulkOllasQty >= 2 && (
+                                                                        <span className="px-1.5 py-0.5 rounded bg-purple-700 text-white text-[10px] font-black inline-flex items-center gap-1">
+                                                                            <AlertTriangle size={10} strokeWidth={2.8} />
                                                                             <span>
-                                                                                {isEs
-                                                                                    ? `CAJA GRANDE 96 OZ / OLLA (${item.qty * 96} oz) — NO VASO CHICO`
-                                                                                    : `LARGE 96 OZ BOX / POT (${item.qty * 96} oz) — DO NOT POUR SMALL CUP`}
+                                                                                {tk('badge_bulk_ollas_multi', {
+                                                                                    mins: bulkPolicy.estimatedPrepMinutes,
+                                                                                    qty: bulkPolicy.bulkOllasQty,
+                                                                                    oz: bulkPolicy.bulkOllasTotalOz,
+                                                                                })}
                                                                             </span>
                                                                         </span>
+                                                                    )}
+                                                                    {bulkPolicy && bulkPolicy.bulkOllasQty === 1 && (
+                                                                        <span className="px-1.5 py-0.5 rounded bg-purple-100 border border-purple-500 text-purple-950 text-[10px] font-black inline-flex items-center gap-1">
+                                                                            <AlertTriangle size={10} strokeWidth={2.8} />
+                                                                            <span>{tk('badge_96oz_box')}</span>
+                                                                        </span>
+                                                                    )}
+                                                                    {isDtWindow && isAtWindow && (
+                                                                        <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-black uppercase">
+                                                                            {tk('dt_stage_window')}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                            {isDtWindow && viewMode === 'active' && (
+                                                                <div className="mt-1.5 space-y-1 text-left">
+                                                                    <div className="flex items-center justify-between text-[11px] font-extrabold">
+                                                                        <span className={ticket.readiness.allReady ? 'text-emerald-700' : 'text-slate-700'}>
+                                                                            {ticket.readiness.allReady
+                                                                                ? tk('dt_kitchen_ready_badge')
+                                                                                : tk('dt_readiness_label', {
+                                                                                    ready: ticket.readiness.readyItems,
+                                                                                    total: ticket.readiness.totalItems,
+                                                                                })}
+                                                                        </span>
+                                                                        <span className="tabular-nums text-slate-600">{ticket.readiness.pct}%</span>
                                                                     </div>
-                                                                )}
-
-                                                                {displayMods.length > 0 && (
-                                                                    <div className="mt-0.5 pl-6 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                                                                        {displayMods.map((mod, mIdx) => {
-                                                                            if (mod.isPaidExtra) {
-                                                                                return (
-                                                                                    <span
-                                                                                        key={mIdx}
-                                                                                        className={`${isTv ? 'text-sm' : 'text-[12.5px]'} text-red-700 font-extrabold leading-tight inline-flex items-center gap-1`}
-                                                                                    >
-                                                                                        <span>• {mod.baseLabel}</span>
-                                                                                        <span className="px-1 py-0 rounded bg-amber-500 text-white text-[10px] font-black tabular-nums">
-                                                                                            {mod.price > 0
-                                                                                                ? `+$${mod.price.toFixed(2)}`
-                                                                                                : isEs
-                                                                                                    ? 'EXTRA'
-                                                                                                    : 'PAID'}
-                                                                                        </span>
-                                                                                    </span>
-                                                                                )
-                                                                            }
-                                                                            if (mod.isSideNote) {
-                                                                                return (
-                                                                                    <span
-                                                                                        key={mIdx}
-                                                                                        className={`${isTv ? 'text-sm' : 'text-[12.5px]'} text-blue-800 font-extrabold leading-tight`}
-                                                                                    >
-                                                                                        • {mod.cleanLabel}
-                                                                                    </span>
-                                                                                )
-                                                                            }
-                                                                            return (
-                                                                                <span
-                                                                                    key={mIdx}
-                                                                                    className={`${isTv ? 'text-sm' : 'text-[12.5px]'} text-red-700 font-bold leading-tight`}
-                                                                                >
-                                                                                    {mod.cleanLabel}
-                                                                                </span>
-                                                                            )
-                                                                        })}
+                                                                    <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                                                                        <div
+                                                                            className={`h-full rounded-full transition-all duration-300 ${
+                                                                                ticket.readiness.allReady ? 'bg-emerald-600' : 'bg-blue-600'
+                                                                            }`}
+                                                                            style={{ width: `${ticket.readiness.pct}%` }}
+                                                                        />
                                                                     </div>
-                                                                )}
-                                                            </div>
-                                                        )
-                                                    }
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    )}
 
-                                                    // Simple single-bag, zero-separator ticket: render crisp flat rows
-                                                    if (!slice.showGroupedUi) {
-                                                        return (
-                                                            <React.Fragment key={`flat-${container.plate}`}>
-                                                                {container.subgroups.flatMap(sg =>
-                                                                    sg.items.map((item, itemIdx) => renderItemRow(item, itemIdx))
-                                                                )}
-                                                            </React.Fragment>
-                                                        )
-                                                    }
-
-                                                    // Single bag with 2+ Separators: ultra-simple dashed neutral blocks (zero competing colors)
-                                                    if (!slice.hasMultiContainers && container.hasSeparators) {
-                                                        return (
-                                                            <div key={`sep-only-${container.plate}`} className="space-y-1.5">
-                                                                {container.subgroups.map(sg => (
+                                                    {/* ===== CLEAN KDS BODY: FLAT WHITE (OR GREEN FULFILLED) + SIMPLE DASHED SEPARATORS ===== */}
+                                                    <div className={`flex-1 px-2 pt-1 pb-2.5 space-y-1 ${isFulfilledView ? 'bg-[#D9EAD3]' : 'bg-white'}`}>
+                                                        {flatRenderUnits.map(unit => {
+                                                            if (unit.kind === 'bag') {
+                                                                return (
                                                                     <div
-                                                                        key={`sg-${container.plate}-${sg.separatorGroup}`}
-                                                                        className={`rounded-lg border border-dashed overflow-hidden ${
+                                                                        key={unit.key}
+                                                                        className={`-mx-2 px-2.5 py-1.5 flex items-center justify-between gap-2 border-l-[6px] ${
+                                                                            unit.isFirstInSlice ? 'mt-0.5 border-t' : 'mt-2.5 border-t-[3px]'
+                                                                        } border-b ${
                                                                             isFulfilledView
-                                                                                ? 'border-emerald-500/70 bg-[#d9ead3]'
-                                                                                : 'border-slate-400 bg-white'
+                                                                                ? 'bg-emerald-300/75 border-l-emerald-950 border-t-emerald-950 border-b-emerald-700/60'
+                                                                                : 'bg-slate-200 border-l-slate-950 border-t-slate-900 border-b-slate-400'
                                                                         }`}
                                                                     >
-                                                                        <div className={`px-2 py-0.5 border-b border-dashed flex items-center justify-between gap-2 ${isTv ? 'text-xs' : 'text-[10.5px]'} font-extrabold uppercase tracking-wide ${
-                                                                            isFulfilledView
-                                                                                ? 'bg-[#c5dfb9] border-emerald-400/70 text-slate-900'
-                                                                                : 'bg-slate-100 border-slate-300 text-slate-800'
-                                                                        }`}>
-                                                                            <span>
-                                                                                {tk('separator_label', { n: sg.subgroupIndex + 1 })}
-                                                                                {sg.isContinuedFromPrev ? ` ${tk('group_continued_suffix')}` : ''}
-                                                                            </span>
-                                                                            <span className="text-[10px] font-bold tabular-nums text-slate-600">
-                                                                                {tk('items_count', { count: sg.totalQty })}
-                                                                            </span>
-                                                                        </div>
-                                                                        <div className={`divide-y ${isFulfilledView ? 'divide-emerald-300/60' : 'divide-slate-100'}`}>
-                                                                            {sg.items.map((item, itemIdx) => renderItemRow(item, itemIdx))}
-                                                                        </div>
+                                                                        <span
+                                                                            className={`${isTv ? 'text-[16px]' : 'text-[13.5px]'} font-black uppercase tracking-wider leading-none ${
+                                                                                isFulfilledView ? 'text-emerald-950' : 'text-slate-950'
+                                                                            }`}
+                                                                        >
+                                                                            {unit.label}{unit.isContinued ? ` ${tk('group_continued_suffix')}` : ''}
+                                                                        </span>
                                                                     </div>
-                                                                ))}
-                                                            </div>
-                                                        )
-                                                    }
+                                                                )
+                                                            }
 
-                                                    // Multi-Bag / Multi-Plate Order (BOLSA 1, BOLSA 2... / PLATO 1, PLATO 2...): ultra-simple monochrome groups
-                                                    return (
-                                                        <div
-                                                            key={`bag-${container.plate}`}
-                                                            className={`rounded-lg border overflow-hidden ${
-                                                                isFulfilledView
-                                                                    ? 'border-emerald-500/70 bg-[#d9ead3]'
-                                                                    : 'border-slate-300 bg-white'
-                                                            }`}
-                                                        >
-                                                            <div className={`px-2 py-0.5 border-b flex items-center justify-between gap-2 ${isTv ? 'text-xs' : 'text-[10.5px]'} font-black uppercase tracking-wide ${
-                                                                isFulfilledView
-                                                                    ? 'bg-[#c5dfb9] border-emerald-400/70 text-slate-900'
-                                                                    : 'bg-slate-100 border-slate-200 text-slate-900'
-                                                            }`}>
-                                                                <span>
-                                                                    {container.label}
-                                                                    {container.isContinuedFromPrev ? ` ${tk('group_continued_suffix')}` : ''}
-                                                                </span>
-                                                                <span className="text-[10px] font-bold tabular-nums text-slate-600">
-                                                                    {tk('items_count', { count: container.totalQty })}
-                                                                </span>
-                                                            </div>
-                                                            <div className={`divide-y ${isFulfilledView ? 'divide-emerald-300/60' : 'divide-slate-100'}`}>
-                                                                {container.subgroups.map(sg => (
-                                                                    <div key={`bag-sg-${container.plate}-${sg.separatorGroup}`}>
-                                                                        {container.hasSeparators && (
-                                                                            <div className={`px-2 py-0.5 border-y border-dashed text-[10px] font-bold uppercase tracking-wide flex items-center justify-between ${
+                                                            if (unit.kind === 'sep') {
+                                                                return (
+                                                                    <div
+                                                                        key={unit.key}
+                                                                        className={`-mx-2 my-2 px-2 py-1.5 flex items-center gap-2 border-y ${
+                                                                            isFulfilledView
+                                                                                ? 'bg-emerald-300/55 border-emerald-700/50'
+                                                                                : 'bg-slate-200/85 border-slate-300'
+                                                                        }`}
+                                                                    >
+                                                                        <span
+                                                                            aria-hidden="true"
+                                                                            className={`flex-1 border-t-[3px] border-dashed ${
+                                                                                isFulfilledView ? 'border-emerald-950' : 'border-slate-950'
+                                                                            }`}
+                                                                        />
+                                                                        <span
+                                                                            className={`${
+                                                                                isTv ? 'text-[13px] px-3 py-0.5' : 'text-[11px] px-2.5 py-0.5'
+                                                                            } font-black uppercase tracking-[0.14em] leading-none rounded border-2 shrink-0 ${
                                                                                 isFulfilledView
-                                                                                    ? 'bg-[#cde4c6] border-emerald-400/70 text-slate-800'
-                                                                                    : 'bg-slate-50 border-slate-300 text-slate-700'
-                                                                            }`}>
-                                                                                <span>
-                                                                                    {tk('separator_label', { n: sg.subgroupIndex + 1 })}
-                                                                                    {sg.isContinuedFromPrev ? ` ${tk('group_continued_suffix')}` : ''}
-                                                                                </span>
-                                                                                <span className="tabular-nums text-slate-600">{tk('items_count', { count: sg.totalQty })}</span>
-                                                                            </div>
-                                                                        )}
-                                                                        <div className={`divide-y ${isFulfilledView ? 'divide-emerald-300/60' : 'divide-slate-100'}`}>
-                                                                            {sg.items.map((item, itemIdx) => renderItemRow(item, itemIdx))}
-                                                                        </div>
+                                                                                    ? 'bg-[#D9EAD3] border-emerald-950 text-emerald-950'
+                                                                                    : 'bg-white border-slate-950 text-slate-950'
+                                                                            }`}
+                                                                        >
+                                                                            {tk('separator_divider')}
+                                                                        </span>
+                                                                        <span
+                                                                            aria-hidden="true"
+                                                                            className={`flex-1 border-t-[3px] border-dashed ${
+                                                                                isFulfilledView ? 'border-emerald-950' : 'border-slate-950'
+                                                                            }`}
+                                                                        />
                                                                     </div>
-                                                                ))}
-                                                            </div>
-                                                        </div>
-                                                    )
-                                                })}
-                                            </div>
+                                                                )
+                                                            }
+
+                                                            const item = unit.item
+                                                            const isDone = item.done
+                                                            const toastVisual = resolveToastKdsItemVisual(item.name)
+                                                            const hasToastHighlight = toastVisual.bgHex !== '#FFFFFF'
+                                                            const displayMods = slice.showGroupedUi
+                                                                ? filterNonContainerModifiers(item.modifiers)
+                                                                : item.modifiers
+
+                                                            return (
+                                                                <div
+                                                                    key={unit.key}
+                                                                    onClick={e => {
+                                                                        if (viewMode === 'active' && isDtPrep) {
+                                                                            e.stopPropagation()
+                                                                            void handleToggleItemReady(ticket, item)
+                                                                        }
+                                                                    }}
+                                                                    className={`px-1 py-0.5 rounded transition-colors ${
+                                                                        isFulfilledView
+                                                                            ? 'bg-transparent'
+                                                                            : isDone
+                                                                                ? 'bg-emerald-50/85 text-emerald-900'
+                                                                                : ''
+                                                                    }`}
+                                                                >
+                                                                    <div className="flex items-center gap-1.5 min-w-0">
+                                                                        {isFulfilledView && (
+                                                                            <span
+                                                                                aria-hidden="true"
+                                                                                className="h-2 w-2 rounded-full bg-emerald-700 shrink-0"
+                                                                            />
+                                                                        )}
+                                                                        <span
+                                                                            className={`${isTv ? 'min-w-[26px] text-[22px]' : 'min-w-[22px] text-[17.5px]'} font-bold tabular-nums leading-none inline-flex items-center justify-center shrink-0 ${
+                                                                                isDone && !isFulfilledView
+                                                                                    ? 'text-emerald-700'
+                                                                                    : item.qty >= 2
+                                                                                        ? 'text-red-600'
+                                                                                        : 'text-slate-950'
+                                                                            }`}
+                                                                        >
+                                                                            {isDone && !isFulfilledView ? <Check size={isTv ? 18 : 14} strokeWidth={3} /> : item.qty}
+                                                                        </span>
+                                                                        <span
+                                                                            style={
+                                                                                !isDone && hasToastHighlight
+                                                                                    ? {
+                                                                                        backgroundColor: toastVisual.bgHex,
+                                                                                        color: '#000000',
+                                                                                    }
+                                                                                    : undefined
+                                                                            }
+                                                                            className={`${isTv ? 'text-[21px]' : 'text-[17px]'} font-semibold leading-snug tracking-tight ${
+                                                                                !isDone && hasToastHighlight
+                                                                                    ? 'flex-1 px-1.5 py-0.5 rounded-[2px]'
+                                                                                    : ''
+                                                                            } ${
+                                                                                isDone && !isFulfilledView ? 'line-through text-emerald-800/70' : !hasToastHighlight ? 'text-black' : ''
+                                                                            }`}
+                                                                        >
+                                                                            {toastVisual.kitchenName}
+                                                                        </span>
+                                                                    </div>
+
+                                                                    {isBulkHotBeverage96Oz(item.name) && (
+                                                                        <div className="mt-1 pl-7">
+                                                                            <span className={`${isTv ? 'px-2 py-0.5 text-xs' : 'px-1.5 py-0.5 text-[10.5px]'} rounded bg-purple-100 border border-purple-600 text-purple-950 font-black tracking-wide inline-flex items-center gap-1`}>
+                                                                                <AlertTriangle size={isTv ? 13 : 11} strokeWidth={2.8} />
+                                                                                <span>
+                                                                                    {tk('badge_96oz_item_alert', { oz: item.qty * 96 })}
+                                                                                </span>
+                                                                            </span>
+                                                                        </div>
+                                                                    )}
+
+                                                                    {displayMods.length > 0 && (
+                                                                        <div className="mt-0.5 pl-7 flex flex-col gap-0.5">
+                                                                            {displayMods.map((mod, mIdx) => {
+                                                                                if (mod.isPaidExtra) {
+                                                                                    return (
+                                                                                        <span
+                                                                                            key={mIdx}
+                                                                                            className={`${isTv ? 'text-[15px]' : 'text-[13.5px]'} text-red-700 font-semibold leading-tight inline-flex items-center gap-1`}
+                                                                                        >
+                                                                                            <span>{formatKdsModifierDisplay(mod.baseLabel)}</span>
+                                                                                            <span className="px-1 py-0 rounded bg-amber-500 text-white text-[10px] font-black tabular-nums">
+                                                                                                {mod.price > 0
+                                                                                                    ? `+$${mod.price.toFixed(2)}`
+                                                                                                    : tk('badge_extra_short')}
+                                                                                            </span>
+                                                                                        </span>
+                                                                                    )
+                                                                                }
+                                                                                if (mod.isSideNote) {
+                                                                                    return (
+                                                                                        <span
+                                                                                            key={mIdx}
+                                                                                            className={`${isTv ? 'text-[15px]' : 'text-[13.5px]'} text-blue-800 font-semibold leading-tight`}
+                                                                                        >
+                                                                                            {formatKdsModifierDisplay(mod.cleanLabel)}
+                                                                                        </span>
+                                                                                    )
+                                                                                }
+                                                                                return (
+                                                                                    <span
+                                                                                        key={mIdx}
+                                                                                        className={`${isTv ? 'text-[15px]' : 'text-[13.5px]'} text-red-700 font-semibold leading-tight`}
+                                                                                    >
+                                                                                        {formatKdsModifierDisplay(mod.cleanLabel)}
+                                                                                    </span>
+                                                                                )
+                                                                            })}
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            )
+                                                        })}
+                                                    </div>
 
                                             {/* ===== NEXT-COLUMN CONTINUATION BANNER (WHEN TALL TICKET CONTINUES RIGHT) ===== */}
                                             {slice.continuesNext && (
@@ -3232,8 +3441,9 @@ export default function GavilanPosKdsPage() {
                                         </article>
                                             )
                                         })}
-                                    </div>
-                                ))}
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
                         )}
                     </div>
@@ -3447,39 +3657,39 @@ export default function GavilanPosKdsPage() {
                         <kbd className="px-1.5 py-0.2 rounded bg-slate-100 border border-slate-300 font-mono text-[10px] font-black text-slate-900">
                             1-9
                         </kbd>
-                        <span>Bump</span>
+                        <span>{tk('kbd_bump')}</span>
                     </span>
                     <span className="inline-flex items-center gap-1 font-semibold">
                         <kbd className="px-1.5 py-0.2 rounded bg-slate-100 border border-slate-300 font-mono text-[10px] font-black text-slate-900">
                             Enter
                         </kbd>
-                        <span>{isEs ? 'Más Viejo' : 'Oldest'}</span>
+                        <span>{tk('kbd_oldest')}</span>
                     </span>
                     <span className="inline-flex items-center gap-1 font-semibold">
                         <kbd className="px-1.5 py-0.2 rounded bg-slate-100 border border-slate-300 font-mono text-[10px] font-black text-slate-900">
                             R
                         </kbd>
-                        <span>Recall</span>
+                        <span>{tk('kbd_recall')}</span>
                     </span>
                     <span className="inline-flex items-center gap-1 font-semibold">
                         <kbd className="px-1.5 py-0.2 rounded bg-slate-100 border border-slate-300 font-mono text-[10px] font-black text-slate-900">
                             A
                         </kbd>
-                        <span>All Day</span>
+                        <span>{tk('kbd_all_day')}</span>
                     </span>
                     {isDtWindow && (
                         <span className="inline-flex items-center gap-1 font-semibold">
                             <kbd className="px-1.5 py-0.2 rounded bg-amber-50 border border-amber-400 font-mono text-[10px] font-black text-amber-950">
                                 P
                             </kbd>
-                            <span>{isEs ? 'Estacionar' : 'Pull Forward'}</span>
+                            <span>{tk('kbd_pull_forward')}</span>
                         </span>
                     )}
                     <div className="inline-flex items-center gap-1 ml-2 pl-2 border-l border-slate-200">
                         <button
                             type="button"
-                            disabled={safeColPage <= 0}
-                            onClick={() => setColPage(p => Math.max(0, p - 1))}
+                            disabled={!scrollEdges.canLeft}
+                            onClick={() => scrollBoardByPage(-1)}
                             className="h-6 px-1.5 rounded bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-900 inline-flex items-center justify-center disabled:opacity-35 cursor-pointer"
                         >
                             <ChevronLeft size={13} />
@@ -3490,8 +3700,8 @@ export default function GavilanPosKdsPage() {
                         </span>
                         <button
                             type="button"
-                            disabled={safeColPage >= columnLayout.totalPages - 1}
-                            onClick={() => setColPage(p => Math.min(columnLayout.totalPages - 1, p + 1))}
+                            disabled={!scrollEdges.canRight}
+                            onClick={() => scrollBoardByPage(1)}
                             className="h-6 px-1.5 rounded bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-900 inline-flex items-center justify-center disabled:opacity-35 cursor-pointer"
                         >
                             <ChevronRight size={13} />
@@ -3530,7 +3740,7 @@ export default function GavilanPosKdsPage() {
                                     : deadHoursMode
                                         ? tk('dead_hours_badge')
                                         : realtimeConnected
-                                            ? 'Realtime'
+                                            ? tk('status_realtime')
                                             : isPolling
                                                 ? tk('status_polling')
                                                 : tk('status_online')}
@@ -3539,7 +3749,7 @@ export default function GavilanPosKdsPage() {
 
                     <span className="hidden lg:inline text-slate-300">|</span>
                     <span className="hidden lg:inline text-[10.5px] font-bold text-slate-500">
-                        {isEs ? 'True FIFO' : 'True FIFO'}
+                        {tk('fifo_label')}
                     </span>
                     <span className="text-slate-300">|</span>
                     <span className="font-mono font-black text-slate-900 tabular-nums">
@@ -3727,7 +3937,7 @@ export default function GavilanPosKdsPage() {
                             {/* 2.5. TV 10ft Mode, ALL_EXPO Filter & Drive-Thru SOS Thresholds */}
                             <div className="pt-4 border-t border-slate-200 space-y-3">
                                 <label className="text-[11px] font-bold uppercase tracking-wide text-slate-600 block">
-                                    {isEs ? 'Pantalla TV 10ft, Filtros y Semáforo SOS' : 'TV 10ft Display, Filters & SOS Timers'}
+                                    {tk('settings_tv_sos_section')}
                                 </label>
 
                                 <div className="grid grid-cols-1 gap-2">
@@ -3742,10 +3952,10 @@ export default function GavilanPosKdsPage() {
                                     >
                                         <span className="inline-flex items-center gap-2">
                                             <Monitor size={14} className="text-red-600" />
-                                            <span>{isEs ? 'Modo TV HDMI 10 pies (Letra Grande)' : 'TV HDMI 10ft Large-Font Mode'}</span>
+                                            <span>{tk('settings_tv_mode_label')}</span>
                                         </span>
                                         <span className="text-[11px] font-bold">
-                                            {config.tvMode ? (isEs ? 'ACTIVO' : 'ON') : 'OFF'}
+                                            {config.tvMode ? tk('settings_on') : tk('settings_off')}
                                         </span>
                                     </button>
 
@@ -3760,17 +3970,17 @@ export default function GavilanPosKdsPage() {
                                     >
                                         <span className="inline-flex items-center gap-2">
                                             <Filter size={14} className="text-blue-600" />
-                                            <span>{isEs ? 'Expo: Solo Mostrador / 3PD (sin Drive-Thru)' : 'Expo: Counter & 3PD Only (no Drive-Thru)'}</span>
+                                            <span>{tk('settings_expo_no_dt_label')}</span>
                                         </span>
                                         <span className="text-[11px] font-bold">
-                                            {config.excludeDriveThruOnExpo ? (isEs ? 'ACTIVO' : 'ON') : 'OFF'}
+                                            {config.excludeDriveThruOnExpo ? tk('settings_on') : tk('settings_off')}
                                         </span>
                                     </button>
                                 </div>
 
                                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                                     <span className="text-[11px] font-bold text-slate-800 block">
-                                        {isEs ? 'Semáforo SOS Drive-Thru' : 'Drive-Thru SOS Thresholds'}
+                                        {tk('settings_dt_sos_title')}
                                     </span>
                                     <div className="grid grid-cols-2 gap-1.5">
                                         <button
@@ -3806,14 +4016,14 @@ export default function GavilanPosKdsPage() {
                                                     : 'bg-white border-slate-200 text-slate-700 font-semibold'
                                             }`}
                                         >
-                                            <div className="text-[11px]">{isEs ? 'Rápido (90s/180s)' : 'Fast (90s/180s)'}</div>
+                                            <div className="text-[11px]">{tk('settings_dt_fast_preset')}</div>
                                             <div className="text-[10px] opacity-80">{'<1:30 / 1:30-3:00 / >3:00'}</div>
                                         </button>
                                     </div>
                                     <div className="grid grid-cols-2 gap-2 pt-1">
                                         <label className="space-y-1">
                                             <span className="text-[10.5px] font-semibold text-slate-600 block">
-                                                {isEs ? 'Ámbar (seg)' : 'Amber (sec)'}
+                                                {tk('settings_amber_sec')}
                                             </span>
                                             <input
                                                 type="number"
@@ -3831,7 +4041,7 @@ export default function GavilanPosKdsPage() {
                                         </label>
                                         <label className="space-y-1">
                                             <span className="text-[10.5px] font-semibold text-slate-600 block">
-                                                {isEs ? 'Rojo (seg)' : 'Red (sec)'}
+                                                {tk('settings_red_sec')}
                                             </span>
                                             <input
                                                 type="number"

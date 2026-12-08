@@ -76,6 +76,44 @@ import {
     playPosKeyTap,
     playPosSuccessChime,
 } from '@/lib/gavilan-pos/pos-audio'
+import {
+    matchOfflinePinRecord,
+    saveOfflinePinRecord,
+} from '@/lib/gavilan-pos/pin-hash'
+
+const OFFLINE_PUNCHES_STORAGE_KEY = 'gavilan_pos_offline_punches_v1'
+
+interface QueuedOfflinePunch {
+    id: string
+    action: 'PUNCH_TIMECLOCK'
+    payload: Record<string, any>
+    queuedAt: string
+}
+
+function readOfflinePunchesFromStorage(): QueuedOfflinePunch[] {
+    if (typeof window === 'undefined') return []
+    try {
+        const raw = window.localStorage.getItem(OFFLINE_PUNCHES_STORAGE_KEY)
+        if (!raw) return []
+        const parsed = JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed : []
+    } catch {
+        return []
+    }
+}
+
+function writeOfflinePunchesToStorage(queue: QueuedOfflinePunch[]): void {
+    if (typeof window === 'undefined') return
+    try {
+        window.localStorage.setItem(OFFLINE_PUNCHES_STORAGE_KEY, JSON.stringify(queue))
+    } catch {
+        // ignore storage quota errors
+    }
+}
+
+type PinResolveResult =
+    | { ok: true; employeeName: string; jobCode: PosJobCode; isManager: boolean; offlineVerified: boolean }
+    | { ok: false; reason: 'SERVER_REJECTED' | 'OFFLINE_MISS' }
 
 export type TimeClockModalInitialMode = 'PASSCODE_LOCK' | 'TIMECLOCK' | 'ACTIVE_STAFF'
 
@@ -93,6 +131,8 @@ export interface TimeClockModalProps {
     authHeaders: Record<string, string>
     activeCashierName?: string
     activeCashierJob?: PosJobCode
+    isOnline?: boolean
+    onNetworkStatusChange?: (online: boolean) => void
     onUnlockRegister: (employeeName: string, job: PosJobCode) => void
     onPunchSuccess: (entry: TimeclockEntryRecord) => void
     onRefreshTimeclock?: () => Promise<void>
@@ -188,6 +228,8 @@ export default function TimeClockModal(props: TimeClockModalProps) {
         authHeaders,
         activeCashierName,
         activeCashierJob = 'CASHIER',
+        isOnline = true,
+        onNetworkStatusChange,
         onUnlockRegister,
         onPunchSuccess,
         onRefreshTimeclock,
@@ -210,7 +252,9 @@ export default function TimeClockModal(props: TimeClockModalProps) {
 
     const [activeTab, setActiveTab] = useState<'punch' | 'staff'>('punch')
     const [lockScreenShowsTimeclock, setLockScreenShowsTimeclock] = useState(false)
-    const [verifiedLockUser, setVerifiedLockUser] = useState<{ employeeName: string; jobCode: PosJobCode; pin: string } | null>(null)
+    const [verifiedLockUser, setVerifiedLockUser] = useState<{ employeeName: string; jobCode: PosJobCode; pin: string; offlineVerified?: boolean } | null>(null)
+    const [pendingOfflinePunchesCount, setPendingOfflinePunchesCount] = useState<number>(() => readOfflinePunchesFromStorage().length)
+    const flushingOfflinePunchesRef = useRef<boolean>(false)
     const [nowMs, setNowMs] = useState<number>(() => Date.now())
     const [pinInput, setPinInput] = useState('')
     const [selectedEmployeeName, setSelectedEmployeeName] = useState(activeCashierName || '')
@@ -251,6 +295,65 @@ export default function TimeClockModal(props: TimeClockModalProps) {
             if (pressedKeyTimerRef.current) window.clearTimeout(pressedKeyTimerRef.current)
         }
     }, [])
+
+    // Auto-flush queued offline TimeClock punches once server connectivity returns
+    const flushOfflinePunches = useCallback(async () => {
+        if (flushingOfflinePunchesRef.current) return
+        const queued = readOfflinePunchesFromStorage()
+        setPendingOfflinePunchesCount(queued.length)
+        if (queued.length === 0) return
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return
+        flushingOfflinePunchesRef.current = true
+        try {
+            const res = await fetch('/api/gavilan-pos/overview', {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', ...authHeaders },
+                signal: AbortSignal.timeout(12_000),
+                body: JSON.stringify({
+                    action: 'SYNC_OFFLINE_OUTBOX',
+                    events: queued,
+                }),
+            })
+            if (!res.ok) return
+            onNetworkStatusChange?.(true)
+            const data = await res.json().catch(() => ({}))
+            const failedIds = new Set(
+                (Array.isArray(data?.results) ? data.results : [])
+                    .filter((r: any) => !r.ok)
+                    .map((r: any) => String(r.id))
+            )
+            const remaining = queued.filter(ev => failedIds.has(ev.id))
+            writeOfflinePunchesToStorage(remaining)
+            setPendingOfflinePunchesCount(remaining.length)
+            const syncedCount = queued.length - remaining.length
+            if (syncedCount > 0) {
+                setFeedback({
+                    tone: 'ok',
+                    text: tc('offline_punches_synced_ok', { count: syncedCount }),
+                })
+                await onRefreshTimeclock?.()
+            }
+        } catch {
+            // remain queued until connectivity returns
+        } finally {
+            flushingOfflinePunchesRef.current = false
+        }
+    }, [authHeaders, onNetworkStatusChange, onRefreshTimeclock, tc])
+
+    useEffect(() => {
+        if (isOnline && pendingOfflinePunchesCount > 0) {
+            void flushOfflinePunches()
+        }
+    }, [isOnline, pendingOfflinePunchesCount, flushOfflinePunches])
+
+    useEffect(() => {
+        const onWindowOnline = () => {
+            void flushOfflinePunches()
+        }
+        window.addEventListener('online', onWindowOnline)
+        return () => window.removeEventListener('online', onWindowOnline)
+    }, [flushOfflinePunches])
 
     // Sync initial mode on open
     useEffect(() => {
@@ -398,32 +501,58 @@ export default function TimeClockModal(props: TimeClockModalProps) {
         setPinInput(prev => prev.slice(0, -1))
     }
 
-    const resolveEmployeeByPin = useCallback(async (pin: string): Promise<{ employeeName: string; jobCode: PosJobCode; isManager: boolean } | null> => {
+    const resolveEmployeeByPin = useCallback(async (pin: string): Promise<PinResolveResult> => {
         try {
             const res = await fetch('/api/gavilan-pos/manager-approval', {
                 method: 'POST',
                 credentials: 'include',
                 headers: { 'Content-Type': 'application/json', ...authHeaders },
-                signal: AbortSignal.timeout(12_000),
+                signal: AbortSignal.timeout(6_000),
                 body: JSON.stringify({
                     action: 'RESOLVE_PIN',
                     pin,
                     storeNumber,
                 }),
             })
+            onNetworkStatusChange?.(true)
             const data = await res.json().catch(() => ({}))
             if (res.ok && data?.ok && data?.employeeName) {
+                const employeeName = String(data.employeeName)
+                const jobCode = (data.jobCode || 'CASHIER') as PosJobCode
+                const isManager = Boolean(data.isManager)
+                saveOfflinePinRecord({
+                    storeNumber,
+                    pin,
+                    employeeName,
+                    jobCode,
+                    isManager,
+                })
                 return {
-                    employeeName: String(data.employeeName),
-                    jobCode: (data.jobCode || 'CASHIER') as PosJobCode,
-                    isManager: Boolean(data.isManager),
+                    ok: true,
+                    employeeName,
+                    jobCode,
+                    isManager,
+                    offlineVerified: false,
                 }
             }
-            return null
+            // Live server explicitly rejected the PIN (HTTP 400/401/403/429) — NEVER fallback to offline cache
+            return { ok: false, reason: 'SERVER_REJECTED' }
         } catch {
-            return null
+            // True network error / timeout — fallback strictly to salted SHA-256 offline PIN cache (30d TTL)
+            onNetworkStatusChange?.(false)
+            const cached = matchOfflinePinRecord(storeNumber, pin)
+            if (cached) {
+                return {
+                    ok: true,
+                    employeeName: cached.employeeName,
+                    jobCode: cached.jobCode,
+                    isManager: cached.isManager,
+                    offlineVerified: true,
+                }
+            }
+            return { ok: false, reason: 'OFFLINE_MISS' }
         }
-    }, [authHeaders, storeNumber])
+    }, [authHeaders, storeNumber, onNetworkStatusChange])
 
     const handleUnlockRegisterClick = async () => {
         if (pinInput.length < 4) {
@@ -433,9 +562,9 @@ export default function TimeClockModal(props: TimeClockModalProps) {
         setBusyPunch(true)
         setFeedback(null)
         try {
-            // Toast-style PIN-First lookup: resolve real employee name & role automatically from RONOS / Manager PIN
+            // Toast-style PIN-First lookup: resolve real employee name & role automatically from RONOS / Manager PIN (or salted SHA-256 offline cache on network outage)
             const resolved = await resolveEmployeeByPin(pinInput)
-            if (resolved) {
+            if (resolved.ok) {
                 playPosSuccessChime()
                 setSelectedEmployeeName(resolved.employeeName)
                 setSelectedJob(resolved.jobCode)
@@ -444,6 +573,7 @@ export default function TimeClockModal(props: TimeClockModalProps) {
                         employeeName: resolved.employeeName,
                         jobCode: resolved.jobCode,
                         pin: pinInput,
+                        offlineVerified: resolved.offlineVerified,
                     })
                     setPinInput('')
                     return
@@ -453,24 +583,24 @@ export default function TimeClockModal(props: TimeClockModalProps) {
                 return
             }
 
-            // In strict fullscreen lock mode, NEVER unlock without a verified RONOS / Manager PIN
+            // In strict fullscreen lock mode, NEVER unlock without a verified RONOS / Manager PIN (or salted SHA-256 offline match during outage)
             if (initialMode === 'PASSCODE_LOCK') {
                 playPosErrorTone()
                 setPinInput('')
                 setFeedback({
                     tone: 'err',
-                    text: tc('pin_not_found_ronos_err'),
+                    text: resolved.reason === 'OFFLINE_MISS' ? tc('pin_offline_cache_miss_err') : tc('pin_not_found_ronos_err'),
                 })
                 return
             }
 
-            // Fallback if offline or manual name selected in standard TimeClock modal
+            // Fallback if manual name selected in standard TimeClock modal
             const cleanName = selectedEmployeeName.trim()
             if (!cleanName) {
                 setPinInput('')
                 setFeedback({
                     tone: 'err',
-                    text: tc('pin_not_found_ronos_err'),
+                    text: resolved.reason === 'OFFLINE_MISS' ? tc('pin_offline_cache_miss_err') : tc('pin_not_found_ronos_err'),
                 })
                 return
             }
@@ -568,7 +698,7 @@ export default function TimeClockModal(props: TimeClockModalProps) {
             setBusyPunch(true)
             const resolved = await resolveEmployeeByPin(pinInput)
             setBusyPunch(false)
-            if (resolved) {
+            if (resolved.ok) {
                 cleanName = resolved.employeeName
                 setSelectedEmployeeName(resolved.employeeName)
                 setSelectedJob(resolved.jobCode)
@@ -592,27 +722,31 @@ export default function TimeClockModal(props: TimeClockModalProps) {
 
         setBusyPunch(true)
         setFeedback(null)
+        const punchPayload: Record<string, any> = {
+            storeNumber,
+            businessDate,
+            employeeName: cleanName,
+            employeeRole: effectiveJobLabel,
+            passcode: '****',
+            punchType,
+            shiftElapsedMinutes: selectedEmpSummary?.grossShiftMinutes ?? 0,
+            mealPenaltyWarning: Boolean(extra?.mealPenaltyFlag || selectedEmpSummary?.mealPenaltyWarning),
+            californiaAttestationSigned: extra?.attestationSigned ?? true,
+            ...(typeof extra?.cashTipsUsd === 'number' ? { cashTipsDeclaredUsd: extra.cashTipsUsd } : {}),
+        }
         try {
             const res = await fetch('/api/gavilan-pos/overview', {
                 method: 'POST',
                 credentials: 'include',
                 headers: { 'Content-Type': 'application/json', ...authHeaders },
-                signal: AbortSignal.timeout(15_000),
+                signal: AbortSignal.timeout(6_000),
                 body: JSON.stringify({
                     action: 'PUNCH_TIMECLOCK',
-                    storeNumber,
-                    businessDate,
-                    employeeName: cleanName,
-                    employeeRole: effectiveJobLabel,
-                    passcode: '****',
-                    punchType,
-                    shiftElapsedMinutes: selectedEmpSummary?.grossShiftMinutes ?? 0,
-                    mealPenaltyWarning: Boolean(extra?.mealPenaltyFlag || selectedEmpSummary?.mealPenaltyWarning),
-                    californiaAttestationSigned: extra?.attestationSigned ?? true,
-                    ...(typeof extra?.cashTipsUsd === 'number' ? { cashTipsDeclaredUsd: extra.cashTipsUsd } : {}),
+                    ...punchPayload,
                     ...(extra?.managerPin ? { managerPin: extra.managerPin } : {}),
                 }),
             })
+            onNetworkStatusChange?.(true)
             const data = await res.json().catch(() => ({}))
             if (!res.ok || !data?.ok || !data?.timeclockEntry) {
                 setFeedback({ tone: 'err', text: String(data?.error || tc('punch_server_err')) })
@@ -643,8 +777,60 @@ export default function TimeClockModal(props: TimeClockModalProps) {
                 tone: 'ok',
                 text: tc('punch_saved_ok', { action: slipPayload.punchLabel }),
             })
-        } catch (err: any) {
-            setFeedback({ tone: 'err', text: err?.message || tc('punch_network_err') })
+        } catch {
+            // True network failure / timeout: queue punch locally (zero plaintext PIN) while keeping CA §512 state live
+            onNetworkStatusChange?.(false)
+            const nowIso = new Date().toISOString()
+            const localId = `OFFLINE-PUNCH-${storeNumber}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+            const queuedItem: QueuedOfflinePunch = {
+                id: localId,
+                action: 'PUNCH_TIMECLOCK',
+                payload: punchPayload,
+                queuedAt: nowIso,
+            }
+            const nextQueue = [...readOfflinePunchesFromStorage(), queuedItem]
+            writeOfflinePunchesToStorage(nextQueue)
+            setPendingOfflinePunchesCount(nextQueue.length)
+
+            const localEntry: TimeclockEntryRecord = {
+                id: localId,
+                store_number: storeNumber,
+                business_date: businessDate,
+                employee_name: cleanName,
+                employee_role: effectiveJobLabel,
+                punch_type: punchType,
+                shift_elapsed_minutes: selectedEmpSummary?.grossShiftMinutes ?? 0,
+                meal_penalty_warning: Boolean(extra?.mealPenaltyFlag || selectedEmpSummary?.mealPenaltyWarning),
+                california_attestation_signed: extra?.attestationSigned ?? true,
+                ronos_synced: false,
+                created_at: nowIso,
+            }
+            onPunchSuccess(localEntry)
+
+            const updatedEntries = [...scopedEntries.filter(e => e.id !== localEntry.id), localEntry].filter(
+                e => normalizeEmployeeNameKey(e.employee_name) === normalizeEmployeeNameKey(cleanName)
+            )
+            const refreshedSummary = deriveEmployeeShiftSummary(updatedEntries, Date.now(), {
+                isSeventhConsecutiveDay: isSeventhDay,
+            })
+            const slipPayload = {
+                ...buildSlipPayloadFromSummary(refreshedSummary, punchType, {
+                    cashTipsUsd: extra?.cashTipsUsd,
+                    attestationSigned: extra?.attestationSigned ?? true,
+                    empName: cleanName,
+                    empRole: activeJobLabel,
+                }),
+                ronosSynced: false,
+            }
+            setLastSlip(slipPayload)
+            setClockOutReviewOpen(false)
+            setOverrideOpen(false)
+            setOverridePin('')
+            setPinInput('')
+            setFeedback({
+                tone: 'warn',
+                text: tc('punch_queued_offline_ok', { action: slipPayload.punchLabel }),
+            })
         } finally {
             setBusyPunch(false)
         }
@@ -856,6 +1042,12 @@ export default function TimeClockModal(props: TimeClockModalProps) {
                                         <p className="text-[14px] font-medium text-slate-500">
                                             {tc('signin_choose_action')}
                                         </p>
+                                        {verifiedLockUser.offlineVerified && (
+                                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[11.5px] font-bold">
+                                                <AlertTriangle size={12} className="text-amber-700" />
+                                                <span>{tc('pin_offline_verified_badge')}</span>
+                                            </span>
+                                        )}
                                     </div>
 
                                     <div className="space-y-3">
@@ -1114,6 +1306,16 @@ export default function TimeClockModal(props: TimeClockModalProps) {
                                         <Lock size={11} />
                                         {isEs ? 'Bloqueada' : 'Locked'}
                                     </span>
+                                )}
+                                {pendingOfflinePunchesCount > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void flushOfflinePunches()}
+                                        className="inline-flex px-2 py-0.5 rounded-md bg-amber-100 border border-amber-400 text-amber-950 text-[10.5px] font-extrabold items-center gap-1 shrink-0 cursor-pointer hover:bg-amber-200 transition"
+                                    >
+                                        <AlertTriangle size={11} className="text-amber-800" />
+                                        <span>{tc('offline_punches_pending_badge', { count: pendingOfflinePunchesCount })}</span>
+                                    </button>
                                 )}
                             </div>
                             <p className="text-[11.5px] text-slate-500 truncate">{tc('subtitle')}</p>
