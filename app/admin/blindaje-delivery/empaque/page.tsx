@@ -12,6 +12,7 @@
  * @dataFlow Toast -> /api/delivery-armor/orders -> tableta fullscreen + locutor KDS (/api/order-ready/tts) -> /api/delivery-armor/audit -> Supabase.
  * @notes
  *   - Habilitado en las 15 sucursales de Tacos Gavilan ordenadas alfabéticamente y sin número `#`.
+ *   - 2026-12-09 (Bloqueo Estricto de Sucursal por Sesión): Para roles de tienda (`manager`, `asistente`, etc.), la sucursal queda bloqueada a `useAuth().user.store_id` (ignora `?storeId=` y `localStorage`, oculta el selector `<select>` en pantalla de PIN y envía `Authorization: Bearer` para validación autoritativa en servidor). Solo roles globales (`admin`, `supervisor`, `accounting`) conservan selector multitienda.
  *   - Blindaje anti-regresión de estatus (Oct 2026):
  *     1) Separación de lastStorageSyncAtRef (500ms) y lastServerHeartbeatAtRef (15s) en recordCashierActivity() para que el heartbeat al servidor nunca sea bloqueado por toques continuos en pantalla.
  *     2) Control de secuencia fetchSeqRef y mapa inmutable stickyAuditsRef para impedir que un polling de 4s en vuelo sobrescriba o regrese una orden LISTA o ENTREGADA a EMPACANDO.
@@ -27,7 +28,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createClient } from '@supabase/supabase-js'
 import { useLanguage } from '@/lib/i18n'
 import { useWakeLock } from '@/lib/use-wake-lock'
-import { purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
+import { getEffectiveTabletStaffToken, purgeTabletStaleCaches } from '@/lib/tablet-cache-cleaner'
+import { useAuth } from '@/components/ProtectedRoute'
+import {
+  DELIVERY_ARMOR_STORES,
+  resolveDeliveryArmorClientStorePolicy
+} from '@/lib/delivery-armor-store-scope'
+import { summarizeDeliveryOrderContents } from '@/lib/delivery-armor-order-summary'
 import DuplicateTabBanner from '@/components/DuplicateTabBanner'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import { useTabLeaderGuard, claimCrossTabVoiceSlot } from '@/lib/tab-leader-guard'
@@ -41,6 +48,7 @@ import {
   Package,
   PhoneCall,
   Clock,
+  CupSoda,
   Delete,
   Globe,
   Loader2,
@@ -54,6 +62,7 @@ import {
   Sun,
   Truck,
   User,
+  Utensils,
   Volume2
 } from 'lucide-react'
 
@@ -61,23 +70,7 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
 const supabase = supabaseUrl && supabaseAnonKey ? createClient(supabaseUrl, supabaseAnonKey) : null
 
-const STORES = [
-  { id: 4, name: 'Azusa' },
-  { id: 13, name: 'Bell' },
-  { id: 16, name: 'Downey' },
-  { id: 8, name: 'Hollywood' },
-  { id: 11, name: 'Huntington Park' },
-  { id: 5, name: 'LA Broadway' },
-  { id: 6, name: 'LA Central' },
-  { id: 10, name: 'La Puente' },
-  { id: 14, name: 'Lynwood' },
-  { id: 12, name: 'Norwalk' },
-  { id: 1, name: 'Rialto' },
-  { id: 9, name: 'Santa Ana' },
-  { id: 7, name: 'Slauson' },
-  { id: 15, name: 'South Gate' },
-  { id: 3, name: 'West Covina' }
-]
+const STORES = DELIVERY_ARMOR_STORES
 
 const PIN_INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000 // 10 minutos sin actividad para cerrar sesión del PIN de la cajera
 const PIN_SESSION_DURATION_MS = PIN_INACTIVITY_TIMEOUT_MS
@@ -564,15 +557,29 @@ function isForbiddenRaulVoice(voiceName: string | null | undefined): boolean {
 
 export default function BlindajeDeliveryEmpaquePage() {
   const { t, language, setLanguage } = useLanguage()
+  const { user: authUser, loading: authLoading } = useAuth()
   const rootRef = useRef<HTMLElement | null>(null)
   const wakeLock = useWakeLock(true)
   const [storeId, setStoreId] = useState(7)
+  const [storeReady, setStoreReady] = useState(false)
+  const storePolicy = useMemo(
+    () => resolveDeliveryArmorClientStorePolicy(authUser, { fallbackStoreId: 7 }),
+    [authUser]
+  )
+  const isStoreLocked = !storePolicy.canSelectStore
+  const missingStoreAssignment = !authLoading && storePolicy.missingStoreAssignment
+  const getTabletAuthHeaders = useCallback((extra?: Record<string, string>): Record<string, string> => {
+    const headers: Record<string, string> = { ...(extra || {}) }
+    const token = getEffectiveTabletStaffToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+    return headers
+  }, [])
   // Protección anti-pestañas duplicadas: una sola pestaña líder reproduce avisos de voz KDS y timbres por sucursal
   const {
     isLeader: isArmorTabLeader,
     hasDuplicateTab: hasDuplicateArmorTab,
     takeOver: takeOverArmorTab
-  } = useTabLeaderGuard(storeId ? `delivery_armor:${storeId}` : null)
+  } = useTabLeaderGuard(storeReady && storeId ? `delivery_armor:${storeId}` : null)
   const isArmorTabLeaderRef = useRef<boolean>(true)
   useEffect(() => {
     isArmorTabLeaderRef.current = isArmorTabLeader
@@ -635,20 +642,52 @@ export default function BlindajeDeliveryEmpaquePage() {
   const showWakeUpModalRef = useRef<boolean>(false)
 
   useEffect(() => {
+    if (authLoading) return
     try {
       const params = new URLSearchParams(window.location.search)
       const fromUrl = Number(params.get('storeId'))
       const fromStorage = Number(localStorage.getItem('blindaje_delivery_store_id'))
-      const candidate = STORES.some(s => s.id === fromUrl)
-        ? fromUrl
-        : STORES.some(s => s.id === fromStorage)
-        ? fromStorage
-        : 7
+      const resolved = resolveDeliveryArmorClientStorePolicy(authUser, {
+        urlStoreId: Number.isFinite(fromUrl) ? fromUrl : null,
+        storedStoreId: Number.isFinite(fromStorage) ? fromStorage : null,
+        fallbackStoreId: 7
+      })
+
+      if (!resolved.canSelectStore) {
+        if (resolved.lockedStoreId !== null) {
+          setStoreId(resolved.lockedStoreId)
+          try {
+            localStorage.setItem('blindaje_delivery_store_id', String(resolved.lockedStoreId))
+          } catch {}
+          if (params.has('storeId') && Number(params.get('storeId')) !== resolved.lockedStoreId) {
+            try {
+              params.set('storeId', String(resolved.lockedStoreId))
+              const nextUrl = `${window.location.pathname}?${params.toString()}`
+              window.history.replaceState(null, '', nextUrl)
+            } catch {}
+          }
+          setStoreReady(true)
+        } else {
+          setStoreReady(false)
+        }
+        return
+      }
+
+      const candidate = resolved.effectiveStoreId ?? 7
       setStoreId(candidate)
+      setStoreReady(true)
     } catch {
-      // mantiene 7
+      if (storePolicy.canSelectStore) {
+        setStoreId(7)
+        setStoreReady(true)
+      } else if (storePolicy.lockedStoreId !== null) {
+        setStoreId(storePolicy.lockedStoreId)
+        setStoreReady(true)
+      } else {
+        setStoreReady(false)
+      }
     }
-  }, [])
+  }, [authLoading, authUser, storePolicy])
 
   useEffect(() => {
     packerRef.current = packer
@@ -1138,7 +1177,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       if (currentPacker && !skipServerDelete) {
         fetch('/api/delivery-armor/verify-pin', {
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             storeId: currentPacker.storeId,
             sessionToken: currentPacker.sessionToken
@@ -1215,7 +1254,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       lastServerHeartbeatAtRef.current = now
       fetch('/api/delivery-armor/verify-pin', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           storeId: activePacker.storeId,
           sessionToken: activePacker.sessionToken
@@ -1236,8 +1275,9 @@ export default function BlindajeDeliveryEmpaquePage() {
     return true
   }, [logout, handleSessionReplacedError, t])
 
-  // Restaurar sesión si sigue dentro de los 2 minutos sin actividad y sigue siendo la sesión única activa de la tienda
+  // Restaurar sesión si sigue dentro de los 10 minutos sin actividad y sigue siendo la sesión única activa de la tienda
   useEffect(() => {
+    if (!storeReady) return
     try {
       const savedStore = Number(sessionStorage.getItem('blindaje_packer_store'))
       const savedPin = sessionStorage.getItem('blindaje_packer_pin') || ''
@@ -1283,7 +1323,7 @@ export default function BlindajeDeliveryEmpaquePage() {
     } catch {
       setPacker(null)
     }
-  }, [storeId, logout, t])
+  }, [storeReady, storeId, logout, t])
 
   // Candado de Sesión Única por Tienda (Mismo dispositivo vía BroadcastChannel/localStorage + Entre tabletas vía Supabase Realtime)
   useEffect(() => {
@@ -1351,7 +1391,7 @@ export default function BlindajeDeliveryEmpaquePage() {
 
   // Suscripción Realtime Broadcast (sin PII) para encender alertas telefónicas de Delivery Armor en <500ms
   useEffect(() => {
-    if (!supabase) return
+    if (!supabase || !storeReady) return
     const noteChannel = supabase
       .channel(`blindaje-delivery-phone-notes-${storeId}`, { config: { broadcast: { self: false } } })
       .on('broadcast', { event: 'phone_note_updated' }, () => {
@@ -1365,7 +1405,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       if (supabase) supabase.removeChannel(noteChannel)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeId])
+  }, [storeReady, storeId])
 
   // Reloj y sensores de inactividad: cierra la sesión del PIN de la cajera tras 10 minutos sin actividad
   useEffect(() => {
@@ -1421,6 +1461,7 @@ export default function BlindajeDeliveryEmpaquePage() {
 
   // Cargar historial de órdenes ya anunciadas y auditorías confirmadas (stickyAudits) en esta fecha laboral por sucursal
   useEffect(() => {
+    if (!storeReady) return
     try {
       const raw = sessionStorage.getItem(`blindaje_kds_announced_${storeId}`)
       const parsed: string[] = raw ? JSON.parse(raw) : []
@@ -1449,7 +1490,7 @@ export default function BlindajeDeliveryEmpaquePage() {
     stickyAuditsRef.current = restoredSticky
     recentActiveOrdersRef.current = new Map()
     initializedStoreRef.current = null
-  }, [storeId])
+  }, [storeReady, storeId])
 
   const persistAnnouncedGuid = useCallback(
     (guid: string) => {
@@ -1465,10 +1506,14 @@ export default function BlindajeDeliveryEmpaquePage() {
   )
 
   const fetchOrders = useCallback(async () => {
+    if (!storeReady) return []
     const mySeq = ++fetchSeqRef.current
     setLoading(true)
     try {
-      const response = await fetch(`/api/delivery-armor/orders?storeId=${storeId}`, { cache: 'no-store' })
+      const response = await fetch(`/api/delivery-armor/orders?storeId=${storeId}`, {
+        cache: 'no-store',
+        headers: getTabletAuthHeaders()
+      })
       const data = await response.json()
       if (!response.ok || !data.ok) throw new Error(data.error || t('blindaje_delivery.error_fetch_orders'))
 
@@ -1695,10 +1740,11 @@ export default function BlindajeDeliveryEmpaquePage() {
     } finally {
       setLoading(false)
     }
-  }, [storeId, packer, persistAnnouncedGuid, persistStickyAudits, enqueueOrderAnnouncement, handleSessionReplacedError, playPhoneNoteAlertChime, t])
+  }, [storeReady, storeId, packer, getTabletAuthHeaders, persistAnnouncedGuid, persistStickyAudits, enqueueOrderAnnouncement, handleSessionReplacedError, playPhoneNoteAlertChime, t])
 
   // Monitoreo continuo del KDS (8s activo, 60s en ventana cerrada 4:15-6:59 AM LA, pausado cuando la pestaña está oculta)
   useEffect(() => {
+    if (!storeReady) return
     let cancelled = false
     let timeoutId: number | null = null
 
@@ -1731,10 +1777,11 @@ export default function BlindajeDeliveryEmpaquePage() {
       if (timeoutId !== null) window.clearTimeout(timeoutId)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [fetchOrders])
+  }, [storeReady, fetchOrders])
 
   // Reconfiguración automática 24/7 a las 6:00 AM, autolimpieza de caché cada 15 min y detector de 3 horas de inactividad
   useEffect(() => {
+    if (!storeReady) return
     const recordTabletTouch = () => {
       lastTabletInteractionRef.current = Date.now()
     }
@@ -1820,7 +1867,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       window.removeEventListener('focus', onWakeFocus)
       window.removeEventListener('online', onWakeFocus)
     }
-  }, [storeId, fetchOrders, syncVoiceSettings])
+  }, [storeReady, storeId, fetchOrders, syncVoiceSettings])
 
   // Acción "Despertar Tableta" (manual desde el header o desde el modal tras 3h de inactividad)
   const handleWakeUpTablet = useCallback(async () => {
@@ -2004,7 +2051,7 @@ export default function BlindajeDeliveryEmpaquePage() {
       try {
         const res = await fetch('/api/delivery-armor/phone-notes', {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             noteId: note.id,
             storeId,
@@ -2027,7 +2074,7 @@ export default function BlindajeDeliveryEmpaquePage() {
         setApplyingPhoneNoteId(null)
       }
     },
-    [packer, storeId, recordCashierActivity, t]
+    [packer, storeId, recordCashierActivity, getTabletAuthHeaders, t]
   )
 
   // Si la cajera abre la vista de "Pasadas" para consultar alguna orden, cerrarla automáticamente a los 45 segundos
@@ -2060,7 +2107,7 @@ export default function BlindajeDeliveryEmpaquePage() {
     try {
       const response = await fetch('/api/delivery-armor/verify-pin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ storeId, pin })
       })
       const data = await response.json()
@@ -2222,7 +2269,7 @@ export default function BlindajeDeliveryEmpaquePage() {
 
     const response = await fetch('/api/delivery-armor/audit', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         store_id: storeId,
         order_guid: targetOrder.guid,
@@ -2342,7 +2389,7 @@ export default function BlindajeDeliveryEmpaquePage() {
     try {
       const response = await fetch('/api/delivery-armor/audit', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           action: 'UNDO_PACKING',
           order_guid: targetGuid,
@@ -2387,7 +2434,7 @@ export default function BlindajeDeliveryEmpaquePage() {
     try {
       const response = await fetch('/api/delivery-armor/audit', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           action: 'REOPEN_DELIVERED',
           order_guid: targetGuid,
@@ -2456,7 +2503,7 @@ export default function BlindajeDeliveryEmpaquePage() {
     try {
       const response = await fetch('/api/delivery-armor/audit', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           order_guid: order.guid,
           store_id: storeId,
@@ -2586,6 +2633,32 @@ export default function BlindajeDeliveryEmpaquePage() {
     </>
   )
 
+  if (authLoading || (!storeReady && !missingStoreAssignment)) {
+    return (
+      <main className="fixed inset-0 z-[100] w-screen h-screen bg-slate-100 flex items-center justify-center p-6">
+        <SurpriseLoader fullScreen message={t('blindaje_delivery.loading_station')} />
+      </main>
+    )
+  }
+
+  if (missingStoreAssignment) {
+    return (
+      <main className="fixed inset-0 z-[100] w-screen h-screen bg-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-xl bg-white border border-slate-200 shadow-xl rounded-3xl p-8 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center mx-auto">
+            <Lock className="w-8 h-8" />
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 mt-4">
+            {t('blindaje_delivery.store_unassigned_title')}
+          </h1>
+          <p className="text-base text-slate-600 font-semibold mt-2">
+            {t('blindaje_delivery.store_unassigned_desc')}
+          </p>
+        </div>
+      </main>
+    )
+  }
+
   // PANTALLA DE PIN EN FULLSCREEN (AL INICIAR Y AL CERRAR/EXPIRAR SESIÓN)
   if (!packer) {
     return (
@@ -2656,24 +2729,43 @@ export default function BlindajeDeliveryEmpaquePage() {
             {t('blindaje_delivery.pin_subtitle')}
           </p>
 
-          <select
-            value={storeId}
-            onChange={event => {
-              void ensureFullscreen()
-              const nextStore = Number(event.target.value)
-              setStoreId(nextStore)
-              try {
-                localStorage.setItem('blindaje_delivery_store_id', String(nextStore))
-              } catch {}
-            }}
-            className="w-full h-16 rounded-2xl border-2 border-slate-200 px-5 text-xl sm:text-2xl font-black mt-6 bg-slate-50"
-          >
-            {STORES.map(store => (
-              <option key={store.id} value={store.id}>
-                {store.name}
-              </option>
-            ))}
-          </select>
+          {isStoreLocked ? (
+            <div
+              title={t('blindaje_delivery.store_locked_tooltip')}
+              className="w-full min-h-[4rem] rounded-2xl border-2 border-slate-200 px-5 py-3 mt-6 bg-slate-50 flex items-center justify-between gap-3 select-none"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-10 h-10 rounded-xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center flex-shrink-0">
+                  <Lock className="w-5 h-5" />
+                </span>
+                <span className="text-xl sm:text-2xl font-black text-slate-900 truncate">
+                  {STORES.find(store => store.id === storeId)?.name || storePolicy.lockedStoreName}
+                </span>
+              </div>
+              <span className="text-xs sm:text-sm font-bold text-slate-500 bg-white border border-slate-200 px-3 py-1 rounded-xl flex-shrink-0">
+                {t('blindaje_delivery.store_locked_badge')}
+              </span>
+            </div>
+          ) : (
+            <select
+              value={storeId}
+              onChange={event => {
+                void ensureFullscreen()
+                const nextStore = Number(event.target.value)
+                setStoreId(nextStore)
+                try {
+                  localStorage.setItem('blindaje_delivery_store_id', String(nextStore))
+                } catch {}
+              }}
+              className="w-full h-16 rounded-2xl border-2 border-slate-200 px-5 text-xl sm:text-2xl font-black mt-6 bg-slate-50 text-slate-900"
+            >
+              {STORES.map(store => (
+                <option key={store.id} value={store.id}>
+                  {store.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           <input
             type="password"
@@ -3095,6 +3187,27 @@ export default function BlindajeDeliveryEmpaquePage() {
                       Ticket #{value.ticket} • {t('blindaje_delivery.key_label')}: {value.platformOrderKey}
                       {value.hasDrinks ? ` • ${t('blindaje_delivery.with_drinks_badge')}` : ''}
                     </small>
+                    {(() => {
+                      const cardSummary = summarizeDeliveryOrderContents(value.items)
+                      if (cardSummary.totalUnits === 0) return null
+                      return (
+                        <div className="mt-1.5 space-y-1">
+                          {cardSummary.foodItems.length > 0 && (
+                            <p className="text-[11px] sm:text-xs font-semibold text-slate-600 leading-snug line-clamp-2">
+                              {cardSummary.foodItems.map(it => `${it.quantity}× ${it.name}`).join(' · ')}
+                            </p>
+                          )}
+                          {cardSummary.drinkItems.length > 0 && (
+                            <div className="px-2.5 py-1 rounded-xl bg-sky-50 border border-sky-300 text-sky-950 text-[11px] sm:text-xs font-black flex items-start gap-1.5 leading-snug">
+                              <CupSoda className="w-3.5 h-3.5 text-sky-600 flex-shrink-0 mt-0.5" />
+                              <span className="line-clamp-2">
+                                {cardSummary.drinkItems.map(it => `${it.quantity}× ${it.name}`).join(' · ')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
                     {value.isScheduledFuture && value.audit?.status !== 'ready' && value.audit?.status !== 'released' && (
                       <div className="mt-2 px-3 py-1.5 rounded-xl bg-purple-600 text-white text-xs sm:text-sm font-black flex items-center gap-1.5">
                         <Calendar className="w-4 h-4 flex-shrink-0" />
@@ -3359,7 +3472,7 @@ export default function BlindajeDeliveryEmpaquePage() {
                   </section>
                 )}
 
-                {/* 2. CABEZAL CON NOMBRE + APELLIDO/INICIAL, ESTATUS POR COLOR Y TIEMPO KDS (SIN CONTENIDO DEL TICKET) */}
+                {/* 2. CABEZAL CON NOMBRE + APELLIDO/INICIAL, ESTATUS POR COLOR, TIEMPO KDS Y RESUMEN RÁPIDO COMPACTO */}
                 <section className="bg-white border rounded-3xl p-6 sm:p-7 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-3">
@@ -3467,11 +3580,74 @@ export default function BlindajeDeliveryEmpaquePage() {
                     </div>
                   )}
 
-                  {order.hasDrinks && (
-                    <div className="mt-4 inline-block px-4 py-2 rounded-xl bg-slate-100 border-2 border-slate-300 text-slate-900 text-base font-black">
-                      {t('blindaje_delivery.with_drinks_badge')}
-                    </div>
-                  )}
+                  {(() => {
+                    const detailSummary = summarizeDeliveryOrderContents(order.items)
+                    if (detailSummary.totalUnits === 0) {
+                      return order.hasDrinks ? (
+                        <div className="mt-4 inline-block px-4 py-2 rounded-xl bg-slate-100 border-2 border-slate-300 text-slate-900 text-base font-black">
+                          {t('blindaje_delivery.with_drinks_badge')}
+                        </div>
+                      ) : null
+                    }
+                    return (
+                      <div className="mt-4 rounded-2xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-500">
+                            <Utensils className="w-3.5 h-3.5 text-slate-400" />
+                            <span>{t('blindaje_delivery.quick_summary_title')}</span>
+                            <span className="text-slate-300">•</span>
+                            <span className="text-slate-600">
+                              {t('blindaje_delivery.quick_summary_items_count', {
+                                count: detailSummary.totalUnits
+                              })}
+                            </span>
+                          </span>
+                          {detailSummary.totalDrinkUnits > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 text-[11px] font-black">
+                              <CupSoda className="w-3.5 h-3.5 text-sky-700" />
+                              <span>
+                                {t('blindaje_delivery.quick_summary_drinks_label')}: {detailSummary.totalDrinkUnits}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+
+                        {detailSummary.foodItems.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {detailSummary.foodItems.map(it => (
+                              <span
+                                key={it.key}
+                                className="inline-flex items-baseline gap-1 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-800"
+                              >
+                                <strong className="font-black text-red-600">{it.quantity}×</strong>
+                                <span>{it.name}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {detailSummary.drinkItems.length > 0 && (
+                          <div className="rounded-xl bg-sky-50 border border-sky-300 px-3 py-2 flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-black uppercase tracking-wider text-sky-800 mr-1">
+                              <CupSoda className="w-3.5 h-3.5 text-sky-700" />
+                              <span>
+                                {t('blindaje_delivery.quick_summary_drinks_label')} ({detailSummary.totalDrinkUnits}):
+                              </span>
+                            </span>
+                            {detailSummary.drinkItems.map(it => (
+                              <span
+                                key={it.key}
+                                className="inline-flex items-baseline gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-sky-300 text-xs font-black text-sky-950"
+                              >
+                                <strong className="text-sky-700">{it.quantity}×</strong>
+                                <span>{it.name}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })()}
 
                   {(() => {
                     const orderBulkPolicy = evaluateBulkPrepTimePolicy(

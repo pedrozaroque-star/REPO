@@ -5,15 +5,20 @@
  * @businessRules
  *   - Prohíbe columnas generadas en payloads de mutación.
  *   - Valida que el colaborador tenga un registro de RONOS válido.
+ *   - Bloqueo por sesión: `POST`, `PUT` y `PATCH` exigen `authorizeDeliveryArmorStoreRequest` para garantizar que un manager/asistente solo pueda mutar órdenes de su sucursal asignada.
  *   - POST: Guarda progreso de empaque y fotos.
  *   - PUT: Registra la entrega final al chofer con PIN de RONOS del colaborador.
  *
  * @dataFlow
- *   Client Tablet -> POST / PUT -> saveAuditProgress() / confirmHandoffToDriver() -> delivery_packing_audits -> Response JSON.
+ *   Client Tablet -> POST / PUT / PATCH -> authorizeDeliveryArmorStoreRequest() -> saveAuditProgress() / confirmHandoffToDriver() -> delivery_packing_audits -> Response JSON.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { saveAuditProgress, confirmHandoffToDriver, reopenDeliveredAudit, undoPackingAudit } from '@/lib/delivery-armor'
+import { authorizeDeliveryArmorStoreRequest } from '@/lib/delivery-armor-auth'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 /**
  * Clasifica errores esperados de negocio/validación en 400/401/409 para que nunca se reporten como HTTP 500 en Vercel.
@@ -108,6 +113,11 @@ export async function POST(req: NextRequest) {
       }, { status: 400 })
     }
 
+    const scopeAuth = await authorizeDeliveryArmorStoreRequest(req, targetStoreId)
+    if (!scopeAuth.ok) {
+      return scopeAuth.response
+    }
+
     const rawExpectedBags = expectedBagCount ?? expected_bag_count
     const rawConfirmedBags = confirmedBagCount ?? confirmed_bag_count
     const rawCateringBoxes = cateringBoxCount ?? catering_box_count
@@ -196,6 +206,11 @@ export async function PUT(req: NextRequest) {
       }, { status: 400 })
     }
 
+    const scopeAuth = await authorizeDeliveryArmorStoreRequest(req, targetStoreId)
+    if (!scopeAuth.ok) {
+      return scopeAuth.response
+    }
+
     const targetMethod = verificationMethod || verification_method
     if (!['DOORDASH_QR', 'PLATFORM_ORDER_ID', 'APP_ORDER_SCREEN'].includes(targetMethod)) {
       return NextResponse.json({ ok: false, error: 'Método de verificación del chofer inválido.' }, { status: 400 })
@@ -244,6 +259,11 @@ export async function PATCH(req: NextRequest) {
         ok: false,
         error: 'Faltan campos obligatorios para actualizar la orden (orderGuid, storeId, PIN).'
       }, { status: 400 })
+    }
+
+    const scopeAuth = await authorizeDeliveryArmorStoreRequest(req, targetStoreId)
+    if (!scopeAuth.ok) {
+      return scopeAuth.response
     }
 
     if (action === 'UNDO_PACKING') {

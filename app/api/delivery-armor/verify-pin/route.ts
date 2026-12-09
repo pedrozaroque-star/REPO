@@ -13,12 +13,13 @@
  *
  * @notes
  *   - Blindaje de Seguridad (2026-11-21): rate limit de intentos fallidos, cooldown de 60s ante misses en vivo de RONOS y autorización obligatoria en `DELETE`.
+ *   - 2026-12-09: Validación obligatoria de alcance de sucursal por sesión (`authorizeDeliveryArmorStoreRequest`) en `POST`, `PUT` y `DELETE` para bloquear la tableta a la tienda del manager.
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { authorizeStoreScope, getServerUser, verifyStaffAuth } from '@/lib/auth-server'
+import { authorizeDeliveryArmorStoreRequest } from '@/lib/delivery-armor-auth'
 import {
   verifyRonosPin,
   getRonosCompanyId,
@@ -27,6 +28,9 @@ import {
   touchActiveStorePinSession,
   clearActiveStorePinSession
 } from '@/lib/delivery-armor'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 const MAX_PIN_BUCKETS = 2000
 const FAILED_PIN_LIMIT = 8
@@ -149,6 +153,11 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    const scopeAuth = await authorizeDeliveryArmorStoreRequest(req, numericStoreId)
+    if (!scopeAuth.ok) {
+      return scopeAuth.response
+    }
+
     const ip = extractTrustedIp(req.headers)
     const rateKey = `${ip}:${numericStoreId}`
     const rl = getFailedPinStatus(rateKey)
@@ -244,6 +253,11 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ ok: false, valid: false }, { status: 400 })
     }
 
+    const scopeAuth = await authorizeDeliveryArmorStoreRequest(req, storeId)
+    if (!scopeAuth.ok) {
+      return NextResponse.json({ ok: false, valid: false, error: scopeAuth.error }, { status: scopeAuth.status })
+    }
+
     const check = await touchActiveStorePinSession(storeId, sessionToken)
     if (!check.valid) {
       return NextResponse.json(
@@ -277,26 +291,13 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'storeId inválido.' }, { status: 400 })
     }
 
-    const staffAuth = await verifyStaffAuth(req, { allowCron: false })
-    if (staffAuth.authorized && staffAuth.user) {
-      const serverUser = (await getServerUser(req)) || {
-        id: staffAuth.user.id,
-        email: staffAuth.user.email,
-        name: staffAuth.user.user_metadata?.full_name || staffAuth.user.email,
-        role: staffAuth.user.role,
-        store_id: staffAuth.user.user_metadata?.store_id,
-        store_ids: staffAuth.user.user_metadata?.store_ids,
-        store_scope: staffAuth.user.user_metadata?.store_scope,
-      }
-      const scopeCheck = await authorizeStoreScope(serverUser, storeId, supabaseAdmin, { action: 'view' })
-      if (!scopeCheck.authorized) {
-        return NextResponse.json(
-          { ok: false, error: scopeCheck.error || 'No autorizado para esta sucursal.' },
-          { status: scopeCheck.status || 403 }
-        )
-      }
+    const scopeAuth = await authorizeDeliveryArmorStoreRequest(req, storeId)
+    if (scopeAuth.ok) {
       await clearActiveStorePinSession(storeId, sessionToken || undefined)
       return NextResponse.json({ ok: true })
+    }
+    if (scopeAuth.status === 403) {
+      return scopeAuth.response
     }
 
     if (!sessionToken) {

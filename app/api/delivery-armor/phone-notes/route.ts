@@ -322,6 +322,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'Parámetro storeId inválido.' }, { status: 400 })
     }
 
+    const sessionAuth = await resolveAuthenticatedTabletSession(req, storeId)
+    if (!sessionAuth.ok) {
+      return NextResponse.json({ ok: false, error: sessionAuth.error }, { status: sessionAuth.status })
+    }
+
     let allowSimulator = false
     if (pinParam) {
       if (!/^\d{4}$/.test(pinParam)) {
@@ -332,10 +337,6 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ ok: false, error: pinCheck.error || 'PIN de RONOS no autorizado.' }, { status: 403 })
       }
     } else {
-      const sessionAuth = await resolveAuthenticatedTabletSession(req, storeId)
-      if (!sessionAuth.ok) {
-        return NextResponse.json({ ok: false, error: sessionAuth.error }, { status: sessionAuth.status })
-      }
       allowSimulator = requestedSimulator && sessionAuth.access.all === true
     }
 
@@ -505,6 +506,11 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'Faltan noteId y storeId válidos.' }, { status: 400 })
     }
 
+    const sessionAuth = await resolveAuthenticatedTabletSession(req, storeId)
+    if (!sessionAuth.ok) {
+      return NextResponse.json({ ok: false, error: sessionAuth.error }, { status: sessionAuth.status })
+    }
+
     let resolvedActorPin: string | null = null
     let resolvedActorSourceLabel = 'Delivery Armor'
 
@@ -522,10 +528,6 @@ export async function PATCH(req: NextRequest) {
       resolvedActorPin = pin
       resolvedActorSourceLabel = 'Delivery Armor'
     } else {
-      const sessionAuth = await resolveAuthenticatedTabletSession(req, storeId)
-      if (!sessionAuth.ok) {
-        return NextResponse.json({ ok: false, error: sessionAuth.error }, { status: sessionAuth.status })
-      }
       // Identidad 100% autoritativa del servidor (nunca confiar en body.actorName en modo sesión)
       actorName = sessionAuth.actorName
       resolvedActorPin = null

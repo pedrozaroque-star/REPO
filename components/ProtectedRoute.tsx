@@ -75,7 +75,11 @@ export default function ProtectedRoute({ children, allowedRoles, allowEmployee =
       pathname === '/order-ready-board' ||
       pathname?.startsWith('/order-ready-board/') ||
       pathname === '/actividades' ||
-      pathname?.startsWith('/actividades/')
+      pathname?.startsWith('/actividades/') ||
+      pathname === '/admin/blindaje-delivery/empaque' ||
+      pathname?.startsWith('/admin/blindaje-delivery/empaque/') ||
+      pathname === '/tablet/blindaje-delivery' ||
+      pathname?.startsWith('/tablet/blindaje-delivery/')
     )
 
     const handleStorageLogout = (event: StorageEvent) => {
@@ -122,7 +126,11 @@ export default function ProtectedRoute({ children, allowedRoles, allowEmployee =
         pathname === '/order-ready-board' ||
         pathname?.startsWith('/order-ready-board/') ||
         pathname === '/actividades' ||
-        pathname?.startsWith('/actividades/')
+        pathname?.startsWith('/actividades/') ||
+        pathname === '/admin/blindaje-delivery/empaque' ||
+        pathname?.startsWith('/admin/blindaje-delivery/empaque/') ||
+        pathname === '/tablet/blindaje-delivery' ||
+        pathname?.startsWith('/tablet/blindaje-delivery/')
       )
 
       let token = localStorage.getItem('teg_token')
@@ -282,7 +290,11 @@ export function useAuth() {
           curPath === '/order-ready-board' ||
           curPath.startsWith('/order-ready-board/') ||
           curPath === '/actividades' ||
-          curPath.startsWith('/actividades/')
+          curPath.startsWith('/actividades/') ||
+          curPath === '/admin/blindaje-delivery/empaque' ||
+          curPath.startsWith('/admin/blindaje-delivery/empaque/') ||
+          curPath === '/tablet/blindaje-delivery' ||
+          curPath.startsWith('/tablet/blindaje-delivery/')
         if (is24x7Surface) {
           const parsedCur = userStr ? (JSON.parse(userStr) as AuthUser) : null
           if (token && parsedCur && parsedCur.user_type !== 'employee' && parsedCur.role?.toLowerCase() !== 'employee') {

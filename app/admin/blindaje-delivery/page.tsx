@@ -6,6 +6,7 @@
  * - Identificación de Personal: Rastreabilidad estricta mediante el PIN de RONOS del empacador y del colaborador que entrega al chofer.
  * - Estatus Automático (+2h): Si una orden cumple 2 horas o más desde su apertura sin ser recogida por ningún chofer, cambia automáticamente a UNCLAIMED_2H.
  * - Sin Evidencia Fotográfica: Se eliminaron completamente los botones de Expediente y captura de fotografías operativas.
+ * - Bloqueo de Sucursal por Sesión: Para `manager` y `asistente`, el selector de sucursal queda bloqueado exclusivamente a la tienda asignada en su sesión (`useAuth().user.store_id`); solo `admin`, `supervisor` y `accounting` pueden alternar entre las 15 sucursales.
  * @dataFlow Supabase `delivery_packing_audits` & `stores` -> API `/api/delivery-armor/disputes` -> BovedaDisputas UI
  * @notes Habilitado para las 15 sucursales de Tacos Gavilan ordenadas alfabéticamente y sin número `#`. Estilo adaptado al diseño claro oficial de Tacos Gavilan con soporte de modo oscuro.
  */
@@ -16,6 +17,13 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import Link from 'next/link'
 import { useLanguage } from '@/lib/i18n'
 import { formatStoreDisplayName } from '@/lib/store-display'
+import { useAuth } from '@/components/ProtectedRoute'
+import { getEffectiveTabletStaffToken } from '@/lib/tablet-cache-cleaner'
+import {
+  DELIVERY_ARMOR_STORES,
+  resolveDeliveryArmorClientStorePolicy
+} from '@/lib/delivery-armor-store-scope'
+import DeliveryArmorComplianceReport from '@/components/delivery-armor/DeliveryArmorComplianceReport'
 import SurpriseLoader from '@/components/SurpriseLoader'
 import {
   ShieldCheck,
@@ -30,7 +38,10 @@ import {
   ArrowUpRight,
   Calendar,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Lock,
+  BarChart3,
+  ClipboardList
 } from 'lucide-react'
 
 function getBusinessDateYmdClient(dateInput: Date | string | number = new Date()): string {
@@ -114,25 +125,18 @@ interface DeliveryAuditRow {
 
 export default function BovedaDisputasBlindajeDeliveryPage() {
   const { t } = useLanguage()
+  const { user, loading: authLoading } = useAuth()
+
+  const storePolicy = useMemo(
+    () => resolveDeliveryArmorClientStorePolicy(user, { fallbackStoreId: 0 }),
+    [user]
+  )
+  const isStoreLocked = !storePolicy.canSelectStore
 
   const pilotStores = useMemo(
     () => [
       { id: 0, name: t('blindaje_delivery.all_stores') },
-      { id: 4, name: 'Azusa' },
-      { id: 13, name: 'Bell' },
-      { id: 16, name: 'Downey' },
-      { id: 8, name: 'Hollywood' },
-      { id: 11, name: 'Huntington Park' },
-      { id: 5, name: 'LA Broadway' },
-      { id: 6, name: 'LA Central' },
-      { id: 10, name: 'La Puente' },
-      { id: 14, name: 'Lynwood' },
-      { id: 12, name: 'Norwalk' },
-      { id: 1, name: 'Rialto' },
-      { id: 9, name: 'Santa Ana' },
-      { id: 7, name: 'Slauson' },
-      { id: 15, name: 'South Gate' },
-      { id: 3, name: 'West Covina' }
+      ...DELIVERY_ARMOR_STORES.map(s => ({ id: s.id, name: s.name }))
     ],
     [t]
   )
@@ -141,29 +145,40 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
   const yesterdayYmd = useMemo(() => shiftYmd(todayYmd, -1), [todayYmd])
   const last7StartYmd = useMemo(() => shiftYmd(todayYmd, -6), [todayYmd])
 
+  // Pestaña activa ('history' = Historial de Custodia, 'report' = Reporte de Adopción y Flujo)
+  const [activeTab, setActiveTab] = useState<'history' | 'report'>('history')
+  const [reportRefreshTick, setReportRefreshTick] = useState<number>(0)
+  const [reportLoading, setReportLoading] = useState<boolean>(false)
+
   // Filtros
   const [selectedStoreId, setSelectedStoreId] = useState<number>(0)
+  const [storePolicyReady, setStorePolicyReady] = useState<boolean>(false)
   const [selectedPlatform, setSelectedPlatform] = useState<string>('ALL')
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL')
   const [searchQuery, setSearchQuery] = useState<string>('')
-  const [datePreset, setDatePreset] = useState<'TODAY' | 'YESTERDAY' | 'LAST_7' | 'ALL' | 'CUSTOM'>('TODAY')
+  const [datePreset, setDatePreset] = useState<'TODAY' | 'YESTERDAY' | 'LAST_7' | 'LAST_14' | 'LAST_30' | 'ALL' | 'CUSTOM'>('TODAY')
   const [startDate, setStartDate] = useState<string>(() => getBusinessDateYmdClient())
   const [endDate, setEndDate] = useState<string>(() => getBusinessDateYmdClient())
 
   const applyPreset = useCallback(
-    (preset: 'TODAY' | 'YESTERDAY' | 'LAST_7' | 'ALL') => {
+    (preset: 'TODAY' | 'YESTERDAY' | 'LAST_7' | 'LAST_14' | 'LAST_30' | 'ALL') => {
       setDatePreset(preset)
+      const currentToday = getBusinessDateYmdClient()
       if (preset === 'TODAY') {
-        const currentToday = getBusinessDateYmdClient()
         setStartDate(currentToday)
         setEndDate(currentToday)
       } else if (preset === 'YESTERDAY') {
-        const currentYesterday = shiftYmd(getBusinessDateYmdClient(), -1)
+        const currentYesterday = shiftYmd(currentToday, -1)
         setStartDate(currentYesterday)
         setEndDate(currentYesterday)
       } else if (preset === 'LAST_7') {
-        const currentToday = getBusinessDateYmdClient()
         setStartDate(shiftYmd(currentToday, -6))
+        setEndDate(currentToday)
+      } else if (preset === 'LAST_14') {
+        setStartDate(shiftYmd(currentToday, -13))
+        setEndDate(currentToday)
+      } else if (preset === 'LAST_30') {
+        setStartDate(shiftYmd(currentToday, -29))
         setEndDate(currentToday)
       } else {
         setStartDate('')
@@ -171,6 +186,16 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
       }
     },
     []
+  )
+
+  const handleTabChange = useCallback(
+    (nextTab: 'history' | 'report') => {
+      setActiveTab(nextTab)
+      if (nextTab === 'report' && (datePreset === 'TODAY' || datePreset === 'ALL' || !startDate || !endDate)) {
+        applyPreset('LAST_7')
+      }
+    },
+    [applyPreset, datePreset, startDate, endDate]
   )
 
   const handleStepDay = useCallback(
@@ -197,20 +222,46 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
 
+  // Resolver política de sucursal según sesión antes de consultar auditorías
+  useEffect(() => {
+    if (authLoading) return
+    if (!storePolicy.canSelectStore) {
+      if (storePolicy.lockedStoreId !== null) {
+        setSelectedStoreId(storePolicy.lockedStoreId)
+      } else {
+        setSelectedStoreId(0)
+      }
+    }
+    setStorePolicyReady(true)
+  }, [authLoading, storePolicy])
+
   // Cargar auditorías desde la API (empujando rango de fechas al backend para evitar bajar 5,000 filas históricas)
   const fetchAudits = useCallback(async () => {
+    if (authLoading || !storePolicyReady) return
+    if (storePolicy.missingStoreAssignment) {
+      setAudits([])
+      setError(t('blindaje_delivery.store_unassigned_desc'))
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError(null)
     try {
+      const effectiveStore = !storePolicy.canSelectStore
+        ? storePolicy.lockedStoreId || 0
+        : selectedStoreId
       const url = new URL('/api/delivery-armor/disputes', window.location.origin)
-      if (selectedStoreId > 0) {
-        url.searchParams.set('storeId', String(selectedStoreId))
+      if (effectiveStore > 0) {
+        url.searchParams.set('storeId', String(effectiveStore))
       }
       if (datePreset !== 'ALL') {
         if (startDate) url.searchParams.set('startDate', startDate)
         if (endDate) url.searchParams.set('endDate', endDate)
       }
-      const res = await fetch(url.toString())
+      const staffToken = getEffectiveTabletStaffToken()
+      const res = await fetch(url.toString(), {
+        headers: staffToken ? { Authorization: `Bearer ${staffToken}` } : undefined
+      })
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}))
         throw new Error(errJson.error || t('blindaje_delivery.error_loading_audits'))
@@ -270,11 +321,12 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
     } finally {
       setLoading(false)
     }
-  }, [selectedStoreId, datePreset, startDate, endDate, t])
+  }, [authLoading, storePolicyReady, storePolicy, selectedStoreId, datePreset, startDate, endDate, t])
 
   useEffect(() => {
-    fetchAudits()
-  }, [fetchAudits])
+    if (activeTab !== 'history') return
+    void fetchAudits()
+  }, [activeTab, fetchAudits])
 
   // Filtrado reactivo en memoria
   const filteredAudits = useMemo(() => {
@@ -373,7 +425,9 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
           <div className="flex items-center gap-3">
             <Link
               href={
-                selectedStoreId > 0
+                isStoreLocked && storePolicy.lockedStoreId
+                  ? `/admin/blindaje-delivery/empaque?storeId=${storePolicy.lockedStoreId}`
+                  : selectedStoreId > 0
                   ? `/admin/blindaje-delivery/empaque?storeId=${selectedStoreId}`
                   : '/admin/blindaje-delivery/empaque'
               }
@@ -385,12 +439,22 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
             </Link>
 
             <button
-              onClick={fetchAudits}
-              disabled={loading}
+              onClick={() => {
+                if (activeTab === 'report') {
+                  setReportRefreshTick(prev => prev + 1)
+                } else {
+                  void fetchAudits()
+                }
+              }}
+              disabled={activeTab === 'report' ? reportLoading : loading}
               className="p-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-all shadow-sm disabled:opacity-50"
               title={t('blindaje_delivery.refresh_tooltip')}
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-red-600' : ''}`} />
+              <RefreshCw
+                className={`w-4 h-4 ${
+                  (activeTab === 'report' ? reportLoading : loading) ? 'animate-spin text-red-600' : ''
+                }`}
+              />
             </button>
           </div>
         </div>
@@ -410,13 +474,44 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
       </div>
 
       <main className="max-w-7xl mx-auto w-full px-4 md:px-6 py-6 space-y-6">
-        {error && (
+        {/* SELECTOR DE VISTA: HISTORIAL DE CUSTODIA vs REPORTE DE ADOPCIÓN Y FLUJO */}
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <div className="inline-flex p-1 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+            <button
+              type="button"
+              onClick={() => handleTabChange('history')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'history'
+                  ? 'bg-red-600 text-white shadow-sm shadow-red-500/20'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>{t('blindaje_delivery.tab_custody_history')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('report')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'report'
+                  ? 'bg-red-600 text-white shadow-sm shadow-red-500/20'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              <span>{t('blindaje_delivery.tab_compliance_report')}</span>
+            </button>
+          </div>
+        </div>
+
+        {error && activeTab === 'history' && (
           <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
             {error}
           </div>
         )}
 
-        {/* 3. TARJETAS DE MÉTRICAS (KPIS) */}
+        {/* 3. TARJETAS DE MÉTRICAS (KPIS DE CUSTODIA) */}
+        {activeTab === 'history' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* Total Órdenes Blindadas */}
           <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4 border-l-4 border-l-slate-700">
@@ -476,19 +571,28 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
             </div>
           </div>
         </div>
+        )}
 
         {/* 4. BARRA DE FILTROS, SELECTOR DE FECHAS & BÚSQUEDA */}
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3 print:hidden">
           {/* Fila 1: Selector de Fechas (Presets + Calendario Desde/Hasta + Flechas) */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
-                [
-                  { id: 'TODAY', label: t('blindaje_delivery.date_today') },
-                  { id: 'YESTERDAY', label: t('blindaje_delivery.date_yesterday') },
-                  { id: 'LAST_7', label: t('blindaje_delivery.date_last_7_days') },
-                  { id: 'ALL', label: t('blindaje_delivery.date_all') }
-                ] as const
+                activeTab === 'report'
+                  ? ([
+                      { id: 'TODAY', label: t('blindaje_delivery.date_today') },
+                      { id: 'YESTERDAY', label: t('blindaje_delivery.date_yesterday') },
+                      { id: 'LAST_7', label: t('blindaje_delivery.date_last_7_days') },
+                      { id: 'LAST_14', label: t('blindaje_delivery.date_last_14_days') },
+                      { id: 'LAST_30', label: t('blindaje_delivery.date_last_30_days') }
+                    ] as const)
+                  : ([
+                      { id: 'TODAY', label: t('blindaje_delivery.date_today') },
+                      { id: 'YESTERDAY', label: t('blindaje_delivery.date_yesterday') },
+                      { id: 'LAST_7', label: t('blindaje_delivery.date_last_7_days') },
+                      { id: 'ALL', label: t('blindaje_delivery.date_all') }
+                    ] as const)
               ).map(preset => {
                 const active = datePreset === preset.id
                 return (
@@ -570,22 +674,34 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
           {/* Fila 2: Sucursal, Plataforma, Estado y Búsqueda */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">
-              {/* Selector de Sucursal */}
-              <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                <StoreIcon className="w-4 h-4 text-slate-400" />
-                <select
-                  value={selectedStoreId}
-                  onChange={e => setSelectedStoreId(parseInt(e.target.value, 10))}
-                  className="bg-transparent text-slate-800 dark:text-slate-200 font-semibold focus:outline-none cursor-pointer"
+              {/* Selector de Sucursal (bloqueado a la sesión del manager/asistente; editable solo para Admin/Supervisor) */}
+              {isStoreLocked ? (
+                <div
+                  title={t('blindaje_delivery.store_locked_tooltip')}
+                  className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 select-none"
                 >
-                  {pilotStores.map(s => (
-                    <option key={s.id} value={s.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <Lock className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                  <span>{storePolicy.lockedStoreName || t('blindaje_delivery.store_fallback')}</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <StoreIcon className="w-4 h-4 text-slate-400" />
+                  <select
+                    value={selectedStoreId}
+                    onChange={e => setSelectedStoreId(parseInt(e.target.value, 10))}
+                    className="bg-transparent text-slate-800 dark:text-slate-200 font-semibold focus:outline-none cursor-pointer"
+                  >
+                    {pilotStores.map(s => (
+                      <option key={s.id} value={s.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
+              {activeTab === 'history' && (
+              <>
               {/* Selector de Plataforma */}
               <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200">
                 <Filter className="w-4 h-4 text-slate-400" />
@@ -626,9 +742,12 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
                   </option>
                 </select>
               </div>
+              </>
+              )}
             </div>
 
             {/* Campo de Búsqueda */}
+            {activeTab === 'history' && (
             <div className="relative w-full sm:w-72">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -639,10 +758,22 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
                 className="w-full pl-9 pr-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-red-500 focus:bg-white dark:focus:bg-slate-900 transition-colors"
               />
             </div>
+            )}
           </div>
         </div>
 
-        {/* 5. TABLA DE REGISTROS DE CUSTODIA (SIN EVIDENCIAS NI BOTÓN EXPEDIENTE) */}
+        {/* 5. CONTENIDO SEGÚN PESTAÑA: REPORTE DE ADOPCIÓN Y FLUJO vs TABLA DE CUSTODIA */}
+        {activeTab === 'report' ? (
+          <DeliveryArmorComplianceReport
+            startDate={startDate || todayYmd}
+            endDate={endDate || todayYmd}
+            selectedStoreId={isStoreLocked && storePolicy.lockedStoreId ? storePolicy.lockedStoreId : selectedStoreId}
+            storePolicyReady={storePolicyReady}
+            missingStoreAssignment={storePolicy.missingStoreAssignment}
+            refreshTick={reportRefreshTick}
+            onLoadingChange={setReportLoading}
+          />
+        ) : (
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -798,6 +929,7 @@ export default function BovedaDisputasBlindajeDeliveryPage() {
             </table>
           </div>
         </div>
+        )}
       </main>
     </div>
   )

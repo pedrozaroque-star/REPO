@@ -182,8 +182,6 @@ export default function ClientLayout({
         '/feedback-publico', 
         '/mantenimiento/registro',
         '/tv', 
-        '/admin/blindaje-delivery/empaque',
-        '/tablet',
         '/training/portal'
     ]
 
@@ -194,6 +192,8 @@ export default function ClientLayout({
         '/inventory/orders/print-sheet',
         '/admin/compras/viele/print-sheet',
         '/gavilan-pos',
+        '/admin/blindaje-delivery/empaque',
+        '/tablet/blindaje-delivery',
     ]
 
     // Dedicated fullscreen / TV mode for order-ready-board (REQUIRES staff login via ProtectedRoute, renders chromeless)
@@ -263,7 +263,6 @@ export default function ClientLayout({
     const isPublicPage =
         publicRoutes.some(r => pathname === r || pathname.startsWith(r + '/')) ||
         pathname.startsWith('/mantenimiento/registro') ||
-        pathname.startsWith('/tablet') ||
         pathname.startsWith('/t/') ||
         pathname.startsWith('/auth/')
 
