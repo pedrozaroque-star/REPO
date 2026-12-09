@@ -1,16 +1,16 @@
 /**
  * @module app/api/mobile/analytics/route
  * @description Endpoint gerencial autenticado (`admin` / `supervisor`) de analíticas de Tacos Gavilan
- * App Clientes (`/app`). Reemplaza cualquier suposición o mock por métricas 100% reales combinando:
+ * App Clientes (`/app`). Reporta métricas 100% reales y estrictamente atribuibles a la App combinando:
  *   1. Telemetría propia en `public.activity_logs` (`entity_type = 'tacosgavilan_app'`).
  *   2. Usuarios registrados reales (`public.app_users`), dispositivos push (`public.app_devices`)
  *      y favoritos guardados (`public.app_favorite_orders`).
- *   3. Cruce de ventas digitales reales por sucursal desde `public.sales_daily_cache` (DoorDash) y
- *      `public.activity_logs` (`tacosgavilan_storefront_cache` para `order.online` / Toast Directo).
- *   4. Integración preparada para el snapshot en vivo de Google Play Console & Android Vitals
- *      (`lib/google-play-metrics.ts`).
+ *   3. Integración en vivo con Google Play Console & Android Vitals (`lib/google-play-metrics.ts`).
  *
  * @businessRules
+ * - **Aislamiento Estricto App vs Sitio Web**: Jamás mezcla ventas globales de sucursal (`sales_daily_cache`
+ *   de DoorDash ni `tacosgavilan_storefront_cache` de `tacosgavilan.com`), las cuales pertenecen a
+ *   `/nueva-web` y Reportes de Ventas; cada número aquí es actividad 100% generada dentro de la App.
  * - **Autenticación Fail-Closed**: Requiere `verifyStaffAuth` con `allowedRoles: ['admin', 'supervisor']`
  *   y `allowCron: false` (mismo estándar de seguridad que `app/api/web-preview/[[...slug]]/route.ts`).
  * - **Día Laboral Oficial**: `06:00 AM` a `05:59 AM` del día siguiente en `America/Los_Angeles`.
@@ -44,12 +44,10 @@ import { getGooglePlayMetrics } from '@/lib/google-play-metrics'
 import { supabaseAdmin } from '@/lib/supabase'
 import {
   APP_ANALYTICS_MAX_DAYS,
-  APP_STOREFRONT_CACHE_ENTITY_TYPE,
   APP_TELEMETRY_ENTITY_TYPE,
   APP_TELEMETRY_EVENT_SET,
   APP_TELEMETRY_PLATFORMS,
   OFFICIAL_APP_STORE_BY_ID,
-  OFFICIAL_APP_STORE_ID_BY_UUID,
   OFFICIAL_APP_STORES,
   VALID_APP_STORE_IDS,
   enumerateBusinessDates,
@@ -61,7 +59,6 @@ import {
   maskPhoneNumber,
   normalizeScreenName,
   resolveAnalyticsDateRange,
-  roundUsd,
   safePercent,
   shiftBusinessDate,
   type AppAnalyticsPeriod,
@@ -123,19 +120,6 @@ interface RawActivityLogRow {
   entity_id: number | null
   new_values: Record<string, unknown> | null
   created_at: string
-}
-
-interface RawStorefrontCacheRow {
-  id: number
-  new_values: Record<string, unknown> | null
-  created_at: string
-}
-
-interface RawSalesDailyRow {
-  id: string
-  business_date: string
-  store_id: string
-  doordash_sales: number | string | null
 }
 
 interface RawAppUserTimestampRow {
@@ -206,65 +190,6 @@ async function fetchAppTelemetryLogs(
   }
 
   return { rows: collected, truncated }
-}
-
-const SALES_PAGE_SIZE = 1000
-const SALES_MAX_PAGES = 3
-
-async function fetchDoorDashSalesCache(
-  startDate: string,
-  endDate: string
-): Promise<RawSalesDailyRow[]> {
-  const collected: RawSalesDailyRow[] = []
-  let lastId: string | null = null
-
-  for (let page = 0; page < SALES_MAX_PAGES; page++) {
-    let query = supabaseAdmin
-      .from('sales_daily_cache')
-      .select('id, business_date, store_id, doordash_sales')
-      .gte('business_date', startDate)
-      .lte('business_date', endDate)
-      .order('id', { ascending: true })
-      .limit(SALES_PAGE_SIZE)
-
-    if (lastId) {
-      query = query.gt('id', lastId)
-    }
-
-    const { data, error } = await query
-    if (error) {
-      throw new Error(`sales_daily_cache read failed: ${error.message}`)
-    }
-
-    const batch = (data ?? []) as RawSalesDailyRow[]
-    if (batch.length === 0) break
-    collected.push(...batch)
-    lastId = batch[batch.length - 1].id
-
-    if (batch.length < SALES_PAGE_SIZE) break
-  }
-
-  return collected
-}
-
-async function fetchStorefrontSalesCache(
-  startDate: string,
-  endDate: string
-): Promise<RawStorefrontCacheRow[]> {
-  const { data, error } = await supabaseAdmin
-    .from('activity_logs')
-    .select('id, new_values, created_at')
-    .eq('entity_type', APP_STOREFRONT_CACHE_ENTITY_TYPE)
-    .gte('new_values->>business_date', startDate)
-    .lte('new_values->>business_date', endDate)
-    .order('id', { ascending: false })
-    .limit(120)
-
-  if (error) {
-    throw new Error(`storefront cache read failed: ${error.message}`)
-  }
-
-  return (data ?? []) as RawStorefrontCacheRow[]
 }
 
 const USERS_RANGE_PAGE_SIZE = 1000
@@ -396,13 +321,8 @@ async function computeMobileAnalytics(params: {
   const queryEndIso = `${shiftBusinessDate(endDate, 2)}T23:59:59.999Z`
 
   // Concurrencia acotada <= 3 consultas por lote (protección ci_small 2 GB RAM)
-  const [telemetryResult, salesDailyRows] = await Promise.all([
+  const [telemetryResult, usersInWindowRows, recentUserRows] = await Promise.all([
     fetchAppTelemetryLogs(queryStartIso, queryEndIso),
-    fetchDoorDashSalesCache(startDate, endDate),
-  ])
-
-  const [storefrontCacheRows, usersInWindowRows, recentUserRows] = await Promise.all([
-    fetchStorefrontSalesCache(startDate, endDate),
     fetchAppUsersInRange(queryStartIso, queryEndIso),
     fetchRecentAppUsers(),
   ])
@@ -431,6 +351,7 @@ async function computeMobileAnalytics(params: {
       storeId: st.storeId,
       name: st.name,
       crossStreets: st.crossStreets,
+      appOpens: 0,
       storeViews: 0,
       orderClicks: 0,
       regularOrderClicks: 0,
@@ -438,48 +359,10 @@ async function computeMobileAnalytics(params: {
       phoneClicks: 0,
       directionsClicks: 0,
       favoritesCount: 0,
-      digitalSalesToastOnline: 0,
-      digitalSalesDoorDash: 0,
     })
   }
 
-  // 2. Acumular ventas DoorDash desde sales_daily_cache (UUID Toast -> storeId 1..16)
-  for (const sRow of salesDailyRows) {
-    const storeId = OFFICIAL_APP_STORE_ID_BY_UUID[String(sRow.store_id || '').toLowerCase()]
-    if (!storeId) continue
-    const stat = storeStatsById.get(storeId)
-    if (!stat) continue
-    const ddSales = Number(sRow.doordash_sales || 0)
-    if (Number.isFinite(ddSales) && ddSales > 0) {
-      stat.digitalSalesDoorDash += ddSales
-    }
-  }
-
-  // 3. Acumular ventas order.online / Toast Directo desde tacosgavilan_storefront_cache (1 fila más reciente por fecha)
-  const seenStorefrontDates = new Set<string>()
-  for (const sfRow of storefrontCacheRows) {
-    const nv = sfRow.new_values && typeof sfRow.new_values === 'object' ? sfRow.new_values : null
-    if (!nv) continue
-    const bDate = typeof nv.business_date === 'string' ? nv.business_date : ''
-    if (!isValidIsoDate(bDate) || bDate < startDate || bDate > endDate) continue
-    if (seenStorefrontDates.has(bDate)) continue
-    seenStorefrontDates.add(bDate)
-
-    const orders = Array.isArray(nv.orders) ? nv.orders : []
-    for (const rawOrd of orders) {
-      if (!rawOrd || typeof rawOrd !== 'object') continue
-      const ord = rawOrd as Record<string, unknown>
-      const stId = Number(ord.storeId)
-      const stat = storeStatsById.get(stId)
-      if (!stat) continue
-      const netSales = Number(ord.netSales || 0)
-      if (Number.isFinite(netSales) && netSales > 0) {
-        stat.digitalSalesToastOnline += netSales
-      }
-    }
-  }
-
-  // 4. Acumular favoritos reales por sucursal y por usuario
+  // 2. Acumular favoritos reales por sucursal y por usuario
   const favoritesByUserId = new Map<string, number>()
   let totalFavoritesInScope = 0
   for (const fav of favoriteRows) {
@@ -629,7 +512,9 @@ async function computeMobileAnalytics(params: {
     // Actualizar desglose de las 15 sucursales (respetando filtro de plataforma)
     if (storeId && storeStatsById.has(storeId)) {
       const stStat = storeStatsById.get(storeId)!
-      if (event === 'store_view') {
+      if (event === 'app_open') {
+        stStat.appOpens += 1
+      } else if (event === 'store_view' || event === 'screen_view') {
         stStat.storeViews += 1
       } else if (event === 'fiesta_platter_click' || (event === 'order_click' && channel === 'toast_fiesta_platter')) {
         stStat.fiestaPlatterClicks += 1
@@ -716,22 +601,8 @@ async function computeMobileAnalytics(params: {
 
   const orderClicksTotal = regularOrderClicks + fiestaPlatterClicks
 
-  // 8. Finalizar tabla de 15 sucursales con redondeo USD a 2 decimales y totales financieros en alcance
-  let totalDigitalSalesToastOnline = 0
-  let totalDigitalSalesDoorDash = 0
-  const stores: AppStoreMetric[] = OFFICIAL_APP_STORES.map((meta) => {
-    const st = storeStatsById.get(meta.storeId)!
-    const toastOnlineRounded = roundUsd(st.digitalSalesToastOnline)
-    const doordashRounded = roundUsd(st.digitalSalesDoorDash)
-    st.digitalSalesToastOnline = toastOnlineRounded
-    st.digitalSalesDoorDash = doordashRounded
-
-    if (selectedStoreId === null || st.storeId === selectedStoreId) {
-      totalDigitalSalesToastOnline += toastOnlineRounded
-      totalDigitalSalesDoorDash += doordashRounded
-    }
-    return st
-  })
+  // 8. Finalizar tabla de 15 sucursales con telemetría 100% real de la app
+  const stores: AppStoreMetric[] = OFFICIAL_APP_STORES.map((meta) => storeStatsById.get(meta.storeId)!)
 
   // 9. Construir desgloses con porcentajes protegidos contra división entre cero
   const platDenom = totalOpens > 0 ? totalOpens : totalFilteredEvents
@@ -856,8 +727,6 @@ async function computeMobileAnalytics(params: {
       loginEvents,
       signupEvents,
       conversionClickRate: safePercent(orderClicksTotal, totalOpens, 1),
-      totalDigitalSalesToastOnline: roundUsd(totalDigitalSalesToastOnline),
-      totalDigitalSalesDoorDash: roundUsd(totalDigitalSalesDoorDash),
     },
     platforms,
     languages,

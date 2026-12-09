@@ -5,6 +5,9 @@
  * reales con `platform: 'web'` hacia `POST /api/mobile/track`.
  *
  * @businessRules
+ * - **Cero Contaminación de Laboratorio / Localhost**: Bloquea automáticamente cualquier envío cuando
+ *   corre en `localhost` / red local, dentro del laboratorio interno administrativo (`/app`, `/app/*`),
+ *   en modos demo (`v2_demo*`) o con sesión de personal interno SM TEG (`teg_token` en `localStorage`).
  * - **Cero PII (Privacidad Estricta)**: Nunca transmite correos, teléfonos, nombres ni tokens;
  *   identifica el navegador con un `device_id` UUID v4 anónimo persistido en `localStorage`.
  * - **Cero Impacto en UX**: Timeout de `6000 ms` con `AbortController`, `keepalive: true` para
@@ -34,12 +37,45 @@ export type WebTelemetryInput = Omit<AppTrackPayload, 'platform' | 'app_version'
 
 const WEB_TELEMETRY_ENDPOINT = '/api/mobile/track'
 const WEB_TELEMETRY_TIMEOUT_MS = 6_000
-const WEB_TELEMETRY_APP_VERSION = '2.1.0'
+const WEB_TELEMETRY_APP_VERSION = '2.1.2'
 const WEB_DEVICE_ID_STORAGE_KEY = 'gavilan_web_app_device_id_v1'
 const DEVICE_ID_PATTERN = /^[a-zA-Z0-9_-]{8,80}$/
+const LOCAL_OR_PRIVATE_HOST_REGEX =
+  /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|::1|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})$/i
 
 let cachedWebDeviceId: string | null = null
 let hasTrackedWebAppOpen = false
+
+function isBlockedPreviewOrLocalContext(source?: string | null): boolean {
+  if (typeof window === 'undefined') return true
+
+  // 1. Nunca registrar eventos de modos demo explícitos
+  if (typeof source === 'string' && source.trim().toLowerCase().startsWith('v2_demo')) {
+    return true
+  }
+
+  try {
+    const hostname = (window.location?.hostname || '').trim().toLowerCase()
+    if (!hostname || LOCAL_OR_PRIVATE_HOST_REGEX.test(hostname) || hostname.endsWith('.local')) {
+      return true
+    }
+
+    // 2. /app y /app/* son el laboratorio interno de pruebas y métricas de SM TEG
+    const pathname = (window.location?.pathname || '').trim().toLowerCase()
+    if (pathname === '/app' || pathname.startsWith('/app/')) {
+      return true
+    }
+
+    // 3. No registrar sesiones cuando hay un token activo de staff interno SM TEG
+    if (window.localStorage && window.localStorage.getItem('teg_token')) {
+      return true
+    }
+  } catch {
+    return true
+  }
+
+  return false
+}
 
 function generateAnonymousUuidV4(): string {
   try {
@@ -123,6 +159,7 @@ function resolveCurrentWebPath(explicitPath?: string | null): string | null {
 
 async function dispatchWebTelemetry(input: WebTelemetryInput): Promise<void> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return
+  if (isBlockedPreviewOrLocalContext(input.source)) return
 
   const controller = new AbortController()
   const timeoutId = window.setTimeout(() => {
@@ -187,6 +224,7 @@ export function trackWebAppEvent(input: WebTelemetryInput): void {
 export function trackWebAppOpenOnce(
   options?: Omit<WebTelemetryInput, 'event'>
 ): void {
+  if (isBlockedPreviewOrLocalContext(options?.source)) return
   if (hasTrackedWebAppOpen) return
   hasTrackedWebAppOpen = true
   trackWebAppEvent({

@@ -30,6 +30,8 @@
  * - Usa `recharts` (`ResponsiveContainer`, `BarChart`, `Bar`, `XAxis`, `YAxis`, `CartesianGrid`, `Tooltip`)
  *   para la gráfica limpia de tendencia diaria.
  * - Formatea fechas en formato estricto de EE. UU. (`MM/DD/YYYY` y `MM/DD`) vía `lib/us-date-format.ts`.
+ * - Aislamiento estricto App vs Sitio Web: muestra exclusivamente actividad real generada en la app
+ *   (`tacosgavilan_app`, `app_users`, Google Play), sin mezclar ventas globales de sitio web ni DoorDash.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -95,14 +97,6 @@ import type {
 } from '@/lib/google-play-metrics'
 
 type ChartMode = 'usage' | 'orders'
-
-function formatUsd(val: number): string {
-  const safe = Number.isFinite(val) ? val : 0
-  return safe.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })
-}
 
 function isPacificDeadHours(): boolean {
   try {
@@ -442,25 +436,23 @@ export default function AppMetricsDashboard() {
   const storeTotals = useMemo(() => {
     return visibleStores.reduce(
       (acc, st) => {
+        acc.appOpens += st.appOpens
         acc.storeViews += st.storeViews
         acc.regularOrderClicks += st.regularOrderClicks
         acc.fiestaPlatterClicks += st.fiestaPlatterClicks
         acc.phoneClicks += st.phoneClicks
         acc.directionsClicks += st.directionsClicks
         acc.favoritesCount += st.favoritesCount
-        acc.digitalSalesToastOnline += st.digitalSalesToastOnline
-        acc.digitalSalesDoorDash += st.digitalSalesDoorDash
         return acc
       },
       {
+        appOpens: 0,
         storeViews: 0,
         regularOrderClicks: 0,
         fiestaPlatterClicks: 0,
         phoneClicks: 0,
         directionsClicks: 0,
         favoritesCount: 0,
-        digitalSalesToastOnline: 0,
-        digitalSalesDoorDash: 0,
       }
     )
   }, [visibleStores])
@@ -1099,7 +1091,7 @@ export default function AppMetricsDashboard() {
                 </div>
               </div>
 
-              {/* Resumen de otras acciones & Ventas Digitales USD */}
+              {/* Resumen de otras acciones reales en la app */}
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                   {t('app_metrics.channel_extra_actions')}
@@ -1115,10 +1107,10 @@ export default function AppMetricsDashboard() {
                   </div>
                   <div className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800 flex items-center justify-between">
                     <span className="text-slate-500 dark:text-slate-400">
-                      {t('app_metrics.stores_toast_online_short')}
+                      {t('app_metrics.kpi_signups_label')}
                     </span>
-                    <strong className="font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      ${formatUsd(summary.totalDigitalSalesToastOnline)}
+                    <strong className="text-blue-700 dark:text-blue-400 tabular-nums">
+                      {summary.signupEvents.toLocaleString()}
                     </strong>
                   </div>
                 </div>
@@ -1185,6 +1177,15 @@ export default function AppMetricsDashboard() {
                         <div className="grid grid-cols-2 gap-2 text-xs">
                           <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
                             <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              {t('app_metrics.stores_col_opens')}
+                            </div>
+                            <div className="font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                              {st.appOpens.toLocaleString()}
+                            </div>
+                          </div>
+
+                          <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                               {t('app_metrics.stores_col_views')}
                             </div>
                             <div className="font-semibold text-slate-900 dark:text-white mt-0.5 tabular-nums">
@@ -1210,18 +1211,6 @@ export default function AppMetricsDashboard() {
                               {t('app_metrics.stores_maps_short')}
                             </div>
                           </div>
-
-                          <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-800">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                              {t('app_metrics.stores_col_digital_sales')}
-                            </div>
-                            <div className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5 text-[11px] tabular-nums">
-                              {t('app_metrics.stores_toast_online_short')}: ${formatUsd(st.digitalSalesToastOnline)}
-                            </div>
-                            <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              {t('app_metrics.stores_doordash_short')}: ${formatUsd(st.digitalSalesDoorDash)}
-                            </div>
-                          </div>
                         </div>
                       </div>
                     )
@@ -1234,6 +1223,7 @@ export default function AppMetricsDashboard() {
                     <thead>
                       <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                         <th className="py-3 px-4">{t('app_metrics.stores_col_store')}</th>
+                        <th className="py-3 px-3 text-center">{t('app_metrics.stores_col_opens')}</th>
                         <th className="py-3 px-3 text-center">{t('app_metrics.stores_col_views')}</th>
                         <th className="py-3 px-3 text-center text-emerald-700 dark:text-emerald-400">
                           {t('app_metrics.stores_col_regular')}
@@ -1242,8 +1232,7 @@ export default function AppMetricsDashboard() {
                           {t('app_metrics.stores_col_fiesta')}
                         </th>
                         <th className="py-3 px-3 text-center">{t('app_metrics.stores_col_contact')}</th>
-                        <th className="py-3 px-3 text-center">{t('app_metrics.stores_col_favorites')}</th>
-                        <th className="py-3 px-4 text-right">{t('app_metrics.stores_col_digital_sales')}</th>
+                        <th className="py-3 px-4 text-center">{t('app_metrics.stores_col_favorites')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -1263,6 +1252,9 @@ export default function AppMetricsDashboard() {
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                 {crossStreets}
                               </div>
+                            </td>
+                            <td className="py-3 px-3 text-center font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                              {st.appOpens.toLocaleString()}
                             </td>
                             <td className="py-3 px-3 text-center font-medium text-slate-700 dark:text-slate-200 tabular-nums">
                               {st.storeViews.toLocaleString()}
@@ -1288,16 +1280,8 @@ export default function AppMetricsDashboard() {
                             <td className="py-3 px-3 text-center text-slate-600 dark:text-slate-300 tabular-nums">
                               {st.phoneClicks} / {st.directionsClicks}
                             </td>
-                            <td className="py-3 px-3 text-center font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                            <td className="py-3 px-4 text-center font-medium text-slate-700 dark:text-slate-200 tabular-nums">
                               {st.favoritesCount.toLocaleString()}
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono">
-                              <div className="font-semibold text-slate-900 dark:text-white tabular-nums">
-                                ${formatUsd(st.digitalSalesToastOnline)}
-                              </div>
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                {t('app_metrics.stores_doordash_short')}: ${formatUsd(st.digitalSalesDoorDash)}
-                              </div>
                             </td>
                           </tr>
                         )
@@ -1307,6 +1291,9 @@ export default function AppMetricsDashboard() {
                       <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white border-t-2 border-slate-300 dark:border-slate-700 text-xs font-bold">
                         <td className="py-3.5 px-4">
                           {t('app_metrics.stores_totals', { count: visibleStores.length })}
+                        </td>
+                        <td className="py-3.5 px-3 text-center tabular-nums">
+                          {storeTotals.appOpens.toLocaleString()}
                         </td>
                         <td className="py-3.5 px-3 text-center tabular-nums">
                           {storeTotals.storeViews.toLocaleString()}
@@ -1320,14 +1307,8 @@ export default function AppMetricsDashboard() {
                         <td className="py-3.5 px-3 text-center tabular-nums">
                           {storeTotals.phoneClicks} / {storeTotals.directionsClicks}
                         </td>
-                        <td className="py-3.5 px-3 text-center tabular-nums">
+                        <td className="py-3.5 px-4 text-center tabular-nums">
                           {storeTotals.favoritesCount.toLocaleString()}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono">
-                          <div className="tabular-nums">${formatUsd(storeTotals.digitalSalesToastOnline)}</div>
-                          <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                            {t('app_metrics.stores_doordash_short')}: ${formatUsd(storeTotals.digitalSalesDoorDash)}
-                          </div>
                         </td>
                       </tr>
                     </tfoot>

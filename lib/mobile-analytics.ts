@@ -170,7 +170,7 @@ export interface AppTrackResponse {
   business_date: string
   platform: AppPlatform
   store_id: number | null
-  skipped?: 'bot'
+  skipped?: 'bot' | 'preview' | 'local'
 }
 
 export interface AppPlatformMetric {
@@ -213,6 +213,7 @@ export interface AppStoreMetric {
   storeId: number
   name: string
   crossStreets: string
+  appOpens: number
   storeViews: number
   orderClicks: number
   regularOrderClicks: number
@@ -220,8 +221,6 @@ export interface AppStoreMetric {
   phoneClicks: number
   directionsClicks: number
   favoritesCount: number
-  digitalSalesToastOnline: number
-  digitalSalesDoorDash: number
 }
 
 export interface AppRecentUser {
@@ -267,8 +266,6 @@ export interface AppAnalyticsSummary {
   loginEvents: number
   signupEvents: number
   conversionClickRate: number
-  totalDigitalSalesToastOnline: number
-  totalDigitalSalesDoorDash: number
 }
 
 /**
