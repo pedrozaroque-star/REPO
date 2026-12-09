@@ -1049,9 +1049,9 @@ export async function dispatchInspectionCommentsNotification(params: {
         </tr>
         <tr>
           <td style="padding: 20px 24px; background: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center;">
-            <p style="margin: 0; color: #64748b; font-size: 12px;">Mensaje generado por el Sistema de Monitoreo de Tacos Gavilan. Sube tu evidencia de corrección directamente en el sistema.</p>
+            <p style="margin: 0; color: #64748b; font-size: 12px;">Mensaje generado por el Sistema de Monitoreo de Tacos Gavilan. Revisa el detalle completo y las fotos de la inspección en el sistema.</p>
             <div style="margin-top: 14px;">
-              <a href="${safeInspectionLink}" style="display: inline-block; background: #dc2626; color: #ffffff; padding: 10px 20px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 14px;">Ver Inspección y Subir Corrección</a>
+              <a href="${safeInspectionLink}" style="display: inline-block; background: #dc2626; color: #ffffff; padding: 10px 20px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 14px;">Ver Inspección</a>
             </div>
           </td>
         </tr>

@@ -13,9 +13,9 @@
  *     contra `lib/store-coordinates.ts` y `stores.latitude/longitude` (cero bypass).
  *   * `inspection_date` y `shift` calculados estrictamente en `America/Los_Angeles`
  *     (día laboral `6:00 AM–5:59 AM`, turno `PM` desde `5:00 PM`).
- *   * Cierre automático: si `failed_items_count === 0 && partial_items_count === 0 && inline_comments_count === 0`,
- *     se guarda `estatus_admin = 'aprobado'`, `correction_status = 'none'`,
- *     `reviso_admin = 'Auto-aprobado (Sin hallazgos)'`; de lo contrario `'pendiente'` + `'action_required'`.
+ *   * Cierre directo (solo calificación): toda inspección enviada queda registrada de inmediato como completada
+ *     (`estatus_admin = 'aprobado'`, `correction_status = 'none'`), sin requerir evidencia de regreso del gerente;
+ *     cuando existen hallazgos o comentarios, se notifica al gerente de sucursal por correo y campana interna.
  *   * Side-effects ejecutados con `await` antes de responder: campanas internas a managers activos,
  *     correo vía Gmail del supervisor (`preferredUserId: inspector_id` + `replyTo` con respaldo
  *     `noreply@tacosgavilan.com`) y sincronización automática MilesIQ (exclusivamente para roles
@@ -288,11 +288,9 @@ export async function POST(req: NextRequest) {
     ).trim()
     const inspectorEmail = inspectorUser?.email || auth.user.email || null
 
-    // 8. Regla #3 de Carlos: Cierre automático cuando no hay hallazgos ni comentarios
-    const isAutoApproved =
-      analysis.failed_items_count === 0 &&
-      analysis.partial_items_count === 0 &&
-      analysis.inline_comments_count === 0
+    // 8. Regla confirmada por Carlos (2026-12-09): solo calificación, sin flujo de evidencia de regreso del manager.
+    // Toda inspección enviada queda registrada y completada de inmediato; si hay hallazgos/comentarios se notifica al gerente.
+    const isAutoApproved = true
 
     const insertPayload = {
       store_id: store.id,
@@ -317,10 +315,10 @@ export async function POST(req: NextRequest) {
       findings_count: analysis.findings_count,
       failed_items_count: analysis.failed_items_count,
       partial_items_count: analysis.partial_items_count,
-      correction_status: isAutoApproved ? 'none' : 'action_required',
-      estatus_admin: isAutoApproved ? 'aprobado' : 'pendiente',
-      reviso_admin: isAutoApproved ? 'Auto-aprobado (Sin hallazgos)' : null,
-      fecha_revision_admin: isAutoApproved ? new Date().toISOString() : null,
+      correction_status: 'none',
+      estatus_admin: 'aprobado',
+      reviso_admin: null,
+      fecha_revision_admin: null,
       observaciones,
       tiene_observaciones: Boolean(observaciones) || analysis.inline_comments_count > 0,
       answers: rawAnswers,
@@ -600,32 +598,12 @@ export async function PUT(req: NextRequest) {
         ? body.inspector_photo_url.trim()
         : existing.inspector_photo_url
 
-    const hasFindingsOrComments =
-      analysis.failed_items_count > 0 ||
-      analysis.partial_items_count > 0 ||
-      analysis.inline_comments_count > 0
-
-    const curCorr = String(existing.correction_status || 'none')
-    let nextCorr = curCorr
-    let nextStatus = existing.estatus_admin || 'pendiente'
-    let nextReviso = existing.reviso_admin
-    let nextFechaRev = existing.fecha_revision_admin
-
-    if (curCorr === 'none' && hasFindingsOrComments) {
-      nextCorr = 'action_required'
-      if (nextStatus === 'aprobado' && existing.reviso_admin === 'Auto-aprobado (Sin hallazgos)') {
-        nextStatus = 'pendiente'
-        nextReviso = null
-        nextFechaRev = null
-      }
-    } else if (curCorr === 'action_required' && !hasFindingsOrComments) {
-      nextCorr = 'none'
-      if (nextStatus === 'pendiente') {
-        nextStatus = 'aprobado'
-        nextReviso = 'Auto-aprobado (Sin hallazgos)'
-        nextFechaRev = new Date().toISOString()
-      }
-    }
+    // Solo calificación: editar nunca reabre corrección de tienda ni regresa a 'pendiente'
+    const nextCorr = 'none'
+    const nextStatus = existing.estatus_admin === 'rechazado' ? 'rechazado' : 'aprobado'
+    const nextReviso =
+      existing.reviso_admin === 'Auto-aprobado (Sin hallazgos)' ? null : existing.reviso_admin
+    const nextFechaRev = nextReviso ? existing.fecha_revision_admin : null
 
     // Preservar estrictamente inspector_id, supervisor_name, inspection_date, start_time, end_time, duration, shift
     const updatePayload = {

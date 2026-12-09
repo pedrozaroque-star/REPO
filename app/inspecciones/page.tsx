@@ -141,6 +141,7 @@ interface InspectionStats {
   approved: number
   rejected: number
   below87: number
+  withFindings?: number
 }
 
 interface CoverageStoreRow {
@@ -356,6 +357,7 @@ function InspeccionesContent() {
     approved: 0,
     rejected: 0,
     below87: 0,
+    withFindings: 0,
   })
   const [coverage, setCoverage] = useState<CoverageStoreRow[]>([])
   const [summary, setSummary] = useState<{
@@ -745,7 +747,7 @@ function InspeccionesContent() {
         t('inspections.summary.visits'),
         t('inspections.summary.avg_score'),
         t('inspections.summary.avg_duration'),
-        t('inspections.summary.open_findings'),
+        t('inspections.summary.findings'),
         ...SECTION_COLUMNS.map((s) => getTranslatedSupervisor(s.esTitle, language)),
       ]
       lines = [headers.map(escapeCsvCell).join(',')]
@@ -756,7 +758,7 @@ function InspeccionesContent() {
             row.visits,
             row.avgScore !== null ? `${row.avgScore}%` : 'N/A',
             formatDurationMinutesLabel(row.avgDurationMin),
-            row.openActions,
+            row.findingsTotal,
             ...SECTION_COLUMNS.map((c) => {
               const v = row.sectionAverages?.[c.key]
               return v !== null && v !== undefined ? `${v}%` : 'N/A'
@@ -775,7 +777,7 @@ function InspeccionesContent() {
         t('inspections.coverage.last_visit'),
         t('inspections.coverage.visits_7d'),
         t('inspections.coverage.last_score'),
-        t('inspections.coverage.open_actions'),
+        t('inspections.coverage.last_findings'),
       ]
       lines = [headers.map(escapeCsvCell).join(',')]
       for (const row of coverage) {
@@ -787,7 +789,7 @@ function InspeccionesContent() {
             row.lastInspectionDate || t('inspections.coverage.never_visited'),
             row.visitsLast7Days,
             row.lastScore !== null ? `${row.lastScore}%` : 'N/A',
-            row.openActionCount,
+            row.lastFindingsCount,
           ]
             .map(escapeCsvCell)
             .join(',')
@@ -1048,8 +1050,8 @@ function InspeccionesContent() {
           </div>
         )}
 
-        {/* 2. TARJETAS KPI CLICKEABLES (Compactas en móvil 3x2, 6 cols en desktop) */}
-        <section className="grid grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
+        {/* 2. TARJETAS KPI CLICKEABLES (4 tarjetas limpias — solo calificación, hallazgos y cobertura diaria) */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
           {/* Total */}
           <button
             type="button"
@@ -1100,87 +1102,43 @@ function InspeccionesContent() {
             </div>
           </button>
 
-          {/* Acción Requerida */}
+          {/* Con Hallazgos */}
           <button
             type="button"
             onClick={() => {
-              setStatusFilter((prev) => (prev === 'action_required' ? 'all' : 'action_required'))
+              setStatusFilter('all')
+              setScoreBandFilter((prev) => (prev === 'findings' ? 'all' : 'findings'))
               setActiveTab('history')
             }}
             className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
-              statusFilter === 'action_required'
+              scoreBandFilter === 'findings'
                 ? 'border-amber-400 dark:border-amber-600 ring-1 ring-amber-500/30 border-l-4 border-l-amber-500'
                 : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-amber-500'
             }`}
           >
             <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
-              {t('inspections.stats.action_required')}
+              {t('inspections.stats.with_findings')}
             </p>
             <p className="text-lg sm:text-2xl font-bold text-amber-700 dark:text-amber-400 mt-0.5 sm:mt-1 tabular-nums">
-              {stats.actionRequired.toLocaleString('en-US')}
+              {(stats.withFindings ?? 0).toLocaleString('en-US')}
             </p>
           </button>
 
-          {/* Corregidas por Verificar */}
+          {/* Visitadas Hoy (Cobertura de Ruta) */}
           <button
             type="button"
-            onClick={() => {
-              setStatusFilter((prev) => (prev === 'corrected' ? 'all' : 'corrected'))
-              setActiveTab('history')
-            }}
+            onClick={() => setActiveTab('coverage')}
             className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
-              statusFilter === 'corrected'
-                ? 'border-blue-400 dark:border-blue-600 ring-1 ring-blue-500/30 border-l-4 border-l-blue-500'
-                : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-blue-500'
-            }`}
-          >
-            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
-              {t('inspections.stats.corrected')}
-            </p>
-            <p className="text-lg sm:text-2xl font-bold text-blue-700 dark:text-blue-400 mt-0.5 sm:mt-1 tabular-nums">
-              {stats.corrected.toLocaleString('en-US')}
-            </p>
-          </button>
-
-          {/* Completadas */}
-          <button
-            type="button"
-            onClick={() => {
-              setStatusFilter((prev) => (prev === 'aprobado' ? 'all' : 'aprobado'))
-              setActiveTab('history')
-            }}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
-              statusFilter === 'aprobado'
+              activeTab === 'coverage'
                 ? 'border-emerald-400 dark:border-emerald-600 ring-1 ring-emerald-500/30 border-l-4 border-l-emerald-600'
                 : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-emerald-500'
             }`}
           >
             <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
-              {t('inspections.stats.completed')}
+              {t('inspections.stats.visited_today')}
             </p>
             <p className="text-lg sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 sm:mt-1 tabular-nums">
-              {stats.completed.toLocaleString('en-US')}
-            </p>
-          </button>
-
-          {/* Rechazadas */}
-          <button
-            type="button"
-            onClick={() => {
-              setStatusFilter((prev) => (prev === 'rechazado' ? 'all' : 'rechazado'))
-              setActiveTab('history')
-            }}
-            className={`text-left bg-white dark:bg-slate-900 rounded-xl border p-2.5 sm:p-4 shadow-2xs transition-all cursor-pointer min-w-0 ${
-              statusFilter === 'rechazado'
-                ? 'border-red-400 dark:border-red-600 ring-1 ring-red-500/30 border-l-4 border-l-red-600'
-                : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 border-l-4 border-l-red-500'
-            }`}
-          >
-            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-tight truncate">
-              {t('inspections.stats.rejected')}
-            </p>
-            <p className="text-lg sm:text-2xl font-bold text-red-700 dark:text-red-400 mt-0.5 sm:mt-1 tabular-nums">
-              {stats.rejected.toLocaleString('en-US')}
+              {coverageSummary.visitedTodayCount}/{coverageSummary.totalStores || 15}
             </p>
           </button>
         </section>
@@ -1382,7 +1340,7 @@ function InspeccionesContent() {
 
                 {/* Sucursal */}
                 {showStoreSelect && (
-                  <div className="lg:col-span-2 min-w-0">
+                  <div className="lg:col-span-3 min-w-0">
                     <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                       {t('inspections.table.store')}
                     </label>
@@ -1412,7 +1370,7 @@ function InspeccionesContent() {
                 )}
 
                 {/* Supervisor */}
-                <div className={`min-w-0 ${showStoreSelect ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+                <div className={`min-w-0 ${showStoreSelect ? 'lg:col-span-3' : 'lg:col-span-4'}`}>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                     {t('inspections.table.supervisor')}
                   </label>
@@ -1449,28 +1407,8 @@ function InspeccionesContent() {
                   </select>
                 </div>
 
-                {/* Estado / Seguimiento */}
-                <div className="lg:col-span-2 min-w-0">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                    {t('inspections.table.status')}
-                  </label>
-                  <select
-                    value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-500 cursor-pointer"
-                  >
-                    <option value="all">{t('inspections.filters.all')}</option>
-                    <option value="action_required">{t('inspections.filters.action_required')}</option>
-                    <option value="corrected">{t('inspections.filters.corrected')}</option>
-                    <option value="verified">{t('inspections.filters.verified')}</option>
-                    <option value="aprobado">{t('inspections.stats.completed')}</option>
-                    <option value="pendiente">{t('inspections.filters.pending')}</option>
-                    <option value="rechazado">{t('inspections.filters.rejected')}</option>
-                  </select>
-                </div>
-
                 {/* Calificación / Hallazgos */}
-                <div className={`min-w-0 ${showStoreSelect ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+                <div className={`min-w-0 ${showStoreSelect ? 'lg:col-span-2' : 'lg:col-span-4'}`}>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                     {t('inspections.table.score')}
                   </label>
@@ -2108,10 +2046,6 @@ function InspeccionesContent() {
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   {t('inspections.stats.visited_today')}: {coverageSummary.visitedTodayCount}/{coverageSummary.totalStores}
                 </span>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-bold tabular-nums">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  {t('inspections.stats.open_findings')}: {coverageSummary.openActionsTotal}
-                </span>
                 <button
                   type="button"
                   onClick={() => setCoverageOnlyPendingToday((v) => !v)}
@@ -2214,16 +2148,16 @@ function InspeccionesContent() {
 
                           <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-2.5">
                             <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                              {t('inspections.coverage.open_actions')}
+                              {t('inspections.coverage.last_findings')}
                             </span>
                             <span
                               className={`block text-sm font-bold mt-0.5 tabular-nums ${
-                                st.openActionCount > 0
+                                st.lastFindingsCount > 0
                                   ? 'text-amber-700 dark:text-amber-400'
                                   : 'text-slate-700 dark:text-slate-300'
                               }`}
                             >
-                              {st.openActionCount}
+                              {st.lastFindingsCount}
                             </span>
                           </div>
                         </div>
@@ -2330,11 +2264,11 @@ function InspeccionesContent() {
                                 </span>
                                 <span>•</span>
                                 <span>{formatDurationMinutesLabel(row.avgDurationMin)}</span>
-                                {row.openActions > 0 && (
+                                {row.findingsTotal > 0 && (
                                   <>
                                     <span>•</span>
                                     <span className="font-bold text-amber-700 dark:text-amber-400">
-                                      {row.openActions} {t('inspections.summary.open_findings')}
+                                      {row.findingsTotal} {t('inspections.summary.findings')}
                                     </span>
                                   </>
                                 )}
@@ -2386,7 +2320,7 @@ function InspeccionesContent() {
                         <th className="py-3 px-2.5 text-center">{t('inspections.summary.visits')}</th>
                         <th className="py-3 px-2.5 text-center">{t('inspections.summary.avg_score')}</th>
                         <th className="py-3 px-2.5 text-center">{t('inspections.summary.avg_duration')}</th>
-                        <th className="py-3 px-2.5 text-center">{t('inspections.summary.open_findings')}</th>
+                        <th className="py-3 px-2.5 text-center">{t('inspections.summary.findings')}</th>
                         {SECTION_COLUMNS.map((col) => (
                           <th
                             key={col.key}
@@ -2428,12 +2362,12 @@ function InspeccionesContent() {
                             <td className="py-3 px-2.5 text-center tabular-nums">
                               <span
                                 className={`font-bold ${
-                                  row.openActions > 0
+                                  row.findingsTotal > 0
                                     ? 'text-amber-700 dark:text-amber-400'
                                     : 'text-slate-400 dark:text-slate-600'
                                 }`}
                               >
-                                {row.openActions}
+                                {row.findingsTotal}
                               </span>
                             </td>
                             {SECTION_COLUMNS.map((col) => {
@@ -2508,11 +2442,11 @@ function InspeccionesContent() {
                                 </span>
                                 <span>•</span>
                                 <span>{formatDurationMinutesLabel(row.avgDurationMin)}</span>
-                                {row.openActions > 0 && (
+                                {row.findingsTotal > 0 && (
                                   <>
                                     <span>•</span>
                                     <span className="font-bold text-amber-700 dark:text-amber-400">
-                                      {row.openActions} {t('inspections.summary.open_findings')}
+                                      {row.findingsTotal} {t('inspections.summary.findings')}
                                     </span>
                                   </>
                                 )}
@@ -2564,7 +2498,7 @@ function InspeccionesContent() {
                         <th className="py-3 px-2.5 text-center">{t('inspections.summary.visits')}</th>
                         <th className="py-3 px-2.5 text-center">{t('inspections.summary.avg_score')}</th>
                         <th className="py-3 px-2.5 text-center">{t('inspections.summary.avg_duration')}</th>
-                        <th className="py-3 px-2.5 text-center">{t('inspections.summary.open_findings')}</th>
+                        <th className="py-3 px-2.5 text-center">{t('inspections.summary.findings')}</th>
                         {SECTION_COLUMNS.map((col) => (
                           <th
                             key={col.key}
@@ -2606,12 +2540,12 @@ function InspeccionesContent() {
                             <td className="py-3 px-2.5 text-center tabular-nums">
                               <span
                                 className={`font-bold ${
-                                  row.openActions > 0
+                                  row.findingsTotal > 0
                                     ? 'text-amber-700 dark:text-amber-400'
                                     : 'text-slate-400 dark:text-slate-600'
                                 }`}
                               >
-                                {row.openActions}
+                                {row.findingsTotal}
                               </span>
                             </td>
                             {SECTION_COLUMNS.map((col) => {

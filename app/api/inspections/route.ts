@@ -281,6 +281,7 @@ export async function GET(req: NextRequest) {
     let approved = 0
     let rejected = 0
     let below87 = 0
+    let withFindings = 0
 
     for (const r of filteredRows) {
       const score = r.overall_score !== null && r.overall_score !== undefined ? Number(r.overall_score) : null
@@ -288,6 +289,9 @@ export async function GET(req: NextRequest) {
         scoreSum += score
         scoreCount += 1
         if (score < 87) below87 += 1
+      }
+      if ((Number(r.findings_count) || 0) > 0 || Boolean(r.tiene_observaciones)) {
+        withFindings += 1
       }
       const adminStatus = normalizeAdminStatus(r.estatus_admin)
       const corrStatus = String(r.correction_status || 'none').trim().toLowerCase()
@@ -632,6 +636,7 @@ export async function GET(req: NextRequest) {
         approved,
         rejected,
         below87,
+        withFindings,
       },
       ...(coverage !== undefined ? { coverage } : {}),
       ...(summary !== undefined ? { summary } : {}),

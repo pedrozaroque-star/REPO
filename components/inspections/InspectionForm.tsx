@@ -1724,9 +1724,7 @@ export default function InspectionForm({
       setFormSuccess(
         mode === 'edit'
           ? t('inspections.review.status_updated')
-          : data?.autoApproved
-            ? t('inspections.form.actions.auto_approve_hint')
-            : t('inspections.form.alerts.saving')
+          : t('inspections.form.actions.saved_success')
       )
 
       if (syncedMileage) {
@@ -3150,30 +3148,15 @@ export default function InspectionForm({
               />
             </section>
 
-            {/* GPS VALIDATION & SUBMISSION PANEL (Regla #2a >= 95% <= 100m sin bypass; Regla #2b Admin exento; Regla #3) */}
+            {/* GPS VALIDATION & SUBMISSION PANEL (GPS <= 100m sin bypass en creación; Admin exento al editar) */}
             <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xs space-y-3.5">
-              {mode === 'create' && (
-                <div
-                  className={`rounded-xl px-3.5 py-2.5 border text-xs font-medium flex items-center gap-2 ${
-                    willAutoApprove
-                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-                      : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                  }`}
-                >
-                  {willAutoApprove ? (
-                    <>
-                      <CheckCircle2 size={15} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
-                      <span>{t('inspections.form.actions.auto_approve_hint')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <AlertCircle size={15} className="shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span>
-                        {t('inspections.form.nav.findings_count').replace('{n}', String(scores.findingsCount))} ·{' '}
-                        {t('inspections.correction.status_action_required')}
-                      </span>
-                    </>
-                  )}
+              {mode === 'create' && scores.findingsCount > 0 && (
+                <div className="rounded-xl px-3.5 py-2.5 border text-xs font-medium flex items-center gap-2 bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200">
+                  <AlertCircle size={15} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    {t('inspections.form.nav.findings_count').replace('{n}', String(scores.findingsCount))} ·{' '}
+                    {t('inspections.form.actions.notify_manager_hint')}
+                  </span>
                 </div>
               )}
 

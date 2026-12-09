@@ -1072,10 +1072,9 @@ export interface SupervisorUnifiedStatusInfo {
  */
 export function resolveSupervisorUnifiedStatus(
     estatusAdmin?: string | null,
-    correctionStatus?: string | null
+    _correctionStatus?: string | null
 ): SupervisorUnifiedStatusInfo {
-    const adminNorm = String(estatusAdmin || 'pendiente').trim().toLowerCase()
-    const corrNorm = String(correctionStatus || 'none').trim().toLowerCase()
+    const adminNorm = String(estatusAdmin || 'aprobado').trim().toLowerCase()
 
     if (adminNorm === 'rechazado') {
         return {
@@ -1087,51 +1086,13 @@ export function resolveSupervisorUnifiedStatus(
         }
     }
 
-    if (corrNorm === 'verified') {
-        return {
-            key: 'verified',
-            i18nKey: 'inspections.unified_status.verified',
-            tone: 'emerald',
-            badgeClass:
-                'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
-        }
-    }
-
-    if (adminNorm === 'aprobado' || adminNorm === 'cerrado') {
-        return {
-            key: 'completed',
-            i18nKey: 'inspections.unified_status.completed',
-            tone: 'emerald',
-            badgeClass:
-                'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
-        }
-    }
-
-    if (corrNorm === 'action_required') {
-        return {
-            key: 'submitted_store_fix',
-            i18nKey: 'inspections.unified_status.submitted_store_fix',
-            tone: 'amber',
-            badgeClass:
-                'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
-        }
-    }
-
-    if (corrNorm === 'corrected') {
-        return {
-            key: 'corrected_to_verify',
-            i18nKey: 'inspections.unified_status.corrected_to_verify',
-            tone: 'blue',
-            badgeClass:
-                'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
-        }
-    }
-
+    // Regla confirmada por Carlos (2026-12-09): solo calificación, sin flujo de evidencia de regreso del gerente.
+    // Toda inspección enviada queda completada de inmediato (con su calificación y hallazgos visibles).
     return {
-        key: 'admin_review',
-        i18nKey: 'inspections.unified_status.admin_review',
-        tone: 'amber',
+        key: 'completed',
+        i18nKey: 'inspections.unified_status.completed',
+        tone: 'emerald',
         badgeClass:
-            'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+            'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
     }
 }
