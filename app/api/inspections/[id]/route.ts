@@ -334,7 +334,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
           user_id: String(existing.inspector_id),
           title: `Inspección ${nextStatus.toUpperCase()}: ${storeName}`,
           message: `${actor.fullName} actualizó tu inspección de ${storeName} a "${nextStatus}"${reviewNote ? `: ${reviewNote.slice(0, 120)}` : '.'}`,
-          type: nextStatus === 'rechazado' ? 'warning' : 'info',
+          type: nextStatus === 'rechazado' ? 'alert' : 'info',
           link: deepLink,
           reference_id: String(inspectionId),
           reference_type: 'supervisor_inspection',
@@ -356,7 +356,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
               nextCorrectionStatus === 'verified'
                 ? `${actor.fullName} verificó y cerró la inspección de ${storeName}.`
                 : `${actor.fullName} solicitó nueva evidencia de corrección en ${storeName}${reviewNote ? `: ${reviewNote.slice(0, 120)}` : '.'}`,
-            type: nextStatus === 'rechazado' ? 'warning' : 'info',
+            type: nextStatus === 'rechazado' ? 'alert' : 'info',
             link: deepLink,
             reference_id: String(inspectionId),
             reference_type: 'supervisor_inspection',

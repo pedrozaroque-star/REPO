@@ -48,6 +48,7 @@ import {
   SlidersHorizontal,
   Trash2,
   UserCheck,
+  Wrench,
   X,
   XCircle,
 } from 'lucide-react'
@@ -57,7 +58,7 @@ import SurpriseLoader from '@/components/SurpriseLoader'
 import UsDateInput from '@/components/ui/UsDateInput'
 import { clearClientAuthSession } from '@/lib/tablet-cache-cleaner'
 import { getEmbeddableImageUrl } from '@/lib/imageUtils'
-import { canEditChecklist, getStatusColor } from '@/lib/checklistPermissions'
+import { canEditChecklist } from '@/lib/checklistPermissions'
 import {
   calculateInspectionDuration,
   formatInspectionDate,
@@ -66,6 +67,7 @@ import {
   getInspectionScoreStyles,
   getLABusinessDateISO,
   getLAShift,
+  resolveSupervisorUnifiedStatus,
   shiftIsoDateDays,
   type InspectionSectionScoreColumn,
 } from '@/lib/inspection-helpers'
@@ -825,7 +827,7 @@ function InspeccionesContent() {
             item.overall_score !== null ? `${item.overall_score}%` : 'N/A',
             item.findings_count,
             t(`status.${item.correction_status || 'none'}`),
-            t(`status.${(item.estatus_admin || 'pendiente').toLowerCase().trim()}`),
+            t(resolveSupervisorUnifiedStatus(item.estatus_admin, item.correction_status).i18nKey),
             item.reviso_admin || '',
             item.photos_count,
           ]
@@ -874,34 +876,25 @@ function InspeccionesContent() {
     return Array.from({ length: windowCount }, (_, i) => windowStart + i)
   }, [page, pagination.totalPages])
 
-  // Status badge helper (handles correction_status + estatus_admin cleanly)
-  const renderCorrectionBadge = (corrStatus: string) => {
-    const norm = (corrStatus || 'none').toLowerCase().trim()
-    if (norm === 'action_required') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
-          <AlertTriangle className="w-3 h-3 shrink-0" />
-          {t('status.action_required')}
-        </span>
-      )
-    }
-    if (norm === 'corrected') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800">
-          <Clock className="w-3 h-3 shrink-0" />
-          {t('status.corrected')}
-        </span>
-      )
-    }
-    if (norm === 'verified') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
-          <CheckCircle2 className="w-3 h-3 shrink-0" />
-          {t('status.verified')}
-        </span>
-      )
-    }
-    return null
+  // Unified status badge helper (Opción A: single unambiguous status pill, never shows raw "Pending")
+  const renderUnifiedStatusBadge = (estatusAdmin?: string | null, corrStatus?: string | null) => {
+    const unified = resolveSupervisorUnifiedStatus(estatusAdmin, corrStatus)
+    const IconComp =
+      unified.key === 'submitted_store_fix'
+        ? Wrench
+        : unified.key === 'rejected_store_redo'
+          ? XCircle
+          : unified.key === 'completed' || unified.key === 'verified'
+            ? CheckCircle2
+            : Clock
+    return (
+      <span
+        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border whitespace-nowrap ${unified.badgeClass}`}
+      >
+        <IconComp className="w-3 h-3 shrink-0" />
+        <span>{t(unified.i18nKey)}</span>
+      </span>
+    )
   }
 
   const getRelativeVisitLabel = (daysSince: number | null) => {
@@ -1624,8 +1617,7 @@ function InspeccionesContent() {
                         const displayDuration =
                           item.duration || calculateInspectionDuration(item.start_time, item.end_time)
                         const timeLabel = formatInspectionTime12h(item.start_time || item.inspection_time)
-                        const adminStatusNorm = (item.estatus_admin || 'pendiente').toLowerCase().trim()
-                        const corrBadge = renderCorrectionBadge(item.correction_status)
+                        const unifiedBadge = renderUnifiedStatusBadge(item.estatus_admin, item.correction_status)
                         const showEditBtn = canEditRow(item)
                         const isConfirmingDelete = pendingDeleteId === item.id
 
@@ -1737,12 +1729,7 @@ function InspeccionesContent() {
                             {/* 7. Estado / Seguimiento + Conteo real de comentarios */}
                             <td className="py-3 px-3">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                {corrBadge}
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold uppercase border tracking-wide ${getStatusColor(adminStatusNorm)}`}
-                                >
-                                  {t(`status.${adminStatusNorm}`)}
-                                </span>
+                                {unifiedBadge}
                                 {item.comments_count > 0 && (
                                   <span
                                     title={t('inspections.review.chat_title')}
@@ -1848,8 +1835,7 @@ function InspeccionesContent() {
                   const displayDuration =
                     item.duration || calculateInspectionDuration(item.start_time, item.end_time)
                   const timeLabel = formatInspectionTime12h(item.start_time || item.inspection_time)
-                  const adminStatusNorm = (item.estatus_admin || 'pendiente').toLowerCase().trim()
-                  const corrBadge = renderCorrectionBadge(item.correction_status)
+                  const unifiedBadge = renderUnifiedStatusBadge(item.estatus_admin, item.correction_status)
                   const showEditBtn = canEditRow(item)
                   const isConfirmingDelete = pendingDeleteId === item.id
 
@@ -1920,12 +1906,7 @@ function InspeccionesContent() {
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {corrBadge}
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase border tracking-wide ${getStatusColor(adminStatusNorm)}`}
-                          >
-                            {t(`status.${adminStatusNorm}`)}
-                          </span>
+                          {unifiedBadge}
                           {item.comments_count > 0 && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 tabular-nums">
                               <MessageCircleMore className="w-3 h-3" />

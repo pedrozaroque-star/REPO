@@ -1092,7 +1092,7 @@ export async function dispatchInspectionCommentsNotification(params: {
       user_id: String(m.id),
       title: `Observaciones en Inspección: ${cleanStoreName}`,
       message: `${params.inspectorName} registró ${detailItems.length} hallazgo(s)/comentario(s) en ${cleanStoreName}.`,
-      type: 'warning',
+      type: 'alert',
       link: `/inspecciones?openId=${params.inspectionId}`,
       reference_id: String(params.inspectionId),
       reference_type: 'supervisor_inspection',

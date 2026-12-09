@@ -48,7 +48,6 @@ import {
   Moon,
   Printer,
   Send,
-  ShieldAlert,
   Star,
   Store,
   Sunrise,
@@ -82,6 +81,7 @@ import {
   isAnswerNA,
   normalizeInspectionRole,
   parseRawAnswers,
+  resolveSupervisorUnifiedStatus,
 } from '@/lib/inspection-helpers'
 import '@/app/checklists/checklists.css'
 
@@ -624,12 +624,29 @@ export default function ChecklistReviewModal({
     .trim()
     .toLowerCase()
 
-  const statusBadge = STATUS_BADGES[status] || STATUS_BADGES.pendiente
-  const StatusIcon = statusBadge.icon
-
   const correctionStatus = String(activeRecord?.correction_status || 'none')
     .trim()
     .toLowerCase()
+
+  const supervisorUnifiedStatus = isSupervisor
+    ? resolveSupervisorUnifiedStatus(status, correctionStatus)
+    : null
+
+  const statusBadge = supervisorUnifiedStatus
+    ? {
+        className: supervisorUnifiedStatus.badgeClass,
+        icon:
+          supervisorUnifiedStatus.key === 'submitted_store_fix'
+            ? Wrench
+            : supervisorUnifiedStatus.key === 'rejected_store_redo'
+              ? XCircle
+              : supervisorUnifiedStatus.key === 'completed' || supervisorUnifiedStatus.key === 'verified'
+                ? CheckCircle2
+                : Clock,
+        i18nKey: supervisorUnifiedStatus.i18nKey,
+      }
+    : STATUS_BADGES[status] || STATUS_BADGES.pendiente
+  const StatusIcon = statusBadge.icon
 
   // Strict Supervisor RBAC (anti self-approval & blocks managers from approving supervisor inspections)
   const canApproveSupervisor = useMemo(() => {
@@ -1321,11 +1338,21 @@ export default function ChecklistReviewModal({
                   </span>
                 </div>
 
-                {/* Self-approval guard notice for supervisor viewing own inspection */}
-                {isSelfSupervisorOwner && (correctionStatus === 'action_required' || correctionStatus === 'corrected') && (
-                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
-                    <ShieldAlert size={14} className="shrink-0 text-slate-500" />
-                    <span>{t('inspections.review.self_approve_blocked')}</span>
+                {/* Reassuring status notice for supervisor viewing own inspection (Opción A: never confuses supervisor) */}
+                {isSelfSupervisorOwner && correctionStatus === 'action_required' && (
+                  <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 px-3 py-2.5 text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
+                    <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                    <span className="font-medium leading-relaxed">
+                      {t('inspections.review.owner_submitted_waiting_store')}
+                    </span>
+                  </div>
+                )}
+                {isSelfSupervisorOwner && correctionStatus === 'corrected' && (
+                  <div className="rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 px-3 py-2.5 text-xs text-blue-800 dark:text-blue-300 flex items-start gap-2">
+                    <Clock size={15} className="shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+                    <span className="font-medium leading-relaxed">
+                      {t('inspections.review.owner_store_corrected_waiting_admin')}
+                    </span>
                   </div>
                 )}
 

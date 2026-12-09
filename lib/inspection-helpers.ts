@@ -1045,3 +1045,93 @@ export function canApproveSupervisorInspection(
     }
     return false
 }
+
+// ============================================================================
+// ESTADO UNIFICADO DE DISPLAY PARA INSPECCIONES DE SUPERVISOR (OPCIÓN A)
+// ============================================================================
+
+export type SupervisorUnifiedStatusKey =
+    | 'completed'
+    | 'submitted_store_fix'
+    | 'corrected_to_verify'
+    | 'verified'
+    | 'rejected_store_redo'
+    | 'admin_review'
+
+export interface SupervisorUnifiedStatusInfo {
+    key: SupervisorUnifiedStatusKey
+    i18nKey: `inspections.unified_status.${SupervisorUnifiedStatusKey}`
+    tone: 'emerald' | 'amber' | 'blue' | 'red'
+    badgeClass: string
+}
+
+/**
+ * Resuelve el estado visual único (sin duplicar badges ni usar la palabra ambigua "Pendiente")
+ * combinando `estatus_admin` + `correction_status` de `supervisor_inspections`.
+ * Los valores crudos en BD no cambian; solo la etiqueta visible deja claro en qué etapa está la inspección.
+ */
+export function resolveSupervisorUnifiedStatus(
+    estatusAdmin?: string | null,
+    correctionStatus?: string | null
+): SupervisorUnifiedStatusInfo {
+    const adminNorm = String(estatusAdmin || 'pendiente').trim().toLowerCase()
+    const corrNorm = String(correctionStatus || 'none').trim().toLowerCase()
+
+    if (adminNorm === 'rechazado') {
+        return {
+            key: 'rejected_store_redo',
+            i18nKey: 'inspections.unified_status.rejected_store_redo',
+            tone: 'red',
+            badgeClass:
+                'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800',
+        }
+    }
+
+    if (corrNorm === 'verified') {
+        return {
+            key: 'verified',
+            i18nKey: 'inspections.unified_status.verified',
+            tone: 'emerald',
+            badgeClass:
+                'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+        }
+    }
+
+    if (adminNorm === 'aprobado' || adminNorm === 'cerrado') {
+        return {
+            key: 'completed',
+            i18nKey: 'inspections.unified_status.completed',
+            tone: 'emerald',
+            badgeClass:
+                'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+        }
+    }
+
+    if (corrNorm === 'action_required') {
+        return {
+            key: 'submitted_store_fix',
+            i18nKey: 'inspections.unified_status.submitted_store_fix',
+            tone: 'amber',
+            badgeClass:
+                'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+        }
+    }
+
+    if (corrNorm === 'corrected') {
+        return {
+            key: 'corrected_to_verify',
+            i18nKey: 'inspections.unified_status.corrected_to_verify',
+            tone: 'blue',
+            badgeClass:
+                'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
+        }
+    }
+
+    return {
+        key: 'admin_review',
+        i18nKey: 'inspections.unified_status.admin_review',
+        tone: 'amber',
+        badgeClass:
+            'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+    }
+}
