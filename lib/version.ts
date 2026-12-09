@@ -20,20 +20,40 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.45.1',
-    versionNumber: '2.45.1',
+    version: 'v2.46.0',
+    versionNumber: '2.46.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.45.1',
-    labelEn: 'December 2026 • SM TEG v2.45.1',
+    labelEs: 'Diciembre 2026 • SM TEG v2.46.0',
+    labelEn: 'December 2026 • SM TEG v2.46.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-04'
+    lastUpdated: '2026-12-09'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.46.0',
+        date: '09-Dic-2026',
+        titleEs: 'Blindaje Delivery Cumplimiento vs. Plataformas + Bloqueo Sucursal + Resumen Rápido, Gavilán POS Edge Hub Local + Guardian v1.3.9, Kore Gemini 4 Live v29 (Edge v34) Paridad 100%, App Clientes Métricas + Google Play Vitals + Fix Android v2.1.2, Inspecciones Calificación Inmediata, Preparador Auto-Lock PIN & Asada 50.5% (63.9h)',
+        titleEn: 'Delivery Armor Platform Compliance Reports + Store Lock + Quick Summary, Gavilan POS Local Edge Hub + Guardian v1.3.9, Kore Gemini 4 Live v29 (Edge v34) 100% Parity, Customer App Metrics + Google Play Vitals + Android v2.1.2 Fix, Instant-Grade Inspections, Preparador Auto-Lock PIN & 50.5% Asada Yield (63.9h)',
+        highlightsEs: [
+            'Blindaje Delivery Nivel Cadena (15 archivos + migración 20261209230538_add_delivery_armor_compliance_report_rpc): bloqueo automático de selector de sucursal a la tienda de sesión del manager, nuevo módulo de Reportes de Cumplimiento vs. Plataformas de Delivery en /admin/blindaje-delivery, resumen rápido de artículos y bebidas en letras pequeñas en la tableta de empaque e instalación activa en Lynwood',
+            'Gavilán POS Edge Hub Local + Ecosystem Bridge + Android Guardian v1.3.9 (commits e2cd2484, f4b2aa2f + 16 archivos + 2 migraciones 20261208225827/20261208235322): servidor local de respaldo offline services/gavilan-edge-hub (Mini PC Linux / Bodega Windows), descuentos oficiales 12m sin PIN auditados, Pura Carne alto contraste, toggle ES/EN, Party Trays 1-3 carnes, sincronización con sync-sales y APK Guardian v1.3.9',
+            'Kore Gemini 4 Live v29 / Edge Function v34 & Preparador Auto-Lock PIN (commits 9355e9d0, 9eca433d y 26c6f7c5): paridad 100% Drive-Thru y Teléfono, despedidas sin corte en Gemini 4 Live, Carne por Libra y Catering en tienda, alta telefónica Twilio en Lynwood; y bloqueo fullscreen automático en tabletas táctiles de Preparador con salida exclusiva mediante PIN real de gerente',
+            'App Clientes Métricas Reales Aisladas Web vs. Nativa + Google Play Vitals + Fix Crash Android v2.1.2 (commits ba5a2553, 66511caf, e0ea0c61, b8e3e5e + 5 archivos): panel de analítica en vivo en /app con conector Google Play Vitals, aislamiento estricto de telemetría web vs. app nativa, corrección del cierre en Android Fabric WebView (vc9/v2.1.2) y foto de Olla de Café 96 oz publicada 15/15 en Toast/DoorDash',
+            'Inspecciones Calificación Inmediata (commit be6baf18 + 7 archivos), Food Cost Asada 50.5% (commit 5ed16d67 + migración 20261207220649), OAuth gmail.send Planificador (commit 41961d35) & Descontinuación Tripa (cdecc720): eliminación del flujo de evidencia de regreso del manager regresando a calificación inmediata con avisos intactos, calibración oficial de Carne Asada al 50.5%, preservación de token Gmail en SSO, y Diciembre 2026 consolidado en 63.9h (9 días, 23 migraciones, 223/223 RLS, 44 crons)'
+        ],
+        highlightsEn: [
+            'Chain-Grade Delivery Armor (15 files + migration 20261209230538_add_delivery_armor_compliance_report_rpc): session-locked store selection for branch managers, built-in Delivery Platform Compliance Reports inside /admin/blindaje-delivery, compact item & drink quick summary on the packing tablet, and live Lynwood tablet deployment',
+            'Gavilan POS Local Edge Hub + Ecosystem Bridge + Android Guardian v1.3.9 (commits e2cd2484, f4b2aa2f + 16 files + 2 migrations 20261208225827/20261208235322): local offline resilience server services/gavilan-edge-hub (Linux Mini PC / Windows), audited no-PIN 12m discounts, high-contrast Pura Carne, ES/EN toggle, 1-3 meat Party Trays, sync-sales bridge & Guardian v1.3.9 APK',
+            'Kore Gemini 4 Live v29 / Edge Function v34 & Preparador Auto-Lock PIN (commits 9355e9d0, 9eca433d & 26c6f7c5): 100% Drive-Thru/Phone parity, zero-cutoff goodbyes on Gemini 4 Live, Meat by the Pound & In-Store Catering, Lynwood Twilio onboarding; plus automatic tablet fullscreen lock on Preparador with real manager PIN exit gate',
+            'Customer App Isolated Native vs. Web Metrics + Google Play Vitals + Android v2.1.2 Crash Fix (commits ba5a2553, 66511caf, e0ea0c61, b8e3e5e + 5 files): live /app analytics dashboard with Google Play Vitals connector, strict web vs. native telemetry isolation, Android Fabric WebView crash fix (vc9/v2.1.2), and 15/15 96oz Coffee Olla menu photo rollout',
+            'Instant-Grade Supervisor Inspections (commit be6baf18 + 7 files), 50.5% Carne Asada Yield Calibration (commit 5ed16d67 + migration 20261207220649), Planner OAuth gmail.send Fix (41961d35) & Permanent Tripa Discontinuation (cdecc720): removed manager return-evidence gate restoring instant grading with notifications intact, 50.5% Asada yield, SSO Gmail token preservation, and December 2026 at 63.9h (9 days, 23 migrations, 223/223 RLS, 44 crons)'
+        ]
+    },
     {
         version: 'v2.45.1',
         date: '04-Dic-2026',
