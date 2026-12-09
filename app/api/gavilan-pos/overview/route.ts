@@ -38,6 +38,7 @@ import {
     normalizeEmployeeNameKey,
     validateEbtGiftCardCompliance,
 } from '@/lib/gavilan-pos/pos-engine'
+import { announceGavilanOrderReady, type GavilanOrderForBridge } from '@/lib/gavilan-pos/ecosystem-bridge'
 
 class PosValidationError extends Error {
     status: number
@@ -67,7 +68,7 @@ function defaultReceiptFooterForStore(storeNumber: number, rawFooter?: string | 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
-const STORE_CONFIG_COLS = 'store_number, store_id, quote_minutes, receipt_header, receipt_footer, print_red_modifiers, printer_receipt_ip, printer_kitchen_ip, offline_saf_limit_usd, ups_battery_model, cellular_failover_model, updated_at'
+const STORE_CONFIG_COLS = 'store_number, store_id, quote_minutes, receipt_header, receipt_footer, print_red_modifiers, printer_receipt_ip, printer_kitchen_ip, offline_saf_limit_usd, ups_battery_model, cellular_failover_model, edge_hub_url, backup_printer_ip, updated_at'
 const MENU_ITEM_COLS = 'id, name, category, base_price, delivery_markup_pct, station_code, is_86ed, tax_exempt_ebt, modifier_groups, updated_at'
 const ORDER_COLS = 'id, client_order_id, order_number, store_number, business_date, dining_option, customer_name, items, subtotal, tax_rate, tax_amount, total_amount, payment_method, payment_capture_mode, kds_status, station_code, prep_seconds, created_offline, power_source_mode, drive_thru_lane, vehicle_type, vehicle_color, drive_thru_stage, sos_speaker_sec, sos_window_sec, is_scheduled_catering, scheduled_pickup_time, prep_lead_time_mins, split_ebt_amount, split_secondary_amount, split_secondary_method, discount_amount, discount_reason, is_voided, void_reason, is_waste, manager_pin_used, loyalty_phone, created_at, bumped_at, synced_at'
 const CLOSEOUT_COLS = 'id, store_number, business_date, expected_cash, counted_cash, variance, closed_by, created_offline, created_at'
@@ -786,6 +787,8 @@ export async function GET(req: NextRequest) {
                 offlineSafLimitUsd: Number(cfgRow?.offline_saf_limit_usd || 75.0),
                 upsBatteryModel: cfgRow?.ups_battery_model || 'EcoFlow DELTA 2 LiFePO4 (1024Wh) + SUNMI UPS Base',
                 cellularFailoverModel: cfgRow?.cellular_failover_model || 'Peplink BR1 Mini 5G Dual-WAN (<1s Failover)',
+                edgeHubUrl: cfgRow?.edge_hub_url || null,
+                backupPrinterIp: cfgRow?.backup_printer_ip || null,
             }
         }).sort((a, b) => b.netSales - a.netSales)
 
@@ -808,6 +811,8 @@ export async function GET(req: NextRequest) {
                 offline_saf_limit_usd: s.offlineSafLimitUsd,
                 ups_battery_model: s.upsBatteryModel,
                 cellular_failover_model: s.cellularFailoverModel,
+                edge_hub_url: s.edgeHubUrl,
+                backup_printer_ip: s.backupPrinterIp,
                 updated_at: new Date().toISOString(),
             }))
             await supabase
@@ -2097,7 +2102,18 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
 
         const { data, error } = await query.select(ORDER_COLS)
         if (error) throw error
-        return { bumpedOrders: data }
+
+        // Direct Expo/KDS -> Order Ready TV + Kore Voice bridge (<300ms, safely gated by stores.pos_engine !== 'TOAST')
+        const orderReadyBridge = []
+        for (const row of (data || []) as GavilanOrderForBridge[]) {
+            try {
+                const res = await announceGavilanOrderReady(supabase, row)
+                orderReadyBridge.push({ orderNumber: row.order_number, ...res })
+            } catch (bridgeErr) {
+                console.warn('[BUMP_ORDER -> Order Ready Bridge] non-fatal warning:', bridgeErr)
+            }
+        }
+        return { bumpedOrders: data, orderReadyBridge }
     }
 
     if (action === 'RECALL_ORDER') {
@@ -2184,7 +2200,26 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
             offlineSafLimitUsd,
             upsBatteryModel,
             cellularFailoverModel,
+            edgeHubUrl,
+            backupPrinterIp,
         } = payload
+
+        const cleanEdgeHubUrl = (() => {
+            const raw = String(edgeHubUrl || '').trim()
+            if (!raw) return null
+            if (!/^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d{2,5})?$/i.test(raw)) {
+                throw new PosValidationError('URL de Store Edge Hub debe apuntar a una IP LAN privada RFC1918 o localhost (ej. http://192.168.192.10:8765).', 400)
+            }
+            return raw.replace(/\/$/, '')
+        })()
+
+        const cleanBackupPrinterIp = (() => {
+            const raw = String(backupPrinterIp || '').trim()
+            if (!raw) return null
+            const p = parseValidatedLanPrinterTarget(raw)
+            if (!p.ok) throw new PosValidationError(p.error, 400)
+            return `${p.host}:${p.port}`
+        })()
 
         const { data, error } = await supabase
             .from('gavilan_pos_store_configs')
@@ -2207,6 +2242,8 @@ async function executeSingleMutation(supabase: any, action: string, payload: any
                 offline_saf_limit_usd: Number(offlineSafLimitUsd || 75),
                 ups_battery_model: upsBatteryModel || 'EcoFlow DELTA 2 LiFePO4 (1024Wh) + SUNMI UPS Base',
                 cellular_failover_model: cellularFailoverModel || 'Peplink BR1 Mini 5G Dual-WAN (<1s Failover)',
+                edge_hub_url: cleanEdgeHubUrl,
+                backup_printer_ip: cleanBackupPrinterIp,
                 updated_at: new Date().toISOString(),
             }, { onConflict: 'store_number' })
             .select(STORE_CONFIG_COLS)

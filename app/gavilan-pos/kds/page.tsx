@@ -93,6 +93,13 @@ import {
     type NativeAndroidDeviceInfo,
     type GuardianStatusInfo,
 } from '@/lib/gavilan-pos/escpos-builder'
+import {
+    dispatchActionToEdgeHub,
+    fetchKdsOrdersFromEdgeHub,
+    getSavedEdgeHubUrl,
+    normalizeEdgeHubUrl,
+    subscribeEdgeHubWebSocket,
+} from '@/lib/gavilan-pos/edge-hub-client'
 import type { PrepStation, RegisterCartLine } from '@/lib/gavilan-pos/register-layout'
 import {
     ALL_KDS_STATIONS,
@@ -682,6 +689,7 @@ export default function GavilanPosKdsPage() {
     const [isPolling, setIsPolling] = useState(false)
     const [initialLoaded, setInitialLoaded] = useState(false)
     const [realtimeConnected, setRealtimeConnected] = useState(false)
+    const [edgeHubConnected, setEdgeHubConnected] = useState(false)
     const [deadHoursMode, setDeadHoursMode] = useState(false)
     const [wakeLockActive, setWakeLockActive] = useState(false)
     const [nativeInfo, setNativeInfo] = useState<NativeAndroidDeviceInfo | null>(null)
@@ -931,7 +939,14 @@ export default function GavilanPosKdsPage() {
                 setRawOrders(incomingOrders)
             }
         } catch {
-            // silent offline / AbortError resilience
+            // Offline fallback: hydrate KDS tickets directly from Store Edge Hub LAN (<2ms SQLite WAL!)
+            const activeHubUrl = normalizeEdgeHubUrl(loadTerminalConfig().edgeHubUrl || getSavedEdgeHubUrl())
+            if (activeHubUrl) {
+                const hubFeed = await fetchKdsOrdersFromEdgeHub(activeHubUrl, storeNumberRef.current)
+                if (hubFeed.ok) {
+                    setRawOrders(hubFeed.orders as RawPosOrder[])
+                }
+            }
         } finally {
             cleanup()
             if (activeAbortRef.current === controller) {
@@ -976,6 +991,41 @@ export default function GavilanPosKdsPage() {
         if (!configHydrated) return
         setDtManualOrderKeys(loadDtManualQueueOrder(config.storeNumber))
     }, [configHydrated, config.storeNumber])
+
+    // Store Edge Hub LAN WebSocket (<3ms real-time KDS sync even when store internet is 100% unplugged!)
+    useEffect(() => {
+        if (!configHydrated) return
+        const activeHubUrl = normalizeEdgeHubUrl(loadTerminalConfig().edgeHubUrl || getSavedEdgeHubUrl())
+        if (!activeHubUrl) {
+            setEdgeHubConnected(false)
+            return
+        }
+        return subscribeEdgeHubWebSocket(activeHubUrl, {
+            storeNumber: config.storeNumber,
+            role: config.station,
+            onStatusChange: (connected) => setEdgeHubConnected(connected),
+            onEvent: (ev) => {
+                if ((ev.type === 'ORDER_UPSERT' || ev.type === 'ORDER_UPDATED') && ev.order) {
+                    const ord = ev.order as RawPosOrder
+                    const ordKey = String(ord.client_order_id || ord.id || '')
+                    if (!ordKey) return
+                    setRawOrders(prev => {
+                        const idx = prev.findIndex(o => String(o.client_order_id || o.id || '') === ordKey)
+                        if (idx >= 0) {
+                            const next = [...prev]
+                            next[idx] = { ...next[idx], ...ord }
+                            return next
+                        }
+                        if (audioEnabledRef.current && isOrderRelevantForStation(ord, activeStationForChimeRef.current, excludeDtExpoRef.current)) {
+                            const chimeKind = resolveChimeKindForOrders([ord])
+                            if (chimeKind) playGentleKdsChime(chimeKind)
+                        }
+                        return [ord, ...prev]
+                    })
+                }
+            },
+        })
+    }, [configHydrated, config.storeNumber, config.station])
 
     // Supabase Realtime Broadcast (<500ms cross-device KDS sync) + adaptive polling backoff (20s subscribed / 5s fallback / 60s dead hours)
     useEffect(() => {
@@ -1358,17 +1408,32 @@ export default function GavilanPosKdsPage() {
         return Math.round(sum / activeTickets.length)
     }, [activeTickets])
 
-    // ------------------------------------------------------------------ shared POST helper
+    // ------------------------------------------------------------------ shared POST helper (Cloud + Store Edge Hub LAN failover)
     const postKdsMutation = useCallback(async (body: Record<string, unknown>) => {
-        const res = await fetch('/api/gavilan-pos/overview', {
-            method: 'POST',
-            credentials: 'include',
-            headers: getPosAuthHeaders(true),
-            signal: AbortSignal.timeout(15_000),
-            body: JSON.stringify(body),
-        })
-        const data = await res.json().catch(() => ({}))
-        return { ok: res.ok && Boolean(data?.ok), status: res.status, data }
+        const activeHubUrl = normalizeEdgeHubUrl(loadTerminalConfig().edgeHubUrl || getSavedEdgeHubUrl())
+        const actionName = String(body.action || '')
+        let edgeOk = false
+        if (activeHubUrl && actionName) {
+            const edgeRes = await dispatchActionToEdgeHub(activeHubUrl, actionName, body)
+            edgeOk = edgeRes.ok
+        }
+        try {
+            const res = await fetch('/api/gavilan-pos/overview', {
+                method: 'POST',
+                credentials: 'include',
+                headers: getPosAuthHeaders(true),
+                signal: AbortSignal.timeout(15_000),
+                body: JSON.stringify(body),
+            })
+            const data = await res.json().catch(() => ({}))
+            return { ok: res.ok && Boolean(data?.ok), status: res.status, data }
+        } catch {
+            // Internet down: if Store Edge Hub LAN accepted the mutation, keep kitchen 100% running!
+            if (edgeOk) {
+                return { ok: true, status: 200, data: { ok: true, source: 'EDGE_HUB_LAN' } }
+            }
+            return { ok: false, status: 0, data: { error: 'Sin conexión a internet ni Store Edge Hub LAN.' } }
+        }
     }, [])
 
     // ------------------------------------------------------------------ Item-level ready toggle (uses true originalIndex + itemId!)
@@ -3746,6 +3811,13 @@ export default function GavilanPosKdsPage() {
                                                 : tk('status_online')}
                         </span>
                     </span>
+
+                    {edgeHubConnected && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-800 text-[10.5px] font-extrabold">
+                            <Server size={11} className="text-emerald-600" />
+                            <span>LAN HUB</span>
+                        </span>
+                    )}
 
                     <span className="hidden lg:inline text-slate-300">|</span>
                     <span className="hidden lg:inline text-[10.5px] font-bold text-slate-500">

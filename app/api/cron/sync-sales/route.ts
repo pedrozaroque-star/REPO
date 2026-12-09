@@ -19,6 +19,7 @@ import { fetchToastData } from '@/lib/toast-api'
 import { getSupabaseAdminClient } from '@/lib/supabase'
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { shouldAllowSalesCacheUpsert } from '@/lib/inventory/food-cost-sales-resolver'
+import { syncGavilanPosToEcosystemCache } from '@/lib/gavilan-pos/ecosystem-bridge'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -53,6 +54,23 @@ export async function GET(request: Request) {
 
         const supabase = await getSupabaseAdminClient()
 
+        // Dual-Engine POS Router: respect stores.pos_engine ('TOAST' | 'HYBRID' | 'GAVILAN_POS')
+        const { data: engineStores } = await supabase
+            .from('stores')
+            .select('id, external_id, pos_engine')
+            .eq('is_active', true)
+        const gavilanOnlyGuids = new Set<string>()
+        const gavilanSyncStoreIds: number[] = []
+        for (const s of engineStores || []) {
+            const eng = String((s as any).pos_engine || 'TOAST').toUpperCase()
+            if (eng === 'GAVILAN_POS') {
+                if ((s as any).external_id) gavilanOnlyGuids.add(String((s as any).external_id))
+                gavilanSyncStoreIds.push(Number((s as any).id))
+            } else if (eng === 'HYBRID') {
+                gavilanSyncStoreIds.push(Number((s as any).id))
+            }
+        }
+
         for (const dateStr of datesToSync) {
             try {
                 // Ejecutar sincronización para cada día
@@ -76,6 +94,7 @@ export async function GET(request: Request) {
                 }
 
                 const safeRows = rows.filter(r =>
+                    !gavilanOnlyGuids.has(String(r.storeId)) &&
                     shouldAllowSalesCacheUpsert(r, existingSalesMap.get(r.storeId))
                 )
 
@@ -126,6 +145,12 @@ export async function GET(request: Request) {
                     results.push({ date: dateStr, success: true, count: dbRows.length, skipped: skippedCount })
                 } else {
                     results.push({ date: dateStr, success: true, count: 0 })
+                }
+
+                // Dual-Engine sync for any store running on GAVILAN_POS or HYBRID
+                for (const storeNum of gavilanSyncStoreIds) {
+                    const gRes = await syncGavilanPosToEcosystemCache(supabase, storeNum, dateStr)
+                    results.push({ date: dateStr, gavilanStore: storeNum, mode: gRes.modeApplied, ok: gRes.ok, orders: gRes.aggregated?.activeOrderCount ?? 0 })
                 }
             } catch (err: any) {
                 console.error(`💥 [CRON] Error en día ${dateStr}:`, err)

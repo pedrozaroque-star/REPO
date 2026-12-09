@@ -280,7 +280,6 @@ class GuardianManager(
                     UserManager.DISALLOW_SAFE_BOOT,
                     UserManager.DISALLOW_FACTORY_RESET,
                     UserManager.DISALLOW_ADD_USER,
-                    UserManager.DISALLOW_UNINSTALL_APPS,
                     UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
                 )
                 for (restriction in safeRestrictions) {
@@ -288,6 +287,17 @@ class GuardianManager(
                         dpm.addUserRestriction(admin, restriction)
                     } catch (_: Throwable) {
                     }
+                }
+
+                // Allow IT/ADB maintenance uninstall of OTHER third-party apps when ADB debugging is enabled
+                // or Kiosk is paused; com.tacosgavilan.pos itself stays permanently locked via setUninstallBlocked(true).
+                try {
+                    if (prefs.isAllowAdbDebugging() || prefs.isKioskTemporarilyPaused()) {
+                        dpm.clearUserRestriction(admin, UserManager.DISALLOW_UNINSTALL_APPS)
+                    } else {
+                        dpm.addUserRestriction(admin, UserManager.DISALLOW_UNINSTALL_APPS)
+                    }
+                } catch (_: Throwable) {
                 }
 
                 // CRITICAL SAFETY GUARDRAIL: Keep Wireless ADB enabled by default!
@@ -384,6 +394,10 @@ class GuardianManager(
                 }
                 dpm.setStatusBarDisabled(admin, false)
                 statusBarDisabledState = false
+                try {
+                    dpm.clearUserRestriction(admin, UserManager.DISALLOW_UNINSTALL_APPS)
+                } catch (_: Throwable) {
+                }
                 if (prefs.isAllowAdbDebugging()) {
                     dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
                 }

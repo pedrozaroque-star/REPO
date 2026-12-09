@@ -36,6 +36,7 @@ import {
     isBulkHotBeverage96Oz,
     type Full16SectionZReport,
 } from '@/lib/gavilan-pos/pos-engine'
+import { normalizeEdgeHubUrl, printViaEdgeHubWithFailover } from '@/lib/gavilan-pos/edge-hub-client'
 
 export type PrinterTransportMode = 'TCP_9100' | 'USB' | 'NONE'
 export type EscPosPrinterProfile = 'TP200_80MM' | 'EPSON_L90_LABEL' | 'DRAWER_ONLY'
@@ -48,6 +49,8 @@ export interface TerminalConfig {
     printerTransport: PrinterTransportMode
     printerIpPort: string
     labelPrinterIpPort: string
+    backupPrinterIpPort?: string
+    edgeHubUrl?: string
     autoPrintReceipt: boolean
     autoOpenDrawerOnCash: boolean
     autoPrintBagLabel: boolean
@@ -66,6 +69,8 @@ export const DEFAULT_TERMINAL_CONFIG: TerminalConfig = {
     printerTransport: 'TCP_9100',
     printerIpPort: '192.168.192.172:9100',
     labelPrinterIpPort: '192.168.192.168:9100',
+    backupPrinterIpPort: '',
+    edgeHubUrl: '',
     autoPrintReceipt: true,
     autoOpenDrawerOnCash: true,
     autoPrintBagLabel: false,
@@ -709,21 +714,58 @@ export async function dispatchHardwarePrint(params: {
         }
     }
 
-    // Priority 1: Native Android APK opens raw TCP socket directly on the tablet's RJ45/Wi-Fi LAN
+    // Priority 1: Store Edge Hub LAN (:8765) with real DLE EOT status check & automatic backup printer failover
+    const cleanHubUrl = normalizeEdgeHubUrl(params.config.edgeHubUrl)
+    const parsedBackup = params.config.backupPrinterIpPort ? parseLanIpPort(params.config.backupPrinterIpPort) : null
+    if (cleanHubUrl) {
+        const hubRes = await printViaEdgeHubWithFailover(cleanHubUrl, {
+            host: parsedTarget.host,
+            port: parsedTarget.port,
+            backupHost: parsedBackup?.ok ? parsedBackup.host : undefined,
+            backupPort: parsedBackup?.ok ? parsedBackup.port : undefined,
+            rawEscPosBase64: built.base64,
+            checkStatus: true,
+        })
+        if (hubRes.ok) {
+            return {
+                ok: true,
+                transportUsed: 'LAN_SERVER_BRIDGE',
+                bytesLength: built.byteLength,
+                message: hubRes.message,
+            }
+        }
+        // If Edge Hub is temporarily offline, fall through cleanly to native Android TCP or Next.js LAN bridge
+    }
+
+    // Priority 2: Native Android APK opens raw TCP socket directly on the tablet's RJ45/Wi-Fi LAN (with backup failover)
     if (nativeBridge) {
         try {
             const rawRes = nativeBridge.printEscPosTcp(parsedTarget.host, parsedTarget.port, built.base64)
             const parsed = JSON.parse(rawRes)
+            if (parsed?.ok) {
+                return {
+                    ok: true,
+                    transportUsed: 'ANDROID_TCP',
+                    bytesLength: built.byteLength,
+                    message: String(parsed?.message || `Impresion TCP directa exitosa en ${parsedTarget.host}:${parsedTarget.port} (${built.byteLength} bytes).`),
+                }
+            }
+            if (parsedBackup?.ok) {
+                const bkRes = JSON.parse(nativeBridge.printEscPosTcp(parsedBackup.host, parsedBackup.port, built.base64))
+                if (bkRes?.ok) {
+                    return {
+                        ok: true,
+                        transportUsed: 'ANDROID_TCP',
+                        bytesLength: built.byteLength,
+                        message: `Impresora primaria falló — impreso en respaldo ${parsedBackup.host}:${parsedBackup.port} (${built.byteLength} bytes).`,
+                    }
+                }
+            }
             return {
-                ok: Boolean(parsed?.ok),
+                ok: false,
                 transportUsed: 'ANDROID_TCP',
                 bytesLength: built.byteLength,
-                message: String(
-                    parsed?.message ||
-                        (parsed?.ok
-                            ? `Impresion TCP directa exitosa en ${parsedTarget.host}:${parsedTarget.port} (${built.byteLength} bytes).`
-                            : `No se pudo conectar a ${parsedTarget.host}:${parsedTarget.port}.`)
-                ),
+                message: String(parsed?.message || `No se pudo conectar a ${parsedTarget.host}:${parsedTarget.port}.`),
             }
         } catch (err: any) {
             return {

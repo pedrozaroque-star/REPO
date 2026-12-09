@@ -81,6 +81,15 @@ import {
     type CfdSnapshot,
 } from '@/lib/gavilan-pos/cfd-sync'
 import {
+    checkEdgeHubHealth,
+    dispatchActionToEdgeHub,
+    getSavedEdgeHubUrl,
+    normalizeEdgeHubUrl,
+    pushCfdSnapshotToEdgeHub,
+    pushOrderToEdgeHub,
+    saveEdgeHubUrl,
+} from '@/lib/gavilan-pos/edge-hub-client'
+import {
     lineTotal,
     groupLinesByPlate,
     groupLinesBySeparator,
@@ -261,6 +270,7 @@ export default function GavilanPosTerminalPage() {
 
     // Last receipt + print/status toast
     const [lastReceiptPayload, setLastReceiptPayload] = useState<EscPosReceiptPayload | null>(null)
+    const [edgeHubTestText, setEdgeHubTestText] = useState('')
     const [terminalNotice, setTerminalNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null)
     const [saleConfirmation, setSaleConfirmation] = useState<{
         orderNum: number
@@ -768,6 +778,15 @@ export default function GavilanPosTerminalPage() {
             payload,
             queuedAt: new Date().toISOString(),
         }
+        // Always mirror CREATE_ORDER & VOID_OR_COMP_ORDER immediately to Store Edge Hub LAN (<3ms KDS offline continuity!)
+        const activeHubUrl = normalizeEdgeHubUrl(config.edgeHubUrl || getSavedEdgeHubUrl())
+        if (activeHubUrl) {
+            if (action === 'CREATE_ORDER') {
+                void pushOrderToEdgeHub(activeHubUrl, payload)
+            } else if (action === 'VOID_OR_COMP_ORDER' || action === 'BUMP_ORDER' || action === 'UPDATE_DRIVETHRU_ORDER') {
+                void dispatchActionToEdgeHub(activeHubUrl, action, payload)
+            }
+        }
         if (!isOnline) {
             enqueueOutboxEvent(event)
             return { ok: true, queuedOffline: true, error: null as string | null }
@@ -796,7 +815,7 @@ export default function GavilanPosTerminalPage() {
             enqueueOutboxEvent(event)
             return { ok: true, queuedOffline: true, error: err?.message || null }
         }
-    }, [config.terminalId, isOnline, enqueueOutboxEvent])
+    }, [config.terminalId, config.edgeHubUrl, isOnline, enqueueOutboxEvent])
 
     // Visibility-safe live ticker for active breaks/lunches & CA §512 countdowns
     const hasActiveBreakOrLunchToday = useMemo(
@@ -900,10 +919,16 @@ export default function GavilanPosTerminalPage() {
         latestCfdSnapshotRef.current = snapshot
         publishCfdSnapshot(snapshot)
 
-        // Debounced zero-DB HTTP bridge sync for separate-tablet CFD over LAN
+        // Debounced zero-DB HTTP bridge sync for separate-tablet CFD over LAN (+ Store Edge Hub LAN <3ms!)
         const ctrl = new AbortController()
         const timer = window.setTimeout(() => {
             if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+            const activeHubUrl = normalizeEdgeHubUrl(config.edgeHubUrl || getSavedEdgeHubUrl())
+            if (activeHubUrl) {
+                void pushCfdSnapshotToEdgeHub(activeHubUrl, snapshot as unknown as Record<string, any>).then(res => {
+                    for (const gMsg of res.guestMessages) handleCfdGuestMessage(gMsg)
+                })
+            }
             void syncCfdSnapshotToBridge(snapshot, getPosAuthHeaders(false), ctrl.signal).then(guestMsgs => {
                 for (const msg of guestMsgs) {
                     handleCfdGuestMessage(msg)
@@ -1204,7 +1229,7 @@ export default function GavilanPosTerminalPage() {
                 lines: cart,
                 rawSubtotal: baseCartMath.rawSubtotal,
                 totalDiscount: baseCartMath.totalDiscount,
-                discountLabel: appliedDiscount ? `${appliedDiscount.type} ${appliedDiscount.pct}%` : null,
+                discountLabel: baseCartMath.discountLabel,
                 subtotal: sub,
                 taxRatePct: isEbtFood ? 0 : currentTaxRate,
                 taxAmount: taxAmt,
@@ -3210,26 +3235,71 @@ export default function GavilanPosTerminalPage() {
                                 </div>
 
                                 {config.printerTransport === 'TCP_9100' && (
-                                    <div className="grid grid-cols-2 gap-3">
-                                        <div>
-                                            <label className="text-[11px] font-semibold text-slate-600">{tt('receipt_ip_label')}</label>
-                                            <input
-                                                type="text"
-                                                value={config.printerIpPort}
-                                                onChange={e => updateConfig({ printerIpPort: e.target.value.trim() })}
-                                                placeholder="192.168.192.172:9100"
-                                                className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono"
-                                            />
+                                    <div className="space-y-3">
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="text-[11px] font-semibold text-slate-600">{tt('receipt_ip_label')}</label>
+                                                <input
+                                                    type="text"
+                                                    value={config.printerIpPort}
+                                                    onChange={e => updateConfig({ printerIpPort: e.target.value.trim() })}
+                                                    placeholder="192.168.192.172:9100"
+                                                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="text-[11px] font-semibold text-slate-600">{tt('label_ip_label')}</label>
+                                                <input
+                                                    type="text"
+                                                    value={config.labelPrinterIpPort}
+                                                    onChange={e => updateConfig({ labelPrinterIpPort: e.target.value.trim() })}
+                                                    placeholder="192.168.192.168:9100"
+                                                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono"
+                                                />
+                                            </div>
                                         </div>
-                                        <div>
-                                            <label className="text-[11px] font-semibold text-slate-600">{tt('label_ip_label')}</label>
-                                            <input
-                                                type="text"
-                                                value={config.labelPrinterIpPort}
-                                                onChange={e => updateConfig({ labelPrinterIpPort: e.target.value.trim() })}
-                                                placeholder="192.168.192.168:9100"
-                                                className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono"
-                                            />
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="text-[11px] font-semibold text-slate-600">{tt('backup_printer_ip_label')}</label>
+                                                <input
+                                                    type="text"
+                                                    value={config.backupPrinterIpPort || ''}
+                                                    onChange={e => updateConfig({ backupPrinterIpPort: e.target.value.trim() })}
+                                                    placeholder="192.168.192.173:9100"
+                                                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="text-[11px] font-semibold text-slate-600">{tt('edge_hub_url_label')}</label>
+                                                <div className="flex gap-1.5 mt-1">
+                                                    <input
+                                                        type="text"
+                                                        value={config.edgeHubUrl || ''}
+                                                        onChange={e => {
+                                                            const v = e.target.value.trim()
+                                                            updateConfig({ edgeHubUrl: v })
+                                                            saveEdgeHubUrl(v)
+                                                        }}
+                                                        placeholder="http://192.168.192.10:8765"
+                                                        className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono text-[12px]"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={async () => {
+                                                            const res = await checkEdgeHubHealth(config.edgeHubUrl || '')
+                                                            setEdgeHubTestText(
+                                                                res.ok
+                                                                    ? tt('edge_hub_ok', { ms: res.latencyMs, ws: res.wsClients ?? 0, pending: res.pendingSyncCount ?? 0 })
+                                                                    : tt('edge_hub_fail', { err: res.error || 'Error' })
+                                                            )
+                                                        }}
+                                                        className="px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-slate-800 shrink-0 cursor-pointer"
+                                                    >
+                                                        {tt('edge_hub_test_btn')}
+                                                    </button>
+                                                </div>
+                                                {edgeHubTestText && <p className="mt-1 text-[11px] font-semibold text-slate-700">{edgeHubTestText}</p>}
+                                            </div>
                                         </div>
                                     </div>
                                 )}
