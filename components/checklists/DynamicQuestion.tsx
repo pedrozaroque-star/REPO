@@ -48,6 +48,7 @@ export interface DynamicQuestionProps {
         text: string
         type: string
         required_photo?: boolean
+        required_comment?: boolean
         photo_policy?: PhotoPolicy
         applies_only_drivethru?: boolean
         created_at?: string
@@ -500,7 +501,8 @@ export default function DynamicQuestion({
 
                             {(isAutoNA ||
                                 (!isValueNA &&
-                                    (isSurprisePhoto ||
+                                    (Boolean(question.required_comment) ||
+                                        isSurprisePhoto ||
                                         effectiveReason === 'rotating' ||
                                         effectiveReason === 'always' ||
                                         (effectiveReason === 'on_finding' && isFinding)))) && (
@@ -512,6 +514,19 @@ export default function DynamicQuestion({
                                         </span>
                                     ) : (
                                         <>
+                                            {Boolean(question.required_comment) && (
+                                                <span
+                                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold border ${
+                                                        comment && comment.trim().length > 0
+                                                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                                            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                                                    }`}
+                                                >
+                                                    <MessageSquare size={12} strokeWidth={2.5} />
+                                                    <span>{t('inspections.photo_policy.comment_always_badge')}</span>
+                                                    {comment && comment.trim().length > 0 && <Check size={12} strokeWidth={3} />}
+                                                </span>
+                                            )}
                                             {(isSurprisePhoto || effectiveReason === 'rotating') && (
                                                 <span
                                                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold border ${
@@ -567,11 +582,15 @@ export default function DynamicQuestion({
                     {/* Input Area */}
                     <div className="w-full">{renderInput()}</div>
 
-                    {/* Finding / required comment notice when PARCIAL / NO CUMPLE / NO */}
+                    {/* Finding / required comment notice */}
                     {isMissingRequiredComment ? (
                         <div className="flex items-start gap-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/80 px-3 py-2 text-xs font-medium text-amber-900 dark:text-amber-200">
                             <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                            <span>{t('inspections.photo_policy.comment_required')}</span>
+                            <span>
+                                {question.required_comment && !isFinding
+                                    ? t('inspections.photo_policy.comment_always_badge')
+                                    : t('inspections.photo_policy.comment_required')}
+                            </span>
                         </div>
                     ) : isFinding ? (
                         <div className="flex items-start gap-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
@@ -746,16 +765,18 @@ export default function DynamicQuestion({
                             </div>
                             <textarea
                                 ref={textareaRef}
-                                rows={isFinding ? 2 : 1}
+                                rows={isFinding || question.required_comment ? 2 : 1}
                                 value={comment || ''}
                                 onChange={e => onCommentChange(e.target.value)}
                                 placeholder={
-                                    isFinding
-                                        ? t('inspections.form.dynamic.comment_placeholder_finding')
-                                        : t('inspections.form.dynamic.add_comment')
+                                    question.required_comment && !isFinding
+                                        ? t('inspections.photo_policy.comment_always_placeholder')
+                                        : isFinding
+                                          ? t('inspections.form.dynamic.comment_placeholder_finding')
+                                          : t('inspections.form.dynamic.add_comment')
                                 }
                                 className={`w-full pl-9 pr-3 py-2.5 rounded-xl text-base sm:text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border outline-none transition-colors resize-none overflow-hidden ${
-                                    isFinding
+                                    isFinding || isMissingRequiredComment
                                         ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20'
                                         : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-700 focus:border-red-500 focus:ring-2 focus:ring-red-500/20'
                                 }`}

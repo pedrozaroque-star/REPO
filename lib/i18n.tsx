@@ -2238,6 +2238,8 @@ export const dictionaries: Record<Language, Dictionary> = {
                 on_finding: 'Foto obligatoria por hallazgo',
                 optional: 'Foto opcional',
                 comment_required: 'Comentario obligatorio en hallazgo',
+                comment_always_badge: 'Comentario obligatorio',
+                comment_always_placeholder: 'Escribe comentarios obligatorios (Food Cost, porciones, breaks/lunches y acuerdos con gerencia)...',
                 auto_na_no_drivethru: 'Auto N/A · Sin Drive-Thru',
                 summary_bar: 'Fotos requeridas hoy: {done}/{total}',
                 fixed_short: 'Fijas',
@@ -2246,7 +2248,7 @@ export const dictionaries: Record<Language, Dictionary> = {
             },
             errors: {
                 required_photos_missing: 'Faltan {n} foto(s) obligatoria(s) antes de enviar la inspección.',
-                finding_comment_required: 'Faltan {n} comentario(s) obligatorio(s) en hallazgos (PARCIAL / NO CUMPLE).',
+                finding_comment_required: 'Faltan {n} comentario(s) obligatorio(s) en puntos evaluados.',
                 store_mismatch_retry: 'El servidor no pudo confirmar el guardado de esta sucursal. Tu borrador sigue intacto — vuelve a tocar Enviar.',
             },
             unified_status: {
@@ -15425,6 +15427,8 @@ export const dictionaries: Record<Language, Dictionary> = {
                 on_finding: 'Photo required on finding',
                 optional: 'Optional photo',
                 comment_required: 'Comment required on finding',
+                comment_always_badge: 'Comment required',
+                comment_always_placeholder: 'Write required comments (Food Cost, portions, breaks/lunches, and coaching notes)...',
                 auto_na_no_drivethru: 'Auto N/A · No Drive-Thru',
                 summary_bar: 'Required photos today: {done}/{total}',
                 fixed_short: 'Fixed',
@@ -15433,7 +15437,7 @@ export const dictionaries: Record<Language, Dictionary> = {
             },
             errors: {
                 required_photos_missing: '{n} required photo(s) missing before submitting the inspection.',
-                finding_comment_required: '{n} required comment(s) missing on findings (PARTIAL / DOES NOT COMPLY).',
+                finding_comment_required: '{n} required comment(s) missing on evaluated items.',
                 store_mismatch_retry: 'The server could not confirm saving this store inspection. Your draft is safe — please tap Submit again.',
             },
             unified_status: {

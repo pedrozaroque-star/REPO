@@ -34,8 +34,10 @@ export interface EffectivePhotoRequirement {
     reason: PhotoPolicy
     /** `true` únicamente cuando la pregunta fue sorteada hoy como foto sorpresa rotativa. */
     isSurpriseToday: boolean
-    /** `true` cuando la respuesta es un hallazgo y exige comentario explicativo. */
+    /** `true` cuando la pregunta exige comentario obligatorio (por hallazgo o por `required_comment = true`). */
     commentRequiredOnFinding: boolean
+    /** `true` cuando la pregunta exige comentario SIEMPRE (incluso al marcar CUMPLE / 100), salvo N/A. */
+    commentRequiredAlways?: boolean
 }
 
 export interface PhotoPolicyQuestionLike {
@@ -44,6 +46,7 @@ export interface PhotoPolicyQuestionLike {
     type?: string | null
     photo_policy?: PhotoPolicy | string | null
     required_photo?: boolean | null
+    required_comment?: boolean | null
     applies_only_drivethru?: boolean | null
     active?: boolean | null
 }
@@ -250,17 +253,21 @@ export function getEffectivePhotoRequirement(
             reason: 'optional',
             isSurpriseToday: false,
             commentRequiredOnFinding: false,
+            commentRequiredAlways: false,
         }
     }
 
     const isFinding = isFindingAnswer(ctx.answerValue, question.type || undefined)
+    const alwaysComment = Boolean(question.required_comment)
+    const commentRequired = isFinding || alwaysComment
 
     if (policy === 'always' || question.type === 'photo') {
         return {
             required: true,
             reason: 'always',
             isSurpriseToday: false,
-            commentRequiredOnFinding: isFinding,
+            commentRequiredOnFinding: commentRequired,
+            commentRequiredAlways: alwaysComment,
         }
     }
 
@@ -270,7 +277,8 @@ export function getEffectivePhotoRequirement(
             required: true,
             reason: 'rotating',
             isSurpriseToday: true,
-            commentRequiredOnFinding: isFinding,
+            commentRequiredOnFinding: commentRequired,
+            commentRequiredAlways: alwaysComment,
         }
     }
 
@@ -280,6 +288,7 @@ export function getEffectivePhotoRequirement(
             reason: 'on_finding',
             isSurpriseToday: false,
             commentRequiredOnFinding: true,
+            commentRequiredAlways: alwaysComment,
         }
     }
 
@@ -289,6 +298,7 @@ export function getEffectivePhotoRequirement(
             reason: 'optional',
             isSurpriseToday: false,
             commentRequiredOnFinding: true,
+            commentRequiredAlways: alwaysComment,
         }
     }
 
@@ -296,6 +306,7 @@ export function getEffectivePhotoRequirement(
         required: false,
         reason: 'optional',
         isSurpriseToday: false,
-        commentRequiredOnFinding: false,
+        commentRequiredOnFinding: alwaysComment,
+        commentRequiredAlways: alwaysComment,
     }
 }

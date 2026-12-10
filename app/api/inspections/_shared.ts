@@ -1234,7 +1234,7 @@ export async function validateInspectionPhotoPolicy(
   const { data: questionsData, error: qErr } = await supabase
     .from('template_questions')
     .select(
-      'id, section_id, text, text_en, type, required_photo, photo_policy, applies_only_drivethru, active, order_index'
+      'id, section_id, text, text_en, type, required_photo, required_comment, photo_policy, applies_only_drivethru, active, order_index'
     )
     .in('section_id', sectionIds)
     .or('active.is.null,active.eq.true')

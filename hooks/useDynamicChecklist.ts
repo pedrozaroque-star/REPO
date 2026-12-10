@@ -33,6 +33,7 @@ export interface Question {
     type: string
     order_index: number
     required_photo?: boolean
+    required_comment?: boolean
     photo_policy?: PhotoPolicy
     applies_only_drivethru?: boolean
     active?: boolean
@@ -58,7 +59,7 @@ export interface Template {
     sections: Section[]
 }
 
-const CACHE_PREFIX = 'checklist_template_v6_'
+const CACHE_PREFIX = 'checklist_template_v7_'
 
 export function useDynamicChecklist(templateCode: string) {
     const { language } = useLanguage()
@@ -140,7 +141,7 @@ export function useDynamicChecklist(templateCode: string) {
                 const sectionIds = sectionsData.map(s => s.id)
                 const { data: questionsData, error: questionsError } = await supabase
                     .from('template_questions')
-                    .select('id, section_id, text, text_en, type, order_index, required_photo, photo_policy, applies_only_drivethru, active, created_at')
+                    .select('id, section_id, text, text_en, type, order_index, required_photo, required_comment, photo_policy, applies_only_drivethru, active, created_at')
                     .in('section_id', sectionIds)
                     .or('active.is.null,active.eq.true')
                     .order('order_index', { ascending: true })
@@ -171,6 +172,7 @@ export function useDynamicChecklist(templateCode: string) {
                             text_en: q.text_en ?? null,
                             text: finalTranslation,
                             photo_policy: normalizePhotoPolicy(q),
+                            required_comment: Boolean(q.required_comment),
                             applies_only_drivethru: Boolean(q.applies_only_drivethru),
                         }
                     })

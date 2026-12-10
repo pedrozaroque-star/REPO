@@ -259,7 +259,7 @@ export async function POST(req: NextRequest) {
     if (photoValidation.missingFindingComments.length > 0) {
       return NextResponse.json(
         {
-          error: `Falta comentario explicativo en ${photoValidation.missingFindingComments.length} hallazgo(s) marcado(s).`,
+          error: `Falta comentario obligatorio en ${photoValidation.missingFindingComments.length} punto(s) de la inspección.`,
           code: 'FINDING_COMMENT_REQUIRED',
           missingFindingComments: photoValidation.missingFindingComments,
           photoPolicySummary: photoValidation.photoPolicySummary,

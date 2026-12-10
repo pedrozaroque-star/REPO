@@ -44,6 +44,7 @@ import {
   GripVertical,
   Hash,
   Info,
+  MessageSquare,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -72,6 +73,7 @@ interface QuestionRow {
   active: boolean
   required: boolean
   required_photo: boolean
+  required_comment: boolean
   photo_policy: PhotoPolicy
   applies_only_drivethru: boolean
   created_at?: string | null
@@ -102,6 +104,7 @@ interface QuestionDraft {
   section_id: number
   type: string
   photo_policy: PhotoPolicy
+  required_comment: boolean
   applies_only_drivethru: boolean
 }
 
@@ -250,7 +253,7 @@ async function runWithConcurrency<T>(
 function clearTemplateClientCache(templateCode?: string | null) {
   if (typeof window === 'undefined' || !templateCode) return
   try {
-    const prefixes = ['checklist_template_v3_', 'checklist_template_v4_', 'checklist_template_v5_', 'checklist_template_v6_']
+    const prefixes = ['checklist_template_v3_', 'checklist_template_v4_', 'checklist_template_v5_', 'checklist_template_v6_', 'checklist_template_v7_']
     const langs = ['es', 'en']
     for (const prefix of prefixes) {
       for (const lang of langs) {
@@ -348,6 +351,7 @@ function TemplateEditorContent() {
     section_id: 0,
     type: 'compliance',
     photo_policy: 'on_finding',
+    required_comment: false,
     applies_only_drivethru: false,
   })
   const [savingQuestion, setSavingQuestion] = useState(false)
@@ -430,7 +434,7 @@ function TemplateEditorContent() {
           const { data: qData, error: qErr } = await supabase
             .from('template_questions')
             .select(
-              'id, section_id, text, text_en, type, order_index, active, required, required_photo, photo_policy, applies_only_drivethru, created_at'
+              'id, section_id, text, text_en, type, order_index, active, required, required_photo, required_comment, photo_policy, applies_only_drivethru, created_at'
             )
             .in('section_id', chunk)
             .order('order_index', { ascending: true })
@@ -450,6 +454,7 @@ function TemplateEditorContent() {
               active: q.active !== false,
               required: q.required !== false,
               required_photo: policy === 'always' || Boolean(q.required_photo),
+              required_comment: Boolean(q.required_comment),
               photo_policy: policy,
               applies_only_drivethru: Boolean(q.applies_only_drivethru),
               created_at: q.created_at || null,
@@ -722,6 +727,7 @@ function TemplateEditorContent() {
       section_id: sectionId,
       type: defaultQuestionType,
       photo_policy: isInspectionTemplate ? 'on_finding' : 'optional',
+      required_comment: false,
       applies_only_drivethru: false,
     })
   }
@@ -748,11 +754,12 @@ function TemplateEditorContent() {
           active: true,
           required: true,
           required_photo: requiredPhoto,
+          required_comment: createDraft.required_comment,
           photo_policy: createDraft.photo_policy,
           applies_only_drivethru: createDraft.applies_only_drivethru,
         })
         .select(
-          'id, section_id, text, text_en, type, order_index, active, required, required_photo, photo_policy, applies_only_drivethru, created_at'
+          'id, section_id, text, text_en, type, order_index, active, required, required_photo, required_comment, photo_policy, applies_only_drivethru, created_at'
         )
         .single()
 
@@ -770,6 +777,7 @@ function TemplateEditorContent() {
         required_photo: Boolean(data.required_photo),
         photo_policy: normalizePhotoPolicy(data.photo_policy, Boolean(data.required_photo)),
         applies_only_drivethru: Boolean(data.applies_only_drivethru),
+        required_comment: Boolean(data.required_comment),
         created_at: data.created_at || null,
       }
 
@@ -809,6 +817,7 @@ function TemplateEditorContent() {
       section_id: q.section_id,
       type: q.type,
       photo_policy: q.photo_policy,
+      required_comment: q.required_comment,
       applies_only_drivethru: q.applies_only_drivethru,
     })
   }
@@ -833,6 +842,7 @@ function TemplateEditorContent() {
         type: string
         photo_policy: PhotoPolicy
         required_photo: boolean
+        required_comment: boolean
         applies_only_drivethru: boolean
         order_index?: number
       } = {
@@ -842,6 +852,7 @@ function TemplateEditorContent() {
         type: editDraft.type,
         photo_policy: editDraft.photo_policy,
         required_photo: requiredPhoto,
+        required_comment: editDraft.required_comment,
         applies_only_drivethru: editDraft.applies_only_drivethru,
         ...(movedAcrossSections && movedOrderIndex !== undefined
           ? { order_index: movedOrderIndex }
@@ -1523,6 +1534,28 @@ function TemplateEditorContent() {
                               )}
                             </div>
 
+                            {/* Comentario obligatorio siempre Toggle */}
+                            <label className="flex items-center gap-2.5 cursor-pointer select-none pt-1">
+                              <input
+                                type="checkbox"
+                                checked={editDraft.required_comment}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    required_comment: e.target.checked,
+                                  })
+                                }
+                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-red-600 focus:ring-red-500"
+                              />
+                              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                <MessageSquare className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                                {tx(
+                                  'Comentario obligatorio siempre (incluso al marcar Cumple)',
+                                  'Comment always required (even when marked Complies)'
+                                )}
+                              </span>
+                            </label>
+
                             {/* Drive-Thru Toggle */}
                             <label className="flex items-center gap-2.5 cursor-pointer select-none pt-1">
                               <input
@@ -1662,6 +1695,13 @@ function TemplateEditorContent() {
                                     )}
                                     {isEn ? policyMeta.labelEn : policyMeta.labelEs}
                                   </span>
+
+                                  {q.required_comment && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70">
+                                      <MessageSquare className="w-3 h-3" />
+                                      {tx('Comentario obligatorio', 'Comment required')}
+                                    </span>
+                                  )}
 
                                   {q.applies_only_drivethru && (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-900/60">
@@ -1809,6 +1849,24 @@ function TemplateEditorContent() {
                         setCreateDraft({ ...createDraft, photo_policy: pol })
                       )}
                     </div>
+
+                    <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={createDraft.required_comment}
+                        onChange={(e) =>
+                          setCreateDraft({
+                            ...createDraft,
+                            required_comment: e.target.checked,
+                          })
+                        }
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-red-600 focus:ring-red-500"
+                      />
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <MessageSquare className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                        {tx('Comentario obligatorio siempre', 'Comment always required')}
+                      </span>
+                    </label>
 
                     <label className="flex items-center gap-2.5 cursor-pointer select-none">
                       <input
