@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.46.0',
-    versionNumber: '2.46.0',
+    version: 'v2.47.0',
+    versionNumber: '2.47.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.46.0',
-    labelEn: 'December 2026 • SM TEG v2.46.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.47.0',
+    labelEn: 'December 2026 • SM TEG v2.47.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-09'
+    lastUpdated: '2026-12-10'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.47.0',
+        date: '10-Dic-2026',
+        titleEs: 'Kore Drive-Thru Manual Ilustrado + Simulador 3D Genie 4 & Audio Dual-Lane Stereo Split (J7/J16), Gavilán POS/KDS/Kiosk Banner Amarillo Modo OFFLINE + Auto-Bloqueo 5 min & Blindaje Delivery PIN Sin Popups (65.6h)',
+        titleEn: 'Kore Drive-Thru Illustrated Manual + Genie 4 3D Room Simulator & Dual-Lane Stereo Split (J7/J16), Gavilan POS/KDS/Kiosk Toast-Style Yellow OFFLINE Banner + 5-Min Auto-Lock & Delivery Armor Popup-Free PIN Pad (65.6h)',
+        highlightsEs: [
+            'Kore Drive-Thru Manual Interactivo de Instalación Física + Simulador 3D Genie 4 (/drive-thru/manual-instalacion y /api/drive-thru/kore/genie-world): guía visual bilingüe paso a paso con selector 2 Carriles Los Ángeles (Central y Washington) J7+J16 vs. 1 Carril, 6 láminas isométricas HD, lupas vectoriales SVG y recorrido 3D WebRTC en vivo con models/genie-4 protegido con RBAC, límite 3 sesiones/min y auto-cancelación DELETE',
+            'Kore Drive-Thru Audio Dual-Lane Stereo Split (kore-audio.ts y KoreDriveThruSimulator.tsx): separación digital -∞ dB (L = Carril 1 HME J7 / R = Carril 2 HME J16) sobre una sola Behringer UFO202-BK, pestañas aisladas ?lane=1 / ?lane=2 en sessionStorage, medidores L/R en vivo, detección automática de degradación mono y tono de prueba de poste',
+            'Gavilán POS/KDS/Kiosk Banner Amarillo Modo OFFLINE Estilo Toast + Auto-Bloqueo 5 min (OfflineModeBanner.tsx, terminal/kds/kiosk y TimeClockModal.tsx): alerta amarilla persistente de alto contraste durante cortes de internet con conteo de registros pendientes en localStorage y Store Edge Hub LAN, y ampliación del auto-bloqueo del cajero de 3 min a 5 min exactos de inactividad real',
+            'Blindaje Delivery Tablet Limpieza Visual & Cero Popups de Contraseña (empaque/page.tsx): tarjetas izquierdas limpias (orden + Check #, detalle completo en el panel derecho) y reemplazo de <form>/<input type="password"> por indicador visual de 4 puntos + teclado físico para impedir que Chrome/Safari pidan guardar el PIN RONOS; Diciembre 2026 actualizado a 65.6h (9 días, 23 migraciones, 223/223 RLS, 44 crons)'
+        ],
+        highlightsEn: [
+            'Kore Drive-Thru Interactive Physical Installation Manual + Genie 4 3D Room Simulator (/drive-thru/manual-instalacion & /api/drive-thru/kore/genie-world): bilingual step-by-step illustrated guide with 2-Lane Los Angeles (Central & Washington) J7+J16 vs. 1-Lane switcher, 6 HD isometric sheets, SVG pin loupes, and RBAC-guarded live WebRTC models/genie-4 3D simulator with 3/min rate limit & DELETE billing cutoff',
+            'Kore Drive-Thru Dual-Lane Stereo Split Audio (kore-audio.ts & KoreDriveThruSimulator.tsx): -∞ dB digital isolation (L = Lane 1 HME J7 / R = Lane 2 HME J16) on a single Behringer UFO202-BK, isolated ?lane=1 / ?lane=2 browser tabs in sessionStorage, live L/R meters, automatic mono-fallback alerts & lane test tone',
+            'Gavilan POS/KDS/Kiosk Toast-Style Yellow OFFLINE Banner + 5-Min Idle Auto-Lock (OfflineModeBanner.tsx, terminal/kds/kiosk & TimeClockModal.tsx): high-contrast persistent yellow alert during internet outages showing pending sync counts across localStorage & Store Edge Hub LAN, plus cashier idle auto-lock extended from 3 min to 5 full minutes of real inactivity',
+            'Delivery Armor Tablet Left-Queue Cleanup & Popup-Free PIN Pad (empaque/page.tsx): streamlined left-column cards (order + Check #, full item/drink summary on the right panel) and replaced <form>/<input type="password"> with a 4-dot visual indicator + keyboard capture so Chrome/Safari never prompt to save RONOS PINs; December 2026 updated to 65.6h (9 days, 23 migrations, 223/223 RLS, 44 crons)'
+        ]
+    },
     {
         version: 'v2.46.0',
         date: '09-Dic-2026',
