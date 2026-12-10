@@ -1,9 +1,9 @@
 /**
  * @module lib/bean-timer
  * @description Motor determinístico de los 3 Cronómetros Dedicados de Cocina Trasera / Bodega
- *   (`/inventory/preparador/bodega`) para Tacos Gavilan:
- *   1. `T1` -> `FRIJOLES_MOLIDOS` (Frijoles Molidos)
- *   2. `T2` -> `FRIJOLES_OLLA` (Frijoles de la Olla)
+ *   (`/inventory/preparador/bodega`) para Tacos Gavilan (orden físico en cocina):
+ *   1. `T1` -> `FRIJOLES_OLLA` (Frijoles de la Olla)
+ *   2. `T2` -> `FRIJOLES_MOLIDOS` (Frijoles Molidos)
  *   3. `T3` -> `CHAMPURRADO` (Champurrado)
  *
  * @businessRules
@@ -25,12 +25,14 @@
  * @notes
  * - Mantiene compatibilidad de lectura histórica para registros legacy `FRIJOLES_ENTEROS` en `bean_cooking_logs`.
  * - Cálculos protegidos contra divisiones por cero (`0/0`), `NaN`, `Infinity` y deriva de `setInterval`.
+ * - 2026-12-10: Intercambiada la posición física de frijoles (`T1 = FRIJOLES_OLLA`, `T2 = FRIJOLES_MOLIDOS`, `T3 = CHAMPURRADO`)
+ *   para coincidir 1:1 con el orden físico de las ollas en cocina trasera; `dbLogRowToActiveSession` siempre mapea por `product_key`.
  */
 
 export const BEAN_TIMER_CHANNELS = ['T1', 'T2', 'T3'] as const
 export type BeanTimerChannelId = (typeof BEAN_TIMER_CHANNELS)[number]
 
-export const BEAN_PRODUCT_KEYS = ['FRIJOLES_MOLIDOS', 'FRIJOLES_OLLA', 'CHAMPURRADO'] as const
+export const BEAN_PRODUCT_KEYS = ['FRIJOLES_OLLA', 'FRIJOLES_MOLIDOS', 'CHAMPURRADO'] as const
 export type BeanProductKey = (typeof BEAN_PRODUCT_KEYS)[number]
 
 /** Incluye `FRIJOLES_ENTEROS` solo para lectura limpia de registros históricos antiguos en bitácora. */
@@ -38,16 +40,16 @@ export type BeanHistoryProductKey = BeanProductKey | 'FRIJOLES_ENTEROS'
 
 export type BeanTimerLogStatus = 'RUNNING' | 'ALARMING' | 'COMPLETED' | 'CANCELLED'
 
-/** Mapeo canónico 1-a-1 entre cada producto y su cronómetro dedicado. */
+/** Mapeo canónico 1-a-1 entre cada producto y su cronómetro dedicado (orden físico en cocina). */
 export const PRODUCT_TO_CHANNEL: Record<BeanProductKey, BeanTimerChannelId> = {
-  FRIJOLES_MOLIDOS: 'T1',
-  FRIJOLES_OLLA: 'T2',
+  FRIJOLES_OLLA: 'T1',
+  FRIJOLES_MOLIDOS: 'T2',
   CHAMPURRADO: 'T3',
 }
 
 export const CHANNEL_TO_PRODUCT: Record<BeanTimerChannelId, BeanProductKey> = {
-  T1: 'FRIJOLES_MOLIDOS',
-  T2: 'FRIJOLES_OLLA',
+  T1: 'FRIJOLES_OLLA',
+  T2: 'FRIJOLES_MOLIDOS',
   T3: 'CHAMPURRADO',
 }
 
@@ -127,9 +129,11 @@ export interface ChannelColorSpec {
   badgeBorder: string
   badgeText: string
   ledIdle: string
+  ledIdleLight: string
   ledRunning: string
   ledAlarm: string
   rowActiveBorder: string
+  rowActiveBorderLight: string
   progressBar: string
   startBtnClass: string
 }
@@ -137,33 +141,37 @@ export interface ChannelColorSpec {
 export const COOPER_TFS4_CHANNEL_SPECS: Record<BeanTimerChannelId, ChannelColorSpec> = {
   T1: {
     id: 'T1',
-    productKey: 'FRIJOLES_MOLIDOS',
-    accentHex: '#D97706',
-    badgeBg: 'bg-amber-600',
-    badgeBorder: 'border-amber-300',
-    badgeText: 'text-white',
-    ledIdle: 'bg-amber-950 border-amber-800/70',
-    ledRunning: 'bg-amber-400 border-amber-200 shadow-[0_0_16px_rgba(245,158,11,0.9)]',
-    ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_22px_rgba(239,68,68,1)]',
-    rowActiveBorder: 'border-amber-500/80',
-    progressBar: 'bg-amber-500',
-    startBtnClass:
-      'bg-amber-600 hover:bg-amber-500 border-amber-300/60 border-b-amber-800 text-white',
-  },
-  T2: {
-    id: 'T2',
     productKey: 'FRIJOLES_OLLA',
     accentHex: '#15803D',
     badgeBg: 'bg-emerald-600',
     badgeBorder: 'border-emerald-300',
     badgeText: 'text-white',
     ledIdle: 'bg-emerald-950 border-emerald-800/70',
-    ledRunning: 'bg-emerald-500 border-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.9)]',
-    ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_22px_rgba(239,68,68,1)]',
+    ledIdleLight: 'bg-emerald-100 border-emerald-400',
+    ledRunning: 'bg-emerald-500 border-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.75)]',
+    ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_18px_rgba(239,68,68,0.95)]',
     rowActiveBorder: 'border-emerald-500/80',
-    progressBar: 'bg-emerald-500',
+    rowActiveBorderLight: 'border-emerald-600',
+    progressBar: 'bg-emerald-600',
     startBtnClass:
-      'bg-emerald-600 hover:bg-emerald-500 border-emerald-300/60 border-b-emerald-800 text-white',
+      'bg-emerald-600 hover:bg-emerald-700 border-emerald-500 border-b-emerald-800 text-white',
+  },
+  T2: {
+    id: 'T2',
+    productKey: 'FRIJOLES_MOLIDOS',
+    accentHex: '#D97706',
+    badgeBg: 'bg-amber-600',
+    badgeBorder: 'border-amber-300',
+    badgeText: 'text-white',
+    ledIdle: 'bg-amber-950 border-amber-800/70',
+    ledIdleLight: 'bg-amber-100 border-amber-400',
+    ledRunning: 'bg-amber-500 border-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.75)]',
+    ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_18px_rgba(239,68,68,0.95)]',
+    rowActiveBorder: 'border-amber-500/80',
+    rowActiveBorderLight: 'border-amber-600',
+    progressBar: 'bg-amber-500',
+    startBtnClass:
+      'bg-amber-600 hover:bg-amber-700 border-amber-500 border-b-amber-800 text-white',
   },
   T3: {
     id: 'T3',
@@ -173,12 +181,14 @@ export const COOPER_TFS4_CHANNEL_SPECS: Record<BeanTimerChannelId, ChannelColorS
     badgeBorder: 'border-blue-300',
     badgeText: 'text-white',
     ledIdle: 'bg-blue-950 border-blue-800/70',
-    ledRunning: 'bg-blue-500 border-blue-300 shadow-[0_0_16px_rgba(59,130,246,0.9)]',
-    ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_22px_rgba(239,68,68,1)]',
+    ledIdleLight: 'bg-blue-100 border-blue-400',
+    ledRunning: 'bg-blue-500 border-blue-200 shadow-[0_0_12px_rgba(59,130,246,0.75)]',
+    ledAlarm: 'bg-red-500 border-red-200 shadow-[0_0_18px_rgba(239,68,68,0.95)]',
     rowActiveBorder: 'border-blue-500/80',
-    progressBar: 'bg-blue-500',
+    rowActiveBorderLight: 'border-blue-600',
+    progressBar: 'bg-blue-600',
     startBtnClass:
-      'bg-blue-600 hover:bg-blue-500 border-blue-300/60 border-b-blue-800 text-white',
+      'bg-blue-600 hover:bg-blue-700 border-blue-500 border-b-blue-800 text-white',
   },
 }
 
@@ -400,7 +410,7 @@ export function evaluateChannelLiveSnapshot(
 }
 
 /**
- * Cada producto tiene su cronómetro dedicado 1-a-1 (`FRIJOLES_MOLIDOS -> T1`, `FRIJOLES_OLLA -> T2`, `CHAMPURRADO -> T3`).
+ * Cada producto tiene su cronómetro dedicado 1-a-1 (`FRIJOLES_OLLA -> T1`, `FRIJOLES_MOLIDOS -> T2`, `CHAMPURRADO -> T3`).
  * Devuelve ese canal si está libre (`IDLE`), o `null` si ese cronómetro ya está corriendo/sonando.
  */
 export function pickTargetChannelForStart(
@@ -448,9 +458,8 @@ export function dbLogRowToActiveSession(
     return null
   }
   const productKey: BeanProductKey = row.product_key
-  const channelId: BeanTimerChannelId = isValidBeanChannelId(row.channel_id)
-    ? row.channel_id
-    : PRODUCT_TO_CHANNEL[productKey]
+  // Derivar siempre el canal canónico desde `product_key` para mantener consistencia 1:1 tras el intercambio físico T1/T2
+  const channelId: BeanTimerChannelId = PRODUCT_TO_CHANNEL[productKey]
 
   if (row.status !== 'RUNNING' && row.status !== 'ALARMING') {
     return null

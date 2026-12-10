@@ -3,10 +3,12 @@
 /**
  * @module components/BeanCookingTimerTFS4
  * @description Panel de **3 Cronómetros Dedicados** integrado en la Tableta 2 de Cocina Trasera / Bodega
- *   (`/inventory/preparador/bodega`) para Tacos Gavilan:
- *   1. `T1` — **Frijoles Molidos** (`FRIJOLES_MOLIDOS`)
- *   2. `T2` — **Frijoles de la Olla** (`FRIJOLES_OLLA`)
+ *   (`/inventory/preparador/bodega`) para Tacos Gavilan (orden físico en cocina):
+ *   1. `T1` — **Frijoles de la Olla** (`FRIJOLES_OLLA`)
+ *   2. `T2` — **Frijoles Molidos** (`FRIJOLES_MOLIDOS`)
  *   3. `T3` — **Champurrado** (`CHAMPURRADO`)
+ *   Soporta acabado industrial dual idéntico a la Tableta Preparador frontal: **Día ("Warm Ceramic")** por defecto
+ *   y **Noche ("Comal Graphite")** vía prop `isDark`.
  *
  * @businessRules
  * - Muestra únicamente 3 cronómetros directos 1-a-1 (uno por producto) con inicio a 1 toque para guantes húmedos,
@@ -89,6 +91,7 @@ interface BeanCookingTimerTFS4Props {
   storeId: string
   storeLabel?: string
   isMuted: boolean
+  isDark?: boolean
   userRole?: string
   isFullscreen?: boolean
   compactDuringAlert?: boolean
@@ -100,6 +103,7 @@ export default function BeanCookingTimerTFS4({
   storeId,
   storeLabel,
   isMuted,
+  isDark = false,
   userRole,
   isFullscreen = false,
   compactDuringAlert = false,
@@ -730,7 +734,8 @@ export default function BeanCookingTimerTFS4({
             Number.isFinite(Number(candidate.expectedEndAtMs)) &&
             currentNow - Number(candidate.startedAtMs || currentNow) <= MAX_ACTIVE_BEAN_TIMER_AGE_MS
           ) {
-            restored[ch] = candidate
+            const canonicalCh = getChannelForProduct(candidate.productKey)
+            restored[canonicalCh] = { ...candidate, channelId: canonicalCh }
           }
         }
         setChannels(restored)
@@ -830,7 +835,7 @@ export default function BeanCookingTimerTFS4({
     return () => clearInterval(tick)
   }, [hasAnyActiveChannel])
 
-  // Snapshots en vivo de los 3 cronómetros dedicados (T1 Molidos, T2 Olla, T3 Champurrado)
+  // Snapshots en vivo de los 3 cronómetros dedicados (T1 Olla, T2 Molidos, T3 Champurrado)
   const channelSnapshots = useMemo(
     () =>
       BEAN_TIMER_CHANNELS.map((ch) => {
@@ -1138,14 +1143,24 @@ export default function BeanCookingTimerTFS4({
       <div className="w-full max-w-6xl mx-auto mb-4 shrink-0 z-30">
         <audio ref={backupAudioRef} src={BEAN_TIMER_ALARM_SOUND_URL} loop preload="auto" className="hidden" />
         <div
-          className={`rounded-3xl border-2 p-3 sm:p-4 shadow-2xl flex flex-col md:flex-row items-center justify-between gap-3 ${
+          className={`rounded-2xl border-2 p-3 sm:p-4 shadow-xl flex flex-col md:flex-row items-center justify-between gap-3 ${
             primaryAlarmChannel
-              ? 'bg-red-950 border-red-400 ring-4 ring-red-500/50 animate-pulse'
-              : 'bg-slate-900/95 border-slate-700'
+              ? isDark
+                ? 'bg-[#3A1210] border-[#EF4444] ring-4 ring-red-500/40 animate-pulse'
+                : 'bg-[#FEF2F2] border-[#DC2626] ring-4 ring-red-500/25 animate-pulse'
+              : isDark
+                ? 'bg-[#181A1F] border-[#2C3038] text-[#F5F2EB]'
+                : 'bg-white border-[#D8D0C2] text-[#171614]'
           }`}
         >
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-xs font-black uppercase tracking-widest px-2.5 py-1 rounded-lg bg-black/40 text-amber-300 border border-amber-500/30">
+            <span
+              className={`text-xs font-black uppercase tracking-widest px-2.5 py-1 rounded-lg border ${
+                isDark
+                  ? 'bg-[#33230B] text-[#FCD34D] border-[#6E4912]'
+                  : 'bg-[#FEF3C7] text-[#92400E] border-[#E5B84B]'
+              }`}
+            >
               {t('prep.beanTimer.activeBannerDuringLineAlert')}
             </span>
             {channelSnapshots
@@ -1158,13 +1173,13 @@ export default function BeanCookingTimerTFS4({
                     key={snap.channelId}
                     className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
                       snap.state === 'ALARMING'
-                        ? 'bg-red-600 border-white text-white font-black'
-                        : 'bg-slate-800 border-slate-600 text-white'
+                        ? 'bg-[#DC2626] border-white text-white font-black'
+                        : isDark
+                          ? 'bg-[#111214] border-[#2C3038] text-[#F5F2EB]'
+                          : 'bg-[#F3EFE7] border-[#D8D0C2] text-[#171614]'
                     }`}
                   >
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${spec.badgeBg}`}
-                    />
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${spec.badgeBg}`} />
                     <span className="text-xs sm:text-sm font-bold">{prodName}</span>
                     <span className="font-mono font-black text-sm sm:text-base [font-feature-settings:'tnum']">
                       {snap.state === 'ALARMING' ? snap.formattedOvertime : snap.formattedMain}
@@ -1173,7 +1188,7 @@ export default function BeanCookingTimerTFS4({
                       <button
                         type="button"
                         {...bindGloveTap(() => void handleCloseChannel(snap.channelId, 'COMPLETE'))}
-                        className="ml-1 px-3 py-1 rounded-lg bg-white text-red-700 font-black text-xs uppercase shadow-md cursor-pointer touch-manipulation"
+                        className="ml-1 px-3 py-1 rounded-lg bg-white text-[#B91C1C] font-black text-xs uppercase shadow-md cursor-pointer touch-manipulation"
                       >
                         {t('prep.beanTimer.stopChannelBtn')}
                       </button>
@@ -1187,7 +1202,7 @@ export default function BeanCookingTimerTFS4({
             <button
               type="button"
               {...bindGloveTap(() => void handleCloseChannel(primaryAlarmChannel.channelId, 'COMPLETE'))}
-              className="w-full md:w-auto px-6 py-3 rounded-2xl bg-red-600 hover:bg-red-500 border-2 border-red-200 text-white font-black text-sm sm:text-base uppercase tracking-wider shadow-[0_0_30px_rgba(239,68,68,0.8)] cursor-pointer touch-manipulation"
+              className="w-full md:w-auto px-6 py-3 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] border-2 border-white text-white font-black text-sm sm:text-base uppercase tracking-wider shadow-lg cursor-pointer touch-manipulation"
             >
               {t('prep.beanTimer.stopAlarmTopBtn', {
                 product: getProductLabel(primaryAlarmChannel.session.productKey),
@@ -1199,27 +1214,37 @@ export default function BeanCookingTimerTFS4({
     )
   }
 
+  const neutralBtnClass = isDark
+    ? 'bg-[#23272F] hover:bg-[#2C313B] text-[#F5F2EB] border border-[#343944] border-b-[3px] border-b-[#090A0C]'
+    : 'bg-white hover:bg-[#F7F4EE] text-[#171614] border border-[#D8D0C2] border-b-[3px] border-b-[#BFB5A3]'
+
   return (
     <div className="w-full h-full flex flex-col select-none relative">
       <audio ref={backupAudioRef} src={BEAN_TIMER_ALARM_SOUND_URL} loop preload="auto" className="hidden" />
 
-      {/* BOTÓN ROJO SUPERIOR CORONA (Paro inmediato de alarma) */}
-      <div className="flex justify-center -mb-2.5 z-10 px-6 shrink-0">
+      {/* BOTÓN SUPERIOR CORONA (Paro inmediato de alarma) */}
+      <div className="flex justify-center -mb-2 z-10 px-6 shrink-0">
         <button
           type="button"
           disabled={!primaryAlarmChannel}
           {...(primaryAlarmChannel
             ? bindGloveTap(() => void handleCloseChannel(primaryAlarmChannel.channelId, 'COMPLETE'))
             : {})}
-          className={`w-full max-w-md rounded-t-[28px] px-5 py-2.5 sm:py-3 border-t-2 border-x-2 font-black uppercase tracking-wider text-xs sm:text-sm md:text-base transition-all touch-manipulation flex items-center justify-center gap-2.5 ${
+          className={`w-full max-w-md rounded-t-2xl px-5 py-2 sm:py-2.5 border-t-2 border-x-2 font-black uppercase tracking-wider text-xs sm:text-sm transition-all touch-manipulation flex items-center justify-center gap-2 ${
             primaryAlarmChannel && primaryAlarmChannel.session
-              ? 'bg-gradient-to-b from-red-500 to-red-700 border-red-200 text-white shadow-[0_-6px_35px_rgba(239,68,68,0.85)] animate-bounce cursor-pointer active:scale-95'
-              : 'bg-gradient-to-b from-red-950/90 to-slate-900 border-red-900/60 text-red-300/50 cursor-default'
+              ? 'bg-[#DC2626] hover:bg-[#B91C1C] border-white text-white shadow-[0_-6px_28px_rgba(220,38,38,0.65)] animate-bounce cursor-pointer active:scale-95'
+              : isDark
+                ? 'bg-[#1B1D21] border-[#2C3038] text-[#9CA3AF] cursor-default'
+                : 'bg-[#E8E2D6] border-[#D8D0C2] text-[#5C574F] cursor-default'
           }`}
         >
           <span
-            className={`w-3 h-3 rounded-full ${
-              primaryAlarmChannel ? 'bg-white animate-ping' : 'bg-red-900/70'
+            className={`w-2.5 h-2.5 rounded-full ${
+              primaryAlarmChannel
+                ? 'bg-white animate-ping'
+                : isDark
+                  ? 'bg-[#4B5563]'
+                  : 'bg-[#BFB5A3]'
             }`}
           />
           <span className="truncate">
@@ -1232,25 +1257,38 @@ export default function BeanCookingTimerTFS4({
         </button>
       </div>
 
-      {/* CARCASA PRINCIPAL DE LOS 3 CRONÓMETROS */}
+      {/* CARCASA PRINCIPAL DE LOS 3 CRONÓMETROS (Warm Ceramic Día / Comal Graphite Noche) */}
       <div
-        className={`flex-1 bg-slate-900 rounded-3xl border-2 p-4 sm:p-5 xl:p-6 flex flex-col justify-between shadow-2xl relative overflow-hidden transition-colors ${
+        className={`flex-1 rounded-2xl border p-3.5 sm:p-4 xl:p-5 flex flex-col justify-between relative overflow-hidden transition-colors ${
           primaryAlarmChannel
-            ? 'border-red-500 shadow-[0_0_60px_rgba(239,68,68,0.35)]'
-            : 'border-slate-700/90'
+            ? isDark
+              ? 'bg-[#181A1F] border-2 border-[#EF4444] shadow-[0_0_45px_rgba(239,68,68,0.3)]'
+              : 'bg-white border-2 border-[#DC2626] shadow-[0_0_32px_rgba(220,38,38,0.18)]'
+            : isDark
+              ? 'bg-[#181A1F] border-[#2C3038]'
+              : 'bg-white border-[#D8D0C2] shadow-xs'
         }`}
       >
         {/* Cabecera */}
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-black text-xs tracking-widest border border-red-400/60 shrink-0">
+            <span className="w-1.5 h-6 rounded-full bg-[#C8371A] shrink-0" />
+            <div className="px-2 py-0.5 rounded-md bg-[#C8371A] text-white font-black text-xs tracking-wider shrink-0">
               3×
             </div>
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg xl:text-xl font-black text-white tracking-wide uppercase leading-tight truncate">
+              <h2
+                className={`text-sm sm:text-base xl:text-lg font-black tracking-tight uppercase leading-tight truncate ${
+                  isDark ? 'text-[#F5F2EB]' : 'text-[#171614]'
+                }`}
+              >
                 {t('prep.beanTimer.title')}
               </h2>
-              <p className="text-[11px] sm:text-xs text-slate-400 font-semibold truncate">
+              <p
+                className={`text-[11px] sm:text-xs font-semibold truncate ${
+                  isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                }`}
+              >
                 {t('prep.beanTimer.subtitle')}
               </p>
             </div>
@@ -1258,7 +1296,13 @@ export default function BeanCookingTimerTFS4({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {!canEditOnPc && (
-              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-950/80 border border-emerald-700/60 text-emerald-300 text-[10px] sm:text-xs font-black tracking-wider">
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] sm:text-xs font-black tracking-wide ${
+                  isDark
+                    ? 'bg-[#122E1F] border-[#1E4D33] text-[#86EFAC]'
+                    : 'bg-[#E6F4EA] border-[#B7DFC2] text-[#14532D]'
+                }`}
+              >
                 <Lock size={12} className="shrink-0" />
                 <span className="hidden sm:inline">{t('prep.beanTimer.lockedBadge')}</span>
               </span>
@@ -1268,7 +1312,11 @@ export default function BeanCookingTimerTFS4({
               <button
                 type="button"
                 onClick={() => setShowSettingsModal(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-300 text-xs font-black cursor-pointer transition-colors"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-black cursor-pointer transition-colors ${
+                  isDark
+                    ? 'bg-[#33230B] hover:bg-[#442E0E] border-[#6E4912] text-[#FCD34D]'
+                    : 'bg-[#FEF3C7] hover:bg-[#FDE68A] border-[#E5B84B] text-[#92400E]'
+                }`}
                 title={t('prep.beanTimer.adminModalTitle')}
               >
                 <Settings2 size={14} />
@@ -1280,7 +1328,7 @@ export default function BeanCookingTimerTFS4({
               <button
                 type="button"
                 onClick={onToggleMaximize}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold cursor-pointer transition-colors"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-black cursor-pointer active:translate-y-[1px] transition-colors ${neutralBtnClass}`}
               >
                 {isTimerMaximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
                 <span className="hidden xl:inline">
@@ -1300,15 +1348,19 @@ export default function BeanCookingTimerTFS4({
               initial={{ opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
-              className="mb-2.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-200 text-xs sm:text-sm font-black flex items-center gap-2 shrink-0"
+              className={`mb-2.5 px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-black flex items-center gap-2 shrink-0 ${
+                isDark
+                  ? 'bg-[#122E1F] border-[#1E4D33] text-[#86EFAC]'
+                  : 'bg-[#E6F4EA] border-[#B7DFC2] text-[#14532D]'
+              }`}
             >
-              <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+              <CheckCircle2 size={16} className="shrink-0" />
               <span>{t('prep.beanTimer.adminSavedToast')}</span>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* LOS 3 CRONÓMETROS DEDICADOS (1. FRIJOLES MOLIDOS | 2. FRIJOLES DE LA OLLA | 3. CHAMPURRADO) */}
+        {/* LOS 3 CRONÓMETROS DEDICADOS (ORDEN FÍSICO: 1. FRIJOLES DE LA OLLA | 2. FRIJOLES MOLIDOS | 3. CHAMPURRADO) */}
         <div className="flex-1 flex flex-col gap-3 my-1 min-h-0 justify-center">
           {channelSnapshots.map((snap, idx) => {
             const spec = COOPER_TFS4_CHANNEL_SPECS[snap.channelId]
@@ -1323,18 +1375,28 @@ export default function BeanCookingTimerTFS4({
             return (
               <div
                 key={snap.channelId}
-                style={{ borderLeftWidth: '5px', borderLeftColor: isAlarm ? '#EF4444' : spec.accentHex }}
-                className={`relative flex-1 min-h-[118px] rounded-2xl border-2 px-4 py-3 transition-all overflow-hidden flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 ${
+                style={{ borderLeftWidth: '5px', borderLeftColor: isAlarm ? '#DC2626' : spec.accentHex }}
+                className={`relative flex-1 min-h-[118px] rounded-2xl border px-4 py-3 transition-all overflow-hidden flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 ${
                   isAlarm
-                    ? 'bg-red-950/95 border-red-400 shadow-[0_0_28px_rgba(239,68,68,0.55)]'
+                    ? isDark
+                      ? 'bg-[#3A1210] border-2 border-[#EF4444] shadow-[0_0_24px_rgba(239,68,68,0.45)]'
+                      : 'bg-[#FEF2F2] border-2 border-[#DC2626] shadow-[0_0_20px_rgba(220,38,38,0.22)]'
                     : isRunning
-                      ? `bg-slate-950/95 ${spec.rowActiveBorder}`
-                      : 'bg-slate-950/75 border-slate-800'
+                      ? isDark
+                        ? `bg-[#1B1D21] border-2 ${spec.rowActiveBorder}`
+                        : `bg-white border-2 ${spec.rowActiveBorderLight} shadow-sm`
+                      : isDark
+                        ? 'bg-[#111214] border-[#2C3038] border-b-[3px] border-b-[#090A0C]'
+                        : 'bg-[#FAF8F4] border-[#D8D0C2] border-b-[3px] border-b-[#BFB5A3]'
                 }`}
               >
                 {/* Barra de progreso inferior cuando está corriendo */}
                 {isRunning && (
-                  <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-slate-800">
+                  <div
+                    className={`absolute bottom-0 left-0 right-0 h-1.5 ${
+                      isDark ? 'bg-[#23272F]' : 'bg-[#E8E2D6]'
+                    }`}
+                  >
                     <div
                       className={`h-full transition-all duration-300 ${spec.progressBar}`}
                       style={{ width: `${snap.progressPct}%` }}
@@ -1345,13 +1407,17 @@ export default function BeanCookingTimerTFS4({
                 {/* Izquierda: Identidad del producto + estado */}
                 <div className="flex items-center gap-3 min-w-0 sm:w-[40%]">
                   <div
-                    className={`w-11 h-11 rounded-xl border-2 flex items-center justify-center font-black text-base shadow-md shrink-0 ${spec.badgeBg} ${spec.badgeBorder} ${spec.badgeText}`}
+                    className={`w-11 h-11 rounded-xl border flex items-center justify-center font-black text-base shadow-xs shrink-0 ${spec.badgeBg} ${spec.badgeBorder} ${spec.badgeText}`}
                   >
                     {isChamp ? <Coffee size={20} /> : <Flame size={20} />}
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                      <span
+                        className={`text-[10px] font-black uppercase tracking-widest ${
+                          isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                        }`}
+                      >
                         #{idx + 1}
                       </span>
                       <div
@@ -1360,24 +1426,44 @@ export default function BeanCookingTimerTFS4({
                             ? `${spec.ledAlarm} animate-ping`
                             : isRunning
                               ? `${spec.ledRunning} animate-pulse`
-                              : spec.ledIdle
+                              : isDark
+                                ? spec.ledIdle
+                                : spec.ledIdleLight
                         }`}
                       />
                     </div>
-                    <h3 className="text-base sm:text-lg xl:text-xl font-black uppercase tracking-tight text-white leading-tight truncate">
+                    <h3
+                      className={`text-base sm:text-lg xl:text-xl font-black uppercase tracking-tight leading-tight truncate ${
+                        isAlarm
+                          ? isDark
+                            ? 'text-white'
+                            : 'text-[#991B1B]'
+                          : isDark
+                            ? 'text-[#F5F2EB]'
+                            : 'text-[#171614]'
+                      }`}
+                    >
                       {productTitle}
                     </h3>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                       {isAlarm ? (
-                        <span className="px-2 py-0.5 rounded-md bg-red-600 text-white font-black text-[10px] uppercase tracking-wider">
+                        <span className="px-2 py-0.5 rounded-md bg-[#DC2626] text-white font-black text-[10px] uppercase tracking-wider">
                           {t('prep.beanTimer.readyTurnOff')}
                         </span>
                       ) : isRunning ? (
-                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                        <span
+                          className={`text-[11px] font-black uppercase tracking-wider ${
+                            isDark ? 'text-[#FCD34D]' : 'text-[#B45309]'
+                          }`}
+                        >
                           {t('prep.beanTimer.cookingInProgress')}
                         </span>
                       ) : (
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        <span
+                          className={`text-[11px] font-bold uppercase tracking-wider ${
+                            isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                          }`}
+                        >
                           {t('prep.beanTimer.channelIdle')} · {formatPresetDurationCompact(presetSeconds)}
                         </span>
                       )}
@@ -1394,10 +1480,16 @@ export default function BeanCookingTimerTFS4({
                         : 'text-3xl sm:text-4xl xl:text-5xl'
                     } ${
                       isAlarm
-                        ? 'text-red-200 animate-pulse'
+                        ? isDark
+                          ? 'text-[#FECACA] animate-pulse'
+                          : 'text-[#B91C1C] animate-pulse'
                         : isRunning
-                          ? 'text-white'
-                          : 'text-slate-400'
+                          ? isDark
+                            ? 'text-[#F5F2EB]'
+                            : 'text-[#171614]'
+                          : isDark
+                            ? 'text-[#9CA3AF]'
+                            : 'text-[#5C574F]'
                     }`}
                   >
                     <span>{snap.hoursPart}</span>
@@ -1415,7 +1507,13 @@ export default function BeanCookingTimerTFS4({
                   </div>
 
                   {isAlarm && snap.formattedOvertime && (
-                    <span className="mt-1 px-2.5 py-0.5 rounded-md bg-black/65 border border-red-300 text-red-200 font-mono font-black text-xs [font-feature-settings:'tnum']">
+                    <span
+                      className={`mt-1 px-2.5 py-0.5 rounded-md font-mono font-black text-xs border [font-feature-settings:'tnum'] ${
+                        isDark
+                          ? 'bg-black/65 border-red-300 text-red-200'
+                          : 'bg-[#DC2626] border-[#991B1B] text-white'
+                      }`}
+                    >
                       {t('prep.beanTimer.overtimeBadge', { time: snap.formattedOvertime })}
                     </span>
                   )}
@@ -1427,7 +1525,7 @@ export default function BeanCookingTimerTFS4({
                     <button
                       type="button"
                       {...bindGloveTap(() => void handleStartProductTimer(snap.productKey))}
-                      className={`w-full h-14 sm:h-16 px-4 rounded-2xl border-2 border-b-[4px] active:translate-y-[1px] font-black text-sm sm:text-base uppercase tracking-wide flex items-center justify-center gap-2 shadow-lg cursor-pointer touch-manipulation ${spec.startBtnClass}`}
+                      className={`w-full h-14 sm:h-16 px-4 rounded-xl border border-b-[4px] active:translate-y-[1px] font-black text-sm sm:text-base uppercase tracking-wide flex items-center justify-center gap-2 shadow-sm cursor-pointer touch-manipulation ${spec.startBtnClass}`}
                     >
                       <Play size={18} className="fill-current shrink-0" />
                       <span>{t('prep.beanTimer.startTimerBtn')}</span>
@@ -1445,10 +1543,10 @@ export default function BeanCookingTimerTFS4({
                           armCancelConfirmation(snap.channelId)
                         }
                       })}
-                      className={`w-full h-12 sm:h-14 px-3 rounded-2xl border-2 font-black text-xs sm:text-sm uppercase tracking-wide transition-all cursor-pointer touch-manipulation ${
+                      className={`w-full h-12 sm:h-14 px-3 rounded-xl font-black text-xs sm:text-sm uppercase tracking-wide transition-all cursor-pointer touch-manipulation ${
                         isConfirmingCancel
-                          ? 'bg-red-600 border-red-300 text-white shadow-md'
-                          : 'bg-slate-800/90 hover:bg-slate-700 border-slate-600 text-slate-300 hover:text-white'
+                          ? 'bg-[#DC2626] border-2 border-[#FCA5A5] text-white shadow-md'
+                          : neutralBtnClass
                       }`}
                     >
                       {isConfirmingCancel
@@ -1461,7 +1559,7 @@ export default function BeanCookingTimerTFS4({
                     <button
                       type="button"
                       {...bindGloveTap(() => void handleCloseChannel(snap.channelId, 'COMPLETE'))}
-                      className="w-full h-14 sm:h-16 px-4 rounded-2xl bg-red-600 hover:bg-red-500 active:scale-95 border-2 border-white text-white font-black text-base uppercase tracking-wider shadow-[0_0_24px_rgba(239,68,68,0.85)] cursor-pointer touch-manipulation"
+                      className="w-full h-14 sm:h-16 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] active:scale-95 border-2 border-white border-b-[4px] border-b-[#7F1D1D] text-white font-black text-base uppercase tracking-wider shadow-lg cursor-pointer touch-manipulation"
                     >
                       {t('prep.beanTimer.stopChannelBtn')}
                     </button>
@@ -1472,16 +1570,38 @@ export default function BeanCookingTimerTFS4({
           })}
         </div>
 
-        {/* Barra resumen inferior de tandas de hoy + Bitácora */}
-        <div className="mt-3 pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 shrink-0">
-          <div className="flex flex-wrap items-center gap-1.5 font-bold">
-            <span className="px-2.5 py-1 rounded-lg bg-slate-800/90 border border-slate-700 text-amber-300">
-              {t('prep.beanTimer.summaryMolidos', { count: completedTodayCounts.molidos })}
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-slate-800/90 border border-slate-700 text-emerald-300">
+        {/* Barra resumen inferior de tandas de hoy (orden físico: Olla | Molidos | Champurrado) + Bitácora */}
+        <div
+          className={`mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+            isDark ? 'border-[#2C3038] text-[#9CA3AF]' : 'border-[#E5DED0] text-[#5C574F]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-1.5 font-extrabold">
+            <span
+              className={`px-2.5 py-1 rounded-lg border ${
+                isDark
+                  ? 'bg-[#122E1F] border-[#1E4D33] text-[#86EFAC]'
+                  : 'bg-[#E6F4EA] border-[#B7DFC2] text-[#14532D]'
+              }`}
+            >
               {t('prep.beanTimer.summaryOlla', { count: completedTodayCounts.olla })}
             </span>
-            <span className="px-2.5 py-1 rounded-lg bg-slate-800/90 border border-slate-700 text-blue-300">
+            <span
+              className={`px-2.5 py-1 rounded-lg border ${
+                isDark
+                  ? 'bg-[#33230B] border-[#6E4912] text-[#FCD34D]'
+                  : 'bg-[#FEF3C7] border-[#E5B84B] text-[#92400E]'
+              }`}
+            >
+              {t('prep.beanTimer.summaryMolidos', { count: completedTodayCounts.molidos })}
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-lg border ${
+                isDark
+                  ? 'bg-[#142442] border-[#1E3A8A] text-[#93C5FD]'
+                  : 'bg-[#E8F0FE] border-[#BFDBFE] text-[#1E3A8A]'
+              }`}
+            >
               {t('prep.beanTimer.summaryChampurrado', { count: completedTodayCounts.champurrado })}
             </span>
           </div>
@@ -1489,9 +1609,9 @@ export default function BeanCookingTimerTFS4({
           <button
             type="button"
             onClick={() => setShowHistoryModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold cursor-pointer transition-colors"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-black cursor-pointer active:translate-y-[1px] transition-colors ${neutralBtnClass}`}
           >
-            <History size={14} className="text-blue-400" />
+            <History size={14} className={isDark ? 'text-[#93C5FD]' : 'text-[#1D4ED8]'} />
             <span>
               {t('prep.beanTimer.historyBtn', { count: completedTodayCounts.totalCompleted })}
             </span>
@@ -1508,36 +1628,57 @@ export default function BeanCookingTimerTFS4({
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setShowHistoryModal(false)}
-              className="absolute inset-0 bg-slate-950/85 backdrop-blur-md"
+              className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 16 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 16 }}
-              className="relative z-10 w-full max-w-3xl max-h-[85vh] bg-slate-900 border border-slate-700 rounded-3xl p-6 shadow-2xl flex flex-col text-white"
+              className={`relative z-10 w-full max-w-3xl max-h-[85vh] border rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col ${
+                isDark
+                  ? 'bg-[#181A1F] border-[#2C3038] text-[#F5F2EB]'
+                  : 'bg-white border-[#D8D0C2] text-[#171614]'
+              }`}
             >
-              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-800 shrink-0">
-                <h3 className="text-xl sm:text-2xl font-black tracking-tight">
-                  {t('prep.beanTimer.historyTitle')}
-                </h3>
+              <div
+                className={`flex items-center justify-between gap-4 pb-4 border-b shrink-0 ${
+                  isDark ? 'border-[#2C3038]' : 'border-[#E5DED0]'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="w-1.5 h-6 rounded-full bg-[#C8371A]" />
+                  <h3 className="text-lg sm:text-xl font-black tracking-tight">
+                    {t('prep.beanTimer.historyTitle')}
+                  </h3>
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowHistoryModal(false)}
-                  className="p-2 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${neutralBtnClass}`}
                 >
-                  <X size={20} />
+                  <X size={18} />
                 </button>
               </div>
 
               <div className="flex-1 overflow-y-auto py-4">
                 {todayHistory.length === 0 ? (
-                  <p className="text-center text-slate-400 py-12 font-semibold">
+                  <p
+                    className={`text-center py-12 font-semibold ${
+                      isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                    }`}
+                  >
                     {t('prep.beanTimer.historyEmpty')}
                   </p>
                 ) : (
                   <table className="w-full text-left border-collapse text-xs sm:text-sm">
                     <thead>
-                      <tr className="border-b border-slate-800 text-slate-400 uppercase text-[11px]">
+                      <tr
+                        className={`border-b uppercase text-[11px] ${
+                          isDark
+                            ? 'border-[#2C3038] text-[#9CA3AF]'
+                            : 'border-[#E5DED0] text-[#5C574F]'
+                        }`}
+                      >
                         <th className="py-2.5 pr-3">{t('prep.beanTimer.colChannel')}</th>
                         <th className="py-2.5 px-3">{t('prep.beanTimer.colProduct')}</th>
                         <th className="py-2.5 px-3">{t('prep.beanTimer.colStart')}</th>
@@ -1545,11 +1686,13 @@ export default function BeanCookingTimerTFS4({
                         <th className="py-2.5 pl-3 text-right">{t('prep.beanTimer.colResult')}</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70">
+                    <tbody className={`divide-y ${isDark ? 'divide-[#2C3038]' : 'divide-[#EFEAE0]'}`}>
                       {todayHistory.map((row) => {
-                        const specKey: BeanTimerChannelId = isValidBeanChannelId(row.channel_id)
-                          ? row.channel_id
-                          : 'T1'
+                        const specKey: BeanTimerChannelId = isValidBeanProductKey(row.product_key)
+                          ? getChannelForProduct(row.product_key)
+                          : isValidBeanChannelId(row.channel_id)
+                            ? row.channel_id
+                            : 'T1'
                         const spec = COOPER_TFS4_CHANNEL_SPECS[specKey]
                         const startFmt = new Date(row.started_at).toLocaleTimeString('en-US', {
                           timeZone: 'America/Los_Angeles',
@@ -1566,32 +1709,65 @@ export default function BeanCookingTimerTFS4({
                         const overtime = Number(row.overtime_seconds) || 0
 
                         return (
-                          <tr key={row.id} className="hover:bg-slate-800/40">
+                          <tr
+                            key={row.id}
+                            className={isDark ? 'hover:bg-[#23272F]/60' : 'hover:bg-[#FAF8F4]'}
+                          >
                             <td className="py-3 pr-3">
                               <span
                                 className={`inline-flex w-7 h-7 rounded-full items-center justify-center text-xs font-black border ${spec.badgeBg} ${spec.badgeBorder} ${spec.badgeText}`}
                               >
-                                {row.channel_id}
+                                {specKey}
                               </span>
                             </td>
-                            <td className="py-3 px-3 font-bold text-slate-100">
+                            <td className="py-3 px-3 font-extrabold">
                               {getProductLabel(row.product_key)}
                             </td>
-                            <td className="py-3 px-3 font-mono text-slate-300">{startFmt}</td>
-                            <td className="py-3 px-3 font-mono text-slate-300">{endFmt}</td>
+                            <td
+                              className={`py-3 px-3 font-mono ${
+                                isDark ? 'text-[#D1D5DB]' : 'text-[#3F3B35]'
+                              }`}
+                            >
+                              {startFmt}
+                            </td>
+                            <td
+                              className={`py-3 px-3 font-mono ${
+                                isDark ? 'text-[#D1D5DB]' : 'text-[#3F3B35]'
+                              }`}
+                            >
+                              {endFmt}
+                            </td>
                             <td className="py-3 pl-3 text-right">
                               {row.status === 'CANCELLED' ? (
-                                <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-400 font-bold text-xs">
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg font-bold text-xs ${
+                                    isDark
+                                      ? 'bg-[#23272F] text-[#9CA3AF]'
+                                      : 'bg-[#F3EFE7] text-[#5C574F]'
+                                  }`}
+                                >
                                   {t('prep.beanTimer.statusCancelled')}
                                 </span>
                               ) : overtime > 30 ? (
-                                <span className="px-2.5 py-1 rounded-lg bg-red-950 border border-red-700 text-red-300 font-mono font-black text-xs">
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg border font-mono font-black text-xs ${
+                                    isDark
+                                      ? 'bg-[#3A1614] border-[#7F1D1D] text-[#FCA5A5]'
+                                      : 'bg-[#FDECE8] border-[#E7B5AA] text-[#9A2711]'
+                                  }`}
+                                >
                                   {t('prep.beanTimer.statusOvertime', {
                                     time: formatOvertimeLabel(overtime),
                                   })}
                                 </span>
                               ) : (
-                                <span className="px-2.5 py-1 rounded-lg bg-emerald-950 border border-emerald-700 text-emerald-300 font-bold text-xs">
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg border font-bold text-xs ${
+                                    isDark
+                                      ? 'bg-[#122E1F] border-[#1E4D33] text-[#86EFAC]'
+                                      : 'bg-[#E6F4EA] border-[#B7DFC2] text-[#14532D]'
+                                  }`}
+                                >
                                   {t('prep.beanTimer.statusOnTime')}
                                 </span>
                               )}
@@ -1604,11 +1780,19 @@ export default function BeanCookingTimerTFS4({
                 )}
               </div>
 
-              <div className="pt-4 border-t border-slate-800 shrink-0">
+              <div
+                className={`pt-4 border-t shrink-0 ${
+                  isDark ? 'border-[#2C3038]' : 'border-[#E5DED0]'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setShowHistoryModal(false)}
-                  className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-black uppercase tracking-wider cursor-pointer"
+                  className={`w-full py-3 rounded-xl font-black uppercase tracking-wider cursor-pointer ${
+                    isDark
+                      ? 'bg-[#F5F2EB] hover:bg-white text-[#111214]'
+                      : 'bg-[#171614] hover:bg-[#2A2825] text-white'
+                  }`}
                 >
                   {t('prep.beanTimer.closeBtn')}
                 </button>

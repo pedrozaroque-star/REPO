@@ -2,8 +2,8 @@
  * @module preparador-bodega
  * @description Tableta 2 de Cocina Trasera / Bodega de Tacos Gavilan (reubicada en MESWAO 15.6") que proyecta
  *   la demanda de carnes lentas y preparaciones (Cabeza, Lengua, Champurrado, Guacamole, Frijol Molido, Arroz),
- *   recibe alertas de insumos en tiempo real e integra de forma permanente el Temporizador Digital Multicanal
- *   Cooper TFS4 para la cocción exacta y bloqueada de Frijoles de la Olla (11:00 min) y Frijoles Enteros (12:00 min).
+ *   recibe alertas de insumos en tiempo real e integra de forma permanente los 3 Cronómetros Dedicados
+ *   de Cocina Trasera (orden físico: 1. Frijoles de la Olla, 2. Frijoles Molidos, 3. Champurrado).
  *
  * @businessRules
  * - Día laboral de Tacos Gavilan: 6:00 AM a 5:59 AM del siguiente día (`America/Los_Angeles`). Turno PM: 5:00 PM.
@@ -39,6 +39,10 @@
  * - Upgrade 2026-12-01 (Fullscreen Nativo Confiable): Usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) con
  *   `data-no-touch-booster="true"`, `document.documentElement.requestFullscreen({ navigationUI: 'hide' })`,
  *   autorreparación tras despertar/soltar fullscreen y pill de recuperación `Pantalla Completa` si el navegador sigue visible.
+ * - Upgrade 2026-12-10 (Estética Unificada Warm Ceramic Día + Comal Graphite Noche & Orden Físico de Frijoles):
+ *   Iguala visualmente la Tableta Trasera con la Tableta Preparador frontal (`/inventory/preparador`) usando
+ *   acabado Día "Warm Ceramic" (`#F3EFE7` / `#FFFFFF` / `#D8D0C2`) por defecto con selector Día/Noche (`teg_bodega_theme`),
+ *   e intercambia el orden físico de cronómetros a `#1 Frijoles de la Olla`, `#2 Frijoles Molidos`, `#3 Champurrado`.
  */
 'use client'
 
@@ -128,6 +132,16 @@ export default function BodegaPWA() {
 
   const [mounted, setMounted] = useState(false)
   const [systemStarted, setSystemStarted] = useState(false)
+  // Acabado industrial idéntico a Tableta Preparador frontal ("day" = Warm Ceramic por defecto | "night" = Comal Graphite)
+  const [bodegaTheme, setBodegaTheme] = useState<'day' | 'night'>('day')
+  const isDark = bodegaTheme === 'night'
+  const handleToggleBodegaTheme = (nextDark: boolean) => {
+    const nextVal = nextDark ? 'night' : 'day'
+    setBodegaTheme(nextVal)
+    try {
+      localStorage.setItem('teg_bodega_theme', nextVal)
+    } catch {}
+  }
   const [stores, setStores] = useState<any[]>([])
   const [storeId, setStoreId] = useState('')
   const [specialHours, setSpecialHours] = useState<SpecialHourOverrideRow[]>([])
@@ -530,6 +544,12 @@ export default function BodegaPWA() {
 
   useEffect(() => {
     setMounted(true)
+    try {
+      const savedTheme = localStorage.getItem('teg_bodega_theme')
+      if (savedTheme === 'day' || savedTheme === 'night') {
+        setBodegaTheme(savedTheme)
+      }
+    } catch {}
   }, [])
 
   // Non-passive mouse wheel navigation
@@ -1135,15 +1155,23 @@ export default function BodegaPWA() {
 
   if (!mounted || authLoading) {
     return (
-      <div className="h-[calc(100dvh-56px)] bg-[#111214] flex items-center justify-center">
-        <SurpriseLoader size="lg" className="[&>p]:text-slate-200" />
+      <div
+        className={`h-[calc(100dvh-56px)] flex items-center justify-center ${
+          isDark ? 'bg-[#111214]' : 'bg-[#F3EFE7]'
+        }`}
+      >
+        <SurpriseLoader size="lg" className={isDark ? '[&>p]:text-slate-200' : undefined} />
       </div>
     )
   }
 
   if (!user || !['admin', 'manager', 'supervisor', 'asistente'].includes(user.role?.toLowerCase() || '')) {
     return (
-      <div className="p-8 text-center text-[#EF4444] text-2xl font-black bg-[#111214] min-h-screen">
+      <div
+        className={`p-8 text-center text-[#C8371A] text-2xl font-black min-h-screen ${
+          isDark ? 'bg-[#111214]' : 'bg-[#F3EFE7]'
+        }`}
+      >
         {t('prep.accessDenied')}
       </div>
     )
@@ -1172,25 +1200,45 @@ export default function BodegaPWA() {
     return t('prep.agoMinutes').replace('{m}', String(mins))
   }
 
-  // Pantalla de Standby / Desbloqueo de Audio (Comal Graphite Industrial)
+  // Pantalla de Standby / Desbloqueo de Audio (Warm Ceramic Día por defecto / Comal Graphite Noche)
   if (!systemStarted) {
     return (
-      <div className="flex flex-col items-center justify-center h-[calc(100dvh-56px)] bg-[#111214] text-[#F5F2EB] p-6">
-        <div className="bg-[#181A1F] border-2 border-[#2C3038] p-8 sm:p-10 rounded-2xl max-w-lg w-full text-center shadow-2xl">
-          <div className="w-16 h-16 rounded-2xl bg-[#3A1614] border border-[#7F1D1D] flex items-center justify-center mx-auto mb-5">
-            <AlertOctagon className="w-9 h-9 text-[#EF4444]" />
+      <div
+        className={`flex flex-col items-center justify-center h-[calc(100dvh-56px)] p-6 transition-colors ${
+          isDark ? 'dark bg-[#111214] text-[#F5F2EB]' : 'bg-[#F3EFE7] text-[#171614]'
+        }`}
+      >
+        <div
+          className={`p-8 sm:p-10 rounded-2xl max-w-lg w-full text-center shadow-xl border ${
+            isDark
+              ? 'bg-[#181A1F] border-[#2C3038]'
+              : 'bg-white border-[#D8D0C2] border-b-[4px] border-b-[#BFB5A3]'
+          }`}
+        >
+          <div
+            className={`w-16 h-16 rounded-2xl border flex items-center justify-center mx-auto mb-5 ${
+              isDark
+                ? 'bg-[#3A1614] border-[#7F1D1D] text-[#EF4444]'
+                : 'bg-[#FDECE8] border-[#E7B5AA] text-[#C8371A]'
+            }`}
+          >
+            <AlertOctagon className="w-9 h-9" />
           </div>
           <h1 className="text-2xl sm:text-3xl font-black uppercase tracking-tight mb-2">
             {t('prep.bodegaTitle')}
           </h1>
-          <p className="text-[#9CA3AF] font-semibold mb-8 text-sm sm:text-base">
+          <p
+            className={`font-semibold mb-8 text-sm sm:text-base ${
+              isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+            }`}
+          >
             {t('prep.systemStandbyDesc')}
           </p>
 
           <button
             type="button"
             onClick={startSystem}
-            className="w-full h-16 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] border-b-[4px] border-[#B45309] active:translate-y-[1px] text-lg sm:text-xl font-black text-[#171614] uppercase tracking-wide flex items-center justify-center gap-3 cursor-pointer"
+            className="w-full h-16 rounded-xl bg-[#C8371A] hover:bg-[#A82D15] border border-[#9A2711] border-b-[4px] border-b-[#7F1D1D] active:translate-y-[1px] text-lg sm:text-xl font-black text-white uppercase tracking-wide flex items-center justify-center gap-3 cursor-pointer shadow-sm"
           >
             <Sun className="w-6 h-6" />
             <span>{t('prep.wakeUpTablet')}</span>
@@ -1206,12 +1254,46 @@ export default function BodegaPWA() {
   const totalBuckets = Math.max(1, carouselBuckets.length)
   const progressPct = Math.min(100, Math.max(2, ((activeIndex + 1) / totalBuckets) * 100))
 
+  const surfaceBar = hasAlert
+    ? isDark
+      ? 'bg-[#3A1210] border-b border-[#7F1D1D] text-[#F5F2EB]'
+      : 'bg-[#FEF2F2] border-b-2 border-[#DC2626] text-[#171614]'
+    : isDark
+      ? 'bg-[#181A1F] border-b border-[#2C3038] text-[#F5F2EB]'
+      : 'bg-white border-b border-[#D8D0C2] text-[#171614]'
+
+  const pillMuted = isDark
+    ? 'bg-[#111214] border border-[#2C3038] text-[#D1D5DB]'
+    : 'bg-[#F3EFE7] border border-[#D8D0C2] text-[#3F3B35]'
+
+  const btnNeutral = isDark
+    ? 'bg-[#23272F] hover:bg-[#2C313B] text-[#F5F2EB] border border-[#343944] border-b-[3px] border-b-[#090A0C]'
+    : 'bg-white hover:bg-[#F7F4EE] text-[#171614] border border-[#D8D0C2] border-b-[3px] border-b-[#BFB5A3]'
+
+  const segmentedShell = isDark
+    ? 'bg-[#111214] border border-[#2C3038]'
+    : 'bg-[#E8E2D6] border border-[#D8D0C2]'
+
+  const segmentedActive = isDark
+    ? 'bg-[#F5F2EB] text-[#111214] shadow-xs'
+    : 'bg-[#171614] text-white shadow-xs'
+
+  const segmentedInactive = isDark
+    ? 'text-[#9CA3AF] hover:text-[#F5F2EB]'
+    : 'text-[#5C574F] hover:text-[#171614]'
+
   return (
     <div
       ref={containerRef}
-      className={`dark flex flex-col overflow-hidden transition-colors ${
-        hasAlert ? 'bg-[#2B0C0B]' : 'bg-[#111214]'
-      } text-[#F5F2EB] ${
+      className={`${isDark ? 'dark' : ''} flex flex-col overflow-hidden transition-colors ${
+        hasAlert
+          ? isDark
+            ? 'bg-[#2B0C0B] text-[#F5F2EB]'
+            : 'bg-[#FEF2F2] text-[#171614]'
+          : isDark
+            ? 'bg-[#111214] text-[#F5F2EB]'
+            : 'bg-[#F3EFE7] text-[#171614]'
+      } ${
         isFullscreen ? 'fixed inset-0 z-[9999] h-dvh w-screen' : 'h-[calc(100dvh-56px)]'
       }`}
     >
@@ -1261,15 +1343,25 @@ export default function BodegaPWA() {
 
       {/* BANNER DISCRETO SI ESTÁ EN DESPERTAR TEMPORAL FUERA DE HORARIO */}
       {hasManualWakeOverride && storeScheduleStatus?.shouldSleep && (
-        <div className="px-3 sm:px-4 py-1.5 bg-[#1F2937] border-b border-[#374151] text-[#F3F4F6] flex items-center justify-between gap-3 shrink-0 z-40">
+        <div
+          className={`px-3 sm:px-4 py-1.5 border-b flex items-center justify-between gap-3 shrink-0 z-40 ${
+            isDark
+              ? 'bg-[#142442] border-[#1E3A8A] text-[#DBEAFE]'
+              : 'bg-[#E8F0FE] border-[#BFDBFE] text-[#1E3A8A]'
+          }`}
+        >
           <div className="flex items-center gap-2 min-w-0 text-xs font-bold">
-            <Moon className="w-4 h-4 text-[#93C5FD] shrink-0" />
+            <Moon className="w-4 h-4 shrink-0" />
             <span className="truncate">{t('prep.bodegaWakeTempActiveBanner')}</span>
           </div>
           <button
             type="button"
             onClick={() => setManualWakeUntilMs(0)}
-            className="h-7 px-3 rounded-lg bg-[#111827] hover:bg-black border border-[#4B5563] text-xs font-black text-[#F3F4F6] shrink-0 cursor-pointer"
+            className={`h-7 px-3 rounded-lg border text-xs font-black shrink-0 cursor-pointer ${
+              isDark
+                ? 'bg-[#111214] hover:bg-black border-[#3B82F6]/40 text-white'
+                : 'bg-white hover:bg-[#F8FAFC] border-[#93C5FD] text-[#1E3A8A]'
+            }`}
           >
             {t('prep.bodegaReturnSleepBtn')}
           </button>
@@ -1342,49 +1434,23 @@ export default function BodegaPWA() {
         )}
       </AnimatePresence>
 
-      {/* BARRA SUPERIOR UNIFICADA (KitchenHardwareTopRail 54px — Fullscreen a la izquierda igual que Tableta 1) */}
+      {/* BARRA SUPERIOR UNIFICADA (54px — Gemela visual de PreparadorTopRail en Tableta de Enfrente) */}
       <header
-        className={`min-h-[54px] px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 select-none ${
-          hasAlert ? 'bg-[#3A1210] border-[#7F1D1D]' : 'bg-[#181A1F] border-[#2C3038]'
-        }`}
+        className={`min-h-[54px] px-3 xl:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0 select-none z-30 ${surfaceBar}`}
       >
+        {/* IZQUIERDA: Estación + Sucursal + Controles de Gerente (ocultos en Fullscreen) */}
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Fullscreen SIEMPRE usa onClick nativo + data-no-touch-booster para preservar transient user activation en Chrome Android */}
-          <button
-            type="button"
-            data-no-touch-booster="true"
-            data-fullscreen-exit={isFullscreen ? 'true' : undefined}
-            onClick={toggleFullscreen}
-            onContextMenu={(e) => e.preventDefault()}
-            title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
-            className="h-9 px-2.5 rounded-lg bg-[#23272F] hover:bg-[#2C313B] border border-[#343944] border-b-[3px] border-b-[#090A0C] text-[#F5F2EB] text-xs font-black uppercase inline-flex items-center gap-1.5 cursor-pointer touch-manipulation select-none"
-          >
-            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span>{isFullscreen ? t('prep.shortExitBtn') : t('prep.tablet')}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="w-1.5 h-6 rounded-full bg-[#C8371A] shrink-0" />
+            <span className="text-sm xl:text-base font-black uppercase tracking-tight whitespace-nowrap">
+              {t('prep.bodegaTitle')}
+            </span>
+          </div>
 
-          {needsFullscreenRetry && !isNativeUnsupported && (
-            <button
-              type="button"
-              data-no-touch-booster="true"
-              data-fullscreen-retry="true"
-              onClick={retryNativeFullscreen}
-              onContextMenu={(e) => e.preventDefault()}
-              title={t('prep.retryFullscreenTooltip')}
-              className="h-9 px-2.5 rounded-lg bg-[#B45309] hover:bg-[#D97706] border border-[#F59E0B] border-b-[3px] border-b-[#78350F] text-white text-xs font-black uppercase inline-flex items-center gap-1.5 cursor-pointer touch-manipulation select-none"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>{t('prep.retryFullscreenBtn')}</span>
-            </button>
-          )}
+          <span className={`hidden sm:inline-block h-4 w-px shrink-0 ${isDark ? 'bg-[#2C3038]' : 'bg-[#D8D0C2]'}`} />
 
-          <span className="w-1 h-5 rounded-full bg-[#C8371A]" />
-          <span className="text-xs sm:text-sm font-black uppercase tracking-tight whitespace-nowrap">
-            {t('prep.bodegaTitle')}
-          </span>
-
-          <div className="inline-flex items-center gap-1.5 bg-[#111214] border border-[#2C3038] rounded-lg px-2 h-9">
-            <Store className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />
+          <div className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 h-9 ${pillMuted}`}>
+            <Store className="w-3.5 h-3.5 opacity-70 shrink-0" />
             <select
               value={storeId}
               onChange={(e) => {
@@ -1394,10 +1460,10 @@ export default function BodegaPWA() {
                 safeLocalStorageSet('teg_preparador_store', e.target.value)
               }}
               disabled={!isSuper}
-              className="bg-transparent text-xs sm:text-sm font-extrabold text-[#F5F2EB] outline-none disabled:opacity-70"
+              className="bg-transparent text-xs sm:text-sm font-black outline-none disabled:opacity-80"
             >
               {stores.map((s) => (
-                <option key={s.id} value={String(s.id)} className="text-slate-900">
+                <option key={s.id} value={String(s.id)} className="text-slate-900 bg-white">
                   {s.name}
                 </option>
               ))}
@@ -1406,14 +1472,14 @@ export default function BodegaPWA() {
 
           {!isFullscreen && (
             <>
-              <div className="inline-flex bg-[#111214] p-0.5 rounded-lg border border-[#2C3038] text-[11px] font-black">
+              <div className={`inline-flex p-0.5 rounded-lg text-[11px] font-black ${segmentedShell}`}>
                 {(['manual', 'basic', 'advanced'] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setCardDisplayMode(m)}
-                    className={`px-2 py-1 rounded-md cursor-pointer ${
-                      cardDisplayMode === m ? 'bg-[#F5F2EB] text-[#111214]' : 'text-[#9CA3AF] hover:text-white'
+                    className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                      cardDisplayMode === m ? segmentedActive : segmentedInactive
                     }`}
                   >
                     {m === 'manual' ? t('prep.manualMode') : m === 'basic' ? t('prep.basicMode') : t('prep.advancedMode')}
@@ -1421,12 +1487,12 @@ export default function BodegaPWA() {
                 ))}
               </div>
 
-              <div className="inline-flex bg-[#111214] p-0.5 rounded-lg border border-[#2C3038] text-[11px] font-black">
+              <div className={`inline-flex p-0.5 rounded-lg text-[11px] font-black ${segmentedShell}`}>
                 <button
                   type="button"
                   onClick={() => setViewMode('30min')}
-                  className={`px-2 py-1 rounded-md cursor-pointer ${
-                    viewMode === '30min' ? 'bg-[#F5F2EB] text-[#111214]' : 'text-[#9CA3AF] hover:text-white'
+                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                    viewMode === '30min' ? segmentedActive : segmentedInactive
                   }`}
                 >
                   {t('prep.view30Min')}
@@ -1434,16 +1500,22 @@ export default function BodegaPWA() {
                 <button
                   type="button"
                   onClick={() => setViewMode('tramos')}
-                  className={`px-2 py-1 rounded-md cursor-pointer ${
-                    viewMode === 'tramos' ? 'bg-[#F5F2EB] text-[#111214]' : 'text-[#9CA3AF] hover:text-white'
+                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                    viewMode === 'tramos' ? segmentedActive : segmentedInactive
                   }`}
                 >
                   {t('prep.viewTramos')}
                 </button>
               </div>
 
-              <div className="inline-flex items-center gap-1.5 bg-[#111214] px-2 h-9 rounded-lg border border-[#2C3038]">
-                <Calendar className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />
+              <div
+                className={`inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border ${
+                  isDark
+                    ? 'bg-[#111214] border-[#2C3038] text-[#F5F2EB]'
+                    : 'bg-white border-[#D8D0C2] text-[#171614]'
+                }`}
+              >
+                <Calendar className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'}`} />
                 <input
                   type="date"
                   value={selectedDate}
@@ -1452,7 +1524,7 @@ export default function BodegaPWA() {
                     if (e.target.value) setSelectedDate(e.target.value)
                     recordUserActivity()
                   }}
-                  className="bg-transparent font-extrabold text-xs text-[#F5F2EB] outline-none tabular-nums"
+                  className="bg-transparent font-extrabold text-xs outline-none tabular-nums"
                 />
                 {!isToday && (
                   <button
@@ -1471,7 +1543,8 @@ export default function BodegaPWA() {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        {/* DERECHA: Horario + Reloj + ● EN VIVO + Despertar + Sonido + Día/Noche + TABLETA/SALIR */}
+        <div className="flex items-center gap-1.5 flex-wrap">
           {storeScheduleStatus?.isOpenNow && (
             <span
               title={`${t('prep.bodegaTodayHoursLabel')}: ${
@@ -1479,9 +1552,9 @@ export default function BodegaPWA() {
                   ? `${storeScheduleStatus.todayOpenFormattedEn} – ${storeScheduleStatus.todayCloseFormattedEn}`
                   : `${storeScheduleStatus.todayOpenFormattedEs} – ${storeScheduleStatus.todayCloseFormattedEs}`
               }`}
-              className="hidden 2xl:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-[#111214] border border-[#2C3038] text-[11px] font-extrabold text-[#D1D5DB] whitespace-nowrap"
+              className={`hidden 2xl:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg text-[11px] font-extrabold whitespace-nowrap ${pillMuted}`}
             >
-              <Sun className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+              <Sun className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
               <span>
                 {t('prep.bodegaClosesAtShort')}{' '}
                 {language === 'en'
@@ -1491,26 +1564,40 @@ export default function BodegaPWA() {
             </span>
           )}
           {liveClockText && (
-            <span className="hidden xl:inline text-xs font-black tabular-nums text-[#9CA3AF]">{liveClockText}</span>
+            <span
+              className={`hidden xl:inline text-xs font-black tabular-nums px-1 ${
+                isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+              }`}
+            >
+              {liveClockText}
+            </span>
           )}
 
           {/* LED REALTIME REAL */}
           <span
-            className={`h-9 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide border ${
+            className={`h-[38px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wide border ${
               realtimeStatus === 'live'
-                ? 'bg-[#122E1F] text-[#86EFAC] border-[#1E4D33]'
+                ? isDark
+                  ? 'bg-[#122E1F] text-[#86EFAC] border-[#1E4D33]'
+                  : 'bg-[#E6F4EA] text-[#14532D] border-[#B7DFC2]'
                 : realtimeStatus === 'reconnecting'
-                  ? 'bg-[#33230B] text-[#FCD34D] border-[#6E4912]'
-                  : 'bg-[#3A1614] text-[#FCA5A5] border-[#7F1D1D]'
+                  ? isDark
+                    ? 'bg-[#33230B] text-[#FCD34D] border-[#6E4912]'
+                    : 'bg-[#FEF3C7] text-[#92400E] border-[#E5B84B]'
+                  : isDark
+                    ? 'bg-[#3A1614] text-[#FCA5A5] border-[#7F1D1D]'
+                    : 'bg-[#FDECE8] text-[#9A2711] border-[#E7B5AA]'
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
                 realtimeStatus === 'live'
-                  ? 'bg-[#22C55E]'
+                  ? isDark
+                    ? 'bg-[#22C55E]'
+                    : 'bg-[#15803D]'
                   : realtimeStatus === 'reconnecting'
-                    ? 'bg-[#F59E0B]'
-                    : 'bg-[#EF4444]'
+                    ? 'bg-[#D97706]'
+                    : 'bg-[#C8371A]'
               }`}
             />
             <span>
@@ -1527,23 +1614,82 @@ export default function BodegaPWA() {
             onClick={() => void handleWakeUpTablet()}
             disabled={wakingUpTablet}
             title={t('prep.wakeUpTabletDesc')}
-            className="h-9 px-2.5 rounded-lg bg-[#23272F] hover:bg-[#2C313B] border border-[#343944] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+            className={`h-[38px] px-2.5 rounded-lg text-xs font-black uppercase inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation disabled:opacity-50 ${
+              isFullscreen
+                ? isDark
+                  ? 'bg-[#33230B] hover:bg-[#442E0E] text-[#FCD34D] border border-[#6E4912] border-b-[3px] border-b-[#1E1406]'
+                  : 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#E5B84B] border-b-[3px] border-b-[#C9962B]'
+                : btnNeutral
+            }`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${wakingUpTablet ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 shrink-0 ${wakingUpTablet ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">{t('prep.shortWakeBtn')}</span>
           </button>
 
           <button
             type="button"
             {...bindInstantTap('bodega:mute-toggle', () => setIsMuted((m) => !m))}
-            className={`h-9 px-3 rounded-lg text-xs font-black uppercase inline-flex items-center gap-1.5 border cursor-pointer ${
+            className={`h-[38px] px-3 rounded-lg text-xs font-black uppercase inline-flex items-center gap-1.5 border cursor-pointer active:translate-y-[1px] touch-manipulation ${
               isMuted
-                ? 'bg-[#C8371A] text-white border-[#FCA5A5]'
-                : 'bg-[#122E1F] text-[#86EFAC] border-[#1E4D33]'
+                ? 'bg-[#C8371A] text-white border-[#9A2711] border-b-[3px] border-b-[#7F1D1D]'
+                : isDark
+                  ? 'bg-[#122E1F] text-[#86EFAC] border-[#1E4D33]'
+                  : 'bg-[#E6F4EA] text-[#14532D] border-[#B7DFC2]'
             }`}
           >
             {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             <span>{isMuted ? t('prep.bodegaSoundMuted') : t('prep.bodegaSoundActive')}</span>
+          </button>
+
+          {!isFullscreen && (
+            <button
+              type="button"
+              onClick={() => handleToggleBodegaTheme(!isDark)}
+              title={isDark ? t('prep.themeDay') : t('prep.themeNight')}
+              aria-label={isDark ? t('prep.themeDay') : t('prep.themeNight')}
+              className={`w-[38px] h-[38px] rounded-lg flex items-center justify-center cursor-pointer active:translate-y-[1px] touch-manipulation ${btnNeutral}`}
+            >
+              {isDark ? <Sun className="w-4 h-4 text-[#FCD34D]" /> : <Moon className="w-4 h-4 text-[#5C574F]" />}
+            </button>
+          )}
+
+          {needsFullscreenRetry && !isNativeUnsupported && (
+            <button
+              type="button"
+              data-no-touch-booster="true"
+              data-fullscreen-retry="true"
+              onClick={retryNativeFullscreen}
+              onContextMenu={(e) => e.preventDefault()}
+              title={t('prep.retryFullscreenTooltip')}
+              className={`h-[38px] px-3 rounded-lg text-xs font-black uppercase inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
+                isDark
+                  ? 'bg-[#B45309] hover:bg-[#D97706] text-white border border-[#F59E0B] border-b-[3px] border-b-[#78350F]'
+                  : 'bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#D97706] border-b-[3px] border-b-[#B45309]'
+              }`}
+            >
+              <Maximize2 className="w-4 h-4 shrink-0" />
+              <span>{t('prep.retryFullscreenBtn')}</span>
+            </button>
+          )}
+
+          {/* Fullscreen SIEMPRE usa onClick nativo + data-no-touch-booster para preservar transient user activation en Chrome Android */}
+          <button
+            type="button"
+            data-no-touch-booster="true"
+            data-fullscreen-exit={isFullscreen ? 'true' : undefined}
+            onClick={toggleFullscreen}
+            onContextMenu={(e) => e.preventDefault()}
+            title={isNativeUnsupported ? t('prep.iosPwaHint') : t('prep.tabletMode')}
+            className={`h-[38px] px-3.5 rounded-lg text-xs xl:text-sm font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer active:translate-y-[1px] touch-manipulation select-none ${
+              isFullscreen
+                ? btnNeutral
+                : isDark
+                  ? 'bg-[#F5F2EB] hover:bg-white text-[#111214] border border-white border-b-[3px] border-b-[#9CA3AF]'
+                  : 'bg-[#171614] hover:bg-[#2A2825] text-white border border-[#171614] border-b-[3px] border-b-black'
+            }`}
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4 shrink-0" /> : <Maximize2 className="w-4 h-4 shrink-0" />}
+            <span>{isFullscreen ? t('prep.shortExitBtn') : t('prep.tablet')}</span>
           </button>
         </div>
       </header>
@@ -1557,54 +1703,72 @@ export default function BodegaPWA() {
               : 'w-full h-full flex flex-col lg:flex-row gap-4 items-stretch max-w-[1680px] mx-auto'
           }
         >
-          {/* PANEL IZQUIERDO: 6 PREPARACIONES LENTAS (52% en Split) */}
+          {/* PANEL IZQUIERDO: 6 PREPARACIONES LENTAS (52% en Split — Warm Ceramic Día / Comal Graphite Noche) */}
           {!hasAlert && !isTimerMaximized && (
             <section
               key="bodega-cooking-pace-panel"
               ref={bodegaPanelRef}
-              className="w-full lg:w-[52%] bg-[#181A1F] border border-[#2C3038] rounded-2xl p-3.5 sm:p-4 flex flex-col min-h-0 overflow-hidden shrink-0 lg:shrink"
+              className={`w-full lg:w-[52%] rounded-2xl border p-3.5 sm:p-4 flex flex-col min-h-0 overflow-hidden shrink-0 lg:shrink ${
+                isDark
+                  ? 'bg-[#181A1F] border-[#2C3038]'
+                  : 'bg-white border-[#D8D0C2] shadow-xs'
+              }`}
             >
-              {/* Cabecera-Stepper unificada */}
+              {/* Cabecera-Stepper unificada (igual que PreparadorGrillPanel) */}
               <div className="flex items-center justify-between gap-2 pb-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setActiveIndex((prev) => Math.max(0, prev - 1))}
                   disabled={activeIndex === 0}
                   aria-label={t('prep.prevBlock')}
-                  className="w-11 h-11 rounded-xl bg-[#23272F] hover:bg-[#2C313B] border border-[#343944] border-b-[3px] border-b-[#090A0C] flex items-center justify-center disabled:opacity-30 cursor-pointer shrink-0"
+                  className={`w-11 h-11 rounded-xl flex items-center justify-center disabled:opacity-30 cursor-pointer active:translate-y-[1px] touch-manipulation shrink-0 ${btnNeutral}`}
                 >
-                  <ChevronLeft className="w-5 h-5" />
+                  <ChevronLeft className="w-5 h-5" strokeWidth={2.6} />
                 </button>
 
                 <div className="flex-1 min-w-0 text-center">
                   <div className="flex flex-wrap items-center justify-center gap-1.5">
                     {currentBucket?.isCurrent ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#3A1614] border border-[#7F1D1D] text-[#FCA5A5] text-[10px] font-black uppercase">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444]" />
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-xs font-black uppercase tracking-wider ${
+                          isDark
+                            ? 'bg-[#3A1614] border-[#7F1D1D] text-[#FCA5A5]'
+                            : 'bg-[#FDECE8] border-[#E7B5AA] text-[#9A2711]'
+                        }`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${isDark ? 'bg-[#EF4444]' : 'bg-[#C8371A]'}`} />
                         {t('prep.now')}
                       </span>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setActiveIndex(currentBucketIndex)}
-                        className="px-2 py-0.5 rounded-md bg-[#23272F] border border-[#343944] text-[10px] font-black uppercase cursor-pointer"
+                        className={`px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-wider cursor-pointer ${
+                          isDark
+                            ? 'bg-[#23272F] border border-[#3B414D] text-[#F5F2EB]'
+                            : 'bg-[#171614] text-white'
+                        }`}
                       >
                         {t('prep.backToNow')}
                       </button>
                     )}
 
                     {currentBucket?.isPeak && (
-                      <span className="px-2 py-0.5 rounded-md bg-[#C8371A] text-white text-[10px] font-black uppercase">
+                      <span className="px-2.5 py-0.5 rounded-md bg-[#C8371A] text-white text-xs font-black uppercase tracking-wider">
                         {t('prep.peak')}
                       </span>
                     )}
 
                     {pacePct !== 0 && (
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-black tabular-nums border ${
+                        className={`px-2.5 py-0.5 rounded-md text-xs font-black tabular-nums border ${
                           pacePct > 0
-                            ? 'bg-[#3A1614] text-[#FCA5A5] border-[#7F1D1D]'
-                            : 'bg-[#142442] text-[#93C5FD] border-[#1E3A8A]'
+                            ? isDark
+                              ? 'bg-[#3A1614] text-[#FCA5A5] border-[#7F1D1D]'
+                              : 'bg-[#FDECE8] text-[#9A2711] border-[#E7B5AA]'
+                            : isDark
+                              ? 'bg-[#142442] text-[#93C5FD] border-[#1E3A8A]'
+                              : 'bg-[#E8F0FE] text-[#1E3A8A] border-[#BFDBFE]'
                         }`}
                       >
                         {t('prep.paceChip')} {pacePct > 0 ? `+${pacePct}%` : `${pacePct}%`}
@@ -1612,20 +1776,30 @@ export default function BodegaPWA() {
                     )}
 
                     {weatherAlert && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#33230B] text-[#FCD34D] border border-[#6E4912] text-[10px] font-black uppercase">
-                        <CloudRain className="w-3 h-3" />
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-xs font-black uppercase ${
+                          isDark
+                            ? 'bg-[#33230B] text-[#FCD34D] border-[#6E4912]'
+                            : 'bg-[#FEF3C7] text-[#92400E] border-[#E5B84B]'
+                        }`}
+                      >
+                        <CloudRain className="w-3.5 h-3.5" />
                         {t('prep.weatherChip')}
                       </span>
                     )}
                   </div>
 
-                  <div className="mt-1 flex items-center justify-center gap-1.5">
-                    <span className="text-sm sm:text-base font-black tabular-nums truncate">
+                  <div className="mt-1 flex items-baseline justify-center gap-1.5">
+                    <span className="text-sm sm:text-base xl:text-lg font-black tabular-nums tracking-tight truncate">
                       {viewMode === 'tramos' && currentBucket?.name
                         ? `${currentBucket.name} · ${currentBucket.label}`
                         : currentBucket?.label || '—'}
                     </span>
-                    <span className="text-xs font-bold tabular-nums text-[#9CA3AF]">
+                    <span
+                      className={`text-xs xl:text-sm font-extrabold tabular-nums ${
+                        isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                      }`}
+                    >
                       ({activeIndex + 1}/{totalBuckets})
                     </span>
                   </div>
@@ -1636,7 +1810,7 @@ export default function BodegaPWA() {
                     type="button"
                     onClick={() => setShowInfoModal(true)}
                     title={t('prep.calcInfo')}
-                    className="w-10 h-11 rounded-xl bg-[#111214] hover:bg-[#23272F] border border-[#2C3038] text-[#9CA3AF] hover:text-white flex items-center justify-center cursor-pointer"
+                    className={`w-10 h-11 rounded-xl flex items-center justify-center cursor-pointer active:translate-y-[1px] ${btnNeutral}`}
                   >
                     <HelpCircle className="w-4 h-4" />
                   </button>
@@ -1645,16 +1819,23 @@ export default function BodegaPWA() {
                     onClick={() => setActiveIndex((prev) => Math.min(carouselBuckets.length - 1, prev + 1))}
                     disabled={activeIndex >= carouselBuckets.length - 1}
                     aria-label={t('prep.nextBlock')}
-                    className="w-11 h-11 rounded-xl bg-[#23272F] hover:bg-[#2C313B] border border-[#343944] border-b-[3px] border-b-[#090A0C] flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center disabled:opacity-30 cursor-pointer active:translate-y-[1px] touch-manipulation ${btnNeutral}`}
                   >
-                    <ChevronRight className="w-5 h-5" />
+                    <ChevronRight className="w-5 h-5" strokeWidth={2.6} />
                   </button>
                 </div>
               </div>
 
               {/* Barra progreso 3px */}
-              <div className="h-[3px] rounded-full bg-[#23272F] overflow-hidden mb-3 shrink-0">
-                <div className="h-full bg-[#C8371A] transition-all duration-200" style={{ width: `${progressPct}%` }} />
+              <div
+                className={`h-[3px] rounded-full overflow-hidden mb-3 shrink-0 ${
+                  isDark ? 'bg-[#23272F]' : 'bg-[#DDD5C5]'
+                }`}
+              >
+                <div
+                  className={`h-full transition-all duration-200 ${isDark ? 'bg-[#EF4444]' : 'bg-[#C8371A]'}`}
+                  style={{ width: `${progressPct}%` }}
+                />
               </div>
 
               {/* Cuadrícula 2×3 de 6 preparaciones lentas (legible a 3–4 metros en 15.6") */}
@@ -1663,7 +1844,7 @@ export default function BodegaPWA() {
                   <SurpriseLoader
                     size="md"
                     message={t('prep.calculatingProjections')}
-                    className="[&>p]:text-slate-200"
+                    className={isDark ? '[&>p]:text-slate-200' : undefined}
                   />
                 </div>
               ) : (
@@ -1734,17 +1915,31 @@ export default function BodegaPWA() {
                       return (
                         <div
                           key={m.meat_type}
-                          style={{ borderLeftWidth: '4px', borderLeftColor: accent }}
-                          className="rounded-2xl bg-[#111214] border border-[#2C3038] border-b-[3px] border-b-[#090A0C] p-3.5 sm:p-4 flex flex-col justify-between min-h-[128px]"
+                          style={{ borderLeftWidth: '5px', borderLeftColor: accent }}
+                          className={`rounded-2xl border border-b-[3px] p-3.5 sm:p-4 flex flex-col justify-between min-h-[128px] transition-colors ${
+                            isDark
+                              ? 'bg-[#1B1D21] border-[#2C3038] border-b-[#090A0C] text-[#F5F2EB]'
+                              : 'bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614]'
+                          }`}
                         >
-                          <span className="text-xs sm:text-sm font-black uppercase tracking-wider text-[#D1D5DB]">
+                          <span
+                            className={`text-sm sm:text-base font-black uppercase tracking-tight ${
+                              isDark ? 'text-[#D1D5DB]' : 'text-[#3F3B35]'
+                            }`}
+                          >
                             {typeLab}
                           </span>
                           <div className="flex items-baseline gap-1.5 mt-2">
-                            <span className="text-4xl xl:text-5xl font-black tabular-nums leading-none text-[#F5F2EB]">
+                            <span className="text-4xl xl:text-5xl font-black tabular-nums leading-none">
                               {shownNumber}
                             </span>
-                            <span className="text-xs sm:text-sm font-extrabold text-[#9CA3AF]">{unitLab}</span>
+                            <span
+                              className={`text-xs sm:text-sm font-extrabold ${
+                                isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                              }`}
+                            >
+                              {unitLab}
+                            </span>
                           </div>
                         </div>
                       )
@@ -1769,6 +1964,7 @@ export default function BodegaPWA() {
               storeId={storeId}
               storeLabel={activeStoreRecord?.name}
               isMuted={isMuted}
+              isDark={isDark}
               userRole={user?.role}
               isFullscreen={isFullscreen}
               compactDuringAlert={hasAlert}
@@ -1843,11 +2039,11 @@ export default function BodegaPWA() {
         </div>
       </div>
 
-      {/* Info Modal 100% Bilingüe ES/EN (sin texto obsoleto "Coffee" ni orbes blur-3xl) */}
+      {/* Info Modal 100% Bilingüe ES/EN (Warm Ceramic Día / Comal Graphite Noche) */}
       <AnimatePresence>
         {showInfoModal && (
           <div
-            className="fixed inset-0 z-[99999] bg-black/80 flex items-center justify-center p-4"
+            className="fixed inset-0 z-[99999] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
             onClick={() => setShowInfoModal(false)}
           >
             <motion.div
@@ -1855,42 +2051,89 @@ export default function BodegaPWA() {
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
               onClick={(e) => e.stopPropagation()}
-              className="bg-[#181A1F] border border-[#2C3038] w-full max-w-2xl max-h-[88vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-[#F5F2EB]"
+              className={`border w-full max-w-2xl max-h-[88vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
+                isDark
+                  ? 'bg-[#181A1F] border-[#2C3038] text-[#F5F2EB]'
+                  : 'bg-white border-[#D8D0C2] text-[#171614]'
+              }`}
             >
-              <div className="px-5 py-4 border-b border-[#2C3038] bg-[#141619] flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg sm:text-xl font-black">{t('prep.bodegaInfoTitle')}</h2>
-                  <p className="text-xs text-[#9CA3AF] font-semibold mt-0.5">{t('prep.bodegaInfoDesc')}</p>
+              <div
+                className={`px-5 py-4 border-b flex items-center justify-between ${
+                  isDark ? 'border-[#2C3038] bg-[#141619]' : 'border-[#E5DED0] bg-[#FAF8F4]'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="w-1.5 h-6 rounded-full bg-[#C8371A]" />
+                  <div>
+                    <h2 className="text-lg sm:text-xl font-black">{t('prep.bodegaInfoTitle')}</h2>
+                    <p
+                      className={`text-xs font-semibold mt-0.5 ${
+                        isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                      }`}
+                    >
+                      {t('prep.bodegaInfoDesc')}
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowInfoModal(false)}
-                  className="w-9 h-9 rounded-lg bg-[#23272F] hover:bg-[#2C313B] flex items-center justify-center cursor-pointer"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${btnNeutral}`}
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
               <div className="p-5 overflow-y-auto space-y-3 text-xs sm:text-sm">
-                <div className="p-4 rounded-xl bg-[#111214] border border-[#2C3038] space-y-1.5">
-                  <h3 className="font-black text-xs uppercase text-[#FCA5A5]">{t('prep.bodegaInfoMeatsTitle')}</h3>
-                  <p className="text-[#D1D5DB] leading-relaxed">{t('prep.bodegaInfoMeatsBody')}</p>
+                <div
+                  className={`p-4 rounded-xl border space-y-1.5 ${
+                    isDark ? 'bg-[#111214] border-[#2C3038]' : 'bg-[#FAF8F4] border-[#E5DED0]'
+                  }`}
+                >
+                  <h3 className={`font-black text-xs uppercase ${isDark ? 'text-[#FCA5A5]' : 'text-[#9A2711]'}`}>
+                    {t('prep.bodegaInfoMeatsTitle')}
+                  </h3>
+                  <p className={`leading-relaxed ${isDark ? 'text-[#D1D5DB]' : 'text-[#3F3B35]'}`}>
+                    {t('prep.bodegaInfoMeatsBody')}
+                  </p>
                 </div>
-                <div className="p-4 rounded-xl bg-[#111214] border border-[#2C3038] space-y-1.5">
-                  <h3 className="font-black text-xs uppercase text-[#86EFAC]">{t('prep.bodegaInfoSidesTitle')}</h3>
-                  <p className="text-[#D1D5DB] leading-relaxed">{t('prep.bodegaInfoSidesBody')}</p>
+                <div
+                  className={`p-4 rounded-xl border space-y-1.5 ${
+                    isDark ? 'bg-[#111214] border-[#2C3038]' : 'bg-[#FAF8F4] border-[#E5DED0]'
+                  }`}
+                >
+                  <h3 className={`font-black text-xs uppercase ${isDark ? 'text-[#86EFAC]' : 'text-[#14532D]'}`}>
+                    {t('prep.bodegaInfoSidesTitle')}
+                  </h3>
+                  <p className={`leading-relaxed ${isDark ? 'text-[#D1D5DB]' : 'text-[#3F3B35]'}`}>
+                    {t('prep.bodegaInfoSidesBody')}
+                  </p>
                 </div>
-                <div className="p-4 rounded-xl bg-[#111214] border border-[#2C3038] space-y-1.5">
-                  <h3 className="font-black text-xs uppercase text-[#FCD34D]">{t('prep.bodegaInfoChampTitle')}</h3>
-                  <p className="text-[#D1D5DB] leading-relaxed">{t('prep.bodegaInfoChampBody')}</p>
+                <div
+                  className={`p-4 rounded-xl border space-y-1.5 ${
+                    isDark ? 'bg-[#111214] border-[#2C3038]' : 'bg-[#FAF8F4] border-[#E5DED0]'
+                  }`}
+                >
+                  <h3 className={`font-black text-xs uppercase ${isDark ? 'text-[#FCD34D]' : 'text-[#92400E]'}`}>
+                    {t('prep.bodegaInfoChampTitle')}
+                  </h3>
+                  <p className={`leading-relaxed ${isDark ? 'text-[#D1D5DB]' : 'text-[#3F3B35]'}`}>
+                    {t('prep.bodegaInfoChampBody')}
+                  </p>
                 </div>
               </div>
 
-              <div className="px-5 py-3.5 border-t border-[#2C3038] bg-[#141619] flex justify-end">
+              <div
+                className={`px-5 py-3.5 border-t flex justify-end ${
+                  isDark ? 'border-[#2C3038] bg-[#141619]' : 'border-[#E5DED0] bg-[#FAF8F4]'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setShowInfoModal(false)}
-                  className="h-11 px-6 rounded-xl bg-[#F5F2EB] text-[#111214] font-black text-xs uppercase cursor-pointer"
+                  className={`h-11 px-6 rounded-xl font-black text-xs uppercase cursor-pointer ${
+                    isDark ? 'bg-[#F5F2EB] text-[#111214]' : 'bg-[#171614] hover:bg-[#2A2825] text-white'
+                  }`}
                 >
                   {t('prep.understoodBtn')}
                 </button>

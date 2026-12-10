@@ -2,9 +2,9 @@
  * @module components/KitchenTimersSettingsModal
  * @description Modal sobrio (diseño nativo SM TEG claro/oscuro) para que el Manager desde su PC
  *   (`/order-ready-board`, `/inventory/preparador` o `/inventory/preparador/bodega` en escritorio)
- *   edite libremente los tiempos de los 3 cronómetros de Cocina Trasera / Bodega de su sucursal:
- *   1. Frijoles Molidos (`FRIJOLES_MOLIDOS`)
- *   2. Frijoles de la Olla (`FRIJOLES_OLLA`)
+ *   edite libremente los tiempos de los 3 cronómetros de Cocina Trasera / Bodega de su sucursal (orden físico):
+ *   1. Frijoles de la Olla (`FRIJOLES_OLLA`)
+ *   2. Frijoles Molidos (`FRIJOLES_MOLIDOS`)
  *   3. Champurrado (`CHAMPURRADO`)
  *
  * @businessRules
@@ -47,17 +47,17 @@ const TIMER_ROWS: Array<{
   num: number
 }> = [
   {
-    key: 'FRIJOLES_MOLIDOS',
-    labelKey: 'prep.beanTimer.frijolesMolidos',
-    accentClass: 'border-l-amber-600',
-    badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
-    num: 1,
-  },
-  {
     key: 'FRIJOLES_OLLA',
     labelKey: 'prep.beanTimer.frijolesOlla',
     accentClass: 'border-l-emerald-600',
     badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+    num: 1,
+  },
+  {
+    key: 'FRIJOLES_MOLIDOS',
+    labelKey: 'prep.beanTimer.frijolesMolidos',
+    accentClass: 'border-l-amber-600',
+    badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
     num: 2,
   },
   {

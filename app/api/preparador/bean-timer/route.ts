@@ -1,8 +1,8 @@
 /**
  * @module app/api/preparador/bean-timer/route.ts
- * @description Endpoint autenticado de los 3 Cronómetros Dedicados de Bodega / Cocina Trasera:
- *   - `T1`: `FRIJOLES_MOLIDOS` (Frijoles Molidos)
- *   - `T2`: `FRIJOLES_OLLA` (Frijoles de la Olla)
+ * @description Endpoint autenticado de los 3 Cronómetros Dedicados de Bodega / Cocina Trasera (orden físico):
+ *   - `T1`: `FRIJOLES_OLLA` (Frijoles de la Olla)
+ *   - `T2`: `FRIJOLES_MOLIDOS` (Frijoles Molidos)
  *   - `T3`: `CHAMPURRADO` (Champurrado)
  *
  * @businessRules
@@ -38,6 +38,7 @@ import {
   createEmptyBeanChannelsMap,
   dbLogRowToActiveSession,
   getChannelForProduct,
+  getProductForChannel,
   isValidBeanChannelId,
   isValidBeanProductKey,
   resolveBeanBusinessContext,
@@ -276,7 +277,7 @@ export async function POST(request: NextRequest) {
         )
       }
 
-      // Asignación canónica 1-a-1 por producto (T1 = Frijoles Molidos, T2 = Frijoles de la Olla, T3 = Champurrado)
+      // Asignación canónica 1-a-1 por producto (T1 = Frijoles de la Olla, T2 = Frijoles Molidos, T3 = Champurrado)
       const channelId = getChannelForProduct(productKey)
 
       await purgeStaleActiveChannels(numericStoreId, nowMs)
@@ -300,7 +301,7 @@ export async function POST(request: NextRequest) {
         .from('bean_cooking_logs')
         .select(BEAN_LOG_COLUMNS)
         .eq('store_id', numericStoreId)
-        .eq('channel_id', channelId)
+        .eq('product_key', productKey)
         .in('status', ['RUNNING', 'ALARMING'])
         .maybeSingle()
 
@@ -373,7 +374,9 @@ export async function POST(request: NextRequest) {
         .eq('store_id', numericStoreId)
         .in('status', ['RUNNING', 'ALARMING'])
 
-      query = logId ? query.eq('id', logId) : query.eq('channel_id', channelId)
+      query = logId
+        ? query.eq('id', logId)
+        : query.eq('product_key', getProductForChannel(channelId))
       const { data: activeRow } = await query.maybeSingle()
 
       if (!activeRow) {
@@ -430,7 +433,9 @@ export async function POST(request: NextRequest) {
         .eq('store_id', numericStoreId)
         .in('status', ['RUNNING', 'ALARMING'])
 
-      query = logId ? query.eq('id', logId) : query.eq('channel_id', channelId)
+      query = logId
+        ? query.eq('id', logId)
+        : query.eq('product_key', getProductForChannel(channelId))
       const { data: activeRow } = await query.maybeSingle()
 
       if (!activeRow) {
