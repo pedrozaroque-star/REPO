@@ -3191,15 +3191,15 @@ export default function BlindajeDeliveryEmpaquePage() {
                       const cardSummary = summarizeDeliveryOrderContents(value.items)
                       if (cardSummary.totalUnits === 0) return null
                       return (
-                        <div className="mt-1.5 space-y-1">
+                        <div className="mt-2 space-y-1.5">
                           {cardSummary.foodItems.length > 0 && (
-                            <p className="text-[11px] sm:text-xs font-semibold text-slate-600 leading-snug line-clamp-2">
+                            <p className="text-sm sm:text-base font-bold text-slate-700 leading-snug line-clamp-2">
                               {cardSummary.foodItems.map(it => `${it.quantity}× ${it.name}`).join(' · ')}
                             </p>
                           )}
                           {cardSummary.drinkItems.length > 0 && (
-                            <div className="px-2.5 py-1 rounded-xl bg-sky-50 border border-sky-300 text-sky-950 text-[11px] sm:text-xs font-black flex items-start gap-1.5 leading-snug">
-                              <CupSoda className="w-3.5 h-3.5 text-sky-600 flex-shrink-0 mt-0.5" />
+                            <div className="px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-950 text-sm sm:text-base font-black flex items-start gap-1.5 leading-snug">
+                              <CupSoda className="w-4 h-4 text-sky-600 flex-shrink-0 mt-0.5" />
                               <span className="line-clamp-2">
                                 {cardSummary.drinkItems.map(it => `${it.quantity}× ${it.name}`).join(' · ')}
                               </span>
@@ -3590,21 +3590,21 @@ export default function BlindajeDeliveryEmpaquePage() {
                       ) : null
                     }
                     return (
-                      <div className="mt-4 rounded-2xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 space-y-2">
+                      <div className="mt-4 rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-500">
-                            <Utensils className="w-3.5 h-3.5 text-slate-400" />
+                          <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-black uppercase tracking-wider text-slate-500">
+                            <Utensils className="w-4 h-4 text-slate-400" />
                             <span>{t('blindaje_delivery.quick_summary_title')}</span>
                             <span className="text-slate-300">•</span>
-                            <span className="text-slate-600">
+                            <span className="text-slate-700">
                               {t('blindaje_delivery.quick_summary_items_count', {
                                 count: detailSummary.totalUnits
                               })}
                             </span>
                           </span>
                           {detailSummary.totalDrinkUnits > 0 && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 text-[11px] font-black">
-                              <CupSoda className="w-3.5 h-3.5 text-sky-700" />
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-sky-100 border border-sky-300 text-sky-900 text-xs sm:text-sm font-black">
+                              <CupSoda className="w-4 h-4 text-sky-700" />
                               <span>
                                 {t('blindaje_delivery.quick_summary_drinks_label')}: {detailSummary.totalDrinkUnits}
                               </span>
@@ -3613,11 +3613,11 @@ export default function BlindajeDeliveryEmpaquePage() {
                         </div>
 
                         {detailSummary.foodItems.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-wrap gap-2">
                             {detailSummary.foodItems.map(it => (
                               <span
                                 key={it.key}
-                                className="inline-flex items-baseline gap-1 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-800"
+                                className="inline-flex items-baseline gap-1.5 px-3 py-1 rounded-xl bg-white border border-slate-200 text-sm sm:text-base font-bold text-slate-900"
                               >
                                 <strong className="font-black text-red-600">{it.quantity}×</strong>
                                 <span>{it.name}</span>
@@ -3627,9 +3627,9 @@ export default function BlindajeDeliveryEmpaquePage() {
                         )}
 
                         {detailSummary.drinkItems.length > 0 && (
-                          <div className="rounded-xl bg-sky-50 border border-sky-300 px-3 py-2 flex flex-wrap items-center gap-1.5">
-                            <span className="inline-flex items-center gap-1 text-[11px] font-black uppercase tracking-wider text-sky-800 mr-1">
-                              <CupSoda className="w-3.5 h-3.5 text-sky-700" />
+                          <div className="rounded-xl bg-sky-50 border-2 border-sky-300 px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-black uppercase tracking-wider text-sky-800 mr-1">
+                              <CupSoda className="w-4 h-4 sm:w-5 sm:h-5 text-sky-700" />
                               <span>
                                 {t('blindaje_delivery.quick_summary_drinks_label')} ({detailSummary.totalDrinkUnits}):
                               </span>
@@ -3637,7 +3637,7 @@ export default function BlindajeDeliveryEmpaquePage() {
                             {detailSummary.drinkItems.map(it => (
                               <span
                                 key={it.key}
-                                className="inline-flex items-baseline gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-sky-300 text-xs font-black text-sky-950"
+                                className="inline-flex items-baseline gap-1.5 px-3 py-1 rounded-xl bg-white border border-sky-300 text-sm sm:text-base font-black text-sky-950"
                               >
                                 <strong className="text-sky-700">{it.quantity}×</strong>
                                 <span>{it.name}</span>
