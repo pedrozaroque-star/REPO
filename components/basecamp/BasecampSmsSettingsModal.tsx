@@ -38,6 +38,13 @@ import {
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
+import {
+  disableBrowserWebPush,
+  enableBrowserWebPush,
+  getBrowserPushState,
+  sendTestBrowserWebPush,
+  type BrowserPushCapabilities,
+} from '@/lib/push-client'
 
 interface BasecampSmsSettingsModalProps {
   isOpen: boolean
@@ -104,6 +111,13 @@ export default function BasecampSmsSettingsModal({
   const [testPhone, setTestPhone] = useState('')
   const [sendingTest, setSendingTest] = useState(false)
 
+  // Web Push (Mobile & PC) state
+  const [pushState, setPushState] = useState<BrowserPushCapabilities | null>(null)
+  const [myPushDevices, setMyPushDevices] = useState<Array<{ id: number; device_label: string | null }>>([])
+  const [pushDevicesByUserId, setPushDevicesByUserId] = useState<Record<number, number>>({})
+  const [pushWorking, setPushWorking] = useState(false)
+  const [pushTesting, setPushTesting] = useState(false)
+
   useEffect(() => {
     setMounted(true)
   }, [])
@@ -113,14 +127,23 @@ export default function BasecampSmsSettingsModal({
     else setLoading(true)
     setErrorMsg(null)
     try {
-      const res = await fetch(
-        `/api/basecamp/sms-settings${syncTwilio ? '?syncTwilio=1' : ''}`,
-        { cache: 'no-store' }
-      )
+      const [res, pushRes, brPush] = await Promise.all([
+        fetch(`/api/basecamp/sms-settings${syncTwilio ? '?syncTwilio=1' : ''}`, { cache: 'no-store' }),
+        fetch('/api/push/subscribe', { cache: 'no-store' }).catch(() => null),
+        getBrowserPushState().catch(() => null),
+      ])
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Error cargando configuración SMS')
       setIsAdmin(Boolean(data.isAdmin))
       setConfig(data.config || null)
+      if (brPush) setPushState(brPush)
+      if (pushRes && pushRes.ok) {
+        const pJson = await pushRes.json().catch(() => null)
+        if (Array.isArray(pJson?.subscriptions)) setMyPushDevices(pJson.subscriptions)
+        if (pJson?.devicesByUserId && typeof pJson.devicesByUserId === 'object') {
+          setPushDevicesByUserId(pJson.devicesByUserId)
+        }
+      }
       if (data.myPreference) {
         setMyPhone(data.myPreference.phone || '')
         setMyEnabled(Boolean(data.myPreference.sms_enabled))
@@ -261,6 +284,47 @@ export default function BasecampSmsSettingsModal({
     }
   }
 
+  const handleEnablePush = async () => {
+    setPushWorking(true)
+    setErrorMsg(null)
+    setToastMsg(null)
+    const res = await enableBrowserWebPush()
+    if (res.ok) {
+      setToastMsg(t('bc_push.enabled_ok'))
+      await fetchSettings(false)
+    } else {
+      setErrorMsg(res.error || 'Error activando Push')
+    }
+    setPushWorking(false)
+  }
+
+  const handleDisablePush = async () => {
+    setPushWorking(true)
+    setErrorMsg(null)
+    setToastMsg(null)
+    const res = await disableBrowserWebPush()
+    if (res.ok) {
+      setToastMsg(t('bc_push.disabled_ok'))
+      await fetchSettings(false)
+    } else {
+      setErrorMsg(res.error || 'Error desactivando Push')
+    }
+    setPushWorking(false)
+  }
+
+  const handleTestPush = async () => {
+    setPushTesting(true)
+    setErrorMsg(null)
+    setToastMsg(null)
+    const res = await sendTestBrowserWebPush()
+    if (res.ok) {
+      setToastMsg(t('bc_push.test_sent_ok'))
+    } else {
+      setErrorMsg(res.error || 'Error enviando Push de prueba')
+    }
+    setPushTesting(false)
+  }
+
   const handleSendTest = async () => {
     setSendingTest(true)
     setErrorMsg(null)
@@ -365,6 +429,94 @@ export default function BasecampSmsSettingsModal({
                   <span>{toastMsg}</span>
                 </div>
               )}
+
+              {/* Mobile & PC Web Push Card (LIVE TODAY — $0) */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-emerald-600 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                      <BellRing size={16} className="text-emerald-600 shrink-0" />
+                      <h3>{t('bc_push.card_title')}</h3>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      {t('bc_push.card_subtitle')}
+                    </p>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border shrink-0 ${
+                      pushState?.subscribed
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                        : pushState?.needsIosHomeScreenInstall
+                          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                          : 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    {pushState?.subscribed ? <CheckCircle2 size={13} /> : <Smartphone size={13} />}
+                    <span>
+                      {pushState?.subscribed
+                        ? t('bc_push.status_active')
+                        : pushState?.needsIosHomeScreenInstall
+                          ? t('bc_push.status_ios_install')
+                          : pushState?.permission === 'denied'
+                            ? t('bc_push.status_blocked')
+                            : t('bc_push.status_inactive')}
+                    </span>
+                  </span>
+                </div>
+
+                {(pushState?.isIos || pushState?.needsIosHomeScreenInstall) && !pushState?.subscribed && (
+                  <div className="rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                    {t('bc_push.ios_steps')}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="text-xs text-slate-600 dark:text-slate-400 font-semibold">
+                    {t('bc_push.devices_count')}:{' '}
+                    <span className="font-black text-slate-900 dark:text-white">
+                      {myPushDevices.length}
+                    </span>
+                    {myPushDevices.length > 0 && (
+                      <span className="ml-1.5 text-[11px] text-slate-500">
+                        ({myPushDevices.map((d) => d.device_label || 'Web').join(', ')})
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!pushState?.subscribed ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleEnablePush()}
+                        disabled={pushWorking}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        {pushWorking ? <Loader2 size={14} className="animate-spin" /> : <BellRing size={14} />}
+                        <span>{pushWorking ? t('bc_push.enabling') : t('bc_push.btn_enable')}</span>
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleTestPush()}
+                          disabled={pushTesting}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          {pushTesting ? <Loader2 size={14} className="animate-spin" /> : <Send size={13} />}
+                          <span>{pushTesting ? t('bc_push.testing') : t('bc_push.btn_test')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDisablePush()}
+                          disabled={pushWorking}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          <span>{t('bc_push.btn_disable')}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
 
               {/* Sender & Global Bell Status Card */}
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 p-4 space-y-3">
@@ -606,6 +758,11 @@ export default function BasecampSmsSettingsModal({
                               <span className="ml-1.5 text-[10px] font-semibold uppercase text-slate-400">
                                 {m.role}
                               </span>
+                              {(pushDevicesByUserId[m.id] || 0) > 0 && (
+                                <span className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                  🔔 Push ({pushDevicesByUserId[m.id]})
+                                </span>
+                              )}
                             </p>
                             <p className="text-[11px] text-slate-500 truncate">{m.email}</p>
                           </div>

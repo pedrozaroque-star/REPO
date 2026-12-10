@@ -42,6 +42,7 @@ import ToolSchedule from '@/components/basecamp/ToolSchedule'
 import ToolCheckins from '@/components/basecamp/ToolCheckins'
 import NewForYouDrawer from '@/components/basecamp/NewForYouDrawer'
 import BasecampSmsSettingsModal from '@/components/basecamp/BasecampSmsSettingsModal'
+import BasecampPushPromptBanner from '@/components/basecamp/BasecampPushPromptBanner'
 import {
     Home, MessageSquare, Bell, User, Search, ArrowLeft, Briefcase, KeyRound, RefreshCw,
     CheckSquare, Mail, Loader2, Play, FolderOpen, X, Check, Smartphone
@@ -1844,6 +1845,7 @@ function BasecampWorkspace() {
             {!isHome && renderBasecampHeader()}
 
             <main className="flex-1 px-2.5 pt-3 sm:px-5 sm:pt-5 md:px-7 md:pt-6 pb-28 lg:pb-8 min-w-0 flex flex-col">
+                <BasecampPushPromptBanner onOpenAlertsModal={() => setShowSmsModal(true)} />
                 {renderWorkspaceContent()}
             </main>
 

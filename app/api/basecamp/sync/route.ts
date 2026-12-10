@@ -68,6 +68,7 @@ import {
   type BasecampProject,
 } from '@/lib/basecamp-api'
 import { verifyStaffAuth } from '@/lib/auth-server'
+import { checkAndAutoEnableTollFreeSmsIfPending } from '@/lib/basecamp-sms'
 import {
   stripTegAuthorBanner,
   findPersonInListByFuzzyName,
@@ -516,6 +517,9 @@ export async function POST(request: Request) {
   if (!auth.authorized) {
     return auth.response!
   }
+
+  // Monitoreo ligero de Verificación Toll-Free en Twilio (solo corre mientras esté PENDING_REVIEW / IN_REVIEW)
+  after(() => checkAndAutoEnableTollFreeSmsIfPending())
 
   // Standalone mode short-circuit (before acquiring sync lock or touching bc_sync_log)
   const sysCfg = await getBasecampSystemConfig({ bypassCache: true })

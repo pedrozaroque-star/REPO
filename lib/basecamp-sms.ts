@@ -35,6 +35,7 @@ import {
   isMaskedOrEmptyEmail,
   normalizePersonName,
 } from '@/lib/basecamp-person-resolver'
+import { sendWebPushToUsers } from '@/lib/web-push'
 
 export type BasecampSmsEventType = 'mention' | 'assigned' | 'comment' | 'completed' | 'message'
 
@@ -74,6 +75,7 @@ export interface DispatchBasecampBellAndSmsParams {
 
 export interface DispatchBasecampBellAndSmsResult {
   bellInserted: number
+  pushSent: number
   smsSent: number
   smsSkipped: number
   smsFailed: number
@@ -362,6 +364,7 @@ export async function dispatchBasecampGlobalBellAndSms(
 ): Promise<DispatchBasecampBellAndSmsResult> {
   const result: DispatchBasecampBellAndSmsResult = {
     bellInserted: 0,
+    pushSent: 0,
     smsSent: 0,
     smsSkipped: 0,
     smsFailed: 0,
@@ -506,6 +509,36 @@ export async function dispatchBasecampGlobalBellAndSms(
       } else {
         console.warn('⚠️ [Basecamp Global Bell] Non-fatal insert warning:', bellErr.message)
       }
+    }
+
+    // 1.5. MOBILE & DESKTOP WEB PUSH ($0, instant lock-screen notification for involved users)
+    const pushTargetUserIds = Array.from(matchedByUserId.values())
+      .filter(({ eventType }) => shouldSendSmsForEvent(smsConfig, params.recordingType, eventType))
+      .map(({ user }) => user.id)
+
+    if (pushTargetUserIds.length > 0) {
+      const topEvent = Array.from(matchedByUserId.values())[0]?.eventType || 'comment'
+      const pushPrefix =
+        topEvent === 'mention'
+          ? '🔔 @Mención'
+          : topEvent === 'assigned'
+            ? '📋 Asignado'
+            : topEvent === 'message'
+              ? '📢 Board'
+              : '💬 Basecamp'
+      const pushRes = await sendWebPushToUsers({
+        userIds: pushTargetUserIds,
+        payload: {
+          title: truncateText(`${pushPrefix} · ${params.actorName}: ${params.title}`, 110),
+          body: truncateText(
+            params.snippet || `${params.actorName} pidió tu atención en "${params.title}". Toca para responder.`,
+            200
+          ),
+          url: relativeLink,
+          tag: `teg-bc-${params.recordingUuid}`,
+        },
+      })
+      result.pushSent = pushRes.sent
     }
 
     // 2. TWILIO TOLL-FREE SMS DISPATCH (only when enabled + sender configured)
@@ -701,6 +734,27 @@ export async function syncTwilioTollFreeVerificationStatus(): Promise<{
 
     invalidateBasecampSmsConfigCache()
 
+    if (shouldAutoEnable) {
+      // Aviso inmediato a Carlos/Admin en cuanto Twilio apruebe el Toll-Free
+      const fromE164 = normalizeUsSmsPhoneE164(cfg.sms_from_number)
+      if (fromE164) {
+        await sendTwilioSmsRaw({
+          toE164: '+14243195019',
+          fromE164,
+          body: 'Tacos Gavilan (Basecamp): Twilio ya aprobo tu numero Toll-Free (888) 775-3129 y los SMS automaticos de Basecamp quedaron ACTIVOS. (STOP para salir)',
+        }).catch(() => null)
+      }
+      await sendWebPushToUsers({
+        userIds: [47, 69],
+        payload: {
+          title: 'Tacos Gavilan — SMS Toll-Free Aprobado ✅',
+          body: 'Twilio aprobó (888) 775-3129 y las alertas SMS de Basecamp se activaron automáticamente.',
+          url: '/basecamp',
+          tag: 'teg-twilio-tf-approved',
+        },
+      }).catch(() => null)
+    }
+
     return {
       ok: true,
       verificationSid: nextSid,
@@ -717,5 +771,21 @@ export async function syncTwilioTollFreeVerificationStatus(): Promise<{
       autoEnabledSms: false,
       error: String(err?.message || err),
     }
+  }
+}
+
+/**
+ * Guardia ultra-ligera para ejecutar dentro del cron `/api/basecamp/sync`:
+ * solo consulta Twilio mientras el estatus sea PENDING_REVIEW o IN_REVIEW.
+ */
+export async function checkAndAutoEnableTollFreeSmsIfPending(): Promise<void> {
+  try {
+    const cfg = await loadBasecampSmsConfig(true)
+    const st = String(cfg.sms_tollfree_status || '').toUpperCase()
+    if (st === 'PENDING_REVIEW' || st === 'IN_REVIEW') {
+      await syncTwilioTollFreeVerificationStatus()
+    }
+  } catch {
+    // Non-fatal
   }
 }
