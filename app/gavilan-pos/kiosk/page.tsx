@@ -50,6 +50,7 @@ import {
     computeLoyaltyPointsEarned,
     isCaliforniaBusinessTuesday,
 } from '@/lib/gavilan-pos/pos-engine'
+import { OfflineModeBanner } from '@/components/gavilan-pos/OfflineModeBanner'
 
 interface KioskModifierSelection {
     label: string
@@ -142,6 +143,10 @@ export default function GavilanPosKioskPage() {
     const [submitError, setSubmitError] = useState('')
     const [confirmedOrderNum, setConfirmedOrderNum] = useState<number>(7001)
     const [confirmedPointsEarned, setConfirmedPointsEarned] = useState<number>(0)
+    const [isOnline, setIsOnline] = useState<boolean>(true)
+    const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0)
+    const [syncingOutbox, setSyncingOutbox] = useState<boolean>(false)
+    const [retryingOnline, setRetryingOnline] = useState<boolean>(false)
 
     // Real DB-driven Modifier Picker Modal state (gavilan_pos_register_modifiers + requiredRulesFor)
     const [customizingItem, setCustomizingItem] = useState<RegisterCatalogItem | null>(null)
@@ -229,7 +234,11 @@ export default function GavilanPosKioskPage() {
                 headers,
                 signal: ctrl.signal,
             })
-            if (!res.ok) throw new Error(`HTTP ${res.status}`)
+            if (!res.ok) {
+                if (res.status === 521 || res.status === 522 || res.status === 524) setIsOnline(false)
+                throw new Error(`HTTP ${res.status}`)
+            }
+            setIsOnline(true)
             const data = await res.json()
             if (Array.isArray(data?.items) && data.items.length > 0) {
                 setCatalog(data.items)
@@ -239,6 +248,7 @@ export default function GavilanPosKioskPage() {
             }
         } catch (err: any) {
             if (err?.name === 'AbortError' && externalSignal?.aborted) return
+            setIsOnline(false)
             try {
                 const cached = window.localStorage.getItem(KIOSK_CATALOG_CACHE_KEY)
                 if (cached) {
@@ -260,50 +270,79 @@ export default function GavilanPosKioskPage() {
         return () => ctrl.abort()
     }, [loadCatalog])
 
-    // Flush any offline-queued Kiosk loyalty earn events on mount and when connectivity returns
-    useEffect(() => {
-        const flushKioskLoyaltyOutbox = async () => {
-            if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) return
-            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-            let queued: Array<{ id: string; action: string; payload: Record<string, any> }> = []
-            try {
-                const raw = window.localStorage.getItem(KIOSK_LOYALTY_OUTBOX_KEY)
-                if (!raw) return
-                const parsed = JSON.parse(raw)
-                if (!Array.isArray(parsed) || parsed.length === 0) return
-                queued = parsed
-            } catch {
+    // Track browser online/offline state + flush offline-queued Kiosk loyalty events + 15s reconnect probe while offline
+    const flushKioskLoyaltyOutbox = useCallback(async () => {
+        if (typeof window === 'undefined') return
+        let queued: Array<{ id: string; action: string; payload: Record<string, any> }> = []
+        try {
+            const raw = window.localStorage.getItem(KIOSK_LOYALTY_OUTBOX_KEY)
+            const parsed = raw ? JSON.parse(raw) : []
+            queued = Array.isArray(parsed) ? parsed : []
+        } catch {
+            queued = []
+        }
+        setPendingOutboxCount(queued.length)
+        if (queued.length === 0) return
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+        setSyncingOutbox(true)
+        try {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+            const tok = window.localStorage.getItem('teg_token')
+            if (tok && tok !== 'null' && tok !== 'undefined') headers.Authorization = `Bearer ${tok}`
+            const res = await fetch('/api/gavilan-pos/overview', {
+                method: 'POST',
+                credentials: 'include',
+                headers,
+                signal: AbortSignal.timeout(15_000),
+                body: JSON.stringify({ action: 'SYNC_OFFLINE_OUTBOX', events: queued }),
+            })
+            if (!res.ok) {
+                if (res.status === 521 || res.status === 522 || res.status === 524) setIsOnline(false)
                 return
             }
-            try {
-                const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-                const tok = window.localStorage.getItem('teg_token')
-                if (tok && tok !== 'null' && tok !== 'undefined') headers.Authorization = `Bearer ${tok}`
-                const res = await fetch('/api/gavilan-pos/overview', {
-                    method: 'POST',
-                    credentials: 'include',
-                    headers,
-                    signal: AbortSignal.timeout(15_000),
-                    body: JSON.stringify({ action: 'SYNC_OFFLINE_OUTBOX', events: queued }),
-                })
-                if (!res.ok) return
-                const data = await res.json().catch(() => ({}))
-                const failedIds = new Set(
-                    (Array.isArray(data?.results) ? data.results : [])
-                        .filter((r: any) => !r.ok)
-                        .map((r: any) => String(r.id))
-                )
-                const remaining = queued.filter(ev => failedIds.has(ev.id))
-                window.localStorage.setItem(KIOSK_LOYALTY_OUTBOX_KEY, JSON.stringify(remaining))
-            } catch {
-                // remain queued until next reconnect
-            }
+            setIsOnline(true)
+            const data = await res.json().catch(() => ({}))
+            const failedIds = new Set(
+                (Array.isArray(data?.results) ? data.results : [])
+                    .filter((r: any) => !r.ok)
+                    .map((r: any) => String(r.id))
+            )
+            const remaining = queued.filter(ev => failedIds.has(ev.id))
+            window.localStorage.setItem(KIOSK_LOYALTY_OUTBOX_KEY, JSON.stringify(remaining))
+            setPendingOutboxCount(remaining.length)
+        } catch {
+            setIsOnline(false)
+        } finally {
+            setSyncingOutbox(false)
         }
-        void flushKioskLoyaltyOutbox()
-        const onOnline = () => { void flushKioskLoyaltyOutbox() }
-        window.addEventListener('online', onOnline)
-        return () => window.removeEventListener('online', onOnline)
     }, [])
+
+    useEffect(() => {
+        setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true)
+        void flushKioskLoyaltyOutbox()
+        const onOnline = () => {
+            setIsOnline(true)
+            void flushKioskLoyaltyOutbox()
+            void loadCatalog()
+        }
+        const onOffline = () => setIsOnline(false)
+        window.addEventListener('online', onOnline)
+        window.addEventListener('offline', onOffline)
+        return () => {
+            window.removeEventListener('online', onOnline)
+            window.removeEventListener('offline', onOffline)
+        }
+    }, [flushKioskLoyaltyOutbox, loadCatalog])
+
+    useEffect(() => {
+        if (isOnline) return
+        const iv = window.setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+            void loadCatalog()
+        }, 15_000)
+        return () => window.clearInterval(iv)
+    }, [isOnline, loadCatalog])
 
     const kioskFamilies = useMemo(() => {
         const counts = new Map<RegisterFamilyKey, number>()
@@ -623,6 +662,7 @@ export default function GavilanPosKioskPage() {
                             },
                         ].slice(-100)
                         window.localStorage.setItem(KIOSK_LOYALTY_OUTBOX_KEY, JSON.stringify(next))
+                        setPendingOutboxCount(next.length)
                     } catch { /* ignore */ }
                 }
                 if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -651,10 +691,19 @@ export default function GavilanPosKioskPage() {
                 }
             } catch { /* ignore */ }
 
+            setIsOnline(true)
             setConfirmedOrderNum(orderNum)
             setConfirmedPointsEarned(pointsEarned)
             setStage('CONFIRMED')
         } catch (err: any) {
+            if (
+                (typeof navigator !== 'undefined' && !navigator.onLine) ||
+                err?.name === 'AbortError' ||
+                err?.name === 'TimeoutError' ||
+                err instanceof TypeError
+            ) {
+                setIsOnline(false)
+            }
             setSubmitError(err?.message || tk('submit_error'))
         } finally {
             setSubmitting(false)
@@ -713,6 +762,21 @@ export default function GavilanPosKioskPage() {
                     </button>
                 </div>
             </header>
+
+            {/* Persistent Toast-Style Yellow Offline / Pending Sync Alert Banner */}
+            <OfflineModeBanner
+                surface="kiosk"
+                isOnline={isOnline}
+                localPendingCount={pendingOutboxCount}
+                isSyncing={syncingOutbox}
+                isRetrying={retryingOnline}
+                onRetryConnection={() => {
+                    if (retryingOnline) return
+                    setRetryingOnline(true)
+                    void Promise.all([loadCatalog(), flushKioskLoyaltyOutbox()]).finally(() => setRetryingOnline(false))
+                }}
+                onSyncNow={() => void flushKioskLoyaltyOutbox()}
+            />
 
             {/* Idle Warning Banner */}
             {stage !== 'WELCOME' && idleSeconds >= IDLE_WARN_SECONDS && (

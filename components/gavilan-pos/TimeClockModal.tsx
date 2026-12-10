@@ -952,7 +952,7 @@ export default function TimeClockModal(props: TimeClockModalProps) {
     const eligibleMealWaiver = isClockedIn && (selectedEmpSummary?.mealBreaksCount || 0) === 0 && !selectedEmpSummary?.mealWaiverSigned && workedMinutes <= 360
     const isStrictLockScreen = initialMode === 'PASSCODE_LOCK'
 
-    // ===== 100% FULLSCREEN SIGN-IN LOCK SCREEN (Auto-lock 3 min idle or Manual Lock) =====
+    // ===== 100% FULLSCREEN SIGN-IN LOCK SCREEN (Auto-lock 5 min idle or Manual Lock) =====
     if (isStrictLockScreen && !lockScreenShowsTimeclock) {
         return (
             <div

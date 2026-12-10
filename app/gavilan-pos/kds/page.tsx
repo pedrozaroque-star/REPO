@@ -94,12 +94,14 @@ import {
     type GuardianStatusInfo,
 } from '@/lib/gavilan-pos/escpos-builder'
 import {
+    checkEdgeHubHealth,
     dispatchActionToEdgeHub,
     fetchKdsOrdersFromEdgeHub,
     getSavedEdgeHubUrl,
     normalizeEdgeHubUrl,
     subscribeEdgeHubWebSocket,
 } from '@/lib/gavilan-pos/edge-hub-client'
+import { OfflineModeBanner } from '@/components/gavilan-pos/OfflineModeBanner'
 import type { PrepStation, RegisterCartLine } from '@/lib/gavilan-pos/register-layout'
 import {
     ALL_KDS_STATIONS,
@@ -690,6 +692,8 @@ export default function GavilanPosKdsPage() {
     const [initialLoaded, setInitialLoaded] = useState(false)
     const [realtimeConnected, setRealtimeConnected] = useState(false)
     const [edgeHubConnected, setEdgeHubConnected] = useState(false)
+    const [edgeHubPendingSync, setEdgeHubPendingSync] = useState(0)
+    const [retryingOnline, setRetryingOnline] = useState(false)
     const [deadHoursMode, setDeadHoursMode] = useState(false)
     const [wakeLockActive, setWakeLockActive] = useState(false)
     const [nativeInfo, setNativeInfo] = useState<NativeAndroidDeviceInfo | null>(null)
@@ -884,12 +888,23 @@ export default function GavilanPosKdsPage() {
                 return
             }
             if (res.status === 521 || res.status === 522 || res.status === 524) {
+                setIsOnline(false)
                 backoffUntilMsRef.current = Date.now() + KDS_POLL_ERROR_BACKOFF_MS
                 return
             }
             if (!res.ok) return
 
+            setIsOnline(true)
             setAuthExpired(false)
+            const activeHubUrlOnline = normalizeEdgeHubUrl(loadTerminalConfig().edgeHubUrl || getSavedEdgeHubUrl())
+            if (activeHubUrlOnline) {
+                void checkEdgeHubHealth(activeHubUrlOnline).then(h => {
+                    setEdgeHubConnected(h.ok)
+                    setEdgeHubPendingSync(h.ok ? Number(h.pendingSyncCount || 0) : 0)
+                })
+            } else {
+                setEdgeHubPendingSync(0)
+            }
             backoffUntilMsRef.current = 0
             const data = await res.json()
 
@@ -938,11 +953,21 @@ export default function GavilanPosKdsPage() {
                 }
                 setRawOrders(incomingOrders)
             }
-        } catch {
+        } catch (err: any) {
+            // Ignore deliberate abort when a newer fetch supersedes an older in-flight poll
+            if (err?.name === 'AbortError' && activeAbortRef.current !== controller) {
+                return
+            }
+            setIsOnline(false)
             // Offline fallback: hydrate KDS tickets directly from Store Edge Hub LAN (<2ms SQLite WAL!)
             const activeHubUrl = normalizeEdgeHubUrl(loadTerminalConfig().edgeHubUrl || getSavedEdgeHubUrl())
             if (activeHubUrl) {
-                const hubFeed = await fetchKdsOrdersFromEdgeHub(activeHubUrl, storeNumberRef.current)
+                const [hubFeed, hubHealth] = await Promise.all([
+                    fetchKdsOrdersFromEdgeHub(activeHubUrl, storeNumberRef.current),
+                    checkEdgeHubHealth(activeHubUrl),
+                ])
+                setEdgeHubConnected(hubHealth.ok)
+                setEdgeHubPendingSync(hubHealth.ok ? Number(hubHealth.pendingSyncCount || 0) : 0)
                 if (hubFeed.ok) {
                     setRawOrders(hubFeed.orders as RawPosOrder[])
                 }
@@ -2651,6 +2676,25 @@ export default function GavilanPosKdsPage() {
                     </button>
                 </div>
             </header>
+
+            {/* ===== PERSISTENT TOAST-STYLE YELLOW OFFLINE / SYNC ALERT BANNER ===== */}
+            <OfflineModeBanner
+                surface="kds"
+                isOnline={isOnline}
+                edgeHubPendingCount={edgeHubPendingSync}
+                edgeHubConnected={edgeHubConnected}
+                isRetrying={retryingOnline}
+                onRetryConnection={() => {
+                    if (retryingOnline) return
+                    setRetryingOnline(true)
+                    void fetchKdsOverview(true).finally(() => setRetryingOnline(false))
+                }}
+                onSyncNow={() => {
+                    if (retryingOnline) return
+                    setRetryingOnline(true)
+                    void fetchKdsOverview(true).finally(() => setRetryingOnline(false))
+                }}
+            />
 
             {/* ===== EXPIRED AUTH ALERT BANNER (NEVER SHOW SILENT BLANK GREEN) ===== */}
             {authExpired && (

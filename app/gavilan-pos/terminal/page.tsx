@@ -89,6 +89,7 @@ import {
     pushOrderToEdgeHub,
     saveEdgeHubUrl,
 } from '@/lib/gavilan-pos/edge-hub-client'
+import { OfflineModeBanner } from '@/components/gavilan-pos/OfflineModeBanner'
 import {
     lineTotal,
     groupLinesByPlate,
@@ -271,6 +272,9 @@ export default function GavilanPosTerminalPage() {
     // Last receipt + print/status toast
     const [lastReceiptPayload, setLastReceiptPayload] = useState<EscPosReceiptPayload | null>(null)
     const [edgeHubTestText, setEdgeHubTestText] = useState('')
+    const [edgeHubConnected, setEdgeHubConnected] = useState(false)
+    const [edgeHubPendingSync, setEdgeHubPendingSync] = useState(0)
+    const [retryingOnline, setRetryingOnline] = useState(false)
     const [terminalNotice, setTerminalNotice] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null)
     const [saleConfirmation, setSaleConfirmation] = useState<{
         orderNum: number
@@ -292,16 +296,28 @@ export default function GavilanPosTerminalPage() {
     const [settingsOpen, setSettingsOpen] = useState(false)
     const [topMenuOpen, setTopMenuOpen] = useState(false)
 
-    // 3-Minute Cashier Inactivity Auto-Lock (180,000 ms) -> Closes active session & opens Fullscreen Sign-In
+    // 5-Minute Cashier Inactivity Auto-Lock (300,000 ms) -> Closes active session & opens Fullscreen Sign-In ONLY after 5 full minutes of zero interaction
     useEffect(() => {
-        const IDLE_LOCK_MS = 3 * 60 * 1000
+        const IDLE_LOCK_MS = 5 * 60 * 1000
         const bump = () => { lastActivityAtRef.current = Date.now() }
-        const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'keydown', 'input', 'click']
-        for (const ev of events) window.addEventListener(ev, bump, { passive: true })
+        const events: Array<keyof WindowEventMap> = [
+            'pointerdown',
+            'touchstart',
+            'touchmove',
+            'keydown',
+            'input',
+            'click',
+            'wheel',
+            'scroll',
+        ]
+        for (const ev of events) window.addEventListener(ev, bump, { passive: true, capture: true })
 
         const timer = window.setInterval(() => {
             if (timeClockModalOpen && timeClockInitialMode === 'PASSCODE_LOCK') return
-            if (chargeBusy) return
+            if (chargeBusy) {
+                lastActivityAtRef.current = Date.now()
+                return
+            }
             if (Date.now() - lastActivityAtRef.current >= IDLE_LOCK_MS) {
                 setPaymentSheetOpen(false)
                 setTopMenuOpen(false)
@@ -323,7 +339,7 @@ export default function GavilanPosTerminalPage() {
         }, 1000)
 
         return () => {
-            for (const ev of events) window.removeEventListener(ev, bump)
+            for (const ev of events) window.removeEventListener(ev, bump, { capture: true })
             window.clearInterval(timer)
         }
     }, [timeClockModalOpen, timeClockInitialMode, chargeBusy])
@@ -538,6 +554,49 @@ export default function GavilanPosTerminalPage() {
             ctrl?.abort()
         }
     }, [configHydrated, isOnline, config.storeNumber, loadTerminalOverview])
+
+    // Visibility-safe Store Edge Hub LAN health check (tracks LAN availability & SQLite pending sync count)
+    useEffect(() => {
+        const hubUrl = normalizeEdgeHubUrl(config.edgeHubUrl || getSavedEdgeHubUrl())
+        if (!configHydrated || !hubUrl) {
+            setEdgeHubConnected(false)
+            setEdgeHubPendingSync(0)
+            return
+        }
+        let cancelled = false
+        const probeHub = async () => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+            const h = await checkEdgeHubHealth(hubUrl)
+            if (cancelled) return
+            setEdgeHubConnected(h.ok)
+            setEdgeHubPendingSync(h.ok ? Number(h.pendingSyncCount || 0) : 0)
+        }
+        void probeHub()
+        if (isOnline && edgeHubPendingSync === 0) {
+            return () => { cancelled = true }
+        }
+        const iv = window.setInterval(() => { void probeHub() }, 15_000)
+        return () => {
+            cancelled = true
+            window.clearInterval(iv)
+        }
+    }, [configHydrated, config.edgeHubUrl, isOnline, edgeHubPendingSync])
+
+    const handleRetryOnlineConnection = useCallback(async () => {
+        if (retryingOnline) return
+        setRetryingOnline(true)
+        try {
+            await loadTerminalOverview(config.storeNumber)
+            const hubUrl = normalizeEdgeHubUrl(config.edgeHubUrl || getSavedEdgeHubUrl())
+            if (hubUrl) {
+                const h = await checkEdgeHubHealth(hubUrl)
+                setEdgeHubConnected(h.ok)
+                setEdgeHubPendingSync(h.ok ? Number(h.pendingSyncCount || 0) : 0)
+            }
+        } finally {
+            setRetryingOnline(false)
+        }
+    }, [retryingOnline, loadTerminalOverview, config.storeNumber, config.edgeHubUrl])
 
     // Auto-clear notice banner after 6s
     useEffect(() => {
@@ -2406,6 +2465,19 @@ export default function GavilanPosTerminalPage() {
                 </div>
             )}
 
+            {/* Persistent Toast-Style Yellow Offline / Pending Sync Alert Banner */}
+            <OfflineModeBanner
+                surface="terminal"
+                isOnline={isOnline}
+                localPendingCount={offlineOutbox.length}
+                edgeHubPendingCount={edgeHubPendingSync}
+                edgeHubConnected={edgeHubConnected}
+                isSyncing={syncingOutbox}
+                isRetrying={retryingOnline}
+                onRetryConnection={() => void handleRetryOnlineConnection()}
+                onSyncNow={() => void flushOfflineOutbox()}
+            />
+
             {/* Real California Break Enforcement Shield Banner (100% synced with today's live DB timeclock entries) */}
             {activeBreakBannerSummary && (
                 <div className={`px-3 py-1.5 text-[12px] font-semibold border-b flex flex-wrap items-center justify-between gap-2 ${
@@ -3717,6 +3789,7 @@ export default function GavilanPosTerminalPage() {
                 lockReason={lockReason}
                 onClose={() => {
                     if (timeClockInitialMode === 'PASSCODE_LOCK' && !activeCashierName) return
+                    lastActivityAtRef.current = Date.now()
                     setTimeClockModalOpen(false)
                     try {
                         const url = new URL(window.location.href)
