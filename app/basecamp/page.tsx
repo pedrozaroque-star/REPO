@@ -41,9 +41,10 @@ import ToolDocs from '@/components/basecamp/ToolDocs'
 import ToolSchedule from '@/components/basecamp/ToolSchedule'
 import ToolCheckins from '@/components/basecamp/ToolCheckins'
 import NewForYouDrawer from '@/components/basecamp/NewForYouDrawer'
+import BasecampSmsSettingsModal from '@/components/basecamp/BasecampSmsSettingsModal'
 import {
     Home, MessageSquare, Bell, User, Search, ArrowLeft, Briefcase, KeyRound, RefreshCw,
-    CheckSquare, Mail, Loader2, Play, FolderOpen, X, Check
+    CheckSquare, Mail, Loader2, Play, FolderOpen, X, Check, Smartphone
 } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import {
@@ -203,6 +204,7 @@ function BasecampWorkspace() {
     const [hasLocalData, setHasLocalData] = useState<boolean>(false)
     const [identityResolved, setIdentityResolved] = useState<boolean>(false)
     const [showModeModal, setShowModeModal] = useState<boolean>(false)
+    const [showSmsModal, setShowSmsModal] = useState<boolean>(false)
     const [savingMode, setSavingMode] = useState<boolean>(false)
     const [modeError, setModeError] = useState<string | null>(null)
     const [loading, setLoading] = useState(true)
@@ -1587,6 +1589,16 @@ function BasecampWorkspace() {
                         <span className="hidden md:inline">{t('basecamp.my_stuff')}</span>
                     </button>
 
+                    <button
+                        type="button"
+                        onClick={() => setShowSmsModal(true)}
+                        title={t('bc_sms.btn_tooltip')}
+                        className="inline-flex items-center justify-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-lg text-xs font-bold border border-red-200 dark:border-red-900/50 bg-red-50/70 hover:bg-red-100/80 dark:bg-red-950/30 dark:hover:bg-red-950/50 text-red-700 dark:text-red-300 transition-colors shrink-0 cursor-pointer"
+                    >
+                        <Smartphone size={14} className="shrink-0" />
+                        <span className="hidden md:inline">{t('bc_sms.btn_label')}</span>
+                    </button>
+
                     {isAdmin && !isStandaloneMode && (
                         <button
                             type="button"
@@ -1780,6 +1792,7 @@ function BasecampWorkspace() {
                 isAdmin={isAdmin}
                 isStandalone={isStandaloneMode}
                 onOpenModeModal={() => setShowModeModal(true)}
+                onOpenSmsModal={() => setShowSmsModal(true)}
                 onRefreshProjects={() => checkAuthAndLoadProjects({ silent: true })}
             />
         )
@@ -1843,6 +1856,12 @@ function BasecampWorkspace() {
                 allowedProjectIds={allowedProjectIds}
                 isAdmin={isAdmin}
                 navigateTo={navigateTo}
+            />
+
+            {/* Modal de Alertas SMS Basecamp (Twilio Toll-Free) */}
+            <BasecampSmsSettingsModal
+                isOpen={showSmsModal}
+                onClose={() => setShowSmsModal(false)}
             />
 
             {/* Modal de Búsqueda global (Find / Shift + J) */}

@@ -73,6 +73,7 @@ let activePollerSubscribers = 0
 let pollIntervalId: ReturnType<typeof setInterval> | null = null
 let animationTimeoutId: ReturnType<typeof setTimeout> | null = null
 let hasShownEntranceAnimation = false
+let lastSeenTopUnreadId = 0
 let inFlightFetch: Promise<void> | null = null
 let lastFetchCompletedAt = 0
 let visibilityListenerAttached = false
@@ -269,10 +270,19 @@ async function fetchNotificationsShared(force = false): Promise<void> {
       if (data) {
         const rawNotifs = data as unknown as Notification[]
         const notifs = rawNotifs.filter((n) => new Date(n.created_at) >= monday6AM)
-        const unread = notifs.filter((n) => !n.is_read).length
+        const unreadNotifs = notifs.filter((n) => !n.is_read)
+        const unread = unreadNotifs.length
+        const topUnreadId = unreadNotifs.reduce((maxId, n) => {
+          const num = Number(n.id)
+          return Number.isFinite(num) && num > maxId ? num : maxId
+        }, 0)
 
         let triggerAnimation = false
-        if (unread > 0 && !hasShownEntranceAnimation) {
+        const hasBrandNewUnread = topUnreadId > 0 && lastSeenTopUnreadId > 0 && topUnreadId > lastSeenTopUnreadId
+        if (topUnreadId > lastSeenTopUnreadId) {
+          lastSeenTopUnreadId = topUnreadId
+        }
+        if ((unread > 0 && !hasShownEntranceAnimation) || hasBrandNewUnread) {
           hasShownEntranceAnimation = true
           triggerAnimation = true
           playBellSound()

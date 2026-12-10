@@ -62,6 +62,7 @@ import {
   loadEmailDeliverabilityContext,
   resolveSingleRecipientEmail,
 } from '@/lib/email-recipient-guard'
+import { dispatchBasecampGlobalBellAndSms } from '@/lib/basecamp-sms'
 
 export type BasecampTodoEmailEvent = 'assigned' | 'commented' | 'completed' | 'reopened' | 'updated'
 export type BasecampMessageEmailEvent = 'published' | 'updated' | 'commented'
@@ -135,6 +136,8 @@ export interface CreateBasecampInAppNotificationsParams {
   actorEmail?: string | null
   title: string
   rawHtml?: string | null
+  /** Optional HTML used strictly for snippet preview (does not re-extract @mentions) */
+  previewHtml?: string | null
   mentionedPersonIds?: string[]
   assignedPersonIds?: string[]
   involvedPersonIds?: string[]
@@ -1334,6 +1337,7 @@ export async function createBasecampInAppNotifications(
     actorEmail,
     title,
     rawHtml,
+    previewHtml,
     mentionedPersonIds,
     assignedPersonIds,
     involvedPersonIds,
@@ -1400,7 +1404,7 @@ export async function createBasecampInAppNotifications(
       canonicalizeBasecampDisplayName(actorName, inferredActorEmail) || 'Equipo Tacos Gavilan'
     ).trim()
     const cleanTitleBase = (title || 'Actividad en Basecamp').trim()
-    const cleanSnippet = cleanPlainSnippetWithMentions(rawHtml, allPeople).slice(0, 240)
+    const cleanSnippet = cleanPlainSnippetWithMentions(rawHtml || previewHtml, allPeople).slice(0, 240)
     const nowIso = new Date().toISOString()
 
     const rowsToInsert = Array.from(recipientTypeMap.entries()).map(([personId, notifType]) => {
@@ -1435,6 +1439,20 @@ export async function createBasecampInAppNotifications(
       console.warn('⚠️ [Basecamp In-App Notif] Non-fatal insert warning:', error.message)
       return { insertedCount: 0, recipientPersonIds: [] }
     }
+
+    // Espejo en tiempo real hacia Campana Global SM TEG (`public.notifications`) + SMS Toll-Free a involucrados
+    await dispatchBasecampGlobalBellAndSms({
+      projectUuid,
+      recordingType,
+      recordingUuid,
+      actorName: displayActor,
+      title: cleanTitleBase,
+      snippet: cleanSnippet,
+      recipientEntries: Array.from(recipientTypeMap.entries()),
+      allPeople,
+    }).catch((smsErr) => {
+      console.warn('⚠️ [Basecamp Global Bell/SMS] Non-fatal dispatch warning:', smsErr?.message || smsErr)
+    })
 
     return {
       insertedCount: rowsToInsert.length,
@@ -2188,6 +2206,7 @@ export async function sendBasecampMessageNotificationEmail(
           actorEmail: inferredActorEmail,
           title: msg.title || 'Anuncio',
           rawHtml: undefined,
+          previewHtml: event === 'commented' ? commentHtml : msg.content,
           mentionedPersonIds: mentionedIdsForInApp,
           involvedPersonIds: involvedIdsForInApp,
           defaultType: event === 'commented' ? 'comment' : event === 'published' ? 'message' : 'mention',

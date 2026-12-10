@@ -177,6 +177,7 @@ export default function ClientLayout({
         '/app/terms',
         '/app/support',
         '/app/delete-account',
+        '/sms-alerts',
         '/clientes', 
         '/evaluacion/kiosk', 
         '/feedback-publico', 

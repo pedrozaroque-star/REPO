@@ -189,6 +189,23 @@ export default function MobileTermsOfServicePage(): React.JSX.Element {
             <p className="text-sm text-slate-700 leading-relaxed">{t('mobile_legal.ada_body2')}</p>
           </div>
 
+          <div className="pt-3 border-t border-slate-200 space-y-2">
+            <h3 className="text-base font-black text-slate-900">
+              {t('mobile_legal.terms_s8_sms_title')}
+            </h3>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              {t('mobile_legal.terms_s8_sms_body')}
+            </p>
+            <div>
+              <Link
+                href="/sms-alerts"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-300 text-slate-900 text-xs font-extrabold hover:bg-slate-200 transition-colors"
+              >
+                <span>{t('bc_sms.public_policy_link')}</span>
+              </Link>
+            </div>
+          </div>
+
           <div className="flex flex-wrap gap-3 pt-2">
             <Link
               href="/app/support"

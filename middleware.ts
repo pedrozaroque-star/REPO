@@ -33,6 +33,7 @@ const PUBLIC_ROUTES = [
   '/app/terms',
   '/app/support',
   '/app/delete-account',
+  '/sms-alerts',
   '/clientes',
   '/evaluacion/kiosk',
   '/feedback-publico',

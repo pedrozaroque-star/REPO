@@ -191,6 +191,25 @@ export default function MobilePrivacyPolicyPage(): React.JSX.Element {
             </p>
           </div>
         </section>
+
+        {/* Section 8: Internal Employee Operational SMS Alerts (CTIA / Toll-Free Compliance) */}
+        <section id="sms-alerts" className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
+          <div className="flex items-center gap-2.5 text-[#DA291C] font-black text-lg">
+            <Smartphone size={20} />
+            <h2>{t('mobile_legal.privacy_s8_sms_title')}</h2>
+          </div>
+          <p className="text-sm text-slate-700 leading-relaxed">
+            {t('mobile_legal.privacy_s8_sms_body')}
+          </p>
+          <div>
+            <Link
+              href="/sms-alerts"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 border border-slate-300 text-slate-900 text-xs font-extrabold hover:bg-slate-200 transition-colors"
+            >
+              <span>{t('bc_sms.public_policy_link')}</span>
+            </Link>
+          </div>
+        </section>
       </div>
     </MobileLegalShell>
   )

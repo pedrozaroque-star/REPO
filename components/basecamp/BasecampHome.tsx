@@ -25,7 +25,7 @@ import { useAuth } from '@/components/ProtectedRoute'
 import { motion } from 'framer-motion'
 import {
     Plus, Star, Paintbrush, RefreshCw, Loader2,
-    Bell, MessageSquare, User, Search, Users, Check, X
+    Bell, MessageSquare, User, Search, Users, Check, X, Smartphone
 } from 'lucide-react'
 import { getSupabaseWithAuth } from '@/lib/supabase'
 import {
@@ -68,6 +68,7 @@ interface BasecampHomeProps {
     isAdmin?: boolean
     isStandalone?: boolean
     onOpenModeModal?: () => void
+    onOpenSmsModal?: () => void
     onRefreshProjects?: () => Promise<void> | void
 }
 
@@ -104,6 +105,7 @@ export default function BasecampHome({
     isAdmin = false,
     isStandalone = false,
     onOpenModeModal,
+    onOpenSmsModal,
     onRefreshProjects,
 }: BasecampHomeProps) {
     const supabase = useMemo(() => getSupabaseWithAuth(), [])
@@ -506,6 +508,17 @@ export default function BasecampHome({
                                             : getSyncRelativeLabel()}
                                 </span>
                             </span>
+                        )}
+                        {onOpenSmsModal && (
+                            <button
+                                type="button"
+                                onClick={onOpenSmsModal}
+                                title={t('bc_sms.btn_tooltip')}
+                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-red-200 dark:border-red-900/50 bg-red-50 hover:bg-red-100 dark:bg-red-950/30 dark:hover:bg-red-950/50 text-[11px] font-bold text-red-700 dark:text-red-300 transition-all cursor-pointer"
+                            >
+                                <Smartphone size={12} />
+                                <span>{t('bc_sms.btn_label')}</span>
+                            </button>
                         )}
                     </div>
                 </div>
