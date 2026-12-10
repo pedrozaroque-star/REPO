@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.47.0',
-    versionNumber: '2.47.0',
+    version: 'v2.48.0',
+    versionNumber: '2.48.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.47.0',
-    labelEn: 'December 2026 • SM TEG v2.47.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.48.0',
+    labelEn: 'December 2026 • SM TEG v2.48.0',
     brand: 'SM TEG',
     lastUpdated: '2026-12-10'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.48.0',
+        date: '10-Dic-2026',
+        titleEs: 'Basecamp Alertas SMS Twilio Toll-Free + Web Push Móvil/PC (VAPID/PWA), Inspecciones Pregunta de Prioridades Operativas (Comentario Obligatorio Sin Foto) & Tableta Trasera / Bodega Diseño Claro + Orden Físico T1 Olla / T2 Molidos (69.5h)',
+        titleEn: 'Basecamp Twilio Toll-Free SMS Alerts + Mobile/Desktop Web Push (VAPID/PWA), Supervisor Inspections Operational Priorities Question (Required Comment, No Photo) & Back-Kitchen Bodega Native Light Redesign + Physical T1 Whole / T2 Refried Timer Swap (69.5h)',
+        highlightsEs: [
+            'Basecamp Alertas SMS Twilio Toll-Free & Web Push Móvil/PC (commits 91bdb81b y fd81e7f5 — 31 archivos + migraciones 20261210202157 y 20261210210340): notificaciones instantáneas de casos, pedidos y message board vía SMS Twilio Toll-Free conectado a la Campana Global con cumplimiento CTIA (/sms-alerts) y notificaciones Push nativas en celular PWA y PC (public/sw-push.js, VAPID, /api/push/subscribe y auto-watcher Twilio)',
+            'Inspecciones de Supervisor Pregunta de Prioridades Operativas (commit b838212f — 9 archivos + migración 20261210193318): nueva pregunta dedicada a Food Cost, porciones y cumplimiento de descansos/comidas con validación de comentario escrito obligatorio sin exigir fotografía en plantillas e inspecciones',
+            'Tableta Trasera / Bodega Diseño Claro Nativo SM TEG & Orden Físico de Cronómetros (5 archivos — bodega/page.tsx, BeanCookingTimerTFS4.tsx, lib/bean-timer.ts, /api/preparador/bean-timer y KitchenTimersSettingsModal.tsx): migración completa de modo oscuro a tema claro homologado con la tableta frontal, intercambio físico de frijoles (T1 = Frijoles de la Olla, T2 = Frijoles Molidos, T3 = Champurrado) y filtrado de sesiones activas por product_key',
+            'Infraestructura & Reporte Diciembre 2026: 227/227 tablas públicas con RLS activo (100%), 26 migraciones aplicadas en Diciembre, 44 crons sin colisiones, auditoría Action1 en PC de #1 Rialto, PDF operativo para Supervisores (Food Cost 25% y Labor) y 69.5 horas auditadas en 10 días activos'
+        ],
+        highlightsEn: [
+            'Basecamp Twilio Toll-Free SMS Alerts & Mobile/Desktop Web Push (commits 91bdb81b & fd81e7f5 — 31 files + migrations 20261210202157 & 20261210210340): real-time Basecamp alerts for cases, orders & message board via Twilio Toll-Free SMS bridged to the Global Bell with CTIA compliance (/sms-alerts) plus native PWA Mobile & Desktop Web Push (public/sw-push.js, VAPID, /api/push/subscribe & Twilio auto-watcher)',
+            'Supervisor Inspections Operational Priorities Question (commit b838212f — 9 files + migration 20261210193318): dedicated Food Cost, portioning & breaks/lunches question enforcing mandatory written comments without requiring a photo across templates & live inspections',
+            'Back-Kitchen / Bodega Tablet Native Light Redesign & Physical Timer Swap (5 files — bodega/page.tsx, BeanCookingTimerTFS4.tsx, lib/bean-timer.ts, /api/preparador/bean-timer & KitchenTimersSettingsModal.tsx): replaced dark UI with native SM TEG light design matching the front tablet, swapped physical bean slots (T1 = Whole Beans, T2 = Refried Beans, T3 = Champurrado), and keyed active DB lookups by product_key',
+            'Infrastructure & December 2026 Report: 227/227 public tables with RLS enabled (100%), 26 December migrations live, 44 collision-free crons, Action1 PC forensics for #1 Rialto, Supervisors Operational PDF (25% Food Cost & Labor targets), and 69.5 audited hours across 10 active days'
+        ]
+    },
     {
         version: 'v2.47.0',
         date: '10-Dic-2026',
