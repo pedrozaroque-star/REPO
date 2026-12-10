@@ -2,8 +2,10 @@
  * @module components/drive-thru/kore-audio
  * @description Utilidades de audio y señales físicas del navegador (browser audio & HME J1 hardware utilities)
  *   para el simulador "Kore Drive-Thru": captura del micrófono a PCM16 mono 16 kHz vía AudioWorklet, reproducción
- *   sin cortes (gapless playback) del audio PCM16 24 kHz de Gemini Live API, monitoreo secundario de voz de cajera
- *   (`KoreCashierChannelMonitor`) y puente de señales físicas `HME EOS|HD J1` vía Web Serial / USB HID (`KoreHeadsetSignalMonitor`).
+ *   sin cortes (gapless playback) del audio PCM16 24 kHz de Gemini Live API, separación estéreo Dual-Lane con
+ *   aislamiento digital `-∞ dB` (`L = Carril 1 HME J7` / `R = Carril 2 HME J16`) sobre una sola interfaz USB
+ *   `Behringer UFO202-BK`, monitoreo secundario de voz de cajera (`KoreCashierChannelMonitor`) y puente de señales
+ *   físicas `HME EOS|HD J1` vía Web Serial / USB HID (`KoreHeadsetSignalMonitor`).
  *
  * @businessRules
  * - Entrada hacia Gemini Live: PCM 16-bit signed, mono, 16 000 Hz, little-endian
@@ -16,6 +18,17 @@
  * - Salida de Gemini Live: PCM 16-bit signed, mono, little-endian a 24 000 Hz (se respeta el
  *   `rate=` del mimeType si el servidor manda otro valor), con jitter buffer adaptativo anti-cortes
  *   (`95 ms` inicial / `135 ms` tras underrun Wi-Fi, `20 ms` en clips completos en RAM) y cola acústica `240 ms`.
+ * - Separación Estéreo Dual-Lane (`L = HME J7` / `R = HME J16` sobre una sola `Behringer UFO202-BK`):
+ *   * Captura (`KorePcm16Capture` / `extractLaneSample`): `channelMode: 'left'` extrae únicamente `input[0]` y
+ *     `channelMode: 'right'` extrae únicamente `input[1]` (si el SO degrada la interfaz a 1 canal mono, `'right'`
+ *     devuelve `0` exacto sin cruzar jamás Carril 1 dentro de Carril 2). Cada bloque reporta `leftRms`, `rightRms`
+ *     e `inputChannels` para detectar al instante configuraciones mono en Windows.
+ *   * Reproducción (`KorePlaybackQueue` / `buildLanePlaybackFrames`): en `'left'` o `'right'` construye un
+ *     `AudioBuffer` de 2 canales con silencio digital exacto `0.0` (`-∞ dB`) en el canal opuesto y fuerza
+ *     `destination.channelCount = Math.min(2, maxChannelCount || 2)` (`channelCountMode = 'explicit'`), permitiendo
+ *     que dos pestañas de Chrome sobre Windows WASAPI Shared Mode produzcan `[Carril1_L, Carril2_R]` con cero fuga.
+ *   * Prueba de poste (`playLaneTestTone`): tono bicanal de 2 notas (`587 Hz` → `880 Hz`, `~360 ms`, fade Hann sin clics)
+ *     aislado únicamente al canal activo (`L`, `R` o ambos en `'both'`).
  * - Barge-in y Takeover inmediato: `KorePlaybackQueue.clear()` / `.stop()` detienen TODAS las fuentes
  *   programadas al instante (<1 ms) cuando el cliente interrumpe o cuando la cajera abre su línea `A1`.
  * - Cierre automático sin corte: `KorePlaybackQueue.remainingMs` expone los milisegundos restantes
@@ -32,11 +45,11 @@
  *
  * @dataFlow
  * - getUserMedia → MediaStreamSource → AudioWorkletNode('kore-pcm16-capture') → port.postMessage
- *   ({ pcm: ArrayBuffer LE, rms, rightRms? }) → componente → base64 → WebSocket `realtimeInput.audio`.
+ *   ({ pcm: ArrayBuffer LE, rms, leftRms, rightRms, inputChannels }) → componente → base64 → WebSocket `realtimeInput.audio`.
  * - Mic secundario de cajera → `KoreCashierChannelMonitor` → `mixPcm16Buffers` (cuando mic primario transmite)
  *   o `onCashierPcmChunk` directo (cuando mic primario está en pausa) → transcripción continua en Gemini Live.
  * - WebSocket `serverContent.modelTurn.parts[].inlineData` (base64) → `decodePcm16ToFloat32`
- *   → `KorePlaybackQueue.enqueue()` → AudioBufferSourceNode agendado en `AudioContext.currentTime`.
+ *   → `KorePlaybackQueue.enqueue()` → `buildLanePlaybackFrames()` → AudioBufferSourceNode (1ch o 2ch aislado) agendado en `AudioContext.currentTime`.
  *
  * @notes
  * - El AudioContext corre a la tasa nativa del dispositivo (44.1/48 kHz). NO se fuerza
@@ -47,6 +60,10 @@
  * - `loadKoreCaptureWorklet` memoriza cada `AudioContext` en un `WeakSet` para permitir múltiples
  *   nodos `AudioWorkletNode` en el mismo contexto sin relanzar `registerProcessor`.
  * - Little-endian garantizado con `DataView.setInt16(..., true)` / `getInt16(..., true)`.
+ * - Dual-Lane Stereo Split (`L=J7 / R=J16`): al instanciar `AudioWorkletNode` en modo carril separado se recomienda
+ *   `channelCountMode: 'max'` y `channelInterpretation: 'discrete'` para evitar que Web Audio duplique una entrada
+ *   mono de Windows sobre ambos canales (`L → L+R`) y para que `inputChannels` refleje fielmente el conteo real (`1` vs `2`).
+ *   También soporta cambio en caliente vía `workletNode.port.postMessage({ channelMode })`.
  */
 
 /** Nombre registrado del procesador AudioWorklet. */
@@ -130,6 +147,178 @@ export const KORE_VEHICLE_ARRIVE_DEBOUNCE_MS = 400
 /** Debounce (ms) de salida de vehículo en `J1,3–4` (`Relay 1` / `DSR`). */
 export const KORE_VEHICLE_DEPART_DEBOUNCE_MS = 1500
 
+/** Canal de audio asignado al carril de Drive-Thru sobre una interfaz USB estéreo (`Behringer UFO202-BK`). */
+export type KoreLaneAudioChannel = 'both' | 'left' | 'right'
+
+/** Modo de extracción de canal en el `AudioWorklet` de captura PCM16. */
+export type KoreCaptureChannelMode = 'mix' | 'left' | 'right'
+
+/** Payload emitido por `KorePcm16Capture` en cada bloque de `512` muestras a `16 kHz`. */
+export interface KoreCaptureChunkPayload {
+    pcm: ArrayBuffer
+    rms: number
+    leftRms: number
+    rightRms: number
+    inputChannels: number
+}
+
+/** Buffers de reproducción construidos para un canal de carril (`1` canal mono o `2` canales con `-∞ dB` en el opuesto). */
+export interface KoreLanePlaybackFrames {
+    channels: 1 | 2
+    left: Float32Array
+    right?: Float32Array
+}
+
+function normalizeLaneAudioChannel(ch: unknown): KoreLaneAudioChannel {
+    return ch === 'left' || ch === 'right' || ch === 'both' ? ch : 'both'
+}
+
+/**
+ * Extrae una sola muestra de entrada con aislamiento total (`-∞ dB`) para Dual-Lane Stereo Split:
+ * - `'left'` (Carril 1 · HME `J7`): devuelve únicamente `left` (`input[0]`), cero mezcla con `right`.
+ * - `'right'` (Carril 2 · HME `J16`): devuelve únicamente `right` (`input[1]`) si `channels >= 2`;
+ *   si el SO entrega solo 1 canal (`channels < 2`), devuelve `0` exacto sin cruzar jamás `left`.
+ * - `'mix'` (estándar 1 carril): promedia `(left + right) / 2` cuando hay `>= 2` canales o devuelve `left` en mono.
+ */
+export function extractLaneSample(
+    left: number,
+    right: number,
+    channels: number,
+    mode: KoreCaptureChannelMode
+): number {
+    const ch = Number.isFinite(channels) ? Math.floor(channels) : 0
+    if (ch <= 0) return 0
+    const safeL = Number.isFinite(left) ? left : 0
+    const safeR = Number.isFinite(right) ? right : 0
+    if (mode === 'left') return safeL
+    if (mode === 'right') return ch >= 2 ? safeR : 0
+    return ch >= 2 ? (safeL + safeR) / 2 : safeL
+}
+
+/**
+ * Construye los frames de reproducción por canal garantizando silencio digital exacto `0.0` (`-∞ dB`)
+ * en el canal opuesto cuando se opera en modo Dual-Lane Stereo Split:
+ * - `'left'` (Carril 1 · HME `J7`): `channels: 2`, `left = copia limpia`, `right = ceros exactos (0.0)`.
+ * - `'right'` (Carril 2 · HME `J16`): `channels: 2`, `left = ceros exactos (0.0)`, `right = copia limpia`.
+ * - `'both'` (estándar 1 carril): `channels: 1`, `left = copia limpia`.
+ */
+export function buildLanePlaybackFrames(
+    samples: Float32Array,
+    outputChannel: KoreLaneAudioChannel
+): KoreLanePlaybackFrames {
+    const len = samples.length
+    const clean = new Float32Array(len)
+    for (let i = 0; i < len; i++) {
+        const v = samples[i]
+        clean[i] = Number.isFinite(v) ? v : 0
+    }
+    if (outputChannel === 'left') {
+        return {
+            channels: 2,
+            left: clean,
+            right: new Float32Array(len),
+        }
+    }
+    if (outputChannel === 'right') {
+        return {
+            channels: 2,
+            left: new Float32Array(len),
+            right: clean,
+        }
+    }
+    return {
+        channels: 1,
+        left: clean,
+    }
+}
+
+/**
+ * Genera el buffer estéreo (2 canales) del tono de prueba de poste (`587 Hz` → `880 Hz`, `360 ms` total,
+ * envolvente raised-cosine Hann sin clics) con silencio digital exacto `0.0` en el canal opuesto.
+ */
+export function buildLaneTestToneFrames(
+    sampleRate: number,
+    outputChannel: KoreLaneAudioChannel
+): { channels: 2; left: Float32Array; right: Float32Array } {
+    const safeRate = Number.isFinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 192000 ? Math.round(sampleRate) : 48000
+    const totalSamples = Math.max(2, Math.round(safeRate * 0.36))
+    const note1Len = Math.round(safeRate * 0.17)
+    const gapLen = Math.round(safeRate * 0.02)
+    const note2Start = Math.min(totalSamples, note1Len + gapLen)
+    const note2Len = Math.max(0, totalSamples - note2Start)
+    const mono = new Float32Array(totalSamples)
+    const peakAmp = 0.26
+
+    const writeNote = (startIdx: number, length: number, freqHz: number, fadeOutSec: number) => {
+        if (length <= 1) return
+        const fadeIn = Math.min(Math.floor(length / 3), Math.max(1, Math.round(safeRate * 0.012)))
+        const fadeOut = Math.min(Math.floor(length / 3), Math.max(1, Math.round(safeRate * fadeOutSec)))
+        const omega = (2 * Math.PI * freqHz) / safeRate
+        for (let k = 0; k < length; k++) {
+            let env = 1
+            if (k < fadeIn) {
+                env = 0.5 * (1 - Math.cos((Math.PI * k) / fadeIn))
+            } else if (k >= length - fadeOut) {
+                const rem = length - 1 - k
+                env = 0.5 * (1 - Math.cos((Math.PI * rem) / fadeOut))
+            }
+            const v = peakAmp * env * Math.sin(omega * k)
+            mono[startIdx + k] = v === 0 ? 0 : v
+        }
+    }
+
+    writeNote(0, Math.min(note1Len, totalSamples), 587, 0.015)
+    writeNote(note2Start, note2Len, 880, 0.025)
+
+    const ch = normalizeLaneAudioChannel(outputChannel)
+    if (ch === 'left') {
+        return { channels: 2, left: mono, right: new Float32Array(totalSamples) }
+    }
+    if (ch === 'right') {
+        return { channels: 2, left: new Float32Array(totalSamples), right: mono }
+    }
+    return { channels: 2, left: mono, right: mono.slice() }
+}
+
+/**
+ * Reproduce un tono agradable de prueba de 2 notas (`587 Hz` → `880 Hz`, `~360 ms`, fade suave sin clics)
+ * usando un `AudioBuffer` de 2 canales con silencio digital exacto `0.0` en el canal opuesto
+ * (`'left'` → Poste 1 `J7` Blanco, `'right'` → Poste 2 `J16` Rojo, `'both'` → ambos canales).
+ */
+export function playLaneTestTone(ctx: AudioContext, outputChannel: KoreLaneAudioChannel): void {
+    if (!ctx || ctx.state === 'closed') return
+    const ch = normalizeLaneAudioChannel(outputChannel)
+    try {
+        if (ctx.destination) {
+            ctx.destination.channelCount = Math.min(2, ctx.destination.maxChannelCount || 2)
+            ctx.destination.channelCountMode = 'explicit'
+        }
+    } catch {
+        /* Entornos restringidos o mocks sin channelCount mutable */
+    }
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        void ctx.resume().catch(() => undefined)
+    }
+    const sampleRate = Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 48000
+    const frames = buildLaneTestToneFrames(sampleRate, ch)
+    const buffer = ctx.createBuffer(2, frames.left.length, sampleRate)
+    if (typeof buffer.copyToChannel === 'function') {
+        buffer.copyToChannel(frames.left as Float32Array<ArrayBuffer>, 0)
+        buffer.copyToChannel(frames.right as Float32Array<ArrayBuffer>, 1)
+    } else if (typeof buffer.getChannelData === 'function') {
+        buffer.getChannelData(0).set(frames.left)
+        buffer.getChannelData(1).set(frames.right)
+    }
+    const src = ctx.createBufferSource()
+    src.buffer = buffer
+    src.connect(ctx.destination)
+    src.onended = () => {
+        try { src.disconnect() } catch { /* noop */ }
+    }
+    const startAt = Number.isFinite(ctx.currentTime) ? ctx.currentTime + 0.01 : 0
+    src.start(startAt)
+}
+
 /**
  * Código fuente del AudioWorkletProcessor. Se ejecuta en el AudioWorkletGlobalScope, donde
  * `sampleRate` es una variable global con la tasa real del AudioContext. Exportado para pruebas
@@ -138,8 +327,8 @@ export const KORE_VEHICLE_DEPART_DEBOUNCE_MS = 1500
  * Opciones soportadas en `processorOptions`:
  * - `targetRate` (default 16000)
  * - `chunkSamples` (default 512)
- * - `channelMode`: `'mix'` (default, promedia todos los canales), `'left'` (`input[0]`), `'right'` (`input[1]`)
- * - `emitChannelRms`: `boolean` (cuando es `true`, adjunta `rightRms` calculado sobre `input[1]` si hay >=2 canales)
+ * - `channelMode`: `'mix'` (default, promedia todos los canales), `'left'` (solo `input[0]`), `'right'` (solo `input[1]`, o `0` si hay 1 canal)
+ * - `emitChannelRms`: `boolean` (conservado por compatibilidad; ahora cada bloque siempre incluye `leftRms`, `rightRms` e `inputChannels`)
  */
 export const KORE_CAPTURE_WORKLET_SOURCE = `
 class KorePcm16Capture extends AudioWorkletProcessor {
@@ -148,11 +337,14 @@ class KorePcm16Capture extends AudioWorkletProcessor {
     const opts = (options && options.processorOptions) || {};
     this.outRate = opts.targetRate || ${KORE_INPUT_SAMPLE_RATE};
     this.chunkSamples = opts.chunkSamples || ${KORE_CHUNK_SAMPLES};
-    this.channelMode = opts.channelMode || 'mix';
+    this.channelMode = (opts.channelMode === 'left' || opts.channelMode === 'right' || opts.channelMode === 'mix')
+      ? opts.channelMode
+      : 'mix';
     this.emitChannelRms = Boolean(opts.emitChannelRms);
     // Razón de decimación (ej. 48000/16000 = 3, 44100/16000 = 2.75625)
     this.ratio = sampleRate / this.outRate;
     this.acc = 0;
+    this.leftAcc = 0;
     this.rightAcc = 0;
     this.accCount = 0;
     this.pos = 0;
@@ -160,31 +352,50 @@ class KorePcm16Capture extends AudioWorkletProcessor {
     this.view = new DataView(this.buffer);
     this.outIdx = 0;
     this.sumSquares = 0;
+    this.leftSumSquares = 0;
     this.rightSumSquares = 0;
+    this.lastInputChannels = 0;
+    if (this.port) {
+      this.port.onmessage = (event) => {
+        const data = event && event.data;
+        if (data && (data.channelMode === 'mix' || data.channelMode === 'left' || data.channelMode === 'right')) {
+          this.channelMode = data.channelMode;
+        }
+      };
+    }
   }
 
-  emit(sample, rightSample) {
+  emit(sample, leftSample, rightSample) {
     // Clamp a [-1, 1] y conversión a Int16 con signo (little-endian explícito)
     const s = sample > 1 ? 1 : (sample < -1 ? -1 : sample);
+    const ls = leftSample > 1 ? 1 : (leftSample < -1 ? -1 : leftSample);
     const rs = rightSample > 1 ? 1 : (rightSample < -1 ? -1 : rightSample);
     const int16 = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
     this.view.setInt16(this.outIdx * 2, int16, true);
     this.sumSquares += s * s;
+    this.leftSumSquares += ls * ls;
     this.rightSumSquares += rs * rs;
     this.outIdx++;
     if (this.outIdx >= this.chunkSamples) {
       const rms = Math.sqrt(this.sumSquares / this.chunkSamples);
+      const leftRms = Math.sqrt(this.leftSumSquares / this.chunkSamples);
+      const rightRms = Math.sqrt(this.rightSumSquares / this.chunkSamples);
       const full = this.buffer;
-      if (this.emitChannelRms) {
-        const rightRms = Math.sqrt(this.rightSumSquares / this.chunkSamples);
-        this.port.postMessage({ pcm: full, rms: rms, rightRms: rightRms }, [full]);
-      } else {
-        this.port.postMessage({ pcm: full, rms: rms }, [full]);
-      }
+      this.port.postMessage(
+        {
+          pcm: full,
+          rms: rms,
+          leftRms: leftRms,
+          rightRms: rightRms,
+          inputChannels: this.lastInputChannels,
+        },
+        [full]
+      );
       this.buffer = new ArrayBuffer(this.chunkSamples * 2);
       this.view = new DataView(this.buffer);
       this.outIdx = 0;
       this.sumSquares = 0;
+      this.leftSumSquares = 0;
       this.rightSumSquares = 0;
     }
   }
@@ -193,37 +404,50 @@ class KorePcm16Capture extends AudioWorkletProcessor {
     const input = inputs[0];
     if (!input || input.length === 0 || !input[0]) return true;
     const channels = input.length;
+    this.lastInputChannels = channels;
     const frames = input[0].length;
     for (let i = 0; i < frames; i++) {
+      const lRaw = input[0][i];
+      const l = Number.isFinite(lRaw) ? lRaw : 0;
+      const rRaw = channels > 1 && input[1] ? input[1][i] : 0;
+      const r = Number.isFinite(rRaw) ? rRaw : 0;
       let s = 0;
       if (this.channelMode === 'right') {
-        s = channels > 1 && input[1] ? input[1][i] : 0;
+        s = channels > 1 && input[1] ? r : 0;
       } else if (this.channelMode === 'left') {
-        s = input[0][i];
-      } else {
-        s = input[0][i];
-        if (channels > 1) {
-          let sum = 0;
-          for (let c = 0; c < channels; c++) sum += input[c][i];
-          s = sum / channels;
+        s = l;
+      } else if (channels > 1) {
+        let sum = 0;
+        let validChannels = 0;
+        for (let c = 0; c < channels; c++) {
+          const ch = input[c];
+          if (ch) {
+            const v = ch[i];
+            sum += Number.isFinite(v) ? v : 0;
+            validChannels++;
+          }
         }
+        s = validChannels > 0 ? sum / validChannels : 0;
+      } else {
+        s = l;
       }
-      let r = channels > 1 && input[1] ? input[1][i] : 0;
-      if (s !== s) s = 0; // NaN guard
-      if (r !== r) r = 0;
+      if (!Number.isFinite(s)) s = 0;
       this.acc += s;
+      this.leftAcc += l;
       this.rightAcc += r;
       this.accCount++;
       this.pos += 1;
       if (this.pos >= this.ratio) {
         const avg = this.accCount > 0 ? this.acc / this.accCount : s;
+        const leftAvg = this.accCount > 0 ? this.leftAcc / this.accCount : l;
         const rightAvg = this.accCount > 0 ? this.rightAcc / this.accCount : r;
         this.acc = 0;
+        this.leftAcc = 0;
         this.rightAcc = 0;
         this.accCount = 0;
         while (this.pos >= this.ratio) {
           this.pos -= this.ratio;
-          this.emit(avg, rightAvg);
+          this.emit(avg, leftAvg, rightAvg);
         }
       }
     }
@@ -327,9 +551,15 @@ export interface KorePlaybackEnvelopeWindow {
     rms: number
 }
 
+export interface KorePlaybackQueueOptions {
+    /** Canal de salida en modo Dual-Lane Stereo Split (`'both'` estándar, `'left'` Carril 1 J7, `'right'` Carril 2 J16). */
+    outputChannel?: KoreLaneAudioChannel
+}
+
 export class KorePlaybackQueue {
     private ctx: AudioContext
     private output: AudioNode
+    private outputChannel: KoreLaneAudioChannel = 'both'
     private playHead = 0
     private sources = new Set<AudioBufferSourceNode>()
     private onActiveChange: (active: boolean) => void
@@ -339,10 +569,52 @@ export class KorePlaybackQueue {
     private lastNaturalEndSec = -1
     private recentUnderruns = 0
 
-    constructor(ctx: AudioContext, output: AudioNode, onActiveChange: (active: boolean) => void) {
+    constructor(
+        ctx: AudioContext,
+        output: AudioNode,
+        onActiveChange: (active: boolean) => void,
+        opts?: KorePlaybackQueueOptions | KoreLaneAudioChannel
+    ) {
         this.ctx = ctx
         this.output = output
         this.onActiveChange = onActiveChange
+        this.outputChannel = normalizeLaneAudioChannel(
+            typeof opts === 'string' ? opts : opts?.outputChannel
+        )
+        this.configureStereoOutput()
+    }
+
+    /** Configura salida estéreo explícita de 2 canales cuando el carril está aislado a `'left'` o `'right'`. */
+    private configureStereoOutput(): void {
+        if (this.outputChannel !== 'left' && this.outputChannel !== 'right') return
+        try {
+            const dest = this.ctx.destination
+            if (dest) {
+                dest.channelCount = Math.min(2, dest.maxChannelCount || 2)
+                dest.channelCountMode = 'explicit'
+            }
+        } catch {
+            /* Entornos restringidos o mocks sin channelCount mutable */
+        }
+        try {
+            if (this.output && this.output !== this.ctx.destination) {
+                this.output.channelCount = 2
+                this.output.channelCountMode = 'explicit'
+            }
+        } catch {
+            /* noop */
+        }
+    }
+
+    /** Cambia en caliente el canal de salida (`'both' | 'left' | 'right'`) para los siguientes bloques encolados. */
+    setOutputChannel(ch: KoreLaneAudioChannel): void {
+        this.outputChannel = normalizeLaneAudioChannel(ch)
+        this.configureStereoOutput()
+    }
+
+    /** Devuelve el canal de salida activo (`'both' | 'left' | 'right'`). */
+    getOutputChannel(): KoreLaneAudioChannel {
+        return this.outputChannel
     }
 
     get isActive(): boolean {
@@ -396,11 +668,18 @@ export class KorePlaybackQueue {
     enqueue(samples: Float32Array, sampleRate: number, opts?: { localCompleteClip?: boolean }): void {
         if (samples.length === 0 || this.ctx.state === 'closed') return
         const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : KORE_OUTPUT_SAMPLE_RATE
-        const buffer = this.ctx.createBuffer(1, samples.length, safeRate)
-        if (typeof buffer.copyToChannel === 'function') {
-            buffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0)
-        } else if (typeof buffer.getChannelData === 'function') {
-            buffer.getChannelData(0).set(samples)
+        const frames = buildLanePlaybackFrames(samples, this.outputChannel)
+        const buffer = this.ctx.createBuffer(frames.channels, samples.length, safeRate)
+        const writeChannel = (channelIdx: number, channelData: Float32Array) => {
+            if (typeof buffer.copyToChannel === 'function') {
+                buffer.copyToChannel(channelData as Float32Array<ArrayBuffer>, channelIdx)
+            } else if (typeof buffer.getChannelData === 'function') {
+                buffer.getChannelData(channelIdx).set(channelData)
+            }
+        }
+        writeChannel(0, frames.left)
+        if (frames.channels === 2 && frames.right) {
+            writeChannel(1, frames.right)
         }
         const src = this.ctx.createBufferSource()
         src.buffer = buffer
@@ -484,6 +763,9 @@ export class KorePlaybackQueue {
         this.clear()
     }
 }
+
+/** Alias de compatibilidad para `KorePlaybackQueue`. */
+export { KorePlaybackQueue as KorePcmPlayer }
 
 export interface KoreNoiseGateResult {
     chunksToSend: ArrayBuffer[]
@@ -1230,6 +1512,7 @@ export interface KoreSerialInputSignals {
 export interface KoreSerialPortLike {
     open(options: { baudRate: number }): Promise<void>
     close(): Promise<void>
+    setSignals?(signals: { dataTerminalReady?: boolean; requestToSend?: boolean }): Promise<void>
     getSignals(): Promise<KoreSerialInputSignals>
 }
 
@@ -1381,6 +1664,11 @@ export class KoreHeadsetSignalMonitor {
             selectedPort = await nav.serial.requestPort()
         }
         await selectedPort.open({ baudRate: 9600 })
+        if (typeof selectedPort.setSignals === 'function') {
+            await selectedPort.setSignals({ dataTerminalReady: true, requestToSend: true }).catch(() => {
+                /* algunos adaptadores virtuales omiten setSignals */
+            })
+        }
         this.port = selectedPort
         this.vehiclePresent = null
         this.vehicleCandidate = null

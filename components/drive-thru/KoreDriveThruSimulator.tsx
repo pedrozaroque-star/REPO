@@ -79,14 +79,19 @@
  *   declarara alguna `NON_BLOCKING`, se agrega `scheduling: 'WHEN_IDLE'` a su respuesta.
  * - Al desmontar con una sesión viva se intenta guardar como "abandonada" con `fetch keepalive`.
  * - Usa audífonos: el eco del altavoz puede provocar que Kore se interrumpa sola.
+ * - Dual-Lane Stereo Split (`L=J7 Carril 1` / `R=J16 Carril 2` sobre una sola `Behringer UFO202-BK`): inicializa el canal
+ *   aislado por pestaña/ventana (`?lane=1` -> `'left'`, `?lane=2` -> `'right'`, `?lane=both` -> `'both'` y `sessionStorage`,
+ *   nunca `localStorage`), pide captura estéreo sin DSP (`echoCancellation: false`, `channelCount: { ideal: 2 }`) con
+ *   `channelCountMode: 'max'` + `channelInterpretation: 'discrete'`, silencia a `0.0` (`-∞ dB`) el canal opuesto y alerta si `inputChannels < 2`.
  */
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
 import {
     Mic, MicOff, PhoneCall, PhoneOff, Headphones, Loader2, AlertTriangle, Volume2, Car,
     History, RefreshCw, ShieldAlert, Bot, User, Wrench, X, Radio, Info, Gauge, Sliders, Truck, Zap,
-    ChevronDown, ChevronUp, Search
+    ChevronDown, ChevronUp, Search, ExternalLink
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
@@ -149,6 +154,9 @@ import {
     loadKoreCaptureWorklet,
     mixPcm16Buffers,
     parsePcmRate,
+    playLaneTestTone,
+    type KoreCaptureChannelMode,
+    type KoreLaneAudioChannel,
     type KoreLatencyStats,
 } from './kore-audio'
 import KoreLiveTicket, { formatUsdCents } from './KoreLiveTicket'
@@ -968,6 +976,27 @@ export function resolveKoreLiveLanguageState(
 
 /** Valor centinela en el selector de canal secundario para leer el Canal 2 (Right) de una interfaz USB estéreo. */
 export const KORE_STEREO_RIGHT_CHANNEL_ID = '__stereo_right__'
+export const KORE_LANE_SESSION_STORAGE_KEY = 'teg_kore_lane_channel'
+
+export function parseKoreLaneChannelParam(raw: string | null | undefined): KoreLaneAudioChannel | null {
+    const norm = String(raw ?? '').trim().toLowerCase()
+    if (norm === '1' || norm === 'left' || norm === 'l' || norm === 'j7') return 'left'
+    if (norm === '2' || norm === 'right' || norm === 'r' || norm === 'j16') return 'right'
+    if (norm === 'both' || norm === '0' || norm === 'mono' || norm === 'standard') return 'both'
+    return null
+}
+
+export function resolveInitialKoreLaneChannel(search: string, sessionStored: string | null | undefined): KoreLaneAudioChannel {
+    try {
+        const params = new URLSearchParams(search || '')
+        const fromUrl = parseKoreLaneChannelParam(params.get('lane'))
+        if (fromUrl) return fromUrl
+    } catch {
+        // ignore malformed URLSearchParams
+    }
+    const fromSession = parseKoreLaneChannelParam(sessionStored)
+    return fromSession ?? 'both'
+}
 
 /** Ventana de gracia (ms) tras soltar A1 / terminar VAD de cajera para que el paquete final de transcripción siga siendo 'cashier'. */
 export const KORE_CASHIER_SPEECH_GRACE_MS = 900
@@ -1312,7 +1341,9 @@ interface KoreHistoryRow {
 interface MicChunkMessage {
     pcm: ArrayBuffer
     rms: number
+    leftRms?: number
     rightRms?: number
+    inputChannels?: number
 }
 
 // ─────────────────────────────────────────────────────────
@@ -2099,6 +2130,18 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const [audioInputDevices, setAudioInputDevices] = useState<{ deviceId: string; label: string }[]>([])
     const [serialConnected, setSerialConnected] = useState(false)
     const [serialSupported, setSerialSupported] = useState(false)
+    const [laneAudioChannel, setLaneAudioChannel] = useState<KoreLaneAudioChannel>(() => {
+        if (typeof window === 'undefined') return 'both'
+        try {
+            return resolveInitialKoreLaneChannel(
+                window.location.search,
+                window.sessionStorage.getItem(KORE_LANE_SESSION_STORAGE_KEY),
+            )
+        } catch {
+            return 'both'
+        }
+    })
+    const [detectedInputChannels, setDetectedInputChannels] = useState<number | null>(null)
 
     // ─── Refs de sesión (los handlers del socket SOLO leen refs) ───
     const tRef = useRef(t)
@@ -2195,9 +2238,118 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const timersRef = useRef<{ setup: number | null; cap: number | null; tick: number | null }>({ setup: null, cap: null, tick: null })
     const meterRef = useRef<HTMLDivElement | null>(null)
     const meterLevelRef = useRef(0)
+    const leftMeterBarRef = useRef<HTMLDivElement | null>(null)
+    const rightMeterBarRef = useRef<HTMLDivElement | null>(null)
+    const laneAudioChannelRef = useRef<KoreLaneAudioChannel>(laneAudioChannel)
+    laneAudioChannelRef.current = laneAudioChannel
+    const lastInputChannelsRef = useRef<number | null>(null)
+    const baseDocTitleRef = useRef<string | null>(null)
     const transcriptBoxRef = useRef<HTMLDivElement | null>(null)
 
     const isBusy = phase === 'requesting' || phase === 'connecting' || phase === 'live' || phase === 'ending'
+
+    // Inicialización aislada por pestaña/ventana (?lane=1|2|both -> sessionStorage, jamás localStorage)
+    useEffect(() => {
+        if (typeof window === 'undefined') return
+        try {
+            const resolved = resolveInitialKoreLaneChannel(
+                window.location.search,
+                window.sessionStorage.getItem(KORE_LANE_SESSION_STORAGE_KEY),
+            )
+            window.sessionStorage.setItem(KORE_LANE_SESSION_STORAGE_KEY, resolved)
+            setLaneAudioChannel(prev => (prev === resolved ? prev : resolved))
+            if (resolved !== 'both' && cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID) {
+                setCashierChannelId('')
+                cashierChannelIdRef.current = ''
+            }
+        } catch {
+            // ignore sessionStorage restrictions
+        }
+    }, [])
+
+    // Distingue ambas ventanas lado a lado en la barra de tareas de Windows 11
+    useEffect(() => {
+        if (typeof document === 'undefined') return
+        if (baseDocTitleRef.current === null) {
+            baseDocTitleRef.current = document.title
+        }
+        if (laneAudioChannel === 'left') {
+            document.title = t('dtManual.dualLaneWindowTitleLeft')
+        } else if (laneAudioChannel === 'right') {
+            document.title = t('dtManual.dualLaneWindowTitleRight')
+        } else if (baseDocTitleRef.current) {
+            document.title = baseDocTitleRef.current
+        }
+        return () => {
+            if (baseDocTitleRef.current) {
+                document.title = baseDocTitleRef.current
+            }
+        }
+    }, [laneAudioChannel, t])
+
+    const handleLaneAudioChannelChange = useCallback((next: KoreLaneAudioChannel) => {
+        laneAudioChannelRef.current = next
+        setLaneAudioChannel(next)
+        if (typeof window !== 'undefined') {
+            try {
+                window.sessionStorage.setItem(KORE_LANE_SESSION_STORAGE_KEY, next)
+            } catch {
+                // ignore
+            }
+        }
+        if (next !== 'both' && cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID) {
+            cashierChannelIdRef.current = ''
+            setCashierChannelId('')
+            if (cashierMonitorRef.current) {
+                cashierMonitorRef.current.stop()
+                cashierMonitorRef.current = null
+            }
+        }
+        playbackRef.current?.setOutputChannel(next)
+        const nextCaptureMode: KoreCaptureChannelMode =
+            next === 'left'
+                ? 'left'
+                : next === 'right'
+                    ? 'right'
+                    : cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID
+                        ? 'left'
+                        : 'mix'
+        try {
+            workletRef.current?.port.postMessage({ channelMode: nextCaptureMode })
+        } catch {
+            // ignore if worklet inactive
+        }
+    }, [])
+
+    const handlePlayLaneTestTone = useCallback(() => {
+        if (typeof window === 'undefined') return
+        try {
+            let audioCtx = ctxRef.current
+            if (!audioCtx || audioCtx.state === 'closed') {
+                if (!previewCtxRef.current || previewCtxRef.current.state === 'closed') {
+                    const Ctor: typeof AudioContext | undefined =
+                        window.AudioContext ||
+                        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+                    if (!Ctor) return
+                    previewCtxRef.current = new Ctor({ latencyHint: 'interactive' })
+                }
+                audioCtx = previewCtxRef.current
+            }
+            if (audioCtx.state === 'suspended') {
+                void audioCtx.resume().catch(() => undefined)
+            }
+            playLaneTestTone(audioCtx, laneAudioChannelRef.current)
+        } catch (err) {
+            console.warn('[Kore DT] Error reproduciendo tono de poste:', err)
+        }
+    }, [])
+
+    const handleOpenCompanionLaneWindow = useCallback(() => {
+        if (typeof window === 'undefined') return
+        const targetLane = laneAudioChannelRef.current === 'right' ? '1' : '2'
+        const url = `/drive-thru?tab=kore&lane=${targetLane}`
+        window.open(url, '_blank', 'noopener')
+    }, [])
 
     // Sincroniza teg_user al montar por si cambió entre login y navegación cliente
     useEffect(() => {
@@ -2736,7 +2888,20 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
 
     const handleMicChunk = (data: MicChunkMessage) => {
         if (!data || !(data.pcm instanceof ArrayBuffer)) return
+        if (typeof data.inputChannels === 'number' && data.inputChannels > 0 && data.inputChannels !== lastInputChannelsRef.current) {
+            lastInputChannelsRef.current = data.inputChannels
+            setDetectedInputChannels(data.inputChannels)
+        }
+        if (leftMeterBarRef.current && typeof data.leftRms === 'number' && Number.isFinite(data.leftRms)) {
+            const pctL = Math.min(100, Math.round(Math.sqrt(Math.min(1, data.leftRms * 5.5)) * 100))
+            leftMeterBarRef.current.style.width = `${pctL}%`
+        }
+        if (rightMeterBarRef.current && typeof data.rightRms === 'number' && Number.isFinite(data.rightRms)) {
+            const pctR = Math.min(100, Math.round(Math.sqrt(Math.min(1, data.rightRms * 5.5)) * 100))
+            rightMeterBarRef.current.style.width = `${pctR}%`
+        }
         if (
+            laneAudioChannelRef.current === 'both' &&
             cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID &&
             typeof data.rightRms === 'number' &&
             Number.isFinite(data.rightRms)
@@ -3061,6 +3226,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         setCashierSpeaking(false)
         setPttTalking(false)
         setNoiseGatedNow(false)
+        lastInputChannelsRef.current = null
+        setDetectedInputChannels(null)
+        if (leftMeterBarRef.current) leftMeterBarRef.current.style.width = '0%'
+        if (rightMeterBarRef.current) rightMeterBarRef.current.style.width = '0%'
         setKoreSpeaking(false)
     }
 
@@ -3090,6 +3259,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         return {
             storeId: sessionMetaRef.current.storeId,
             lang: sessionMetaRef.current.lang,
+            lane: laneAudioChannelRef.current === 'left' ? 1 : laneAudioChannelRef.current === 'right' ? 2 : null,
             startedAt: new Date(started).toISOString(),
             endedAt: new Date(ended).toISOString(),
             outcome,
@@ -4398,19 +4568,45 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             return fail(t('drive_thru.kore_err_worklet'))
         }
 
-        // 2) Micrófono (mono 1 canal por defecto; 2 canales estéreo si se eligió Canal 2 Right para cajera)
-        const wantStereoRight = cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID
+        // 2) Micrófono (estéreo real 2 canales sin DSP para Dual-Lane J7/J16 o Canal 2 Right cajera; mono 1ch estándar)
+        const activeLaneChannel = laneAudioChannelRef.current
+        const isDualLaneSplit = activeLaneChannel !== 'both'
+        const wantStereoRight = !isDualLaneSplit && cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID
+        const needStereoInput = isDualLaneSplit || wantStereoRight
         try {
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: wantStereoRight
-                    ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } }
-                    : { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
-            })
+            let stream: MediaStream
+            if (needStereoInput) {
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({
+                        audio: {
+                            echoCancellation: false,
+                            noiseSuppression: false,
+                            autoGainControl: false,
+                            channelCount: { ideal: 2 },
+                        },
+                    })
+                } catch (stereoConstraintErr) {
+                    const cName = stereoConstraintErr instanceof DOMException ? stereoConstraintErr.name : ''
+                    if (cName === 'NotAllowedError' || cName === 'SecurityError' || cName === 'PermissionDeniedError') {
+                        throw stereoConstraintErr
+                    }
+                    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+                }
+            } else {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
+                })
+            }
             if (gen !== genRef.current) {
                 stream.getTracks().forEach(track => track.stop())
                 return
             }
             streamRef.current = stream
+            const trackCh = stream.getAudioTracks()[0]?.getSettings?.()?.channelCount
+            if (typeof trackCh === 'number' && trackCh > 0) {
+                lastInputChannelsRef.current = trackCh
+                setDetectedInputChannels(trackCh)
+            }
             void refreshAudioInputDevices()
         } catch (e) {
             const name = e instanceof DOMException ? e.name : ''
@@ -4429,17 +4625,33 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             if (gen !== genRef.current) return
             if (ctx.state === 'suspended') await ctx.resume().catch(() => undefined)
             const source = ctx.createMediaStreamSource(streamRef.current as MediaStream)
+            const captureChannelMode: KoreCaptureChannelMode =
+                activeLaneChannel === 'left'
+                    ? 'left'
+                    : activeLaneChannel === 'right'
+                        ? 'right'
+                        : wantStereoRight
+                            ? 'left'
+                            : 'mix'
             const node = new AudioWorkletNode(ctx, KORE_CAPTURE_PROCESSOR, {
                 numberOfInputs: 1,
                 numberOfOutputs: 1,
                 outputChannelCount: [1],
-                channelCount: wantStereoRight ? 2 : 1,
-                channelCountMode: 'explicit',
-                channelInterpretation: 'speakers',
+                ...(needStereoInput
+                    ? {
+                        channelCountMode: 'max' as const,
+                        channelInterpretation: 'discrete' as const,
+                    }
+                    : {
+                        channelCount: 1,
+                        channelCountMode: 'explicit' as const,
+                        channelInterpretation: 'speakers' as const,
+                    }),
                 processorOptions: {
                     targetRate: KORE_INPUT_SAMPLE_RATE,
                     chunkSamples: KORE_CHUNK_SAMPLES,
-                    ...(wantStereoRight ? { emitChannelRms: true } : {}),
+                    channelMode: captureChannelMode,
+                    ...(needStereoInput ? { emitChannelRms: true } : {}),
                 },
             })
             const sink = ctx.createGain()
@@ -4471,9 +4683,11 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     }
                 }
                 setKoreSpeaking(active)
-            })
+            }, { outputChannel: activeLaneChannel })
 
-            const selectedCashierChannel = cashierChannelIdRef.current.trim()
+            const rawCashierChannel = cashierChannelIdRef.current.trim()
+            const selectedCashierChannel =
+                isDualLaneSplit && rawCashierChannel === KORE_STEREO_RIGHT_CHANNEL_ID ? '' : rawCashierChannel
             if (selectedCashierChannel) {
                 const primaryDevId = streamRef.current?.getAudioTracks()[0]?.getSettings?.()?.deviceId ?? null
                 const monitor = new KoreCashierChannelMonitor({
@@ -4887,10 +5101,37 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                             <p className="text-sm text-slate-500 dark:text-slate-400 max-w-2xl">{t('drive_thru.kore_subtitle')}</p>
                         </div>
                     </div>
-                    <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs sm:text-sm font-bold ${statusInfo.cls}`}>
-                        {statusInfo.icon}
-                        {statusInfo.label}
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border ${
+                                laneAudioChannel === 'left'
+                                    ? 'bg-sky-100 dark:bg-sky-950/70 text-sky-900 dark:text-sky-200 border-sky-300 dark:border-sky-700'
+                                    : laneAudioChannel === 'right'
+                                        ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-950 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                            }`}
+                        >
+                            <Radio size={13} className="shrink-0" />
+                            <span>
+                                {laneAudioChannel === 'left'
+                                    ? t('dtManual.dualLaneBadgeLeft')
+                                    : laneAudioChannel === 'right'
+                                        ? t('dtManual.dualLaneBadgeRight')
+                                        : t('dtManual.dualLaneBadgeStandard')}
+                            </span>
+                        </span>
+                        <Link
+                            href="/drive-thru/manual-instalacion"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                        >
+                            <Wrench size={15} className="text-red-600 dark:text-red-400 shrink-0" />
+                            <span>{t('dtManual.openManualBtn')}</span>
+                        </Link>
+                        <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs sm:text-sm font-bold ${statusInfo.cls}`}>
+                            {statusInfo.icon}
+                            {statusInfo.label}
+                        </span>
+                    </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
@@ -5106,6 +5347,100 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     </div>
                 </div>
 
+                {/* Panel Dual-Lane Stereo Split (Carril 1 = Blanco L / HME J7 · Carril 2 = Rojo R / HME J16) */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2.5">
+                    <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+                        <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                                <Volume2 size={14} className="text-red-600 dark:text-red-400 shrink-0" />
+                                <span>{t('dtManual.dualLaneSectionTitle')}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {t('dtManual.dualLaneTabIsolatedHint')}
+                            </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <select
+                                id="kore-lane-channel"
+                                aria-label={t('dtManual.dualLaneSectionTitle')}
+                                value={laneAudioChannel}
+                                onChange={e => handleLaneAudioChannelChange(e.target.value as KoreLaneAudioChannel)}
+                                className="px-2.5 py-1.5 text-xs font-bold border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-red-500"
+                            >
+                                <option value="both">{t('dtManual.dualLaneOptStandard')}</option>
+                                <option value="left">{t('dtManual.dualLaneOptLeft')}</option>
+                                <option value="right">{t('dtManual.dualLaneOptRight')}</option>
+                            </select>
+
+                            <button
+                                type="button"
+                                onClick={handlePlayLaneTestTone}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                            >
+                                <Volume2 size={13} className="text-red-600 dark:text-red-400 shrink-0" />
+                                <span>{t('dtManual.dualLaneTestToneBtn')}</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={handleOpenCompanionLaneWindow}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-red-600 hover:bg-red-700 text-white transition-colors cursor-pointer"
+                            >
+                                <ExternalLink size={13} className="shrink-0" />
+                                <span>
+                                    {laneAudioChannel === 'right'
+                                        ? t('dtManual.dualLaneOpenLane1Btn')
+                                        : t('dtManual.dualLaneOpenLane2Btn')}
+                                </span>
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Medidor en vivo L (J7) vs R (J16) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+                        <div className="flex items-center gap-2">
+                            <span className={`text-[11px] font-extrabold whitespace-nowrap ${laneAudioChannel === 'left' ? 'text-sky-700 dark:text-sky-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                                {t('dtManual.dualLaneMeterLeft')}
+                            </span>
+                            <div className="flex-1 h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                    ref={leftMeterBarRef}
+                                    style={{ width: '0%' }}
+                                    className="h-full bg-sky-500 transition-[width] duration-75"
+                                />
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className={`text-[11px] font-extrabold whitespace-nowrap ${laneAudioChannel === 'right' ? 'text-amber-700 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                                {t('dtManual.dualLaneMeterRight')}
+                            </span>
+                            <div className="flex-1 h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                    ref={rightMeterBarRef}
+                                    style={{ width: '0%' }}
+                                    className="h-full bg-amber-500 transition-[width] duration-75"
+                                />
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Alerta automática si Windows 11 entregó la Behringer en 1 solo canal mono (< 2 canales) */}
+                    {laneAudioChannel !== 'both' && detectedInputChannels !== null && detectedInputChannels < 2 && (
+                        <div className="rounded-xl border border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/40 p-2.5 flex items-start gap-2">
+                            <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5">
+                                <p className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                                    {t('dtManual.dualLaneMonoWarnTitle')}
+                                </p>
+                                <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                                    {t('dtManual.dualLaneMonoWarnSteps')}
+                                </p>
+                            </div>
+                        </div>
+                    )}
+                </div>
+
                 {/* Franja colapsable: Auto-detección física de Headset Cajera (HME J1 / Mic secundario / Estéreo R) */}
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 overflow-hidden">
                     <button
@@ -5155,13 +5490,20 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                                         className="w-full px-2.5 py-1.5 text-xs border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 disabled:opacity-60"
                                     >
                                         <option value="">{t('drive_thru.kore_cashier_cfg_mic_none')}</option>
-                                        <option value={KORE_STEREO_RIGHT_CHANNEL_ID}>{t('drive_thru.kore_cashier_cfg_mic_stereo_r')}</option>
+                                        <option value={KORE_STEREO_RIGHT_CHANNEL_ID} disabled={laneAudioChannel !== 'both'}>
+                                            {t('drive_thru.kore_cashier_cfg_mic_stereo_r')}
+                                        </option>
                                         {audioInputDevices.map((dev, idx) => (
                                             <option key={dev.deviceId} value={dev.deviceId}>
                                                 {dev.label || t('drive_thru.kore_cashier_cfg_mic_unnamed', { num: idx + 1 })}
                                             </option>
                                         ))}
                                     </select>
+                                    {laneAudioChannel !== 'both' && (
+                                        <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                                            {t('dtManual.dualLaneCashierStereoDisabledNote')}
+                                        </p>
+                                    )}
                                 </div>
                                 <div className="flex flex-col justify-between">
                                     <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
