@@ -2099,8 +2099,9 @@ export default function BlindajeDeliveryEmpaquePage() {
     )
   }, [activeQueueOrders, search])
 
-  async function login(event: React.FormEvent) {
-    event.preventDefault()
+  async function login(event?: React.FormEvent) {
+    event?.preventDefault()
+    if (busy || pin.length !== 4) return
     void ensureFullscreen()
     setBusy(true)
     setError(null)
@@ -2207,6 +2208,35 @@ export default function BlindajeDeliveryEmpaquePage() {
     setError(null)
     setPin(prev => prev.slice(0, -1))
   }
+
+  // Captura de teclado físico para pantalla de PIN sin usar <form> ni <input type="password">
+  // (evita al 100% que Chrome/Edge/Safari muestren el popup "¿Quieres guardar/actualizar la contraseña?")
+  useEffect(() => {
+    if (packer || !storeReady || missingStoreAssignment) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.target instanceof HTMLSelectElement) return
+      if (/^\d$/.test(event.key)) {
+        event.preventDefault()
+        void ensureFullscreen()
+        setError(null)
+        setPin(prev => (prev.length < 4 ? `${prev}${event.key}` : prev))
+      } else if (event.key === 'Backspace' || event.key === 'Delete') {
+        event.preventDefault()
+        setError(null)
+        setPin(prev => prev.slice(0, -1))
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        setError(null)
+        setPin('')
+      } else if (event.key === 'Enter' && pin.length === 4 && !busy) {
+        event.preventDefault()
+        void login()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [packer, storeReady, missingStoreAssignment, pin, busy, ensureFullscreen])
 
   // Respuesta táctil instantánea (0ms al contacto) para botones fijos (teclado PIN, +/- bolsas, casillas de verificación)
   function bindInstantTouch(action: () => void) {
@@ -2678,8 +2708,7 @@ export default function BlindajeDeliveryEmpaquePage() {
             />
           </div>
         )}
-        <form
-          onSubmit={login}
+        <div
           className="w-full max-w-3xl bg-white border border-slate-200 shadow-2xl rounded-[2.5rem] p-6 sm:p-10"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -2767,18 +2796,28 @@ export default function BlindajeDeliveryEmpaquePage() {
             </select>
           )}
 
-          <input
-            type="password"
-            inputMode="numeric"
-            maxLength={4}
-            value={pin}
-            onChange={event => {
-              void ensureFullscreen()
-              setPin(event.target.value.replace(/\D/g, ''))
-            }}
-            placeholder="• • • •"
-            className="w-full h-20 sm:h-24 rounded-2xl border-2 border-slate-300 mt-4 text-center text-5xl sm:text-6xl font-black tracking-[.55em] bg-white"
-          />
+          {/* Indicador visual de PIN sin <input type="password"> ni <form> para impedir popups de guardado de contraseñas en Chrome/Safari */}
+          <div
+            role="status"
+            aria-live="polite"
+            aria-label={t('blindaje_delivery.ronos_pin_placeholder')}
+            onClick={() => void ensureFullscreen()}
+            className="w-full h-20 sm:h-24 rounded-2xl border-2 border-slate-300 mt-4 bg-white flex items-center justify-center gap-6 sm:gap-8 select-none"
+          >
+            {[0, 1, 2, 3].map(slot => {
+              const filled = slot < pin.length
+              return (
+                <span
+                  key={slot}
+                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full transition-all duration-100 ${
+                    filled
+                      ? 'bg-slate-950 scale-110'
+                      : 'bg-slate-200 border-2 border-slate-300'
+                  }`}
+                />
+              )
+            })}
+          </div>
 
           {/* TECLADO NUMÉRICO TÁCTIL DE GRAN TAMAÑO PARA TABLETA EN FULLSCREEN (DISPARO INSTANTÁNEO 0MS AL CONTACTO) */}
           <div className="grid grid-cols-3 gap-3 mt-4 touch-manipulation">
@@ -2823,13 +2862,14 @@ export default function BlindajeDeliveryEmpaquePage() {
           {error && <p className="text-red-600 text-lg font-black mt-4 text-center">{error}</p>}
 
           <button
-            type="submit"
+            type="button"
             disabled={busy || pin.length !== 4}
-            className="w-full h-20 rounded-2xl bg-red-600 text-white text-2xl sm:text-3xl font-black mt-5 disabled:opacity-30 shadow-lg"
+            onClick={() => void login()}
+            className="w-full h-20 rounded-2xl bg-red-600 text-white text-2xl sm:text-3xl font-black mt-5 disabled:opacity-30 shadow-lg cursor-pointer"
           >
             {busy ? t('blindaje_delivery.pin_validating') : t('blindaje_delivery.pin_enter')}
           </button>
-        </form>
+        </div>
       </main>
     )
   }
@@ -3187,27 +3227,6 @@ export default function BlindajeDeliveryEmpaquePage() {
                       Ticket #{value.ticket} • {t('blindaje_delivery.key_label')}: {value.platformOrderKey}
                       {value.hasDrinks ? ` • ${t('blindaje_delivery.with_drinks_badge')}` : ''}
                     </small>
-                    {(() => {
-                      const cardSummary = summarizeDeliveryOrderContents(value.items)
-                      if (cardSummary.totalUnits === 0) return null
-                      return (
-                        <div className="mt-2 space-y-1.5">
-                          {cardSummary.foodItems.length > 0 && (
-                            <p className="text-sm sm:text-base font-bold text-slate-700 leading-snug line-clamp-2">
-                              {cardSummary.foodItems.map(it => `${it.quantity}× ${it.name}`).join(' · ')}
-                            </p>
-                          )}
-                          {cardSummary.drinkItems.length > 0 && (
-                            <div className="px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-950 text-sm sm:text-base font-black flex items-start gap-1.5 leading-snug">
-                              <CupSoda className="w-4 h-4 text-sky-600 flex-shrink-0 mt-0.5" />
-                              <span className="line-clamp-2">
-                                {cardSummary.drinkItems.map(it => `${it.quantity}× ${it.name}`).join(' · ')}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )
-                    })()}
                     {value.isScheduledFuture && value.audit?.status !== 'ready' && value.audit?.status !== 'released' && (
                       <div className="mt-2 px-3 py-1.5 rounded-xl bg-purple-600 text-white text-xs sm:text-sm font-black flex items-center gap-1.5">
                         <Calendar className="w-4 h-4 flex-shrink-0" />
