@@ -19,6 +19,14 @@
  * @dataFlow
  * - Admin en `/admin/control-remoto` -> GET `/api/remote-control/installer` -> `.cmd` / `.ps1` específico de la sucursal
  * - PC Windows -> Scheduled Task `TEG-Remote-Agent` -> `POST /api/remote-control/agent/heartbeat` (cada 60s) & `GET /api/remote-control/agent/poll` (cada 15s) & `POST /api/remote-control/agent/ack`.
+ *
+ * @notes
+ * - [2026-12-11] Blindaje crítico del instalador 1-Clic (`.cmd` y `.ps1`) para Windows 11 / Mini PCs nuevas:
+ *   1) Se corrige el cierre silencioso (`ExitCode -196608`) cuando el usuario Windows contiene espacios en `%TEMP%` usando `C:\Users\Public\TEG_Remote_Install`, variables `$env:B64FILE`/`$env:PS1FILE` y comillas explícitas `[char]34` en `Start-Process -ArgumentList`.
+ *   2) Se escribe `.ps1` con UTF-8 BOM para evitar corrupción de caracteres no-ASCII en PowerShell 5.1.
+ *   3) Se protege `[2/5]` (`powercfg /h off` en Mini PCs Modern Standby S0) y `[3/5]` (`curl.exe -fsSL`) contra excepciones `NativeCommandError` bajo `$ErrorActionPreference = 'Stop'`.
+ *   4) Se reemplazan nombres de grupo en inglés (`BUILTIN\Users` / `Administrators`) por SIDs universales (`S-1-5-32-545`, `*S-1-5-18`, `*S-1-5-32-544`) compatibles con Windows en Español e Inglés, más fallback por usuario actual.
+ *   5) Se envuelve todo el instalador en `try/catch` con pausa obligatoria y verificación en vivo del primer `/poll` contra `tacosgavilan.vercel.app`.
  */
 
 import {
@@ -1441,19 +1449,23 @@ export function buildWindowsInstallerPs1(params: InstallerBuildParams): string {
 # ==============================================================================
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$q = [string][char]34
 
 # Verificar privilegios de Administrador (auto-elevar si es necesario)
 $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host 'Solicitando permisos de Administrador...' -ForegroundColor Yellow
-    Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ($q + $PSCommandPath + $q))
     exit 0
 }
 
+try {
 Write-Host ''
 Write-Host '================================================================' -ForegroundColor Cyan
 Write-Host '  TACOS GAVILAN - INSTALADOR REMOTO 1 CLIC (SM TEG + ACTION1)  ' -ForegroundColor Cyan
 Write-Host "  Sucursal: ${escapePsSingleQuoted(params.storeName)} (${escapePsSingleQuoted(params.storeCode)})" -ForegroundColor White
+Write-Host "  Equipo:   ${escapePsSingleQuoted(params.displayName)}" -ForegroundColor White
+Write-Host "  Servidor: ${escapePsSingleQuoted(cleanBaseUrl)}" -ForegroundColor DarkGray
 Write-Host '================================================================' -ForegroundColor Cyan
 Write-Host ''
 
@@ -1462,53 +1474,76 @@ New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 
 # 1. Guardar config.json y teg-agent.ps1
 Write-Host '[1/5] Instalando archivos de TEG Store Agent...' -ForegroundColor Yellow
+$configPath = Join-Path $InstallDir 'config.json'
 $configBytes = [System.Convert]::FromBase64String('${configJsonB64}')
-[System.IO.File]::WriteAllBytes((Join-Path $InstallDir 'config.json'), $configBytes)
+[System.IO.File]::WriteAllBytes($configPath, $configBytes)
 
 $agentBytes = [System.Convert]::FromBase64String('${agentSourceB64}')
 $agentPath = Join-Path $InstallDir 'teg-agent.ps1'
 [System.IO.File]::WriteAllBytes($agentPath, $agentBytes)
 
-# Proteger config.json (Administradores + SYSTEM control total; usuarios locales solo lectura para Watchdog multi-usuario)
+# Proteger config.json usando SIDs universales (compatible con Windows en Espanol e Ingles)
 try {
-    & icacls (Join-Path $InstallDir 'config.json') /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" "BUILTIN\\Users:(R)" | Out-Null
-} catch {}
-
-# 2. Aplicar politicas base de energia 24/7 y Chrome/Edge AutoplayAllowlist
-Write-Host '[2/5] Aplicando blindaje Windows (sin suspension + Autoplay bocina Chrome/Edge)...' -ForegroundColor Yellow
-& powercfg /change monitor-timeout-ac 0 | Out-Null
-& powercfg /change standby-timeout-ac 0 | Out-Null
-& powercfg /change hibernate-timeout-ac 0 | Out-Null
-& powercfg /h off 2>$null | Out-Null
-foreach ($regRoot in @('HKLM:\\SOFTWARE\\Policies\\Google\\Chrome', 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge')) {
-    if (-not (Test-Path $regRoot)) { New-Item -Path $regRoot -Force | Out-Null }
-    Set-ItemProperty -Path $regRoot -Name 'AutoplayAllowed' -Value 1 -Type DWord -Force
-    $allowList = Join-Path $regRoot 'AutoplayAllowlist'
-    if (-not (Test-Path $allowList)) { New-Item -Path $allowList -Force | Out-Null }
-    Set-ItemProperty -Path $allowList -Name '1' -Value 'https://tacosgavilan.vercel.app' -Type String -Force
-    Set-ItemProperty -Path $allowList -Name '2' -Value 'https://tacosgavilan.com' -Type String -Force
-    Set-ItemProperty -Path $allowList -Name '3' -Value 'https://www.tacosgavilan.com' -Type String -Force
-    Set-ItemProperty -Path $allowList -Name '4' -Value '${escapePsSingleQuoted(cleanBaseUrl)}' -Type String -Force
+    $prevEap1 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & icacls $configPath /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" "*S-1-5-32-545:(R)" 2>&1 | Out-Null
+    $ErrorActionPreference = $prevEap1
+} catch {
+    $ErrorActionPreference = 'Stop'
 }
 
-# 3. Instalar Action1 Agent silenciosamente si se configuro URL de MSI en SM TEG
+# 2. Aplicar politicas base de energia 24/7 y Chrome/Edge AutoplayAllowlist (fail-safe en Windows 11 Modern Standby S0)
+Write-Host '[2/5] Aplicando blindaje Windows (sin suspension + Autoplay bocina Chrome/Edge)...' -ForegroundColor Yellow
+try {
+    $prevEap2 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & powercfg /change monitor-timeout-ac 0 2>&1 | Out-Null
+    & powercfg /change standby-timeout-ac 0 2>&1 | Out-Null
+    & powercfg /change hibernate-timeout-ac 0 2>&1 | Out-Null
+    & powercfg /h off 2>&1 | Out-Null
+    $ErrorActionPreference = $prevEap2
+} catch {
+    $ErrorActionPreference = 'Stop'
+    Write-Host "      Aviso politicas de energia (se continua): $($_.Exception.Message)" -ForegroundColor DarkYellow
+}
+try {
+    foreach ($regRoot in @('HKLM:\\SOFTWARE\\Policies\\Google\\Chrome', 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge')) {
+        if (-not (Test-Path $regRoot)) { New-Item -Path $regRoot -Force | Out-Null }
+        Set-ItemProperty -Path $regRoot -Name 'AutoplayAllowed' -Value 1 -Type DWord -Force
+        $allowList = Join-Path $regRoot 'AutoplayAllowlist'
+        if (-not (Test-Path $allowList)) { New-Item -Path $allowList -Force | Out-Null }
+        Set-ItemProperty -Path $allowList -Name '1' -Value 'https://tacosgavilan.vercel.app' -Type String -Force
+        Set-ItemProperty -Path $allowList -Name '2' -Value 'https://tacosgavilan.com' -Type String -Force
+        Set-ItemProperty -Path $allowList -Name '3' -Value 'https://www.tacosgavilan.com' -Type String -Force
+        Set-ItemProperty -Path $allowList -Name '4' -Value '${escapePsSingleQuoted(cleanBaseUrl)}' -Type String -Force
+    }
+} catch {
+    Write-Host "      Aviso registro Chrome/Edge (se continua): $($_.Exception.Message)" -ForegroundColor DarkYellow
+}
+
+# 3. Instalar Action1 Agent silenciosamente si no esta instalado aun y se configuro URL de MSI en SM TEG
 $action1Url = '${escapePsSingleQuoted(action1Url)}'
 $action1Token = '${escapePsSingleQuoted(action1Token)}'
-if (-not [string]::IsNullOrWhiteSpace($action1Url)) {
+$a1Existing = Get-Service -Name 'A1Agent' -ErrorAction SilentlyContinue
+if ($a1Existing) {
+    Write-Host '[3/5] Action1 Agent ya esta instalado y registrado en esta PC (se mantiene activo).' -ForegroundColor Green
+} elseif (-not [string]::IsNullOrWhiteSpace($action1Url)) {
     Write-Host '[3/5] Descargando e instalando Action1 Remote Desktop Agent...' -ForegroundColor Yellow
+    $prevEap3 = $ErrorActionPreference
     try {
-        $msiPath = Join-Path $env:TEMP 'Action1_TacosGavilan_Agent.msi'
+        $ErrorActionPreference = 'Continue'
+        $msiPath = Join-Path $InstallDir 'Action1_TacosGavilan_Agent.msi'
         Remove-Item -Path $msiPath -Force -ErrorAction SilentlyContinue
         $curlExe = Get-Command 'curl.exe' -ErrorAction SilentlyContinue
         if ($curlExe) {
-            & curl.exe -fSL --connect-timeout 30 --max-time 180 -o $msiPath $action1Url
+            & curl.exe -fsSL --connect-timeout 30 --max-time 180 -o $msiPath $action1Url 2>&1 | Out-Null
         } else {
             Invoke-WebRequest -Uri $action1Url -OutFile $msiPath -UseBasicParsing -TimeoutSec 180
         }
         if (-not (Test-Path $msiPath) -or ((Get-Item $msiPath).Length -lt 100000)) {
             throw 'La descarga del archivo Action1 .msi quedo incompleta.'
         }
-        $msiArgs = @('/i', "\`"$msiPath\`"", '/quiet', '/qn', '/norestart')
+        $msiArgs = @('/i', ($q + $msiPath + $q), '/quiet', '/qn', '/norestart')
         if (-not [string]::IsNullOrWhiteSpace($action1Token)) {
             $msiArgs += "INSTALLATION_TOKEN=$action1Token"
         }
@@ -1521,22 +1556,36 @@ if (-not [string]::IsNullOrWhiteSpace($action1Url)) {
         Remove-Item -Path $msiPath -Force -ErrorAction SilentlyContinue
     } catch {
         Write-Host "      Aviso instalando Action1: $($_.Exception.Message)" -ForegroundColor DarkYellow
+    } finally {
+        $ErrorActionPreference = $prevEap3
     }
 } else {
     Write-Host '[3/5] URL de instalador Action1 no configurada aun (se omitio; puedes instalarlo despues desde SM TEG).' -ForegroundColor DarkGray
 }
 
-# 4. Registrar Tarea Programada multi-usuario (arranca al iniciar sesion CUALQUIER usuario en la PC + reinicio automatico)
+# 4. Registrar Tarea Programada multi-usuario con SID universal (compatible Windows Espanol/Ingles + fallback usuario actual)
 Write-Host '[4/5] Registrando servicio programado TEG-Remote-Agent...' -ForegroundColor Yellow
 $taskName = 'TEG-Remote-Agent'
-Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+try {
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+} catch {}
 
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$agentPath\`""
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + $q + $agentPath + $q)
 $triggerLogon = New-ScheduledTaskTrigger -AtLogOn
-$principal = New-ScheduledTaskPrincipal -GroupId 'BUILTIN\\Users' -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
 
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggerLogon -Principal $principal -Settings $settings -Force | Out-Null
+try {
+    $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggerLogon -Principal $principal -Settings $settings -Force | Out-Null
+} catch {
+    Write-Host "      Reintentando tarea programada para usuario actual ($env:USERNAME)..." -ForegroundColor DarkYellow
+    try {
+        $fallbackPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggerLogon -Principal $fallbackPrincipal -Settings $settings -Force | Out-Null
+    } catch {
+        Write-Host "      Aviso creando tarea programada (se continuara arrancando el agente): $($_.Exception.Message)" -ForegroundColor DarkYellow
+    }
+}
 
 # 5. Detener cualquier instancia previa de teg-agent.ps1 (para liberar Mutex y recargar el nuevo config.json) y arrancar limpio
 Write-Host '[5/5] Reiniciando TEG Store Agent v${REMOTE_AGENT_LATEST_VERSION} con su token nuevo y detectando dispositivos TEG...' -ForegroundColor Yellow
@@ -1554,26 +1603,70 @@ try {
 try {
     Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 } catch {}
-Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $agentPath) -ErrorAction SilentlyContinue
-Write-Host '      Escaneando PC, bocina, impresoras, Smart TVs, tabletas y Gateway Toast (~12 seg)...' -ForegroundColor Cyan
+Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ($q + $agentPath + $q)) -ErrorAction SilentlyContinue
+Write-Host '      Escaneando PC, bocina, impresoras, Smart TVs, tabletas y Gateway Toast (~10 seg)...' -ForegroundColor Cyan
 Start-Sleep -Seconds 10
+
+# Verificacion en vivo de proceso activo y conexion real contra SM TEG
+$runningAgent = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object {
+    $_.ProcessId -ne $PID -and $_.CommandLine -like '*teg-agent.ps1*'
+} | Select-Object -First 1
+if ($runningAgent) {
+    Write-Host "      [OK] Agente activo en segundo plano (PID $($runningAgent.ProcessId))." -ForegroundColor Green
+} else {
+    Write-Host '      [AVISO] El proceso en segundo plano no aparecio aun; revisando agent.log...' -ForegroundColor DarkYellow
+}
+try {
+    $cfgLoaded = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $testHeaders = @{
+        'Authorization' = "Bearer $($cfgLoaded.agentToken)"
+        'User-Agent'    = 'TEG-Store-Installer/${REMOTE_AGENT_LATEST_VERSION}'
+    }
+    Invoke-RestMethod -Uri "${escapePsSingleQuoted(cleanBaseUrl)}/api/remote-control/agent/poll" -Method Get -Headers $testHeaders -TimeoutSec 15 -ErrorAction Stop | Out-Null
+    Write-Host '      [OK] Conexion verificada con SM TEG (Token aceptado por el servidor).' -ForegroundColor Green
+} catch {
+    Write-Host "      [ERROR RED] No se pudo conectar a SM TEG: $($_.Exception.Message)" -ForegroundColor Red
+}
+$logPath = Join-Path $InstallDir 'agent.log'
+if (Test-Path $logPath) {
+    $recentLogs = Get-Content -LiteralPath $logPath -Tail 4 -ErrorAction SilentlyContinue
+    if ($recentLogs) {
+        Write-Host '      Ultimas lineas de agent.log:' -ForegroundColor DarkGray
+        foreach ($ln in $recentLogs) { Write-Host "        $ln" -ForegroundColor DarkGray }
+    }
+}
 
 Write-Host ''
 Write-Host '================================================================' -ForegroundColor Green
 Write-Host '  LISTO! PC Y DISPOSITIVOS DE LA SUCURSAL ENVIADOS A SM TEG     ' -ForegroundColor Green
 Write-Host "  Sucursal: ${escapePsSingleQuoted(params.storeName)}" -ForegroundColor White
+Write-Host "  Equipo:   ${escapePsSingleQuoted(params.displayName)}" -ForegroundColor White
 Write-Host '  - Inventario PC (Marca, Modelo, S/N, CPU, MAC, IP) automatico ' -ForegroundColor White
 Write-Host '  - Escaneo LAN automatico (TVs, Impresoras, Tabletas, Toast)   ' -ForegroundColor White
 Write-Host '  Abre /admin/control-remoto en SM TEG para ver toda la tienda. ' -ForegroundColor White
 Write-Host '================================================================' -ForegroundColor Green
 Write-Host ''
 Read-Host 'Presiona ENTER para cerrar esta ventana'
+} catch {
+    Write-Host ''
+    Write-Host '================================================================' -ForegroundColor Red
+    Write-Host '  ERROR DURANTE LA INSTALACION DEL AGENTE TEG                   ' -ForegroundColor Red
+    Write-Host "  Detalle: $($_.Exception.Message)" -ForegroundColor Yellow
+    if ($_.InvocationInfo -and $_.InvocationInfo.ScriptLineNumber) {
+        Write-Host "  Linea:   $($_.InvocationInfo.ScriptLineNumber)" -ForegroundColor Yellow
+    }
+    Write-Host '================================================================' -ForegroundColor Red
+    Write-Host ''
+    Read-Host 'Toma foto de este mensaje y presiona ENTER para cerrar'
+    exit 1
+}
 `
 }
 
 /**
  * Envuelve el instalador `.ps1` en un archivo `.cmd` de doble clic para Windows
- * (evita bloqueos de ExecutionPolicy y solicita UAC automaticamente).
+ * (evita bloqueos de ExecutionPolicy, tolera espacios en usuario/%TEMP%,
+ * escribe UTF-8 BOM para PowerShell 5.1 y solicita UAC automaticamente).
  */
 export function buildWindowsInstallerCmd(params: InstallerBuildParams): string {
   const ps1 = buildWindowsInstallerPs1(params)
@@ -1599,13 +1692,31 @@ export function buildWindowsInstallerCmd(params: InstallerBuildParams): string {
     '@echo off',
     'setlocal EnableExtensions',
     `title Tacos Gavilan - Instalador Remoto 1 Clic (${safeStoreSlug})`,
-    'echo Iniciando instalador de Tacos Gavilan Remote Control...',
-    'set "TMPDIR=%TEMP%\\TEG_Remote_Install"',
-    'if not exist "%TMPDIR%" mkdir "%TMPDIR%"',
+    'echo ================================================================',
+    `echo   Tacos Gavilan - Instalador Remoto 1 Clic (${safeStoreSlug})`,
+    'echo ================================================================',
+    'echo Preparando instalador (no cierres esta ventana)...',
+    'set "TMPDIR=C:\\Users\\Public\\TEG_Remote_Install"',
+    'if not exist "%TMPDIR%" mkdir "%TMPDIR%" >nul 2>&1',
+    'echo ok>"%TMPDIR%\\.wtest" 2>nul',
+    'if exist "%TMPDIR%\\.wtest" (',
+    '  del /f /q "%TMPDIR%\\.wtest" >nul 2>&1',
+    ') else (',
+    '  set "TMPDIR=%TEMP%\\TEG_Remote_Install"',
+    '  if not exist "%TMPDIR%" mkdir "%TMPDIR%" >nul 2>&1',
+    ')',
     'set "B64FILE=%TMPDIR%\\installer.b64"',
     'set "PS1FILE=%TMPDIR%\\Instalar-TEG-PC.ps1"',
     writeChunksLines,
-    'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$b64 = (Get-Content -Raw \'%B64FILE%\') -replace \'\\s\', \'\'; [IO.File]::WriteAllBytes(\'%PS1FILE%\', [Convert]::FromBase64String($b64)); Start-Process powershell.exe -Verb RunAs -ArgumentList @(\'-NoProfile\', \'-ExecutionPolicy\', \'Bypass\', \'-File\', \'%PS1FILE%\')"',
+    'echo Abriendo instalador como Administrador (haz clic en "Si" en el aviso de Windows)...',
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference=\'Stop\'; try { $b64 = (Get-Content -LiteralPath $env:B64FILE -Raw) -replace \'\\s\', \'\'; $bom = [byte[]](239,187,191); $raw = [Convert]::FromBase64String($b64); $out = New-Object byte[] ($bom.Length + $raw.Length); [Buffer]::BlockCopy($bom, 0, $out, 0, $bom.Length); [Buffer]::BlockCopy($raw, 0, $out, $bom.Length, $raw.Length); [IO.File]::WriteAllBytes($env:PS1FILE, $out); $q = [string][char]34; Start-Process -FilePath \'powershell.exe\' -Verb RunAs -ArgumentList @(\'-NoProfile\', \'-ExecutionPolicy\', \'Bypass\', \'-File\', ($q + $env:PS1FILE + $q)) } catch { Write-Host (\'[ERROR] \' + $_.Exception.Message) -ForegroundColor Red; exit 1 }"',
+    'if errorlevel 1 (',
+    '  echo.',
+    '  echo [ERROR] No se pudo iniciar el instalador elevado.',
+    '  echo Haz clic en "Si" cuando Windows pida permiso de Administrador.',
+    '  pause',
+    '  exit /b 1',
+    ')',
     'endlocal',
     'exit /b 0',
     '',
