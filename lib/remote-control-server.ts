@@ -346,14 +346,28 @@ export function stripDeviceSecrets<T extends Record<string, any>>(row: T): Omit<
 }
 
 export function resolvePublicBaseUrl(request: Request): string {
-  const envUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL
-  if (envUrl && /^https?:\/\//i.test(envUrl.trim())) {
-    return envUrl.trim().replace(/\/+$/, '')
+  // Los endpoints /api/remote-control/agent/* viven en el despliegue de SM TEG (`tacosgavilan.vercel.app`),
+  // NUNCA en `localhost` ni en el sitio público estático `tacosgavilan.com` (que devuelve 308 -> 404 en /api/).
+  const isInvalidAgentHost = (hostOrUrl: string): boolean => {
+    const clean = hostOrUrl.trim().toLowerCase()
+    return (
+      !clean ||
+      /localhost|127\.0\.0\.1/.test(clean) ||
+      /^https?:\/\/(www\.)?tacosgavilan\.com(\/|$)/.test(clean) ||
+      /^(www\.)?tacosgavilan\.com(:\d+)?$/.test(clean)
+    )
   }
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host')
-  const proto = request.headers.get('x-forwarded-proto') || (host?.includes('localhost') ? 'http' : 'https')
-  if (host) {
+
+  const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '').trim()
+  if (host && !isInvalidAgentHost(host)) {
+    const proto = request.headers.get('x-forwarded-proto') || 'https'
     return `${proto}://${host}`.replace(/\/+$/, '')
   }
+
+  const envUrl = process.env.NEXT_PUBLIC_APP_URL || ''
+  if (envUrl && /^https?:\/\//i.test(envUrl.trim()) && !isInvalidAgentHost(envUrl)) {
+    return envUrl.trim().replace(/\/+$/, '')
+  }
+
   return 'https://tacosgavilan.vercel.app'
 }

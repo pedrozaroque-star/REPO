@@ -138,6 +138,10 @@ export async function POST(
     const installerCmd = buildWindowsInstallerCmd(installerParams)
     const installerPs1 = buildWindowsInstallerPs1(installerParams)
     const safeSlug = device.store_code.replace(/[^A-Z0-9_-]/gi, '')
+    const safeRole =
+      device.device_role && device.device_role !== 'office_speaker_pc'
+        ? '-' + String(device.device_role).replace(/[^A-Z0-9_-]/gi, '')
+        : ''
 
     return NextResponse.json({
       success: true,
@@ -146,8 +150,8 @@ export async function POST(
       tokenPrefix,
       baseUrl,
       includesAction1: Boolean(settings?.action1_installer_url),
-      fileNameCmd: `Instalar-TEG-PC-${safeSlug}.cmd`,
-      fileNamePs1: `Instalar-TEG-PC-${safeSlug}.ps1`,
+      fileNameCmd: `Instalar-TEG-PC-${safeSlug}${safeRole}.cmd`,
+      fileNamePs1: `Instalar-TEG-PC-${safeSlug}${safeRole}.ps1`,
       installerCmd,
       installerPs1,
     })

@@ -1538,8 +1538,19 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggerLogon -Principal $principal -Settings $settings -Force | Out-Null
 
-# 5. Arrancar el agente inmediatamente y ejecutar deteccion automatica de dispositivos TEG en la sucursal
-Write-Host '[5/5] Iniciando TEG Store Agent v${REMOTE_AGENT_LATEST_VERSION} y detectando dispositivos TEG en la red local...' -ForegroundColor Yellow
+# 5. Detener cualquier instancia previa de teg-agent.ps1 (para liberar Mutex y recargar el nuevo config.json) y arrancar limpio
+Write-Host '[5/5] Reiniciando TEG Store Agent v${REMOTE_AGENT_LATEST_VERSION} con su token nuevo y detectando dispositivos TEG...' -ForegroundColor Yellow
+try {
+    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+} catch {}
+try {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.ProcessId -ne $PID -and $_.CommandLine -like '*teg-agent.ps1*'
+    } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 600
+} catch {}
 try {
     Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 } catch {}
