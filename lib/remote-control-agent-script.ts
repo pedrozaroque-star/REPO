@@ -25,7 +25,7 @@
  *   1) Se corrige el cierre silencioso (`ExitCode -196608`) cuando el usuario Windows contiene espacios en `%TEMP%` usando `C:\Users\Public\TEG_Remote_Install`, variables `$env:B64FILE`/`$env:PS1FILE` y comillas explícitas `[char]34` en `Start-Process -ArgumentList`.
  *   2) Se escribe `.ps1` con UTF-8 BOM para evitar corrupción de caracteres no-ASCII en PowerShell 5.1.
  *   3) Se protege `[2/5]` (`powercfg /h off` en Mini PCs Modern Standby S0) y `[3/5]` (`curl.exe -fsSL`) contra excepciones `NativeCommandError` bajo `$ErrorActionPreference = 'Stop'`.
- *   4) Se reemplazan nombres de grupo en inglés (`BUILTIN\Users` / `Administrators`) por SIDs universales (`S-1-5-32-545`, `*S-1-5-18`, `*S-1-5-32-544`) compatibles con Windows en Español e Inglés, más fallback por usuario actual.
+ *   4) Se reemplazan nombres de grupo en inglés (`BUILTIN\Users` / `Administrators`) por SIDs universales (`*S-1-5-18`, `*S-1-5-32-544`, `*S-1-5-32-545`) en `icacls`, y la tarea programada `TEG-Remote-Agent` usa explícitamente `-UserId "$targetUser" -LogonType Interactive -RunLevel Highest` con disparo `AtLogOn` + repetición Watchdog cada `3 min` (evita el bug de Windows 11 donde `-GroupId Users -RunLevel Highest` no arranca tras un reinicio en frío).
  *   5) Se envuelve todo el instalador en `try/catch` con pausa obligatoria y verificación en vivo del primer `/poll` contra `tacosgavilan.vercel.app`.
  */
 
@@ -1563,25 +1563,32 @@ if ($a1Existing) {
     Write-Host '[3/5] URL de instalador Action1 no configurada aun (se omitio; puedes instalarlo despues desde SM TEG).' -ForegroundColor DarkGray
 }
 
-# 4. Registrar Tarea Programada multi-usuario con SID universal (compatible Windows Espanol/Ingles + fallback usuario actual)
+# 4. Registrar Tarea Programada confiable para Windows 10/11 (usuario interactivo explicito + AtLogOn + Watchdog cada 3 min)
 Write-Host '[4/5] Registrando servicio programado TEG-Remote-Agent...' -ForegroundColor Yellow
 $taskName = 'TEG-Remote-Agent'
 try {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 } catch {}
 
+$targetUser = if (-not [string]::IsNullOrWhiteSpace($env:USERDOMAIN)) { "$env:USERDOMAIN\\$env:USERNAME" } else { "$env:COMPUTERNAME\\$env:USERNAME" }
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + $q + $agentPath + $q)
-$triggerLogon = New-ScheduledTaskTrigger -AtLogOn
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+$triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $targetUser
+try {
+    $repTemplate = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(3) -RepetitionInterval (New-TimeSpan -Minutes 3)
+    $triggerLogon.Repetition = $repTemplate.Repetition
+    $triggerLogon.Repetition.StopAtDurationEnd = $false
+} catch {}
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
 
 try {
-    $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest
+    $principal = New-ScheduledTaskPrincipal -UserId $targetUser -LogonType Interactive -RunLevel Highest
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggerLogon -Principal $principal -Settings $settings -Force | Out-Null
 } catch {
-    Write-Host "      Reintentando tarea programada para usuario actual ($env:USERNAME)..." -ForegroundColor DarkYellow
+    Write-Host "      Reintentando tarea programada con respaldo sin filtro de usuario..." -ForegroundColor DarkYellow
     try {
-        $fallbackPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Highest
-        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggerLogon -Principal $fallbackPrincipal -Settings $settings -Force | Out-Null
+        $fallbackTrigger = New-ScheduledTaskTrigger -AtLogOn
+        $fallbackPrincipal = New-ScheduledTaskPrincipal -UserId $targetUser -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $fallbackTrigger -Principal $fallbackPrincipal -Settings $settings -Force | Out-Null
     } catch {
         Write-Host "      Aviso creando tarea programada (se continuara arrancando el agente): $($_.Exception.Message)" -ForegroundColor DarkYellow
     }

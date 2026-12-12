@@ -20,6 +20,8 @@
  * - [2026-12-03] Blindaje móvil integral: `overflow-x-clip` en raíz, `ml-0 lg:transition-[margin] duration-200` en `<main>`
  *   wrapper, full-bleed móvil limpio (`p-0`, sin `cubes.png`) en `/inspecciones`, `/miles` y `/admin/plantillas`,
  *   y ocultamiento móvil de `SupportChatWidget` en `/inspecciones/nueva` y `/inspecciones/editar/*`.
+ * - [2026-12-11] Se agrega `/drive-thru` a `hideSupportChatRoutes` para que las Mini PCs fanless (MeLE Quieter 4C)
+ *   en modo Dual-Lane 24/7 no rendericen burbujas flotantes encima del ticket ni consuman GPU en reposo.
  */
 
 'use client'
@@ -285,6 +287,7 @@ export default function ClientLayout({
         '/actividades',
         '/mis-horarios',
         '/order-ready-board',
+        '/drive-thru',
         '/ordenar',
         '/app',
     ]

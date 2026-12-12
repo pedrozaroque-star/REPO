@@ -13,7 +13,7 @@
  * - User Input -> POST /api/support-chat (with conversation_id & user metadata) -> Gemini Tool Loop & Animated Chart Extraction -> Supabase persistence -> Markdown Render with Recharts Visualizations & Interactive Suggestion Pills.
  * - History Navigation -> GET /api/support-chat/conversations -> GET /api/support-chat/conversations/[id] -> Load thread (rehydrates charts & suggestions).
  * - Predictive Starters -> GET /api/support-chat/conversations/predictive-suggestions -> Personalize initial cards.
- * @notes Permanent spinning circular bubble without periodic size expansion, with dual compact history drawer and expanded sidebar. Listens for `teg:open-support-chat` from the Mobile OS Home `Asistente IA` squircle and hides the floating FAB on `< lg` (`hidden lg:block`) when `/inicio` is in `homeViewMode === 'os'`, when a mobile text input/editor is focused (220ms `focusout` grace), when the mobile virtual keyboard is open, or when `document.body.dataset.bcFullscreenModal === 'true'` so it never blocks mobile comment/send buttons or Basecamp modals while preserving Desktop (`lg:`) intact. Includes multimodal image/PDF attachments (compressed client-side) and smart voice dictation via `gemini-3.5-transcribe` (`/api/support-chat/transcribe`).
+ * @notes Static subtle glowing circular bubble (zero continuous 60fps spinning blur shader so fanless N100 Mini PCs and 24/7 store tablets stay cool at 0% idle GPU), with dual compact history drawer and expanded sidebar. Listens for `teg:open-support-chat` from the Mobile OS Home `Asistente IA` squircle and hides the floating FAB on `< lg` (`hidden lg:block`) when `/inicio` is in `homeViewMode === 'os'`, when a mobile text input/editor is focused (220ms `focusout` grace), when the mobile virtual keyboard is open, or when `document.body.dataset.bcFullscreenModal === 'true'` so it never blocks mobile comment/send buttons or Basecamp modals while preserving Desktop (`lg:`) intact. Includes multimodal image/PDF attachments (compressed client-side) and smart voice dictation via `gemini-3.5-transcribe` (`/api/support-chat/transcribe`).
  */
 
 import React, { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react'
@@ -1965,8 +1965,8 @@ export default function SupportChatWidget() {
             onClick={openChat}
             className={`${(hideLauncherOnMobileOSHome || isMobileTextInputFocused || isMobileKeyboardOpen || isBcFullscreenModalOpen) ? 'hidden lg:block ' : ''}fixed bottom-[calc(116px+env(safe-area-inset-bottom))] ${pathname === '/planificador' ? 'lg:bottom-[188px] lg:right-5' : 'lg:bottom-6 lg:right-6'} right-4 z-[45] group`}
           >
-            {/* Outer glow ring - spinning gradient */}
-            <span className="absolute -inset-1 rounded-full bg-gradient-to-tr from-indigo-500 via-purple-500 to-cyan-400 opacity-50 blur-sm group-hover:opacity-80 transition-opacity animate-[spin_4s_linear_infinite]"/>
+            {/* Outer glow ring - static GPU-friendly halo (zero 60fps blur repaint on fanless Mini PCs) */}
+            <span className="absolute -inset-1 rounded-full bg-gradient-to-tr from-indigo-500 via-purple-500 to-cyan-400 opacity-45 blur-[2px] group-hover:opacity-80 transition-opacity"/>
             {/* Main pill container */}
             <motion.span
               layout
