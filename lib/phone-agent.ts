@@ -280,14 +280,13 @@ import {
 } from '@/lib/phone-speech-format'
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'
-// Orden validado por cuota RPD y latencia en vivo (2026-11-19):
-// - gemini-3.1-flash-lite-preview y gemini-3.5-flash-lite (500+ RPD/llave, ~1.0-1.8s con prompt podado 12-16 KB) compiten en Hedge Cross-Model.
-// - gemini-3-flash-preview en 3º lugar como respaldo de alta calidad (Free Tier limitado a 20 RPD/llave).
-// ('gemini-3.6-flash' y 'gemini-3.8-flash' se omiten: sufrieron 429/503 y 3.8 rechaza thinking minimal).
+// Upgrade 100% Gemini 4 (2026-12-11):
+// - gemini-4-hydrogen (rápido, multimodal, thinkingLevel: 'low') como motor principal de fallback HTTP.
+// - gemini-4-neon (inteligencia frontier) como respaldo de alta calidad.
+// (La vía principal telefónica opera 100% sobre WebSocket nativo `gemini-4-live` vía `phone-live-bridge`).
 const MODERN_CHAT_MODELS = [
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3.5-flash-lite',
-  'gemini-3-flash-preview'
+  'gemini-4-hydrogen',
+  'gemini-4-neon'
 ]
 const CLASSIC_CHAT_MODELS = MODERN_CHAT_MODELS
 
@@ -5466,14 +5465,18 @@ async function executeSingleGeminiAttempt(params: {
 }): Promise<SingleGeminiAttemptOutcome> {
   const { model, apiKey, body, preferredModel, timeoutMs, abortController, isSingleKeyPool = false } = params
   const pairKey = `${apiKey}:${model}`
-  const supportsMinimalThinking = !model.includes('3.8')
+  const isGemini4 = model.startsWith('gemini-4-')
+  const supportsMinimalThinking = !model.includes('3.8') && !isGemini4
   const url = `${GEMINI_BASE}/${model}:generateContent`
 
   const genCfg: Record<string, any> = {
-    maxOutputTokens: 1024,
+    maxOutputTokens: isGemini4 ? 2048 : 1024,
     ...(body.generationConfig || {})
   }
-  if (supportsMinimalThinking) {
+  if (isGemini4) {
+    genCfg.maxOutputTokens = Math.max(Number(genCfg.maxOutputTokens) || 0, 2048)
+    genCfg.thinkingConfig = { thinkingLevel: 'low' }
+  } else if (supportsMinimalThinking) {
     genCfg.thinkingConfig = { thinkingLevel: 'minimal' }
   }
   const patchedContents =
@@ -5874,7 +5877,7 @@ async function callGeminiPhoneWithFailover(
         attemptsOnModel++
         attemptedPairs.add(pairKey)
 
-        const attemptLimitMs = pass === 'fresh' ? (model === 'gemini-3-flash-preview' ? 3500 : 3200) : 3200
+        const attemptLimitMs = pass === 'fresh' ? (model === 'gemini-4-neon' ? 7500 : 5500) : 5500
         const outcome = await executeSingleGeminiAttempt({
           model,
           apiKey: key,

@@ -175,7 +175,7 @@ interface CandidatePhoneFinding {
 const SELECT_PHONE_LEARNING_COLS =
   'id, store_id, source_call_id, dedupe_key, source_type, item_kind, status, applies_to_channels, synced_dt_item_id, category, question_or_trigger, question_or_trigger_en, trigger_keywords, customer_quote, kore_quote, doubt_for_owner, doubt_for_owner_en, proposed_rule_es, proposed_rule_en, fast_reply_es, fast_reply_en, owner_instruction, evidence_count, avg_latency_ms, audio_prewarmed, kb_entry_id, resolved_by, resolved_by_name, resolved_at, created_at, updated_at'
 
-const GEMINI_LEARNING_MODELS = ['gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'] as const
+const GEMINI_LEARNING_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon'] as const
 const ACTIVE_RULES_TTL_MS = 15_000
 const MAX_STALE_SWR_MS = 5 * 60_000
 const MAX_PREWARMS_PER_RUN = 8

@@ -2189,27 +2189,37 @@ Si NO contienen información operativa nueva para el gerente (por ejemplo: solo 
 De lo contrario, resume y traduce al ESPAÑOL claro y breve (máximo 1 oración corta para la pantalla del gerente) SOLO los datos operativos nuevos sin comillas ni prefijos.
 Recado actual: ${existingSummary}
 Turnos nuevos del cliente: ${joined}`
-  const models = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview"]
+  const models = ["gemini-4-hydrogen", "gemini-4-neon"]
   for (const model of models) {
     const key = geminiKeys[0]
     const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 2200)
+    const timer = setTimeout(() => ctrl.abort(), 6500)
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
           signal: ctrl.signal,
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.1, maxOutputTokens: 120 }
+            generationConfig: {
+              temperature: 0.1,
+              maxOutputTokens: 1024,
+              thinkingConfig: { thinkingLevel: "low" }
+            }
           })
         }
       )
       if (res.ok) {
         const json = await res.json().catch(() => null)
-        const text = String(json?.candidates?.[0]?.content?.parts?.[0]?.text || "")
+        const parts: any[] = Array.isArray(json?.candidates?.[0]?.content?.parts)
+          ? json.candidates[0].content.parts
+          : []
+        const text = parts
+          .filter((p: any) => !p?.thought && typeof p?.text === "string")
+          .map((p: any) => p.text)
+          .join("")
           .replace(/[\r\n]+/g, " ")
           .replace(/\s+/g, " ")
           .replace(/^["']|["']$/g, "")

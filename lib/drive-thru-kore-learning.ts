@@ -158,7 +158,7 @@ interface CandidateFinding {
 export const SELECT_LEARNING_COLS =
   'id, store_id, source_session_id, source_phone_call_id, synced_kb_id, synced_phone_item_id, applies_to_channels, dedupe_key, source_type, item_kind, status, question_or_trigger, question_or_trigger_en, customer_quote, kore_quote, proposed_rule_es, proposed_rule_en, owner_instruction, evidence_count, avg_latency_ms, resolved_by, resolved_by_name, resolved_at, created_at, updated_at'
 
-const GEMINI_REST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3-flash-preview'] as const
+const GEMINI_REST_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon'] as const
 const ACTIVE_RULES_TTL_MS = 15_000
 const activeRulesCache = new Map<string, { rules: ActiveKoreLearnedRule[]; fetchedAt: number }>()
 

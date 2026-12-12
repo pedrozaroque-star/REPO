@@ -1926,9 +1926,7 @@ export class KoreHeadsetSignalMonitor {
                 this.vehiclePresent = presentSample
                 this.vehicleCandidate = null
                 this.vehicleCandidateSinceMs = 0
-                if (presentSample) {
-                    this.opts.onVehiclePresenceChange?.(true)
-                }
+                this.opts.onVehiclePresenceChange?.(presentSample)
                 return
             }
             if (presentSample === this.vehiclePresent) {

@@ -2534,8 +2534,8 @@ export async function generateGeminiLearningJson<T = Record<string, any>>(opts: 
   const classicRest = rest.filter((k) => !k.startsWith('AQ.'))
   const uncachedKeys = [...aqRest, ...classicRest]
 
-  const timeoutMs = Math.max(2000, Math.min(15_000, opts.timeoutMs ?? 5000))
-  const maxOutputTokens = opts.maxOutputTokens ?? 450
+  const baseTimeoutMs = Math.max(2000, Math.min(25_000, opts.timeoutMs ?? 8000))
+  const requestedMaxTokens = opts.maxOutputTokens ?? 450
   const temperature = opts.temperature ?? 0.1
 
   const tryKey = async (
@@ -2544,21 +2544,28 @@ export async function generateGeminiLearningJson<T = Record<string, any>>(opts: 
     parentSignal?: AbortSignal
   ): Promise<{ data: T | null; deadModel?: boolean }> => {
     if (parentSignal?.aborted) return { data: null }
+    const isGemini4 = model.startsWith('gemini-4-')
+    const effectiveTimeoutMs = isGemini4 ? Math.max(14_000, baseTimeoutMs) : baseTimeoutMs
+    const effectiveMaxTokens = isGemini4 ? Math.max(2048, requestedMaxTokens) : requestedMaxTokens
     const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+    const timer = setTimeout(() => ctrl.abort(), effectiveTimeoutMs)
     const onParentAbort = () => ctrl.abort()
     parentSignal?.addEventListener('abort', onParentAbort, { once: true })
     try {
+      const generationConfig: Record<string, any> = {
+        responseMimeType: 'application/json',
+        maxOutputTokens: effectiveMaxTokens,
+        temperature
+      }
+      if (isGemini4) {
+        generationConfig.thinkingConfig = { thinkingLevel: 'low' }
+      }
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
         headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: opts.prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            maxOutputTokens,
-            temperature
-          }
+          generationConfig
         }),
         signal: ctrl.signal
       })

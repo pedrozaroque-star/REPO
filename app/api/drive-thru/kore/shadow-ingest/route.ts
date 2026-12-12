@@ -36,16 +36,30 @@ import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { authenticateWindowsAgent } from '@/lib/remote-control-server'
 import { getGeminiKeyPoolWithRemote } from '@/lib/order-ready-tts'
+import { getKoreStoreTaxRate, loadKoreMenu } from '@/lib/drive-thru-kore'
+import {
+  applyKoreTool,
+  computeKoreTotals,
+  createKoreOrderState,
+  type KoreOrderState,
+} from '@/lib/drive-thru-kore-order'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 const MAX_AUDIO_BYTES = 4_200_000
 const TRANSCRIBE_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3-flash-preview',
-  'gemini-2.5-flash',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
 ] as const
+
+interface ShadowStructuredItem {
+  item_name?: string
+  quantity?: number
+  modifiers?: string[]
+  remove_modifiers?: string[]
+  notes?: string
+}
 
 interface ShadowTranscriptResult {
   is_meaningful_conversation?: boolean
@@ -54,6 +68,7 @@ interface ShadowTranscriptResult {
   outcome?: 'confirmed' | 'cancelled' | 'abandoned'
   summary?: string
   observed_items?: string[]
+  structured_items?: ShadowStructuredItem[]
   customer_slang?: string[]
   cashier_phrases?: string[]
   transcript?: Array<{ role?: string; text?: string }>
@@ -81,24 +96,29 @@ function sanitizeClipName(raw: string): string {
   return cleaned || `clip_${Date.now()}.wav`
 }
 
-async function resolveStoreIdByCode(storeCode: string): Promise<number | null> {
+async function resolveStoreByCode(storeCode: string): Promise<{ id: number; externalId: string | null } | null> {
   const code = String(storeCode || '').trim().toUpperCase()
   if (!code) return null
   const { data } = await supabaseAdmin
     .from('stores')
-    .select('id, name, code')
+    .select('id, name, code, external_id')
     .eq('is_active', true)
     .limit(30)
-  const rows = (data || []) as Array<{ id: number; name?: string | null; code?: string | null }>
+  const rows = (data || []) as Array<{
+    id: number
+    name?: string | null
+    code?: string | null
+    external_id?: string | null
+  }>
   const exact = rows.find((r) => String(r.code || '').trim().toUpperCase() === code)
-  if (exact) return Number(exact.id)
+  if (exact) return { id: Number(exact.id), externalId: exact.external_id || null }
   if (code === 'LACENTRAL') {
     const central = rows.find((r) => /central/i.test(String(r.name || '')))
-    if (central) return Number(central.id)
-    return 6
+    if (central) return { id: Number(central.id), externalId: central.external_id || null }
+    return { id: 6, externalId: null }
   }
   const byName = rows.find((r) => String(r.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '').includes(code))
-  return byName ? Number(byName.id) : null
+  return byName ? { id: Number(byName.id), externalId: byName.external_id || null } : null
 }
 
 function extractJsonObject(raw: string): ShadowTranscriptResult | null {
@@ -139,11 +159,12 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
     '1. Si el audio contiene solo ruido de motor, viento, estática, música de carro o fragmentos incomprensibles sin una interacción real de Drive-Thru, marca is_meaningful_conversation = false y transcript = [].',
     '2. Diariza cada turno como "customer" (cliente en el carro) o "cashier" (cajera/empleado en el headset HME).',
     '3. Captura en observed_items los platillos/bebidas/modificadores que pidió el cliente (ej. "3 Tacos Asada", "1 Burrito Regular Pastor sin arroz", "1 Horchata Grande").',
-    '4. Captura en customer_slang modismos reales, formas coloquiales de pedir, pronunciaciones o combinaciones reales del cliente (ej. "de los doraditos", "con verdura aparte", "mitad y mitad").',
-    '5. Captura en cashier_phrases cómo agilizó o respondió la cajera (ej. preguntas cortas, cierres rápidos, respuestas sobre menú).',
-    '6. Marca session_kind = "driver_pickup" solo si es un repartidor de DoorDash/Uber Eats/Grubhub recogiendo pedido; si es cliente normal, usa "customer_order".',
+    '4. Captura en structured_items cada producto REALMENTE ordenado listo para cotizar en Toast POS: [{"item_name":"string","quantity":number,"modifiers":["string"],"remove_modifiers":["string"],"notes":"string"}]. Reglas de normalización Tacos Gavilan: (a) Burrito/Quesadilla/Mulita sin decir "Super" => "Regular" (ej. "Burrito Regular Asada", "Quesadilla Regular Pastor", "Mulita Regular Pollo"); si dice "Super" o pide aguacate/guacamole y crema => "Super" (ej. "Super Burrito Asada", "Super Quesadilla Pollo"); (b) Bebidas/aguas "chica"/"chiquita"/"regular"/sin tamaño => "Medium" (ej. "Horchata Medium", "Pina Medium", "Jamaica Large", "Coke Large"); (c) "burro" => Burrito, "molita" => Mulita, "chaporrado"/"churro de tomar" => "Champurrado", "torta" => "Torta Asada" / "Torta Pollo" / "Torta Cubana" / "Torta Milanesa"; (d) Burrito mitad y mitad (ej. buche y asada) => item_name "Burrito Regular Asada" + modifiers ["Half Buche"]; (e) Solo incluye productos finales confirmados (si el cliente cambió un platillo por otro, deja solo el final).',
+    '5. Captura en customer_slang modismos reales, formas coloquiales de pedir, pronunciaciones o combinaciones reales del cliente (ej. "de los doraditos", "con verdura aparte", "mitad y mitad").',
+    '6. Captura en cashier_phrases cómo agilizó o respondió la cajera (ej. preguntas cortas, cierres rápidos, respuestas sobre menú).',
+    '7. Marca session_kind = "driver_pickup" solo si es un repartidor de DoorDash/Uber Eats/Grubhub recogiendo pedido; si es cliente normal, usa "customer_order".',
     'Devuelve EXCLUSIVAMENTE un JSON válido con esta forma exacta:',
-    '{"is_meaningful_conversation":boolean,"lang":"es"|"en","session_kind":"customer_order"|"driver_pickup","outcome":"confirmed"|"cancelled"|"abandoned","summary":"string breve en español","observed_items":["string"],"customer_slang":["string"],"cashier_phrases":["string"],"transcript":[{"role":"customer"|"cashier","text":"string"}]}',
+    '{"is_meaningful_conversation":boolean,"lang":"es"|"en","session_kind":"customer_order"|"driver_pickup","outcome":"confirmed"|"cancelled"|"abandoned","summary":"string breve en español","observed_items":["string"],"structured_items":[{"item_name":"string","quantity":1,"modifiers":["string"],"remove_modifiers":["string"],"notes":""}],"customer_slang":["string"],"cashier_phrases":["string"],"transcript":[{"role":"customer"|"cashier","text":"string"}]}',
   ].join('\n')
 
   // Priorizar llaves AQ. y luego clásicas (igual que generateGeminiLearningJson en lib/order-ready-tts.ts)
@@ -175,11 +196,12 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
               ],
               generationConfig: {
                 temperature: 0.1,
-                maxOutputTokens: 2048,
+                maxOutputTokens: 4096,
                 responseMimeType: 'application/json',
+                thinkingConfig: { thinkingLevel: 'low' },
               },
             }),
-            signal: AbortSignal.timeout(28_000),
+            signal: AbortSignal.timeout(40_000),
           }
         )
         if (!res.ok) {
@@ -189,7 +211,13 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
           continue
         }
         const json = (await res.json()) as any
-        const text = json?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || ''
+        const parts: any[] = Array.isArray(json?.candidates?.[0]?.content?.parts)
+          ? json.candidates[0].content.parts
+          : []
+        const text = parts
+          .filter((p: any) => !p?.thought && typeof p?.text === 'string')
+          .map((p: any) => p.text)
+          .join('')
         const parsed = extractJsonObject(text)
         if (parsed) {
           return { parsed, modelUsed: model }
@@ -211,10 +239,11 @@ export async function POST(request: Request) {
     }
 
     const storeCode = String(auth.device.store_code || 'LACENTRAL').toUpperCase()
-    const storeId = await resolveStoreIdByCode(storeCode)
-    if (!storeId) {
+    const resolvedStore = await resolveStoreByCode(storeCode)
+    if (!resolvedStore) {
       return NextResponse.json({ error: `Store not resolved for code ${storeCode}` }, { status: 400 })
     }
+    const storeId = resolvedStore.id
 
     const rawLane = request.headers.get('x-teg-lane') || '1'
     const lane: 1 | 2 = rawLane.trim() === '2' ? 2 : 1
@@ -252,26 +281,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, duplicate: true, sessionId: existing[0].id })
     }
 
-    // 2) Archivar copia privada del audio WAV solo para entrenamiento (bucket privado order-ready-tts)
+    // 2) Transcribir y diarizar audio real con Gemini 4 (gemini-4-hydrogen -> gemini-4-neon)
     const audioStoragePath = `dt-training/${storeCode}/${dayYmd}/${clipName}`
-    let audioUploaded = false
-    try {
-      const { error: upErr } = await supabaseAdmin.storage
-        .from('order-ready-tts')
-        .upload(audioStoragePath, wavBytes, {
-          contentType: 'audio/wav',
-          upsert: true,
-        })
-      audioUploaded = !upErr
-    } catch {
-      audioUploaded = false
-    }
-
-    // 3) Transcribir y diarizar audio real con Gemini 2.5 Flash
     const tr = await transcribeShadowWav(wavBytes, lane, storeCode)
     if (!tr.parsed) {
       return NextResponse.json(
-        { ok: false, error: tr.error || 'TRANSCRIPTION_FAILED', audioUploaded, audioStoragePath },
+        { ok: false, error: tr.error || 'TRANSCRIPTION_FAILED', audioUploaded: false, audioStoragePath: null },
         { status: 502 }
       )
     }
@@ -289,9 +304,23 @@ export async function POST(request: Request) {
         ok: true,
         skipped: true,
         reason: 'no_meaningful_speech',
-        audioUploaded,
-        audioStoragePath,
+        audioUploaded: false,
+        audioStoragePath: null,
       })
+    }
+
+    // 3) Archivar copia privada del audio WAV en Supabase Storage SOLO cuando hubo conversación real
+    let audioUploaded = false
+    try {
+      const { error: upErr } = await supabaseAdmin.storage
+        .from('order-ready-tts')
+        .upload(audioStoragePath, wavBytes, {
+          contentType: 'audio/wav',
+          upsert: true,
+        })
+      audioUploaded = !upErr
+    } catch {
+      audioUploaded = false
     }
 
     const lang: 'es' | 'en' = tr.parsed.lang === 'en' ? 'en' : 'es'
@@ -314,6 +343,70 @@ export async function POST(request: Request) {
       .filter(Boolean)
       .slice(0, 20)
 
+    // 4) Cotizar contra el menú real Toast POS de la sucursal (`loadKoreMenu` + tasa real)
+    let pricedState: KoreOrderState = createKoreOrderState()
+    let taxRatePct: number | null = null
+    let taxIsEstimate = true
+    let unmatchedItems: Array<Record<string, unknown>> = []
+    if (sessionKind === 'customer_order') {
+      try {
+        const [menu, taxInfo] = await Promise.all([
+          loadKoreMenu(storeId),
+          getKoreStoreTaxRate({ id: storeId, externalId: resolvedStore.externalId }),
+        ])
+        taxRatePct = taxInfo.taxRatePct
+        taxIsEstimate = taxInfo.taxIsEstimate
+
+        const rawStructured = Array.isArray(tr.parsed.structured_items) ? tr.parsed.structured_items : []
+        const candidateItems: Array<Record<string, unknown>> = []
+        for (const entry of rawStructured.slice(0, 25)) {
+          const itemName = String(entry?.item_name || '').trim()
+          if (!itemName) continue
+          const qty = Number(entry?.quantity)
+          candidateItems.push({
+            item_name: itemName,
+            quantity: Number.isFinite(qty) && qty >= 1 ? Math.min(30, Math.round(qty)) : 1,
+            modifiers: Array.isArray(entry?.modifiers)
+              ? entry.modifiers.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 12)
+              : undefined,
+            remove_modifiers: Array.isArray(entry?.remove_modifiers)
+              ? entry.remove_modifiers.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 12)
+              : undefined,
+            notes: entry?.notes ? String(entry.notes).trim().slice(0, 200) : undefined,
+          })
+        }
+        // Fallback si Gemini solo llenó observed_items
+        if (candidateItems.length === 0 && observedItems.length > 0) {
+          for (const rawObs of observedItems.slice(0, 20)) {
+            const mQty = rawObs.match(/^(\d+)\s+(.+)$/)
+            candidateItems.push({
+              item_name: mQty ? mQty[2].trim() : rawObs,
+              quantity: mQty ? Math.min(30, Math.max(1, Number(mQty[1]) || 1)) : 1,
+            })
+          }
+        }
+        if (candidateItems.length > 0 && menu.length > 0) {
+          const outcomeRes = applyKoreTool(
+            pricedState,
+            menu,
+            'add_items',
+            { items: candidateItems },
+            { lang, taxRatePct, now: startedAt }
+          )
+          pricedState = outcomeRes.state
+          const rawFailed = (outcomeRes.result as any)?.failed_items
+          if (Array.isArray(rawFailed) && rawFailed.length > 0) {
+            unmatchedItems = rawFailed.slice(0, 20)
+          }
+        }
+      } catch (priceErr) {
+        console.warn('[shadow-ingest] Toast menu pricing fallback:', priceErr)
+      }
+    }
+
+    const totals = computeKoreTotals(pricedState, taxRatePct)
+    const effectiveItemCount = totals.itemCount > 0 ? totals.itemCount : observedItems.length
+
     const orderJson = {
       source: 'live_hme_shadow',
       shadowMode: true,
@@ -324,9 +417,10 @@ export async function POST(request: Request) {
       audioBytes: wavBytes.byteLength,
       summary: String(tr.parsed.summary || '').trim().slice(0, 500),
       observedItems,
+      unmatchedItems,
       customerSlang,
       cashierPhrases,
-      lines: [],
+      lines: pricedState.lines,
       cashierIntervention: {
         active: false,
         shadowLiveObservation: true,
@@ -346,12 +440,12 @@ export async function POST(request: Request) {
         lang,
         transcript: cleanedTranscript,
         order_json: orderJson,
-        subtotal_cents: 0,
-        tax_cents: 0,
-        total_cents: 0,
-        tax_rate_pct: null,
-        tax_is_estimate: true,
-        item_count: observedItems.length,
+        subtotal_cents: totals.subtotalCents,
+        tax_cents: totals.taxCents,
+        total_cents: totals.totalCents,
+        tax_rate_pct: taxRatePct,
+        tax_is_estimate: taxIsEstimate,
+        item_count: effectiveItemCount,
         outcome,
         model: `shadow-observer-${tr.modelUsed}`,
         avg_latency_ms: null,
@@ -377,6 +471,9 @@ export async function POST(request: Request) {
       lang,
       turns: cleanedTranscript.length,
       observedItemsCount: observedItems.length,
+      pricedItemCount: totals.itemCount,
+      totalCents: totals.totalCents,
+      unmatchedCount: unmatchedItems.length,
       audioUploaded,
       audioStoragePath: audioUploaded ? audioStoragePath : null,
     })
