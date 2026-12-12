@@ -33,7 +33,11 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 const MAX_AUDIO_BYTES = 4_200_000
-const TRANSCRIBE_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const
+const TRANSCRIBE_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
+] as const
 
 interface ShadowTranscriptResult {
   is_meaningful_conversation?: boolean
@@ -134,15 +138,23 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
     '{"is_meaningful_conversation":boolean,"lang":"es"|"en","session_kind":"customer_order"|"driver_pickup","outcome":"confirmed"|"cancelled"|"abandoned","summary":"string breve en español","observed_items":["string"],"customer_slang":["string"],"cashier_phrases":["string"],"transcript":[{"role":"customer"|"cashier","text":"string"}]}',
   ].join('\n')
 
+  // Priorizar llaves AQ. y luego clásicas (igual que generateGeminiLearningJson en lib/order-ready-tts.ts)
+  const aqKeys = keys.filter((k) => k.startsWith('AQ.'))
+  const classicKeys = keys.filter((k) => !k.startsWith('AQ.'))
+  const orderedKeys = [...aqKeys, ...classicKeys].slice(0, 6)
+
   let lastErr = 'UNKNOWN'
   for (const model of TRANSCRIBE_MODELS) {
-    for (const key of keys.slice(0, 4)) {
+    for (const key of orderedKeys) {
       try {
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'x-goog-api-key': key,
+              'Content-Type': 'application/json',
+            },
             body: JSON.stringify({
               contents: [
                 {
@@ -163,9 +175,10 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
           }
         )
         if (!res.ok) {
-          lastErr = `HTTP_${res.status}_${model}`
-          if (res.status === 429 || res.status >= 500) continue
-          break
+          const errBody = await res.text().catch(() => '')
+          lastErr = `HTTP_${res.status}_${model}:${errBody.slice(0, 140)}`
+          if (res.status === 404) break
+          continue
         }
         const json = (await res.json()) as any
         const text = json?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || ''
