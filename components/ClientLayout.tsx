@@ -20,8 +20,9 @@
  * - [2026-12-03] Blindaje móvil integral: `overflow-x-clip` en raíz, `ml-0 lg:transition-[margin] duration-200` en `<main>`
  *   wrapper, full-bleed móvil limpio (`p-0`, sin `cubes.png`) en `/inspecciones`, `/miles` y `/admin/plantillas`,
  *   y ocultamiento móvil de `SupportChatWidget` en `/inspecciones/nueva` y `/inspecciones/editar/*`.
- * - [2026-12-11] Se agrega `/drive-thru` a `hideSupportChatRoutes` para que las Mini PCs fanless (MeLE Quieter 4C)
- *   en modo Dual-Lane 24/7 no rendericen burbujas flotantes encima del ticket ni consuman GPU en reposo.
+ * - [2026-12-11] Se agrega `/drive-thru` a `hideSupportChatRoutes` y se habilita `?kiosk=1` / `?fullscreen=1` en
+ *   `checkDedicatedKioskSync` para `/drive-thru`, permitiendo que las Mini PCs fanless (MeLE Quieter 4C) en modo
+ *   Dual-Lane 24/7 operen sin barras `backdrop-blur-xl` ni animaciones `animate-ping` (`0%` GPU en reposo).
  */
 
 'use client'
@@ -199,9 +200,9 @@ export default function ClientLayout({
         '/tablet/blindaje-delivery',
     ]
 
-    // Dedicated fullscreen / TV mode for order-ready-board (REQUIRES staff login via ProtectedRoute, renders chromeless)
+    // Dedicated fullscreen / TV / headless kiosk mode for order-ready-board & drive-thru (REQUIRES staff login via ProtectedRoute, renders chromeless)
     const checkDedicatedKioskSync = (currentPath: string | null) => {
-        if (typeof window !== 'undefined' && currentPath === '/order-ready-board') {
+        if (typeof window !== 'undefined' && (currentPath === '/order-ready-board' || currentPath === '/drive-thru')) {
             const params = new URLSearchParams(window.location.search)
             return (
                 params.get('tv') === '1' ||
