@@ -2164,6 +2164,15 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
   const list = sessions || []
 
   for (const s of list) {
+    // Blindaje: las grabaciones pasivas reales del HME (`shadowMode: true`) NO son fallos de Kore ni
+    // rescates de cajera; sellar `analyzed_at` y omitir auto-reglas ciegas (se curan en lote revisado).
+    if (s?.order_json?.shadowMode === true || s?.order_json?.source === 'live_hme_shadow') {
+      await supabaseAdmin
+        .from('dt_kore_sim_sessions')
+        .update({ analyzed_at: new Date().toISOString() })
+        .eq('id', s.id)
+      continue
+    }
     const det = extractDeterministicSessionFindings(s, sourceType)
     const cashierFallback = buildDeterministicCashierInterventionFinding(s, sourceType)
     const llm = await extractLlmSessionDoubts(s, sourceType, cashierFallback)

@@ -3,9 +3,10 @@
  * @description Receptor seguro de grabaciones pasivas ("Modo Escucha Real HME") desde las Mini PCs
  *   de Drive-Thru (`MeLE Quieter 4C`). Recibe clips WAV mono de 16 kHz por carril (`L = J7 Carril 1`,
  *   `R = J16 Carril 2`), archiva el audio de entrenamiento en el bucket privado `order-ready-tts`
- *   (`dt-training/...`), transcribe y diariza Cliente vs Cajera con Gemini 2.5 Flash, registra la
- *   conversación real en `dt_kore_sim_sessions` y dispara `analyzeUnprocessedKoreSessions()` vía
- *   `after()` para que Kore Drive-Thru aprenda en tiempo real del habla, modismos y respuestas reales.
+ *   (`dt-training/...`), transcribe y diariza Cliente vs Cajera con Gemini Flash y registra la
+ *   conversación real estructurada (`observedItems`, `customerSlang`, `cashierPhrases`) en
+ *   `dt_kore_sim_sessions` con `analyzed_at` sellado para revisión/curación limpia (sin inyectar
+ *   reglas `auto_applied` sin curar al prompt en vivo de Kore).
  * @businessRules
  * - Autenticación exclusiva por token criptográfico de agente Windows (`authenticateWindowsAgent` —
  *   `X-TEG-Agent-Token`), cero llaves Gemini/Supabase almacenadas en las Mini PCs de tienda.
@@ -14,20 +15,27 @@
  * - Los audios de entrenamiento se guardan únicamente en bucket privado (`public = false`) bajo
  *   `dt-training/{storeCode}/{YYYY-MM-DD}/{clipName}`.
  * - Idempotente por `clipName`: reintentos del uploader nunca duplican filas en `dt_kore_sim_sessions`.
+ * - Blindaje anti-contaminación (`shadowMode: true`): las grabaciones pasivas reales NO representan un
+ *   fallo de Kore ni una intervención de rescate de cajera (`cashierIntervention.active = false`), y
+ *   se insertan con `analyzed_at` sellado para impedir que el analizador automático genere reglas
+ *   `auto_applied` alucinadas desde ruido ambiental del carril. El aprendizaje desde estos audios se
+ *   extrae mediante auditoría curada y aprobación explícita del dueño.
  * @dataFlow
  *   Mini PC `dt-shadow-uploader` (audio/wav + X-TEG-Agent-Token) → `POST /api/drive-thru/kore/shadow-ingest`
- *   → Supabase Storage (`order-ready-tts/dt-training/...`) + Gemini `2.5-flash` → `dt_kore_sim_sessions`
- *   → `after(analyzeUnprocessedKoreSessions)` → `dt_kore_learning_items`.
+ *   → Supabase Storage (`order-ready-tts/dt-training/...`) + Gemini Flash → `dt_kore_sim_sessions`
+ *   (dataset estructurado listo para curación y entrenamiento).
  * @notes
  * - `AbortSignal.timeout(28_000)` en llamadas a Gemini, `maxDuration = 60`, `dynamic = 'force-dynamic'`.
  * - Tope estricto de payload de audio `<= 4.2 MB` para permanecer seguro bajo el límite `4.5 MB` de Vercel.
+ * - Fix 2026-12-11: desactivado el auto-disparo ciego `after(analyzeUnprocessedKoreSessions)` y
+ *   cambiado `cashierIntervention.active` a `false` tras detectar reglas ruidosas generadas de audio
+ *   ambiental crudo en vivo.
  */
 
-import { NextResponse, after } from 'next/server'
+import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { authenticateWindowsAgent } from '@/lib/remote-control-server'
 import { getGeminiKeyPoolWithRemote } from '@/lib/order-ready-tts'
-import { analyzeUnprocessedKoreSessions } from '@/lib/drive-thru-kore-learning'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -320,7 +328,8 @@ export async function POST(request: Request) {
       cashierPhrases,
       lines: [],
       cashierIntervention: {
-        active: true,
+        active: false,
+        shadowLiveObservation: true,
         trigger: 'shadow_live_observation',
         lane,
         cashierTurnsCount: cleanedTranscript.filter((t) => t.role === 'cashier').length,
@@ -349,6 +358,7 @@ export async function POST(request: Request) {
         p95_latency_ms: null,
         barge_in_count: 0,
         session_kind: sessionKind,
+        analyzed_at: now.toISOString(),
         created_by: null,
         created_by_name: `Escucha Real HME (Carril ${lane} · ${lane === 1 ? 'J7' : 'J16'})`,
       })
@@ -359,20 +369,6 @@ export async function POST(request: Request) {
       console.error('[shadow-ingest] DB insert error:', insErr)
       return NextResponse.json({ error: insErr?.message || 'DB_INSERT_FAILED' }, { status: 500 })
     }
-
-    // 4) Disparar Aprendizaje Continuo en segundo plano (sin bloquear respuesta HTTP)
-    after(async () => {
-      try {
-        await analyzeUnprocessedKoreSessions({
-          storeId,
-          limit: 4,
-          includePhoneCalls: false,
-          triggerSource: 'auto_analysis',
-        })
-      } catch (learnErr) {
-        console.warn('[shadow-ingest] after(analyzeUnprocessedKoreSessions) error:', learnErr)
-      }
-    })
 
     return NextResponse.json({
       ok: true,
