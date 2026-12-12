@@ -1,0 +1,381 @@
+/**
+ * @module api/drive-thru/kore/shadow-ingest
+ * @description Receptor seguro de grabaciones pasivas ("Modo Escucha Real HME") desde las Mini PCs
+ *   de Drive-Thru (`MeLE Quieter 4C`). Recibe clips WAV mono de 16 kHz por carril (`L = J7 Carril 1`,
+ *   `R = J16 Carril 2`), archiva el audio de entrenamiento en el bucket privado `order-ready-tts`
+ *   (`dt-training/...`), transcribe y diariza Cliente vs Cajera con Gemini 2.5 Flash, registra la
+ *   conversación real en `dt_kore_sim_sessions` y dispara `analyzeUnprocessedKoreSessions()` vía
+ *   `after()` para que Kore Drive-Thru aprenda en tiempo real del habla, modismos y respuestas reales.
+ * @businessRules
+ * - Autenticación exclusiva por token criptográfico de agente Windows (`authenticateWindowsAgent` —
+ *   `X-TEG-Agent-Token`), cero llaves Gemini/Supabase almacenadas en las Mini PCs de tienda.
+ * - Solo ingesta conversaciones con habla real (`is_meaningful_conversation === true`); descarta
+ *   automáticamente ruido de motor, viento o estática sin contaminar `dt_kore_sim_sessions`.
+ * - Los audios de entrenamiento se guardan únicamente en bucket privado (`public = false`) bajo
+ *   `dt-training/{storeCode}/{YYYY-MM-DD}/{clipName}`.
+ * - Idempotente por `clipName`: reintentos del uploader nunca duplican filas en `dt_kore_sim_sessions`.
+ * @dataFlow
+ *   Mini PC `dt-shadow-uploader` (audio/wav + X-TEG-Agent-Token) → `POST /api/drive-thru/kore/shadow-ingest`
+ *   → Supabase Storage (`order-ready-tts/dt-training/...`) + Gemini `2.5-flash` → `dt_kore_sim_sessions`
+ *   → `after(analyzeUnprocessedKoreSessions)` → `dt_kore_learning_items`.
+ * @notes
+ * - `AbortSignal.timeout(28_000)` en llamadas a Gemini, `maxDuration = 60`, `dynamic = 'force-dynamic'`.
+ * - Tope estricto de payload de audio `<= 4.2 MB` para permanecer seguro bajo el límite `4.5 MB` de Vercel.
+ */
+
+import { NextResponse, after } from 'next/server'
+import { supabaseAdmin } from '@/lib/supabase'
+import { authenticateWindowsAgent } from '@/lib/remote-control-server'
+import { getGeminiKeyPoolWithRemote } from '@/lib/order-ready-tts'
+import { analyzeUnprocessedKoreSessions } from '@/lib/drive-thru-kore-learning'
+
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
+
+const MAX_AUDIO_BYTES = 4_200_000
+const TRANSCRIBE_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const
+
+interface ShadowTranscriptResult {
+  is_meaningful_conversation?: boolean
+  lang?: 'es' | 'en'
+  session_kind?: 'customer_order' | 'driver_pickup'
+  outcome?: 'confirmed' | 'cancelled' | 'abandoned'
+  summary?: string
+  observed_items?: string[]
+  customer_slang?: string[]
+  cashier_phrases?: string[]
+  transcript?: Array<{ role?: string; text?: string }>
+}
+
+function getLaDateYmd(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date)
+    const y = parts.find((p) => p.type === 'year')?.value || '2026'
+    const m = parts.find((p) => p.type === 'month')?.value || '01'
+    const d = parts.find((p) => p.type === 'day')?.value || '01'
+    return `${y}-${m}-${d}`
+  } catch {
+    return date.toISOString().slice(0, 10)
+  }
+}
+
+function sanitizeClipName(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 96)
+  return cleaned || `clip_${Date.now()}.wav`
+}
+
+async function resolveStoreIdByCode(storeCode: string): Promise<number | null> {
+  const code = String(storeCode || '').trim().toUpperCase()
+  if (!code) return null
+  const { data } = await supabaseAdmin
+    .from('stores')
+    .select('id, name, code')
+    .eq('is_active', true)
+    .limit(30)
+  const rows = (data || []) as Array<{ id: number; name?: string | null; code?: string | null }>
+  const exact = rows.find((r) => String(r.code || '').trim().toUpperCase() === code)
+  if (exact) return Number(exact.id)
+  if (code === 'LACENTRAL') {
+    const central = rows.find((r) => /central/i.test(String(r.name || '')))
+    if (central) return Number(central.id)
+    return 6
+  }
+  const byName = rows.find((r) => String(r.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '').includes(code))
+  return byName ? Number(byName.id) : null
+}
+
+function extractJsonObject(raw: string): ShadowTranscriptResult | null {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return null
+  const fenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  try {
+    return JSON.parse(fenced) as ShadowTranscriptResult
+  } catch {
+    const s = fenced.indexOf('{')
+    const e = fenced.lastIndexOf('}')
+    if (s >= 0 && e > s) {
+      try {
+        return JSON.parse(fenced.slice(s, e + 1)) as ShadowTranscriptResult
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+}
+
+async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: string): Promise<{
+  parsed: ShadowTranscriptResult | null
+  modelUsed: string
+  error?: string
+}> {
+  const keys = await getGeminiKeyPoolWithRemote()
+  if (!keys.length) {
+    return { parsed: null, modelUsed: 'none', error: 'NO_GEMINI_KEY' }
+  }
+  const b64 = wavBytes.toString('base64')
+  const prompt = [
+    `Eres un auditor experto de audio de Drive-Thru de Tacos Gavilan (taquería mexicana en California, sucursal ${storeCode}, Carril ${lane}).`,
+    'Escucha con máxima atención este audio REAL grabado del intercomunicador HME del Drive-Thru.',
+    'Tu tarea es transcribir fielmente lo que dicen el CLIENTE y la CAJERA, en su idioma original exacto (español o inglés, sin traducir ni inventar palabras).',
+    'Reglas estrictas:',
+    '1. Si el audio contiene solo ruido de motor, viento, estática, música de carro o fragmentos incomprensibles sin una interacción real de Drive-Thru, marca is_meaningful_conversation = false y transcript = [].',
+    '2. Diariza cada turno como "customer" (cliente en el carro) o "cashier" (cajera/empleado en el headset HME).',
+    '3. Captura en observed_items los platillos/bebidas/modificadores que pidió el cliente (ej. "3 Tacos Asada", "1 Burrito Regular Pastor sin arroz", "1 Horchata Grande").',
+    '4. Captura en customer_slang modismos reales, formas coloquiales de pedir, pronunciaciones o combinaciones reales del cliente (ej. "de los doraditos", "con verdura aparte", "mitad y mitad").',
+    '5. Captura en cashier_phrases cómo agilizó o respondió la cajera (ej. preguntas cortas, cierres rápidos, respuestas sobre menú).',
+    '6. Marca session_kind = "driver_pickup" solo si es un repartidor de DoorDash/Uber Eats/Grubhub recogiendo pedido; si es cliente normal, usa "customer_order".',
+    'Devuelve EXCLUSIVAMENTE un JSON válido con esta forma exacta:',
+    '{"is_meaningful_conversation":boolean,"lang":"es"|"en","session_kind":"customer_order"|"driver_pickup","outcome":"confirmed"|"cancelled"|"abandoned","summary":"string breve en español","observed_items":["string"],"customer_slang":["string"],"cashier_phrases":["string"],"transcript":[{"role":"customer"|"cashier","text":"string"}]}',
+  ].join('\n')
+
+  let lastErr = 'UNKNOWN'
+  for (const model of TRANSCRIBE_MODELS) {
+    for (const key of keys.slice(0, 4)) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: prompt },
+                    { inlineData: { mimeType: 'audio/wav', data: b64 } },
+                  ],
+                },
+              ],
+              generationConfig: {
+                temperature: 0.1,
+                maxOutputTokens: 2048,
+                responseMimeType: 'application/json',
+              },
+            }),
+            signal: AbortSignal.timeout(28_000),
+          }
+        )
+        if (!res.ok) {
+          lastErr = `HTTP_${res.status}_${model}`
+          if (res.status === 429 || res.status >= 500) continue
+          break
+        }
+        const json = (await res.json()) as any
+        const text = json?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || ''
+        const parsed = extractJsonObject(text)
+        if (parsed) {
+          return { parsed, modelUsed: model }
+        }
+        lastErr = `INVALID_JSON_${model}`
+      } catch (e) {
+        lastErr = e instanceof Error ? e.message : String(e)
+      }
+    }
+  }
+  return { parsed: null, modelUsed: 'failed', error: lastErr }
+}
+
+export async function POST(request: Request) {
+  try {
+    const auth = await authenticateWindowsAgent(request)
+    if (!auth.authenticated || !auth.device) {
+      return auth.response || NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const storeCode = String(auth.device.store_code || 'LACENTRAL').toUpperCase()
+    const storeId = await resolveStoreIdByCode(storeCode)
+    if (!storeId) {
+      return NextResponse.json({ error: `Store not resolved for code ${storeCode}` }, { status: 400 })
+    }
+
+    const rawLane = request.headers.get('x-teg-lane') || '1'
+    const lane: 1 | 2 = rawLane.trim() === '2' ? 2 : 1
+    const clipName = sanitizeClipName(request.headers.get('x-teg-clip-name') || `lane${lane}_${Date.now()}.wav`)
+    const rawStartedAt = request.headers.get('x-teg-started-at') || ''
+    const rawDur = Number(request.headers.get('x-teg-duration-sec') || '0')
+    const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.min(300, Math.round(rawDur)) : 15
+
+    const arrayBuf = await request.arrayBuffer()
+    if (!arrayBuf || arrayBuf.byteLength < 4096) {
+      return NextResponse.json({ ok: true, skipped: true, reason: 'audio_too_short' })
+    }
+    if (arrayBuf.byteLength > MAX_AUDIO_BYTES) {
+      return NextResponse.json(
+        { error: `Audio excede el límite seguro (${MAX_AUDIO_BYTES} bytes)` },
+        { status: 413 }
+      )
+    }
+
+    const wavBytes = Buffer.from(arrayBuf)
+    const now = new Date()
+    const parsedStart = rawStartedAt ? new Date(rawStartedAt) : new Date(now.getTime() - durationSec * 1000)
+    const startedAt = Number.isFinite(parsedStart.getTime()) ? parsedStart : new Date(now.getTime() - durationSec * 1000)
+    const endedAt = new Date(Math.max(startedAt.getTime() + 1000, startedAt.getTime() + durationSec * 1000))
+    const dayYmd = getLaDateYmd(startedAt)
+
+    // 1) Idempotencia por clipName en las últimas 24h (evita duplicados por reintentos)
+    const { data: existing } = await supabaseAdmin
+      .from('dt_kore_sim_sessions')
+      .select('id')
+      .eq('store_id', storeId)
+      .contains('order_json', { clipName })
+      .limit(1)
+    if (existing && existing.length > 0) {
+      return NextResponse.json({ ok: true, duplicate: true, sessionId: existing[0].id })
+    }
+
+    // 2) Archivar copia privada del audio WAV solo para entrenamiento (bucket privado order-ready-tts)
+    const audioStoragePath = `dt-training/${storeCode}/${dayYmd}/${clipName}`
+    let audioUploaded = false
+    try {
+      const { error: upErr } = await supabaseAdmin.storage
+        .from('order-ready-tts')
+        .upload(audioStoragePath, wavBytes, {
+          contentType: 'audio/wav',
+          upsert: true,
+        })
+      audioUploaded = !upErr
+    } catch {
+      audioUploaded = false
+    }
+
+    // 3) Transcribir y diarizar audio real con Gemini 2.5 Flash
+    const tr = await transcribeShadowWav(wavBytes, lane, storeCode)
+    if (!tr.parsed) {
+      return NextResponse.json(
+        { ok: false, error: tr.error || 'TRANSCRIPTION_FAILED', audioUploaded, audioStoragePath },
+        { status: 502 }
+      )
+    }
+
+    const cleanedTranscript = (Array.isArray(tr.parsed.transcript) ? tr.parsed.transcript : [])
+      .map((t, idx) => ({
+        role: String(t?.role || '').toLowerCase() === 'cashier' ? 'cashier' : 'customer',
+        text: String(t?.text || '').trim().slice(0, 1800),
+        ts: new Date(startedAt.getTime() + idx * 2000).toISOString(),
+      }))
+      .filter((t) => t.text.length >= 2)
+
+    if (!tr.parsed.is_meaningful_conversation || cleanedTranscript.length === 0) {
+      return NextResponse.json({
+        ok: true,
+        skipped: true,
+        reason: 'no_meaningful_speech',
+        audioUploaded,
+        audioStoragePath,
+      })
+    }
+
+    const lang: 'es' | 'en' = tr.parsed.lang === 'en' ? 'en' : 'es'
+    const sessionKind: 'customer_order' | 'driver_pickup' =
+      tr.parsed.session_kind === 'driver_pickup' ? 'driver_pickup' : 'customer_order'
+    const outcome: 'confirmed' | 'cancelled' | 'abandoned' =
+      tr.parsed.outcome === 'cancelled' || tr.parsed.outcome === 'abandoned'
+        ? tr.parsed.outcome
+        : 'confirmed'
+    const observedItems = (Array.isArray(tr.parsed.observed_items) ? tr.parsed.observed_items : [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+      .slice(0, 40)
+    const customerSlang = (Array.isArray(tr.parsed.customer_slang) ? tr.parsed.customer_slang : [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+      .slice(0, 20)
+    const cashierPhrases = (Array.isArray(tr.parsed.cashier_phrases) ? tr.parsed.cashier_phrases : [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+      .slice(0, 20)
+
+    const orderJson = {
+      source: 'live_hme_shadow',
+      shadowMode: true,
+      lane,
+      hmeConnector: lane === 1 ? 'J7' : 'J16',
+      clipName,
+      audioStoragePath: audioUploaded ? audioStoragePath : null,
+      audioBytes: wavBytes.byteLength,
+      summary: String(tr.parsed.summary || '').trim().slice(0, 500),
+      observedItems,
+      customerSlang,
+      cashierPhrases,
+      lines: [],
+      cashierIntervention: {
+        active: true,
+        trigger: 'shadow_live_observation',
+        lane,
+        cashierTurnsCount: cleanedTranscript.filter((t) => t.role === 'cashier').length,
+      },
+    }
+
+    const { data: inserted, error: insErr } = await supabaseAdmin
+      .from('dt_kore_sim_sessions')
+      .insert({
+        store_id: storeId,
+        started_at: startedAt.toISOString(),
+        ended_at: endedAt.toISOString(),
+        duration_sec: durationSec,
+        lang,
+        transcript: cleanedTranscript,
+        order_json: orderJson,
+        subtotal_cents: 0,
+        tax_cents: 0,
+        total_cents: 0,
+        tax_rate_pct: null,
+        tax_is_estimate: true,
+        item_count: observedItems.length,
+        outcome,
+        model: `shadow-observer-${tr.modelUsed}`,
+        avg_latency_ms: null,
+        p95_latency_ms: null,
+        barge_in_count: 0,
+        session_kind: sessionKind,
+        created_by: null,
+        created_by_name: `Escucha Real HME (Carril ${lane} · ${lane === 1 ? 'J7' : 'J16'})`,
+      })
+      .select('id')
+      .single()
+
+    if (insErr || !inserted?.id) {
+      console.error('[shadow-ingest] DB insert error:', insErr)
+      return NextResponse.json({ error: insErr?.message || 'DB_INSERT_FAILED' }, { status: 500 })
+    }
+
+    // 4) Disparar Aprendizaje Continuo en segundo plano (sin bloquear respuesta HTTP)
+    after(async () => {
+      try {
+        await analyzeUnprocessedKoreSessions({
+          storeId,
+          limit: 4,
+          includePhoneCalls: false,
+          triggerSource: 'auto_analysis',
+        })
+      } catch (learnErr) {
+        console.warn('[shadow-ingest] after(analyzeUnprocessedKoreSessions) error:', learnErr)
+      }
+    })
+
+    return NextResponse.json({
+      ok: true,
+      sessionId: inserted.id,
+      lane,
+      lang,
+      turns: cleanedTranscript.length,
+      observedItemsCount: observedItems.length,
+      audioUploaded,
+      audioStoragePath: audioUploaded ? audioStoragePath : null,
+    })
+  } catch (e) {
+    console.error('[shadow-ingest] Unhandled error:', e)
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : 'INTERNAL_ERROR' },
+      { status: 500 }
+    )
+  }
+}

@@ -2541,6 +2541,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const [audioInputDevices, setAudioInputDevices] = useState<{ deviceId: string; label: string }[]>([])
     const [serialConnected, setSerialConnected] = useState(false)
     const [serialSupported, setSerialSupported] = useState(false)
+    const [vehiclePresentAtJ1, setVehiclePresentAtJ1] = useState<boolean | null>(null)
+    const prevVehiclePresentRef = useRef<boolean | null>(null)
     const [laneAudioChannel, setLaneAudioChannel] = useState<KoreLaneAudioChannel>(() => {
         if (typeof window === 'undefined') return 'both'
         try {
@@ -5892,6 +5894,23 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     onHeadsetTalkSignalRef.current = (active: boolean) => {
         handlePhysicalCashierVoiceChange(active, 'headset_signal')
     }
+    const onVehiclePresenceSignalRef = useRef<(present: boolean) => void>(() => undefined)
+    onVehiclePresenceSignalRef.current = (present: boolean) => {
+        if (!mountedRef.current) return
+        const prev = prevVehiclePresentRef.current
+        prevVehiclePresentRef.current = present
+        setVehiclePresentAtJ1(present)
+        // Solo dispara arranque automático ante llegada real (transición false -> true), evitando bucles si el relé inicia cerrado.
+        if (prev === false && present === true) {
+            if (phase === 'idle' || phase === 'ended') {
+                void startSession()
+            }
+        } else if (prev === true && present === false) {
+            if (phase === 'live') {
+                void finishSession()
+            }
+        }
+    }
 
     useEffect(() => {
         setSerialSupported(isKoreWebSerialSupported())
@@ -5901,9 +5920,16 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             onHeadsetTalkChange: active => {
                 onHeadsetTalkSignalRef.current(active)
             },
+            onVehiclePresenceChange: present => {
+                onVehiclePresenceSignalRef.current(present)
+            },
             onSerialStatusChange: (connected, errMsg) => {
                 if (!mountedRef.current) return
                 setSerialConnected(connected)
+                if (!connected) {
+                    setVehiclePresentAtJ1(null)
+                    prevVehiclePresentRef.current = null
+                }
                 if (!connected && errMsg) {
                     setNotice(tRef.current('drive_thru.kore_cashier_cfg_serial_error', { message: errMsg }))
                 }
@@ -6473,6 +6499,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                             }`}>
                                 {serialConnected ? t('drive_thru.kore_cashier_cfg_serial_connected') : t('drive_thru.kore_cashier_cfg_badge_ready')}
                             </span>
+                            {serialConnected && vehiclePresentAtJ1 !== null && (
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                                    vehiclePresentAtJ1
+                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'
+                                        : 'bg-slate-200/80 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                                }`}>
+                                    {vehiclePresentAtJ1 ? t('drive_thru.kore_vehicle_present_j1') : t('drive_thru.kore_vehicle_waiting_j1')}
+                                </span>
+                            )}
                         </span>
                         {showCashierConfig ? <ChevronUp size={15} className="text-slate-400 shrink-0" /> : <ChevronDown size={15} className="text-slate-400 shrink-0" />}
                     </button>

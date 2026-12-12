@@ -2730,13 +2730,22 @@ export function formatKoreSpokenUsdEs(cents: number): string {
 }
 
 /**
+ * Política activa del dueño (2026-12-11): en Drive-Thru ser ágil, no retener al cliente en el poste
+ * y NO leer el total en dólares por mientras (el cobro/total se da en ventanilla). Cambiar a `true`
+ * únicamente cuando se habilite el dictado de total en poste.
+ */
+export const KORE_SPEAK_TOTAL_AT_SPEAKER_POST = false
+
+/**
  * Construye el resumen hablado completo de la orden con el 100% de los modificadores y condimentos solicitados.
  */
 export function formatKoreSpokenOrderReadback(
   state: KoreOrderState,
-  opts?: { lang?: 'es' | 'en'; taxRatePct?: number | null }
+  opts?: { lang?: 'es' | 'en'; taxRatePct?: number | null; includeTotal?: boolean }
 ): { lineReadbacks: string[]; itemsReadback: string; fullConfirmScript: string } {
   const lang: 'es' | 'en' = opts?.lang === 'en' ? 'en' : 'es'
+  const includeTotal =
+    typeof opts?.includeTotal === 'boolean' ? opts.includeTotal : KORE_SPEAK_TOTAL_AT_SPEAKER_POST
   const lineReadbacks = (state.lines || []).map((l) => formatKoreSpokenLineReadback(l, lang))
   const itemsReadback =
     lineReadbacks.length === 0
@@ -2754,9 +2763,13 @@ export function formatKoreSpokenOrderReadback(
   const fullConfirmScript =
     lineReadbacks.length === 0
       ? ''
-      : lang === 'en'
-        ? `Your order is: ${itemsReadback}. Your total is ${amountLabelEn}. Does everything look right?`
-        : `Su orden es: ${itemsReadback}. Su total es ${amountLabelEs}. ¿Está correcta su orden?`
+      : includeTotal
+        ? lang === 'en'
+          ? `Your order is: ${itemsReadback}. Your total is ${amountLabelEn}. Does everything look right?`
+          : `Su orden es: ${itemsReadback}. Su total es ${amountLabelEs}. ¿Está correcta su orden?`
+        : lang === 'en'
+          ? `Got it: ${itemsReadback}. Would that be everything?`
+          : `Perfecto, tengo: ${itemsReadback}. ¿Sería todo?`
   return { lineReadbacks, itemsReadback, fullConfirmScript }
 }
 
@@ -5814,22 +5827,36 @@ function toolConfirm(state: KoreOrderState, opts?: KoreToolOptions): KoreToolOut
   const readbackEs = formatKoreSpokenOrderReadback(next, { lang: 'es', taxRatePct: opts?.taxRatePct })
   const readbackEn = formatKoreSpokenOrderReadback(next, { lang: 'en', taxRatePct: opts?.taxRatePct })
   const activeReadback = isEn ? readbackEn : readbackEs
+  const speakTotal = KORE_SPEAK_TOTAL_AT_SPEAKER_POST
   return ok(
     next,
     'confirmed',
     thirdLang
-      ? `Order confirmed (SIMULATION). Translate spoken_readback_script ONCE cleanly in natural ${thirdLang.nameEn} (NEVER repeat the order or total twice); once confirmed, call end_session.`
+      ? speakTotal
+        ? `Order confirmed (SIMULATION). Translate spoken_readback_script ONCE cleanly in natural ${thirdLang.nameEn} (NEVER repeat the order or total twice); once confirmed, call end_session.`
+        : `Order confirmed (AGILE MODE). Keep it brisk in natural ${thirdLang.nameEn}: read spoken_readback_script ONCE (do NOT read any dollar total — window handles payment) and as soon as they confirm that's all, call end_session.`
       : isEn
-        ? 'Order confirmed (SIMULATION). Read spoken_readback_script ONCE cleanly in 100% English ONLY (NEVER add a second summary or repeat the total twice in the same turn). Wait for confirmation before calling end_session.'
-        : 'Orden confirmada (SIMULACIÓN). Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (PROHIBIDO repetir la orden o el total dos veces en el mismo turno ni anteponer otro resumen). Espera confirmación antes de llamar end_session.',
+        ? speakTotal
+          ? 'Order confirmed (SIMULATION). Read spoken_readback_script ONCE cleanly in 100% English ONLY (NEVER add a second summary or repeat the total twice in the same turn). Wait for confirmation before calling end_session.'
+          : 'Order confirmed (AGILE MODE). Stay brisk in 100% English ONLY: read spoken_readback_script ONCE cleanly (do NOT mention or read any dollar total — payment happens at the window). Once they confirm that is all, call end_session.'
+        : speakTotal
+          ? 'Orden confirmada (SIMULACIÓN). Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (PROHIBIDO repetir la orden o el total dos veces en el mismo turno ni anteponer otro resumen). Espera confirmación antes de llamar end_session.'
+          : 'Orden confirmada (MODO ÁGIL). Sé breve en 100% ESPAÑOL: lee spoken_readback_script UNA SOLA VEZ (NO digas ni leas el total en dólares por ahora — se cobra en ventanilla). En cuanto confirme que es todo, llama end_session y pásalo a ventanilla.',
     opts,
     {
       spoken_readback_script: activeReadback.fullConfirmScript,
+      omit_spoken_total: !speakTotal,
       instruction: thirdLang
-        ? `Speak ONCE in 100% natural ${thirdLang.nameEn}, including every item, modifier/condiment, and exact USD total from spoken_readback_script, then ask if everything looks right.`
+        ? speakTotal
+          ? `Speak ONCE in 100% natural ${thirdLang.nameEn}, including every item, modifier/condiment, and exact USD total from spoken_readback_script, then ask if everything looks right.`
+          : `Speak ONCE briskly in 100% natural ${thirdLang.nameEn} using spoken_readback_script (items + modifiers ONLY, NO dollar total), and ask briefly if that is everything.`
         : isEn
-          ? 'Speak spoken_readback_script ONCE verbatim in 100% English ONLY (do NOT summarize twice).'
-          : 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (NO repitas el pedido ni el total dos veces; incluye todos los modificadores).',
+          ? speakTotal
+            ? 'Speak spoken_readback_script ONCE verbatim in 100% English ONLY (do NOT summarize twice).'
+            : 'Speak spoken_readback_script ONCE briskly in 100% English ONLY (NO dollar total, do NOT hold up the car).'
+          : speakTotal
+            ? 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (NO repitas el pedido ni el total dos veces; incluye todos los modificadores).'
+            : 'Lee spoken_readback_script UNA SOLA VEZ de forma ágil en 100% ESPAÑOL (SIN decir el total en dólares, sin retener al cliente).',
       ...(warnings.length ? { warnings } : {})
     }
   )
@@ -5968,7 +5995,12 @@ function toolEndSession(state: KoreOrderState, args: Record<string, any>, opts?:
       state.confirmedAtVersion !== null &&
       state.confirmedAtVersion !== state.version
     if (state.status !== 'confirmed' || versionMismatch) {
-      if (opts?.allowImplicitConfirmOnEndSession === true && opts?.confirmedInCurrentTurn !== true) {
+      // Modo Ágil Drive-Thru (regla del dueño: no retener al cliente ni exigir leer el total en dólares):
+      // si no se exige dictar total en poste O ya se autorizó cierre implícito, confirmar y despedir de inmediato.
+      const allowFastClose =
+        !KORE_SPEAK_TOTAL_AT_SPEAKER_POST ||
+        (opts?.allowImplicitConfirmOnEndSession === true && opts?.confirmedInCurrentTurn !== true)
+      if (allowFastClose) {
         const autoConfirmedState: KoreOrderState = {
           ...state,
           status: 'confirmed',
@@ -5982,15 +6014,16 @@ function toolEndSession(state: KoreOrderState, args: Record<string, any>, opts?:
             action: 'end_session',
             should_end_session: true,
             implicitly_confirmed: true,
+            omit_spoken_total: !KORE_SPEAK_TOTAL_AT_SPEAKER_POST,
             ...orderSummary(autoConfirmedState, opts),
             ...computeKoreTotals(autoConfirmedState, opts?.taxRatePct ?? null),
             status: autoConfirmedState.status,
             reason,
             instruction: thirdLang
-              ? `Give ONE brief warm send-off 100% in natural ${thirdLang.nameEn} asking the customer to pull forward to the window, with NO question; the lane session will close automatically right after your audio finishes.`
+              ? `Give ONE brief warm send-off 100% in natural ${thirdLang.nameEn} asking the customer to pull forward to the window (NO dollar total, NO question); the lane session will close automatically right after your audio finishes.`
               : isEn
-                ? 'Give ONE brief warm send-off in English ONLY (e.g. "Awesome, thank you! Please pull forward to the window.") with NO question; the lane session will close automatically right after your audio finishes.'
-                : 'Da UNA despedida breve y cálida 100% en ESPAÑOL (ej. "¡Perfecto, muchas gracias! Pase a la ventanilla por favor.") SIN ninguna pregunta; la sesión se cerrará automáticamente al terminar tu voz.'
+                ? 'Give ONE brief warm send-off in English ONLY (e.g. "Awesome, thank you! Please pull forward to the window.") with NO dollar total and NO question; the lane session will close automatically right after your audio finishes.'
+                : 'Da UNA despedida breve, alegre y ágil 100% en ESPAÑOL (ej. "¡Perfecto, muchas gracias! Pase a la ventanilla por favor.") SIN decir total y SIN hacer preguntas; la sesión se cerrará automáticamente al terminar tu voz.'
           }
         }
       }
@@ -6006,7 +6039,7 @@ function toolEndSession(state: KoreOrderState, args: Record<string, any>, opts?:
         { should_end_session: false, ...computeKoreTotals(state, opts?.taxRatePct ?? null) }
       )
     }
-    if (opts?.confirmedInCurrentTurn === true) {
+    if (KORE_SPEAK_TOTAL_AT_SPEAKER_POST && opts?.confirmedInCurrentTurn === true) {
       return fail(
         state,
         'must_wait_customer_total_ack',
