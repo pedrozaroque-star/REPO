@@ -78,7 +78,29 @@ const SELECT_COLUMNS =
   'id, store_id, started_at, ended_at, duration_sec, lang, transcript, order_json, subtotal_cents, tax_cents, total_cents, tax_rate_pct, tax_is_estimate, item_count, outcome, model, avg_latency_ms, p95_latency_ms, barge_in_count, session_kind, analyzed_at, created_by, created_by_name, created_at'
 
 function jsonError(error: string, status: number, details?: string[]) {
+  if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
+    console.warn(`[Kore DT sessions] HTTP ${status}:`, error, details?.length ? details.join(' | ') : '')
+  }
   return NextResponse.json(details?.length ? { error, details } : { error }, { status, headers: NO_STORE_HEADERS })
+}
+
+function normalizeKoreLane(raw: unknown): 1 | 2 | null {
+  if (raw === 1 || raw === '1') return 1
+  if (raw === 2 || raw === '2') return 2
+  if (typeof raw === 'string') {
+    const norm = raw.trim().toLowerCase()
+    if (norm === 'left' || norm === 'l' || norm === 'lane1' || norm === 'lane_1' || norm === 'j7') return 1
+    if (norm === 'right' || norm === 'r' || norm === 'lane2' || norm === 'lane_2' || norm === 'j16') return 2
+  }
+  return null
+}
+
+function sanitizeKoreModelName(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const clean = raw.trim().replace(/^models\//i, '')
+    if (/^gemini-[a-z0-9._-]{2,48}$/i.test(clean)) return clean
+  }
+  return KORE_LIVE_MODEL
 }
 
 async function authorize(request: NextRequest, targetStoreId?: number | null): Promise<{ user?: PhoneAuthorizedUser; response?: NextResponse }> {
@@ -110,13 +132,13 @@ function parseIso(raw: unknown): Date | null {
 function sanitizeTranscript(raw: unknown): { turns: any[] | null; error?: string } {
   if (raw === undefined || raw === null) return { turns: [] }
   if (!Array.isArray(raw)) return { turns: null, error: 'transcript debe ser un arreglo.' }
-  if (raw.length > MAX_TRANSCRIPT_TURNS) return { turns: null, error: `transcript excede ${MAX_TRANSCRIPT_TURNS} turnos.` }
+  // Si excede MAX_TRANSCRIPT_TURNS, conservar los últimos 400 turnos en vez de descartar la sesión entera
+  const slice = raw.length > MAX_TRANSCRIPT_TURNS ? raw.slice(-MAX_TRANSCRIPT_TURNS) : raw
   const turns: any[] = []
-  for (const t of raw) {
-    if (!t || typeof t !== 'object') return { turns: null, error: 'Cada turno de transcript debe ser un objeto.' }
-    const rawRole = String((t as any).role ?? '')
-    const role = TRANSCRIPT_ROLE_MAP[rawRole]
-    if (!role) return { turns: null, error: `Rol de transcript inválido: "${rawRole.slice(0, 20)}".` }
+  for (const t of slice) {
+    if (!t || typeof t !== 'object') continue
+    const rawRole = String((t as any).role ?? '').trim().toLowerCase()
+    const role = TRANSCRIPT_ROLE_MAP[rawRole] || 'system'
     const text = String((t as any).text ?? '').replace(/\u0000/g, '').trim().slice(0, MAX_TURN_CHARS)
     if (!text) continue
     const at = parseIso((t as any).at ?? (t as any).timestamp)
@@ -156,6 +178,7 @@ function mapRow(r: any) {
     createdBy: r.created_by === null ? null : Number(r.created_by),
     createdByName: r.created_by_name || null,
     createdAt: r.created_at,
+    lane: normalizeKoreLane(r.order_json?.lane),
     cashierIntervention: sanitizeKoreCashierIntervention(r.order_json?.cashierIntervention) || null,
     order: r.order_json || null,
     transcript: Array.isArray(r.transcript) ? r.transcript : []
@@ -178,18 +201,22 @@ export async function POST(request: NextRequest) {
     if (!canAccessStore(user, storeId)) return jsonError('Acceso denegado: no tienes autorización sobre esa sucursal.', 403)
 
     const rawStartedAt = parseIso(b.startedAt ?? b.started_at)
-    const rawEndedAt = parseIso(b.endedAt ?? b.ended_at)
-    if (!rawStartedAt || !rawEndedAt) return jsonError('startedAt y endedAt deben ser fechas ISO válidas.', 400)
+    const rawEndedAtInput = parseIso(b.endedAt ?? b.ended_at)
+    if (!rawStartedAt || !rawEndedAtInput) return jsonError('startedAt y endedAt deben ser fechas ISO válidas.', 400)
     const nowMs = Date.now()
-    if (rawEndedAt.getTime() < rawStartedAt.getTime()) return jsonError('endedAt no puede ser anterior a startedAt.', 400)
+    // Tolerar retroceso leve de reloj local/NTP (<= 60 s) fijando endedAt = startedAt en vez de descartar la sesión
+    const negDiffMs = rawStartedAt.getTime() - rawEndedAtInput.getTime()
+    if (negDiffMs > 60_000) return jsonError('endedAt no puede ser anterior a startedAt.', 400)
+    const rawEndedAt = negDiffMs > 0 ? rawStartedAt : rawEndedAtInput
     if (rawEndedAt.getTime() > nowMs + 24 * 60 * 60 * 1000) return jsonError('endedAt no puede estar en el futuro.', 400)
     // Tolerar desfase leve de reloj local en tablet/PC acotando al reloj del servidor en lugar de descartar la sesión
-    const rawDurationMs = rawEndedAt.getTime() - rawStartedAt.getTime()
+    const rawDurationMs = Math.max(0, rawEndedAt.getTime() - rawStartedAt.getTime())
     if (rawDurationMs > MAX_SESSION_MS) return jsonError('La simulación excede 2 horas.', 400)
     const endedAt = rawEndedAt.getTime() > nowMs + CLOCK_SKEW_MS ? new Date(nowMs) : rawEndedAt
     const startedAt = endedAt.getTime() < rawStartedAt.getTime() ? new Date(endedAt.getTime() - rawDurationMs) : rawStartedAt
-    const lang = b.lang === undefined || b.lang === null ? 'es' : b.lang
-    if (lang !== 'es' && lang !== 'en') return jsonError("lang inválido (usa 'es' o 'en').", 400)
+    const rawLangStr = b.lang === undefined || b.lang === null ? 'es' : String(b.lang).trim().toLowerCase()
+    const lang = rawLangStr === 'en' || rawLangStr.startsWith('en-') ? 'en' : rawLangStr === 'es' || rawLangStr.startsWith('es-') ? 'es' : null
+    if (!lang) return jsonError("lang inválido (usa 'es' o 'en').", 400)
     const outcome = String(b.outcome ?? '')
     if (!OUTCOMES.has(outcome)) return jsonError('outcome inválido (confirmed | cancelled | abandoned).', 400)
     const tr = sanitizeTranscript(b.transcript)
@@ -200,31 +227,48 @@ export async function POST(request: NextRequest) {
     if (!store.hasDriveThru) return jsonError('Esta sucursal no tiene Drive-Thru.', 422)
 
     const [menu, tax] = await Promise.all([loadKoreMenu(store.id), getKoreStoreTaxRate(store)])
-    const rebuilt = rebuildKoreOrderFromMenu(b.order ?? b.order_json, menu)
-    if (!rebuilt.state) return jsonError('La orden no coincide con el menú vigente de la sucursal.', 400, rebuilt.errors.slice(0, 10))
+    const rawOrderInput = b.order ?? b.order_json
+    const rebuiltStrict = rebuildKoreOrderFromMenu(rawOrderInput, menu, { repriceStaleMenu: true })
+    let rebuiltState = rebuiltStrict.state
+    if (!rebuiltState) {
+      if (outcome !== 'confirmed') {
+        console.warn('[Kore DT sessions] Fallback orden vacía en sesión no confirmada:', rebuiltStrict.errors.slice(0, 5))
+        rebuiltState = {
+          lines: [],
+          status: outcome === 'cancelled' ? 'cancelled' : 'building',
+          sessionKind: 'customer_order',
+          driverPickup: null,
+          nextLineNumber: 1,
+          version: 0
+        }
+      } else {
+        return jsonError('La orden no coincide con el menú vigente de la sucursal.', 400, rebuiltStrict.errors.slice(0, 10))
+      }
+    }
     const rawSessionKind = b.sessionKind ?? b.session_kind
     if (rawSessionKind !== undefined && rawSessionKind !== null && rawSessionKind !== 'customer_order' && rawSessionKind !== 'driver_pickup') {
       return jsonError("sessionKind inválido (usa 'customer_order' o 'driver_pickup').", 400)
     }
-    const isDriverPickup = rebuilt.state.sessionKind === 'driver_pickup'
+    const isDriverPickup = rebuiltState.sessionKind === 'driver_pickup'
     const hasConfirmedContent = isDriverPickup
-      ? (rebuilt.state.driverPickup?.orders.length || 0) > 0
-      : rebuilt.state.lines.length > 0
-    if (outcome === 'confirmed' && (rebuilt.state.status !== 'confirmed' || !hasConfirmedContent)) {
+      ? (rebuiltState.driverPickup?.orders.length || 0) > 0
+      : rebuiltState.lines.length > 0
+    if (outcome === 'confirmed' && (rebuiltState.status !== 'confirmed' || !hasConfirmedContent)) {
       return jsonError(
         "outcome 'confirmed' requiere status 'confirmed' con al menos una línea de menú o una recolección de repartidor registrada.",
         400
       )
     }
-    if (outcome === 'cancelled' && rebuilt.state.status === 'confirmed') {
+    if (outcome === 'cancelled' && rebuiltState.status === 'confirmed') {
       return jsonError("outcome 'cancelled' contradice una orden ya 'confirmed'.", 400)
     }
     const baseFinalState =
-      outcome === 'cancelled' && rebuilt.state.status === 'building'
-        ? { ...rebuilt.state, status: 'cancelled' as const }
-        : rebuilt.state
+      outcome === 'cancelled' && rebuiltState.status === 'building'
+        ? { ...rebuiltState, status: 'cancelled' as const }
+        : rebuiltState
 
     const rawOrderObj = b.order && typeof b.order === 'object' ? b.order : b.order_json && typeof b.order_json === 'object' ? b.order_json : null
+    const lane = normalizeKoreLane(b.lane ?? rawOrderObj?.lane ?? baseFinalState.lane)
     const rawCashierMeta =
       b.cashierIntervention ??
       b.cashier_intervention ??
@@ -255,17 +299,23 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const finalState = cashierMeta ? { ...baseFinalState, cashierIntervention: cashierMeta } : baseFinalState
+    const finalState = {
+      ...baseFinalState,
+      ...(cashierMeta ? { cashierIntervention: cashierMeta } : {}),
+      ...(lane !== null ? { lane } : {})
+    }
     const totals = computeKoreTotals(finalState, tax.taxRatePct)
     const avgLatencyMs = parseOptionalMetric(b.avgLatencyMs ?? b.avg_latency_ms, 120000)
     const p95LatencyMs = parseOptionalMetric(b.p95LatencyMs ?? b.p95_latency_ms, 120000)
     const bargeInCount = parseOptionalMetric(b.bargeInCount ?? b.barge_in_count, 1000) ?? 0
+    const createdByNum = Number(user.id)
+    const createdBy = Number.isInteger(createdByNum) && createdByNum > 0 ? createdByNum : null
 
     const insertPayload = {
       store_id: store.id,
       started_at: startedAt.toISOString(),
       ended_at: endedAt.toISOString(),
-      duration_sec: Math.round((endedAt.getTime() - startedAt.getTime()) / 1000),
+      duration_sec: Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000)),
       lang,
       transcript: tr.turns,
       order_json: finalState,
@@ -276,13 +326,13 @@ export async function POST(request: NextRequest) {
       tax_is_estimate: tax.taxIsEstimate,
       item_count: isDriverPickup ? finalState.driverPickup?.orders.length || 0 : totals.itemCount,
       outcome,
-      model: KORE_LIVE_MODEL,
+      model: sanitizeKoreModelName(b.model),
       avg_latency_ms: avgLatencyMs,
       p95_latency_ms: p95LatencyMs,
       barge_in_count: bargeInCount,
       session_kind: isDriverPickup ? 'driver_pickup' : 'customer_order',
-      created_by: Number.isFinite(Number(user.id)) ? Number(user.id) : null,
-      created_by_name: user.name.slice(0, 120)
+      created_by: createdBy,
+      created_by_name: String(user.name || '').slice(0, 120)
     }
     const { data, error } = await supabaseAdmin.from('dt_kore_sim_sessions').insert(insertPayload).select(SELECT_COLUMNS).single()
     if (error || !data) {

@@ -9,15 +9,21 @@
  *
  * @businessRules
  * - Entrada hacia Gemini Live: PCM 16-bit signed, mono, 16 000 Hz, little-endian
- *   (`audio/pcm;rate=16000`), en bloques de 512 muestras (= 32 ms) para baja latencia, con
- *   Noise Gate adaptativo de campo cercano con histéresis Schmitt-Trigger (piso base 0.008 en silencio,
- *   pre-roll circular de 5 bloques = 160 ms, hangover de 896 ms = 28 bloques, umbral de sostenimiento
- *   `sustainThresholdRms` con tope `0.0115`, decaimiento desatascado en cerrado tras 16 bloques, rastreador
- *   de piso de TV/radio `ambientFloorRms * 1.85` con techo `0.040` sin AGC y auto-corte a ~3.68 s `maxContinuousOpenChunks = 115`)
- *   para silenciar monólogos continuos de TV/YouTube sin recortar órdenes cortas ("Un flan") ni pausas naturales del cliente.
+ *   (`audio/pcm;rate=16000`), en bloques de 512 muestras (= 32 ms) para baja latencia, con filtro
+ *   bloqueador de DC independiente por canal (`R = 0.995`, corte ~12.7 Hz) para interfaces USB sin DSP
+ *   y Noise Gate adaptativo de campo cercano con confirmación de ataque (`2` bloques = 64 ms para impedir
+ *   que clics/hiss aislados abran turnos fantasma en Gemini Live), pre-roll circular de `6` bloques (= 192 ms),
+ *   histéresis Schmitt-Trigger (piso base 0.008 en silencio, hangover reducido a `512 ms` = 16 bloques para
+ *   bajar latencia fin de turno, umbral de sostenimiento `sustainThresholdRms` con tope `0.0115`, seguimiento
+ *   estacionario de hiss en cerrado + decaimiento tras 16 bloques, rastreador de piso de TV/radio
+ *   `ambientFloorRms * 1.85` con techo `0.040` sin AGC y watchdog `maxContinuousOpenChunks = 115` que nunca
+ *   corta voz cercana `>= 0.047` aunque hable >3.68 s seguidos).
  * - Salida de Gemini Live: PCM 16-bit signed, mono, little-endian a 24 000 Hz (se respeta el
- *   `rate=` del mimeType si el servidor manda otro valor), con jitter buffer adaptativo anti-cortes
- *   (`95 ms` inicial / `135 ms` tras underrun Wi-Fi, `20 ms` en clips completos en RAM) y cola acústica `240 ms`.
+ *   `rate=` del mimeType si el servidor manda otro valor), con velocidad configurable sin micro-pausas
+ *   (`KORE_DEFAULT_PLAYBACK_RATE = 1.06`, rango `[0.95, 1.18]` escalando `playHead` y ventanas `outputRms` vía
+ *   `computeScaledPlaybackDurationSec`), jitter buffer adaptativo anti-cortes
+ *   (`75 ms` inicial / `135 ms` tras underrun Wi-Fi, `20 ms` en clips completos en RAM) y cola acústica
+ *   `360 ms` + compensación automática de latencia de hardware (`ctx.baseLatency + ctx.outputLatency`).
  * - Separación Estéreo Dual-Lane (`L = HME J7` / `R = HME J16` sobre una sola `Behringer UFO202-BK`):
  *   * Captura (`KorePcm16Capture` / `extractLaneSample`): `channelMode: 'left'` extrae únicamente `input[0]` y
  *     `channelMode: 'right'` extrae únicamente `input[1]` (si el SO degrada la interfaz a 1 canal mono, `'right'`
@@ -34,10 +40,12 @@
  * - Cierre automático sin corte: `KorePlaybackQueue.remainingMs` expone los milisegundos restantes
  *   agendados en `AudioContext` para no cortar jamás la despedida de Kore al cerrar la sesión del auto.
  * - Auto-detección de Cajera en Headset (`A1` — Fase 15):
- *   1. `KoreCashierVadTracker` / `KoreCashierChannelMonitor`: detecta voz sostenida (`RMS >= 0.022` por
- *      `>= 100 ms`, con `600 ms` de hangover) en un micrófono secundario (`cashierDeviceId`) o en el Canal 2
- *      (`Right`, `inputs[0][1]`) de una interfaz USB estéreo (`Behringer UCA202`), mezclando el PCM16 a 16 kHz
- *      sin duplicar muestras cuando es el mismo dispositivo.
+ *   1. `KoreCashierVadTracker` / `KoreCashierChannelMonitor`: detecta voz sostenida (`RMS >= 0.028` por
+ *      `>= 128 ms`, con `600 ms` de hangover, `autoGainControl: false`) en un micrófono secundario (`cashierDeviceId`,
+ *      descartando silenciosamente duplicados incluso cuando `'default'` resuelve al mismo mic primario) o en el
+ *      Canal 2 (`Right`, `inputs[0][1]`) con `channelCountMode: 'max'` + `channelInterpretation: 'discrete'`
+ *      (bloqueando falsos takeovers si Windows degradó la interfaz a 1 canal mono, y emitiendo PCM16 del canal
+ *      derecho cuando se adjunta `stereoStream` para transcribir `role: 'cashier'`).
  *   2. `KoreHeadsetSignalMonitor`: lee en tienda física el puerto `J1` de la estación base `HME EOS|HD` vía
  *      Web Serial API (`navigator.serial` -> `getSignals().clearToSend` para `J1,2 /A1 Talk` en `<15 ms`, y
  *      `dataSetReady` con debounce para `J1,3–4 Relay 1` detección de vehículo) más respaldo USB HID (`F9`
@@ -45,7 +53,7 @@
  *
  * @dataFlow
  * - getUserMedia → MediaStreamSource → AudioWorkletNode('kore-pcm16-capture') → port.postMessage
- *   ({ pcm: ArrayBuffer LE, rms, leftRms, rightRms, inputChannels }) → componente → base64 → WebSocket `realtimeInput.audio`.
+ *   ({ pcm: ArrayBuffer LE, rms, leftRms, rightRms, inputChannels, isStereoInput }) → componente → base64 → WebSocket `realtimeInput.audio`.
  * - Mic secundario de cajera → `KoreCashierChannelMonitor` → `mixPcm16Buffers` (cuando mic primario transmite)
  *   o `onCashierPcmChunk` directo (cuando mic primario está en pausa) → transcripción continua en Gemini Live.
  * - WebSocket `serverContent.modelTurn.parts[].inlineData` (base64) → `decodePcm16ToFloat32`
@@ -62,8 +70,15 @@
  * - Little-endian garantizado con `DataView.setInt16(..., true)` / `getInt16(..., true)`.
  * - Dual-Lane Stereo Split (`L=J7 / R=J16`): al instanciar `AudioWorkletNode` en modo carril separado se recomienda
  *   `channelCountMode: 'max'` y `channelInterpretation: 'discrete'` para evitar que Web Audio duplique una entrada
- *   mono de Windows sobre ambos canales (`L → L+R`) y para que `inputChannels` refleje fielmente el conteo real (`1` vs `2`).
- *   También soporta cambio en caliente vía `workletNode.port.postMessage({ channelMode })`.
+ *   mono de Windows sobre ambos canales (`L → L+R`) y para que `inputChannels` / `isStereoInput` reflejen fielmente
+ *   el conteo real (`1` vs `2`). Soporta cambio en caliente vía `workletNode.port.postMessage({ channelMode })`
+ *   reseteando acumuladores y filtro DC para evitar fuga residual entre carriles.
+ * - Auditoría forense 61 pruebas (`2026-12-11`): se añadió filtro DC independiente por canal (`R = 0.995`),
+ *   confirmación de ataque `2` bloques (`64 ms`) en `KoreNoiseGate` (bloquea clics/hiss aislados que generaban
+ *   alucinaciones ASR tardías), línea base far-field acotada en `hasCrestPeak` (elimina cortes `forcedTvCut`
+ *   a mitad de órdenes largas `>3.68 s`), hangover reducido a `512 ms` + jitter inicial `75 ms` (baja latencia),
+ *   cola acústica `360 ms` + `baseLatency + outputLatency`, y blindaje `duplicateDevice` / `stereo_right` en
+ *   `KoreCashierChannelMonitor`.
  */
 
 /** Nombre registrado del procesador AudioWorklet. */
@@ -75,11 +90,20 @@ export const KORE_INPUT_SAMPLE_RATE = 16000
 /** Tasa por defecto de la salida de audio de Gemini Live API. */
 export const KORE_OUTPUT_SAMPLE_RATE = 24000
 
+/** Velocidad de reproducción por defecto (1.06×) para voz más ágil estilo Drive-Thru sin micro-pausas. */
+export const KORE_DEFAULT_PLAYBACK_RATE = 1.06
+
+/** Velocidad mínima permitida para la reproducción de audio de Kore. */
+export const KORE_MIN_PLAYBACK_RATE = 0.95
+
+/** Velocidad máxima permitida para la reproducción de audio de Kore. */
+export const KORE_MAX_PLAYBACK_RATE = 1.18
+
 /** Muestras por bloque enviado (512 @ 16 kHz = 32 ms). */
 export const KORE_CHUNK_SAMPLES = 512
 
-/** Colchón inicial (jitter buffer) para streaming WebSocket en vivo: 95 ms elimina entrecortes en Wi-Fi de tienda. */
-export const KORE_INITIAL_JITTER_SEC = 0.095
+/** Colchón inicial (jitter buffer) para streaming WebSocket en vivo: 75 ms mantiene audio fluido con menor latencia de turno. */
+export const KORE_INITIAL_JITTER_SEC = 0.075
 
 /** Colchón adaptativo elevado (135 ms) cuando ocurre >= 1 underrun de red dentro de la misma respuesta en vivo. */
 export const KORE_ADAPTIVE_HIGH_JITTER_SEC = 0.135
@@ -87,17 +111,20 @@ export const KORE_ADAPTIVE_HIGH_JITTER_SEC = 0.135
 /** Colchón ultrarrápido (20 ms) para clips pregrabados completos ya decodificados en RAM (`localCompleteClip: true`). */
 export const KORE_LOCAL_CLIP_JITTER_SEC = 0.020
 
-/** Ventana de cola acústica post-playback (240 ms) mientras el último sample sale del hardware y viaja por aire al mic. */
-export const KORE_ECHO_TAIL_SEC = 0.24
+/** Ventana de cola acústica post-playback (360 ms + latencia real de hardware) mientras el último sample sale del altavoz y viaja al mic. */
+export const KORE_ECHO_TAIL_SEC = 0.36
 
 /** Umbral RMS por defecto del Noise Gate en cuarto silencioso (con `autoGainControl: false` preserva sensibilidad suave 0.008+). */
 export const KORE_DEFAULT_NOISE_GATE_RMS = 0.008
 
-/** Bloques de pre-roll circular guardados al cerrar el Noise Gate (5 × 32 ms = 160 ms) para preservar sílabas iniciales suaves (p. ej. "su-" de "super"). */
-export const KORE_NOISE_GATE_PREROLL_CHUNKS = 5
+/** Bloques de pre-roll circular guardados al cerrar el Noise Gate (6 × 32 ms = 192 ms) para preservar íntegras sílabas iniciales y ataque. */
+export const KORE_NOISE_GATE_PREROLL_CHUNKS = 6
 
-/** Bloques de retención (hangover) al bajar del umbral (28 × 32 ms = 896 ms) para acompañar `silenceDurationMs: 1150` sin cortar conectores a media idea. */
-export const KORE_NOISE_GATE_HOLD_CHUNKS = 28
+/** Bloques consecutivos sobre el umbral requeridos para ABRIR el Noise Gate (2 × 32 ms = 64 ms) bloqueando clics/hiss aislados sin recortar "Sí"/"No". */
+export const KORE_NOISE_GATE_ATTACK_CHUNKS = 2
+
+/** Bloques de retención (hangover) al bajar del umbral (16 × 32 ms = 512 ms) equilibrando pausas naturales y baja latencia fin de turno. */
+export const KORE_NOISE_GATE_HOLD_CHUNKS = 16
 
 /** Factor de histéresis Schmitt-Trigger para mantener abierto el Noise Gate una vez iniciada la frase del cliente. */
 export const KORE_NOISE_GATE_SUSTAIN_RATIO = 0.40
@@ -105,11 +132,11 @@ export const KORE_NOISE_GATE_SUSTAIN_RATIO = 0.40
 /** Tope máximo del umbral de sostenimiento (permite continuar frases suaves a RMS 0.012+ aunque haya subido el piso). */
 export const KORE_NOISE_GATE_MAX_SUSTAIN_RMS = 0.0115
 
-/** Bloques cerrados consecutivos (~512 ms = 16 × 32 ms) tras los cuales `ambientFloorRms` decae suavemente aunque exista murmullo/AC leve. */
+/** Bloques cerrados consecutivos (~512 ms = 16 × 32 ms) tras los cuales `ambientFloorRms` se ajusta suavemente al fondo estacionario. */
 export const KORE_NOISE_GATE_CLOSED_DECAY_ONSET_CHUNKS = 16
 
-/** Bloques acumulados de energía plana (~2.18 s = 68 × 32 ms) antes de elevar gradualmente el piso contra TV/YouTube. */
-export const KORE_NOISE_GATE_ADAPT_ONSET_CHUNKS = 68
+/** Bloques acumulados de energía plana (~1.28 s = 40 × 32 ms) antes de elevar gradualmente el piso contra TV/ventilador/hiss. */
+export const KORE_NOISE_GATE_ADAPT_ONSET_CHUNKS = 40
 
 /** Multiplicador sobre `ambientFloorRms` para colocar el umbral efectivo por encima de la TV/radio de fondo. */
 export const KORE_NOISE_GATE_FLOOR_MULTIPLIER = 1.85
@@ -117,10 +144,10 @@ export const KORE_NOISE_GATE_FLOOR_MULTIPLIER = 1.85
 /** Techo máximo del umbral dinámico del Noise Gate con `autoGainControl: false` (bloquea video/TV de fondo ~0.006–0.022 sin tragarse "Un flan" a 0.042+). */
 export const KORE_NOISE_GATE_MAX_EFFECTIVE_RMS = 0.040
 
-/** Watchdog de apertura continua sin picos con cresta (~3.68 s = 115 × 32 ms) para cortar monólogos planos de TV/YouTube. */
+/** Watchdog de apertura continua sin picos cercanos (~3.68 s = 115 × 32 ms) para cortar monólogos planos de TV/YouTube sin cortar clientes reales. */
 export const KORE_NOISE_GATE_MAX_CONTINUOUS_OPEN_CHUNKS = 115
 
-/** Razón mínima de cresta dinámica (`safeRms >= max(0.045, rollingOpenRms * 2.15)`) que distingue voz cercana sobre envolvente plana de TV. */
+/** Razón mínima de cresta dinámica sobre la línea base far-field acotada (`min(priorRolling, maxFloor) * 2.15`) que distingue voz cercana sobre TV. */
 export const KORE_NOISE_GATE_CREST_MULTIPLIER = 2.15
 
 /** Piso mínimo absoluto para considerar un pico con cresta de campo cercano. */
@@ -129,11 +156,11 @@ export const KORE_NOISE_GATE_MIN_CREST_PEAK_RMS = 0.045
 /** Bloques consecutivos de silencio real (< umbral base) requeridos antes de decaer `ambientFloorRms` (~320 ms). */
 export const KORE_NOISE_GATE_QUIET_DECAY_ONSET_CHUNKS = 10
 
-/** Umbral RMS para detección automática de voz en el canal/micrófono secundario de cajera. */
-export const KORE_CASHIER_VAD_RMS_THRESHOLD = 0.022
+/** Umbral RMS para detección automática de voz en el canal/micrófono secundario de cajera (sin AGC evita falsos disparos por ruido de cocina). */
+export const KORE_CASHIER_VAD_RMS_THRESHOLD = 0.028
 
-/** Duración mínima sostenida (ms) sobre el umbral RMS para disparar takeover por voz de cajera. */
-export const KORE_CASHIER_VAD_MIN_SPEECH_MS = 100
+/** Duración mínima sostenida (ms) sobre el umbral RMS para disparar takeover por voz de cajera (4 bloques = 128 ms). */
+export const KORE_CASHIER_VAD_MIN_SPEECH_MS = 128
 
 /** Retención (hangover en ms) tras dejar de hablar la cajera para no cortar sílabas finales. */
 export const KORE_CASHIER_VAD_HANGOVER_MS = 600
@@ -160,6 +187,8 @@ export interface KoreCaptureChunkPayload {
     leftRms: number
     rightRms: number
     inputChannels: number
+    /** `true` cuando el hardware entrega >= 2 canales reales (estéreo confirmado para Dual-Lane / `stereo_right`). */
+    isStereoInput: boolean
 }
 
 /** Buffers de reproducción construidos para un canal de carril (`1` canal mono o `2` canales con `-∞ dB` en el opuesto). */
@@ -341,13 +370,22 @@ class KorePcm16Capture extends AudioWorkletProcessor {
       ? opts.channelMode
       : 'mix';
     this.emitChannelRms = Boolean(opts.emitChannelRms);
+    this.dcBlock = opts.dcBlock !== false;
     // Razón de decimación (ej. 48000/16000 = 3, 44100/16000 = 2.75625)
-    this.ratio = sampleRate / this.outRate;
+    const inRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48000;
+    this.ratio = inRate / this.outRate;
     this.acc = 0;
     this.leftAcc = 0;
     this.rightAcc = 0;
     this.accCount = 0;
     this.pos = 0;
+    // Estados independientes del filtro bloqueador de DC por canal (R = 0.995 @ 16 kHz -> corte ~12.7 Hz, preserva -∞ dB exacto en ceros)
+    this.dcPrevIn = 0;
+    this.dcPrevOut = 0;
+    this.dcPrevInL = 0;
+    this.dcPrevOutL = 0;
+    this.dcPrevInR = 0;
+    this.dcPrevOutR = 0;
     this.buffer = new ArrayBuffer(this.chunkSamples * 2);
     this.view = new DataView(this.buffer);
     this.outIdx = 0;
@@ -359,17 +397,41 @@ class KorePcm16Capture extends AudioWorkletProcessor {
       this.port.onmessage = (event) => {
         const data = event && event.data;
         if (data && (data.channelMode === 'mix' || data.channelMode === 'left' || data.channelMode === 'right')) {
-          this.channelMode = data.channelMode;
+          if (this.channelMode !== data.channelMode) {
+            this.channelMode = data.channelMode;
+            this.acc = 0;
+            this.accCount = 0;
+            this.dcPrevIn = 0;
+            this.dcPrevOut = 0;
+          }
         }
       };
     }
   }
 
+  applyDcBlock(x, prevIn, prevOut) {
+    if (!this.dcBlock) return { y: x, prevIn: x, prevOut: x };
+    if (x === 0 && prevIn === 0 && prevOut === 0) return { y: 0, prevIn: 0, prevOut: 0 };
+    let y = x - prevIn + 0.995 * prevOut;
+    if (!Number.isFinite(y) || Math.abs(y) < 1e-12) y = 0;
+    return { y: y, prevIn: x, prevOut: y };
+  }
+
   emit(sample, leftSample, rightSample) {
+    const fS = this.applyDcBlock(sample, this.dcPrevIn, this.dcPrevOut);
+    this.dcPrevIn = fS.prevIn;
+    this.dcPrevOut = fS.prevOut;
+    const fL = this.applyDcBlock(leftSample, this.dcPrevInL, this.dcPrevOutL);
+    this.dcPrevInL = fL.prevIn;
+    this.dcPrevOutL = fL.prevOut;
+    const fR = this.applyDcBlock(rightSample, this.dcPrevInR, this.dcPrevOutR);
+    this.dcPrevInR = fR.prevIn;
+    this.dcPrevOutR = fR.prevOut;
+
     // Clamp a [-1, 1] y conversión a Int16 con signo (little-endian explícito)
-    const s = sample > 1 ? 1 : (sample < -1 ? -1 : sample);
-    const ls = leftSample > 1 ? 1 : (leftSample < -1 ? -1 : leftSample);
-    const rs = rightSample > 1 ? 1 : (rightSample < -1 ? -1 : rightSample);
+    const s = fS.y > 1 ? 1 : (fS.y < -1 ? -1 : fS.y);
+    const ls = fL.y > 1 ? 1 : (fL.y < -1 ? -1 : fL.y);
+    const rs = fR.y > 1 ? 1 : (fR.y < -1 ? -1 : fR.y);
     const int16 = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
     this.view.setInt16(this.outIdx * 2, int16, true);
     this.sumSquares += s * s;
@@ -388,6 +450,7 @@ class KorePcm16Capture extends AudioWorkletProcessor {
           leftRms: leftRms,
           rightRms: rightRms,
           inputChannels: this.lastInputChannels,
+          isStereoInput: this.lastInputChannels >= 2,
         },
         [full]
       );
@@ -542,6 +605,31 @@ export function parsePcmRate(mimeType: string | undefined | null, fallback = KOR
 }
 
 /**
+ * Acota la velocidad de reproducción (`playbackRate`) al rango seguro `[0.95, 1.18]`.
+ * Si el valor no es finito o es `<= 0`, devuelve `KORE_DEFAULT_PLAYBACK_RATE` (`1.06`).
+ */
+export function clampKorePlaybackRate(rate: number): number {
+    if (!Number.isFinite(rate) || rate <= 0) return KORE_DEFAULT_PLAYBACK_RATE
+    return Math.min(KORE_MAX_PLAYBACK_RATE, Math.max(KORE_MIN_PLAYBACK_RATE, rate))
+}
+
+/**
+ * Calcula la duración real en segundos de un bloque PCM al reproducirse a `playbackRate`:
+ * `(sampleCount / safeRate) / clampKorePlaybackRate(playbackRate)`.
+ * Evita micro-pausas y tartamudeo entre bloques de `24 kHz` y mantiene sincronizado el escudo anti-eco.
+ */
+export function computeScaledPlaybackDurationSec(
+    sampleCount: number,
+    sampleRate: number,
+    playbackRate: number
+): number {
+    if (!Number.isFinite(sampleCount) || sampleCount <= 0) return 0
+    const safeRate =
+        Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : KORE_OUTPUT_SAMPLE_RATE
+    return (sampleCount / safeRate) / clampKorePlaybackRate(playbackRate)
+}
+
+/**
  * Cola de reproducción sin cortes: agenda cada bloque exactamente al terminar el anterior
  * usando el reloj del AudioContext. `clear()` / `stop()` implementan barge-in y silenciamiento instantáneo.
  */
@@ -554,12 +642,15 @@ export interface KorePlaybackEnvelopeWindow {
 export interface KorePlaybackQueueOptions {
     /** Canal de salida en modo Dual-Lane Stereo Split (`'both'` estándar, `'left'` Carril 1 J7, `'right'` Carril 2 J16). */
     outputChannel?: KoreLaneAudioChannel
+    /** Velocidad de reproducción (playbackRate) para agilidad Drive-Thru (default `1.06`, rango `[0.95, 1.18]`). */
+    playbackRate?: number
 }
 
 export class KorePlaybackQueue {
     private ctx: AudioContext
     private output: AudioNode
     private outputChannel: KoreLaneAudioChannel = 'both'
+    private playbackRate: number = KORE_DEFAULT_PLAYBACK_RATE
     private playHead = 0
     private sources = new Set<AudioBufferSourceNode>()
     private onActiveChange: (active: boolean) => void
@@ -581,6 +672,10 @@ export class KorePlaybackQueue {
         this.outputChannel = normalizeLaneAudioChannel(
             typeof opts === 'string' ? opts : opts?.outputChannel
         )
+        this.playbackRate =
+            typeof opts === 'object' && opts !== null && typeof opts.playbackRate === 'number'
+                ? clampKorePlaybackRate(opts.playbackRate)
+                : KORE_DEFAULT_PLAYBACK_RATE
         this.configureStereoOutput()
     }
 
@@ -617,6 +712,16 @@ export class KorePlaybackQueue {
         return this.outputChannel
     }
 
+    /** Cambia en caliente la velocidad de reproducción (`[0.95, 1.18]`) para los siguientes bloques encolados. */
+    setPlaybackRate(rate: number): void {
+        this.playbackRate = clampKorePlaybackRate(rate)
+    }
+
+    /** Devuelve la velocidad de reproducción activa (`playbackRate`, default `1.06`). */
+    getPlaybackRate(): number {
+        return this.playbackRate
+    }
+
     get isActive(): boolean {
         return this.sources.size > 0
     }
@@ -632,11 +737,20 @@ export class KorePlaybackQueue {
             : Math.max(0, Math.round((this.playHead - this.ctx.currentTime) * 1000))
     }
 
-    /** Máximo RMS de salida programado en `[currentTime - lookbackSec, currentTime + 0.02]` (0 si el contexto cerró). */
+    /** Latencia combinada de salida del dispositivo (`baseLatency + outputLatency`), acotada a `[0, 0.25 s]`. */
+    getHardwareOutputLatencySec(): number {
+        const c = this.ctx as AudioContext & { baseLatency?: number; outputLatency?: number }
+        const base = typeof c.baseLatency === 'number' && Number.isFinite(c.baseLatency) && c.baseLatency > 0 ? c.baseLatency : 0
+        const out = typeof c.outputLatency === 'number' && Number.isFinite(c.outputLatency) && c.outputLatency > 0 ? c.outputLatency : 0
+        return Math.min(0.25, base + out)
+    }
+
+    /** Máximo RMS de salida programado en `[currentTime - lookbackSec - hwLatency, currentTime + 0.02]` (0 si el contexto cerró). */
     getRecentOutputRms(lookbackSec = 0.28): number {
         if (this.ctx.state === 'closed' || this.envelopeWindows.length === 0) return 0
         const now = this.ctx.currentTime
-        const winMin = now - Math.max(0, lookbackSec)
+        const hwLatency = this.getHardwareOutputLatencySec()
+        const winMin = now - Math.max(0, lookbackSec) - hwLatency
         const winMax = now + 0.02
         let maxRms = 0
         for (const w of this.envelopeWindows) {
@@ -653,16 +767,20 @@ export class KorePlaybackQueue {
         return Math.max(0, Math.round((this.ctx.currentTime - this.burstStartedAtSec) * 1000))
     }
 
-    /** `true` mientras hay fuentes activas O durante la cola acústica `tailSec` (240 ms) posterior al último sample. */
+    /** `true` mientras hay fuentes activas O durante la cola acústica `tailSec` (360 ms) + latencia real del hardware posterior al último sample. */
     isEchoShieldActive(tailSec = KORE_ECHO_TAIL_SEC): boolean {
         if (this.ctx.state === 'closed') return false
         if (this.sources.size > 0) return true
-        return this.lastScheduledEndSec >= 0 && this.ctx.currentTime <= this.lastScheduledEndSec + Math.max(0, tailSec)
+        const hwLatency = this.getHardwareOutputLatencySec()
+        return this.lastScheduledEndSec >= 0 && this.ctx.currentTime <= this.lastScheduledEndSec + Math.max(0, tailSec) + hwLatency
     }
 
-    /** Resetea el contador de underruns al concluir limpiamente un turno (`sc.turnComplete`). */
+    /** Resetea el contador de underruns al concluir limpiamente un turno (`sc.turnComplete`) sin borrar la cola de eco activa. */
     resetUnderruns(): void {
         this.recentUnderruns = 0
+        if (this.sources.size === 0) {
+            this.lastNaturalEndSec = -1
+        }
     }
 
     enqueue(samples: Float32Array, sampleRate: number, opts?: { localCompleteClip?: boolean }): void {
@@ -683,6 +801,10 @@ export class KorePlaybackQueue {
         }
         const src = this.ctx.createBufferSource()
         src.buffer = buffer
+        const activePlaybackRate = clampKorePlaybackRate(this.playbackRate)
+        if (src.playbackRate && typeof src.playbackRate === 'object') {
+            src.playbackRate.value = activePlaybackRate
+        }
         src.connect(this.output)
         const now = this.ctx.currentTime
         if (this.playHead < now + 0.008) {
@@ -701,13 +823,13 @@ export class KorePlaybackQueue {
             }
         }
         const scheduledStart = this.playHead
-        const durationSec = buffer.duration > 0 ? buffer.duration : samples.length / safeRate
+        const durationSec = computeScaledPlaybackDurationSec(samples.length, safeRate, activePlaybackRate)
         src.start(scheduledStart)
         this.playHead = scheduledStart + durationSec
         this.lastScheduledEndSec = Math.max(this.lastScheduledEndSec, this.playHead)
 
-        // Ventanas de energía de 32 ms para acoplar umbral anti-eco a outputRms real
-        const pruneBefore = now - 0.40
+        // Ventanas de energía de 32 ms escaladas por `playbackRate` para acoplar umbral anti-eco a `outputRms` real
+        const pruneBefore = now - 0.65
         if (this.envelopeWindows.length > 0 && this.envelopeWindows[0].endSec < pruneBefore) {
             this.envelopeWindows = this.envelopeWindows.filter(w => w.endSec >= pruneBefore)
         }
@@ -722,8 +844,8 @@ export class KorePlaybackQueue {
             }
             const rms = count > 0 ? Math.sqrt(sumSq / count) : 0
             this.envelopeWindows.push({
-                startSec: scheduledStart + offset / safeRate,
-                endSec: scheduledStart + endIdx / safeRate,
+                startSec: scheduledStart + computeScaledPlaybackDurationSec(offset, safeRate, activePlaybackRate),
+                endSec: scheduledStart + computeScaledPlaybackDurationSec(endIdx, safeRate, activePlaybackRate),
                 rms,
             })
         }
@@ -781,25 +903,31 @@ export interface KoreNoiseGateResult {
 
 /**
  * Filtro anti-ruido adaptativo de campo cercano con histéresis Schmitt-Trigger (Adaptive Near-Field Noise Gate):
- * - En cuartos silenciosos mantiene `threshold = 0.008`, `preRollQueue = 5` (160 ms) y
- *   `holdChunks = 28` (896 ms) para preservar sílabas iniciales suaves ("su-perburito") y pausas a media idea ("carne es la más...").
+ * - En cuartos silenciosos mantiene `threshold = 0.008`, `attackChunks = 2` (64 ms para bloquear clics/hiss aislados
+ *   sin abrir turnos fantasma en Gemini Live), `preRollQueue = 6` (192 ms) y `holdChunks = 16` (512 ms) para preservar
+ *   sílabas iniciales ("su-perburito"), palabras cortas ("Sí"/"No") y reducir la latencia acumulada al fin de turno.
  * - Con `autoGainControl: false`, topa `effectiveThresholdRms` en `0.040` para silenciar video/TV de fondo (`0.006–0.022`)
  *   sin tragarse órdenes cortas del cliente ("Un flan" a `0.042+`).
  * - Histéresis Schmitt-Trigger (`sustainThresholdRms`): exige `effectiveThresholdRms` para ABRIR desde cerrado, pero una vez
  *   ABIERTO sostiene el gate con `sustainThresholdRms <= 0.0115` para no mutilar palabras finales más suaves (`0.012–0.020`).
- * - Decaimiento desatascado en cerrado (`closedStreakChunks >= 16`, ~512 ms): relaja `ambientFloorRms` hacia `safeRms * 0.85`
- *   aunque haya un ventilador/AC leve (`~0.010`), mientras el watchdog `maxContinuousOpenChunks = 115` (~3.68 s) corta TV plana.
+ * - Seguimiento estacionario en cerrado (`closedStreakChunks >= 16`, ~512 ms): converge `ambientFloorRms` suavemente
+ *   hacia `closedStationaryRms * 0.85` tanto hacia abajo (al apagarse ruido/TV) como hacia arriba (hiss constante de
+ *   ventilador/Behringer sin DSP), mientras el watchdog `maxContinuousOpenChunks = 115` (~3.68 s) corta TV plana sin
+ *   interrumpir nunca voz cercana `>= 0.047`.
  */
 export class KoreNoiseGate {
     private enabled: boolean
     private threshold: number
     private holdChunks: number
     private preRollChunks: number
+    private attackChunks: number
     private maxContinuousOpenChunks: number
     private holdRemaining = 0
     private open = false
+    private attackConsecutiveChunks = 0
     private preRollQueue: ArrayBuffer[] = []
     private ambientFloorRms = 0
+    private closedStationaryRms = 0
     private farFieldCandidateRms = 0
     private rollingOpenRms = 0
     private sustainedFarFieldChunks = 0
@@ -816,6 +944,7 @@ export class KoreNoiseGate {
         threshold?: number
         holdChunks?: number
         preRollChunks?: number
+        attackChunks?: number
         maxContinuousOpenChunks?: number
     }) {
         this.enabled = opts?.enabled !== false
@@ -831,6 +960,10 @@ export class KoreNoiseGate {
             typeof opts?.preRollChunks === 'number' && Number.isInteger(opts.preRollChunks) && opts.preRollChunks >= 0
                 ? Math.min(20, opts.preRollChunks)
                 : KORE_NOISE_GATE_PREROLL_CHUNKS
+        this.attackChunks =
+            typeof opts?.attackChunks === 'number' && Number.isInteger(opts.attackChunks) && opts.attackChunks >= 1
+                ? Math.min(6, opts.attackChunks)
+                : KORE_NOISE_GATE_ATTACK_CHUNKS
         this.maxContinuousOpenChunks =
             typeof opts?.maxContinuousOpenChunks === 'number' &&
             Number.isInteger(opts.maxContinuousOpenChunks) &&
@@ -880,7 +1013,9 @@ export class KoreNoiseGate {
         if (!this.enabled) {
             this.preRollQueue = []
             this.holdRemaining = 0
+            this.attackConsecutiveChunks = 0
             this.ambientFloorRms = 0
+            this.closedStationaryRms = 0
             this.farFieldCandidateRms = 0
             this.rollingOpenRms = 0
             this.sustainedFarFieldChunks = 0
@@ -901,6 +1036,7 @@ export class KoreNoiseGate {
     closeTransientGate(): void {
         this.open = false
         this.holdRemaining = 0
+        this.attackConsecutiveChunks = 0
         this.preRollQueue = []
         this.rollingOpenRms = 0
         this.closedStreakChunks = 0
@@ -936,6 +1072,7 @@ export class KoreNoiseGate {
     primeOpenFromBargeIn(): void {
         this.open = true
         this.holdRemaining = this.holdChunks
+        this.attackConsecutiveChunks = 0
         this.preRollQueue = []
         this.closedStreakChunks = 0
         this.continuousOpenWithoutNearPeakChunks = 0
@@ -944,8 +1081,10 @@ export class KoreNoiseGate {
     reset(): void {
         this.open = false
         this.holdRemaining = 0
+        this.attackConsecutiveChunks = 0
         this.preRollQueue = []
         this.ambientFloorRms = 0
+        this.closedStationaryRms = 0
         this.farFieldCandidateRms = 0
         this.rollingOpenRms = 0
         this.sustainedFarFieldChunks = 0
@@ -980,6 +1119,7 @@ export class KoreNoiseGate {
             const active = safeRms >= KORE_DEFAULT_NOISE_GATE_RMS
             const speechJustEnded = this.open && !active
             this.open = active
+            this.attackConsecutiveChunks = 0
             return {
                 chunksToSend: [pcm],
                 effectiveRms: safeRms,
@@ -994,11 +1134,12 @@ export class KoreNoiseGate {
 
         const maxFloor = KORE_NOISE_GATE_MAX_EFFECTIVE_RMS / KORE_NOISE_GATE_FLOOR_MULTIPLIER
         const priorRolling = this.rollingOpenRms > 0 ? this.rollingOpenRms : safeRms
-        // Razón dinámica de cresta: la TV/YouTube tiene envolvente plana alrededor de rollingOpenRms,
-        // mientras que la voz cercana del cliente produce picos francos >= max(0.045, rollingOpenRms * 2.15)
+        // Línea base acotada al rango far-field (`maxFloor`): así un cliente cercano hablando fuerte y estable
+        // (`0.055–0.120` en compresor HME o mic cercano) SIEMPRE cuenta como pico cercano y jamás dispara `forcedTvCut`,
+        // mientras un televisor/YouTube plano (`0.008–0.038`) sí se recorta a los ~3.68 s.
+        const farFieldBaseline = Math.min(priorRolling, maxFloor)
         const hasCrestPeak =
-            this.rollingOpenRms > 0 &&
-            safeRms >= Math.max(KORE_NOISE_GATE_MIN_CREST_PEAK_RMS, priorRolling * KORE_NOISE_GATE_CREST_MULTIPLIER)
+            safeRms >= Math.max(KORE_NOISE_GATE_MIN_CREST_PEAK_RMS, farFieldBaseline * KORE_NOISE_GATE_CREST_MULTIPLIER)
 
         if (safeRms < this.threshold * 0.85) {
             this.quietStreakChunks += 1
@@ -1036,10 +1177,36 @@ export class KoreNoiseGate {
         const openThreshold = this.effectiveThresholdRms
         const sustainThreshold = this.sustainThresholdRms
         const activeThreshold = this.open ? sustainThreshold : openThreshold
+
+        // Confirmación de ataque desde cerrado (`attackChunks = 2` = 64 ms): bloquea clics/hiss de 1 bloque (32 ms)
+        // que antes abrían turnos fantasma de 2.34 s en Gemini Live, preservando 100% del inicio en `preRollQueue`.
+        if (!this.open && safeRms >= openThreshold && this.attackChunks > 1) {
+            this.attackConsecutiveChunks += 1
+            if (this.attackConsecutiveChunks < this.attackChunks) {
+                this.pushPreRoll(pcm)
+                let pendingSilence: ArrayBuffer[] = []
+                if (this.postSpeechSilenceChunks > 0) {
+                    this.postSpeechSilenceChunks -= 1
+                    pendingSilence = [this.getSilence(pcm.byteLength)]
+                }
+                return {
+                    chunksToSend: pendingSilence,
+                    effectiveRms: 0,
+                    effectiveThresholdRms: openThreshold,
+                    ambientFloorRms: this.ambientFloorRms,
+                    gated: true,
+                    speechActive: false,
+                    speechJustEnded: false,
+                    forcedTvCut: false,
+                }
+            }
+        }
+
         const wouldStayOpen = safeRms >= activeThreshold || (this.open && this.holdRemaining > 0)
 
         if (wouldStayOpen) {
             this.closedStreakChunks = 0
+            this.attackConsecutiveChunks = 0
             const rollSample = hasCrestPeak ? Math.min(safeRms, priorRolling * 1.35) : safeRms
             if (this.rollingOpenRms === 0) {
                 this.rollingOpenRms = rollSample
@@ -1057,7 +1224,8 @@ export class KoreNoiseGate {
 
             if (hasCrestPeak) {
                 this.continuousOpenWithoutNearPeakChunks = 0
-            } else {
+            } else if (safeRms >= activeThreshold) {
+                // Solo acumula watchdog sobre energía continua activa (nunca durante silencios de hangover)
                 this.continuousOpenWithoutNearPeakChunks += 1
             }
 
@@ -1071,6 +1239,7 @@ export class KoreNoiseGate {
                 this.sustainedFarFieldChunks = Math.max(this.sustainedFarFieldChunks, KORE_NOISE_GATE_ADAPT_ONSET_CHUNKS)
                 this.open = false
                 this.holdRemaining = 0
+                this.attackConsecutiveChunks = 0
                 this.rollingOpenRms = 0
                 this.continuousOpenWithoutNearPeakChunks = 0
                 this.recentOpenAvgRms = 0
@@ -1092,6 +1261,7 @@ export class KoreNoiseGate {
             const chunksToSend = !this.open && this.preRollQueue.length > 0 ? [...this.preRollQueue, pcm] : [pcm]
             this.preRollQueue = []
             this.open = true
+            this.attackConsecutiveChunks = 0
             this.postSpeechSilenceChunks = 0
             this.idleKeepaliveCounter = 0
             this.holdRemaining = this.holdChunks
@@ -1123,25 +1293,39 @@ export class KoreNoiseGate {
 
         const speechJustEnded = this.open
         this.open = false
+        this.attackConsecutiveChunks = 0
         this.rollingOpenRms = 0
         this.continuousOpenWithoutNearPeakChunks = 0
         this.recentOpenAvgRms = 0
         this.closedStreakChunks += 1
-        if (this.closedStreakChunks >= KORE_NOISE_GATE_CLOSED_DECAY_ONSET_CHUNKS && this.ambientFloorRms > 0) {
-            const closedTarget = Math.max(0, safeRms * 0.85)
-            if (closedTarget < this.ambientFloorRms) {
-                const nextFloor = this.ambientFloorRms * 0.92 + closedTarget * 0.08
-                this.ambientFloorRms = nextFloor < this.threshold * 0.9 ? 0 : nextFloor
+        if (this.closedStationaryRms === 0) {
+            this.closedStationaryRms = safeRms
+        } else {
+            const stAlpha = safeRms < this.closedStationaryRms ? 0.14 : 0.05
+            this.closedStationaryRms = this.closedStationaryRms * (1 - stAlpha) + safeRms * stAlpha
+        }
+        if (this.closedStreakChunks >= KORE_NOISE_GATE_CLOSED_DECAY_ONSET_CHUNKS) {
+            // Objetivo estacionario único (`closedStationaryRms * 0.85`): relaja hacia abajo al callarse TV/ruido
+            // y converge suavemente hacia arriba ante hiss constante de ventilador o Behringer sin DSP.
+            const stationaryTarget =
+                this.closedStationaryRms >= this.threshold * 0.55
+                    ? Math.min(maxFloor, this.closedStationaryRms * 0.85)
+                    : 0
+            if (stationaryTarget < this.ambientFloorRms) {
+                const nextFloor = this.ambientFloorRms * 0.92 + stationaryTarget * 0.08
+                this.ambientFloorRms = nextFloor < this.threshold * 0.65 ? 0 : nextFloor
                 this.farFieldCandidateRms = Math.min(this.farFieldCandidateRms, Math.max(safeRms, this.ambientFloorRms))
                 if (this.ambientFloorRms === 0) {
                     this.sustainedFarFieldChunks = 0
                 }
+            } else if (stationaryTarget > this.ambientFloorRms) {
+                this.ambientFloorRms = this.ambientFloorRms * 0.94 + stationaryTarget * 0.06
             }
         }
         this.pushPreRoll(pcm)
         if (speechJustEnded) {
-            // 40 chunks * 32 ms = 1,280 ms de cola silenciosa exacta para cerrar VAD servidor (1,150 ms) y luego 0 chunks en reposo
-            this.postSpeechSilenceChunks = 40
+            // 38 chunks * 32 ms = 1,216 ms de cola silenciosa exacta para cerrar VAD servidor (750–1,150 ms) y luego 0 chunks en reposo
+            this.postSpeechSilenceChunks = 38
             this.idleKeepaliveCounter = 0
         }
         let idleChunksToSend: ArrayBuffer[] = []
@@ -1256,6 +1440,8 @@ export interface KoreCashierChannelMonitorOptions {
     ctx?: AudioContext
     /** Stream estéreo opcional si se desea abrir un nodo `channelMode: 'right'` independiente sobre `inputs[0][1]`. */
     stereoStream?: MediaStream | null
+    /** Indica si el canal derecho ya está mezclado en el stream primario (`false` cuando primario usa `'left'` y `stereoStream` extrae `'right'`). */
+    rightAlreadyMixed?: boolean
     threshold?: number
     minSpeechMs?: number
     hangoverMs?: number
@@ -1269,10 +1455,11 @@ const MAX_CASHIER_PENDING_MIX_CHUNKS = 10
 
 /**
  * Monitor del canal secundario de cajera (micrófono dedicado en PC/tienda o Canal 2 `Right` de interfaz USB estéreo):
- * - Detecta voz sostenida (`RMS >= 0.022` por `>= 100 ms`, `600 ms` hangover) y dispara `onCashierVoiceState` automáticamente.
- * - Cuando proviene de un micrófono separado (`mode === 'device'` y `cashierDeviceId !== primaryDeviceId`),
- *   convierte su audio a `16 kHz PCM16` con pre-roll de ~128 ms y lo expone tanto vía cola de mezcla (`popPendingPcm`)
- *   como vía callback `onCashierPcmChunk` para que Gemini transcriba toda la intervención sin duplicar canales.
+ * - Detecta voz sostenida (`RMS >= 0.028` por `>= 128 ms`, `600 ms` hangover) y dispara `onCashierVoiceState` automáticamente.
+ * - En modo `'device'`, usa `autoGainControl: false` para evitar falsos takeovers por ruido de cocina y detiene/aborta el stream
+ *   si el dispositivo abierto (p. ej. `'default'`) resuelve al mismo `primaryDeviceId` del cliente.
+ * - En modo `'stereo_right'` con `stereoStream`, abre el worklet en `channelCountMode: 'max'` + `channelInterpretation: 'discrete'`
+ *   (ignorando entradas mono `inputChannels < 2`) y emite el PCM16 aislado del canal derecho para transcripción continua (`role: 'cashier'`).
  */
 export class KoreCashierChannelMonitor {
     private opts: KoreCashierChannelMonitorOptions
@@ -1288,6 +1475,10 @@ export class KoreCashierChannelMonitor {
 
     constructor(opts: KoreCashierChannelMonitorOptions) {
         this.opts = opts
+        const devId = (opts.cashierDeviceId ?? '').trim()
+        if (opts.mode === 'device' && devId && opts.primaryDeviceId && devId === opts.primaryDeviceId) {
+            this.duplicateDevice = true
+        }
         this.vad = new KoreCashierVadTracker({
             threshold: opts.threshold,
             minSpeechMs: opts.minSpeechMs,
@@ -1315,8 +1506,9 @@ export class KoreCashierChannelMonitor {
         this.pendingMixQueue = []
 
         if (this.opts.mode === 'stereo_right') {
-            this.duplicateDevice = true // El canal Right ya entra al mix principal o se mide por separado
             if (this.opts.ctx && this.opts.stereoStream) {
+                // Con `stereoStream` dedicado y worklet primario en `'left'`, el canal derecho NO está duplicado salvo indicación explícita
+                this.duplicateDevice = this.opts.rightAlreadyMixed === true
                 await loadKoreCaptureWorklet(this.opts.ctx)
                 if (this.stopped) return
                 const source = this.opts.ctx.createMediaStreamSource(this.opts.stereoStream)
@@ -1324,9 +1516,8 @@ export class KoreCashierChannelMonitor {
                     numberOfInputs: 1,
                     numberOfOutputs: 1,
                     outputChannelCount: [1],
-                    channelCount: 2,
-                    channelCountMode: 'explicit',
-                    channelInterpretation: 'speakers',
+                    channelCountMode: 'max',
+                    channelInterpretation: 'discrete',
                     processorOptions: {
                         targetRate: KORE_INPUT_SAMPLE_RATE,
                         chunkSamples: KORE_CHUNK_SAMPLES,
@@ -1335,11 +1526,20 @@ export class KoreCashierChannelMonitor {
                 })
                 const sink = this.opts.ctx.createGain()
                 sink.gain.value = 0
-                node.port.onmessage = (ev: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
-                    if (this.stopped || !ev.data) return
-                    const samples = Math.max(1, Math.floor((ev.data.pcm?.byteLength ?? KORE_CHUNK_SAMPLES * 2) / 2))
-                    const durationMs = (samples / KORE_INPUT_SAMPLE_RATE) * 1000
-                    this.feedRightChannelRms(ev.data.rms, durationMs)
+                node.port.onmessage = (ev: MessageEvent<Partial<KoreCaptureChunkPayload>>) => {
+                    if (this.stopped || !ev.data || !(ev.data.pcm instanceof ArrayBuffer)) return
+                    if (typeof ev.data.inputChannels === 'number' && ev.data.inputChannels < 2) {
+                        // Windows entregó 1 canal mono: jamás disparar takeover de cajera con la voz del cliente
+                        return
+                    }
+                    const rms = typeof ev.data.rms === 'number' ? ev.data.rms : 0
+                    if (this.duplicateDevice) {
+                        const samples = Math.max(1, Math.floor(ev.data.pcm.byteLength / 2))
+                        const durationMs = (samples / KORE_INPUT_SAMPLE_RATE) * 1000
+                        this.feedRightChannelRms(rms, durationMs)
+                    } else {
+                        this.ingestDeviceChunk(ev.data.pcm, rms)
+                    }
                 }
                 source.connect(node)
                 node.connect(sink)
@@ -1347,16 +1547,19 @@ export class KoreCashierChannelMonitor {
                 this.sourceNode = source
                 this.workletNode = node
                 this.sinkNode = sink
+            } else {
+                this.duplicateDevice = true // Sin stereoStream dedicado, solo consume RMS vía `feedRightChannelRms`
             }
             return
         }
 
         const deviceId = (this.opts.cashierDeviceId ?? '').trim()
-        if (!deviceId || !this.opts.ctx) return
+        if (!deviceId) return
         if (this.opts.primaryDeviceId && this.opts.primaryDeviceId === deviceId) {
             this.duplicateDevice = true
             return
         }
+        if (!this.opts.ctx) return
         if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
             throw new Error('MEDIA_DEVICES_UNSUPPORTED')
         }
@@ -1366,7 +1569,7 @@ export class KoreCashierChannelMonitor {
                 deviceId: { exact: deviceId },
                 echoCancellation: true,
                 noiseSuppression: true,
-                autoGainControl: true,
+                autoGainControl: false,
                 channelCount: 1,
             },
         })
@@ -1376,6 +1579,11 @@ export class KoreCashierChannelMonitor {
         }
         const openedTrackId = stream.getAudioTracks()[0]?.getSettings?.()?.deviceId ?? null
         this.duplicateDevice = Boolean(this.opts.primaryDeviceId && openedTrackId && openedTrackId === this.opts.primaryDeviceId)
+        if (this.duplicateDevice) {
+            // El dispositivo elegido (ej. `'default'`) resolvió al mismo mic primario del cliente: abortar para evitar falsos takeovers
+            stream.getTracks().forEach(t => t.stop())
+            return
+        }
         this.stream = stream
 
         await loadKoreCaptureWorklet(this.opts.ctx)
@@ -1420,6 +1628,11 @@ export class KoreCashierChannelMonitor {
 
     /** Inyecta un bloque PCM16 16 kHz proveniente del micrófono secundario de cajera (usable directo en pruebas). */
     ingestDeviceChunk(pcm: ArrayBuffer, rms: number): KoreCashierVadStep {
+        if (this.duplicateDevice && this.opts.mode === 'device') {
+            // Jamás disparar `onCashierVoiceState` ni encolar PCM si el mic secundario es el mismo dispositivo del cliente
+            this.preRollQueue = []
+            return { speaking: false, changed: false, rms: 0 }
+        }
         const samples = Math.max(1, Math.floor(pcm.byteLength / 2))
         const durationMs = (samples / KORE_INPUT_SAMPLE_RATE) * 1000
         const wasSpeaking = this.vad.isSpeaking
@@ -1691,8 +1904,7 @@ export class KoreHeadsetSignalMonitor {
             this.applySerialSignals(sig, nowMs)
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e)
-            await this.disconnectSerialPort()
-            this.opts.onSerialStatusChange?.(false, msg)
+            await this.disconnectSerialPort(msg)
         } finally {
             this.pollInFlight = false
         }
@@ -1741,7 +1953,7 @@ export class KoreHeadsetSignalMonitor {
         }
     }
 
-    async disconnectSerialPort(): Promise<void> {
+    async disconnectSerialPort(errorMessage?: string): Promise<void> {
         if (this.pollTimer !== null) {
             clearInterval(this.pollTimer)
             this.pollTimer = null
@@ -1758,7 +1970,7 @@ export class KoreHeadsetSignalMonitor {
         }
         if (activePort) {
             try { await activePort.close() } catch { /* noop */ }
-            this.opts.onSerialStatusChange?.(false)
+            this.opts.onSerialStatusChange?.(false, errorMessage)
         }
     }
 

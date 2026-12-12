@@ -38,6 +38,7 @@
  * - Los tabs tienen animaciones suaves y soportan dark mode completo
  * - Optimización 2026-11-19 (Paquete 2B): auto-refresh del tab Leaderboard KPI elevado de 60s a 180s con guardia `visibilityState === 'visible'` (Kore IA intacto).
  * - [2026-12-01] Fullscreen Nativo Confiable: usa `useTabletFullscreen` (`lib/tablet-fullscreen.ts`) con `data-no-touch-booster="true"`, `z-[9999]`, `h-dvh`, autorreparación en el siguiente toque y pill de recuperación.
+ * - [2026-12-11] Header estándar y fullscreen en flujo normal (sin `sticky top-14 z-30` ni `sticky top-0 z-40`) para evitar que flote o tape controles superiores de `Kore AI` u otras pestañas al hacer scroll en desktop/tablet/móvil.
  */
 'use client'
 
@@ -425,8 +426,9 @@ function DriveThruContent() {
             setLuDate(dateFromUrl)
         }
 
-        if (tabParam === 'kore') {
-            // Simulador Kore: la tienda (?store=UUID) se preselecciona dentro del componente
+        const laneParam = searchParams.get('lane')
+        if (tabParam === 'kore' || (!tabParam && laneParam)) {
+            // Simulador Kore: la tienda (?store=UUID) y el carril (?lane=1|2|both) se preseleccionan dentro del componente
             setActiveTab('kore')
         } else if (storeParam) {
             if (tabParam === 'timeline') {
@@ -745,7 +747,7 @@ function DriveThruContent() {
             {/* FULLSCREEN HEADER (SOLO EN PANTALLA COMPLETA) */}
             {/* ═══════════════════════════════════════════ */}
             {isFullscreen && (
-                <div className="w-full shrink-0 mb-2 sm:mb-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 py-2 sm:px-5 sm:py-2.5 shadow-sm sticky top-0 z-40 backdrop-blur-md bg-white/95 dark:bg-slate-900/95">
+                <div className="relative w-full shrink-0 mb-2 sm:mb-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 py-2 sm:px-5 sm:py-2.5 shadow-sm">
                     <div className="flex items-center justify-between flex-wrap gap-2 sm:gap-4">
                         {/* Izquierda: Regreso al Leaderboard O Brand/Live */}
                         <div className="flex items-center gap-3">
@@ -844,7 +846,7 @@ function DriveThruContent() {
             {/* HEADER ESTÁNDAR (SOLO CUANDO NO ESTÁ EN PANTALLA COMPLETA) */}
             {/* ═══════════════════════════════════════════ */}
             {!isFullscreen && (
-                <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-14 z-30 shadow-sm">
+                <div className="relative bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-sm">
                     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4">
                         <div className="flex items-center justify-between flex-wrap gap-3">
                             <div className="flex items-center gap-3">

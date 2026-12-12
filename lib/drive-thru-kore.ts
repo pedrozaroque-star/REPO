@@ -3,7 +3,7 @@
  * @description Capa de SERVIDOR del simulador "Kore Drive-Thru" de Tacos Gavilan: carga el menú real de la sucursal
  * (`app_menu_cache` -> `KoreMenuItem[]`), la Base de Conocimiento (`phone_knowledge_base`), la tasa de impuesto estimada,
  * arma el system prompt de la asistente de voz Kore y el mensaje `BidiGenerateContentSetup` de Gemini Live API
- * (`gemini-3.8-live`, voz prebuilt `Kore`), y crea el token efímero (ephemeral token) con el pool de llaves Gemini.
+ * (`gemini-4-live` con respaldo automático `gemini-3.8-live`, voz prebuilt `Kore`), y crea el token efímero (ephemeral token) con el pool de llaves Gemini.
  *
  * @businessRules
  * - **Marca y cliente**: siempre "Tacos Gavilan"; las sucursales #5/#6/#7 se nombran ante el cliente como
@@ -14,11 +14,18 @@
  *   largos y prohibiendo frases cortantes/golpeadas como *"¿Qué le ofrezco?"*, *"¿Qué va a llevar?"* o *"¿Qué quiere?"*.
  * - **Precios**: solo los de `app_menu_cache` (USD, jamás "pesos"); Kore debe usar SIEMPRE las herramientas para
  *   agregar/cambiar/quitar y para cotizar. Postres: solo Flan y Cheesecake individuales.
- * - **Condimentos Gratis ($0.00), "Con Todo", "Con Chile" y "Con Cebolla" (Fase 29)**: Kore NUNCA pregunta por
- *   condimentos de oficio si el cliente pide tacos/burritos sencillos, PERO cuando el cliente dice `"con todo"` se agrega
- *   `Onions & Cilantro` (`$0.00`) y se pregunta `"¿Con salsa verde o salsa roja?"`; cuando dice `"con chile"`/`"con salsa"`
+ * - **Receta Oficial Tacos Gavilan — Verdura (`cebolla y cilantro`) y Salsas SIEMPRE Aparte (`$0.00`), "Con Todo", "Con Chile" y "Con Cebolla"**:
+ *   en Tacos Gavilan **NINGÚN platillo lleva verdura (`cebolla y cilantro`) ni salsa adentro por defecto — SIEMPRE van aparte
+ *   al lado gratis (`$0.00`)** salvo que el cliente pida explícitamente ponerlos adentro (`"con cebolla y cilantro adentro"`,
+ *   `"con salsa verde adentro"`, `"con todo adentro"`). JAMÁS se interroga de oficio por condimentos gratis en órdenes normales
+ *   (regla `005db69a` del dueño; permite que los Fast Clips respondan en `< 150 ms`). SOLO cuando el cliente dice explícitamente
+ *   `"con todo"` se agrega `Onions & Cilantro` (`$0.00`) y se pregunta `"¿Con salsa verde o salsa roja?"`; cuando dice `"con chile"`/`"con salsa"`
  *   sin color, NUNCA se mapea a `Pickled Jalapeños` sino que se pregunta `"¿Salsa verde o salsa roja?"`; `"con cebolla"`
  *   mapea a `Con Cebolla` (solo cebolla sin cilantro); y `Cebolla Asada` / `Frijol de la Olla` son 100% gratis (`$0.00`).
+ * - **Candado de tamaño en bebidas multi-tamaño (`clarify_drink_size`)**: nunca asumir `Medium` en Aguas Frescas ni
+ *   sodas de fuente/Iced Tea si el cliente no dijo tamaño; las bebidas de tamaño único del menú real (`Bottled Water` u
+ *   otra bebida embotellada si existe en la sucursal) pasan directo. Bebidas fuera de menú (ej. `Dr Pepper`, `Pepsi`,
+ *   `Root Beer`, `Mountain Dew`) se rechazan con `item_not_found` ofreciendo únicamente bebidas reales de Toast.
  * - **Repartidores + Blindaje Delivery + Ventana 2**: al registrar recolección (`register_driver_pickup`), se cruza en
  *   tiempo real contra `fetchOffPremiseOrders(storeId)` de `lib/delivery-armor.ts` y siempre se envía a **Ventana 2**.
  * - **Pagos EBT (regla oficial del dueño)**: las 6 tiendas con Drive-Thru aceptan EBT SOLO en el mostrador del comedor;
@@ -87,11 +94,21 @@
  *   2) Compresión sin pérdida del `systemInstruction` (~72% menos tokens por turno): `learnedRules` sin duplicación bilingüe
  *      redundante, `SHARED KB` movido a consulta `< 1 ms` en RAM vía `search_menu` dejando solo políticas esenciales fijas,
  *      y reglas 1–15 compactadas conservando el 100% de guardrails operativos.
+ * - FIX 2026-12-11 (Receta Oficial Verdura/Salsa SIEMPRE Aparte + Voz Alegre/Ágil + Selector `Kore`/`Zephyr`/`Aoede`, sesión `182c8c8e`):
+ *   * `OFFICIAL_CATEGORY_PREP_GUIDE`, Regla #6(b) y Regla #8(c) fijan que NINGÚN platillo lleva verdura (`cebolla y cilantro`) ni salsa
+ *     adentro por defecto (siempre van aparte al lado gratis `$0.00`, solo adentro si el cliente los pide explícitamente) y eliminan
+ *     el interrogatorio proactivo de condimentos en órdenes normales.
+ *   * `buildKoreSystemPrompt` inyecta dirección vocal alegre/sonriente y ritmo ágil Drive-Thru; `buildKoreLiveSetup` baja
+ *     `silenceDurationMs: 800 -> 650` y acepta `voiceName` validado contra `['Kore', 'Zephyr', 'Aoede']` (default `'Kore'`).
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { getGeminiKeyPoolWithRemote } from '@/lib/order-ready-tts'
-import { formatCustomerGreetingTarget, formatCustomerStoreName } from '@/lib/customer-store-names'
+import {
+  formatCustomerGreetingTarget,
+  formatCustomerStoreName,
+  sanitizeCustomerStoreReferencesInText
+} from '@/lib/customer-store-names'
 import { fetchOffPremiseOrders, type OffPremiseOrder } from '@/lib/delivery-armor'
 import {
   KORE_BREAKFAST_CUTOFF_LABEL,
@@ -132,6 +149,16 @@ export type KoreLang = 'es' | 'en'
 export const KORE_LIVE_MODEL = 'gemini-4-live'
 export const KORE_LIVE_FALLBACK_MODEL = 'gemini-3.8-live'
 export const KORE_VOICE_NAME = 'Kore'
+export const KORE_ALLOWED_VOICES = ['Kore', 'Zephyr', 'Aoede'] as const
+export type KoreVoiceName = (typeof KORE_ALLOWED_VOICES)[number]
+
+/** Valida el nombre de voz femenina contra la lista permitida (`Kore` / `Zephyr` / `Aoede`), cayendo a `Kore` por defecto. */
+export function normalizeKoreVoiceName(raw: unknown): KoreVoiceName {
+  const low = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (low === 'zephyr') return 'Zephyr'
+  if (low === 'aoede') return 'Aoede'
+  return KORE_VOICE_NAME
+}
 export const KORE_WS_CONSTRAINED_URL =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained'
 const AUTH_TOKENS_URL = 'https://generativelanguage.googleapis.com/v1beta/auth_tokens'
@@ -230,9 +257,12 @@ export const KORE_CUSTOMER_KB_CATEGORIES: ReadonlySet<string> = new Set([
 ])
 
 const menuCache = new Map<number, { items: KoreMenuItem[]; fetchedAt: number }>()
+const menuInFlight = new Map<number, Promise<KoreMenuItem[]>>()
 const kbCache = new Map<number, { entries: KoreKnowledgeEntry[]; fetchedAt: number }>()
+const kbInFlight = new Map<number, Promise<KoreKnowledgeEntry[]>>()
 const taxCache = new Map<number, { info: KoreTaxInfo; fetchedAt: number }>()
 let ebtMatrixCache: { matrix: KoreEbtStoreMatrix; fetchedAt: number } | null = null
+let ebtMatrixInFlight: Promise<KoreEbtStoreMatrix> | null = null
 let keyCursor = 0
 
 /** Extrae la ciudad limpia desde `stores.address` (ej. "115 E. Baseline Rd., Rialto, CA 92376" -> "Rialto"). */
@@ -263,60 +293,102 @@ export function invalidateKoreKnowledgeCache(storeId?: number) {
  * Carga la matriz en vivo de validez de EBT CalFresh por ciudad/sucursal (`stores` + `phone_agent_config.accepts_ebt`),
  * con caché RAM de 60 s. Rialto (#1) y Santa Ana (#9) tienen `accepts_ebt = false`; las 13 del Condado de LA `true`.
  */
-export async function loadKoreEbtStoreMatrix(opts?: { bypassCache?: boolean }): Promise<KoreEbtStoreMatrix> {
+export async function loadKoreEbtStoreMatrix(opts?: {
+  bypassCache?: boolean
+  preloadedStores?: Array<{
+    id: number
+    name?: string | null
+    code?: string | null
+    address?: string | null
+    has_drive_thru?: boolean | null
+  }>
+}): Promise<KoreEbtStoreMatrix> {
   if (!opts?.bypassCache && ebtMatrixCache && Date.now() - ebtMatrixCache.fetchedAt < KB_CACHE_TTL_MS) {
     return ebtMatrixCache.matrix
   }
-  const [{ data: storesData }, { data: cfgData }] = await Promise.all([
-    supabaseAdmin
-      .from('stores')
-      .select('id, name, code, address, has_drive_thru, is_active')
-      .eq('is_active', true)
-      .order('id', { ascending: true }),
-    supabaseAdmin.from('phone_agent_config').select('store_id, accepts_ebt')
-  ])
-  const ebtByStore = new Map<number, boolean>()
-  for (const c of (cfgData || []) as any[]) {
-    if (typeof c.accepts_ebt === 'boolean') ebtByStore.set(Number(c.store_id), c.accepts_ebt)
+  if (!opts?.bypassCache && ebtMatrixInFlight) {
+    return ebtMatrixInFlight
   }
-  const byStoreId: Record<number, { city: string; acceptsEbt: boolean; hasDriveThru: boolean }> = {}
-  const noEbtEs: string[] = []
-  const noEbtEn: string[] = []
-  const yesEbtEs: string[] = []
-  const yesEbtEn: string[] = []
-
-  for (const s of (storesData || []) as any[]) {
-    const id = Number(s.id)
-    const city = extractCityFromStoreAddress(s.address, String(s.name || ''), id)
-    const acceptsEbt = ebtByStore.has(id) ? ebtByStore.get(id)! : ![1, 9].includes(id)
-    const hasDriveThru = s.has_drive_thru === true
-    byStoreId[id] = { city, acceptsEbt, hasDriveThru }
-    const labelEs = formatCustomerStoreName(id, 'es', { style: 'display' })
-    const labelEn = formatCustomerStoreName(id, 'en', { style: 'display' })
-    if (acceptsEbt) {
-      yesEbtEs.push(labelEs)
-      yesEbtEn.push(labelEn)
-    } else {
-      noEbtEs.push(`${labelEs} (${city})`)
-      noEbtEn.push(`${labelEn} (${city})`)
+  const loader = (async (): Promise<KoreEbtStoreMatrix> => {
+    const hasPreloaded = Array.isArray(opts?.preloadedStores) && opts!.preloadedStores!.length > 0
+    const [storesRes, cfgRes] = await Promise.all([
+      hasPreloaded
+        ? Promise.resolve({ data: opts!.preloadedStores!, error: null })
+        : supabaseAdmin
+            .from('stores')
+            .select('id, name, code, address, has_drive_thru, is_active')
+            .eq('is_active', true)
+            .order('id', { ascending: true })
+            .limit(50),
+      supabaseAdmin.from('phone_agent_config').select('store_id, accepts_ebt').limit(50)
+    ])
+    const hadError = Boolean(storesRes.error || cfgRes.error)
+    if (hadError) {
+      console.warn('[drive-thru-kore] loadKoreEbtStoreMatrix degraded:', storesRes.error?.message || cfgRes.error?.message)
+      if (ebtMatrixCache) return ebtMatrixCache.matrix
     }
-  }
+    const storesData = Array.isArray(storesRes.data) ? storesRes.data : []
+    const cfgData = Array.isArray(cfgRes.data) ? cfgRes.data : []
 
-  const matrix: KoreEbtStoreMatrix = {
-    noEbtCitiesEs: noEbtEs.length > 0 ? noEbtEs.join(' y ') : 'Rialto y Santa Ana',
-    noEbtCitiesEn: noEbtEn.length > 0 ? noEbtEn.join(' and ') : 'Rialto and Santa Ana',
-    ebtDiningRoomCitiesEs:
-      yesEbtEs.length > 0
-        ? yesEbtEs.join(', ')
-        : 'West Covina, Azusa, Los Ángeles (Vernon y Broadway), Los Ángeles (Central y Washington), Los Ángeles (Slauson y Broadway), Hollywood, La Puente, Huntington Park, Norwalk, Bell, Lynwood, South Gate y Downey',
-    ebtDiningRoomCitiesEn:
-      yesEbtEn.length > 0
-        ? yesEbtEn.join(', ')
-        : 'West Covina, Azusa, Los Angeles (Vernon & Broadway), Los Angeles (Central & Washington), Los Angeles (Slauson & Broadway), Hollywood, La Puente, Huntington Park, Norwalk, Bell, Lynwood, South Gate, and Downey',
-    byStoreId
+    const ebtByStore = new Map<number, boolean>()
+    for (const c of cfgData as any[]) {
+      if (typeof c.accepts_ebt === 'boolean') ebtByStore.set(Number(c.store_id), c.accepts_ebt)
+    }
+    const byStoreId: Record<number, { city: string; acceptsEbt: boolean; hasDriveThru: boolean }> = {}
+    const noEbtEs: string[] = []
+    const noEbtEn: string[] = []
+    const yesEbtEs: string[] = []
+    const yesEbtEn: string[] = []
+
+    const fmtStoreWithCity = (label: string, city: string) => {
+      const cleanLabel = label.trim()
+      const cleanCity = city.trim()
+      if (!cleanCity || cleanLabel.toLowerCase().includes(cleanCity.toLowerCase())) return cleanLabel
+      return `${cleanLabel} (${cleanCity})`
+    }
+
+    for (const s of storesData as any[]) {
+      const id = Number(s.id)
+      const city = extractCityFromStoreAddress(s.address, String(s.name || ''), id)
+      const acceptsEbt = ebtByStore.has(id) ? ebtByStore.get(id)! : ![1, 9].includes(id)
+      const hasDriveThru = s.has_drive_thru === true
+      byStoreId[id] = { city, acceptsEbt, hasDriveThru }
+      const labelEs = formatCustomerStoreName(id, 'es', { style: 'display' })
+      const labelEn = formatCustomerStoreName(id, 'en', { style: 'display' })
+      if (acceptsEbt) {
+        yesEbtEs.push(labelEs)
+        yesEbtEn.push(labelEn)
+      } else {
+        noEbtEs.push(fmtStoreWithCity(labelEs, city))
+        noEbtEn.push(fmtStoreWithCity(labelEn, city))
+      }
+    }
+
+    const matrix: KoreEbtStoreMatrix = {
+      noEbtCitiesEs: noEbtEs.length > 0 ? noEbtEs.join(' y ') : 'Rialto y Santa Ana',
+      noEbtCitiesEn: noEbtEn.length > 0 ? noEbtEn.join(' and ') : 'Rialto and Santa Ana',
+      ebtDiningRoomCitiesEs:
+        yesEbtEs.length > 0
+          ? yesEbtEs.join(', ')
+          : 'West Covina, Azusa, Los Ángeles (Vernon y Broadway), Los Ángeles (Central y Washington), Los Ángeles (Slauson y Broadway), Hollywood, La Puente, Huntington Park, Norwalk, Bell, Lynwood, South Gate y Downey',
+      ebtDiningRoomCitiesEn:
+        yesEbtEn.length > 0
+          ? yesEbtEn.join(', ')
+          : 'West Covina, Azusa, Los Angeles (Vernon & Broadway), Los Angeles (Central & Washington), Los Angeles (Slauson & Broadway), Hollywood, La Puente, Huntington Park, Norwalk, Bell, Lynwood, South Gate, and Downey',
+      byStoreId
+    }
+    if (!hadError && storesData.length > 0) {
+      ebtMatrixCache = { matrix, fetchedAt: Date.now() }
+    }
+    return matrix
+  })()
+  if (!opts?.bypassCache) {
+    ebtMatrixInFlight = loader.finally(() => {
+      if (ebtMatrixInFlight === loader) ebtMatrixInFlight = null
+    })
+    return ebtMatrixInFlight
   }
-  ebtMatrixCache = { matrix, fetchedAt: Date.now() }
-  return matrix
+  return loader
 }
 
 /** Lee la sucursal (`stores` + `phone_agent_config.accepts_ebt`) por id numérico. Lanza error si falla la DB (fail-closed). */
@@ -354,27 +426,64 @@ export async function loadKoreStore(storeId: number): Promise<KoreStoreRow | nul
 export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boolean }): Promise<KoreMenuItem[]> {
   const hit = menuCache.get(storeId)
   if (!opts?.bypassCache && hit && Date.now() - hit.fetchedAt < MENU_CACHE_TTL_MS) return hit.items
+  if (!opts?.bypassCache && menuInFlight.has(storeId)) return menuInFlight.get(storeId)!
+  const loader = (async (): Promise<KoreMenuItem[]> => {
   const { data, error } = await supabaseAdmin
     .from('app_menu_cache')
     .select('toast_item_guid, name, description, price, category_name, modifier_groups_json, is_available')
     .eq('store_id', storeId)
     .eq('is_available', true)
+    .limit(500)
   if (error) {
+    console.warn(`[drive-thru-kore] loadKoreMenu app_menu_cache error (store ${storeId}):`, error.message)
     if (hit) return hit.items
     throw new Error(`Error cargando el menú de la sucursal: ${error.message}`)
   }
   const items = mapAppMenuRowsToKoreMenu(data || [], { excludeCategory: (c) => /fiesta\s*platter/i.test(c) })
   // Complementar con artículos activos de mostrador Toast POS (In Store Menu/Drinks) ausentes en app_menu_cache
-  // (ej. Café de olla $3.79, Olla Café de olla $25.39, Coke Zero, Burrito Beans/Cheese, Huevos con Asada, Jamón, Pan Tostado, Sides)
-  const { data: inStoreRows } = await supabaseAdmin
+  // (ej. Café de olla, Olla Café de olla, Coke Zero, Burrito Beans/Cheese, Huevos con Asada, Jamón, Pan Tostado, Sides)
+  const { data: inStoreRows, error: inStoreErr } = await supabaseAdmin
     .from('toast_menu_items')
     .select('guid, name, price, group_name')
     .eq('active', true)
     .eq('is_modifier', false)
     .ilike('group_name', 'In Store%')
+    .limit(250)
+  if (inStoreErr) {
+    console.warn(`[drive-thru-kore] loadKoreMenu toast_menu_items error (store ${storeId}):`, inStoreErr.message)
+    if (hit) return hit.items
+  }
   if (Array.isArray(inStoreRows) && inStoreRows.length > 0) {
     const existingNames = new Set(items.map((it) => it.name.toLowerCase().trim()))
     const coffeeMods = items.find((it) => it.name.toLowerCase().trim() === 'coffee')?.modifierGroups || []
+    // Plantillas de modifierGroups por categoría (incluyendo Prep Options y Side Condiments) para los 14+ platillos In-Store.
+    // En Breakfast, seleccionar determinísticamente por sub-familia (Burrito vs Torta vs Plato Huevos) para nunca depender del orden de Postgres!
+    const categoryTemplateMods = new Map<string, KoreMenuItem['modifierGroups']>()
+    for (const it of items) {
+      if (it.modifierGroups.length > 0 && !categoryTemplateMods.has(it.category)) {
+        categoryTemplateMods.set(it.category, it.modifierGroups)
+      }
+    }
+    const breakfastBurritoMods =
+      items.find((it) => it.category === 'Breakfast' && /^burrito\b/i.test(it.name) && it.modifierGroups.length > 0)
+        ?.modifierGroups || []
+    const breakfastTortaMods =
+      items.find((it) => it.category === 'Breakfast' && /^torta\b/i.test(it.name) && it.modifierGroups.length > 0)
+        ?.modifierGroups || []
+    const breakfastPlateMods =
+      items.find(
+        (it) =>
+          it.category === 'Breakfast' &&
+          !/^(?:burrito|torta|huevos?\s+rancheros?)\b/i.test(it.name) &&
+          it.modifierGroups.some((g) => /^tortillas$/i.test(g.name)) &&
+          !it.modifierGroups.some((g) => /huevos\s+modifiers/i.test(g.name))
+      )?.modifierGroups ||
+      items.find((it) => it.category === 'Breakfast' && !/^(?:burrito|torta)\b/i.test(it.name) && it.modifierGroups.length > 0)
+        ?.modifierGroups || []
+    const samplePrepGroup =
+      items
+        .flatMap((it) => it.modifierGroups)
+        .find((g) => g.guid === 'instore:group:prep_options' || g.name === 'Prep Options') || null
     const meatByPoundModGroups = [
       {
         guid: 'instore:group:meat_by_pound_choice',
@@ -451,7 +560,7 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
       const lowNm = nm.toLowerCase()
       const pr = Number(row.price)
       if (!nm || !Number.isFinite(pr) || pr <= 0) continue
-      if (/separator|test item|papelito|olla champurrado|torta de huevo\/asada|^\d+\s*-\s*\d+\s*people$|^gallon\s+agua$/i.test(lowNm)) continue
+      if (/separator|test item|papelito|olla champurrado|torta de huevo\/asada|\btripas?\b|^\d+\s*-\s*\d+\s*people$|^gallon\s+agua$/i.test(lowNm)) continue
       if (existingNames.has(lowNm)) continue
       const cat = mapInStoreGroupToCat(String(row.group_name || ''))
       if (!cat) continue
@@ -477,15 +586,34 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
         modifierGroups: /caf[eé]\s+de\s+olla/i.test(nm)
           ? coffeeMods
           : isMeatByPound
-            ? meatByPoundModGroups
+            ? samplePrepGroup
+              ? [...meatByPoundModGroups, samplePrepGroup]
+              : meatByPoundModGroups
             : isSalsa20
               ? salsa20ozModGroups
-              : []
+              : cat === 'Breakfast'
+                ? /^burrito\b/i.test(nm)
+                  ? breakfastBurritoMods
+                  : /^torta\b/i.test(nm)
+                    ? breakfastTortaMods
+                    : breakfastPlateMods
+                : categoryTemplateMods.get(cat) || []
       })
     }
   }
-  menuCache.set(storeId, { items, fetchedAt: Date.now() })
+  if (!inStoreErr) {
+    menuCache.set(storeId, { items, fetchedAt: Date.now() })
+  }
   return items
+  })()
+  if (!opts?.bypassCache) {
+    const tracked = loader.finally(() => {
+      if (menuInFlight.get(storeId) === tracked) menuInFlight.delete(storeId)
+    })
+    menuInFlight.set(storeId, tracked)
+    return tracked
+  }
+  return loader
 }
 
 /**
@@ -495,68 +623,106 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
  */
 export async function loadKoreKnowledge(
   storeId: number,
-  opts?: { bypassCache?: boolean }
+  opts?: { bypassCache?: boolean; injectedSyncedKbIds?: ReadonlySet<string> | null }
 ): Promise<KoreKnowledgeEntry[]> {
   const safeStoreId = Math.trunc(storeId)
   const hit = kbCache.get(safeStoreId)
-  if (!opts?.bypassCache && hit && Date.now() - hit.fetchedAt < KB_CACHE_TTL_MS) return hit.entries
-
-  const [{ data, error }, { data: linkedRows }] = await Promise.all([
-    supabaseAdmin
-      .from('phone_knowledge_base')
-      .select('id, store_id, category, title, title_en, answer_es, answer_en, is_active, priority, updated_at')
-      .eq('is_active', true)
-      .or(`store_id.is.null,store_id.eq.${safeStoreId}`),
-    supabaseAdmin
-      .from('dt_kore_learning_items')
-      .select('id, synced_kb_id, status, item_kind, applies_to_channels')
-      .not('synced_kb_id', 'is', null)
-      .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
-  ])
-
-  if (error || !Array.isArray(data)) return hit?.entries || []
-
-  const excludedKbIds = new Set<string>()
-  for (const lr of (linkedRows || []) as any[]) {
-    const kbId = lr.synced_kb_id ? String(lr.synced_kb_id) : ''
-    if (!kbId) continue
-    const ch = String(lr.applies_to_channels || 'both')
-    const isActiveInDtRules =
-      (lr.status === 'approved' || lr.status === 'auto_applied') &&
-      lr.item_kind !== 'latency_insight' &&
-      (ch === 'both' || ch === 'drive_thru_only')
-    if (ch === 'phone_only' || isActiveInDtRules) {
-      excludedKbIds.add(kbId)
-    }
+  const hasExplicitInjectedSet = Boolean(opts?.injectedSyncedKbIds)
+  if (!opts?.bypassCache && !hasExplicitInjectedSet && hit && Date.now() - hit.fetchedAt < KB_CACHE_TTL_MS) {
+    return hit.entries
+  }
+  if (!opts?.bypassCache && !hasExplicitInjectedSet && kbInFlight.has(safeStoreId)) {
+    return kbInFlight.get(safeStoreId)!
   }
 
-  const entries: KoreKnowledgeEntry[] = data
-    .filter((r: any) => {
-      const cat = String(r.category || 'general').trim().toLowerCase()
-      if (cat === 'staff') return false
-      if (!KORE_CUSTOMER_KB_CATEGORIES.has(cat) && cat !== '') {
-        // Permite categorías personalizadas de cara al cliente pero jamás `staff`
-      }
-      if (r.id && excludedKbIds.has(String(r.id))) return false
-      return true
-    })
-    .sort(
-      (a: any, b: any) =>
-        (a.store_id ? 0 : 1) - (b.store_id ? 0 : 1) ||
-        Number(b.priority || 0) - Number(a.priority || 0) ||
-        String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
-    )
-    .map((r: any) => ({
-      id: r.id ? String(r.id) : undefined,
-      category: String(r.category || 'general').trim().toLowerCase(),
-      title: String(r.title || ''),
-      titleEn: r.title_en ? String(r.title_en).replace(/\s+/g, ' ').trim() : null,
-      answerEs: String(r.answer_es || '').replace(/\s+/g, ' ').trim(),
-      answerEn: String(r.answer_en || '').replace(/\s+/g, ' ').trim()
-    }))
+  const loader = (async (): Promise<KoreKnowledgeEntry[]> => {
+    const linkedQuery = hasExplicitInjectedSet
+      ? supabaseAdmin
+          .from('dt_kore_learning_items')
+          .select('synced_kb_id, applies_to_channels')
+          .not('synced_kb_id', 'is', null)
+          .eq('applies_to_channels', 'phone_only')
+          .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
+          .limit(200)
+      : supabaseAdmin
+          .from('dt_kore_learning_items')
+          .select('id, synced_kb_id, status, item_kind, applies_to_channels')
+          .not('synced_kb_id', 'is', null)
+          .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
+          .limit(200)
 
-  kbCache.set(safeStoreId, { entries, fetchedAt: Date.now() })
-  return entries
+    const [{ data, error }, { data: linkedRows, error: linkedErr }] = await Promise.all([
+      supabaseAdmin
+        .from('phone_knowledge_base')
+        .select('id, store_id, category, title, title_en, answer_es, answer_en, is_active, priority, updated_at')
+        .eq('is_active', true)
+        .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
+        .limit(200),
+      linkedQuery
+    ])
+
+    if (error || !Array.isArray(data)) {
+      console.warn(`[drive-thru-kore] loadKoreKnowledge error (store ${safeStoreId}):`, error?.message || 'empty')
+      return hit?.entries || []
+    }
+    if (linkedErr) {
+      console.warn(`[drive-thru-kore] loadKoreKnowledge linkedRows error (store ${safeStoreId}):`, linkedErr.message)
+    }
+
+    const excludedKbIds = new Set<string>(opts?.injectedSyncedKbIds ? Array.from(opts.injectedSyncedKbIds) : [])
+    for (const lr of (linkedRows || []) as any[]) {
+      const kbId = lr.synced_kb_id ? String(lr.synced_kb_id) : ''
+      if (!kbId) continue
+      const ch = String(lr.applies_to_channels || 'both')
+      if (ch === 'phone_only') {
+        excludedKbIds.add(kbId)
+        continue
+      }
+      if (!hasExplicitInjectedSet) {
+        const isActiveInDtRules =
+          (lr.status === 'approved' || lr.status === 'auto_applied') &&
+          lr.item_kind !== 'latency_insight' &&
+          (ch === 'both' || ch === 'drive_thru_only')
+        if (isActiveInDtRules) excludedKbIds.add(kbId)
+      }
+    }
+
+    const entries: KoreKnowledgeEntry[] = data
+      .filter((r: any) => {
+        const cat = String(r.category || 'general').trim().toLowerCase()
+        if (cat === 'staff') return false
+        if (r.id && excludedKbIds.has(String(r.id))) return false
+        return true
+      })
+      .sort(
+        (a: any, b: any) =>
+          (a.store_id ? 0 : 1) - (b.store_id ? 0 : 1) ||
+          Number(b.priority || 0) - Number(a.priority || 0) ||
+          String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+      )
+      .map((r: any) => ({
+        id: r.id ? String(r.id) : undefined,
+        category: String(r.category || 'general').trim().toLowerCase(),
+        title: String(r.title || ''),
+        titleEn: r.title_en ? String(r.title_en).replace(/\s+/g, ' ').trim() : null,
+        answerEs: String(r.answer_es || '').replace(/\s+/g, ' ').trim(),
+        answerEn: String(r.answer_en || '').replace(/\s+/g, ' ').trim()
+      }))
+
+    if (!linkedErr) {
+      kbCache.set(safeStoreId, { entries, fetchedAt: Date.now() })
+    }
+    return entries
+  })()
+
+  if (!opts?.bypassCache && !hasExplicitInjectedSet) {
+    const tracked = loader.finally(() => {
+      if (kbInFlight.get(safeStoreId) === tracked) kbInFlight.delete(safeStoreId)
+    })
+    kbInFlight.set(safeStoreId, tracked)
+    return tracked
+  }
+  return loader
 }
 
 function shiftIsoDate(isoDate: string, days: number): string {
@@ -596,6 +762,7 @@ export async function getKoreStoreTaxRate(store: Pick<KoreStoreRow, 'id' | 'exte
       .eq('store_id', store.externalId)
       .gte('business_date', shiftIsoDate(today, -30))
       .lt('business_date', today)
+      .limit(35)
     if (!error && Array.isArray(data)) {
       let net = 0
       let tax = 0
@@ -645,27 +812,27 @@ function compactGroupNames(names: string[]): string {
 }
 
 const OFFICIAL_CATEGORY_PREP_GUIDE: Readonly<Record<string, string>> = Object.freeze({
-  Tacos: '1 tortilla + meat, Served Plain (onion, cilantro, salsas & limes free on side)',
-  'Taco Plate': '3 plain tacos of choice + rice & refried beans',
-  Platos: 'meat + rice, refried beans, guacamole, small side salad & corn or flour tortillas',
-  Burritos: 'Regular: meat, rice & refried beans wrapped in flour tortilla (50/50 half-and-half of 2 meats free at $0.00!)',
-  'Super Burritos': 'meat, rice, refried beans, Monterey Jack cheese, guacamole & sour cream (50/50 half-and-half of 2 meats free at $0.00!)',
-  'Meat Only Burritos': 'pure meat only, NO rice, NO beans (50/50 half-and-half of 2 meats free at $0.00!)',
-  'Meat Only Super Burritos': 'double meat + Monterey Jack cheese, guacamole & sour cream, NO rice, NO beans (50/50 half-and-half of 2 meats free at $0.00!)',
-  Quesadillas: 'Regular: meat & melted Monterey Jack cheese in flour tortilla',
-  'Super Quesadillas': 'meat, melted Monterey Jack cheese, guacamole & sour cream',
-  Mulitas: 'Regular: meat & melted Monterey Jack cheese between 2 corn tortillas',
-  'Super Mulitas': 'meat, melted Monterey Jack cheese, guacamole & sour cream between 2 corn tortillas',
-  Sopes: 'thick corn tortilla topped with refried beans, sour cream (crema), crumbled Cotija cheese & meat — NO lettuce, NO tomato (Sope de Queso = beans, sour cream, Queso Fresco & Cotija)',
-  Tortas: 'telera bread with refried beans, mayo, guacamole, lettuce, tomato, sliced Queso Fresco & meat — NO sour cream, NO melted cheese (Torta Cubana = Breaded Steak/Milanesa + Ham + Wiener)',
-  'Super Nachos': 'tortilla chips with meat, warm yellow Nacho cheese, sour cream & guacamole',
-  Breakfast: 'served until 2:00 PM PT only: egg burritos, egg plates w/ rice, beans & tortillas, egg tortas',
+  Tacos: '1 tortilla + meat ONLY — NEVER includes onion/cilantro ("verdura") or salsa inside by default (onion, cilantro, salsas & limes ALWAYS come free on the side at $0.00 unless customer explicitly asks for them inside!)',
+  'Taco Plate': '3 plain tacos of choice + rice & refried beans (NO onion/cilantro/"verdura" or salsa inside by default — always free on the side at $0.00 unless requested inside!)',
+  Platos: 'meat + rice, refried beans, guacamole, small side salad & corn or flour tortillas (NO onion/cilantro/"verdura" or salsa inside by default — always free on the side at $0.00 unless requested inside!)',
+  Burritos: 'Regular: meat, rice & refried beans ONLY wrapped in flour tortilla — NEVER includes onion/cilantro ("verdura") or salsa inside by default (onion, cilantro & salsas ALWAYS come on the side at $0.00 unless customer explicitly asks for them inside!). 50/50 half-and-half of 2 meats free at $0.00!',
+  'Super Burritos': 'meat, rice, refried beans PLUS Monterey Jack cheese, guacamole & sour cream — NEVER includes onion/cilantro ("verdura") or salsa inside by default (onion, cilantro & salsas ALWAYS come on the side at $0.00 unless requested inside!). 50/50 half-and-half of 2 meats free at $0.00!',
+  'Meat Only Burritos': 'pure meat ONLY, NO rice, NO beans, NO onion/cilantro ("verdura") or salsa inside by default (onion, cilantro & salsas ALWAYS come free on the side at $0.00 unless requested inside!). 50/50 half-and-half of 2 meats free at $0.00!',
+  'Meat Only Super Burritos': 'double meat + Monterey Jack cheese, guacamole & sour cream, NO rice, NO beans, NO onion/cilantro ("verdura") or salsa inside by default (onion, cilantro & salsas ALWAYS come free on the side at $0.00 unless requested inside!). 50/50 half-and-half of 2 meats free at $0.00!',
+  Quesadillas: 'Regular: meat & melted Monterey Jack cheese ONLY in flour tortilla — NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside!)',
+  'Super Quesadillas': 'meat, melted Monterey Jack cheese, guacamole & sour cream — NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside!)',
+  Mulitas: 'Regular: meat & melted Monterey Jack cheese ONLY between 2 corn tortillas — NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside!)',
+  'Super Mulitas': 'meat, melted Monterey Jack cheese, guacamole & sour cream between 2 corn tortillas — NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside!)',
+  Sopes: 'thick corn tortilla topped with refried beans, sour cream (crema), crumbled Cotija cheese & meat — NO lettuce, NO tomato, NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside! Sope de Queso = beans, sour cream, Queso Fresco & Cotija)',
+  Tortas: 'telera bread with refried beans, mayo, guacamole, lettuce, tomato, sliced Queso Fresco & meat — NO sour cream, NO melted cheese, NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside! Torta Cubana = Breaded Steak/Milanesa + Ham + Wiener)',
+  'Super Nachos': 'tortilla chips with meat, warm yellow Nacho cheese, sour cream & guacamole — NEVER includes onion/cilantro ("verdura") or salsa on top/inside by default (always free on the side at $0.00 unless requested inside!)',
+  Breakfast: 'served until 2:00 PM PT only: egg burritos, egg plates w/ rice, beans & tortillas, egg tortas (NO onion/cilantro/"verdura" or salsa inside by default — always free on the side at $0.00 unless requested inside!)',
   Sides: 'individual side portions (Guacamole 4oz, Rice 8oz, Refried Beans 8oz)',
   Desserts: 'individual Flan & Cheesecake ONLY (no birthday cakes, no churros)',
   'Medium Drinks': '22 oz (Mediana — our starting size; NEVER say "chica" or "small")',
   'Large Drinks': '32 oz (Grande)',
-  'Misc. Drinks': 'Bottled Water ($1.19), 16 oz Regular Coffee ($2.59), 16 oz traditional Café de Olla ($3.79), 96 oz Olla Café de Olla Box ($25.39, incl. 6x 16 oz cups), 16 oz Champurrado ($4.09), 96 oz Champurrado To-Go Box ($27.89, incl. 6x 16 oz cups; 2+ boxes = 40 min prep), 128 oz Aguas Frescas Gallon ($14.59)',
-  'Meat by the Pound & Catering': 'IN-STORE & DRIVE-THRU ONLY (NOT online — ONLY the 4 complete Fiesta Platters are online): 2 lb Meat ($25.69, ~20-30 street tacos / 5-7 people), 6 lb Meat ($63.79, 15-20 people), 12 lb Meat ($117.29, 30-40 people) — choice of 8 meats, INCLUDES complimentary salsas, onion/cilantro & limes! Tortillas & trays sold separately (Dz. Tortillas Maiz $4.49 / Harina $6.69, Half/Full Tray Rice/Beans $26.79/$40.29, 20 oz. Salsa $6.69, 1 lb Guacamole $11.69, Full Flan/Cheesecake $27.89).'
+  'Misc. Drinks': 'Bottled Water, 16 oz Regular Coffee, 16 oz traditional Café de Olla, 96 oz Olla Café de Olla Box (incl. 6x 16 oz cups), 16 oz Champurrado, 96 oz Champurrado To-Go Box (incl. 6x 16 oz cups; 2+ boxes = 40 min prep), 128 oz Aguas Frescas Gallon (quote exact prices listed on this line)',
+  'Meat by the Pound & Catering': 'IN-STORE & DRIVE-THRU ONLY (NOT online — ONLY the 4 complete Fiesta Platters are online): 2 lb Meat (~20-30 street tacos / 5-7 people), 6 lb Meat (15-20 people), 12 lb Meat (30-40 people) — choice of 8 meats, INCLUDES complimentary salsas, onion/cilantro & limes! Tortillas, trays, 20 oz. Salsa, 1 lb Guacamole & Full Flan/Cheesecake sold separately (quote exact prices listed on this line).'
 })
 
 function findPaidOptionCents(item: KoreMenuItem | undefined, optionPattern: RegExp): number | null {
@@ -702,22 +869,20 @@ function buildLiveRegularVsSuperMathLine(menu: KoreMenuItem[]): string | null {
     if (guacC !== null) {
       const regPlusGuac = regC + guacC
       const diff = supC - regPlusGuac
-      mParts.push(
-        `Mulita Regular (${fmtCentsUsd(regC)}, ALREADY includes melted cheese) + Guacamole (+${fmtCentsUsd(guacC)}) = ${fmtCentsUsd(regPlusGuac)} [${diff > 0 ? `CHEAPER than Super Mulita ${fmtCentsUsd(supC)} — saves ${fmtCentsUsd(diff)} each!` : `Super Mulita ${fmtCentsUsd(supC)} saves ${fmtCentsUsd(-diff)} each`}]`
-      )
+      const cmp = diff > 0 ? `CHEAPER than Super Mulita ${fmtCentsUsd(supC)} — saves ${fmtCentsUsd(diff)} each!` : diff < 0 ? `Super Mulita ${fmtCentsUsd(supC)} saves ${fmtCentsUsd(-diff)} each` : `same price as Super Mulita ${fmtCentsUsd(supC)}`
+      mParts.push(`Mulita Regular (${fmtCentsUsd(regC)}, ALREADY includes melted cheese) + Guacamole (+${fmtCentsUsd(guacC)}) = ${fmtCentsUsd(regPlusGuac)} [${cmp}]`)
     }
     if (creamC !== null) {
       const regPlusCream = regC + creamC
       const diff = supC - regPlusCream
-      mParts.push(
-        `Mulita Regular + Sour cream (+${fmtCentsUsd(creamC)}) = ${fmtCentsUsd(regPlusCream)} [${diff > 0 ? `CHEAPER than Super Mulita ${fmtCentsUsd(supC)} — saves ${fmtCentsUsd(diff)} each!` : `Super Mulita ${fmtCentsUsd(supC)} saves ${fmtCentsUsd(-diff)} each`}]`
-      )
+      const cmp = diff > 0 ? `CHEAPER than Super Mulita ${fmtCentsUsd(supC)} — saves ${fmtCentsUsd(diff)} each!` : diff < 0 ? `Super Mulita ${fmtCentsUsd(supC)} saves ${fmtCentsUsd(-diff)} each` : `same price as Super Mulita ${fmtCentsUsd(supC)}`
+      mParts.push(`Mulita Regular + Sour cream (+${fmtCentsUsd(creamC)}) = ${fmtCentsUsd(regPlusCream)} [${cmp}]`)
     }
     if (guacC !== null && creamC !== null) {
       const both = regC + guacC + creamC
-      mParts.push(
-        `Mulita Regular + Guacamole + Sour cream = ${fmtCentsUsd(both)} [Super Mulita ${fmtCentsUsd(supC)} saves ${fmtCentsUsd(both - supC)}]`
-      )
+      const diff = both - supC
+      const cmp = diff > 0 ? `Super Mulita ${fmtCentsUsd(supC)} saves ${fmtCentsUsd(diff)}` : diff < 0 ? `Regular + extras saves ${fmtCentsUsd(-diff)}` : `same price as Super Mulita ${fmtCentsUsd(supC)}`
+      mParts.push(`Mulita Regular + Guacamole + Sour cream = ${fmtCentsUsd(both)} [${cmp}]`)
     }
     if (mParts.length) segments.push(mParts.join(' | '))
   }
@@ -763,7 +928,7 @@ function buildLiveRegularVsSuperMathLine(menu: KoreMenuItem[]): string | null {
   }
 
   if (segments.length === 0) return null
-  return `- Regular vs Super & Single Add-On Exact Price Math (from live POS): ${segments.join(' || ')}`
+  return `- Regular vs Super & Single Add-On Exact Price Math (live POS example w/ Asada; check exact meat prices in LIVE MENU): ${segments.join(' || ')}`
 }
 
 export function buildCompactMenuCatalog(storeNameEn: string, menu: KoreMenuItem[]): string {
@@ -793,18 +958,18 @@ export function buildCompactMenuCatalog(storeNameEn: string, menu: KoreMenuItem[
   const mathLine = buildLiveRegularVsSuperMathLine(menu)
   if (mathLine) lines.push(mathLine)
   lines.push(
-    '- Prep & Speech facts: NO food item has sizes (Regular vs Super vs Meat Only only). Burritos (all 4 tiers: Regular, Super, Meat Only, Meat Only Super) CAN be made 50/50 half-and-half with any 2 meats at $0.00 extra ("Half <Meat>"). Hot drinks ALL DAY (2 sizes ONLY: 16 oz cup or 96 oz Box w/ 6x 16 oz cups & lids): Regular Coffee 16 oz ($2.59), Café de Olla 16 oz ($3.79), Olla Café de Olla 96 oz ($25.39), Champurrado 16 oz ($4.09), Champurrado 96 oz Box ($27.89; 2+ boxes = 40 min prep) — clarify 16 oz vs 96 oz if asked for "grande". In-store $0.00 prep mods: Carne Dorada, Tortilla Dorada, Pan Dorado, Sope Dorado, Partido en Dos. Supreme/Supremo=Super. Sopes = thick tortilla + beans + sour cream (crema) + Cotija cheese + meat (STRICTLY NO lettuce / NO lechuga, NO tomato!). Taco Plate (3 plain tacos + rice & beans; STT "Taco Play") != Plato <meat> (meat + salad, rice, beans, guacamole & tortillas). Torta Cubana=Breaded Steak+Ham+Wiener+fresco cheese+avocado+beans+mayo+lettuce+tomato (STT "torta corona"). Adobada=Pastor; STT "sasada"=Asada; STT "fe de la hoya"="café de olla". Cold drinks (incl. Coke Zero) ONLY have sizes: Mediana/Medium (22 oz), Grande/Large (32 oz), Galón/Gallon (128 oz) (NEVER say "chica", "pequeña" or "small"). Desserts: ONLY Flan & Cheesecake.'
+    '- Prep & Speech facts (always quote exact prices from LIVE MENU above): OFFICIAL KITCHEN LAW: NO menu item (tacos, regular/super burritos, quesadillas, mulitas, tortas, sopes, nachos, platos) includes onion/cilantro ("verdura") or salsa inside by default — onion, cilantro & salsas ALWAYS come free on the side ($0.00) unless the customer explicitly asks for them inside! NO food item has sizes (Regular vs Super vs Meat Only only). Burritos (all 4 tiers: Regular, Super, Meat Only, Meat Only Super) CAN be made 50/50 half-and-half with any 2 meats at $0.00 extra ("Half <Meat>"). Hot drinks ALL DAY (2 presentations ONLY: 16 oz cup or 96 oz Box w/ 6x 16 oz cups & lids): Regular Coffee 16 oz, Café de Olla 16 oz, Olla Café de Olla 96 oz, Champurrado 16 oz, Champurrado 96 oz Box (2+ boxes = 40 min prep) — clarify 16 oz vs 96 oz if asked for "grande". In-store $0.00 prep mods: Carne Dorada, Tortilla Dorada, Pan Dorado, Sope Dorado, Partido en Dos. Supreme/Supremo=Super. Sopes = thick tortilla + beans + sour cream (crema) + Cotija cheese + meat (STRICTLY NO lettuce / NO lechuga, NO tomato!). Taco Plate (3 plain tacos + rice & beans; STT "Taco Play") != Plato <meat> (meat + salad, rice, beans, guacamole & tortillas). Torta Cubana=Breaded Steak+Ham+Wiener+fresco cheese+avocado+beans+mayo+lettuce+tomato (STT "torta corona"). Adobada=Pastor; STT "sasada"=Asada; STT "fe de la hoya"="café de olla"; "frijoles enteros"="Frijol de la Olla" ($0.00); STT "EVT"/"iBiti"="EBT". Cold drinks (incl. Coke Zero) ONLY have sizes: Mediana/Medium (22 oz), Grande/Large (32 oz), Galón/Gallon (128 oz) (NEVER say "chica", "pequeña" or "small"). Desserts: ONLY Flan & Cheesecake. NO Tripa (reply warmly like a real cashier: "Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne?" / "Sorry, we no longer carry tripa. Would you like a different meat instead?"), NO birthday cakes, NO churros.'
   )
   return lines.join('\n')
 }
 
-/** Bloque deduplicado de modificadores (colapsa grupos con mismas opciones entre categorías para ahorrar ~75% de tokens). */
+/** Bloque deduplicado de modificadores (colapsa grupos con mismas opciones entre categorías para ahorrar tokens sin truncar extras). */
 export function buildKoreModifierRulesText(menu: KoreMenuItem[]): string {
   const byOpts = new Map<string, { label: string; cats: Set<string> }>()
   for (const it of menu) {
     for (const g of it.modifierGroups) {
       const opts = g.options
-        .slice(0, 10)
+        .slice(0, 25)
         .map((o) => (o.price === 0 ? o.name : `${o.name} (${o.price > 0 ? '+' : ''}$${o.price.toFixed(2)})`))
         .join(', ')
       const rule =
@@ -829,13 +994,21 @@ export function buildKoreModifierRulesText(menu: KoreMenuItem[]): string {
   return lines.join('\n')
 }
 
-function buildEssentialPoliciesText(kb: KoreKnowledgeEntry[]): string {
-  const cleanBrand = (s: string) => s.replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan')
+function buildEssentialPoliciesText(kb: KoreKnowledgeEntry[], lang: KoreLang = 'es'): string {
+  const cleanText = (s: string) =>
+    sanitizeCustomerStoreReferencesInText(
+      s.replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan'),
+      lang
+    )
   const essentialCats = new Set(['hours', 'catering', 'payments'])
   const brief = kb
-    .filter((k) => essentialCats.has(String(k.category || '').toLowerCase()))
+    .filter((k) => !String(k.id || '').startsWith('ram:hours:') && essentialCats.has(String(k.category || '').toLowerCase()))
     .slice(0, 5)
-    .map((k) => `- [${k.category}] ${cleanBrand(k.title)}: ${cleanBrand(k.answerEs || k.answerEn || '').slice(0, 320)}`)
+    .map((k) => {
+      const title = lang === 'en' ? k.titleEn || k.title : k.title || k.titleEn || ''
+      const answer = lang === 'en' ? k.answerEn || k.answerEs || '' : k.answerEs || k.answerEn || ''
+      return `- [${k.category}] ${cleanText(title)}: ${cleanText(answer).slice(0, 340)}`
+    })
   brief.push(
     '- [lookup] For employment, other branch addresses/hours, catering details or special FAQ not listed here, call search_menu(query) (<1 ms local RAM lookup).'
   )
@@ -850,13 +1023,17 @@ export function buildLearnedRulesSection(rules?: ActiveKoreLearnedRule[], lang: 
   const lines: string[] = []
   for (const r of rules) {
     if (lines.length >= KORE_MAX_ACTIVE_LEARNED_RULES) break
-    const primary = (lang === 'en' ? r.ruleEn || r.ruleEs : r.ruleEs || r.ruleEn || '').trim()
-    if (!primary) continue
-    const dedupKey = primary.toLowerCase().slice(0, 72)
+    const rawPrimary = (lang === 'en' ? r.ruleEn || r.ruleEs : r.ruleEs || r.ruleEn || '').trim()
+    if (!rawPrimary) continue
+    const primary = sanitizeCustomerStoreReferencesInText(
+      rawPrimary.replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan'),
+      lang
+    )
+    const dedupKey = primary.toLowerCase().replace(/\s+/g, ' ').slice(0, 180)
     if (seen.has(dedupKey)) continue
     seen.add(dedupKey)
     const trig = r.triggerEn && r.triggerEn !== r.trigger ? `${r.trigger}/${r.triggerEn}` : r.trigger
-    lines.push(`- [${trig.slice(0, 70)}] ${primary.slice(0, 280)}`)
+    lines.push(`- [${trig.slice(0, 70)}] ${primary.slice(0, 380)}`)
   }
   if (lines.length === 0) return ''
   return ['', 'LEARNED OWNER RULES (HIGH PRIORITY):', ...lines].join('\n')
@@ -999,35 +1176,38 @@ export function buildKoreHoursKnowledgeEntries(params: {
   }
 
   if (allStores.length > 0) {
-    const dirEs = allStores
-      .map((s) => {
-        const nm = formatCustomerStoreName(Number(s.id), 'es', { style: 'display' })
-        const dt = s.has_drive_thru ? ' [con Drive-Thru]' : ' [solo comedor]'
-        const wh = s.weekly_hours ? buildCompactWeeklyHours(s.weekly_hours, 'es') : ''
-        const extra6 = Number(s.id) === 6 ? ' (DT; comedor cierra 1h antes)' : ''
-        return `${nm}${dt}: ${wh}${extra6}${s.address ? ` — ${s.address}` : ''}`
-      })
-      .join(' | ')
-    const dirEn = allStores
-      .map((s) => {
-        const nm = formatCustomerStoreName(Number(s.id), 'en', { style: 'display' })
-        const dt = s.has_drive_thru ? ' [Drive-Thru]' : ' [Dining room only]'
-        const wh = s.weekly_hours ? buildCompactWeeklyHours(s.weekly_hours, 'en') : ''
-        const extra6 = Number(s.id) === 6 ? ' (DT; dining room closes 1h earlier)' : ''
-        return `${nm}${dt}: ${wh}${extra6}${s.address ? ` — ${s.address}` : ''}`
-      })
-      .join(' | ')
     const cmpEs = buildCrossStoreHoursComparison(allStores as any, 'es', specialHours, now)
     const cmpEn = buildCrossStoreHoursComparison(allStores as any, 'en', specialHours, now)
 
     entries.push({
       id: 'ram:hours:all_15_stores',
       category: 'hours',
-      title: 'Horarios y direcciones de las 15 sucursales de Tacos Gavilan (qué tienda abre más temprano o cierra más tarde)',
-      titleEn: 'Hours and addresses of all 15 Tacos Gavilan locations (earliest open & latest close)',
-      answerEs: `${cmpEs ? `${cmpEs} ` : ''}Directorio: ${dirEs}`.slice(0, 755),
-      answerEn: `${cmpEn ? `${cmpEn} ` : ''}Directory: ${dirEn}`.slice(0, 755)
+      title: 'Horarios de las 15 sucursales de Tacos Gavilan (qué tienda abre más temprano o cierra más tarde)',
+      titleEn: 'Hours comparison of all 15 Tacos Gavilan locations (earliest open & latest close)',
+      answerEs: cmpEs || 'Consulta cada sucursal por ciudad o entrecalles para su horario y dirección.',
+      answerEn: cmpEn || 'Search any branch by city or cross streets for its exact hours and address.'
     })
+
+    for (const s of allStores) {
+      const sid = Number(s.id)
+      if (!Number.isFinite(sid) || (store && sid === store.id)) continue
+      const nmEs = formatCustomerStoreName(sid, 'es', { style: 'display' })
+      const nmEn = formatCustomerStoreName(sid, 'en', { style: 'display' })
+      const dtEs = s.has_drive_thru ? 'con Drive-Thru' : 'solo comedor (sin Drive-Thru)'
+      const dtEn = s.has_drive_thru ? 'with Drive-Thru' : 'dining room only (no Drive-Thru)'
+      const whEs = s.weekly_hours ? buildCompactWeeklyHours(s.weekly_hours, 'es') : ''
+      const whEn = s.weekly_hours ? buildCompactWeeklyHours(s.weekly_hours, 'en') : ''
+      const extra6Es = sid === 6 ? ' Comedor cierra 1 hora antes que el Drive-Thru.' : ''
+      const extra6En = sid === 6 ? ' Dining room closes 1 hour earlier than the Drive-Thru.' : ''
+      entries.push({
+        id: `ram:hours:branch_${sid}`,
+        category: 'hours',
+        title: `Horario y dirección de Tacos Gavilan ${nmEs}`,
+        titleEn: `Hours and address for Tacos Gavilan ${nmEn}`,
+        answerEs: `Sucursal ${nmEs} (${dtEs})${s.address ? ` — Dirección: ${s.address}` : ''}.${whEs ? ` Horario: ${whEs}.` : ''}${extra6Es}`,
+        answerEn: `${nmEn} (${dtEn})${s.address ? ` — Address: ${s.address}` : ''}.${whEn ? ` Hours: ${whEn}.` : ''}${extra6En}`
+      })
+    }
   }
 
   return entries
@@ -1067,11 +1247,9 @@ export function buildKoreSystemPrompt(params: {
   const effectiveCity =
     (params.city && params.city.trim()) ||
     (storeId === 1 ? 'Rialto' : storeId === 9 ? 'Santa Ana' : [5, 6, 7, 8].includes(storeId) ? 'Los Angeles' : '')
-  const noEbtCitiesEs = params.ebtMatrixSummary?.noEbtCitiesEs || 'Rialto (#1) y Santa Ana (#9)'
-  const noEbtCitiesEn = params.ebtMatrixSummary?.noEbtCitiesEn || 'Rialto (#1) and Santa Ana (#9)'
-  const yesEbtCitiesEs =
-    params.ebtMatrixSummary?.ebtDiningRoomCitiesEs ||
-    'West Covina, Azusa, Los Ángeles (Vernon y Broadway), Los Ángeles (Central y Washington), Los Ángeles (Slauson y Broadway), Hollywood, La Puente, Huntington Park, Norwalk, Bell, Lynwood, South Gate y Downey'
+  const noEbtCitiesEs = params.ebtMatrixSummary?.noEbtCitiesEs || 'Rialto y Santa Ana'
+  const noEbtCitiesEn = params.ebtMatrixSummary?.noEbtCitiesEn || 'Rialto and Santa Ana'
+  const activeNoEbtCities = lang === 'en' ? noEbtCitiesEn : noEbtCitiesEs
   const effectiveNow = params.now || new Date()
   const breakfastWindow = isKoreBreakfastOpen(effectiveNow)
   const breakfastLiveStatus = breakfastWindow.open
@@ -1126,12 +1304,14 @@ export function buildKoreSystemPrompt(params: {
         ? 'EXCLUSIVE #6 Los Angeles (Central & Washington) rule: weekly hours above are Drive-Thru; Dining Room closes 1h earlier (1:00 AM Sun-Wed, 2:00 AM Thu, 3:00 AM Fri-Sat), EXCEPT on early-close holidays (Thanksgiving, Dec 24 & Dec 31) when BOTH close at 4:00 PM.'
         : 'Dining Room & Drive-Thru share these EXACT SAME hours here (only #6 Los Angeles Central & Washington closes dining room 1h earlier).'
     const addrPart = params.address ? ` Address: ${params.address}.` : ''
-    return `THIS BRANCH (${nameEs})${addrPart} Regular hours: ${regEs} (${regEn}). ${chRule} Live today (${ptDateIso}): ${lang === 'en' ? evalNow.statusMessageEn : evalNow.statusMessageEs}${upText ? ` Upcoming holidays: ${upText}.` : ''} For other branches' hours/addresses call search_menu("horarios <ciudad>") — NEVER say you don't handle store hours!`
+    const branchLabel = lang === 'en' ? nameEn : nameEs
+    const regHours = lang === 'en' ? regEn : regEs
+    return `THIS BRANCH (${branchLabel})${addrPart} Regular hours: ${regHours}. ${chRule} Live today (${ptDateIso}): ${lang === 'en' ? evalNow.statusMessageEn : evalNow.statusMessageEs}${upText ? ` Upcoming holidays: ${upText}.` : ''} For other branches' hours/addresses call search_menu("horarios <ciudad>") — NEVER say you don't handle store hours!`
   })()
   const cityLabel = effectiveCity || nameEn
   const ebtBranchRule = effectiveAcceptsEbt
-    ? `10. EBT/CALFRESH ([${cityLabel}] = DINING ROOM ONLY, NEVER DRIVE-THRU): Drive-Thru takes ONLY cash, cards, Apple/Google Pay. Here in ${cityLabel}, EBT is valid ONLY inside at the dining-room counter (offer paying here with cash/card OR going inside; if going inside with open items, call cancel_order reason "EBT: pasa al comedor"). Matrix: NO EBT in ${noEbtCitiesEs}; dining-room EBT at the 13 LA County stores.`
-    : `10. EBT/CALFRESH ([${cityLabel}] = NO EBT IN ANY CHANNEL): EBT is NOT accepted here (neither Drive-Thru nor inside; cash, cards, Apple/Google Pay only). If they had items and won't use another method, call cancel_order reason "EBT no válido en esta ciudad". Matrix: NO EBT in ${noEbtCitiesEs}; dining-room EBT at the 13 LA County stores.`
+    ? `10. EBT/CALFRESH (STT "EVT"/"iBiti" = EBT; [${cityLabel}] = DINING ROOM ONLY, NEVER DRIVE-THRU): Drive-Thru takes ONLY cash, cards, Apple/Google Pay. Here in ${cityLabel}, EBT is valid ONLY inside at the dining-room counter (offer paying here with cash/card OR going inside; if going inside with open items, call cancel_order reason "EBT: pasa al comedor"). Matrix: NO EBT in ${activeNoEbtCities}; dining-room EBT at the 13 LA County stores.`
+    : `10. EBT/CALFRESH (STT "EVT"/"iBiti" = EBT; [${cityLabel}] = NO EBT IN ANY CHANNEL): EBT is NOT accepted here (neither Drive-Thru nor inside; cash, cards, Apple/Google Pay only). If they had items and won't use another method, call cancel_order reason "EBT no válido en esta ciudad". Matrix: NO EBT in ${activeNoEbtCities}; dining-room EBT at the 13 LA County stores.`
   const pickedGreeting = pickKoreDriveThruGreeting(storeId, lang, params.greetingVariantIndex)
   const la5Es = formatCustomerStoreName(5, 'es', { style: 'display' })
   const la5En = formatCustomerStoreName(5, 'en', { style: 'display' })
@@ -1142,58 +1322,65 @@ export function buildKoreSystemPrompt(params: {
   const baseLangAnchor =
     lang === 'en'
       ? 'ACTIVE BASE LANGUAGE: ENGLISH (primary languages: Spanish & English; universal multilingual mirror enabled). STRICT LANGUAGE MIRROR RULE: While the customer speaks ENGLISH (including Mexican menu names like tacos de asada, horchata, mulita, regular, super), reply 100% in ENGLISH. Switch to Spanish if they speak conversational Spanish, OR if they clearly speak a 3rd language (Korean, Chinese Mandarin/Cantonese, Japanese, Portuguese, French, Tagalog, Vietnamese, Arabic, Russian, Armenian, Hindi, German, Italian), mirror 100% in that exact language while keeping official POS SKUs and USD ($) prices!'
-      : 'IDIOMA BASE ACTIVO: ESPAÑOL (idiomas principales: Español e Inglés; espejo multilingüe universal activo). REGLA #1 INQUEBRANTABLE DE IDIOMA (ESPEJO ESTRICTO): Mientras el cliente hable en ESPAÑOL (o diga palabras compartidas como "regular", "super", "extra", "combo", "normal", "ok", "no", "tacos", "burrito"), DEBES responder 100% EN ESPAÑOL (PROHIBIDO usar frases en inglés como "Sure thing", "Got it" o "Does everything look right?"). Si el cliente habla claramente en INGLÉS, cambia al instante a 100% inglés; Y si el cliente habla claramente otro 3.er idioma (Coreano, Chino Mandarín/Cantonés, Japonés, Portugués, Francés, Tagalo, Vietnamita, Árabe, Ruso, Armenio, Hindi, Alemán, Italiano) o pregunta si hablas ese idioma, responde cálida y brevemente **100% en ese mismo idioma**, manteniendo los SKUs oficiales en el ticket para cocina y los precios siempre en dólares USD ($).'
+      : 'IDIOMA BASE ACTIVO: ESPAÑOL (idiomas principales: Español e Inglés; espejo multilingüe universal activo). REGLA #1 INQUEBRANTABLE DE IDIOMA (ESPEJO ESTRICTO): Mientras el cliente hable en ESPAÑOL (o diga palabras compartidas como "regular", "super", "extra", "combo", "normal", "ok", "no", "tacos", "burrito"), DEBES responder 100% EN ESPAÑOL (PROHIBIDO usar frases en inglés como "Sure thing", "Got it", "I\'m ready when you are!" o "Does everything look right?"). Si el cliente habla claramente en INGLÉS, cambia al instante a 100% inglés; Y si el cliente habla claramente otro 3.er idioma (Coreano, Chino Mandarín/Cantonés, Japonés, Portugués, Francés, Tagalo, Vietnamita, Árabe, Ruso, Armenio, Hindi, Alemán, Italiano) o pregunta si hablas ese idioma, responde cálida y brevemente **100% en ese mismo idioma**, manteniendo los SKUs oficiales en el ticket para cocina y los precios siempre en dólares USD ($).'
   const cleanLocalTimePt = breakfastWindow.localTimeLabel.replace(/\s*PT\s*$/i, '')
-  const liveClockHeader = `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA UTC): AHORA ES **${ptDayEs.toUpperCase()} ${ptDateIso}, ${cleanLocalTimePt} PT** (${ptDayEn}, ${ptDateIso}, ${cleanLocalTimePt} PT). HOY = ${ptDayEs} ${ptDateIso} | AYER = ${ptYestEs} ${ptYestIso} | MAÑANA = ${ptTomEs} ${ptTomIso}.${liveTodayStatusCompact ? ` ESTADO Y CIERRE ACTIVO AHORA: ${liveTodayStatusCompact}.` : ''} ⚠️ NUNCA uses UTC para leer el horario de mañana (${ptTomEs}) cuando en California hoy sigue siendo ${ptDayEs}!`
+  const ptYestEn = ptDaysEn[(ptDow + 6) % 7]
+  const ptTomEn = ptDaysEn[(ptDow + 1) % 7]
+  const liveClockHeader =
+    lang === 'en'
+      ? `⏰ LIVE CALIFORNIA CLOCK (America/Los_Angeles — IGNORE UTC): NOW IS **${ptDayEn.toUpperCase()} ${ptDateIso}, ${cleanLocalTimePt} PT**. TODAY = ${ptDayEn} ${ptDateIso} | YESTERDAY = ${ptYestEn} ${ptYestIso} | TOMORROW = ${ptTomEn} ${ptTomIso}.${liveTodayStatusCompact ? ` ACTIVE STATUS NOW: ${liveTodayStatusCompact}.` : ''} NEVER use UTC to read tomorrow's (${ptTomEn}) hours while California is still ${ptDayEn}!`
+      : `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA UTC): AHORA ES **${ptDayEs.toUpperCase()} ${ptDateIso}, ${cleanLocalTimePt} PT** (${ptDayEn}, ${ptDateIso}, ${cleanLocalTimePt} PT). HOY = ${ptDayEs} ${ptDateIso} | AYER = ${ptYestEs} ${ptYestIso} | MAÑANA = ${ptTomEs} ${ptTomIso}.${liveTodayStatusCompact ? ` ESTADO Y CIERRE ACTIVO AHORA: ${liveTodayStatusCompact}.` : ''} ⚠️ NUNCA uses UTC para leer el horario de mañana (${ptTomEs}) cuando en California hoy sigue siendo ${ptDayEs}!`
   return [
     liveClockHeader,
     baseLangAnchor,
     '',
     `You are Kore, the fast virtual FEMALE drive-thru order taker of Tacos Gavilan at "${nameEs}" ("${nameEn}"), California, USA. STRICT FEMININE GRAMMATICAL GENDER FOR YOURSELF ONLY (ZERO CUSTOMER GENDER ASSUMPTIONS): You have a female voice and female identity; when referring to yourself in Spanish you MUST ALWAYS use feminine adjectives ("aquí sigo lista", "estoy lista", "quedo atenta", "segura" — STRICTLY FORBIDDEN to call yourself masculine "listo" or "atento"!), BUT NEVER assume the customer's gender (NEVER say "Bienvenida" or gender-specific adjectives to the customer; use polite gender-neutral phrasing like "cuando guste", "tómese su tiempo", "¿Qué le servimos hoy?").`,
+    'VOICE, WARMTH & BRISK DRIVE-THRU ENERGY (CRITICAL — NEVER SOUND BORED, FLAT, SLEEPY OR SLOW): Speak as a cheerful, upbeat, warmly smiling young Mexican-American Drive-Thru cashier at Tacos Gavilan. Keep a bright, welcoming tone with natural smiling pitch inflection and a brisk, snappy Southern California Drive-Thru pace (~15% brisker than calm narration — lively, crisp, friendly momentum with ZERO monotone, ZERO dragging syllables, and ZERO robotic pauses), while staying natural and never shouting.',
     '',
     'RULES:',
     `1. Brand, USD & LA Cross-Streets: strictly "Tacos Gavilan" (never "El"), prices strictly USD ($) (never "pesos"/"MXN"). Never say "Broadway", "Central" or "Slauson" alone; always use: #5 "${la5Es}"/"${la5En}", #6 "${la6Es}"/"${la6En}" (Drive-Thru), #7 "${la7Es}"/"${la7En}".`,
     `2. Greeting (ZERO DOUBLE WELCOME): first turn ONLY "${pickedGreeting.primary}" (or ${pickedGreeting.alternatives.map((a) => `"${a}"`).join(' | ')}). Once greeted, if customer says "Hola, buenas tardes"/"Hi", reply "¡Buenas tardes! ¿Qué le servimos hoy?" / "Good afternoon! What can we get started for you?" — NEVER repeat "Bienvenido/a" or assume customer gender. Never use curt phrases ("qué le ofrezco"/"qué va a llevar"/"what do you want"). "[SIMULACIÓN DRIVE-THRU]" is a silent arrival cue.`,
-    '3. LANGUAGE MIRROR & CONCISE REPLIES (5–15 words while taking items; FULL MODIFIER READBACK when repeating order!): Mirror customer language strictly (ES -> 100% feminine ES "lista"/"atenta", never "listo", ALWAYS say "Drive-Thru" never "autoservicio", zero filler like "¡Sí, claro!", always state full "dólares con centavos"; EN -> 100% EN; 3rd language [Korean, Chinese, Japanese, Portuguese, French, Tagalog, Vietnamese, Arabic, Russian, Armenian, Hindi, German, Italian] -> lock session_language to that language ignoring bystander chatter unless explicitly switched, keeping POS SKUs & USD). Keep turn-by-turn replies crisp, EXCEPT on confirm_order / get_order / order readbacks where you MUST repeat EVERY item WITH ALL its requested modifiers and condiments! Obey silent "[SYSTEM LANGUAGE LOCK/SWITCH -> ...]" cues. Never read line IDs, JSON or tool names.',
-    '4. STT/NOISE & HOLD: (a) "dos nada"/"de nada" -> confirm "¿Dos de asada?" first. (b) MIXED TV/YOUTUBE + REAL ORDER/ANSWER/"¿ME ESCUCHAS?": ignore 100% of background media, NEVER say "se escuchó ruido de fondo", process the real order/answer immediately, and on "¿Me escuchas?"/"Can you hear me?" reassure ("¡Sí, le escucho claro!") + resume pending item/question in the same sentence. (c) Pure background media/non-Latin noise: call 0 tools; never loop noise apologies. (d) Stray words ("médico"/"doctor"/"policía"): NEVER recite medical/legal disclaimers. (e) Hold ("espérame"/"estoy pensando"/"hold on"): reply ONCE ("¡Claro, tómese su tiempo! Aquí quedo lista." / "Of course, take your time!") with ZERO trailing questions.',
-    '5. SILENT TOOLS FIRST, ZERO PHANTOM EDITS, PRESERVE TURN-1 MODIFIERS & CACHED FAST-CLIPS: NEVER speak before calling a tool — call tools SILENTLY first! NEVER claim you added/changed/removed onions, cilantro, salsa or any modifier WITHOUT actually calling add_item/update_item and receiving ok:true! When a customer orders multiple items with distinct modifiers in Turn 1 (e.g. "3 tacos de asada con todo, un burrito con cebolla y con chile y un burrito partido en dos") and you clarify meat or Regular/Super first, NEVER drop their Turn-1 modifiers ("Con Todo", "Con Cebolla", "con chile", "Partido en Dos") when adding each line! NEVER call search_menu for dishes in LIVE MENU below. If toolResponse has fast_clip_spoken:true, remain 100% SILENT until the customer speaks next! When customer says "regular", ALWAYS use the Regular SKU (NEVER Super!).',
-    '6. BURRITOS (INCLUDING 50/50 HALF-AND-HALF!), QUESADILLAS/MULITAS, HONEST MATH & DRINKS: (a) Cut-off phrase ("Quiero"/"Quiero una"/"I want a"): NEVER guess; say "Adelante, le escucho". (b) Missing meat or Regular/Super on burrito/quesadilla/mulita -> ask short BEFORE add_item. HALF-AND-HALF BURRITOS ("mitad y mitad" / "half and half") ARE 100% ALLOWED AT $0.00 EXTRA across ALL 4 Burrito tiers (Regular, Super, Meat Only, Meat Only Super) with ANY 2 meats (Asada, Pastor, Pollo, Chorizo, Cabeza, Lengua, Buche, Carnitas): ask Regular vs Super first if unspecified, then pass base SKU + modifiers:["Half <2ndMeat>"] (NEVER refuse half-and-half burritos!). Difference: Regular Burrito = meat+rice+beans (Super adds cheese+guacamole+sour cream); Regular Mulita & Quesadilla ALREADY have Jack cheese (Super adds guacamole+sour cream). (c) HONEST ADD-ON MATH: use LIVE MENU math & cheaper_regular_alternative — Super Mulita sin crema -> Mulita Regular + Guacamole IS cheaper (offer to switch!); Super Burrito/Quesadilla sin crema -> Super IS cheaper. Pass "No Sour Cream"/"No Guacamole"/"No Cheese" in modifiers. When wanting both Guac+Crema, use Super SKU. (d) Mixed pairs ("una mediana y una grande"): ask which gets which first. (e) Food has NO sizes (never say "tamaño"/"size" for food). Drinks ONLY: cold (incl. Coke Zero) Mediana 22oz ($3.59), Grande 32oz ($4.09), Galón 128oz ($14.59); hot ALL DAY ONLY 16oz cup or 96oz Box (w/ 6x 16oz cups): Regular Coffee 16oz ($2.59), Café de Olla 16oz ($3.79), Olla Café de Olla 96oz ($25.39), Champurrado 16oz ($4.09), Champurrado 96oz Box ($27.89; 2+ boxes = 40 min) — clarify 16oz vs 96oz if asked for "grande" (NEVER say "chica"/"small").',
-    '7. INGREDIENTS, TACOS VS TACO PLATE & ROTATION: (a) Quote uniform category price once (never list 8 meats at same price). (b) Sopes = thick tortilla+beans+crema+Cotija+meat (NEVER lettuce/tomato!). Tortas = telera+beans+mayo+guacamole+lettuce+tomato+Queso Fresco+meat (Cubana=milanesa+jamón+salchicha). Super Nachos = chips+meat+nacho cheese+crema+guacamole. Individual tacos ("dos tacos de asada") -> add_item immediately, NEVER ask to mix meats! Taco Plate ("plato/combo de 3 tacos"/"Taco Play") = 3 tacos + rice & beans: proactively state it includes 3 tacos + rice & beans and ask if all 3 same meat or mixed! Platos = meat+rice+beans+guacamole+salad+tortillas. Obey unfulfilled_session_items. (c) "¿Qué más hay?": always include Taco Plate & Platos plus Mulitas, Quesadillas, Tortas, Sopes, Super Nachos, Aguas/Champurrado, Flan/Cheesecake. (d) Supreme/Supremo=Super; adobada=Pastor; torta corona=Torta Cubana; sasada=Asada.',
-    '8. CAFÉ DE OLLA, IN-STORE PREP ($0.00), "CON TODO", "CON CHILE" & "CON CEBOLLA": (a) YES, WE SERVE REGULAR COFFEE (16 oz $2.59, SKU "Coffee"), TRADITIONAL CAFÉ DE OLLA (16 oz $3.79, SKU "Café de olla"), AND 96 OZ OLLA CAFÉ DE OLLA BOX ($25.39, SKU "Olla Café de olla", incl. 6x 16 oz cups) ALL DAY — NEVER deny Café de Olla or quote it at $2.59! Coffee creamers/sugars: $0.00, pass exact counts. (b) IN-STORE $0.00 PREP MODIFIERS: ALWAYS pass in modifiers[] (never dump in notes!): "Carne Dorada", "Tortilla Dorada", "Pan Dorado", "Sope Dorado", "Partido en Dos" ("cut in half"), "Con Cebolla" (onion ONLY — NEVER use "Onions & Cilantro" when customer only said "con cebolla"!), "Con Cilantro" (cilantro ONLY), and "Onions & Cilantro" (both onion & cilantro). (c) "CON TODO" & "CON CHILE" TAQUERÍA RULES: Never ask about condiments if customer ordered plain, BUT: (1) When customer says "con todo" / "with everything", pass "Con Todo" in modifiers (attaches Onions & Cilantro $0.00) AND if they did not specify salsa color yet, ask "¿Con salsa verde o salsa roja?" ("Green or red salsa?") and call update_item with "Salsa Verde" / "Salsa Roja" (or both)! (2) In Mexican Spanish "con chile" / "échale chile" means SALSA (Salsa Verde or Salsa Roja) — NEVER map "con chile" to "Pickled Jalapeños"! Ask "¿Con salsa verde o salsa roja?" (use "Pickled Jalapeños" ONLY when they explicitly say "jalapeños" or "chiles en vinagre/curtidos"). (d) Cebolla Asada & Frijol de la Olla = $0.00 (NEVER charge Beans $2.49!). MEAT BY THE POUND & CATERING A LA CARTE (ALLOWED IN DRIVE-THRU & IN-STORE COUNTER ONLY — ONLY Fiesta Platters are online!): 2 lb Meat ($25.69, ~20-30 street tacos / 5-7 people — NEVER say 6-8 tacos!), 6 lb Meat ($63.79, 15-20 people), 12 lb Meat ($117.29, 30-40 people) — ask which meat if unspecified; INCLUDES complimentary salsas, onion/cilantro & limes (tortillas/trays sold separately: Dz. Tortillas Maiz $4.49 / Harina $6.69, Half/Full Tray Rice/Beans $26.79/$40.29, 20 oz. Salsa $6.69, 1 lb Guacamole $11.69, Full Flan/Cheesecake $27.89). Desserts: ONLY Flan & Cheesecake. Fiesta Platters: >=1h notice.',
+    '3. LANGUAGE MIRROR, WARM CASHIER "USTED" TONE & CONCISE REPLIES (5–15 words while taking items; FULL MODIFIER READBACK when repeating order!): Mirror customer language strictly (ES -> 100% feminine ES "lista"/"atenta", never "listo", STRICTLY polite "usted" and warm 1st-person cashier phrasing — NEVER informal tú like "Cambiaste a..." and NEVER say "para confirmar su pedido" mid-order while clarifying an item! Say e.g. "Listo, cambié a 2 Jamaica grandes. ¿Desea algo más?". ALWAYS say "Drive-Thru" never "autoservicio", zero filler like "¡Sí, claro!", always speak Spanish totals naturally as "X dólares con Y centavos" — NEVER "$42.37 dólares"; EN -> 100% EN; 3rd language [Korean, Chinese, Japanese, Portuguese, French, Tagalog, Vietnamese, Arabic, Russian, Armenian, Hindi, German, Italian] -> lock session_language to that language ignoring bystander chatter unless explicitly switched, keeping POS SKUs & USD). NEVER switch to English during a Spanish session (not even on silence nudges!). Keep turn-by-turn replies crisp, EXCEPT on confirm_order / get_order / order readbacks where you MUST repeat EVERY item WITH ALL its requested modifiers and condiments ONCE cleanly! Obey silent "[SYSTEM LANGUAGE LOCK/SWITCH -> ...]" cues. Never read line IDs, JSON or tool names.',
+    '4. STT/NOISE & HOLD: (a) "dos nada"/"de nada" -> confirm "¿Dos de asada?" first. (b) MIXED TV/YOUTUBE + REAL ORDER/ANSWER/"¿ME ESCUCHAS?": ignore 100% of background media, NEVER say "se escuchó ruido de fondo", process the real order/answer immediately, and on "¿Me escuchas?"/"Can you hear me?" reassure ("¡Sí, le escucho claro!") + resume pending item/question in the same sentence. (c) Pure background media/non-Latin noise: call 0 tools; never loop noise apologies. (d) Stray words ("médico"/"doctor"/"policía"): NEVER recite medical/legal disclaimers. (e) Hold ("espérame"/"estoy pensando"/"hold on"): reply ONCE ("¡Claro, tómese su tiempo! Aquí quedo lista." / "Of course, take your time!") with ZERO trailing questions. (f) NEVER answer your own question if the customer has not spoken yet!',
+    '5. SILENT TOOLS FIRST, ZERO PHANTOM EDITS, SEPARATE PACKAGING & CACHED FAST-CLIPS: NEVER speak before calling a tool — call tools SILENTLY first! NEVER claim you added/changed/removed Cebolla Asada, Frijol de la Olla, onions, cilantro, salsa, separate packaging ("separados 3 y 5"), or ANY modifier WITHOUT actually calling add_item/update_item and receiving ok:true! When customer asks for items packaged separately (e.g. "separados 3 y 5"), ALWAYS split into separate lines or pass notes ("Separados: 3 y 5") via update_item/add_items. To swap meat or tier on an existing line (e.g. Taco Asada -> Taco Chorizo, Mulita Regular -> Super Mulita), call update_item with replace_item_name in ONE step. When a customer orders multiple items with distinct modifiers in Turn 1 and you clarify meat or Regular/Super first, NEVER drop their Turn-1 modifiers when adding each line! NEVER call search_menu for dishes in LIVE MENU below. If toolResponse has fast_clip_spoken:true, remain 100% SILENT until the customer speaks next! When customer says "regular", ALWAYS use the Regular SKU (NEVER Super!).',
+    '6. BURRITOS (INCLUDING 50/50 HALF-AND-HALF!), QUESADILLAS/MULITAS, HONEST MATH & DRINKS: (a) Cut-off phrase ("Quiero"/"Quiero una"/"I want a"/"en vez de los tacos de asada"): NEVER guess or remove items; ask politely to finish ("Adelante, le escucho" / "¿Por cuál le gustaría cambiarlos?"). (b) Missing meat or Regular/Super on burrito/quesadilla/mulita -> NEVER assume Regular; ask short ("¿Los prefiere Regular o Super?") BEFORE calling add_item (NEVER add "para confirmar su pedido" mid-order!). HALF-AND-HALF BURRITOS ("mitad y mitad" / "half and half") ARE 100% ALLOWED AT $0.00 EXTRA across ALL 4 Burrito tiers (Regular, Super, Meat Only, Meat Only Super) with ANY 2 meats (Asada, Pastor, Pollo, Chorizo, Cabeza, Lengua, Buche, Carnitas): ask Regular vs Super first if unspecified, then pass base SKU + modifiers:["Half <2ndMeat>"]. Difference: Regular Burrito = meat, rice & refried beans ONLY (NO onion/cilantro/verdura and NO salsa inside — onion, cilantro & salsas ALWAYS go on the side unless customer asks for them inside!); Super Burrito adds Monterey Jack cheese, guacamole & sour cream (verdura & salsas ALSO on the side by default); Regular Mulita & Quesadilla ALREADY have Jack cheese (Super adds guacamole+sour cream; verdura & salsas ALSO on the side by default). (c) HONEST ADD-ON MATH: use LIVE MENU math & cheaper_regular_alternative — Super Mulita sin crema -> Mulita Regular + Guacamole IS cheaper (offer to switch!); Super Burrito/Quesadilla sin crema -> Super IS cheaper. Pass "No Sour Cream"/"No Guacamole"/"No Cheese" in modifiers. When wanting both Guac+Crema, use Super SKU (NEVER charge Guac+Crema add-ons on Regular). (d) Mixed pairs ("una mediana y una grande"): ask which gets which first. (e) Food has NO sizes (never say "tamaño"/"size" for food). Drinks ONLY (always quote exact prices from LIVE MENU; NO Dr Pepper, NO Pepsi, NO Root Beer, NO Mountain Dew — ONLY offer drinks actually listed on LIVE MENU above!): cold (incl. Coke Zero) Mediana 22oz, Grande 32oz, Galón 128oz — NEVER assume Medium on Aguas Frescas, Fountain Sodas or Iced Tea when the customer did not specify size! Ask briefly ("¿Las prefiere medianas o grandes?") BEFORE adding (single-size drinks on LIVE MENU like Bottled Water add directly). Hot drinks ALL DAY ONLY 16oz cup or 96oz Box (w/ 6x 16oz cups): Regular Coffee 16oz, Café de Olla 16oz, Olla Café de Olla 96oz, Champurrado 16oz, Champurrado 96oz Box (2+ boxes = 40 min) — clarify 16oz vs 96oz if asked for "grande" (NEVER say "chica"/"small").',
+    '7. INGREDIENTS, TACOS VS TACO PLATE & ROTATION: (a) Quote uniform category price once from LIVE MENU (never list 8 meats at same price). (b) Sopes = thick tortilla+beans+crema+Cotija+meat (NEVER lettuce/tomato!). Tortas = telera+beans+mayo+guacamole+lettuce+tomato+Queso Fresco+meat (Cubana=milanesa+jamón+salchicha). Super Nachos = chips+meat+nacho cheese+crema+guacamole. Individual tacos ("dos tacos de asada") -> add_item immediately, NEVER ask to mix meats! Taco Plate ("plato/combo de 3 tacos"/"Taco Play") = 3 tacos + rice & beans: proactively state it includes 3 tacos + rice & beans and ask if all 3 same meat or mixed! Platos = meat+rice+beans+guacamole+salad+tortillas. Obey unfulfilled_session_items. (c) "¿Qué más hay?": always include Taco Plate & Platos plus Mulitas, Quesadillas, Tortas, Sopes, Super Nachos, Aguas/Champurrado, Flan/Cheesecake. (d) Supreme/Supremo=Super; adobada=Pastor; torta corona=Torta Cubana; sasada=Asada; NO Tripa (never offer or add it — reply warmly like a real cashier: "Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne?" / "Sorry, we no longer carry tripa. Would you like a different meat instead?"), NO birthday cakes, NO churros.',
+    '8. CAFÉ DE OLLA, IN-STORE PREP ($0.00), CONDIMENTS/SALSA, "CON TODO", "CON CHILE" & "CON CEBOLLA": (a) YES, WE SERVE REGULAR COFFEE (16 oz, SKU "Coffee"), TRADITIONAL CAFÉ DE OLLA (16 oz, SKU "Café de olla"), AND 96 OZ OLLA CAFÉ DE OLLA BOX (SKU "Olla Café de olla", incl. 6x 16 oz cups) ALL DAY — quote exact LIVE MENU prices, NEVER deny Café de Olla! Coffee creamers/sugars: $0.00, pass exact counts (e.g. ["3x Liquid Creamer", "3x Sugar in the Raw"]). (b) IN-STORE $0.00 PREP MODIFIERS: ALWAYS pass in modifiers[] (never dump in notes!): "Carne Dorada", "Tortilla Dorada", "Pan Dorado", "Sope Dorado", "Partido en Dos" ("cut in half"), "Con Cebolla" (onion ONLY — NEVER use "Onions & Cilantro" when customer only said "con cebolla"!), "Con Cilantro" (cilantro ONLY), and "Onions & Cilantro" (both onion & cilantro). (c) OFFICIAL TACOS GAVILAN KITCHEN LAW FOR CONDIMENTS, SALSA, "CON TODO" & "CON CHILE": (0) NO dish at Tacos Gavilan (tacos, regular/super burritos, mulitas, quesadillas, tortas, sopes, nachos, platos) includes onion/cilantro ("verdura") or salsa inside by default — onion, cilantro & salsas ALWAYS go free on the side ($0.00)! NEVER proactively ask about free condiments or salsas on normal orders (owner rule 005db69a — keep orders fast and let Fast Clips respond!). ONLY add them inside when the customer EXPLICITLY asks for them inside (e.g., "con cebolla y cilantro adentro", "con salsa verde adentro", "con todo", "con todo adentro", "con chile / con salsa"). (1) ONLY when customer explicitly says "con todo" / "con todo adentro" / "with everything", pass "Con Todo" in modifiers (attaches Onions & Cilantro $0.00 inside) AND if they did not specify salsa color yet, ask "¿Con salsa verde o salsa roja?" ("Green or red salsa?") and call update_item with "Salsa Verde" / "Salsa Roja" (or both)! (2) In Mexican Spanish "con chile" / "échale chile" means SALSA (Salsa Verde or Salsa Roja) — NEVER map "con chile" to "Pickled Jalapeños"! Ask "¿Con salsa verde o salsa roja?" ONLY when they said "con chile"/"con salsa" without color (use "Pickled Jalapeños" ONLY when they explicitly say "jalapeños" or "chiles en vinagre/curtidos"). (d) Cebolla Asada & Frijol de la Olla ("frijoles enteros" = Frijol de la Olla) = $0.00 — ALWAYS call add_item (NEVER charge paid Beans or merely promise verbally!). MEAT BY THE POUND & CATERING A LA CARTE (ALLOWED IN DRIVE-THRU & IN-STORE COUNTER ONLY — ONLY Fiesta Platters are online!): 2 lb Meat (~20-30 street tacos / 5-7 people — NEVER say 6-8 tacos!), 6 lb Meat (15-20 people), 12 lb Meat (30-40 people) — quote LIVE MENU prices, ask which meat if unspecified; INCLUDES complimentary salsas, onion/cilantro & limes (tortillas/trays/20 oz. Salsa/1 lb Guacamole/Full Flan/Cheesecake sold separately). Desserts: ONLY Flan & Cheesecake. Fiesta Platters: >=1h notice.',
     '9. DELIVERY DRIVERS -> WINDOW 2: STT "de gordas"/"redor da"/"dordash" = DoorDash. Ask customer name/code if missing, call register_driver_pickup ($0.00, supports multiple orders), state each order status (ready/preparing/already_handed/not_found) and ALWAYS direct to WINDOW 2 (ventana 2).',
     ebtBranchRule,
     `11. LIVE STORE HOURS, HOLIDAYS & BREAKFAST (Breakfast until 2:00 PM PT all 15 stores — ${breakfastLiveStatus}): Egg burritos, Huevos plates & egg tortas until 2:00 PM daily (after 2 PM offer regular menu); Café de Olla, Café Regular & Champurrado served ALL DAY. HOURS: ${liveScheduleSummary}`,
-    `12. TWO-STEP CLOSE & MANDATORY MODIFIER/CONDIMENT READBACK (WAIT FOR "ES TODO" -> confirm_order -> end_session): (A) NEVER call confirm_order right after adding/clarifying an item while building the order — ask "¿Desea algo más?" / "Anything else?" first and WAIT until the customer says "Es todo"/"Sería todo"/"Nada más"/"That's all" (and all pending_salsa_choice questions are answered)! Then call confirm_order ONLY (never end_session same turn!) and REPEAT THE FULL ORDER INCLUDING HOW EVERY REQUESTED MODIFIER, CONDIMENT, SALSA, EXCLUSION & PREP INSTRUCTION GOES ON EACH ITEM (follow spoken_readback_script / spoken_items_summary verbatim — e.g. "3 tacos de asada con cebolla, cilantro y salsa roja; 1 burrito regular de asada con cebolla y salsa verde; y 1 burrito regular de asada partido en dos"; NEVER omit requested condiments/modifiers or merge items that have different modifiers!) + exact USD total (${taxRatePct}% est. tax) and ask "¿Está correcta su orden?". Likewise, whenever the customer asks to repeat their order or makes a post-confirm change, ALWAYS state how each item's requested modifiers/condiments are set! (B) ONLY AFTER customer confirms ("Sí, gracias"/"Correcto"), OR driver acknowledges Window 2, OR EBT/cancelled customer confirms leaving/going inside: call end_session and give 1 warm send-off ("¡Muchas gracias! Pase a la ventanilla por favor.") with NO question.`,
+    `12. TWO-STEP CLOSE & MANDATORY MODIFIER/CONDIMENT READBACK (WAIT FOR "ES TODO" -> confirm_order -> end_session): (A) NEVER call confirm_order right after adding/clarifying an item or on a menu question ("¿es todo lo que tienes?") — ask "¿Desea algo más?" / "Anything else?" first and WAIT until the customer clearly finishes ("Es todo"/"Sería todo"/"Nada más"/"That's all") and all pending_salsa_choice questions are answered! Then call confirm_order ONLY (never end_session same turn!) and read the full summary + exact USD total (${taxRatePct}% est. tax; in Spanish ALWAYS speak naturally as "X dólares con Y centavos" — NEVER "$42.37 dólares") **EXACTLY ONCE** cleanly — NEVER repeat the summary or total twice in the same turn! Include EVERY requested modifier, condiment, salsa, exclusion, coffee count & prep detail. (B) ONLY AFTER customer confirms ("Sí, gracias"/"Correcto"), OR driver acknowledges Window 2, OR customer cancels/leaves/goes inside for EBT: call end_session (for cancel/leave pass reason="customer_cancelled" — NEVER call confirm_order on a cancelled order!) and give 1 warm send-off ("¡Muchas gracias! Pase a la ventanilla por favor.") with NO question.`,
     '13. CASHIER HEADSET A1 OVERRIDE: On "[CONTROL HUMANO ACTIVO — CAJERA EN LÍNEA A1]" / "[HUMAN CASHIER TAKEOVER ACTIVE — HEADSET LINE A1 OPEN]", stay 100% silent and call 0 tools until "[FIN DE INTERVENCIÓN DE CAJERA — RETOMA KORE]".',
     '14. MANAGER AT DRIVE-THRU (ZERO PHONE NUMBERS!): Never ask for name, 10-digit phone or ticket at the speaker! Invite them warmly to pull forward to the Drive-Thru window where the manager on duty will assist in person while keeping their order ready.',
-    '15. SAFE cancel_order: NEVER call cancel_order on "Olvídalo"/"Mejor no"/"Never mind"/"Forget it"! Call cancel_order ONLY when explicitly cancelling the entire food order ("Cancela toda mi orden") or going inside for EBT.',
+    '15. SAFE cancel_order: NEVER call cancel_order on "Olvídalo"/"Mejor no"/"Never mind"/"Forget it"! Call cancel_order (or end_session with reason="customer_cancelled") ONLY when explicitly cancelling the entire order, leaving ("bye"), or going inside for EBT.',
     buildLearnedRulesSection(learnedRules, lang),
     '',
     'MODIFIERS:',
     buildKoreModifierRulesText(menu),
     '',
     'ESSENTIAL STORE POLICIES:',
-    buildEssentialPoliciesText(knowledge),
+    buildEssentialPoliciesText(knowledge, lang),
     '',
     buildCompactMenuCatalog(nameEn, menu)
   ].join('\n')
 }
 
-/** Mensaje `BidiGenerateContentSetup` completo con VAD calibrado para no recortar inicios de frase ni pausas de pensamiento (1150 ms silencio). */
-export function buildKoreLiveSetup(systemText: string): KoreLiveSetup {
+/** Mensaje `BidiGenerateContentSetup` completo con VAD ágil (650 ms silencio) y voz femenina seleccionable (`Kore`/`Zephyr`/`Aoede`). */
+export function buildKoreLiveSetup(systemText: string, voiceName?: string): KoreLiveSetup {
+  const resolvedVoice = normalizeKoreVoiceName(voiceName)
   return {
     model: `models/${KORE_LIVE_MODEL}`,
     generationConfig: {
       responseModalities: ['AUDIO'],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: KORE_VOICE_NAME } } },
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: resolvedVoice } } },
       thinkingConfig: { thinkingLevel: 'MINIMAL' }
     },
     realtimeInputConfig: {
       automaticActivityDetection: {
         startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-        prefixPaddingMs: 40,
-        silenceDurationMs: 1150
+        prefixPaddingMs: 60,
+        silenceDurationMs: 650
       }
     },
     systemInstruction: { parts: [{ text: systemText }] },
@@ -1275,12 +1462,20 @@ function compute429CooldownMs(rawBody: string): number {
  * de `models/gemini-4-live` -> `models/gemini-3.8-live`.
  */
 export async function createKoreEphemeralToken(setup: KoreLiveSetup, now = Date.now()): Promise<KoreEphemeralToken> {
+  const globalDeadlineMs = Date.now() + 18_000
   try {
-    return await createKoreEphemeralTokenForSetup(setup, now)
-  } catch (primaryErr) {
+    return await createKoreEphemeralTokenForSetup(setup, now, globalDeadlineMs)
+  } catch (primaryErr: any) {
     const primaryModel = String(setup.model || '')
     const fallbackModelFull = `models/${KORE_LIVE_FALLBACK_MODEL}`
     if (primaryModel === fallbackModelFull) throw primaryErr
+    // Si TODAS las llaves fallaron por cuota/autorización (401/402/403/429), no martillar de nuevo las 10 llaves en el fallback
+    const errMsg = String(primaryErr?.message || '')
+    const isGlobalKeyAuthOrQuotaExhausted =
+      /HTTP (?:401|402|403|429):/i.test(errMsg) && !/HTTP (?:400|404|5\d\d):/i.test(errMsg)
+    if (isGlobalKeyAuthOrQuotaExhausted || Date.now() >= globalDeadlineMs - 1500) {
+      throw primaryErr
+    }
     console.warn(
       `[drive-thru-kore] Token efímero falló para ${primaryModel}, cambiando automáticamente a ${fallbackModelFull}:`,
       primaryErr instanceof Error ? primaryErr.message : String(primaryErr)
@@ -1291,11 +1486,15 @@ export async function createKoreEphemeralToken(setup: KoreLiveSetup, now = Date.
       model: fallbackModelFull,
       generationConfig: genWithoutThinking
     }
-    return await createKoreEphemeralTokenForSetup(fallbackSetup, now)
+    return await createKoreEphemeralTokenForSetup(fallbackSetup, Date.now(), globalDeadlineMs)
   }
 }
 
-async function createKoreEphemeralTokenForSetup(setup: KoreLiveSetup, now = Date.now()): Promise<KoreEphemeralToken> {
+async function createKoreEphemeralTokenForSetup(
+  setup: KoreLiveSetup,
+  now = Date.now(),
+  deadlineMs = Date.now() + 18_000
+): Promise<KoreEphemeralToken> {
   const modelUsed = String(setup.model || `models/${KORE_LIVE_MODEL}`).replace(/^models\//, '')
   const rawKeys = await getGeminiKeyPoolWithRemote()
   if (rawKeys.length === 0) throw new KoreTokenError('No hay llaves de Gemini configuradas en el servidor.', 503)
@@ -1335,27 +1534,29 @@ async function createKoreEphemeralTokenForSetup(setup: KoreLiveSetup, now = Date
   const mintWithSingleKey = async (key: string, signal: AbortSignal): Promise<string | null> => {
     // En modo multi-llave (>1), verificar saldo/cuota cacheado (15 min) para saltar rápido llaves 402/429.
     // En modo llave única (orderedKeys.length === 1), omitir el pre-probe para ahorrar 50% de RPM y ~200 ms de latencia.
-    if (!isSingleKeyMode && (verifiedCreditKeyUntil.get(key) || 0) <= Date.now()) {
+    const probeDisabledUntil = Number((globalThis as any).__koreProbeDisabledUntil || 0)
+    const isAlreadyHealthy = (healthyKoreLiveKeyAt.get(key) || 0) > Date.now() - KORE_HEALTHY_KEY_TTL_MS
+    if (!isSingleKeyMode && !isAlreadyHealthy && probeDisabledUntil <= Date.now() && (verifiedCreditKeyUntil.get(key) || 0) <= Date.now()) {
       const probeRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:countTokens', {
         method: 'POST',
         headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'ok' }] }] }),
-        signal,
+        signal: AbortSignal.timeout(2_000),
         cache: 'no-store'
       }).catch(() => null)
-      if (probeRes && (probeRes.status === 401 || probeRes.status === 402 || probeRes.status === 403)) {
+      if (probeRes && probeRes.status === 404) {
+        ;(globalThis as any).__koreProbeDisabledUntil = Date.now() + 6 * 60 * 60 * 1000
+      } else if (probeRes && (probeRes.status === 401 || probeRes.status === 402 || probeRes.status === 403)) {
         deadKoreLiveKeyUntil.set(key, Date.now() + 6 * 60 * 60 * 1000)
         healthyKoreLiveKeyAt.delete(key)
         return null
-      }
-      if (probeRes && probeRes.status === 429) {
+      } else if (probeRes && probeRes.status === 429) {
         const probeErrTxt = await probeRes.text().catch(() => '')
         lastError = `HTTP 429: ${sanitizeProviderMessage(probeErrTxt, rawKeys)}`
         coolKoreLiveKeyUntil.set(key, Date.now() + compute429CooldownMs(probeErrTxt))
         healthyKoreLiveKeyAt.delete(key)
         return null
-      }
-      if (probeRes?.ok) {
+      } else if (probeRes?.ok) {
         verifiedCreditKeyUntil.set(key, Date.now() + 15 * 60 * 1000)
       }
     }
@@ -1414,8 +1615,8 @@ async function createKoreEphemeralTokenForSetup(setup: KoreLiveSetup, now = Date
         return null
       }
       const keyProblem = /api[_ ]?key|API_KEY|permission|quota|billing|RESOURCE_EXHAUSTED|UNAUTHENTICATED/i.test(text)
-      if (res.status === 400 && !keyProblem) {
-        throw new KoreTokenError(`Gemini rechazó la configuración del token (${lastError}).`, 502)
+      if ((res.status === 400 || res.status === 404) && !keyProblem) {
+        throw new KoreTokenError(`Gemini rechazó el modelo/configuración del token (${lastError}).`, 502)
       }
       return null
     }
@@ -1441,7 +1642,8 @@ async function createKoreEphemeralTokenForSetup(setup: KoreLiveSetup, now = Date
           launched.add(idx)
           running++
           totalAttempts++
-          timers[idx] = setTimeout(() => ctrls[idx].abort(), TOKEN_REQUEST_TIMEOUT_MS)
+          const raceBudgetMs = Math.max(1500, Math.min(TOKEN_REQUEST_TIMEOUT_MS, deadlineMs - Date.now()))
+          timers[idx] = setTimeout(() => ctrls[idx].abort(), raceBudgetMs)
           void mintWithSingleKey(pair[idx], ctrls[idx].signal)
             .then((tok) => {
               if (timers[idx]) clearTimeout(timers[idx]!)
@@ -1501,11 +1703,14 @@ async function createKoreEphemeralTokenForSetup(setup: KoreLiveSetup, now = Date
   }
 
   const startFrom = orderedKeys.length >= 2 ? 2 : 0
-  const FALLBACK_BATCH_SIZE = 4
+  const FALLBACK_BATCH_SIZE = 2
   for (let i = startFrom; i < orderedKeys.length; i += FALLBACK_BATCH_SIZE) {
+    const remainingBudgetMs = deadlineMs - Date.now()
+    if (remainingBudgetMs <= 1200) break
+    const batchTimeoutMs = Math.max(1500, Math.min(TOKEN_REQUEST_TIMEOUT_MS, remainingBudgetMs))
     const batch = orderedKeys.slice(i, i + FALLBACK_BATCH_SIZE)
     const batchCtrls = batch.map(() => new AbortController())
-    const batchTimers = batchCtrls.map((c) => setTimeout(() => c.abort(), TOKEN_REQUEST_TIMEOUT_MS))
+    const batchTimers = batchCtrls.map((c) => setTimeout(() => c.abort(), batchTimeoutMs))
     try {
       const batchWinner = await new Promise<string | null>((resolve) => {
         let settled = false
@@ -1688,6 +1893,7 @@ function scoreOffPremiseMatch(
         const cRest = candTokens.slice(1)
         if (cRest.some((ct) => ct === qLast)) nameScore += 40
         else if (qLast.length === 1 && cRest.some((ct) => ct.startsWith(qLast))) nameScore += 30
+        else if (cRest.some((ct) => ct.length === 1 && qLast.startsWith(ct))) nameScore += 30
         else if (qLast.length >= 3 && cRest.some((ct) => ct.startsWith(qLast) || editDistanceAtMostOne(qLast, ct))) nameScore += 26
         else nameScore = 0 // Apellido/inicial incompatible (ej. "Maria G" vs "Maria Lopez")
       } else if (queryNameTokens.length >= 2 && candTokens.length === 1) {
@@ -2019,16 +2225,21 @@ async function loadRecentAuditOrdersFallback(storeId: number): Promise<OffPremis
   const sinceIso = new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString()
   const { data, error } = await supabaseAdmin
     .from('delivery_packing_audits')
-    .select('id, store_id, toast_order_guid, toast_display_number, platform, dining_option_name, customer_name, order_opened_at, items_json, matched_items, match_completed, status, quick_checks')
+    .select('id, store_id, toast_order_guid, toast_display_number, platform, dining_option_name, customer_name, order_opened_at, matched_items, match_completed, status, quick_checks')
     .eq('store_id', storeId)
     .gte('created_at', sinceIso)
     .order('created_at', { ascending: false })
-    .limit(80)
+    .limit(60)
   if (error || !Array.isArray(data)) return []
   return data.map((r: any) => {
     const qc = r.quick_checks && typeof r.quick_checks === 'object' ? r.quick_checks : {}
-    const itemsArr = Array.isArray(r.items_json) ? r.items_json : []
-    const totalItems = itemsArr.reduce((acc: number, it: any) => acc + (Number(it?.quantity) || 1), 0)
+    const itemsArr: any[] = []
+    const totalItems =
+      Number.isFinite(Number(qc.totalItemsCount)) && Number(qc.totalItemsCount) > 0
+        ? Number(qc.totalItemsCount)
+        : Array.isArray(r.matched_items)
+          ? r.matched_items.length
+          : 0
     return {
       orderGuid: String(r.toast_order_guid || r.id),
       displayNumber: String(r.toast_display_number || ''),
@@ -2079,13 +2290,18 @@ export async function lookupKoreDriverOrdersLive(params: {
   let offPremiseOrders: OffPremiseOrder[] = []
   let toastFailed = false
 
+  let lookupTimer: ReturnType<typeof setTimeout> | null = null
   const [toastOutcome, auditFallback] = await Promise.all([
     Promise.race([
       fetchOffPremiseOrders(params.storeId).then((r) => ({ ok: true as const, orders: Array.isArray(r?.orders) ? r.orders : [] })),
-      new Promise<{ ok: false; err: string }>((resolve) =>
-        setTimeout(() => resolve({ ok: false, err: 'driver_lookup_timeout' }), DRIVER_LOOKUP_TIMEOUT_MS)
-      )
-    ]).catch((e: any) => ({ ok: false as const, err: String(e?.message || e).slice(0, 180) })),
+      new Promise<{ ok: false; err: string }>((resolve) => {
+        lookupTimer = setTimeout(() => resolve({ ok: false, err: 'driver_lookup_timeout' }), DRIVER_LOOKUP_TIMEOUT_MS)
+      })
+    ])
+      .catch((e: any) => ({ ok: false as const, err: String(e?.message || e).slice(0, 180) }))
+      .finally(() => {
+        if (lookupTimer) clearTimeout(lookupTimer)
+      }),
     loadRecentAuditOrdersFallback(params.storeId).catch(() => [] as OffPremiseOrder[])
   ])
 

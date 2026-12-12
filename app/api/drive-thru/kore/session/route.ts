@@ -2,7 +2,7 @@
  * @module api/drive-thru/kore/session
  * @description Crea una sesión del simulador "Kore Drive-Thru": autentica al gerente, valida que la sucursal tenga
  * Drive-Thru, carga el menú real (`app_menu_cache`), la Base de Conocimiento y la tasa de impuesto estimada, arma el
- * system prompt + `BidiGenerateContentSetup` de Gemini Live (`gemini-3.8-live`, voz `Kore`) y devuelve un token
+ * system prompt + `BidiGenerateContentSetup` de Gemini Live (`gemini-4-live` con respaldo automático `gemini-3.8-live`, voz `Kore`) y devuelve un token
  * efímero (ephemeral token) de un solo uso para que el navegador abra el WebSocket constrained directo con Gemini.
  *
  * @businessRules
@@ -14,13 +14,13 @@
  * - **Simulación**: nada se envía a Toast; el ticket vive en el navegador (`lib/drive-thru-kore-order.ts`).
  * - **Nunca se devuelve la API key**: solo el token efímero `auth_tokens/...` (uses: 1, expira en 20 min y debe abrir
  *   sesión dentro de 60 s). El setup va BLOQUEADO dentro del token (ver @notes de `lib/drive-thru-kore.ts`).
- * - Anti-abuso: máximo 6 sesiones por minuto por usuario (cada token consume una llamada a Gemini).
+ * - Anti-abuso: máximo 12 sesiones por minuto por usuario (soporta operación Dual-Lane en 2 carriles simultáneos).
  *
  * @dataFlow
- * - `POST /api/drive-thru/kore/session` `{ storeId: number (stores.id), lang?: 'es'|'en' }`
+ * - `POST /api/drive-thru/kore/session` `{ storeId: number (stores.id), lang?: 'es'|'en', voiceName?: 'Kore'|'Zephyr'|'Aoede' }`
  *   -> `authorizePhoneModuleRequest(permission 'simulate')` -> rol permitido -> alcance de tienda
  *   -> `loadKoreStore` -> `loadKoreMenu` + `loadKoreKnowledge` + `getKoreStoreTaxRate` -> `buildKoreSystemPrompt`
- *   -> `buildKoreLiveSetup` -> `createKoreEphemeralToken` -> `{ token, wsUrl, model, setup, menu, store, expiresAt, ... }`.
+ *   -> `buildKoreLiveSetup(systemText, voiceName)` -> `createKoreEphemeralToken` -> `{ token, wsUrl, model, voiceName, setup, menu, store, expiresAt, ... }`.
  *
  * @notes
  * - El navegador debe enviar `{ setup }` como primer mensaje (el protocolo lo exige), aunque Gemini use el setup
@@ -28,12 +28,14 @@
  * - `store.taxIsEstimate` siempre es `true`: la tasa sale de la matriz CDTFA oct-2026, no de Toast.
  */
 
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import { authorizePhoneModuleRequest } from '@/lib/phone-agent-access'
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
 import {
   KORE_LIVE_MODEL,
+  KORE_MAX_ACTIVE_LEARNED_RULES,
   KORE_SIM_ALLOWED_ROLES,
+  KORE_VOICE_NAME,
   KoreTokenError,
   buildKoreHoursKnowledgeEntries,
   buildKoreLiveSetup,
@@ -47,9 +49,11 @@ import {
   loadKoreKnowledge,
   loadKoreMenu,
   loadKoreStore,
+  normalizeKoreVoiceName,
   pickKoreDriveThruGreeting,
   prewarmKoreDriverOrdersCache,
-  type KoreLang
+  type KoreLang,
+  type KoreVoiceName
 } from '@/lib/drive-thru-kore'
 import { loadActiveKoreLearnedRules } from '@/lib/drive-thru-kore-learning'
 import { getInitialGreetingFastClips } from '@/lib/drive-thru-kore-fast-clips'
@@ -59,7 +63,7 @@ export const maxDuration = 30
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
 const RATE_WINDOW_MS = 60_000
-const RATE_MAX_PER_WINDOW = 6
+const RATE_MAX_PER_WINDOW = 12
 const sessionStartsByUser = new Map<string, number[]>()
 
 function jsonError(error: string, status: number) {
@@ -101,6 +105,8 @@ export async function POST(request: NextRequest) {
       return jsonError("lang inválido (usa 'es' o 'en').", 400)
     }
     const lang: KoreLang = rawLang === 'en' ? 'en' : 'es'
+    const rawVoiceName = (body as any).voiceName ?? (body as any).voice_name
+    const voiceName: KoreVoiceName = normalizeKoreVoiceName(rawVoiceName)
 
     if (!user.isGlobalAdmin && !user.allowedStoreIds.includes(storeId)) {
       return jsonError(`Acceso denegado: tu cuenta solo tiene autorización sobre la sucursal #${user.assignedStoreId}.`, 403)
@@ -111,22 +117,42 @@ export async function POST(request: NextRequest) {
     if (!store || !store.isActive) return jsonError('Sucursal no encontrada o inactiva.', 404)
     if (!store.hasDriveThru) return jsonError('Esta sucursal no tiene Drive-Thru; el simulador Kore solo aplica a tiendas con Drive-Thru.', 422)
 
-    // Precalienta en background la cola de Blindaje Delivery para que `driver-lookup` responda en milisegundos
-    prewarmKoreDriverOrdersCache(store.id)
-
     const pickedGreeting = pickKoreDriveThruGreeting(store.id, lang)
 
-    const [menu, rawKnowledge, tax, learnedRules, ebtMatrix, initialGreetingClips, specialHours, allStores] = await Promise.all([
+    // Protección de servidores (server-db-protection.md): máximo 2–3 consultas concurrentes por lote en Supabase ci_small
+    // Lote 1 (3): menú + impuesto + directorio de tiendas (reutilizado para matriz EBT sin consultar `stores` 2 veces)
+    const [menu, tax, allStores] = await Promise.all([
       loadKoreMenu(store.id),
-      loadKoreKnowledge(store.id),
       getKoreStoreTaxRate(store),
-      loadActiveKoreLearnedRules(store.id),
-      loadKoreEbtStoreMatrix(),
-      getInitialGreetingFastClips(store.id, pickedGreeting.index, 650),
-      loadAllSpecialHoursCached().catch(() => []),
       loadAllActiveStoresDirectory().catch(() => [])
     ])
     if (menu.length === 0) return jsonError('El menú en línea de esta sucursal no está disponible en este momento.', 503)
+
+    // Lote 2 (3): reglas aprendidas + matriz EBT (reusando allStores) + horarios festivos
+    const [learnedRules, ebtMatrix, specialHours] = await Promise.all([
+      loadActiveKoreLearnedRules(store.id),
+      loadKoreEbtStoreMatrix({ preloadedStores: allStores }),
+      loadAllSpecialHoursCached().catch(() => [])
+    ])
+
+    // Evita duplicar únicamente los synced_kb_id efectivamente inyectados en el top KORE_MAX_ACTIVE_LEARNED_RULES (cierra agujero negro >45)
+    const injectedSyncedKbIds = new Set<string>()
+    for (const r of learnedRules.slice(0, KORE_MAX_ACTIVE_LEARNED_RULES)) {
+      if (r.syncedKbId) injectedSyncedKbIds.add(String(r.syncedKbId))
+    }
+
+    // Lote 3 (2): KB del cliente + clips pregrabados del saludo inicial (solo cuando se usa la voz Kore para consistencia vocal)
+    const [rawKnowledge, initialGreetingClips] = await Promise.all([
+      loadKoreKnowledge(store.id, { injectedSyncedKbIds }),
+      voiceName === KORE_VOICE_NAME
+        ? getInitialGreetingFastClips(store.id, pickedGreeting.index, 650).catch(() => ({ es: null, en: null }))
+        : Promise.resolve({ es: null, en: null })
+    ])
+
+    // Precalienta en background (after()) la cola de Blindaje Delivery sin competir con el arranque del token efímero
+    after(() => {
+      prewarmKoreDriverOrdersCache(store.id)
+    })
 
     const liveHoursKb = buildKoreHoursKnowledgeEntries({
       store,
@@ -151,7 +177,7 @@ export async function POST(request: NextRequest) {
       ebtMatrixSummary: ebtMatrix,
       greetingVariantIndex: pickedGreeting.index
     })
-    const setup = buildKoreLiveSetup(systemText)
+    const setup = buildKoreLiveSetup(systemText, voiceName)
     const tok = await createKoreEphemeralToken(setup)
 
     return NextResponse.json(
@@ -160,6 +186,7 @@ export async function POST(request: NextRequest) {
         token: tok.token,
         wsUrl: buildKoreWsUrl(tok.token),
         model: tok.modelUsed || KORE_LIVE_MODEL,
+        voiceName,
         setup: tok.effectiveSetup || setup,
         menu,
         knowledge,

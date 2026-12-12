@@ -234,8 +234,8 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'sendoff_window1_v2',
     category: 'sendoff',
-    textEs: '¡Excelente, muchas gracias por su preferencia! Avance a la primera ventanilla por favor.',
-    textEn: 'Wonderful, thank you so much! Please pull up to the first window.',
+    textEs: '¡Excelente, muchas gracias por su preferencia! Avance a la ventanilla por favor.',
+    textEn: 'Wonderful, thank you so much! Please pull forward to the window.',
     isTerminalSendoff: true
   },
   {
@@ -969,7 +969,7 @@ const SPECIFIC_MEAT_RE =
 
 const AGUA_FLAVOR_RE = /\b(?:horchata|orchata|jamaica|hibiscus|pina|pineapple|tamarindo|tamarind)\b/i
 const SODA_FLAVOR_RE =
-  /\b(?:coke|coca|diet\s*coke|sprite|fanta|pepsi|dr\s*pepper|root\s*beer|lemonade|limonada|iced?\s*tea|jarritos?|sidral|sangria)\b/i
+  /\b(?:coke|coca|diet\s*coke|coke\s*zero|sprite|fanta|lemonade|limonada|iced?\s*tea)\b/i
 
 export const TOP_SINGLE_LINE_ACKS: Readonly<Record<string, string>> = Object.freeze({
   // Tacos (30)
@@ -1110,17 +1110,19 @@ function hasExplicitCondimentOrExclusionModifiers(line: KoreOrderLine): boolean 
   return line.modifiers.some((m) => {
     const grp = normPlain(m.groupName)
     const nm = normPlain(m.name)
-    if (grp === 'side condiments' || grp === 'side condiments (cortesia)' || grp === 'prep options' || grp === 'half meat 50 50') {
+    if (
+      /condiment|salsa|prep\s*options|half\s*meat|taco\s*choice|tortilla|queso|coffee\s*sides|meat\s*choice/.test(grp)
+    ) {
       return true
     }
-    if (/^(?:no|sin|without)\b/.test(nm)) return true
+    if (/^(?:no|sin|without|light|extra|double)\b|\bon\s+the\s+side\b|\baparte\b/.test(nm)) return true
     return false
   })
 }
 
 function hasSpecialPrepOrHalfMeatOrCafeNote(line: KoreOrderLine): boolean {
   const noteNorm = normPlain(line.notes)
-  if (/\bcafe\s+de\s+(?:la\s+)?olla\b|\bmitad\b|\bhalf\b/.test(noteNorm)) {
+  if (/\bcafe\s+de\s+(?:la\s+)?olla\b|\bmitad\b|\bhalf\b|\bseparad|\baparte\b|\bon\s+(?:the\s+)?side\b|\bon\s+side\b/.test(noteNorm)) {
     return true
   }
   if (!Array.isArray(line.modifiers) || line.modifiers.length === 0) return false
@@ -1129,11 +1131,41 @@ function hasSpecialPrepOrHalfMeatOrCafeNote(line: KoreOrderLine): boolean {
     const grp = normPlain(m.groupName)
     return (
       /^half\s+(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)$/.test(nm) ||
-      grp === 'half meat 50 50' ||
+      /half\s*meat/.test(grp) ||
       grp === 'prep options' ||
       /\b(?:carne\s+dorada|tortilla\s+dorada|pan\s+dorado|sope\s+dorado|partido\s+(?:en\s+dos|4))\b/.test(nm)
     )
   })
+}
+
+function matchesTwoLineComboQuantities(comboClipId: string, l1: KoreOrderLine, l2: KoreOrderLine): boolean {
+  const n1 = normPlain(l1.name)
+  const n2 = normPlain(l2.name)
+  const q1 = Number(l1.quantity) || 0
+  const q2 = Number(l2.quantity) || 0
+  if (q1 < 1 || q2 < 1) return false
+
+  // Combos donde ambos platillos se pronuncian en plural ("tacos de X y de Y")
+  if (
+    comboClipId === 'combo_taco_asada_pastor' ||
+    comboClipId === 'combo_taco_asada_pollo' ||
+    comboClipId === 'combo_taco_asada_cabeza'
+  ) {
+    return q1 >= 2 && q2 >= 2
+  }
+  // Combos con 1 ítem singular + tacos en plural ("orden de tacos" / "tacos de asada")
+  if (
+    comboClipId === 'combo_burrito_taco_asada' ||
+    comboClipId === 'combo_taco_asada_champurrado' ||
+    comboClipId === 'combo_taco_asada_lrg_horchata'
+  ) {
+    const isL1Taco = /^taco\b/.test(n1)
+    const tacoQty = isL1Taco ? q1 : q2
+    const otherQty = isL1Taco ? q2 : q1
+    return tacoQty >= 2 && otherQty === 1
+  }
+  // Resto de combos con frase en singular ("burrito regular... y horchata grande", cortesías)
+  return q1 === 1 && q2 === 1
 }
 
 function extractSeed(variantSeed: unknown, stateAfter?: KoreOrderState | null): number {
@@ -1158,7 +1190,15 @@ function matchFailureClarification(
   if (errorCode === 'modifier_rules') {
     const combined = `${normPlain(itemField)} ${normPlain(messageField)}`
     if (/\btaco\s+plate\b|\btaco\s+choice\b/.test(combined)) {
-      return buildMatch('clarify_taco_plate_3', lang)
+      // Solo usar clip genérico de "incluye 3 tacos" cuando el cliente aún NO ha elegido ningún taco (0 seleccionados)
+      const alreadyHasSomeTacos =
+        /\b(?:has\s+[1-9]|have\s+[1-9]|got\s+[1-9]|selected\s+[1-9]|seleccionad[oa]s?\s+[1-9]|need\s+[12]\s+more|falta[n]?\s+[12]|too\s+many|at\s+most|excede)\b/i.test(
+          messageField
+        )
+      if (!alreadyHasSomeTacos) {
+        return buildMatch('clarify_taco_plate_3', lang)
+      }
+      return null
     }
     if (/\bqueso\s+modifiers?\b|\bsuper\s+nachos\b/.test(combined)) {
       return buildMatch('clarify_nachos_queso', lang)
@@ -1169,36 +1209,67 @@ function matchFailureClarification(
     return null
   }
 
-  if (errorCode === 'ambiguous_item') {
-    // Si el cliente pidió tamaño "chico/small", contestar al instante (<10 ms) que el menor tamaño es Mediana (22 oz) o Grande (32 oz)
-    if (/there is no small size|no existe tama[nñ]o chico/i.test(messageField)) {
-      return buildMatch('clarify_no_small_drink', lang)
-    }
-
+  if (errorCode === 'ambiguous_item' || errorCode === 'clarify_regular_or_super' || errorCode === 'clarify_drink_size') {
     const optNames = Array.isArray(rawOptions)
       ? rawOptions
           .map((o: any) => normPlain(typeof o === 'string' ? o : o?.name))
           .filter(Boolean)
       : []
-    if (optNames.length === 0) return null
-
     const normQuery = normPlain(rawQuery)
 
-    // A) Burrito / Quesadilla / Mulita: específico por familia cuando ya se conoce la carne, o genérico
+    if (errorCode === 'clarify_regular_or_super') {
+      const fam = `${normQuery} ${normPlain(itemField)} ${optNames.join(' ')}`
+      if (/\bburritos?\b/.test(fam)) return buildMatch('clarify_burrito_reg_or_super', lang)
+      if (/\bquesadillas?\b/.test(fam)) return buildMatch('clarify_quesadilla_reg_or_super', lang)
+      if (/\bmulitas?\b/.test(fam)) return buildMatch('clarify_mulita_reg_or_super', lang)
+      return buildMatch('clarify_regular_or_super', lang)
+    }
+
+    if (errorCode === 'clarify_drink_size') {
+      if (/there is no small size|no existe tama[nñ]o chico/i.test(messageField)) {
+        return buildMatch('clarify_no_small_drink', lang)
+      }
+      const drinkCtx = `${normQuery} ${normPlain(itemField)} ${optNames.join(' ')}`
+      if (/\b(?:horchata|orchata)\b/.test(drinkCtx)) return buildMatch('clarify_horchata_size', lang)
+      if (/\b(?:jamaica|hibiscus)\b/.test(drinkCtx)) return buildMatch('clarify_jamaica_size', lang)
+      const hasGallonOpt = optNames.some((n) => /\bgallon\b/.test(n))
+      if (hasGallonOpt || AGUA_FLAVOR_RE.test(drinkCtx)) return buildMatch('clarify_drink_size', lang)
+      return buildMatch('clarify_soda_size', lang)
+    }
+
+    if (optNames.length === 0) return null
+
+    const hasMedium = optNames.some((n) => /\bmedium\b/.test(n))
+    const hasLarge = optNames.some((n) => /\blarge\b/.test(n))
+    const hasGallon = optNames.some((n) => /\bgallon\b/.test(n))
+    const isColdDrinkSet =
+      hasMedium &&
+      hasLarge &&
+      !optNames.some((n) => /\b(?:champurrado|coffee|cafe|burrito|taco|quesadilla|mulita|torta|sope|nachos|plato)\b/.test(n))
+
+    // Si el cliente pidió tamaño "chico/small" en bebida fría, contestar al instante (<10 ms) que el menor tamaño es Mediana (22 oz) o Grande (32 oz)
+    if (isColdDrinkSet && /there is no small size|no existe tama[nñ]o chico/i.test(messageField)) {
+      return buildMatch('clarify_no_small_drink', lang)
+    }
+
+    // A) Burrito / Quesadilla / Mulita: exigir SIEMPRE ambas variantes Regular y Super (jamás desayunos ni Beans/Cheese sin Super)
+    const hasEggOrBreakfastOpt = optNames.some((n) => /\b(?:huevos?|egg|eggs|chilaquiles|desayuno)\b/.test(n))
     const hasSuperVariant = optNames.some((n) => /\bsuper\s+(?:burrito|quesadilla|mulita)\b/.test(n))
     const hasRegularVariant = optNames.some(
       (n) => /\b(?:burrito|quesadilla|mulita)\b/.test(n) && !/\bsuper\b/.test(n)
     )
-    const queryIsUnspecifiedRegSuperFamily =
-      /\b(?:burritos?|quesadillas?|mulitas?)\b/.test(normQuery) &&
-      !/\b(?:regular|super|supreme|supremo|suprema|huevo|huevos|egg|eggs)\b/.test(normQuery) &&
-      optNames.some((n) => /\b(?:burrito|quesadilla|mulita)\b/.test(n))
 
-    if ((hasSuperVariant && hasRegularVariant) || queryIsUnspecifiedRegSuperFamily) {
+    if (!hasEggOrBreakfastOpt && hasSuperVariant && hasRegularVariant) {
       if (optNames.length === 2 || SPECIFIC_MEAT_RE.test(normQuery)) {
-        if (/\bburritos?\b/.test(normQuery)) return buildMatch('clarify_burrito_reg_or_super', lang)
-        if (/\bquesadillas?\b/.test(normQuery)) return buildMatch('clarify_quesadilla_reg_or_super', lang)
-        if (/\bmulitas?\b/.test(normQuery)) return buildMatch('clarify_mulita_reg_or_super', lang)
+        if (/\bburritos?\b/.test(normQuery) || optNames.every((n) => /\bburrito\b/.test(n))) {
+          return buildMatch('clarify_burrito_reg_or_super', lang)
+        }
+        if (/\bquesadillas?\b/.test(normQuery) || optNames.every((n) => /\bquesadilla\b/.test(n))) {
+          return buildMatch('clarify_quesadilla_reg_or_super', lang)
+        }
+        if (/\bmulitas?\b/.test(normQuery) || optNames.every((n) => /\bmulita\b/.test(n))) {
+          return buildMatch('clarify_mulita_reg_or_super', lang)
+        }
         return buildMatch('clarify_regular_or_super', lang)
       }
       return buildMatch('clarify_regular_or_super_and_meat', lang)
@@ -1214,28 +1285,30 @@ function matchFailureClarification(
       return buildMatch('clarify_soda_flavor', lang)
     }
 
-    // C) Tamaño de bebida (Horchata / Jamaica / Aguas Frescas con Galón vs Refrescos solo Mediana/Grande)
-    const hasMedium = optNames.some((n) => /\bmedium\b/.test(n))
-    const hasLarge = optNames.some((n) => /\blarge\b/.test(n))
-    const hasGallon = optNames.some((n) => /\bgallon\b/.test(n))
-    if (hasMedium && hasLarge) {
+    // C) Tamaño de bebida (Horchata / Jamaica / Aguas Frescas de un solo sabor con Galón vs Refrescos solo Mediana/Grande)
+    if (isColdDrinkSet) {
       if (/\b(?:horchata|orchata)\b/.test(normQuery)) {
         return buildMatch('clarify_horchata_size', lang)
       }
       if (/\b(?:jamaica|hibiscus)\b/.test(normQuery)) {
         return buildMatch('clarify_jamaica_size', lang)
       }
-      if (hasGallon || AGUA_FLAVOR_RE.test(normQuery)) {
+      const distinctBaseFlavors = new Set(
+        optNames.map((n) => n.replace(/\b(?:medium|large|gallon|regular|fountain|drink|agua|fresca)\b/g, '').replace(/\s+/g, ' ').trim())
+      )
+      if ((hasGallon || AGUA_FLAVOR_RE.test(normQuery)) && (AGUA_FLAVOR_RE.test(normQuery) || distinctBaseFlavors.size <= 1)) {
         return buildMatch('clarify_drink_size', lang)
       }
-      if (SODA_FLAVOR_RE.test(normQuery) || optNames.length === 2) {
+      if ((SODA_FLAVOR_RE.test(normQuery) || optNames.length === 2) && distinctBaseFlavors.size <= 1) {
         return buildMatch('clarify_soda_size', lang)
       }
     }
 
-    // D) Platillo de comida donde ya se sabe la familia y solo falta elegir la carne
+    // D) Platillo de comida donde ya se sabe la familia y solo falta elegir la carne (jamás platos de huevo/desayunos)
     const isMeatChoiceFamily =
+      !hasEggOrBreakfastOpt &&
       !SPECIFIC_MEAT_RE.test(normQuery) &&
+      optNames.length >= 3 &&
       optNames.every((n) =>
         /\b(?:taco|burrito|quesadilla|mulita|torta|sope|nachos|plato)\b/.test(n)
       ) &&
@@ -1259,13 +1332,43 @@ function matchFailureClarification(
 
 function matchUpdateItemFastClip(
   args: Record<string, unknown>,
+  res: Record<string, unknown>,
   stateBefore: KoreOrderState | undefined,
   stateAfter: KoreOrderState | undefined,
-  lang: 'es' | 'en'
+  lang: 'es' | 'en',
+  customerTurnText?: string
 ): KoreFastClipMatch | null {
   const beforeLines = stateBefore?.lines || []
   const afterLines = stateAfter?.lines || []
   if (afterLines.length === 0) return null
+
+  // Nunca silenciar con fast-clip si hubo promoción a Super, alternativa más barata, ítems pendientes o cambio de cantidad/SKU/carne
+  if (
+    (Array.isArray(res.unfulfilled_session_items) && res.unfulfilled_session_items.length > 0) ||
+    res.promoted_to_super === true ||
+    Boolean(res.cheaper_regular_alternative) ||
+    Boolean(res.exact_free_sides_note)
+  ) {
+    return null
+  }
+  if (
+    args.quantity !== undefined ||
+    args.item_name !== undefined ||
+    args.itemName !== undefined ||
+    args.replace_item_name !== undefined ||
+    args.new_item_name !== undefined ||
+    args.variant !== undefined
+  ) {
+    return null
+  }
+  if (
+    customerTurnText &&
+    /\b(?:y\s+(?:ponme|dame|agrega|quiero|tambien|quitame|cambia)|en\s+vez|en\s+lugar|instead|and\s+(?:add|give|make|also|remove))\b/i.test(
+      normPlain(customerTurnText)
+    )
+  ) {
+    return null
+  }
 
   // Si se agregaron modificadores con cargo extra (ej. Double Meat, Guacamole extra pagado), dejar que Gemini informe el precio.
   const targetId = String(args.line_id ?? args.lineId ?? '').trim()
@@ -1276,12 +1379,19 @@ function matchUpdateItemFastClip(
       return !prevL || prevL.lineTotalCents !== afterL.lineTotalCents || prevL.modifiers.length !== afterL.modifiers.length || prevL.notes !== afterL.notes
     }) ||
     afterLines[afterLines.length - 1]
+  const prevLine = updatedLine ? beforeLines.find((b) => b.lineId === updatedLine.lineId) : undefined
 
   if (
     !updatedLine ||
+    (prevLine &&
+      (prevLine.quantity !== updatedLine.quantity ||
+        prevLine.itemGuid !== updatedLine.itemGuid ||
+        prevLine.modifiers.length > updatedLine.modifiers.length ||
+        prevLine.lineTotalCents !== updatedLine.lineTotalCents)) ||
     updatedLine.needsSalsaChoice === true ||
     !hasOnlyFreeModifiers(updatedLine) ||
-    hasSpecialPrepOrHalfMeatOrCafeNote(updatedLine)
+    hasSpecialPrepOrHalfMeatOrCafeNote(updatedLine) ||
+    Boolean(updatedLine.notes && updatedLine.notes !== prevLine?.notes)
   ) {
     return null
   }
@@ -1295,11 +1405,11 @@ function matchUpdateItemFastClip(
   const remEntries = (Array.isArray(args.remove_modifiers) ? args.remove_modifiers : [])
     .map((m) => normPlain(m))
     .filter(Boolean)
-  // Si hubo remociones combinadas o múltiples modificadores a la vez, dejar que Kore confirme exactamente cómo quedaron los condimentos/modificadores:
-  if (remEntries.length > 0 || modEntries.length > 1) {
+  const rawNotes = normPlain(args.notes)
+  // Si hubo remociones combinadas, múltiples modificadores a la vez o notas+modificador simultáneos, dejar que Kore confirme en vivo:
+  if (remEntries.length > 0 || modEntries.length > 1 || (rawNotes.length > 0 && modEntries.length > 0)) {
     return null
   }
-  const rawNotes = normPlain(args.notes)
   const combined = `${modEntries.join(' ')} ${rawNotes}`.trim()
 
   if (/\b(?:con\s+todo|with\s+everything|everything\s+on\s+it)\b/.test(combined)) {
@@ -1337,6 +1447,7 @@ export interface MatchKoreFastClipParams {
   variantSeed?: number
   customerTurnText?: string
   alreadyPlayedClipIds?: ReadonlySet<string> | null
+  thirdLanguage?: unknown
 }
 
 /**
@@ -1380,6 +1491,7 @@ export function matchKoreFastClipForToolOutcome(
         }
       : paramsOrToolName
 
+  if (params.thirdLanguage) return null
   const tool = String(params.toolName || '').trim()
   const lang: 'es' | 'en' = params.lang === 'en' ? 'en' : 'es'
   const res = params.result || {}
@@ -1398,9 +1510,14 @@ export function matchKoreFastClipForToolOutcome(
     const reasonText = `${params.stateAfter?.cancelReason || ''} ${String(res.reason || '')} ${String(args.reason || '')}`
     const isCancelledStatus = params.stateAfter?.status === 'cancelled' || res.status === 'cancelled'
     if (isCancelledStatus) {
+      const isEbtNotValidReason = /\b(?:no\s+v[aá]lid[oa]|no\s+acept|not\s+accepted|not\s+valid|rialto|santa\s+ana)\b/i.test(
+        reasonText
+      )
       const isEbtCancel =
         /\b(?:ebt|calfresh|food\s*stamps?|estampillas?|snap)\b/i.test(reasonText) &&
-        res.ebt_not_accepted_in_city !== true
+        res.ebt_not_accepted_in_city !== true &&
+        !isEbtNotValidReason &&
+        !alreadyPlayed?.has('ebt_not_accepted_city')
       if (isEbtCancel && !alreadyPlayed?.has('ebt_cancel_go_inside')) {
         return buildMatch('ebt_cancel_go_inside', lang, true)
       }
@@ -1444,17 +1561,30 @@ export function matchKoreFastClipForToolOutcome(
     if (statuses.every((s) => s === 'preparing')) {
       return buildMatch(orders.length === 1 ? 'driver_preparing_win2' : 'driver_preparing_win2_multi', lang)
     }
-    const platformKnown = Boolean(res.platform || params.stateAfter?.driverPickup?.platform)
-    if (platformKnown && statuses.every((s) => s === 'not_found' || s === 'ambiguous')) {
+    const platformStr = String(res.platform || params.stateAfter?.driverPickup?.platform || '').trim()
+    const platformKnown = Boolean(platformStr && platformStr.toLowerCase() !== 'other')
+    // No interceptar 'ambiguous': Kore debe pedir código o inicial del apellido al repartidor
+    if (platformKnown && statuses.every((s) => s === 'not_found')) {
       return buildMatch('driver_not_found_win2', lang)
     }
     return null
   }
 
-  // 4) Quitar producto (`remove_item`) limpio
+  // 4) Quitar producto (`remove_item`) limpio (jamás interceptar remociones parciales, reemplazos compuestos ni orden vacía)
   if (tool === 'remove_item') {
     const warnings = Array.isArray(res.warnings) ? res.warnings : []
-    if (res.ok === true && warnings.length === 0) {
+    const beforeLines = params.stateBefore?.lines || []
+    const afterLines = params.stateAfter?.lines || []
+    const isPartialRemoval = args.quantity !== undefined || (beforeLines.length > 0 && beforeLines.length === afterLines.length)
+    const hasPendingContext =
+      (Array.isArray(res.pending_salsa_choice) && res.pending_salsa_choice.length > 0) ||
+      (Array.isArray(res.unfulfilled_session_items) && res.unfulfilled_session_items.length > 0)
+    const isCompoundReplaceTurn =
+      Boolean(params.customerTurnText) &&
+      /\b(?:y\s+(?:ponme|dame|agrega|quiero|cambia)|en\s+vez|en\s+lugar|mejor\s+(?:dame|ponme|quiero)|instead|replace|swap|and\s+(?:add|give|make))\b/i.test(
+        normPlain(params.customerTurnText)
+      )
+    if (res.ok === true && warnings.length === 0 && !isPartialRemoval && afterLines.length > 0 && !hasPendingContext && !isCompoundReplaceTurn) {
       return buildMatch(seed % 2 === 0 ? 'removed_ack_1' : 'removed_ack_2', lang)
     }
     return null
@@ -1465,12 +1595,12 @@ export function matchKoreFastClipForToolOutcome(
     if (Array.isArray(res.pending_salsa_choice) && res.pending_salsa_choice.length > 0) return null
     const warnings = Array.isArray(res.warnings) ? res.warnings : []
     if (res.ok === true && warnings.length === 0) {
-      return matchUpdateItemFastClip(args, params.stateBefore, params.stateAfter, lang)
+      return matchUpdateItemFastClip(args, res, params.stateBefore, params.stateAfter, lang, params.customerTurnText)
     }
     if (res.ok === false) {
       return matchFailureClarification(
         String(res.error_code || ''),
-        String(args.item_name ?? args.itemName ?? ''),
+        String(args.item_name ?? args.itemName ?? args.replace_item_name ?? args.new_item_name ?? ''),
         String(res.item || ''),
         String(res.message || ''),
         res.options,
@@ -1495,7 +1625,8 @@ export function matchKoreFastClipForToolOutcome(
       }
       // En `add_items`, solo usar clip rápido si falló exactamente 1 entrada y no se agregaron otras a medias
       const failedItems = Array.isArray(res.failed_items) ? (res.failed_items as Array<Record<string, unknown>>) : []
-      if (failedItems.length === 1 && (Number(res.added_count) || 0) === 0) {
+      const addedCount = Number(res.added_count) || (Array.isArray(res.added_lines) ? res.added_lines.length : 0)
+      if (failedItems.length === 1 && res.partial !== true && addedCount === 0) {
         const f = failedItems[0]
         return matchFailureClarification(
           String(f.error_code || ''),
@@ -1513,6 +1644,14 @@ export function matchKoreFastClipForToolOutcome(
       const warnings = Array.isArray(res.warnings) ? res.warnings : []
       const failedItems = Array.isArray(res.failed_items) ? res.failed_items : []
       if (warnings.length > 0 || failedItems.length > 0) return null
+      if (
+        res.promoted_to_super === true ||
+        Boolean(res.cheaper_regular_alternative) ||
+        Boolean(res.exact_free_sides_note) ||
+        res.needs_condiment_or_salsa_question === true
+      ) {
+        return null
+      }
 
       const beforeIds = new Set((params.stateBefore?.lines || []).map((l) => l.lineId))
       const newlyAdded = (params.stateAfter?.lines || []).filter((l) => !beforeIds.has(l.lineId))
@@ -1534,7 +1673,17 @@ export function matchKoreFastClipForToolOutcome(
       ) {
         return null
       }
-      if (newlyAdded.some((l) => hasSpecialPrepOrHalfMeatOrCafeNote(l) || hasExplicitCondimentOrExclusionModifiers(l))) {
+      // Si cualquier línea nueva tiene modificadores (gratis o pagados) o notas, dejar que Gemini confirme el platillo + sus modificadores en vivo:
+      if (
+        newlyAdded.some(
+          (l) =>
+            !hasOnlyFreeModifiers(l) ||
+            (Array.isArray(l.modifiers) && l.modifiers.length > 0) ||
+            Boolean(l.notes && l.notes.trim()) ||
+            hasSpecialPrepOrHalfMeatOrCafeNote(l) ||
+            hasExplicitCondimentOrExclusionModifiers(l)
+        )
+      ) {
         return null
       }
       if (
@@ -1547,24 +1696,20 @@ export function matchKoreFastClipForToolOutcome(
 
       if (newlyAdded.length === 1) {
         const line = newlyAdded[0]
-        if (hasOnlyFreeModifiers(line) && !line.notes) {
-          const specificKey = `${line.quantity}|${normPlain(line.name)}`
-          const specificClipId = TOP_SINGLE_LINE_ACKS[specificKey]
-          if (specificClipId) {
-            return buildMatch(specificClipId, lang)
-          }
+        const specificKey = `${line.quantity}|${normPlain(line.name)}`
+        const specificClipId = TOP_SINGLE_LINE_ACKS[specificKey]
+        if (specificClipId) {
+          return buildMatch(specificClipId, lang)
         }
       } else if (newlyAdded.length === 2) {
         const [l1, l2] = newlyAdded
-        if (hasOnlyFreeModifiers(l1) && hasOnlyFreeModifiers(l2) && !l1.notes && !l2.notes) {
-          const n1 = normPlain(l1.name)
-          const n2 = normPlain(l2.name)
-          if (n1 !== n2) {
-            const pairKey = [n1, n2].sort().join(' + ')
-            const comboClipId = TOP_TWO_LINE_COMBO_ACKS[pairKey]
-            if (comboClipId) {
-              return buildMatch(comboClipId, lang)
-            }
+        const n1 = normPlain(l1.name)
+        const n2 = normPlain(l2.name)
+        if (n1 !== n2) {
+          const pairKey = [n1, n2].sort().join(' + ')
+          const comboClipId = TOP_TWO_LINE_COMBO_ACKS[pairKey]
+          if (comboClipId && matchesTwoLineComboQuantities(comboClipId, l1, l2)) {
+            return buildMatch(comboClipId, lang)
           }
         }
       }
