@@ -89,6 +89,13 @@
  *   guardia anti-negación en `explicitPaidUpgradeInCall`, redirección limpia de `Taco Plate` + 1 carne + tortilla (o `plato de <carne>`)
  *   a `Plato <Carne>`, barrera de cláusulas/verbos en `hasPositiveSuperWord`, paridad de promoción de extras pagados a `Sides` y
  *   `Con/No Tomate` en `toolUpdateItem`, frases naturales de confirmación `Regular` y descarte no-op de modificadores redundantes del SKU.
+ * - Blindaje Forense Teléfono 6c12c7fd (2026-12-14): (1) `add_item`, `add_items`, `update_item` y `remove_item` en `behavior: 'BLOCKING'`
+ *   (<0.5 ms en RAM) para eliminar confirmaciones fantasma antes del ticket en pantalla, frases cortadas y dobles repeticiones;
+ *   (2) memoria multi-turno `clarify_regular_or_super` (ventana 12 turnos, acepta respuestas de nivel sin repetir el platillo,
+ *   ignora preguntas "¿cuál es la diferencia?" y mantiene barrera anti-fuga entre familias);
+ *   (3) soporte de sustitución `Queso Fresco` en Sopes (`No Cotija Cheese` + nota `Con Queso Fresco` a $0.00) y bloqueo en
+ *   `tryExtractSiblingSkuSwapFromModifiers` para que modificadores de queso/frijol jamás reemplacen `Sope Asada` por `Sope Queso`;
+ *   (4) cierre en 2 pasos estrictos en `toolConfirmOrder` (prohibido decir "pase a la ventanilla" hasta confirmación y `end_session`).
  */
 
 import {
@@ -532,7 +539,7 @@ const MAX_TAX_RATE_PCT = 20
 export const KORE_TOOL_DECLARATIONS = [
   {
     name: 'add_item',
-    behavior: 'NON_BLOCKING',
+    behavior: 'BLOCKING',
     description:
       'Add a menu item to the drive-thru order. Use the exact menu item name when possible (e.g. "Taco Asada", "Super Burrito Pollo", "Medium Horchata", "Large Piña"). Always call this instead of adding items from memory. Returns the updated ticket and totals, or an error with real menu suggestions/options that you must ask the customer about.',
     parameters: {
@@ -554,7 +561,7 @@ export const KORE_TOOL_DECLARATIONS = [
   },
   {
     name: 'add_items',
-    behavior: 'NON_BLOCKING',
+    behavior: 'BLOCKING',
     description:
       'Add MULTIPLE menu items in ONE single round-trip whenever the customer orders 2 or more items at once (faster than calling add_item repeatedly). Valid items are added immediately and any ambiguous/missing item is reported back for clarification.',
     parameters: {
@@ -581,7 +588,7 @@ export const KORE_TOOL_DECLARATIONS = [
   },
   {
     name: 'update_item',
-    behavior: 'NON_BLOCKING',
+    behavior: 'BLOCKING',
     description:
       'Change an existing ticket line (meat/SKU swap, tier Regular/Super, quantity, modifiers or notes) using its line_id (e.g. "L2"). Use item_name or replace_item_name to swap meat or tier in ONE step (e.g. Taco Asada -> Taco Chorizo, Mulita Asada -> Super Mulita Asada). "modifiers" REPLACES all modifiers; use add_modifiers/remove_modifiers for partial changes.',
     parameters: {
@@ -601,7 +608,7 @@ export const KORE_TOOL_DECLARATIONS = [
   },
   {
     name: 'remove_item',
-    behavior: 'NON_BLOCKING',
+    behavior: 'BLOCKING',
     description:
       'Remove a ticket line by line_id (preferred) or by item_name. Optional quantity removes only that many pieces from the line.',
     parameters: {
@@ -2586,6 +2593,67 @@ function resolveModifiers(
       }
     }
 
+    // Sustitución / petición de Queso Fresco en Sopes y Tortas (Fix forense 6c12c7fd):
+    // - En Sopes (que ya incluyen Queso Cotija en receta base y en Toast solo tienen "No Cotija Cheese" $0 y "Jack Cheese" $0.69):
+    //   aceptar "queso fresco" / "en vez de cotija quiero queso fresco" a $0.00 agregando "No Cotija Cheese" (al sustituir) +
+    //   nota limpia de cocina "Con Queso Fresco" (o "Queso Fresco aparte"), sin jamás rechazar ni cambiar Sope Asada -> Sope Queso.
+    // - En Tortas (que ya llevan Queso Fresco de receta base): aceptar positivo limpio y negativo como "No Cheese" $0.
+    const isSopeItemForQuesoFresco = /^sopes?$/i.test(item.category) || /\bsopes?\b/i.test(item.name)
+    const isTortaItemForQuesoFresco = /^tortas?$/i.test(item.category) || /\btortas?\b/i.test(item.name)
+    if ((isSopeItemForQuesoFresco || isTortaItemForQuesoFresco) && /\b(?:queso\s+fresco|fresh\s+cheese)\b/.test(normInitialRest)) {
+      const hasSideQfCue =
+        requestedOnTheSide ||
+        /\b(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side|side\s+of)\b/.test(normInitialRest)
+      const isNegQfOnly =
+        /^\s*(?:sin|no|without|hold)\s+(?:nada\s+de\s+)?(?:queso\s+fresco|fresh\s+cheese)\b/.test(normInitialRest)
+      if (isNegQfOnly) {
+        const nativeNoCheeseOpt = scopedRefs.find(
+          (r) => toKoreCents(r.option.price) === 0 && /^no\s+(?:cotija\s+)?cheese$/.test(normalizeKoreText(r.option.name))
+        )
+        if (nativeNoCheeseOpt) {
+          const k = `${nativeNoCheeseOpt.group.guid}|${nativeNoCheeseOpt.option.guid}`
+          counts.set(k, { ref: nativeNoCheeseOpt, qty: 1 })
+        }
+        continue
+      }
+      if (isSopeItemForQuesoFresco) {
+        const normTurnForQf = normalizeKoreText(String(modOpts?.customerTurnText || ''))
+        const wantsReplaceCotija =
+          /\b(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of|cambiar|cambio|switch|swap|sin\s+(?:queso\s+)?cotija|no\s+(?:cotija\s+)?cheese|no\s+cotija)\b/.test(
+            `${normInitialRest} ${normTurnForQf}`
+          )
+        if (wantsReplaceCotija) {
+          const noCotijaRef = scopedRefs.find(
+            (r) => toKoreCents(r.option.price) === 0 && /^no\s+cotija\s+cheese$/.test(normalizeKoreText(r.option.name))
+          )
+          if (noCotijaRef) {
+            const k = `${noCotijaRef.group.guid}|${noCotijaRef.option.guid}`
+            counts.set(k, { ref: noCotijaRef, qty: 1 })
+          }
+        }
+        if (hasSideQfCue) {
+          pushPrepNote('Queso Fresco aparte')
+        } else if (/\b(?:extra|mas|more|mucho|bastante)\b/.test(normInitialRest)) {
+          pushPrepNote('Extra Queso Fresco')
+        } else if (/\b(?:poquit[oa]|poc[oa]|light|easy|little)\b/.test(normInitialRest)) {
+          pushPrepNote('Poco Queso Fresco')
+        } else {
+          pushPrepNote('Con Queso Fresco')
+        }
+        continue
+      }
+      if (isTortaItemForQuesoFresco) {
+        if (hasSideQfCue) {
+          pushPrepNote('Queso Fresco aparte')
+        } else if (/\b(?:extra|mas|more|mucho|bastante)\b/.test(normInitialRest)) {
+          pushPrepNote('Extra Queso Fresco')
+        } else if (/\b(?:poquit[oa]|poc[oa]|light|easy|little)\b/.test(normInitialRest)) {
+          pushPrepNote('Poco Queso Fresco')
+        }
+        continue
+      }
+    }
+
     // "sin salsa roja" / "sin salsa verde" -> nota de exclusión por color (sin chocar con Salsa Verde/Roja ni activar Sin Salsa total)
     if (/^(?:sin|no|without)\s+(?:salsa\s+)?(?:roja|rojo|red)(?:\s+salsa)?$/.test(normRestPlain)) {
       pushPrepNote('Sin Salsa Roja')
@@ -4017,8 +4085,8 @@ export function formatKoreSpokenOrderReadback(
           ? `Your order is: ${itemsReadback}. Your total is ${amountLabelEn}. Does everything look right?`
           : `Su orden es: ${itemsReadback}. Su total es ${amountLabelEs}. ¿Está correcta su orden?`
         : lang === 'en'
-          ? `Got it: ${itemsReadback}. Would that be everything?`
-          : `Perfecto, tengo: ${itemsReadback}. ¿Sería todo?`
+          ? `Got it: ${itemsReadback}. Does everything look right?`
+          : `Perfecto, tengo: ${itemsReadback}. ¿Está todo correcto?`
   return { lineReadbacks, itemsReadback, fullConfirmScript }
 }
 
@@ -5546,11 +5614,19 @@ function tryExtractSiblingSkuSwapFromModifiers(
   }
   for (let i = 0; i < rawModList.length; i++) {
     const rawEntry = rawModList[i]
-    // Jamás tratar "mitad pastor" / "half chicken" ni exclusiones/extras ("No Cheese", "Sin Queso", "Extra Pollo") como reemplazo del SKU base (P0-O6).
+    // Jamás tratar "mitad pastor" / "half chicken", exclusiones/extras ("No Cheese", "Sin Queso", "Extra Pollo") ni
+    // modificadores de queso/frijol ("Queso Fresco", "Queso Cotija", "Jack Cheese", "Frijol de la Olla") como reemplazo del SKU base (P0-O6 + 6c12c7fd).
     if (/\b(?:mitad|half|50\s*\/\s*50|50\s+50)\b/i.test(rawEntry)) continue
-    if (/^\s*(?:no|sin|without|extra|add|doble|double|light|easy|poco|poquito|more|mas|más)\b/i.test(rawEntry)) continue
+    if (/^\s*(?:no|sin|without|extra|add|doble|double|light|easy|poco|poquito|more|mas|más|con|with)\b/i.test(rawEntry)) continue
+    if (
+      /\b(?:queso\s+(?:fresco|cotija|jack|monterey|nacho|amarillo|derretido|rayado|rallado|blanco)|fresh\s+cheese|cotija\s+cheese|jack\s+cheese|nacho\s+cheese|monterey\s+jack|frijol(?:es)?\s+de\s+la\s+olla|whole\s+beans?|refried\s+beans?)\b/i.test(
+        rawEntry
+      )
+    ) {
+      continue
+    }
     const asMod = resolveModifiers(baseItem, [rawEntry])
-    if (asMod.errors.length === 0 && asMod.modifiers.length > 0) continue
+    if (asMod.errors.length === 0 && (asMod.modifiers.length > 0 || (asMod.onTheSideNotes?.length ?? 0) > 0)) continue
 
     const directRes = resolveKoreMenuItem(menu, rawEntry)
     if (
@@ -5565,7 +5641,11 @@ function tryExtractSiblingSkuSwapFromModifiers(
     }
 
     const meatMatch = SIBLING_MEAT_SWAP_RE.exec(normalizeKoreCustomerSpeech(rawEntry, { mode: 'drive_thru' }))
-    if (meatMatch && SIBLING_MEAT_SWAP_RE.test(baseItem.name)) {
+    const isMeatlessTargetFromBareMod = Boolean(meatMatch && /^(?:queso|cheese|frijol|bean)$/i.test(meatMatch[1]))
+    const baseHasRealMeat = /\b(?:asada|pastor|adobada|pollo|chicken|steak|carnitas|chorizo|cabeza|lengua|buche|milanesa|cubana|jamon|ham|salchicha)\b/i.test(
+      baseItem.name
+    )
+    if (meatMatch && SIBLING_MEAT_SWAP_RE.test(baseItem.name) && !(isMeatlessTargetFromBareMod && baseHasRealMeat)) {
       const candidateName = baseItem.name.replace(SIBLING_MEAT_SWAP_RE, meatMatch[1])
       const sibRes = resolveKoreMenuItem(menu, candidateName)
       if (
@@ -6554,18 +6634,58 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
             : /\b(?:(?:super|regular(?:es)?|plain|sencill[oa]s?)\s+(?:burritos?|quesadillas?|tacos?|tortas?|sopes?|nachos?|platos?)|(?:burritos?|quesadillas?|tacos?|tortas?|sopes?|nachos?|platos?)\s+(?:(?:de\s+)?[a-z]+\s+)?(?:super|regular(?:es)?|plain|sencill[oa]s?|pura\s+carne|solo\s+carne|sin\s+(?:guacamole|crema|queso)))\b/g
       const TIER_CUE_RE =
         /\b(?:regular|regulares|sencill(?:[oa]s?|it[oa]s?)?|normal(?:es|it[oa]s?)?|plain|clasic[oa]s?|standard|sin\s+guacamole|sin\s+crema|sin\s+queso|no\s+guacamole|no\s+sour\s+cream|no\s+cheese|meat\s+only|pura\s+carne|solo\s+carne)\b/
-      const recentTurns = opts.sessionCustomerTurns.slice(-3)
-      let customerStatedTier = false
-      for (let ti = recentTurns.length - 1; ti >= 0; ti--) {
-        const isLatest = ti === recentTurns.length - 1
-        const rawTurnStr = normalizeKoreCustomerSpeech(String(recentTurns[ti] || ''), { mode: 'drive_thru' })
+      const TIER_DIFF_QUESTION_RE =
+        /\b(?:diferencia|difference|cual\s+es\s+la\s+diferencia|que\s+lleva|que\s+trae|como\s+(?:es|son|viene)|what(?:\s+is|\s*s)?\s+(?:the\s+)?difference|what\s+(?:comes|is\s+in))\b/
+      const otherTieredFamRe =
+        famKey === 'burrito'
+          ? /\b(?:quesadillas?|mulitas?)\b/
+          : famKey === 'quesadilla'
+            ? /\b(?:burritos?|mulitas?)\b/
+            : /\b(?:burritos?|quesadillas?)\b/
+      const recentTurns = opts.sessionCustomerTurns.slice(-12)
+      const normTurns = recentTurns.map((t) => {
+        const rawTurnStr = normalizeKoreCustomerSpeech(String(t || ''), { mode: 'drive_thru' })
         const ntRaw = stripDrinkRegular(normalizeKoreText(rawTurnStr))
-        // En turnos anteriores, SOLO aceptar tier si ese turno hablaba de ESTA MISMA familia de platillo (cero fuga burrito->quesadilla o taco->burrito!)
-        if (!isLatest && !famRe.test(ntRaw)) continue
+        return { rawTurnStr, ntRaw }
+      })
+      const cartAlreadyHasFam = state.lines.some((l) => famRe.test(normalizeKoreText(l.name)))
+      let lastFamIdx = -1
+      for (let i = normTurns.length - 1; i >= 0; i--) {
+        if (famRe.test(normTurns[i].ntRaw)) {
+          lastFamIdx = i
+          break
+        }
+      }
+      let scanStartIdx = 0
+      if (lastFamIdx >= 0) {
+        if (cartAlreadyHasFam && lastFamIdx === normTurns.length - 1) {
+          // Ya existe un ítem de esta familia en el carrito y el cliente acaba de pedir otro en este turno: exigir tier en ESTE turno
+          scanStartIdx = lastFamIdx
+        } else if (!cartAlreadyHasFam && lastFamIdx === normTurns.length - 1) {
+          // El carrito aún no tiene esta familia (p.ej. cliente dijo "Super" antes y ahora "agrega el burrito"): buscar bloque ininterrumpido
+          scanStartIdx = lastFamIdx
+          for (let j = lastFamIdx - 1; j >= 0; j--) {
+            if (otherTieredFamRe.test(normTurns[j].ntRaw) && !famRe.test(normTurns[j].ntRaw)) break
+            if (famRe.test(normTurns[j].ntRaw)) scanStartIdx = j
+          }
+        } else {
+          scanStartIdx = lastFamIdx
+        }
+      }
+      let customerStatedTier = false
+      for (let ti = normTurns.length - 1; ti >= scanStartIdx; ti--) {
+        const isLatest = ti === normTurns.length - 1
+        const { rawTurnStr, ntRaw } = normTurns[ti]
+        // En turnos anteriores, cortar/ignorar si ese turno hablaba de OTRA familia con tier (cero fuga mulita->burrito o burrito->quesadilla!),
+        // pero SÍ aceptar respuestas de tier sin repetir el sustantivo ("Quiero la Super", "Dos Super y uno Regular") posteriores al platillo (6c12c7fd)
+        if (!isLatest && otherTieredFamRe.test(ntRaw) && !famRe.test(ntRaw)) {
+          if (lastFamIdx < 0) break
+          continue
+        }
         const ntCleanedClauses = rawTurnStr
           .split(/[,.;!?]+/)
           .map((cl) => stripDrinkRegular(normalizeKoreText(cl)).replace(otherDishStripRe, ' ').replace(/\s+/g, ' ').trim())
-          .filter(Boolean)
+          .filter((cl) => Boolean(cl) && !TIER_DIFF_QUESTION_RE.test(cl))
         const ntCleaned = ntCleanedClauses.join(' . ')
         if (TIER_CUE_RE.test(ntCleaned) || NATURAL_REGULAR_TIER_CONFIRM_RE.test(ntCleaned) || hasPositiveSuperWord(ntCleaned)) {
           customerStatedTier = true
@@ -8368,14 +8488,14 @@ function toolConfirm(state: KoreOrderState, opts?: KoreToolOptions): KoreToolOut
     thirdLang
       ? speakTotal
         ? `Order confirmed (SIMULATION). Translate spoken_readback_script ONCE cleanly in natural ${thirdLang.nameEn} (NEVER repeat the order or total twice); once confirmed, call end_session.`
-        : `Order confirmed (AGILE MODE). Keep it brisk in natural ${thirdLang.nameEn}: read spoken_readback_script ONCE (do NOT read any dollar total — window handles payment) and as soon as they confirm that's all, call end_session.`
+        : `Order ready for quick readback (AGILE MODE). In natural ${thirdLang.nameEn}: read spoken_readback_script ONCE (NO dollar total) and ask if everything looks right. Do NOT tell them to pull forward yet — wait for their "Yes" before calling end_session.`
       : isEn
         ? speakTotal
-          ? 'Order confirmed (SIMULATION). Read spoken_readback_script ONCE cleanly in 100% English ONLY (NEVER add a second summary or repeat the total twice in the same turn). Wait for confirmation before calling end_session.'
-          : 'Order confirmed (AGILE MODE). Stay brisk in 100% English ONLY: read spoken_readback_script ONCE cleanly (do NOT mention or read any dollar total — payment happens at the window). Once they confirm that is all, call end_session.'
+          ? 'Order ready for readback (SIMULATION). Read spoken_readback_script ONCE cleanly in 100% English ONLY (NEVER add a second summary or repeat the total twice). Wait for confirmation before calling end_session.'
+          : 'Order ready for quick readback (AGILE MODE). In 100% English ONLY: read spoken_readback_script ONCE cleanly (NO dollar total) and ask if everything looks right. STRICTLY DO NOT say "pull forward to the window" yet — wait for their "Yes" and then call end_session.'
         : speakTotal
-          ? 'Orden confirmada (SIMULACIÓN). Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (PROHIBIDO repetir la orden o el total dos veces en el mismo turno ni anteponer otro resumen). Espera confirmación antes de llamar end_session.'
-          : 'Orden confirmada (MODO ÁGIL). Sé breve en 100% ESPAÑOL: lee spoken_readback_script UNA SOLA VEZ (NO digas ni leas el total en dólares por ahora — se cobra en ventanilla). En cuanto confirme que es todo, llama end_session y pásalo a ventanilla.',
+          ? 'Orden lista para lectura (SIMULACIÓN). Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (PROHIBIDO repetir la orden o el total dos veces). Espera confirmación antes de llamar end_session.'
+          : 'Orden lista para lectura rápida (MODO ÁGIL). En 100% ESPAÑOL: lee spoken_readback_script UNA SOLA VEZ (SIN decir el total en dólares) y pregunta "¿Está todo correcto?". PROHIBIDO decir "pase a la ventanilla" todavía — espera que el cliente diga "Sí" para llamar end_session.',
     opts,
     {
       spoken_readback_script: activeReadback.fullConfirmScript,
@@ -8383,14 +8503,14 @@ function toolConfirm(state: KoreOrderState, opts?: KoreToolOptions): KoreToolOut
       instruction: thirdLang
         ? speakTotal
           ? `Speak ONCE in 100% natural ${thirdLang.nameEn}, including every item, modifier/condiment, and exact USD total from spoken_readback_script, then ask if everything looks right.`
-          : `Speak ONCE briskly in 100% natural ${thirdLang.nameEn} using spoken_readback_script (items + modifiers ONLY, NO dollar total), and ask briefly if that is everything.`
+          : `Speak ONCE briskly in 100% natural ${thirdLang.nameEn} using spoken_readback_script (items + modifiers ONLY, NO dollar total) and ask if everything looks right. Do NOT say pull forward yet.`
         : isEn
           ? speakTotal
             ? 'Speak spoken_readback_script ONCE verbatim in 100% English ONLY (do NOT summarize twice).'
-            : 'Speak spoken_readback_script ONCE briskly in 100% English ONLY (NO dollar total, do NOT hold up the car).'
+            : 'Speak spoken_readback_script ONCE briskly in 100% English ONLY (NO dollar total). Do NOT say "pull forward to the window" until the customer confirms and you call end_session.'
           : speakTotal
             ? 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (NO repitas el pedido ni el total dos veces; incluye todos los modificadores).'
-            : 'Lee spoken_readback_script UNA SOLA VEZ de forma ágil en 100% ESPAÑOL (SIN decir el total en dólares, sin retener al cliente).'
+            : 'Lee spoken_readback_script UNA SOLA VEZ en 100% ESPAÑOL (SIN decir el total en dólares). PROHIBIDO decir "pase a la ventanilla" en este turno — espera el "Sí" del cliente y entonces llama end_session.'
     }
   )
 }

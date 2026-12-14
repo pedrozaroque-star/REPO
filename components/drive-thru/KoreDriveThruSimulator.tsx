@@ -105,6 +105,10 @@
  *   (`5bab69b2`, `d82f6d51`), bloqueo `clarify_dish_type` ante modificador huérfano con carrito vacío `0` líneas (`a2abad85`),
  *   nudge correctivo `unbacked_verbal_add_recovery` ante promesa verbal sin `toolCall` (`A12`, `e03b7c02`) + deduplicación
  *   `SILENT` en 2.º `toolCall` `NON_BLOCKING` antes de que Kore hable (`A14`, `A15`, `A17`), y AGC vocal suave HME en `handleMicChunk`.
+ * - [2026-12-14 Fix 6c12c7fd] Cierre forense de simulación móvil: ampliación de `KORE_ASKED_MEAT_CONTEXT_RE` ("indicar la carne",
+ *   "otra carne", "no manejamos tripa") + memoria de platillo previo en `isBareMeatFragmentWithoutDishContext`, liberación inmediata
+ *   de `wasHoldSuppressed` obsoleto ante pedido directo del cliente ("Quiero un sope."), limpieza de `suppressGeminiTurnAudioRef` en
+ *   barge-in post-Fast-Clip y deduplicación de llamadas `update_item` idénticas dentro del mismo lote.
  */
 'use client'
 
@@ -572,7 +576,7 @@ const BARE_MEAT_WRAPPER_SUFFIX_RE =
 const BARE_MEAT_CORE_ONLY_RE =
     /^(?:(?:de|al|con|with)\s+)?(?:carne\s+asada|asada|steak|beef|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|tongue|buche|chorizo|carnitas|jam[oó]n|ham|salchicha|sausage)$/i
 const KORE_ASKED_MEAT_CONTEXT_RE =
-    /\b(?:qu[eé]\s+(?:carne|prote[ií]na|tipo|guisado|sabor|opci[oó]n)|cu[aá]l\s+carne|(?:what|which)\s+(?:meat|protein|(?:kind|type|choice)\s+of\s+(?:meat|protein))|for\s+(?:the|your)\s+meat|con\s+qu[eé]\s+carne|de\s+qu[eé]\s+(?:carne|l[oa]s?\s+(?:quiere|prefiere|gustar[ií]a|va\s+a\s+querer|desea))|asada[,\s]+pastor|chorizo[,\s]+salchicha)\b/i
+    /\b(?:(?:qu[eé]|cu[aá]l|otr[ao])\s+(?:carne|prote[ií]na|tipo|guisado|sabor|opci[oó]n)|(?:indicar(?:me)?|decir(?:me)?|repetir(?:me)?|elegir)\s+(?:la|otra)\s+(?:carne|prote[ií]na)|la\s+carne\s+(?:para|de)\b|cambiarl[ao]\s+por\s+otra|no\s+(?:manejamos|tenemos)\s+tripa|(?:no\s+longer\s+carry|don['’]?t\s+(?:carry|have))\s+tripa|(?:what|which|another|different|other)\s+(?:meat|protein|(?:kind|type|choice)\s+of\s+(?:meat|protein))|for\s+(?:the|your)\s+meat|con\s+qu[eé]\s+carne|de\s+qu[eé]\s+(?:carne|l[oa]s?\s+(?:quiere|prefiere|gustar[ií]a|va\s+a\s+querer|desea))|asada[,\s]+pastor|chorizo[,\s]+salchicha)\b/i
 
 const KORE_SNAPSHOT_QUESTION_CONTEXT_RE =
     /[?¿]|\b(?:qu[eé]\s+(?:carne|prote[ií]na|tipo|guisado|sabor|opci[oó]n|tama[ñn]o)|cu[aá]l\s+carne|(?:what|which)\s+(?:meat|protein|size)|de\s+qu[eé]\s+carne|cu[aá]nt[oa]s?|how\s+many|uno\s+o|una\s+o|one\s+or|correcta|correct|algo\s+m[aá]s|anything\s+else|bien\s+as[ií]|cancelar|cancel|segur[oa]\s+de\s+cancelar|regular\s+o\s+s[uú]per|regular\s+or\s+super|ma[ií]z\s+o\s+(?:de\s+)?harina|corn\s+or\s+flour)\b/i
@@ -676,6 +680,22 @@ export function isBareMeatFragmentWithoutDishContext(
         .trim()
     if (!stripped || !BARE_MEAT_CORE_ONLY_RE.test(stripped)) return false
     if (KORE_ASKED_MEAT_CONTEXT_RE.test(String(lastKoreText ?? ''))) return false
+    // Si el cliente YA mencionó un platillo en turnos previos de la sesión (ej. "Quiero una mulita y tres tacos" -> "asada" / "buche")
+    // y hay carrito vacío o Kore acaba de hacer una pregunta, jamás bloquear la respuesta de carne como "frase incompleta" (6c12c7fd).
+    if (Array.isArray(opts?.sessionCustomerTurns) && opts.sessionCustomerTurns.length > 0) {
+        const lastTurnIsCurrent =
+            String(opts.sessionCustomerTurns[opts.sessionCustomerTurns.length - 1] ?? '').trim() === clean
+        const priorTurns = (lastTurnIsCurrent
+            ? opts.sessionCustomerTurns.slice(0, -1)
+            : opts.sessionCustomerTurns
+        ).slice(-8)
+        const hadPriorDishInSession = priorTurns.some(t =>
+            KORE_DISH_OR_DRINK_NOUN_NORM_RE.test(normalizeAsciiForDishCheck(t))
+        )
+        if (hadPriorDishInSession && (opts.cartLinesCount === 0 || /[?¿]/.test(String(lastKoreText ?? '')))) {
+            return false
+        }
+    }
     return true
 }
 
@@ -1345,7 +1365,7 @@ export const KORE_MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
 ])
 
 const EXTRA_ORDER_DOMAIN_GUARD_RE =
-    /\b(?:pork|chilaquiles|jarritos|iced\s*tea|t[eé]\s+helado|jam[oó]n|ham|regular(?:es)?|s[uú]per|super|medium|large|mediana|grande|quiero|dame|deme|qu[ií]tame|quitar|ponme|make\s+it|good\s+to\s+go|two\s+of\s+those|another|otr[oa]|separados|cebolla|cilantro|crema|queso|salsa|chile|frijol|frijoles|arroz|aguacate|guacamole|lim[oó]n|limones)\b/i
+    /\b(?:sopes?|tacos?|burritos?|mulitas?|quesadillas?|tortas?|platos?|nachos?|horchatas?|jamaicas?|champurrados?|flan|cheesecake|pork|chilaquiles|jarritos|iced\s*tea|t[eé]\s+helado|jam[oó]n|ham|regular(?:es)?|s[uú]per|super|medium|large|mediana|grande|quiero|dame|deme|qu[ií]tame|quitar|ponme|make\s+it|good\s+to\s+go|two\s+of\s+those|another|otr[oa]|separados|cebolla|cilantro|crema|queso|salsa|chile|frijol|frijoles|arroz|aguacate|guacamole|lim[oó]n|limones)\b/i
 
 const EXPLICIT_SHORT_YOUTUBE_MEDIA_RE =
     /\b(?:dejen\s+su\s+like|suscr[ií]banse|like\s+and\s+subscribe|hit\s+the\s+bell|activa\s+la\s+campanita|no\s+olviden\s+suscribirse)\b/i
@@ -5329,6 +5349,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     ) {
                         customerSpokeSinceFastClipRef.current = true
                         fastClipSuppressedTurnRef.current = false
+                        suppressGeminiTurnAudioRef.current = cashierTakeoverActiveRef.current
                         if (playbackRef.current?.isActive) {
                             playbackRef.current.clear()
                             localFastClipStartedAtRef.current = 0
@@ -5512,6 +5533,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     ) {
                         customerSpokeSinceFastClipRef.current = true
                         fastClipSuppressedTurnRef.current = false
+                        suppressGeminiTurnAudioRef.current = cashierTakeoverActiveRef.current
                         if (playbackRef.current?.isActive) {
                             playbackRef.current.clear()
                             localFastClipStartedAtRef.current = 0
@@ -5852,12 +5874,9 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         pendingLiveBargeInUntilMsRef.current = 0
         const nowToolMs = performance.now()
         const holdCurrentlyActive = customerHoldRef.current.isHoldActive(nowToolMs)
+        const activeHoldReasonNow = customerHoldRef.current.getActiveHoldReason(nowToolMs)
         let wasHoldSuppressed = holdSuppressedCurrentTurnRef.current
-        if (
-            wasHoldSuppressed &&
-            freshCustomerSpeechAfterHoldSuppressRef.current &&
-            voiceTurnSeqRef.current !== holdSuppressedTurnSeqRef.current
-        ) {
+        if (wasHoldSuppressed) {
             const turnVoiceNow =
                 activeTurnVoiceRmsPeakRef.current > 0
                     ? activeTurnVoiceRmsPeakRef.current
@@ -5867,20 +5886,42 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID
             const companionFloorNow = noiseGateRef.current.getCompanionBargeInFloorRms({ noAec: noAecNow })
             const strongNearDriverSpeech = turnVoiceNow >= Math.max(0.040, companionFloorNow)
-            const pendingText = currentCustomerTurnTextRef.current.trim()
-            const pendingStillBlocked = pendingText
+            const pendingOrActiveText =
+                currentCustomerTurnTextRef.current.trim() || lastCompletedCustomerTurnTextRef.current.trim()
+            const activeThirdCodeNow = activeThirdLangRef.current?.code ?? null
+            const pendingStillBlocked = pendingOrActiveText
                 ? customerHoldRef.current.peekTurnText(
-                      pendingText,
+                      pendingOrActiveText,
                       nowToolMs,
                       KORE_CUSTOMER_HOLD_STANDBY_MS,
-                      activeThirdLangRef.current?.code ?? null,
+                      activeThirdCodeNow,
                       {
                           currentTurnVoiceRms: turnVoiceNow,
                           primarySpeakerPeakRms: noiseGateRef.current.primarySpeakerRmsValue,
                       }
                   ).suppressGeminiTurn
                 : false
-            if (!pendingStillBlocked && (!holdCurrentlyActive || strongNearDriverSpeech)) {
+            const hasClearDirectCustomerOrder =
+                pendingOrActiveText.length > 0 &&
+                !isNonLatinNoiseTranscript(pendingOrActiveText, activeThirdCodeNow) &&
+                !detectKoreInCarCompanionConsultation(pendingOrActiveText, activeThirdCodeNow) &&
+                (EXTRA_ORDER_DOMAIN_GUARD_RE.test(pendingOrActiveText) ||
+                    KORE_DISH_OR_DRINK_NOUN_NORM_RE.test(normalizeAsciiForDishCheck(pendingOrActiveText)) ||
+                    isCustomerResumingFromHold(pendingOrActiveText, activeThirdCodeNow))
+            const freshSpeechBoundary =
+                freshCustomerSpeechAfterHoldSuppressRef.current &&
+                voiceTurnSeqRef.current !== holdSuppressedTurnSeqRef.current
+            // Fix 6c12c7fd ("Quiero un sope." bloqueado como audio de fondo tras eco de Fast Clip):
+            // si llegó un pedido directo claro del cliente y NO estamos en supresión de acompañante lejano,
+            // liberar wasHoldSuppressed aunque voiceTurnSeqRef aún no haya rotado.
+            const canReleaseStaleSuppression =
+                !pendingStillBlocked &&
+                ((freshSpeechBoundary && (!holdCurrentlyActive || strongNearDriverSpeech)) ||
+                    (hasClearDirectCustomerOrder &&
+                        (activeHoldReasonNow !== 'companion_consultation' ||
+                            strongNearDriverSpeech ||
+                            DIRECT_ADDRESS_TO_KORE_IN_HOLD_RE.test(pendingOrActiveText))))
+            if (canReleaseStaleSuppression) {
                 wasHoldSuppressed = false
                 holdSuppressedCurrentTurnRef.current = false
                 holdSuppressedAtMsRef.current = 0
@@ -5940,6 +5981,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         const hasAnyBlockingCallInBatch = calls.some(
             raw => isPlainObject(raw) && typeof raw.name === 'string' && raw.name.trim().length > 0 && toolBehaviorRef.current.get(raw.name.trim()) !== 'NON_BLOCKING'
         )
+        const seenIdenticalUpdatesInBatch = new Map<string, Record<string, unknown>>()
         for (const rawCall of calls) {
             if (gen !== genRef.current || !liveRef.current || cashierTakeoverActiveRef.current) return
             if (!isPlainObject(rawCall)) continue
@@ -5976,6 +6018,20 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     name,
                     ...(isNbBad ? { scheduling: 'WHEN_IDLE' as const } : {}),
                     response: badArgsResp,
+                })
+                continue
+            }
+
+            // Deduplicar llamadas update_item 100% idénticas dentro del mismo lote (Fix 6c12c7fd líneas 111-112)
+            const updateDedupKey = name === 'update_item' ? `update_item:${JSON.stringify(args)}` : null
+            if (updateDedupKey && seenIdenticalUpdatesInBatch.has(updateDedupKey)) {
+                const cachedResp = seenIdenticalUpdatesInBatch.get(updateDedupKey)!
+                const isNbDup = toolBehaviorRef.current.get(name) === 'NON_BLOCKING'
+                functionResponses.push({
+                    ...(id ? { id } : {}),
+                    name,
+                    ...(isNbDup ? { scheduling: 'SILENT' as const } : {}),
+                    response: { ...cachedResp, deduplicated_in_batch: true },
                 })
                 continue
             }
@@ -6189,6 +6245,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     if (toolHistoryRef.current.length > 80) toolHistoryRef.current.shift()
                 }
                 if (response.ok === true) {
+                    if (updateDedupKey) seenIdenticalUpdatesInBatch.set(updateDedupKey, response)
                     lastRealCustomerActivityMsRef.current = performance.now()
                     idleNudgeSentRef.current = false
                 }
