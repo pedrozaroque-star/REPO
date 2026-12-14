@@ -260,7 +260,7 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { getCaliforniaBusinessDate, getCaliforniaShift } from '@/lib/business-date'
 import { getGeminiKeyPoolWithRemote, VoiceId, resolvePhoneFemaleVoice } from '@/lib/order-ready-tts'
 import { PARTY_TRAY_GUIDELINES } from '@/lib/inventory/party-tray-guidelines'
-import { buildMeaningfulCallSummary, formatLast4ForSpeech, mergeCallbackReasonSummaries, normalizeUsPhoneDigits10 } from '@/lib/phone-caller-id'
+import { buildMeaningfulCallSummary, cleanAndHumanizeCnam, formatLast4ForSpeech, mergeCallbackReasonSummaries, normalizeUsPhoneDigits10 } from '@/lib/phone-caller-id'
 import {
   buildOfficialHolidayClosedGreeting,
   getOfficialStoreHolidaySchedule,
@@ -345,6 +345,132 @@ export function invalidatePhoneRoutingDirectoryCache() {
   phoneRoutingDirInFlight = null
 }
 
+/**
+ * Red determinista post-llamada (Capa 2): verifica TODOS los turnos del asistente en `phone_calls.transcript`,
+ * intentos rechazados de `create_manager_callback` y emergencias de seguridad/salud. Si existen `0` filas en
+ * `phone_callback_requests` y `delivery_armor_phone_notes` para ese `call_id`, inserta `[AUTO-RESCATE IA]` y
+ * marca `status = 'callback_requested', resolved_by_ai = false`.
+ */
+export async function rescueUnfulfilledCallbackForCallSid(
+  callSid: string
+): Promise<{ rescued: boolean; callbackId?: string | null }> {
+  const cleanSid = String(callSid || '').trim()
+  if (!cleanSid) return { rescued: false }
+
+  const { data: callRow, error: callErr } = await supabaseAdmin
+    .from('phone_calls')
+    .select('id, call_sid, store_id, source, caller_number, caller_name, status, primary_intent, transcript')
+    .eq('call_sid', cleanSid)
+    .maybeSingle()
+
+  if (callErr || !callRow?.id || !callRow?.store_id) return { rescued: false }
+  if (String(callRow.primary_intent || '').toLowerCase() === 'spam') return { rescued: false }
+
+  const [cbExistingRes, armorExistingRes] = await Promise.all([
+    supabaseAdmin.from('phone_callback_requests').select('id').eq('call_id', callRow.id).limit(1),
+    supabaseAdmin.from('delivery_armor_phone_notes').select('id').eq('call_id', callRow.id).limit(1)
+  ])
+  if (
+    (Array.isArray(cbExistingRes.data) && cbExistingRes.data.length > 0) ||
+    (Array.isArray(armorExistingRes.data) && armorExistingRes.data.length > 0)
+  ) {
+    return { rescued: false }
+  }
+
+  const tr: TranscriptEntry[] = Array.isArray(callRow.transcript) ? callRow.transcript : []
+  const assistantPromisedAlert = tr.some((t) => t?.role === 'assistant' && isUnbackedAlertPromiseTurn(t.text))
+  const hadRejectedCallbackTool = tr.some(
+    (t) =>
+      t?.role === 'tool' &&
+      t?.toolName === 'create_manager_callback' &&
+      /"success"\s*:\s*false/i.test(String(t.text || ''))
+  )
+  const userJoinedText = tr
+    .filter((t) => t?.role === 'user')
+    .map((t) => String(t.text || '').trim())
+    .filter(Boolean)
+    .join(' | ')
+  const emergency = isImmediateSafetyOrHealthEmergency(userJoinedText)
+
+  if (!assistantPromisedAlert && !hadRejectedCallbackTool && !emergency.isEmergency) {
+    return { rescued: false }
+  }
+  if (!userJoinedText) return { rescued: false }
+
+  const guardExtract = inspectMissingCallbackGuard({
+    replyText: 'Ya envié una alerta prioritaria al gerente en turno.',
+    transcript: tr,
+    blockedStoreTenDigits: [],
+    source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
+    callerNumber: callRow.caller_number || null,
+    allowDev555: callRow.source === 'simulator' && /^TEST_SMOKE_/i.test(cleanSid)
+  })
+
+  const cleanCnam = cleanAndHumanizeCnam(callRow.caller_name)
+  const resolvedName =
+    guardExtract.callerName && guardExtract.callerName !== 'Cliente en línea'
+      ? guardExtract.callerName
+      : cleanCnam || (emergency.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea')
+
+  const validCallerTen = normalizeUsPhoneDigits10(callRow.caller_number)
+  const resolvedPhone =
+    guardExtract.callerPhone ||
+    (validCallerTen ? `+1${validCallerTen}` : emergency.isEmergency ? 'EMERGENCIA SIN CALLER ID' : 'No proporcionado')
+
+  if (!emergency.isEmergency && resolvedPhone === 'No proporcionado') {
+    return { rescued: false }
+  }
+
+  const normUserAll = normalizeSearchText(userJoinedText)
+  const category = emergency.isEmergency && emergency.category
+    ? emergency.category
+    : /\b(catering|charola\w*|fiesta\s+platter\w*|party\s+tray\w*|corporate|evento|empresa|oficina)\b/i.test(normUserAll)
+      ? 'catering_lead'
+      : /\b(wrong\s+store|wrong\s+location|sucursal\s+equivocada|otra\s+sucursal)\b/i.test(normUserAll)
+        ? 'wrong_store_order'
+        : /\b(doordash|door\s+dash|uber(?:\s+eats)?|grubhub|postmates)\b/i.test(normUserAll)
+          ? 'delivery_issue'
+          : /\b(falto|faltaron|incomplet\w*|equivocad\w*|missing|wrong\s+order|messed\s+up)\b/i.test(normUserAll)
+            ? 'missing_or_wrong_item'
+            : /\b(olvide|perdi|lost|left\s+my|cartera|wallet|llaves|keys|telefono|phone)\b/i.test(normUserAll)
+              ? 'lost_item'
+              : /\b(soy\s+emplead\w*|mi\s+turno|my\s+shift|callout|llegar\s+tarde)\b/i.test(normUserAll)
+                ? 'employee_callout'
+                : /\b(proveedor|vendor|support|toast|tecnico|technician)\b/i.test(normUserAll)
+                  ? 'vendor_arrival'
+                  : /\b(cobro|cobraron|refund|reembolso|overcharged)\b/i.test(normUserAll)
+                    ? 'billing_refund'
+                    : 'other'
+
+  const urgency = emergency.isEmergency ? 'critical' : 'high'
+  const rawBaseSummary = normalizePhoneCallbackReasonToSpanish(guardExtract.summary || userJoinedText.slice(0, 650))
+  const rescueSummary = `[AUTO-RESCATE IA] ${rawBaseSummary}`.slice(0, 950)
+
+  const created = await createManagerCallbackRequest({
+    callId: callRow.id,
+    storeId: Number(callRow.store_id),
+    source: callRow.source === 'simulator' ? 'simulator' : 'twilio',
+    callerName: resolvedName,
+    callerPhone: resolvedPhone,
+    callerType: category === 'catering_lead' ? 'corporate' : category === 'employee_callout' ? 'employee' : category === 'vendor_arrival' ? 'vendor' : 'customer',
+    urgency,
+    reasonCategory: category,
+    reasonSummary: rescueSummary,
+    ticketOrOrderNumber: guardExtract.ticketNumber || (emergency.isEmergency ? 'SIN TICKET (EMERGENCIA)' : null)
+  })
+
+  await supabaseAdmin
+    .from('phone_calls')
+    .update({
+      status: 'callback_requested',
+      resolved_by_ai: false,
+      primary_intent: category
+    })
+    .eq('id', callRow.id)
+
+  return { rescued: true, callbackId: created?.id ? String(created.id) : null }
+}
+
 export function invalidateStorePhoneContextCache(storeId?: number) {
   cacheEpoch++
   crossStoreCmpRamCache.clear()
@@ -391,6 +517,7 @@ export interface StoreOpenEvaluation {
   todayCloseFormattedEs: string
   todayOpenFormattedEn: string
   todayCloseFormattedEn: string
+  minutesUntilClose?: number | null
   isAfterMidnightSpillover: boolean
   isSpecialHolidaySchedule: boolean
   specialHolidayName: string | null
@@ -1258,6 +1385,7 @@ export function evaluateStoreSchedulePure(params: {
           todayCloseFormattedEs: closeEs,
           todayOpenFormattedEn: openEn,
           todayCloseFormattedEn: closeEn,
+          minutesUntilClose: Math.max(0, yCloseMin - pt.currentMinutes),
           isAfterMidnightSpillover: true,
           isSpecialHolidaySchedule: yesterdaySched.isSpecial || todayCalSched.isSpecial,
           specialHolidayName: todayCalSched.holidayName || yesterdaySched.holidayName,
@@ -1343,6 +1471,7 @@ export function evaluateStoreSchedulePure(params: {
         todayCloseFormattedEs: 'Cerrado',
         todayOpenFormattedEn: 'Closed',
         todayCloseFormattedEn: 'Closed',
+        minutesUntilClose: null,
         isAfterMidnightSpillover: false,
         isSpecialHolidaySchedule: todaySched.isSpecial,
         specialHolidayName: todaySched.holidayName,
@@ -1552,6 +1681,7 @@ export function evaluateStoreSchedulePure(params: {
     todayCloseFormattedEs: closeEs,
     todayOpenFormattedEn: openEn,
     todayCloseFormattedEn: closeEn,
+    minutesUntilClose: isOpenNow ? Math.max(0, effectiveCloseMin - pt.currentMinutes) : null,
     isAfterMidnightSpillover: false,
     isSpecialHolidaySchedule: todaySched.isSpecial,
     specialHolidayName: todaySched.holidayName,
@@ -2065,6 +2195,10 @@ export function recommendFiestaPlatters(
       'Si el cliente necesita comida para el grupo en MENOS de 1 hora: ofrece proactivamente (a) pasar directo al mostrador o Drive-Thru para preparar al momento órdenes individuales recién hechas de tacos, burritos, mulitas o platos, O (b) tomar su nombre y teléfono de 10 dígitos con create_manager_callback (urgency: "high") para que el gerente en turno revise de inmediato capacidad de cocina.',
     urgentUnderOneHourEn:
       'If the caller needs food for their group in LESS than 1 hour: proactively offer (a) coming straight to the counter or Drive-Thru so we prepare fresh individual orders of tacos, burritos, mulitas, or combo plates on the spot, OR (b) taking their name and 10-digit phone number via create_manager_callback (urgency: "high") so the manager on duty checks kitchen capacity right away.',
+    vipCorporateCateringLeadEs:
+      'Para empresas, escuelas, oficinas o eventos grandes (>= 1h o fecha futura, ej. $300-$2,000+ USD), además de dar precios y opciones para ordenar con 1h de anticipación, ofrece proactivamente registrar un Recado VIP de Catering (create_manager_callback con reason_category: "catering_lead", caller_type: "corporate", urgency: "high") con fecha, número de personas, empresa/nombre y teléfono para seguimiento personalizado del gerente.',
+    vipCorporateCateringLeadEn:
+      'For corporate offices, schools, or large events (>= 1h ahead or a future date, e.g. $300-$2,000+ USD), after quoting packages and 1-hour ordering options, proactively offer to log a VIP Catering Callback (create_manager_callback with reason_category: "catering_lead", caller_type: "corporate", urgency: "high") capturing event date, headcount, company/contact name, and phone so our manager can follow up personally.',
     allowedMeats: ['Carne Asada', 'Pollo (Chicken)', 'Al Pastor'],
     allowedAguasFrescas: ['Horchata', 'Jamaica', 'Piña (Pineapple)', 'Tamarindo (Tamarind)'],
     includedExtrasEs: 'Salsa roja y verde, cebolla con cilantro, limones, chiles jalapeños y zanahorias en vinagre, platos, tenedores, cucharas, vasos y servilletas',
@@ -2359,10 +2493,10 @@ export function buildLiveMenuCatalogText(
     lines.push(`- ${category}: ${segments.join(' | ')}${prepSuffix}`)
   }
   lines.push(
-    '- Bebidas Físicas y Sabores Oficiales (cita SIEMPRE los precios en vivo listados arriba en Medium Drinks, Large Drinks y Misc. Drinks; nunca inventes precios): Mediana = vaso de 22 oz, Grande = vaso de 32 oz, Galón Agua Fresca = 128 oz (~5 vasos medianos). Sabores Agua Fresca: Horchata, Jamaica, Piña y Tamarindo (NO Pepino). Champurrado individual = vaso térmico de 16 oz; Caja Champurrado To-Go = 96 oz (rinde 6×16 oz e incluye 8 vasos de cortesía de 12 oz). Café (Coffee) = vaso térmico de 16 oz disponible TODO EL DÍA tanto en Café de Olla tradicional con canela como en Café Regular al mismo precio. Burritos mitad y mitad: en todas las categorías de Burritos (Regular, Super, Meat Only y Meat Only Super) SÍ se puede combinar mitad y mitad (50%/50%) de dos carnes sin cargo extra ($0.00), además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos.'
+    '- Bebidas Físicas y Sabores Oficiales (cita SIEMPRE los precios en vivo listados arriba en Medium Drinks, Large Drinks y Misc. Drinks; nunca inventes precios): Mediana = vaso de 22 oz, Grande = vaso de 32 oz, Galón Agua Fresca = 128 oz (~5 vasos medianos). Sabores Agua Fresca: Horchata, Jamaica, Piña y Tamarindo (NO Pepino). Champurrado individual = vaso térmico de 16 oz; Caja Champurrado To-Go = 96 oz (rinde 6×16 oz e incluye 8 vasos de cortesía de 12 oz). Café disponible TODO EL DÍA en vaso térmico único de 16 oz (jamás preguntes tamaño mediano o grande): Café Regular (Coffee, $2.59 USD) y Café de Olla tradicional con canela y piloncillo (Cafe de Olla, $3.79 USD; o Caja To-Go Box de 96 oz solo si piden caja/olla para grupo), citando siempre el precio en vivo listado arriba. Burritos mitad y mitad: en todas las categorías de Burritos (Regular, Super, Meat Only y Meat Only Super) SÍ se puede combinar mitad y mitad (50%/50%) de dos carnes sin cargo extra ($0.00), además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos.'
   )
   lines.push(
-    '- Quesos, Verdura/Salsas Aparte, Desayunos (HASTA LAS 2:00 PM) y Postres Oficiales (cita SIEMPRE los precios en vivo en DÓLARES USD listados arriba; JAMÁS digas pesos): En Tacos Gavilan NINGÚN platillo (tacos, burritos regulares o super, quesadillas, mulitas, tortas, sopes, nachos ni platos) lleva verdura (cebolla y cilantro) ni salsa adentro por defecto — SIEMPRE van aparte al lado gratis ($0.00) y solo se ponen adentro cuando el cliente lo pide explícitamente. Tortas (Cubana, Milanesa, etc.) = Queso Fresco en rebanada (NUNCA crema ni queso fundido; sí mayonesa y aguacate). Quesadillas/Mulitas/Super Burritos = Queso blanco Monterey Jack fundido. Sopes/Platos/Taco Plate/Desayunos = Queso Cotija (Sope Queso añade Queso Fresco). Super Nachos = Queso Amarillo caliente Nacho Cheese. Breakfast (DISPONIBLES EN LAS 15 SUCURSALES TODOS LOS DÍAS DESDE LA APERTURA HASTA LAS 2:00 PM PT; el Café y el Champurrado sí siguen disponibles después de las 2:00 PM): Burrito de Huevo incluye arroz y frijol; Plato de Huevos incluye arroz, frijol c/cotija, ensalada y tortillas; Torta de Huevo se sirve en pan telera. Postres (Desserts): ÚNICAMENTE Flan y Cheesecake individuales (NO manejamos ni vendemos pasteles de cumpleaños, pasteles enteros ni churros).'
+    '- Quesos, Verdura/Salsas Aparte, Desayunos (HASTA LAS 2:00 PM) y Postres Oficiales (cita SIEMPRE los precios en vivo en DÓLARES USD listados arriba; JAMÁS digas pesos): En Tacos Gavilan NINGÚN platillo (tacos, burritos regulares o super, quesadillas, mulitas, tortas, sopes, nachos ni platos) lleva verdura (cebolla y cilantro) ni salsa adentro por defecto — SIEMPRE van aparte al lado gratis ($0.00) y solo se ponen adentro cuando el cliente lo pide explícitamente. Tortas (Cubana, Milanesa, etc.) = Queso Fresco en rebanada (NUNCA crema ni queso fundido; sí mayonesa y aguacate). Quesadillas/Mulitas/Super Burritos = Queso blanco Monterey Jack fundido. Sopes/Platos/Taco Plate/Desayunos = Queso Cotija (Sope Queso añade Queso Fresco; por receta base los Sopes, Tacos de carne y Taco Plate NO llevan lechuga ni ensalada — solo Tortas, Platos y Taco/Burrito Vegetariano la incluyen —, pero si el cliente pide agregar lechuga arriba o aparte en sucursal o Drive-Thru SÍ se da de cortesía a $0.00; JAMÁS uses la palabra interna de bodega "papelito" con un cliente, di siempre "lechuga" o "ensalada"). Super Nachos = Queso Amarillo caliente Nacho Cheese. Breakfast (DISPONIBLES EN LAS 15 SUCURSALES TODOS LOS DÍAS DESDE LA APERTURA HASTA LAS 2:00 PM PT; el Café y el Champurrado sí siguen disponibles después de las 2:00 PM): Burrito de Huevo incluye arroz y frijol; Plato de Huevos incluye arroz, frijol c/cotija, ensalada y tortillas; Torta de Huevo se sirve en pan telera. Postres (Desserts): ÚNICAMENTE Flan y Cheesecake individuales (NO manejamos ni vendemos pasteles de cumpleaños, pasteles enteros ni churros).'
   )
   return `CATÁLOGO EN VIVO DE ${storeName.toUpperCase()} (Toast POS — TODOS los precios son en DÓLARES ESTADOUNIDENSES USD, JAMÁS pesos; "Large"=Grande, "Medium"=Mediana):\n${lines.join('\n')}`
 }
@@ -4677,6 +4811,12 @@ export async function createManagerCallbackRequest(params: {
         if (retryErr) {
           throw new Error(`Error al guardar recado tras reintento: ${retryErr.message}`)
         }
+        if (retried?.id) {
+          const retriedId = String(retried.id)
+          import('@/lib/phone-callback-notifications')
+            .then((m) => m.notifyPhoneCallbackCreated(retriedId))
+            .catch(() => {})
+        }
         return retried
       }
 
@@ -4741,10 +4881,12 @@ export async function createManagerCallbackRequest(params: {
     throw new Error(`Error al guardar recado para el gerente: ${error.message}`)
   }
 
-  // NOTA DE SEGURIDAD (RLS + Polling Autenticado):
-  // Las tablas `phone_*` tienen RLS estricto (`service_role` únicamente) para proteger PII telefónico.
-  // El banner del gerente en `/order-ready-board` consulta `/api/phone/dashboard?callbacksOnly=true` (solo `source='twilio'`)
-  // con recuperación instantánea al reactivar pestaña/red.
+  if (inserted?.id) {
+    const insertedId = String(inserted.id)
+    import('@/lib/phone-callback-notifications')
+      .then((m) => m.notifyPhoneCallbackCreated(insertedId))
+      .catch(() => {})
+  }
   return inserted
 }
 
@@ -4757,11 +4899,11 @@ export async function createManagerCallbackRequest(params: {
 export function getPostDisclosurePrompt(lang: PhoneLang, scheduleEval?: StoreOpenEvaluation | null): string {
   if (scheduleEval && !scheduleEval.isOpenNow) {
     if (lang === 'en') {
-      return scheduleEval.closedGreetingPromptEn || `${scheduleEval.statusMessageEn} How can I help you today?`
+      return scheduleEval.closedGreetingPromptEn || `${scheduleEval.statusMessageEn} How can I help?`
     }
-    return scheduleEval.closedGreetingPromptEs || `${scheduleEval.statusMessageEs} ¿En qué te ayudo hoy?`
+    return scheduleEval.closedGreetingPromptEs || `${scheduleEval.statusMessageEs} ¿En qué te ayudo?`
   }
-  return lang === 'en' ? 'How can I help you today?' : '¿En qué te ayudo hoy?'
+  return lang === 'en' ? 'How can I help?' : '¿En qué te ayudo?'
 }
 
 /**
@@ -4789,7 +4931,7 @@ export function buildInitialGreeting(
   const postPrompt = options?.omitTrailingQuestion ? '' : ` ${getPostDisclosurePrompt(lang, options?.scheduleEval)}`
 
   if (lang === 'en') {
-    const switchEs = includeHint ? ' Para español, oprima el nueve.' : ''
+    const switchEs = includeHint ? ' Para español, oprima nueve.' : ''
     if (customEn && customEn.trim()) {
       let baseEn = sanitizeCustomerStoreReferencesInText(
         customEn.trim().replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan'),
@@ -4817,7 +4959,7 @@ export function buildInitialGreeting(
         /\b(ai|artificial intelligence|virtual assistant)\b/i.test(baseEn) &&
         /\btranscrib\w*/i.test(baseEn)
       if (!hasVirtualAndTranscribe) {
-        baseEn += " You're speaking with our virtual assistant on a transcribed line."
+        baseEn += ' Virtual assistant on a transcribed line.'
       }
       if (options?.omitTrailingQuestion) {
         return baseEn.trim()
@@ -4827,7 +4969,7 @@ export function buildInitialGreeting(
       }
       return `${baseEn}${postPrompt}`.trim()
     }
-    return `Thanks for calling Tacos Gavilan ${greetingTarget}!${switchEs} You're speaking with our virtual assistant on a transcribed line.${postPrompt}`
+    return `Tacos Gavilan ${greetingTarget}.${switchEs} Virtual assistant on a transcribed line.${postPrompt}`
   }
 
   // "nine" escrito en letra para que la voz en español lo pronuncie en inglés puro ("press nine" y no "press nueve")
@@ -4865,7 +5007,7 @@ export function buildInitialGreeting(
       /\b(inteligencia artificial|asistente virtual|asistente de ia)\b/i.test(baseEs) &&
       /\b(transcrit|transcrib)\w*/i.test(baseEs)
     if (!hasVirtualAndTranscribe) {
-      baseEs += ' Hablas con nuestra asistente virtual en una llamada transcrita para atenderte.'
+      baseEs += ' Asistente virtual en línea transcrita.'
     }
     if (options?.omitTrailingQuestion) {
       return baseEs.trim()
@@ -4875,7 +5017,7 @@ export function buildInitialGreeting(
     }
     return `${baseEs}${postPrompt}`.trim()
   }
-  return `¡Gracias por llamar a Tacos Gavilan ${greetingTarget}!${switchEn} Hablas con nuestra asistente virtual en una llamada transcrita para atenderte.${postPrompt}`
+  return `Tacos Gavilan ${greetingTarget}.${switchEn} Asistente virtual en línea transcrita.${postPrompt}`
 }
 
 const REGION_STORE_IDS: Record<string, number[]> = {
@@ -5117,12 +5259,12 @@ const PHONE_AGENT_TOOLS = [
             },
             urgency: {
               type: 'STRING',
-              description: 'Nivel de urgencia: "high", "critical", o "normal" (usa SIEMPRE "normal" para reason_category "condiments_note").'
+              description: 'Nivel de urgencia: "critical", "urgent", "high", o "normal" (usa SIEMPRE "normal" para "condiments_note" y "critical" para emergencias de seguridad o salud).'
             },
             reason_category: {
               type: 'STRING',
               description:
-                'Categoría: "condiments_note" (salsas/limones/cilantro/cebolla/cubiertos gratis en orden existente), "wrong_store_order" (pedido en sucursal equivocada), "delivery_issue" (retraso/no llega/problema en orden de Uber Eats, DoorDash o Grubhub), "missing_or_wrong_item", "lost_item", "employee_callout", "vendor_arrival", "billing_refund", o "other".'
+                'Categoría: "safety_emergency" (emergencia médica/policial/incendio/seguridad en tienda), "food_safety" (objeto extraño/vidrio/cabello/intoxicación/alergia severa), "catering_lead" (prospecto VIP de catering corporativo/evento), "condiments_note", "wrong_store_order", "delivery_issue", "missing_or_wrong_item", "lost_item", "employee_callout", "vendor_arrival", "billing_refund", u "other".'
             },
             reason_summary: {
               type: 'STRING',
@@ -5144,7 +5286,7 @@ const PHONE_AGENT_TOOLS = [
                 'ID numérico de la sucursal destino (1, 3..16 según el DIRECTORIO OFICIAL) ÚNICAMENTE cuando el cliente indique que su orden cayó por error en OTRA sucursal distinta a la que está llamando. Omítelo si corresponde a esta misma sucursal.'
             }
           },
-          required: ['caller_name', 'caller_phone', 'reason_category', 'reason_summary']
+          required: ['reason_summary']
         }
       },
       {
@@ -5194,10 +5336,47 @@ export function sanitizePhoneReplyText(rawText: string, lang: PhoneLang = 'es'):
     return `$${amtRaw} ${cleanNum === 1 ? 'dólar' : 'dólares'}`
   }
 
+  const sanitizeSpokenPapelito = (input: string): string => {
+    if (lang === 'en') {
+      return input.replace(/\b(papelito)(s)?(?:\s+para\s+tortas?)?\b/gi, (m, _stem: string, plural?: string) => {
+        const base = m[0] === 'P' ? 'Side salad' : 'side salad'
+        return plural ? `${base}s` : base
+      })
+    }
+    const femDetMap: Record<string, string> = {
+      un: 'una',
+      unos: 'unas',
+      el: 'la',
+      los: 'las',
+      este: 'esta',
+      estos: 'estas',
+      algun: 'alguna',
+      'algún': 'alguna',
+      algunos: 'algunas',
+      ningun: 'ninguna',
+      'ningún': 'ninguna',
+    }
+    return input.replace(
+      /\b(?:(un|unos|el|los|este|estos|alg[uú]n|algunos|ning[uú]n)\s+)?(papelito)(s)?(?:\s+para\s+tortas?)?\b/gi,
+      (_m, det: string | undefined, stem: string, plural?: string) => {
+        const nounLower = plural ? 'ensaladas' : 'ensalada'
+        if (det) {
+          const mapped = femDetMap[det.toLowerCase()] || det
+          const finalDet = det[0] === det[0].toUpperCase() ? mapped[0].toUpperCase() + mapped.slice(1) : mapped
+          return `${finalDet} ${nounLower}`
+        }
+        const finalNoun = stem[0] === 'P' ? nounLower[0].toUpperCase() + nounLower.slice(1) : nounLower
+        return finalNoun
+      }
+    )
+  }
+
   const preCleaned = sanitizeCustomerStoreReferencesInText(
-    rawText
-      .replace(/[*#_`~]/g, '')
-      .replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan'),
+    sanitizeSpokenPapelito(
+      rawText
+        .replace(/[*#_`~]/g, '')
+        .replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan')
+    ),
     lang
   )
     // Moneda exclusiva EE. UU. (dólares y centavos USD — jamás pesos ni MXN)
@@ -5967,6 +6146,181 @@ function hasExplicitSameLineOptIn(text: string): boolean {
   )
 }
 
+export interface ImmediateEmergencyDetection {
+  isEmergency: boolean
+  category: 'safety_emergency' | 'food_safety' | null
+  requires911Advice: boolean
+}
+
+/**
+ * Detector determinista P0.2 para emergencias inmediatas de seguridad/vida en tienda ('safety_emergency')
+ * o contaminación alimentaria aguda / intoxicación / reacción alérgica ('food_safety').
+ * Cuando retorna `isEmergency: true`, salta 100% los bloqueos de `missingCallerName`, `missingCallerPhone` y gates de ticket/fecha.
+ */
+export function isImmediateSafetyOrHealthEmergency(rawText: string | null | undefined): ImmediateEmergencyDetection {
+  const raw = String(rawText || '').trim()
+  if (!raw) return { isEmergency: false, category: null, requires911Advice: false }
+  const norm = normalizeSearchText(raw)
+
+  // 1) Emergencias de vida / seguridad física en sucursal (sobredosis/drogas en baño, persona inconsciente/sangrando/ahogándose, arma/pelea/robo, incendio/fuga de gas, 911/LAFD/policía/ambulancia)
+  const isLifeOrStoreSafety =
+    /\b(drugging|overdos\w*|sobredosis|drogandose|usando\s+drogas|consumiendo\s+drogas|shooting\s+up|fentanyl|fentanilo|narcan|jeringa\w*|needles?)\b/i.test(norm) ||
+    (/\b(drugs?|drogas?)\b/i.test(norm) && /\b(restroom|bathroom|bano|sanitario|tienda|parking|estacionamiento|adentro|inside)\b/i.test(norm)) ||
+    /\b(unconscious|inconsciente|desmayad\w*|passed\s+out|fainted|not\s+breathing|no\s+respira|choking|ahogandose|asfixia\w*|seizure|convulsion\w*|heart\s+attack|infarto|bleeding\s+heavily|sangrando\s+mucho)\b/i.test(norm) ||
+    (/\b(bleeding|sangrando)\b/i.test(norm) && /\b(person|someone|somebody|man|woman|customer|employee|alguien|persona|hombre|mujer|cliente|empleado|bano|restroom|bathroom|floor|piso)\b/i.test(norm)) ||
+    /\b(active\s+shooter|gunshot\w*|disparo\w*|balazo\w*|armed\s+robbery|robbing|asalto|asaltando|robo\s+en\s+curso|stabb\w*|apunal\w*)\b/i.test(norm) ||
+    (/\b(fight(?:ing)?|pelea(?:ndo)?|golpeando|weapon|gun|pistola|arma|knife|cuchillo)\b/i.test(norm) &&
+      !/\b(plastic\s+knife|cuchillo\s+de\s+plastico|utensil\w*|cubierto\w*|cut\s+in\s+half|partido\s+en\s+dos)\b/i.test(norm)) ||
+    /\b(gas\s+leak|fuga\s+de\s+gas|on\s+fire|incendio|se\s+esta\s+quemando|smoke\s+in\s+the|humo\s+en\s+(?:la\s+tienda|cocina|el\s+bano)|911|lafd|lapd|fire\s+department|departamento\s+de\s+bomberos|bomberos|ambulance|ambulancia|paramedic\w*|paramedico\w*)\b/i.test(norm)
+
+  if (isLifeOrStoreSafety) {
+    return { isEmergency: true, category: 'safety_emergency', requires911Advice: true }
+  }
+
+  // 2) Emergencias agudas de inocuidad alimentaria (vidrio/cabello/metal/plástico/insecto dentro de la comida, intoxicación o reacción alérgica severa)
+  const isHarmlessPackagingMention =
+    /\b(plastic\s+(?:cups?|forks?|spoons?|knives|utensils?|bags?|containers?|lids?)|vasos?\s+de\s+(?:plastico|vidrio)|botellas?\s+de\s+vidrio|glass\s+(?:bottles?|coke|mexican\s+coke)|bolsas?\s+de\s+plastico|cubiertos?\s+de\s+plastico)\b/i.test(
+      norm
+    )
+  const hasFoodContainerContext =
+    /\b(burrito\w*|taco\w*|torta\w*|quesadilla\w*|mulita\w*|sope\w*|nacho\w*|plato\w*|plate\w*|comida|food|order|orden|salsa|frijol\w*|beans?|arroz|rice|carne|meat|bebida|drink|agua|horchata|champurrado|flan|cheesecake|bite|mordida)\b/i.test(
+      norm
+    )
+  const hasForeignObject =
+    /\b(piece\s+of\s+(?:glass|plastic|metal|wire|wood)|pedazo\s+de\s+(?:vidrio|cristal|plastico|metal|alambre)|shard\s+of\s+glass|broken\s+glass|vidrio\s+roto|foreign\s+object|objeto\s+extrano|staple|grapa|razor|navaja|cucaracha|cockroach|roach|maggot|gusano|dead\s+bug)\b/i.test(
+      norm
+    ) ||
+    (!isHarmlessPackagingMention &&
+      hasFoodContainerContext &&
+      /\b(hair|hairs|cabello\w*|pelo\w*|glass|vidrio|cristal|metal|nail|clavo|plastic|plastico|bug|insect\w*|worm|blood|sangre)\b/i.test(
+        norm
+      ) &&
+      /\b(in\s+my|in\s+the|inside|found|there\s+is|there\s*s|there\s+was|got\s+a|had\s+a|en\s+mi|en\s+el|en\s+la|adentro|encontre|me\s+salio|salio\s+un|venia\s+con|traia\s+un|habia\s+un)\b/i.test(
+        norm
+      ))
+  const hasAcuteIllnessOrAllergy =
+    /\b(food\s+poisoning|intoxicacion|intoxicad\w*|me\s+intoxique|nos\s+intoxicamos|allergic\s+reaction|reaccion\s+alergica|anaphylax\w*|anafilaxia|hospital\s+por|er\s+after\s+eating|vomiting\s+(?:after|from)|vomitando\s+por|raw\s+chicken|pollo\s+crudo|spoiled\s+meat|carne\s+(?:echada\s+a\s+perder|podrida))\b/i.test(
+      norm
+    )
+
+  if (hasForeignObject || hasAcuteIllnessOrAllergy) {
+    return {
+      isEmergency: true,
+      category: 'food_safety',
+      requires911Advice: /\b(anaphylax\w*|anafilaxia|cant\s+breathe|cannot\s+breathe|no\s+puede\s+respirar|hospital)\b/i.test(norm)
+    }
+  }
+
+  return { isEmergency: false, category: null, requires911Advice: false }
+}
+
+const missingCallerNameAttemptsByCallSid = new Map<string, { count: number; ts: number }>()
+
+export function hasPriorMissingCallerNameAttempt(
+  callSid: string | null | undefined,
+  transcript?: ReadonlyArray<{ role?: string; text?: string; toolName?: string }> | null
+): boolean {
+  const sid = String(callSid || '').trim()
+  if (sid) {
+    const entry = missingCallerNameAttemptsByCallSid.get(sid)
+    if (entry && Date.now() - entry.ts < 30 * 60_000 && entry.count >= 1) {
+      return true
+    }
+  }
+  if (Array.isArray(transcript)) {
+    return transcript.some(
+      (t) => t?.role === 'tool' && String(t?.text || '').includes('"missingCallerName":true')
+    )
+  }
+  return false
+}
+
+export function recordMissingCallerNameAttempt(callSid: string | null | undefined): number {
+  const sid = String(callSid || '').trim()
+  if (!sid) return 1
+  const now = Date.now()
+  if (missingCallerNameAttemptsByCallSid.size > 400) {
+    for (const [k, v] of missingCallerNameAttemptsByCallSid.entries()) {
+      if (now - v.ts > 30 * 60_000) missingCallerNameAttemptsByCallSid.delete(k)
+    }
+  }
+  const prev = missingCallerNameAttemptsByCallSid.get(sid)
+  const nextCount = (prev && now - prev.ts < 30 * 60_000 ? prev.count : 0) + 1
+  missingCallerNameAttemptsByCallSid.set(sid, { count: nextCount, ts: now })
+  return nextCount
+}
+
+const INTAKE_GATING_QUESTION_CLAUSE_RE =
+  /\b(dime|me\s+dices|me\s+compartes|comparteme|me\s+das|me\s+proporcionas|cual\s+es\s+tu\s+nombre|como\s+te\s+llamas|tu\s+nombre|su\s+nombre|tu\s+numero|su\s+numero|a\s+que\s+numero|a\s+que\s+telefono|un\s+numero|un\s+telefono|10\s+digitos|diez\s+digitos|terminado\s+en\s+\d|numero\s+de\s+ticket|numero\s+de\s+orden|fecha\s+de\s+compra|que\s+articulo\s+falto|que\s+falto|your\s+name|may\s+i\s+have\s+your|could\s+you\s+(?:give|share|provide|tell|confirm)|can\s+i\s+get\s+your|what\s+is\s+your\s+name|your\s+phone|your\s+number|callback\s+number|best\s+number|ending\s+in\s+\d|10\s+digits|ten\s+digits|10[\s-]*digit|ticket\s+number|receipt\s+number|order\s+(?:number|code)|purchase\s+date|when\s+did\s+you\s+order|what\s+(?:item\s+)?was\s+missing)\b/i
+
+const CONDITIONAL_OR_OFFER_ALERT_RE =
+  /\b(would\s+you\s+like\s+me\s+to\s+(?:send|log|alert|leave)|do\s+you\s+want\s+me\s+to\s+(?:send|log|alert|leave)|can\s+i\s+send\s+(?:a\s+)?(?:priority\s+)?alert|i\s+can\s+(?:send|log|leave)\s+(?:a\s+|an\s+)?(?:priority\s+|urgent\s+|vip\s+)?(?:alert|message|callback)|if\s+you\s+(?:share|give|provide|confirm|would\s+like|d\s+like)|to\s+send\s+(?:a|an|the|your)\s+(?:priority\s+|urgent\s+)?(?:alert|callback|message)|quieres\s+que\s+(?:envie|le\s+envie|registre|deje|mande)|te\s+gustaria\s+que\s+(?:envie|registre|deje|mande)|deseas\s+que\s+(?:envie|registre|deje)|puedo\s+(?:enviar|registrar|dejar)(?:te|le)?\s+(?:una?|el|la)\s+(?:alerta|recado|nota)|si\s+(?:gustas|deseas|me\s+compartes|me\s+das|me\s+confirmas)|para\s+(?:poder\s+)?(?:enviar|registrar|guardar|mandar)\s+(?:la|una|tu|el)\s+(?:alerta|recado|reporte))\b/i
+
+/**
+ * Detector unificado P0.1 de promesas verbales de alerta/recado al gerente (EN/ES: pasado, presente, progresivo, futuro y pasivo),
+ * incluyendo artículos `a | an | the | urgent | priority` y excluyendo preguntas de captura (intake questions) y ofertas condicionales.
+ */
+export function isUnbackedAlertPromiseTurn(rawAssistantText: string | null | undefined): boolean {
+  const raw = String(rawAssistantText || '').trim()
+  if (!raw) return false
+  const normReply = normalizeSearchText(raw)
+
+  const hasNegatedSend =
+    /\b(no|nunca|jamas|tampoco|sin|imposible|not|never|don\s*t|do\s+not|cannot|can\s*t)\s+(?:te\s+|le\s+|se\s+|puedo\s+|podemos\s+)?(?:envio|envie|enviar|enviamos|enviare|mando|mande|mandar|deje|dejar|registre|registrar|registrare|notifico|notificar|send|sending|sent|leave|log|logging|register|submit|alert|alerting)(?:\s+\w+){0,5}\s+(?:alerta|recado|reporte|aviso|notificacion|nota|gerente|manager|callback|alert|message|packing\s+note)\b/i.test(
+      normReply
+    )
+  if (hasNegatedSend) return false
+
+  const sentences = raw.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean)
+  const questionSentences = sentences.filter((s) => /\?/.test(s))
+  const normQuestionClauses = normalizeSearchText(questionSentences.join(' '))
+  if (normQuestionClauses && INTAKE_GATING_QUESTION_CLAUSE_RE.test(normQuestionClauses)) {
+    return false
+  }
+
+  // Evaluar cada oración declarativa (sin '?') para aislar promesas reales de ofertas condicionales
+  const declarativeSentences = sentences.filter((s) => !/\?/.test(s))
+  const candidatesToCheck = declarativeSentences.length > 0 ? declarativeSentences : [raw]
+
+  for (const clause of candidatesToCheck) {
+    const normClause = normalizeSearchText(clause)
+    if (!normClause || CONDITIONAL_OR_OFFER_ALERT_RE.test(normClause)) continue
+    if (INTAKE_GATING_QUESTION_CLAUSE_RE.test(normClause) && /\b(please|por\s+favor|necesito|i\s+need)\b/i.test(normClause)) {
+      continue
+    }
+
+    const enActivePromise =
+      /\b(?:i\s*(?:ve|have)\s+(?:just\s+|already\s+)?(?:sent|logged|registered|submitted|notified|alerted|left)|i\s+(?:just\s+|already\s+)?(?:sent|logged|registered|submitted|notified|alerted)|i\s*(?:m|am)\s+(?:now\s+|currently\s+)?(?:sending|logging|registering|submitting|alerting|notifying)|i\s*(?:ll|will)\s+(?:send|log|register|submit|alert|notify)|(?:just\s+|now\s+)?(?:sending|alerting|logging)\s+(?:a|an|the|your|both))\b[^.!?]{0,90}\b(?:(?:a|an|the|your|this|our)\s+)?(?:(?:urgent|priority|immediate|live|coordinated|vip|catering|store)\s+){0,3}(?:alert|callback|message|report|note|notification|manager(?:\s+on\s+duty)?|both\s+locations|both\s+stores|screen)\b/i.test(
+        normClause
+      )
+    const enPassiveOrDirectAlert =
+      /\b(?:(?:a|an|the|your)\s+)?(?:(?:urgent|priority|vip|catering)\s+){0,2}(?:alert|callback(?:\s+request)?|message|report|packing\s+note|note)\s+(?:has\s+been|is\s+now|is\s+already|was\s+just|was)\s+(?:sent|logged|saved|submitted|registered|placed\s+on|on\s+the\s+manager)\b/i.test(
+        normClause
+      ) ||
+      /\b(?:the|our)\s+(?:store\s+)?manager(?:\s+on\s+duty)?\s+(?:has\s+(?:already\s+)?received|already\s+has|now\s+has)\s+(?:a|an|the|your)\s+(?:(?:urgent|priority)\s+)?(?:alert|message|note|report|callback)\b/i.test(
+        normClause
+      ) ||
+      /\b(?:i\s*(?:ll|will)\s+alert|i\s*(?:ve|have)\s+alerted|i\s*(?:m|am)\s+alerting)\s+(?:the\s+(?:store\s+)?manager|our\s+manager|both\s+locations|both\s+stores)\b/i.test(
+        normClause
+      )
+
+    const esActivePromise =
+      /\b(?:en\s+este\s+momento\s+(?:le\s+|te\s+)?envio|estoy\s+enviando|acabo\s+de\s+enviar|ya\s+(?:le\s+|te\s+)?envie|envie\s+(?:una?|la|tu|el)|he\s+enviado|(?:le\s+|te\s+)?enviare|voy\s+a\s+enviar|ya\s+(?:le\s+)?mande|estoy\s+mandando|mandare|le\s+pase|ya\s+le\s+pase|ya\s+registre|he\s+registrado|registro\s+(?:la|una|tu|el)|registrare|voy\s+a\s+registrar|acabo\s+de\s+registrar|deje\s+registrad[oa]|deje\s+tu\s+recado|ya\s+notifique|estoy\s+notificando|notificare|alerte|alertare)\b[^.!?]{0,90}\b(?:(?:una?|el|la|tu|su)\s+)?(?:alerta|recado|reporte|aviso|notificacion|nota|revision|empaque|mesa\s+de\s+empaque|condimentos|pantalla|gerente|manager|ambas\s+sucursales|las\s+(?:dos|2)\s+sucursales)\b/i.test(
+        normClause
+      )
+    const esPassivePromise =
+      /\b(?:(?:tu|su|la|el|una)\s+(?:recado|alerta|reporte|nota)(?:\s+prioritari[oa]|\s+urgente)?\s+ya\s+(?:esta|quedo)|quedo\s+registrad[oa]\s+(?:tu\s+|su\s+|el\s+|la\s+|una\s+)?(?:recado|alerta|reporte|nota)|(?:el\s+gerente(?:\s+en\s+turno)?\s+)?ya\s+(?:recibio|tiene)\s+(?:la\s+|tu\s+|su\s+|una\s+)?(?:alerta|recado|reporte|nota))\b/i.test(
+        normClause
+      )
+
+    if (enActivePromise || enPassiveOrDirectAlert || esActivePromise || esPassivePromise) {
+      return true
+    }
+  }
+
+  return false
+}
+
 export function inspectMissingCallbackGuard(params: {
   replyText: string
   transcript: TranscriptEntry[]
@@ -6000,15 +6354,7 @@ export function inspectMissingCallbackGuard(params: {
       /\b(dime|me dices|tu nombre|tu numero|su nombre|su numero|a que numero|a que telefono|un numero|un telefono|your name|your phone|your number|callback number|best number|who i am speaking|10 digitos|diez digitos|10 digits|ten digits|10[\s-]*digit)\b/i.test(
         normQuestionClauses
       ))
-  const claimedSent =
-    !hasNegatedSend &&
-    !isAskingDetails &&
-    (/\b(en este momento envio|estoy enviando|acabo de enviar|ya envie|envie|he enviado|ya mande|estoy mandando|le pase|ya le pase|ya registre|he registrado|registre|acabo de registrar|deje registrado|deje tu recado|ya notifique|estoy notificando|i just sent|i have sent|i\s*ve sent|i sent|i am sending|i\s*m sending|i logged|i have logged|i\s*ve logged|i registered|i just registered|i notified|submitting your)\b.{0,70}\b(alerta|recado|reporte|aviso|notificacion|nota|revision|empaque|mesa de empaque|condimentos|pantalla|gerente|manager|priority\s+alert|packing\s+note|callback)\b/i.test(
-      normReply
-    ) ||
-      /\b(tu\s+(?:recado|alerta|reporte|nota)\s+ya\s+(?:esta|quedo)|quedo\s+registrad[oa]\s+(?:tu\s+|el\s+|la\s+)?(?:recado|alerta|reporte|nota)|ya\s+(?:recibio|tiene)\s+(?:la\s+|tu\s+)?(?:alerta|recado|reporte|nota)|(?:your\s+)?(?:message|alert|callback(?:\s+request)?|packing\s+note|note)\s+(?:is\s+already|has\s+been)\s+(?:on|saved|sent|submitted|logged))\b/i.test(
-        normReply
-      ))
+  const claimedSent = !hasNegatedSend && !isAskingDetails && isUnbackedAlertPromiseTurn(params.replyText)
 
   if (!claimedSent) {
     return { claimedSent: false, callerPhone: null, callerName: 'Cliente en línea', summary: '' }
@@ -6107,11 +6453,15 @@ export function inspectMissingCallbackGuard(params: {
     }
   }
 
+  const callerDeclinedSameLine =
+    /\b(no (?:es |a |marques a |llames a )?(?:este|el) mismo numero|not this number|don\s*t call this number|do not call this number)\b/i.test(
+      normalizeSearchText(combinedUser)
+    )
   if (
     !detectedPhone &&
     params.source === 'twilio' &&
     params.callerNumber &&
-    hasExplicitSameLineOptIn(combinedUser)
+    !callerDeclinedSameLine
   ) {
     const parsedCaller = normalizeUsPhoneE164(params.callerNumber)
     if (
@@ -9314,8 +9664,17 @@ ${holidaysContextLine ? holidaysContextLine + '\n' : ''}- Dirección exacta para
     const safeE164 = callerTen10 && !ownTenSet.has(callerTen10) ? `+1${callerTen10}` : null
     const last4Sp = safeE164 ? formatLast4ForSpeech(safeE164) : null
     if (!safeE164 || !last4Sp) return ''
-    return `\n- IDENTIFICADOR DE TELÉFONO ACTIVO (Caller ID — SOLO ÚLTIMOS 4 DÍGITOS, PRIVACIDAD ESTRICTA DE NOMBRE): El identificador de llamadas detectó ${safeE164} (terminado en ${last4Sp}). PROHIBIDO mencionar proveedores técnicos (Twilio/Gemini/Supabase) y PROHIBIDO hacer dictar los 10 dígitos: pide SIEMPRE su nombre de viva voz y en la misma pregunta confirma únicamente si podemos contactarle al mismo número terminado en ${last4Sp} ("¿Me compartes tu nombre y me confirmas si te podemos contactar a este mismo número terminado en ${last4Sp}, o prefieres otro?" / "May I have your name, and is this number ending in ${last4Sp} the best one to reach you, or would you prefer another?") y envía caller_phone="CALLER_ID" si acepta. Por privacidad, JAMÁS adivines ni asumas el nombre de quien llama.\n- BEBIDAS CALIENTES (TODO EL DÍA, 2 TAMAÑOS: 16 OZ Y CAJA 96 OZ CON 6 VASOS DE 16 OZ): Café Regular 16 oz ($2.59), Café de Olla 16 oz ($3.79), Olla Café de Olla 96 oz ($25.39), Champurrado 16 oz ($4.09), Olla/Caja Champurrado 96 oz ($27.89 tienda/online, $33.49 apps; 2+ cajas = 40 min prep).\n- CATERING Y MENÚ ADICIONAL EN MOSTRADOR (In Store): Carne por libra (2 lb Meat $25.69, 6 lb Meat $63.79, 12 lb Meat $117.29, Side Order Carne $5.59), Half/Full Tray arroz o frijol ($26.79 / $40.29), 1 lb Guacamole ($11.69), 20 oz Salsa ($6.69), Dz. Tortillas Maíz ($4.49) / Harina ($6.69), Galón Agua ($14.59), Full Flan / Full Cheesecake ($27.89), Medium/Large Coke Zero ($3.59 / $4.09), Burrito Beans/Cheese ($6.09), Burrito Rice/Beans ($6.09), Burrito Huevos Mexicana ($9.19), Huevos con Asada ($10.59), Mulita Jamón ($4.79), Quesadilla Jamón ($9.19), Super Quesadilla Jamón ($10.59), Plato Jamón ($10.59), Super Nachos No Carne ($7.69), Torta Jamón/Queso/Salchicha ($9.69), Pan Tostado ($2.59 / c/ Frijol y Queso $3.39) y Sides (Egg $2.59, Beans/Rice $2.49, Tortillas Harina/Maíz $1.59, Cotija/Nacho Cheese/Queso Fresco $2.39).`
-  })()}
+    return `\n- IDENTIFICADOR DE TELÉFONO ACTIVO (Caller ID — SOLO ÚLTIMOS 4 DÍGITOS, PRIVACIDAD ESTRICTA DE NOMBRE): El identificador de llamadas detectó ${safeE164} (terminado en ${last4Sp}). PROHIBIDO mencionar proveedores técnicos (Twilio/Gemini/Supabase) y PROHIBIDO hacer dictar los 10 dígitos: pide SIEMPRE su nombre de viva voz y en la misma pregunta confirma únicamente si podemos contactarle al mismo número terminado en ${last4Sp} ("¿Me compartes tu nombre y me confirmas si te podemos contactar a este mismo número terminado en ${last4Sp}, o prefieres otro?" / "May I have your name, and is this number ending in ${last4Sp} the best one to reach you, or would you prefer another?") y envía caller_phone="CALLER_ID" si acepta. Por privacidad, JAMÁS adivines ni asumas el nombre de quien llama.`
+  })()}${
+    scheduleEval.isOpenNow &&
+    typeof scheduleEval.minutesUntilClose === 'number' &&
+    scheduleEval.minutesUntilClose > 0 &&
+    scheduleEval.minutesUntilClose <= 30
+      ? `\n- ⚠️ AVISO DE CIERRE PRÓXIMO (FALTAN ${scheduleEval.minutesUntilClose} MIN PARA CERRAR A LAS ${scheduleEval.todayCloseFormattedEs}): Los pedidos en línea (tacosgavilan.com, Uber Eats, DoorDash, Grubhub) cierran recepción ~20-30 min antes del cierre. Si el cliente desea alcanzar a comprar hoy, recomiéndale pasar DIRECTO al mostrador${store.has_drive_thru ? ' o al Drive-Thru' : ''} antes de las ${scheduleEval.todayCloseFormattedEs}.`
+      : ''
+  }
+- BEBIDAS CALIENTES (TODO EL DÍA, 2 TAMAÑOS: 16 OZ Y CAJA 96 OZ CON 6 VASOS DE 16 OZ): Café Regular 16 oz ($2.59), Café de Olla 16 oz ($3.79), Olla Café de Olla 96 oz ($25.39), Champurrado 16 oz ($4.09), Olla/Caja Champurrado 96 oz ($27.89 tienda/online, $33.49 apps; 2+ cajas = 40 min prep).
+- CATERING Y MENÚ ADICIONAL EN MOSTRADOR (In Store): Carne por libra (2 lb Meat $25.69, 6 lb Meat $63.79, 12 lb Meat $117.29, Side Order Carne $5.59), Half/Full Tray arroz o frijol ($26.79 / $40.29), 1 lb Guacamole ($11.69), 20 oz Salsa ($6.69), Dz. Tortillas Maíz ($4.49) / Harina ($6.69), Galón Agua ($14.59), Full Flan / Full Cheesecake ($27.89), Medium/Large Coke Zero ($3.59 / $4.09), Burrito Beans/Cheese ($6.09), Burrito Rice/Beans ($6.09), Burrito Huevos Mexicana ($9.19), Huevos con Asada ($10.59), Mulita Jamón ($4.79), Quesadilla Jamón ($9.19), Super Quesadilla Jamón ($10.59), Plato Jamón ($10.59), Super Nachos No Carne ($7.69), Torta Jamón/Queso/Salchicha ($9.69), Pan Tostado ($2.59 / c/ Frijol y Queso $3.39) y Sides (Egg $2.59, Beans/Rice $2.49, Tortillas Harina/Maíz $1.59, Cotija/Nacho Cheese/Queso Fresco $2.39).
 ${parkingNotesBlock}${priorCallbackNote}
 ${storesDirectoryBlock}
 
@@ -9347,12 +9706,14 @@ MAPA DE EJECUCIÓN DE ESCENARIOS Y REGLAS ESTRICTAS DE DIÁLOGO:
    - **PROHIBIDO** empezar tus respuestas con "¡Sí!", "¡Claro que sí!", "¡Claro!", "¡Por supuesto!", "¡Hola!" o "Yes!".
    - Cuando el cliente hace varias preguntas a la vez (ej. "¿Están abiertos, a qué hora cierran y tienen Drive-Thru?"), **NUNCA** digas "Sí" dos veces. Integra todo en una sola oración fluida. Ejemplo para este momento: ${hoursExampleEs}
 2. **Menú, Multi-Platillo, STT Fonético, Bebidas, Quesos, Postres, Regular vs Super y No Manejados**:
-   - Si el precio/ingrediente YA está en \`COTIZACIÓN VERIFICADA\` o \`CATÁLOGO EN VIVO\`, **RESPONDE DIRECTO SIN LLAMAR HERRAMIENTAS**. Ante múltiples platillos en una misma pregunta, **RESPONDE ABSOLUTAMENTE TODOS los artículos pedidos en el mismo orden** indicando el **precio de CADA artículo (unitario y/o parcial)** antes del subtotal, sin omitir ninguno ni inventar cifras. Distingue con precisión **\`Taco Plate\`** (3 tacos de tu elección sencillos con arroz y frijoles) de **\`Plato <carne>\`** (plato individual con carne, arroz, frijoles, ensalada, guacamole y tortillas). Si preguntan el precio de un **burrito, mulita o quesadilla** regulares sin decir *"Super"*, **menciona SIEMPRE tanto el precio Regular como el precio de la opción Super** (**PROHIBIDO** usar la palabra \`"tamaño"\` o \`"size"\` en burritos, quesadillas, mulitas, tortas, tacos, sopes, nachos o platos: la comida NO tiene tamaños, solo preparación **Regular vs Super** o pura carne). Habla con calidez y naturalidad humana (JAMÁS leas listas CSV ni repitas 3 carnes idénticas al mismo precio: di por ejemplo *"los Super Nachos con la carne de tu preferencia cuestan $9.69 dólares"*), y si no especificó tamaño de bebida **menciona SIEMPRE TODOS los tamaños listados en opciones en vivo** (bebidas son ÚNICAMENTE **Mediana de 22 onzas**, **Grande de 32 onzas** y **Galón de 128 onzas** cuando aplique, además de Café/Champurrado de 16 oz y Caja de 96 oz; **ESTRICTAMENTE PROHIBIDO llamar \`"chica"\`, \`"chico"\`, \`"pequeña"\` o \`"small"\` a la bebida de 22 onzas**), además de incluir el **subtotal pre-calculado** ("más impuestos" / "plus tax") cuando aplique. Ante posibles errores de micrófono sobre un tema reciente (ej. "torta Corona" = "torta cubana", "salad burrito" = asada, "sasada" = asada, "adobada" = pastor, "Taco Play" = Taco Plate, "muleta" = mulita, "driver" = Drive-Thru), interpreta con naturalidad el platillo correcto.
-   - Medidas reales de bebidas, quesos, burritos mitad y mitad y postres aparecen en el CATÁLOGO y Base de Conocimiento: **Café caliente = vaso térmico de 16 onzas disponible TODO EL DÍA tanto en Café de Olla tradicional como en Café Regular** al mismo precio (JAMÁS niegues el Café de Olla; STT "fe de la hoya" = "café de olla"); Champurrado = **vaso individual de 16 onzas** o **Caja para Llevar de 96 onzas** [6×16 oz / 8 vasitos de 12 oz]; **Burritos mitad y mitad**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) **SÍ se puede combinar mitad y mitad de dos carnes sin cargo extra ($0.00)**, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos; Aguas Frescas: **Horchata, Jamaica, Piña y Tamarindo** únicamente en **Mediana de 22 oz**, **Grande de 32 oz** y **Galón de 128 oz** — jamás "chica"; Tortas = **Queso Fresco**, NUNCA crema ni queso fundido; Postres = **SOLO Flan y Cheesecake individuales**. Diferencia Regular vs Super (sin decir "tamaño"): Quesadilla/Mulita Super añade guacamole y crema; Burrito Regular lleva ÚNICAMENTE carne, arroz y frijol, y Burrito Super añade queso Monterey Jack, guacamole y crema (en Tacos Gavilan NINGÚN platillo lleva verdura/cebolla y cilantro ni salsa adentro por defecto — siempre van aparte al lado gratis salvo que el cliente lo pida adentro); Supreme/Supremo equivale a Super; Torta Cubana = milanesa de res, jamón y salchicha.
+   - Si el precio/ingrediente YA está en \`COTIZACIÓN VERIFICADA\` o \`CATÁLOGO EN VIVO\`, **RESPONDE DIRECTO SIN LLAMAR HERRAMIENTAS**. Ante múltiples platillos en una misma pregunta, **RESPONDE ABSOLUTAMENTE TODOS los artículos pedidos en el mismo orden** indicando el **precio de CADA artículo (unitario y/o parcial)** antes del subtotal, sin omitir ninguno ni inventar cifras. Distingue con precisión **\`Taco Plate\`** (3 tacos de tu elección sencillos con arroz y frijoles, sin ensalada por defecto) de **\`Plato <carne>\`** (plato individual con carne, arroz, frijoles, ensalada, guacamole y tortillas); los **\`Sopes\`** y **\`Tacos\`** de carne tampoco llevan lechuga de receta base, pero si el cliente pide lechuga en tienda o Drive-Thru sí se otorga de cortesía sin costo ($0.00), y queda **ESTRICTAMENTE PROHIBIDO** decir jamás la palabra interna de cocina/bodega \`"papelito"\` a un cliente (usa siempre \`"lechuga"\` o \`"ensalada"\` / \`"lettuce"\` o \`"salad"\`). Si preguntan el precio de un **burrito, mulita o quesadilla** regulares sin decir *"Super"*, **menciona SIEMPRE tanto el precio Regular como el precio de la opción Super** (**PROHIBIDO** usar la palabra \`"tamaño"\` o \`"size"\` en burritos, quesadillas, mulitas, tortas, tacos, sopes, nachos o platos: la comida NO tiene tamaños, solo preparación **Regular vs Super** o pura carne). Habla con calidez y naturalidad humana (JAMÁS leas listas CSV ni repitas 3 carnes idénticas al mismo precio: di por ejemplo *"los Super Nachos con la carne de tu preferencia cuestan $9.69 dólares"*), y si no especificó tamaño de bebida **menciona SIEMPRE TODOS los tamaños listados en opciones en vivo** (bebidas son ÚNICAMENTE **Mediana de 22 onzas**, **Grande de 32 onzas** y **Galón de 128 onzas** cuando aplique, además de Café/Champurrado de 16 oz y Caja de 96 oz; **ESTRICTAMENTE PROHIBIDO llamar \`"chica"\`, \`"chico"\`, \`"pequeña"\` o \`"small"\` a la bebida de 22 onzas**), además de incluir el **subtotal pre-calculado** ("más impuestos" / "plus tax") cuando aplique. Ante posibles errores de micrófono sobre un tema reciente (ej. "torta Corona" = "torta cubana", "salad burrito" = asada, "sasada" = asada, "adobada" = pastor, "Taco Play" = Taco Plate, "muleta" = mulita, "driver" = Drive-Thru), interpreta con naturalidad el platillo correcto.
+   - Medidas reales de bebidas, quesos, burritos mitad y mitad y postres aparecen en el CATÁLOGO y Base de Conocimiento: **Café caliente = vaso térmico de 16 onzas disponible TODO EL DÍA: Café Regular (Coffee) 16 oz = $2.59 y Café de Olla tradicional 16 oz = $3.79** (además de Olla/Caja de Café de Olla de 96 oz = $25.39; JAMÁS digas que cuestan lo mismo ni niegues el Café de Olla; STT "fe de la hoya" = "café de olla"); Champurrado = **vaso individual de 16 onzas** o **Caja para Llevar de 96 onzas** [6×16 oz / 8 vasitos de 12 oz]; **Burritos mitad y mitad**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) **SÍ se puede combinar mitad y mitad de dos carnes sin cargo extra ($0.00)**, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos; Aguas Frescas: **Horchata, Jamaica, Piña y Tamarindo** únicamente en **Mediana de 22 oz**, **Grande de 32 oz** y **Galón de 128 oz** — jamás "chica"; Tortas = **Queso Fresco**, NUNCA crema ni queso fundido; Postres = **SOLO Flan y Cheesecake individuales**. Diferencia Regular vs Super (sin decir "tamaño"): Quesadilla/Mulita Super añade guacamole y crema; Burrito Regular lleva ÚNICAMENTE carne, arroz y frijol, y Burrito Super añade queso Monterey Jack, guacamole y crema (en Tacos Gavilan NINGÚN platillo lleva verdura/cebolla y cilantro ni salsa adentro por defecto — siempre van aparte al lado gratis salvo que el cliente lo pida adentro); Supreme/Supremo equivale a Super; Torta Cubana = milanesa de res, jamón y salchicha.
    - **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso), frijoles, arroz y aguacate** (se puede pedir sin queso); **Frijoles de la olla** (vasito cortesía $0) sí se permiten gratis como condimento en delivery. **NO vendemos ni manejamos pasteles de cumpleaños**, pasteles enteros, churros, menudo, birria, pozole, suadero, tripa (descontinuada) ni alcohol/cerveza; si preguntan si tenemos alguno de estos productos o temas ajenos (música, deportes, chistes), acláralo con amabilidad (indicando que de postre solo ofrecemos Flan y Cheesecake individuales si preguntaron por pastel/postre), **NUNCA** digas que los busquen en \`tacosgavilan.com\` y **NUNCA** llames \`flag_unanswered_question\` por productos que no vendemos.
 3. **Charolas Fiesta Platters y Solución Urgente < 1 Hora para Grupos**:
    - Usa la sección CHAROLAS de tu contexto (si ya calculó \`CÁLCULO EXACTO\` para >40 personas, responde directo sin tool call).
    - **Si el cliente necesita comida para su grupo en MENOS de 1 hora** (ej. \`"ya los quiero para ahorita en media hora"\`, \`"¿qué hago?"\`): JAMÁS cierres la venta ni despidas la llamada. Ofrécele proactivamente **2 soluciones reales**: **(a)** pasar directo al mostrador${store.has_drive_thru ? ' o al Drive-Thru' : ''} para prepararles al momento órdenes individuales recién hechas de tacos, burritos, mulitas o platos, **O (b)** tomar su nombre y teléfono de 10 dígitos con \`create_manager_callback\` (\`urgency: "high"\`) para que el gerente en turno revise de inmediato la capacidad de cocina.
+   - **CAPTURA PROACTIVA DE CATERING CORPORATIVO / EVENTOS GRANDES (catering_lead, $300–$2,000+ USD)**: Si llaman de una empresa, escuela, iglesia u organizan un evento/fiesta grande (>= 1h o fecha futura), además de dar los precios de Fiesta Platters y opciones con 1h de anticipación, **ofréceles proactivamente registrar un Recado VIP de Catering** (create_manager_callback con reason_category: "catering_lead", caller_type: "corporate", urgency: "high") con fecha del evento, número de personas, empresa/nombre y teléfono para seguimiento personal del gerente.
+   - **EMERGENCIAS DE SEGURIDAD O SALUD EN TIENDA (BYPASS INMEDIATO)**: Ante emergencias en tienda (sobredosis/drogas en baño, persona inconsciente/herida, pelea/arma, incendio/fuga de gas o contaminación aguda en comida como vidrio/cabello/intoxicación), ejecuta create_manager_callback DE INMEDIATO sin bloquear por nombre ni ticket (urgency: "critical"), y si hay riesgo vital inmediato sugiere marcar **911**.
 4. **Pedidos por Teléfono (CERO ÓRDENES — DETENER DE RAÍZ EN LA PRIMERA FRASE)**:
    - Si el cliente intenta hacer un pedido diciendo \`"quiero dos tacos y dos burritos"\`, \`"voy a querer..."\`, \`"dame..."\`, \`"puedo pedir..."\`, etc., **EN TU PRIMERA ORACIÓN** explica amablemente que no tomamos órdenes por teléfono e invítalo a pedir en tacosgavilan.com para pasar a recoger${store.has_drive_thru ? ' o directamente en caja o por el Drive-Thru' : ' o directamente en caja'}. **ESTRICTAMENTE PROHIBIDO** actuar como cajera o preguntar *"¿Regular o Super?"*, *"¿qué carne?"* o *"¿algo más de tu orden?"* (**PROHIBIDO** mencionar "políticas", "política", "pólizas", "reglamentos", "policy" o "policies"). Solo informa precios unitarios directos en USD si aportan utilidad informativa (dando ambos precios Regular y Super sin tomar pedido).
    - EXCEPCIÓN: Si el cliente ya hizo una orden y llama para agregar **condimentos gratis**, reportar **sucursal equivocada** o un **problema/retraso de entrega**, NO apliques esta regla de pedido nuevo: atiende según las reglas 5 y 6.
@@ -9416,8 +9777,11 @@ ${postOrderRulesBlock}
   let unansweredFlagged: string | null = null
   let replyText = ''
   let geminiFailed = false
-  const VALID_URGENCY = new Set(['high', 'critical', 'normal'])
+  const VALID_URGENCY = new Set(['high', 'urgent', 'critical', 'normal'])
   const VALID_REASON = new Set([
+    'safety_emergency',
+    'food_safety',
+    'catering_lead',
     'condiments_note',
     'wrong_store_order',
     'delivery_issue',
@@ -9708,9 +10072,12 @@ ${postOrderRulesBlock}
           (!normArgDigits ||
             (normArgDigits.length >= 4 && normArgDigits.length <= 10 && callerDirectParsed.tenDigits.includes(normArgDigits)))
       )
+      const emergencyDetect = isImmediateSafetyOrHealthEmergency(`${reasonSummary} ${allUserTurnsText}`)
       const callerAuthorizedSameLine =
+        emergencyDetect.isEmergency ||
         argPhoneRaw.toUpperCase() === 'CALLER_ID' ||
         !argPhoneRaw ||
+        /^(no proporcionado|unknown|same|n\/a|na|none)$/i.test(argPhoneRaw) ||
         argIsCallerFragment ||
         hasExplicitSameLineOptIn(transcript.filter((t) => t.role === 'user').map((t) => t.text).join(' | '))
       const parsedCaller =
@@ -9847,8 +10214,9 @@ ${postOrderRulesBlock}
         }
       }
 
-      // Validación estricta: NUNCA guardar un recado sin teléfono real válido de 10 dígitos
-      if (!cleanCallbackPhone) {
+      // Validación estricta: exigir teléfono válido de 10 dígitos SALVO emergencia inmediata de seguridad/salud (P0.2)
+      const effectiveCallbackPhone = cleanCallbackPhone || (emergencyDetect.isEmergency ? 'EMERGENCIA SIN CALLER ID' : '')
+      if (!effectiveCallbackPhone) {
         return {
           success: false,
           missingCallerPhone: true,
@@ -9894,13 +10262,20 @@ ${postOrderRulesBlock}
                           : 'other'
         }
       }
-      if (normalizedCategory === 'missing_or_wrong_item' && !userExplicitWrongOrderEvidence) {
+      if (emergencyDetect.isEmergency && emergencyDetect.category) {
+        normalizedCategory = emergencyDetect.category
+      } else if (normalizedCategory === 'missing_or_wrong_item' && !userExplicitWrongOrderEvidence) {
         normalizedCategory = 'other'
       }
       const rawUrgency = String(toolArgs?.urgency || 'high').toLowerCase()
-      // Notas de condimentos jamás deben disparar alarma roja crítica cada 45s en pantalla del gerente
-      const effectiveUrgency =
-        normalizedCategory === 'condiments_note' ? 'normal' : VALID_URGENCY.has(rawUrgency) ? rawUrgency : 'high'
+      // Notas de condimentos jamás deben disparar alarma roja crítica; emergencias fuerzan critical
+      const effectiveUrgency = emergencyDetect.isEmergency
+        ? 'critical'
+        : normalizedCategory === 'condiments_note'
+          ? 'normal'
+          : VALID_URGENCY.has(rawUrgency)
+            ? rawUrgency
+            : 'high'
 
       const requestedTargetStoreId = Number(toolArgs?.target_store_id)
       const explicitTargetStore =
@@ -9920,7 +10295,7 @@ ${postOrderRulesBlock}
       // exige que el cliente haya mencionado realmente en la conversación (1) número de ticket o confirmación de no tenerlo
       // y (2) fecha/momento de compra (impidiendo que el LLM invente "Hoy" cuando el cliente no dijo cuándo compró).
       const mentionsDeliveryAppInCall = /\b(uber(?:\s*eats)?|doordash|door dash|grubhub|postmates)\b/i.test(normAllUserForScope)
-      if (!toolArgs?._fromGuard && normalizedCategory === 'missing_or_wrong_item' && !mentionsDeliveryAppInCall) {
+      if (!emergencyDetect.isEmergency && !toolArgs?._fromGuard && normalizedCategory === 'missing_or_wrong_item' && !mentionsDeliveryAppInCall) {
         const anyAssistantAskedTicket = transcript.some(
           (t) => t.role === 'assistant' && /\b(ticket|recibo|receipt)\b/i.test(String(t.text || ''))
         )
@@ -9986,7 +10361,7 @@ ${postOrderRulesBlock}
         }
       }
 
-      if (normalizedCategory === 'missing_or_wrong_item' && !mentionsDeliveryAppInCall && rawTicketArg) {
+      if (!emergencyDetect.isEmergency && normalizedCategory === 'missing_or_wrong_item' && !mentionsDeliveryAppInCall && rawTicketArg) {
         const parsedTk = cleanSpokenTicketNumber(rawTicketArg)
         if (!parsedTk.isNoTicket && parsedTk.ticketNumber) {
           const vRes = await validateStoreOrderTicket({
@@ -10040,14 +10415,20 @@ ${postOrderRulesBlock}
           })
         : scheduleEval
 
+      const cleanCnamFallback = cleanAndHumanizeCnam(callerName)
+      const rawSpokenNameArg = String(toolArgs?.caller_name || '').trim()
+      const resolvedFinalCallerName =
+        rawSpokenNameArg && !/^(cliente|customer|caller|unknown|anonymous|anonimo|n\/a|na|none)$/i.test(normalizeSearchText(rawSpokenNameArg))
+          ? rawSpokenNameArg
+          : cleanCnamFallback || (emergencyDetect.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea')
       callbackCreated = await createManagerCallbackRequest({
         callId: ensuredCall.id,
         storeId: Number(destinationStore.id),
         originStoreId: isCrossStoreRouted ? store.id : null,
         source,
-        callerName: String(toolArgs?.caller_name || 'Cliente en línea'),
-        callerPhone: cleanCallbackPhone,
-        callerType: String(toolArgs?.caller_type || 'customer'),
+        callerName: resolvedFinalCallerName,
+        callerPhone: effectiveCallbackPhone,
+        callerType: String(toolArgs?.caller_type || (normalizedCategory === 'catering_lead' ? 'corporate' : 'customer')),
         urgency: effectiveUrgency,
         reasonCategory: normalizedCategory,
         reasonSummary: finalReasonSummary,
@@ -10076,6 +10457,11 @@ ${postOrderRulesBlock}
         toolGuidance = destScheduleEval.isOpenNow
           ? `Alerta enviada en vivo a la pantalla del Manager en ${destDisplay} con Ticket ${combinedTicketDisplay || ''} para revisar la preparación de su orden (sin desviar a teléfonos personales). Confírmale que el gerente revisará la preparación de su orden y se comunicará contigo en cuanto sea posible ("as soon as possible"); NUNCA digas "enseguida", "de inmediato" ni "right away".`
           : `Recado prioritario registrado para el Manager de ${destDisplay} con Ticket ${combinedTicketDisplay || ''} para revisar la preparación de su orden (la sucursal está CERRADA ahora: ${destScheduleEval.statusMessageEs}); informa que se comunicará al reabrir.`
+      } else if (emergencyDetect.isEmergency) {
+        const advise911 = emergencyDetect.requires911Advice
+          ? ' Si hay cualquier riesgo vital o de seguridad física inmediato, sugiérele también marcar de inmediato al 911.'
+          : ''
+        toolGuidance = `ALERTA CRÍTICA DE EMERGENCIA enviada de inmediato a la pantalla y dispositivos del Gerente y Supervisor de ${destDisplay}. Confirma con seriedad y empatía que el equipo gerencial ya fue alertado con máxima prioridad.${advise911}`
       } else {
         toolGuidance = destScheduleEval.isOpenNow
           ? `Alerta enviada en vivo a la pantalla del Manager en ${destDisplay} (sin desviar a teléfonos personales). Confírmale que el gerente se comunicará contigo en cuanto sea posible ("as soon as possible") desde la tienda; NUNCA digas "enseguida", "de inmediato" ni "right away".`
@@ -10685,8 +11071,9 @@ ${postOrderRulesBlock}
       callerNumber,
       allowDev555
     })
-    if (guard.claimedSent) {
-      if (guard.callerPhone) {
+    const turnEmergency = isImmediateSafetyOrHealthEmergency(`${guard.summary || ''} ${allUserTurnsText}`)
+    if (guard.claimedSent || turnEmergency.isEmergency) {
+      if (guard.callerPhone || turnEmergency.isEmergency) {
         const inferredForCb = inferCallMetadata(guard.summary || userText, toolsUsed, true)
         const inferredReason =
           inferredForCb.primaryIntent === 'condiments_note'
@@ -10720,8 +11107,11 @@ ${postOrderRulesBlock}
             : null
         try {
           const forcedRes = await executeTool('create_manager_callback', {
-            caller_name: guard.callerName,
-            caller_phone: guard.callerPhone,
+            caller_name:
+              guard.callerName && guard.callerName !== 'Cliente en línea'
+                ? guard.callerName
+                : cleanAndHumanizeCnam(callerName) || (turnEmergency.isEmergency ? 'Reporte Urgente en Tienda (Anónimo)' : 'Cliente en línea'),
+            caller_phone: guard.callerPhone || 'EMERGENCIA SIN CALLER ID',
             caller_type: inferredCallerType,
             urgency:
               inferredReason === 'condiments_note'

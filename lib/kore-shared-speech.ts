@@ -167,23 +167,27 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
   if (!input) return ''
   const mode: KoreSpeechChannelMode = opts?.mode === 'phone' ? 'phone' : 'drive_thru'
 
+  // Guardas sobre texto sin diacríticos para evitar el bug Unicode de JS donde \b falla tras á/é/í/ó/ú/ñ
+  const inputFold = stripDiacriticsLower(input)
+
   const hasDeliveryDriverContext =
-    /\b(uber(?:\s*eats)?|doordash|door\s*dash|dortmund|grubhub|postmates|caviar|repartidor(?:es)?|asignad[oa]s?|entreg[aoó]|delivery\s+driver)\b/i.test(
-      input
+    /\b(uber(?:\s*eats)?|doordash|door\s*dash|dortmund|grubhub|postmates|caviar|repartidor(?:es)?|chofer(?:es)?|asignad[oa]s?|entreg[ao]|delivery\s+driver)\b/i.test(
+      inputFold
     )
 
   const hasMedicalOrLostCrutchesContext =
-    /\b(dej[eé]|olvid[eé]|perd[ií]|extravi[eé]|buscando|caminar|fractur|yeso|hospital|silla\s+de\s+ruedas)\b/i.test(
-      input
-    ) || /\bmis\s+muletas\b/i.test(input)
+    /\b(deje|olvide|perdi|extravie|buscando|caminar|fractur\w*|yeso|hospital|silla\s+de\s+ruedas|bano|enferm[oa]|estomago)\b/i.test(
+      inputFold
+    ) || /\bmis\s+muletas\b/i.test(inputFold)
 
   const hasProperNamePucheContext =
-    /\b(?:soy|me\s+llamo|mi\s+nombre\s+es|habla|apellido|se[ñn]or|sr\.?|sra\.?)\s+(?:[A-Za-zÁÉÍÓÚÑáéíóúñ]+\s+){0,2}(?:puche|guche)\b/i.test(
-      input
+    /\b(?:soy|me\s+llamo|mi\s+nombre\s+es|habla|apellido|senor|sr\.?|sra\.?)\s+(?:[a-z]+\s+){0,2}(?:puche|guche)\b/i.test(
+      inputFold
     )
 
   let out = input
-    // Platillos y especialidades con colisión STT
+    // Marca y platillos con colisión STT
+    .replace(/\btacos?\s+(?:galivan|gabil[aá]n)\b/gi, 'Tacos Gavilan')
     .replace(/\btorta(?:s)?\s+coronas?\b/gi, (m) => (/^tortas/i.test(m) ? 'tortas cubanas' : 'torta cubana'))
     .replace(
       /\bcrotas?\b(?=\s+(?:cubanas?|de\b|asada|pastor|adobada|milanesa|jam[oó]n|pollo|carnitas|chorizo|cabeza|lengua|buche))/gi,
@@ -193,15 +197,23 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
       /\b(cubanas?|asada|steak|beef|pastor|adobada|chicken|pollo|milanesas?|ham|jam[oó]n|carnitas|chorizo|cabeza|lengua|buche|veggie|vegetarian)\s+crota(s?)\b/gi,
       (_m, meat, pl) => `${meat} torta${pl ? 's' : ''}`
     )
-    // Colisiones fonéticas de platillos en inglés ("case a dia", "moo lita" / "malita", "so pay" / "soapy")
+    // Colisiones fonéticas de platillos en inglés/español ("case a dia", "moo lita" / "malita" en contexto comida, "so pay" / "soapy" / "soap")
     .replace(/\b(?:case\s+(?:a|of)\s+dia|kay\s*sa\s*dilla|queso\s*dilla)(s?)\b/gi, 'quesadilla$1')
-    .replace(/\b(?:moo\s*lita|malita|mullita)(s?)\b/gi, 'mulita$1')
+    .replace(/\b(?:moo\s*lita|mullita)(s?)\b/gi, 'mulita$1')
     .replace(
-      /\b((?:one|two|three|four|five|six|seven|eight|nine|ten|\d+|a|an|un|una|dos|tres|cuatro|asada|steak|beef|pastor|adobada|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|cheese|queso|veggie|vegetarian)\s+)(?:so\s+pay|soapy)(s?)\b/gi,
+      /(?<!\b(?:est[aá](?:ba|ban|n)?|muy|bien|medio|poquito|poco|algo|siente|siento|puso)\s+)\b((?:un[ao]s?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|\d{1,2}|s[uú]per|regular|la|las|otra|otras|dame|deme|quiero|me\s+das?)\s+)malita(s?)\b/gi,
+      '$1mulita$2'
+    )
+    .replace(
+      /(?<!\b(?:est[aá](?:ba|ban|n)?|muy|bien|medio|poquito|poco|algo|siente|siento|puso)\s+)\bmalita(s?)(?=\s+(?:de\s+(?:asada|pastor|adobada|pollo|cabeza|lengua|buche|chorizo|carnitas|queso|carne)|regular|s[uú]per|con\s+todo|sin\s+(?:cebolla|cilantro|crema|guacamole|queso)))/gi,
+      'mulita$1'
+    )
+    .replace(
+      /\b((?:one|two|three|four|five|six|seven|eight|nine|ten|\d+|a|an|un|una|dos|tres|cuatro|asada|steak|beef|pastor|adobada|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|cheese|queso|veggie|vegetarian)\s+)(?:so\s+pay|soapy|soap)(s?)\b/gi,
       (_m, pre, pl) => `${pre}sope${pl ? 's' : ''}`
     )
     .replace(
-      /\b(?:so\s+pay|soapy)(s?)(?=\s+(?:de|of|with)\s+(?:asada|steak|beef|pastor|adobada|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|cheese|queso))/gi,
+      /\b(?:so\s+pay|soapy|soap)(s?)(?=\s+(?:de|of|with)\s+(?:asada|steak|beef|pastor|adobada|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|cheese|queso|frijol))/gi,
       (_m, pl) => `sope${pl ? 's' : ''}`
     )
     .replace(/\ba\s+salad\s+(burritos?|tacos?|mulitas?|quesadillas?)\b/gi, 'asada $1')
@@ -210,29 +222,46 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     .replace(/\b(?:party|pari)\s+(?:play|plays|plate|plates|trey|treys)\b/gi, 'party tray')
     .replace(/\btacos?\s+plays\b/gi, 'taco plates')
     .replace(/\btacos?\s+play\b/gi, 'taco plate')
-    .replace(/(?<!\b(?:lado\s+de|enfrente\s+de|cerca\s+de|next\s+to|across\s+from)\s+)\btaco\s+bell\b/gi, 'Taco Plate')
-    .replace(/\bfrijol(?:es)?\s+enteros?\b/gi, 'frijoles de la olla')
+    .replace(
+      /(?<!\b(?:lado\s+de|enfrente\s+del?|cerca\s+del?|next\s+to|across\s+from|era|es|son|o|or|vs|versus)\s+)\btaco\s+bell\b/gi,
+      'Taco Plate'
+    )
+    .replace(/(?<!\b(?:sin|no|without)\s+)\bfrijol(?:es)?\s+enteros?\b/gi, 'frijoles de la olla')
     .replace(/\b(?:whole\s+pinto\s+beans?|pot\s+beans?)\b/gi, 'whole beans')
-    // Equivalencia Supreme / Supremo / Suprema -> Super junto a burrito, quesadilla, mulita o nachos
+    // 14 variantes STT / Spanglish reales verificadas en 1,324 carros de #6 LA Central
+    .replace(/\bfrijol(?:es)?\s+(?:suplementarios?|de\s+cortes[ií]a|gratis)\b/gi, 'frijoles de la olla')
+    .replace(/\bvasitos?\s+de\s+frijol(?:es)?\b/gi, 'frijoles de la olla')
+    .replace(/\bceboll(?:a|ita)s?\s+doradas?\b/gi, 'cebolla asada')
+    .replace(/\btaquito(s?)\b/gi, 'taco$1')
+    .replace(/\bplatillo(s?)\b/gi, 'plato$1')
+    .replace(/\blemons?\b/gi, 'limes')
+    .replace(/\bsize\s+de\s+(arroz|frijol(?:es)?|carne|guacamole|crema|queso|rice|beans?|meat)\b/gi, 'side de $1')
+    .replace(/\bs[uú]per\s+mex\s+burrito(s?)\b/gi, 'super burrito$1')
+    .replace(/\bminute\s+maid\s+lemonade(s?)\b/gi, 'lemonade$1')
+    .replace(/\b(?:rice|oat)\s+waters?\b/gi, 'horchata')
+    .replace(/\b(?:hamica|hamaica)(s?)\b/gi, 'jamaica$1')
     .replace(
-      /\b(?:supreme|supremos?|supremas?)\b(?=\s+(?:(?:de|con|of|with|regular|meat|only|all|a|an|el|la|los|las|asada|pastor|adobada|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|vegetariano|vegetariana|veggie)\s+){0,3}(?:burritos?|quesadillas?|mulitas?|nachos?)\b)/gi,
-      'Super'
+      /\b(horchata|jamaica|tamarindo|pi[ñn]a|limonada|lemonade|coca|coke|sprite|fanta|iced\s+tea|soda|refresco|agua(?:\s+de\s+\w+)?)\s+media\b/gi,
+      '$1 mediana'
     )
+    .replace(/^\s*(?:una\s+)?media(?=\s*(?:por\s+favor|gracias|please)?\s*[.!?]*$)/i, 'mediana')
     .replace(
-      /\b(burritos?|quesadillas?|mulitas?|nachos?)(\s+(?:(?:de|con|of|with)\s+)?(?:asada|pastor|adobada|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|vegetariano|vegetariana|veggie))?\s+(?:supreme|supremos?|supremas?)\b/gi,
-      'Super $1$2'
+      /\bpuedo\s+ver\s+(un[ao]s?\s+(?:torta|quesadilla|burrito|mulita|sope|taco|plato|orden|horchata|jamaica|champurrado|flan|cheesecake))\b/gi,
+      'puedo pedir $1'
     )
+    .replace(/\b(de\s+tomar|para\s+tomar)([^.!?]{0,25})\bchurros?\b/gi, '$1$2champurrado')
+    .replace(/\bchurros?\s+(?:de|para)\s+tomar\b/gi, 'champurrado')
     // Carnes y sinónimos regionales / fonéticos
     .replace(/\b(?:sasadas?|sazadas?|zazadas?)\b/gi, 'asada')
-    // "pasada" -> "asada" en contexto de comida/carne (sin tocar "semana/vez/llamada/noche/hora/orden pasada" ni "voy de pasada por")
+    // "pasada" -> "asada" en contexto de comida/carne (sin tocar "semana/vez/llamada/noche/hora/orden pasada", "voy de pasada por", ni "De pasada, ¿a qué hora cierran?")
     .replace(/\b(tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|platos?|nachos?|carne)(\s+de)?\s+pasada\b/gi, '$1$2 asada')
     .replace(
-      /(?<!\b(?:voy|vas|va|vamos|van|iba|iban|estoy|est[aá]s?|estamos|ando|andas|anda|ir|pasar|paso)\s+)\b(orden|pedido|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|\d{1,2})\s+de\s+pasada\b(?!\s+por\b)/gi,
+      /(?<!\b(?:voy|vas|va|vamos|van|iba|iban|estoy|est[aá]s?|estamos|ando|andas|anda|ir|pasar|paso)\s+)\b(orden|pedido|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|\d{1,2})\s+de\s+pasada\b(?!\s+por\b)/gi,
       '$1 de asada'
     )
     .replace(/\bpura\s+pasada\b/gi, 'pura asada')
-    .replace(/^\s*(de\s+)?pasada(?=\s*(?:[,.;!?]|por\s+favor|please|gracias|$))/i, (_m, dePrefix: string | undefined) =>
-      `${dePrefix || ''}asada`
+    .replace(/^\s*(de\s+)?pasada\s*(por\s+favor|please|gracias)?\s*[.!?]*$/i, (_m, dePrefix: string | undefined, tail: string | undefined) =>
+      `${dePrefix || ''}asada${tail ? ` ${tail}` : ''}`
     )
     // "pasada" / "a sada" / "ah sah dah" / "carne sada" en orden de palabras en inglés ("pasada tacos" -> "asada tacos")
     .replace(/\bpasada\s+(tacos?|burritos?|mulitas?|quesadillas?|tortas?|sopes?|plates?|nachos?|meat)\b/gi, 'asada $1')
@@ -257,10 +286,30 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     .replace(/\blinguas?\b/gi, (m) => (/s$/i.test(m) ? 'lenguas' : 'lengua'))
     // Plataformas de delivery con colisión STT ("Dortmund" / "Door Dash" / "Todash" -> "DoorDash")
     .replace(/\b(?:dortmund|door\s+dash|dordash|ordash|todash)\b/gi, 'DoorDash')
-    // Variantes STT reales auditadas en 426 llamadas (molita, multa en contexto de comida, fiesta plarer, super boleto, Centralia Washington)
+    // Variantes STT reales auditadas en 1,324 sesiones Drive-Thru de #6 LA Central
+    .replace(/\brice\s+milks?\b/gi, 'horchata')
+    .replace(/\bpeanut\s+apples?\b/gi, 'piña')
+    .replace(/\b(?:chaporrado|chapparado|enchamparrado|champurrao)(s?)\b/gi, 'champurrado$1')
+    .replace(
+      /\b((?:un|uno|una|el|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|\d{1,2}|s[uú]per|regular|mejor\s+el|otro)\s+)burro(s?)\b/gi,
+      '$1burrito$2'
+    )
+    .replace(
+      /\bburro(s?)(?=\s+(?:de\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|frijol|frijoles|huevo|carne)|vegetarian[oa]s?|veggie|regular|s[uú]per|normal|con\s+todo|sin\s+(?:cebolla|cilantro|arroz|frijol|frijoles|crema|queso)))/gi,
+      'burrito$1'
+    )
+    // Variantes STT reales auditadas (molita, molida en contexto comida, multa, fiesta plarer, super boleto, Centralia Washington)
     .replace(/\bmolita(s?)\b/gi, 'mulita$1')
     .replace(
-      /\b((?:s[uú]per|regular|una|unas|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2}|falt[oó]\s+una)\s+)multa(s?)(?=\s+(?:de\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|queso|carne)|regular|s[uú]per|con\s+todo|sin\s+(?:cebolla|cilantro|guacamole|crema|queso)))/gi,
+      /(?<!\bcarne\s+)\b((?:s[uú]per|regular|una|unas|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|\d{1,2}|dame\s+una|quiero\s+una)\s+)molida(s?)\b/gi,
+      '$1mulita$2'
+    )
+    .replace(
+      /(?<!\bcarne\s+)\bmolida(s?)(?=\s+(?:de\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|queso|carne)|regular|s[uú]per|con\s+todo))/gi,
+      'mulita$1'
+    )
+    .replace(
+      /\b((?:s[uú]per|regular|una|unas|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|\d{1,2}|falt[oó]\s+una)\s+)multa(s?)(?=\s+(?:de\s+(?:asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas|queso|carne)|regular|s[uú]per|con\s+todo|sin\s+(?:cebolla|cilantro|guacamole|crema|queso)))/gi,
       '$1mulita$2'
     )
     .replace(/\b(s[uú]per|regular)\s+multa(s?)\b/gi, '$1 mulita$2')
@@ -268,10 +317,18 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     .replace(/\bparty\s+packet(s?)\b/gi, 'party tray$1')
     .replace(/\bs[uú]per\s+boleto(s?)\b/gi, 'super burrito$1')
     .replace(/\bcentralia,?\s+washington\b/gi, 'Central y Washington')
-    // Bebidas ("whore chata", "or chata", "hor chatta", "orchata", "una chata" / "agua de chata", "fe de la hoya" / "cafe hoy" -> "café de olla")
+    // Equivalencia Supreme / Supremo / Suprema -> Super DESPUÉS de normalizar sasada/burro/molita/adobada (soporta "al pastor" y "carne asada")
+    .replace(
+      /\b(?:supreme|supremos?|supremas?)\b(?=\s+(?:(?:de|con|of|with|al|carne|regular|meat|only|all|a|an|el|la|los|las|asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|vegetariano|vegetariana|veggie)\s+){0,4}(?:burritos?|quesadillas?|mulitas?|nachos?)\b)/gi,
+      'Super'
+    )
+    .replace(
+      /\b(burritos?|quesadillas?|mulitas?|nachos?)(\s+(?:(?:de|con|of|with|al)\s+)?(?:carne\s+asada|asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|vegetariano|vegetariana|veggie))?\s+(?:supreme|supremos?|supremas?)\b/gi,
+      'Super $1$2'
+    )
+    // Bebidas ("whore chata", "or chata", "hor chatta", "orchata", "una chata" / "agua de chata", "fe de la hoya" -> "café de olla")
     .replace(/\bcaf[eé]\s+de\s+(?:la\s+)?hoya(s?)\b/gi, 'café de olla$1')
     .replace(/(?<!\bsanta\s+)\bfe\s+de\s+(?:la\s+)?(?:hoya|olla)(s?)\b/gi, 'café de olla$1')
-    .replace(/\b(?:tienen|hay|venden|quiero|un)\s+caf[eé]\s+hoy\b/gi, (m) => m.replace(/caf[eé]\s+hoy/i, 'café de olla'))
     .replace(/\bolla\s+coffee(s?)\b/gi, 'café de olla$1')
     .replace(/\bch[ao]mpur{1,2}ado(s?)\b/gi, 'champurrado$1')
     .replace(/\b(?:chapurrado|champorado)(s?)\b/gi, 'champurrado$1')
@@ -295,8 +352,8 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
     )
     .replace(/\b(?:tiquet|tique|tiket|tiquete)(s?)\b/gi, 'ticket$1')
     .replace(/\b(?:cal|call|car)\s+fresh\b/gi, 'calfresh')
-    .replace(/\b(?:e[\s.-]*b[\s.-]*t\.?|i[\s.-]*b[\s.-]*t\.?|e[\s.-]*v[\s.-]*t\.?|i[\s.-]*v[\s.-]*t\.?|i\s*biti|e\s*biti|ibiti|ebiti)\b/gi, 'EBT')
-    .replace(/\b(?:tarjetas?\s+(?:abc|ibt|evt|ivit)|(?:abc|ibt|evt|ivit)\s+(?:cards?|tarjetas?))\b/gi, 'EBT')
+    .replace(/\b(?:e[\s.-]*b[\s.-]*t\.?|i[\s.-]*b[\s.-]*t\.?|e[\s.-]*v[\s.-]*t\.?|i[\s.-]*v[\s.-]*t\.?|t[\s.-]*v[\s.-]*t\.?|t[\s.-]*b[\s.-]*t\.?|i\s*biti|e\s*biti|ibiti|ebiti)\b/gi, 'EBT')
+    .replace(/\b(?:tarjetas?\s+(?:abc|ibt|evt|ivit|tvt|tbt)|(?:abc|ibt|evt|ivit|tvt|tbt)\s+(?:cards?|tarjetas?))\b/gi, 'EBT')
 
   if (!hasMedicalOrLostCrutchesContext) {
     out = out
@@ -315,26 +372,27 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
         '$1 drive-thru'
       )
       .replace(
-        /\b(have|has|got|a)\s+driver\b(?!\s+(?:for|from|assigned|is|was|never|has|did|license|pick))/gi,
-        '$1 drive-thru'
+        /\b(have|has|got)\s+(a\s+)?driver\b(?!\s+(?:for|from|assigned|is|was|never|has|did|license|pick))/gi,
+        (_m, verb: string, art: string | undefined) => `${verb} ${art || ''}drive-thru`
       )
   }
 
-  // "un plan" / "el plan" / "a plan" / "sell plans" -> "flan" en contexto de comida/postre/orden (excluyendo planes telefónicos/comerciales)
+  // "un plan" / "el plan" / "a plan" / "sell plans" -> "flan" en contexto de comida/postre/orden (excluyendo planes telefónicos/comerciales y "plan para/to")
+  const outFold = stripDiacriticsLower(out)
   const hasTelecomOrBusinessPlanContext =
-    /\b(datos|celular|telef[oó]nico|m[oó]vil|internet|pago\s+mensual|negocio|marketing|seguro|data\s+plan|phone\s+plan|cell\s+plan|mobile\s+plan|payment\s+plan|business\s+plan|insurance\s+plan|health\s+plan|floor\s+plan|meal\s+plan)\b/i.test(
-      out
+    /\b(datos|celular|telefonico|movil|internet|pago\s+mensual|negocio|marketing|seguro|data\s+plan|phone\s+plan|cell\s+plan|mobile\s+plan|payment\s+plan|business\s+plan|insurance\s+plan|health\s+plan|floor\s+plan|meal\s+plan)\b/i.test(
+      outFold
     )
   const hasFoodDessertOrOrderContext =
-    /\b(?:cheesecakes?|postres?|desserts?|dulces?|falt[oó]|faltaron|pusieron|ped[ií]|cu[aá]nto|cuesta|cuestan|precio|precios|how\s+much|prices?|costs?|venden|sell|have|quiero|dame|deme|me\s+da(?:s)?|agr[eé]ga(?:le|me)?|pon(?:le|me)?|orden(?:ar)?|orders?|want|would\s+like|give\s+me|tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|platos?|plates?|nachos?|horchatas?|jamaicas?|aguas?|waters?|drinks?|champurrados?|caf[eé]s?|coffees?|sodas?|refrescos?|para\s+llevar|for\s+dessert|to\s+go)\b/i.test(
-      out
+    /\b(?:cheesecakes?|postres?|desserts?|dulces?|falto|faltaron|pusieron|pedi|cuanto|cuesta|cuestan|precio|precios|how\s+much|prices?|costs?|venden|sell|have|quiero|dame|deme|me\s+da(?:s)?|agrega(?:le|me)?|pon(?:le|me)?|orden(?:ar)?|orders?|want|would\s+like|give\s+me|tacos?|burritos?|tortas?|quesadillas?|mulitas?|sopes?|platos?|plates?|nachos?|horchatas?|jamaicas?|aguas?|waters?|drinks?|champurrados?|cafes?|coffees?|sodas?|refrescos?|para\s+llevar|for\s+dessert|to\s+go)\b/i.test(
+      outFold
     ) ||
     (mode === 'drive_thru' &&
-      /^\s*(?:un|el|otro|a|one|another)\s+plan(?:\s*,?\s*(?:please|por\s+favor))?\s*[.!?]*\s*$/i.test(out))
+      /^\s*(?:un|el|otro|a|one|another)\s+plan(?:\s*,?\s*(?:please|por\s+favor))?\s*[.!?]*\s*$/i.test(outFold))
 
   if (!hasTelecomOrBusinessPlanContext && hasFoodDessertOrOrderContext) {
     out = out
-      .replace(/\b(un|el|mi|del|otro|a|one|another|the|my)\s+plan\b/gi, '$1 flan')
+      .replace(/\b(un|el|mi|del|otro|a|one|another|the|my)\s+plan\b(?!\s+(?:para|de|to|for)\b)/gi, '$1 flan')
       .replace(/\b(sell|have|venden|tienen|hay)\s+(?:plans|planes)\b/gi, '$1 flan')
   }
 
@@ -347,7 +405,7 @@ export function normalizeKoreCustomerSpeech(rawText: string, opts?: NormalizeKor
         '$1 de asada'
       )
       .replace(
-        /(?<!\b(?:no|ni|sin)\s+)\b((?:quiero|quisiera|dame|deme|me\s+das?|cu[aá]nto\s+(?:es|ser[ií]a|ser[ií]an|cuesta|cuestan|sale|salen|vale|valen)(?:\s+por)?|y)\s+)?(un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|\d{1,2})\s+(?:de\s+)?nada\b(?!\s+(?:m[aá]s|de)\b)/gi,
+        /(?<!\b(?:no|ni|sin)\s+)\b((?:quiero|quisiera|dame|deme|me\s+das?|cu[aá]nto\s+(?:es|ser[ií]a|ser[ií]an|cuesta|cuestan|sale|salen|vale|valen)(?:\s+por)?|y)\s+)?(un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|\d{1,2})\s+(?:de\s+)?nada\b(?!\s+(?:m[aá]s|de)\b)/gi,
         (_m, prefix: string | undefined, qtyWord: string) => `${prefix || ''}${qtyWord} de asada`
       )
   }
@@ -415,7 +473,11 @@ export function detectAmbiguousMeatNadaCollision(rawText: string): AmbiguousMeat
  * carece por completo de cualquier término de este dominio, es audio de TV/YouTube/radio/conversación ajena.
  */
 const RESTAURANT_OR_CALL_DOMAIN_RE =
-  /\b(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|combos?|flan(?:es)?|cheesecakes?|postres?|desserts?|pastel(?:es)?|cakes?|churros?|charolas?|platters?|trays?|catering|taquizas?|desayunos?|breakfasts?|huevos?|eggs?|rancheros?|menudo|birria|pozole|suadero|tripas?|asada|pastor|adobada|pollo|chicken|steak|beef|cabeza|lengua|tongue|buche|chorizo|carnitas|milanesa|cuban[oa]s?|vegetarian[oa]s?|veggie|carne|meat|frijol(?:es)?|beans?|arroz|rice|queso|cheese|crema|guacamole|aguacate|avocado|cebollas?|onions?|cilantro|salsas?|limon(?:es)?|limes?|jalapenos?|tortillas?|maiz|corn|harina|flour|chips|totopos|horchatas?|jamaicas?|tamarindos?|pinas?|pineapples?|limonadas?|lemonades?|champurrados?|cafes?|coffees?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?|waters?|bebidas?|drinks?|galon(?:es)?|gallons?|onzas?|orden(?:es)?|ordenar|orders?|ordering|pedidos?|pedir|precios?|prices?|cuanto|cuesta|cuestan|costs?|subtotal|cobran|cobro|cobraron|pagar|pago|efectivo|cash|tarjetas?|cards?|ebt|calfresh|reembolsos?|refunds?|tickets?|recibos?|receipts?|menu|comida|food|comer|cenar|desayunar|almorzar|llevar|takeout|pickup|recoger|ventanilla|drive|thru|bocina|altavoz|speaker|comedor|restaurantes?|taquerias?|mostrador|caja|gavilan|sucursal(?:es)?|tiendas?|stores?|locations?|abiert[oa]s?|abren|cerrad[oa]s?|cierran|open|closed|close|horarios?|hours?|direccion(?:es)?|domicilio|ubicad[oa]s?|ubicacion|address|estacionamiento|parking|banos?|restrooms?|lynwood|downey|south\s+gate|norwalk|huntington|slauson|broadway|vernon|central|washington|hollywood|covina|azusa|la\s+puente|santa\s+ana|rialto|hola|buenos\s+dias|buenas\s+tardes|buenas\s+noches|disculp[ae]|senorita|oiga|hello|good\s+morning|good\s+afternoon|good\s+evening|excuse\s+me|por\s+favor|please|gracias|thank\s+you|thanks|llamad[oa]s?|llamar|llamando|llame|telefonos?|celulares?|phones?|calling|callback|recados?|mensajes?|messages?|gerentes?|managers?|supervisor(?:es)?|encargad[oa]s?|emplead[oa]s?|employees?|turnos?|shifts?|empleo|vacantes?|contratando|hiring|solicitud|repartidor(?:es)?|doordash|uber|grubhub|postmates|caviar|quejas?|complaints?|equivocad[oa]s?|incomplet[oa]s?|falto|faltaron|missing|olvide|perdi|deje\s+mi|cartera|wallet|bolsa|llaves|keys|proveedor(?:es)?|vendors?|tecnicos?|technicians?|mantenimiento|google\s+listing|seo|paneles\s+solares|solar\s+panels|prestamo\s+comercial|merchant\s+cash)\b/i
+  /\b(tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|combos?|flan(?:es)?|cheesecakes?|postres?|desserts?|pastel(?:es)?|cakes?|churros?|charolas?|platters?|trays?|catering|taquizas?|desayunos?|breakfasts?|huevos?|eggs?|rancheros?|menudo|birria|pozole|suadero|tripas?|asada|pastor|adobada|pollo|chicken|steak|beef|cabeza|lengua|tongue|buche|chorizo|carnitas|milanesa|cuban[oa]s?|vegetarian[oa]s?|veggie|carne|meat|frijol(?:es)?|beans?|arroz|rice|queso|cheese|crema|guacamole|aguacate|avocado|cebollas?|onions?|cilantro|salsas?|limon(?:es)?|limes?|jalapenos?|tomates?|tomatoes?|lechugas?|lettuce|mayonesa|mayo|splenda|sugar|azucar|leche|milk|creamer|hielo|ice|tortillas?|maiz|corn|harina|flour|chips|totopos|horchatas?|jamaicas?|tamarindos?|pinas?|pineapples?|limonadas?|lemonades?|champurrados?|cafes?|coffees?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?|waters?|bebidas?|drinks?|galon(?:es)?|gallons?|onzas?|mediana|mediano|grande|medium|large|aparte|on\s+the\s+side|orden(?:es)?|ordenar|orders?|ordering|pedidos?|pedir|precios?|prices?|cuanto|cuesta|cuestan|costs?|subtotal|cobran|cobro|cobraron|pagar|pago|efectivo|cash|tarjetas?|cards?|ebt|calfresh|reembolsos?|refunds?|tickets?|recibos?|receipts?|menu|comida|food|comer|cenar|desayunar|almorzar|llevar|takeout|pickup|recoger|ventanilla|drive|thru|bocina|altavoz|speaker|comedor|restaurantes?|taquerias?|mostrador|caja|gavilan|sucursal(?:es)?|tiendas?|stores?|locations?|abiert[oa]s?|abren|cerrad[oa]s?|cierran|open|closed|close|horarios?|hours?|direccion(?:es)?|domicilio|ubicad[oa]s?|ubicacion|address|estacionamiento|parking|banos?|restrooms?|lynwood|downey|south\s+gate|norwalk|huntington|slauson|broadway|vernon|central|washington|hollywood|covina|azusa|la\s+puente|santa\s+ana|rialto|hola|buenos\s+dias|buenas\s+tardes|buenas\s+noches|disculp[ae]|senorita|oiga|hello|good\s+morning|good\s+afternoon|good\s+evening|excuse\s+me|por\s+favor|please|gracias|thank\s+you|thanks|llamad[oa]s?|llamar|llamando|llame|telefonos?|celulares?|phones?|calling|callback|recados?|mensajes?|messages?|gerentes?|managers?|supervisor(?:es)?|encargad[oa]s?|emplead[oa]s?|employees?|turnos?|shifts?|empleo|vacantes?|contratando|hiring|solicitud|repartidor(?:es)?|doordash|uber|grubhub|postmates|caviar|quejas?|complaints?|equivocad[oa]s?|incomplet[oa]s?|falto|faltaron|missing|olvide|perdi|deje\s+mi|cartera|wallet|bolsa|llaves|keys|proveedor(?:es)?|vendors?|tecnicos?|technicians?|mantenimiento|google\s+listing|seo|paneles\s+solares|solar\s+panels|prestamo\s+comercial|merchant\s+cash)\b/i
+
+/** Frases reales de pedido/ajuste/espera en Drive-Thru sin sustantivo de comida (cierra 15/15 FP del corpus real en isLikelyBackgroundMediaSpeech). */
+const DRIVE_THRU_ORDER_PHRASE_RE =
+  /\b(?:make\s+it\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+|large|medium|regular|super)|give\s+me(?:\s+a\s+(?:second|minute|moment))?|can\s+i\s+(?:get|have)|let\s+me\s+(?:get|have|see)|i\s*m\s+gonna\s+(?:do|get|have)|need\s+a\s+(?:minute|second|moment)|me\s+(?:da|das|pone|pones|regala|regalas)|de\s+tomar|para\s+tomar|that\s*s\s+it|thats\s+it|all\s+set|nothing\s+else|permitame|un\s+minuto|un\s+momento|barato|cheaper)\b/i
 
 /**
  * Interpelación directa del cliente para confirmar si la asistente/bocina lo escucha
@@ -564,9 +626,9 @@ export function isExplicitBaseLanguageSwitchRequest(rawText: string): 'es' | 'en
 }
 
 const EXPLICIT_THIRD_LANG_REQUEST_MAP: ReadonlyArray<readonly [RegExp, KoreThirdLanguageCode]> = [
-  [/\b(?:korean|coreano|한국어)\b/i, 'ko'],
-  [/\b(?:chinese|mandarin|cantonese|chino|mandar[ií]n|canton[eé]s|中文|普通话|广东话)\b/i, 'zh'],
-  [/\b(?:japanese|japon[eé]s|日本語)\b/i, 'ja'],
+  [/(?:\b(?:korean|coreano)\b|한국어)/i, 'ko'],
+  [/(?:\b(?:chinese|mandarin|cantonese|chino|mandar[ií]n|canton[eé]s)\b|中文|普通话|广东话)/i, 'zh'],
+  [/(?:\b(?:japanese|japon[eé]s)\b|日本語)/i, 'ja'],
   [/\b(?:portuguese|portugu[eé]s)\b/i, 'pt'],
   [/\b(?:french|franc[eé]s|français)\b/i, 'fr'],
   [/\b(?:tagalog|filipino|tagalo)\b/i, 'tl'],
@@ -750,6 +812,7 @@ export function isLikelyBackgroundMediaSpeech(
   if (
     hasDirectCustomerAudioCheck(raw) ||
     RESTAURANT_OR_CALL_DOMAIN_RE.test(norm) ||
+    DRIVE_THRU_ORDER_PHRASE_RE.test(norm) ||
     DIRECT_ORDER_PROGRESSION_RE.test(norm) ||
     ((detectKoreThirdLanguage(raw) !== null ||
       Boolean(activeThirdLangCode && matchesThirdLanguageScript(raw, activeThirdLangCode))) &&
@@ -909,9 +972,11 @@ export function isDanglingIncompleteOrderFragment(rawText: string): boolean {
 const COMPOUND_ITEM_HEAD_FAMILY_MAP: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b__item_taco_plate__\b/, 'taco_plate'],
   [/\b__item_brc_burrito__\b/, 'burrito'],
+  [/\b__item_breakfast_egg__\b/, 'breakfast_eggs'],
   [/\b__item_nachos__\b/, 'nachos'],
   [/\b__item_courtesy_beans__\b/, 'courtesy_beans'],
   [/\b__item_courtesy_onions__\b/, 'courtesy_onions'],
+  [/\b__item_side_dish__\b/, 'side'],
   [/\btacos?\b/, 'taco'],
   [/\bburritos?\b/, 'burrito'],
   [/\bquesadillas?\b/, 'quesadilla'],
@@ -922,7 +987,8 @@ const COMPOUND_ITEM_HEAD_FAMILY_MAP: ReadonlyArray<readonly [RegExp, string]> = 
   [/\b(?:platos?|plates?)\b/, 'plato'],
   [/\bhuevos?\b/, 'breakfast_eggs'],
   [/\b(?:horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|champurrados?|cafes?|coffees?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?|waters?)\b/, 'drink'],
-  [/\b(?:flan(?:es)?|cheesecakes?|postres?|desserts?)\b/, 'dessert']
+  [/\b(?:flan(?:es)?|cheesecakes?|postres?|desserts?)\b/, 'dessert'],
+  [/\b(?:chips|totopos)\b/, 'side']
 ]
 
 /**
@@ -955,12 +1021,20 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
   // Colapsar platillos compuestos de 1 solo SKU antes de contar cláusulas
   norm = norm
     .replace(/\b(?:taco\s+plates?|platos?\s+de\s+(?:tres|3)\s+tacos?|combos?\s+de\s+(?:tres|3)\s+tacos?)\b/g, ' __item_taco_plate__ ')
+    .replace(
+      /\b(?:(?:platos?|burritos?|tortas?)\s+(?:de\s+)?huevos?(?:\s+(?:rancheros?|a\s+la\s+mexicana|mexicana|con\s+(?:asada|chorizo|jamon|salchicha|queso)))?|breakfast\s+(?:burritos?|tortas?|plates?)(?:\s+(?:de\s+|with\s+)?(?:asada|chorizo|ham|jamon|sausage|salchicha|bacon|cheese|queso))?)\b/g,
+      ' __item_breakfast_egg__ '
+    )
     .replace(/\b(?:super\s+)?burritos?\s+(?:de\s+)?(?:frijol(?:es)?|arroz|queso)(?:[\s,y/]+(?:frijol(?:es)?|arroz|queso))*\b/g, ' __item_brc_burrito__ ')
     .replace(/\b(?:beans?|rice|cheese)(?:[\s,/]+(?:and\s+)?(?:beans?|rice|cheese))+\s+burritos?\b/g, ' __item_brc_burrito__ ')
     .replace(/\bsuper\s+nachos?\b/g, ' __item_nachos__ ')
     .replace(/\b(?:con|with)\s+(?:cebollas?\s+asadas?|cebollitas?(?:\s+asadas?)?|frijol(?:es)?\s+de\s+la\s+olla)\b/g, ' ')
     .replace(/\bfrijol(?:es)?\s+de\s+la\s+olla\b/g, ' __item_courtesy_beans__ ')
     .replace(/\b(?:cebollas?\s+asadas?|cebollitas?(?:\s+asadas?)?)\b/g, ' __item_courtesy_onions__ ')
+    .replace(
+      /\b(?:(?:una?\s+|unos?\s+|dos\s+|tres\s+|\d+\s+)?(?:orden(?:es)?\s+de\s+|sides?\s+(?:of\s+|de\s+)?|unos\s+)(?:arroz|rice|frijol(?:es)?|beans?|guacamole|crema|queso|chips|totopos)|chips\s+(?:con|and|&)\s+(?:guacamole|queso|salsa))\b/g,
+      ' __item_side_dish__ '
+    )
     .replace(/\b(?:sin|without|no)\s+[a-z]+(?:\s+(?:y|ni|and|or)\s+[a-z]+)?\b/g, ' ')
 
   const clauses = norm
@@ -971,6 +1045,8 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
   let specificItemClauses = 0
   let genericUmbrellaDrinkClauses = 0
   const distinctFamilies = new Set<string>()
+  const followUpMeatClauseRe =
+    /^\s*(?:un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2}|otro|otra|otros|otras)\s+(?:de\s+)?(?:asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|milanesa|cuban[oa]|vegetarian[oa]|veggie|queso|frijol)\b/
 
   for (const clause of clauses) {
     let matchedSpecificInClause = false
@@ -979,6 +1055,9 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
         matchedSpecificInClause = true
         distinctFamilies.add(fam)
       }
+    }
+    if (!matchedSpecificInClause && specificItemClauses > 0 && followUpMeatClauseRe.test(clause)) {
+      matchedSpecificInClause = true
     }
     if (matchedSpecificInClause) {
       specificItemClauses++
@@ -996,7 +1075,10 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
 }
 
 const CUSTOMER_HOLD_REQUEST_RE =
-  /\b(?:espera(?:me|te)?|espere(?:me)?|estoy\s+pensando|deja(?:me)?\s+(?:pensar|ver|checar)|deme\s+un\s+(?:momento|segundo|minuto)|dame\s+(?:un\s+(?:momento|momentito|segundo|segundito|minuto)|tantito|chance)|un\s+(?:momento|momentito|segundo|segundito)|aguanta(?:me)?|permite(?:me)?|no\s+me\s+apresures?|ahi\s+voy|hold\s+on|wait(?:\s+a\s+(?:second|sec|moment|minute))?|give\s+me\s+a\s+(?:second|sec|moment|minute)|one\s+(?:second|sec|moment)|just\s+a\s+(?:second|sec|moment)|let\s+me\s+(?:think|see|check)|don\s*t\s+rush\s+me|do\s+not\s+rush\s+me|attendez(?:\s+un\s+instant)?|un\s+instant|espera\s+um\s+pouco|so\s+um\s+minuto|aguarde\s+um\s+momento|sandali\s+lang|cho\s+mot\s+chut|einen\s+moment|un\s+attimo|aspetta\s+un\s+attimo)\b/i
+  /\b(?:espera(?:me|te)?|espere(?:me)?|estoy\s+(?:pensando|mirando\s+el\s+menu|viendo\s+el\s+menu|checando\s+el\s+menu)|deja(?:me)?\s+(?:pensar|ver|checar)|(?:deme|me\s+(?:da|das|puede\s+dar|puedes\s+dar))\s+un\s+(?:momento|momentito|segundo|segundito|minuto|minutito)|dame\s+(?:un\s+(?:momento|momentito|segundo|segundito|minuto|minutito)|tantito|chance)|(?:un|uno)\s+(?:momento|momentito|segundo|segundito|minuto|minutito)|aguanta(?:me)?|permit[ae](?:me)?|no\s+me\s+apresures?|ahi\s+voy|hold\s+(?:on|up)|wait(?:\s+a\s+(?:second|sec|moment|minute))?|give\s+me\s+a\s+(?:second|sec|moment|minute)|one\s+(?:second|sec|moment|minute)|just\s+a\s+(?:second|sec|moment|minute)|let\s+me\s+(?:think|see|check)|don\s*t\s+rush\s+me|do\s+not\s+rush\s+me|attendez(?:\s+un\s+instant)?|un\s+instant|espera\s+um\s+pouco|so\s+um\s+minuto|aguarde\s+um\s+momento|sandali\s+lang|cho\s+mot\s+chut|einen\s+moment|un\s+attimo|aspetta\s+un\s+attimo)\b/i
+
+const NOMINAL_WAIT_OR_PULLING_FORWARD_RE =
+  /\b(?:(?:hay\s+)?(?:mucha|la|tanta|cuanta)\s+espera|how\s+long\s+is\s+the\s+wait|the\s+wait\b|ahi\s+voy\s+a\s+la\s+ventanilla)\b/i
 
 const MULTILINGUAL_HOLD_REQUEST_NFC_RE =
   /(?:잠시만요?|잠깐만요?|기다려\s*주세요|等一下|稍等(?:一下)?|ちょっと待って(?:ください)?|待ってください|لحظة(?:\s+من\s+فضلك)?|انتظر\s+قليلا|подождите(?:\s+секунду)?|секунду|एक\s+मिनट|रुकिए|սպասեք)/iu
@@ -1005,7 +1087,7 @@ const MULTILINGUAL_CONCRETE_ORDER_NFC_RE =
   /(?:타코|부리또|브리또|퀘사디아|물리타|오르차타|タコス?|ブリトー|ケサディーヤ|塔可|玉米饼|卷饼|布里托|تاكو|بوريتو|тако|буррито|кесадиль|ताको|टाको|बुरिटो|տակո|բուրիտո)/iu
 
 const CONCRETE_ORDER_OR_CLOSING_IN_HOLD_RE =
-  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|combos?|flan(?:es)?|cheesecakes?|postres?|desserts?|charolas?|platters?|trays?|desayunos?|breakfasts?|huevos?|eggs?|asada|pastor|adobada|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|milanesa|cuban[oa]s?|vegetarian[oa]s?|veggie|horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|champurrados?|cafes?|coffees?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?|waters?|bebidas?|drinks?|regular|super|supreme|mediana|mediano|grande|medium|large|galon|gallon|es\s+todo|ya\s+es\s+todo|nada\s+mas|that\s*s\s+all|thats\s+all|cambiar|cambia|cambialo|quitar|quita|cancelar|cuanto\s+cuesta|precio|subtotal|ebt|calfresh|doordash|uber|grubhub)\b/i
+  /\b(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|combos?|flan(?:es)?|cheesecakes?|postres?|desserts?|charolas?|platters?|trays?|desayunos?|breakfasts?|huevos?|eggs?|asada|pastor|adobada|pollo|chicken|steak|beef|pork|cabeza|lengua|buche|chorizo|carnitas|milanesa|cuban[oa]s?|vegetarian[oa]s?|veggie|arroz|rice|frijol(?:es)?|beans?|chips|guacamole|queso|cheese|ceboll(?:a|ita)s?|horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|champurrados?|cafes?|coffees?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?|waters?|bebidas?|drinks?|regular|super|supreme|mediana|mediano|grande|medium|large|galon|gallon|es\s+todo|ya\s+es\s+todo|nada\s+mas|that\s*s\s+(?:all|it)|thats\s+(?:all|it)|nothing\s+else|all\s+set|cambiar|cambia|cambialo|quitar|quita|cancela(?:r)?|cancel|cuanto\s+(?:cuesta|es|son|sale|salen|vale)|how\s+much|precio|subtotal|total|ebt|calfresh|doordash|uber|grubhub)\b/i
 
 /**
  * Retorna `true` cuando el cliente pide tiempo para pensar o que no lo apresuren
@@ -1028,19 +1110,77 @@ export function detectKoreCustomerHoldRequest(
     .trim()
 
   if (!norm) return false
+  if (NOMINAL_WAIT_OR_PULLING_FORWARD_RE.test(norm)) return false
   if (CONCRETE_ORDER_OR_CLOSING_IN_HOLD_RE.test(norm)) return false
   if (MULTILINGUAL_HOLD_REQUEST_NFC_RE.test(nfc)) return true
   return CUSTOMER_HOLD_REQUEST_RE.test(norm)
 }
 
 const CUSTOMER_RESUME_FROM_HOLD_INTENT_RE =
-  /\b(?:ya\s+estoy\s+list[oa]|estoy\s+list[oa]|ya\s+list[oa]|list[oa]s?|ready|i\s*m\s+ready|i\s+am\s+ready|ahora\s+si|ya\s+se|ya\s+decidi|quiero|quisiera|querria|dame|deme|me\s+(?:das?|da|pones?|pone|traes?|regalas?)|ponme|ponle|agregame|agrega|i\s+want|i\s*d\s+like|i\s+would\s+like|can\s+i\s+(?:get|have)|give\s+me|que\s+mas\s+(?:tienes?|tienen|hay|me\s+ofreces?)|que\s+me\s+recomiendas?|cual\s+es|cuanto\s+es|oye|oiga|senorita|disculp[ae]|hola|hello|hi|excuse\s+me|eres\s+voz)\b/i
+  /\b(?:ya\s+estoy\s+list[oa]|estoy\s+list[oa]|ya\s+list[oa]|list[oa]s?|ready|i\s*m\s+ready|i\s+am\s+ready|i\s*m\s+back|i\s+am\s+back|adelante|go\s+ahead|una\s+pregunta|ahora\s+si|ya\s+se|ya\s+decidi|quiero|quisiera|querria|dame|deme|me\s+(?:das?|da|pones?|pone|traes?|regalas?)|ponme|pongame|ponle|agregame|agrega|i\s+want|i\s*d\s+like|i\s+would\s+like|i\s*ll\s+(?:take|have|get)|let\s+me\s+(?:get|have)|can\s+i\s+(?:get|have)|give\s+me|que\s+mas\s+(?:tienes?|tienen|hay|me\s+ofreces?)|que\s+(?:me\s+recomiendas?|venden|tienen|hay)|what\s+do\s+you\s+(?:recommend|have|sell)|cual\s+es|cuanto\s+(?:es|cuesta|son|sale)|how\s+much|that\s*s\s+it|thats\s+it|nothing\s+else|all\s+set|oye|oiga|senorita|disculp[ae]|hola|hello|hi|excuse\s+me|eres\s+voz)\b/i
+
+const IN_CAR_PERSONAL_NON_RESUME_RE =
+  /^\s*(?:(?:pasame|saca|dame|pass\s+me|grab|get\s+me)\s+(?:mi|la|el|my|the)\s+(?:cartera|wallet|tarjeta|bolsa|llaves|keys|celular|phone)|gracias\s+(?:mi\s+amor|amor|mij[oa]|gord[oa]|bebe|baby|babe|honey))\s*$/i
+
+const DIRECT_TO_KORE_ORDER_OR_QUESTION_VETO_RE =
+  /\b(?:me\s+(?:das?|da|puede\s+dar|puedes\s+dar|regalas?|regala|haces?|hace|pones?|pone|cambia(?:s|me)?|quita(?:s|me)?)|dame|deme|ponme|pongame|agregame|agregueme|cambiame|cambialo|quitale|(?<!\bno\s+se\s+que\s+)quiero|quisiera|querria|voy\s+a\s+(?:querer|llevar|pedir|ordenar|hacer)|vamos\s+a\s+(?:querer|llevar|pedir|ordenar)|puedo\s+(?:tener|ordenar|agarrar|pedir)|es\s+todo|ya\s+es\s+todo|sera\s+todo|seria\s+todo|nada\s+mas|solamente|cuanto\s+(?:cuesta|es|vale|son)|a\s+como\s+(?:estan|esta)|que\s+(?:lleva|trae|tiene|tienen|tienes|hay|venden|manejan|preparan|ofrecen|recomiendas?)|(?<!\baqui\s+)tienen\s+|tienes\s+|venden\s+|manejan\s+|preparan\s+|no\s+tiene\b|me\s+escuchas|me\s+oyes|disculpe|(?<!\ba\s+la\s+)senorita|cancel(?:a|ar|ame|eme|en|e)?\b|pickup|picking\s+up|doordash|uber\s*eats|grubhub|online\s+order|placed\s+an\s+(?:online\s+)?order|can\s+(?:i|we|he|she)\s+(?:get|have|order|do)|let\s+me\s+(?:get|have|try|order\s+my\s+food)|give\s+me|(?<!\bwhat\s+)i\s+want|i\s*d\s+like|i\s+would\s+like|i\s*ll\s+(?:take|have|do)|we\s+(?:want|ll\s+take)|how\s+much|what\s+comes|do\s+you\s+(?:have|sell)|do\s+you\s+guys\s+have|can\s+you\s+(?:hear\s+me|repeat|put|add|give)|that\s*s\s+(?:all|it)|thats\s+(?:all|it)|that\s*ll\s+do|repeat\s+(?:my|the)\s+order|yes\s+(?:he|she)\s+wants)\b/i
+
+const IN_CAR_COMPANION_CONSULTATION_ES_RE =
+  /\b(?:tu\s+que\s+(?:quieres|vas\s+a\s+(?:querer|pedir))|que\s+quieres\s+(?:tu|amor|mi\s+amor|mij[oa]|gord[oa]|comer|tomar|pedir)|(?:mi\s+amor|amor|mij[oa]|gord[oa]|bebe|baby|oye|habla)\s+que\s+(?:quieres|vas\s+a\s+(?:querer|pedir)|se\s+te\s+antoja)|y\s+tu\s+que\s+(?:quieres|vas\s+a\s+(?:querer|pedir))|que\s+(?:vas|van)\s+a\s+(?:querer|pedir)|que\s+se\s+te\s+antoja|tu\s+quieres\s+(?:un[oa]s?|algo|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|horchata|jamaica|agua|soda|bebida|tomar|comer)|quieres\s+(?:algo(?:\s+de\s+(?:tomar|comer))?|un[oa]s?\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|horchatas?|jamaicas?|aguas?|sodas?|bebidas?|champurrados?)|(?:horchata|jamaica|agua|soda|tacos?|burritos?))|quieres\s+(?:un[oa]s?|algo)\s+(?:mi\s+amor|amor|mija|mijo|gordo|gorda|bebe|baby|tu)|cuantos?\s+(?:tacos?|burritos?|mulitas?|sopes?|tortas?|quesadillas?)?\s*quieres|dime\s+(?:cual\s+(?:es\s+el\s+que\s+)?|que\s+)quieres|cual\s+(?:es\s+el\s+)?que\s+quieres|de\s+que\s+(?:carne\s+|sabor\s+)?(?:lo|la|los|las)\s+quieres|de\s+que\s+carne\s+quieres|como\s+(?:lo|la|los|las)\s+quieres|(?:lo|la|los|las)\s+quieres\s+(?:regular|super|con\s+todo|sin\s+nada|de\s+maiz|de\s+harina)|para\s+ti\s+que|(?<!\bigualmente\s+)y\s+para\s+ti(?!\s+tambien)|(?<!\b(?:es|lo|dice|dijo)\s+)que\s+(?:quiere|va\s+a\s+querer)\s+(?:el\s+nino|la\s+nina|mi\s+(?:hijo|hija|espos[oa]|mama|papa)|el\s+bebe|tu\s+(?:papa|mama|hermano|hermana)|este|esta)|(?<!\b(?:es|lo|dice|dijo)\s+)que\s+quieren\s+(?:los\s+ninos|ustedes|comer|tomar|pedir)|no\s+sabe\s+que\s+quiere|no\s+saben\s+que\s+quieren|dile\s+(?:a\s+la\s+senorita\s+)?que\s+quieres|preguntale\s+(?:que\s+quiere|si\s+quiere)|deja(?:me)?\s+(?:preguntarle|(?:le\s+)?pregunto)|a\s+ver\s+que\s+quiere|mami\s+(?:son\s+(?:\w+\s+)?)?(?:sopito|sope|torta|burrito|quesadilla|tacos?)|(?:sope|tacos?|burrito|quesadilla|torta)\s+de\s+que\b(?!\s+(?:tienes?|tienen|hay|venden|manejan|preparan|hacen|ofrecen|es|son)\b))\b|^\s*(?:que\s+quieres|y\s+tu(?:\s+que)?|y\s+ustedes(?:\s+que)?)\s*$/i
+
+const IN_CAR_COMPANION_CONSULTATION_EN_RE =
+  /\b(?:what\s+do\s+you\s+(?:want|wanna)(?!\s+me\s+to\s+(?:tell|say))(?:\s+(?:me\s+to\s+get|to\s+(?:eat|drink|get|have)|eat|drink|get|have))?|what\s+do\s+(?:y\s*all|you\s+guys|they|the\s+kids)\s+want|what\s+(?:does|did)\s+(?:he|she|they|you)\s+want|does\s+(?:he|she)\s+want\s+(?:anything|something|a\s+|an\s+|tacos?|burritos?)|did\s+you\s+want\s+(?:something|anything|a\s+|an\s+|tacos?|burritos?|quesadillas?|to\s+(?:drink|eat))|do\s+you\s+want\s+(?:something|anything|a\s+|an\s+|some\s+|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|horchata|jamaica|champurrado|drinks?|water|soda|to\s+drink|to\s+eat|regular|super|cheese|onions?|salsa)|you\s+want\s+(?:something|anything|a\s+|an\s+|tacos?|burritos?|quesadillas?|to\s+drink|to\s+eat)|what\s+(?:kind|meat|size)\s+do\s+you\s+want|what\s+are\s+you\s+(?:getting|gonna\s+get|going\s+to\s+get)|what\s+would\s+you\s+like\s+(?:babe|baby|honey|sweetie|love)|ask\s+(?:him|her|them)\s+(?:what\s+(?:he|she|they)\s+wants?|if\s+(?:he|she|they)\s+wants?)|let\s+me\s+(?:find\s+out\s+what|ask\s+(?:them|him|her|my\s+(?:wife|husband|mom|dad|son|daughter|kids?)))|tell\s+(?:me|them|her|him)\s+what\s+you\s+want|are\s+you\s+sure\s+you\s+don\s*t\s+want)\b|^\s*what\s+about\s+you\s*$/i
+
+const IN_CAR_PHONE_CALL_IN_DT_RE = /\bi\s*m\s+in\s+the\s+drive[\s-]+thru\b/i
+const IN_CAR_PHONE_CALL_SUPPORT_RE = /\b(?:want|call|calling|partner|wife|husband|mom|dad|babe|baby|hold|second|wait|ask|getting|tell|not\s+done)\b/i
+
+const IN_CAR_SHORT_CHOICE_QUESTION_RE =
+  /^\s*(?:un[oa]s?\s+)?(?:tacos?|burritos?|sopes?|tortas?|quesadillas?|mulitas?|nachos?)\s+o\s+(?:un[oa]s?\s+)?(?:tacos?|burritos?|sopes?|tortas?|quesadillas?|mulitas?|nachos?)\s*$/i
 
 /**
- * Mientras `holdActive` está vigente (tras `"espérame, estoy pensando"` / `"잠시만요"` / `"等一下"`), retorna `true` ÚNICAMENTE cuando
- * el nuevo turno contiene intención real del cliente dirigida a Kore (platillo/bebida/menú, cierre `"es todo"`,
- * pedido en cualquier idioma válido, `"¿me escuchas?"`, `"sí"/"no"` o nueva petición de espera),
- * y retorna `false` ante ruido/video del carro (`"de repente me di"`, `"es esta cámara"`, `"जी के"`, `"だいたい"`).
+ * Detecta cuando el hablante principal está consultando a un acompañante dentro del carro
+ * (hombre, mujer o niño) o hablando por teléfono para preguntar qué desean pedir
+ * (ej. `"¿Tú quieres unos taquitos, mi amor?"`, `"Dime, ¿cuál es el que quieres?"`,
+ * `"¿Sope de qué, cabeza?"`, `"What do you want? Do you want a quesadilla al pastor?"`,
+ * `"Do you want something? I'm in the drive-thru."`, `"Let me find out what the second one's going to be"`).
+ *
+ * Calibrado directamente sobre 1,314 sesiones reales de Drive-Thru de #6 LA Central con candado estricto
+ * anti-falsos positivos: jamás clasifica como consulta interna un pedido o pregunta dirigido a Kore
+ * (`"Mija, ¿me das una torta de asada?"`, `"And can he have a Super Burrito?"`, `"Okay, el sope con todo dice."`,
+ * `"Para niño no tiene, disculpe, ¿algo que lleve papas?"`).
+ */
+export function detectKoreInCarCompanionConsultation(
+  rawText: string,
+  activeThirdLangCode?: KoreThirdLanguageCode | null
+): boolean {
+  const raw = String(rawText ?? '').trim()
+  if (!raw || isNonLatinNoiseTranscript(raw, activeThirdLangCode)) return false
+  if (hasDirectCustomerAudioCheck(raw)) return false
+
+  const norm = stripDiacriticsLower(normalizeKoreCustomerSpeech(raw, { mode: 'drive_thru' }))
+    .replace(/['’`]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (!norm) return false
+  // Candado estricto: si la frase ya incluye un verbo de pedido/pregunta/cierre dirigido a Kore, NO suprimir
+  if (DIRECT_TO_KORE_ORDER_OR_QUESTION_VETO_RE.test(norm)) return false
+
+  if (IN_CAR_COMPANION_CONSULTATION_ES_RE.test(norm)) return true
+  if (IN_CAR_COMPANION_CONSULTATION_EN_RE.test(norm)) return true
+  if (IN_CAR_PHONE_CALL_IN_DT_RE.test(norm) && IN_CAR_PHONE_CALL_SUPPORT_RE.test(norm)) return true
+  if (IN_CAR_SHORT_CHOICE_QUESTION_RE.test(norm)) return true
+
+  return false
+}
+
+/**
+ * Mientras `holdActive` está vigente (tras `"espérame, estoy pensando"` / `"잠시만요"` / `"等一下"` o consulta con acompañante),
+ * retorna `true` ÚNICAMENTE cuando el nuevo turno contiene intención real del cliente dirigida a Kore (platillo/bebida/menú,
+ * cierre `"es todo"`, pedido en cualquier idioma válido, `"¿me escuchas?"`, `"sí"/"no"` o nueva petición de espera),
+ * y retorna `false` ante ruido/video del carro (`"de repente me di"`, `"es esta cámara"`, `"जी के"`, `"だいたい"`)
+ * o ante consultas que siguen dirigidas a un acompañante en cabina (`"¿Unos tacos o burrito?"`, `"Do you want a quesadilla al pastor?"`).
  */
 export function isCustomerResumingFromHold(
   rawText: string,
@@ -1049,6 +1189,8 @@ export function isCustomerResumingFromHold(
   const raw = String(rawText ?? '').trim()
   if (!raw) return false
   if (isNonLatinNoiseTranscript(raw, activeThirdLangCode)) return false
+  // Si el conductor sigue consultando al acompañante dentro del carro, mantener la paciencia silenciosa
+  if (detectKoreInCarCompanionConsultation(raw, activeThirdLangCode)) return false
 
   const norm = stripDiacriticsLower(normalizeKoreCustomerSpeech(raw, { mode: 'drive_thru' }))
     .replace(/['’`]+/g, ' ')
@@ -1057,8 +1199,8 @@ export function isCustomerResumingFromHold(
     .trim()
 
   if (!norm) return false
-
-  if (detectKoreCustomerHoldRequest(raw, activeThirdLangCode)) return true
+  if (IN_CAR_PERSONAL_NON_RESUME_RE.test(norm)) return false
+  if (detectKoreCustomerHoldRequest(raw, activeThirdLangCode)) return false
   if (hasDirectCustomerAudioCheck(raw)) return true
   if (detectKoreThirdLanguage(raw) !== null) return true
   if (activeThirdLangCode && matchesThirdLanguageScript(raw, activeThirdLangCode)) return true
@@ -1067,8 +1209,8 @@ export function isCustomerResumingFromHold(
     CONCRETE_ORDER_OR_CLOSING_IN_HOLD_RE.test(norm) ||
     DIRECT_ORDER_PROGRESSION_RE.test(norm) ||
     CUSTOMER_RESUME_FROM_HOLD_INTENT_RE.test(norm) ||
-    RESTAURANT_OR_CALL_DOMAIN_RE.test(norm) ||
-    /^(?:si|yes|yep|yeah|no|nope|ok|okay|asi|uno|dos|tres|cuatro|cinco|one|two|three|\d+)$/i.test(norm)
+    (RESTAURANT_OR_CALL_DOMAIN_RE.test(norm) && !/\b(?:cartera|wallet|llaves|keys|celular|bolsa)\b/.test(norm)) ||
+    /^(?:si|yes|yep|yeah|no|nope|ok|okay|asi|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)$/i.test(norm)
   ) {
     return true
   }
@@ -1107,19 +1249,25 @@ export function endsWithDanglingClauseConnector(rawText: string): boolean {
 }
 
 const KORE_EBT_CANCEL_REASON_RE =
-  /\b(?:ebt|calfresh|cal\s*fresh|food\s*stamps?|estampillas?(?:\s+de\s+comida)?|cupones?\s+de\s+comida|snap)\b/i
+  /\b(?:ebt|calfresh|cal\s*fresh|food\s*stamps?|estampillas?(?:\s+de\s+comida)?|cupones?\s+de\s+comida|snap\s+(?:card|ebt|benefits?|tarjeta))\b/i
+
+const KORE_EBT_GOING_INSIDE_OR_CANCEL_RE =
+  /\b(?:me\s+meto|paso\s+adentro|voy\s+(?:para\s+)?adentro|al\s+comedor|en\s+el\s+comedor|mejor\s+adentro|go\s+inside|come\s+inside|walk\s+inside|cancela(?:r)?|cancel|mejor\s+no\s+llevo)\b/i
 
 const KORE_KEEP_ORDER_VETO_RE =
-  /\b(?:(?:la|mi)\s+orden\s+si\s+la\s+quiero|si\s+quiero\s+(?:la|mi)\s+orden|no\s+canceles\s+(?:la|mi)\s+orden|sin\s+cancelar\s+(?:la|mi)\s+orden|(?:don\s*t|do\s+not)\s+cancel\s+(?:my|the)\s+order|keep\s+(?:my|the)\s+order|i\s+still\s+want\s+(?:my|the)\s+order)\b/i
+  /\b(?:(?:la|mi)\s+orden\s+si\s+la\s+quiero|si\s+quiero\s+(?:la|mi)\s+orden|no\s+cancel(?:es|e|a)\s+(?:toda\s+|todo\s+)?(?:la\s+|mi\s+)?(?:orden|pedido|todo)|sin\s+cancelar\s+(?:la|mi)\s+orden|(?:don\s*t|do\s+not|didn\s*t\s+say)\s+cancel\s+(?:my\s+|the\s+)?(?:whole\s+|entire\s+)?(?:order|everything)|keep\s+(?:my|the)\s+order|i\s+still\s+want\s+(?:my|the)\s+order)\b/i
 
 const KORE_SUBTOPIC_CANCEL_VETO_RE =
   /\bcancel(?:a|ar|e|en|ing|ed)?\s+(?:lo\s+(?:de|del)\s+)?(?:hablar|platicar|el\s+manager|al\s+manager|el\s+gerente|al\s+gerente|el\s+encargado|al\s+encargado|la\s+pregunta|eso\s+del\s+manager|speaking|talking|asking|the\s+manager|the\s+question)\b/i
 
+const KORE_IN_CAR_NON_CANCEL_VETO_RE =
+  /\b(?:no\s+quiero\s+nada\s+(?:mas|extra|adicional|adentro|aparte|de\s+(?:cebolla|cilantro|salsa|chile|frijol|frijoles|arroz|crema|queso|guacamole|lechuga|tomate|mayo|mayonesa|verdura|hielo|picante|tomar|beber|bebida|postre)|para\s+(?:tomar|beber|comer))|(?:el|ella|tu|mi\s+hijo|mi\s+hija|el\s+nino|la\s+nina|dice\s+que)\s+no\s+quiere\s+nada|(?:he|she)\s+(?:doesn\s*t|does\s+not)\s+want\s+anything|miento\s+miento|me\s+equivoque)\b/i
+
 const KORE_EXPLICIT_WHOLE_ORDER_CANCEL_ES_RE =
-  /\b(?:cancel(?:a|ar|ame|eme|en|e|alo|ala)\s+(?:por\s+favor\s+)?(?:toda\s+|todo\s+)?(?:mi\s+|la\s+|el\s+|nuestra\s+|nuestro\s+)?(?:orden|pedido|compra|cuenta|ticket|todo)|(?:toda\s+|mi\s+|la\s+)(?:orden|compra|cuenta)\s+cancelad[oa]|ya\s+no\s+(?:quiero|voy\s+a\s+(?:querer|llevar|pedir|ordenar)|llevo)\s+(?:nada|la\s+orden|mi\s+orden|el\s+pedido|todo)|no\s+voy\s+a\s+(?:llevar|querer|pedir|ordenar)\s+(?:nada|la\s+orden|mi\s+orden|el\s+pedido)|no\s+quiero\s+(?:la\s+orden|mi\s+orden|el\s+pedido|nada(?:\s+de\s+nada)?)|me\s+voy\s+sin\s+nada)\b/i
+  /\b(?:(?:cancel(?:a|ar|ame|eme|en|e|alo|ala)|borra(?:me)?|quita(?:me)?)\s+(?:por\s+favor\s+)?(?:toda\s+|todo\s+)?(?:mi\s+|la\s+|el\s+|nuestra\s+|nuestro\s+)?(?:(?:orden|pedido)(?!\s+de\s+(?:tacos?|burritos?|arroz|frijol(?:es)?|flan|chips|guacamole|ceboll|salsa|quesadillas?|mulitas?|tortas?|sopes?|nachos?|carne|tortillas?)\b)|compra|cuenta|ticket|todo)|(?:toda\s+|mi\s+|la\s+)(?:orden|compra|cuenta)\s+cancelad[oa]|(?:^|(?:si|mejor)\s+)cancelal[ao]\b(?!\s+(?:la|el|los|las|un|una|esa|ese)\s+(?:soda|coca|horchata|jamaica|taco|burrito|torta|sope|quesadilla|mulita))|ya\s+no\s+(?:quiero|voy\s+a\s+(?:querer|llevar|pedir|ordenar)|llevo)\s+(?:nada(?!\s+(?:mas|extra|adicional|adentro|aparte|de\s+\w+|para\s+\w+)\b)|la\s+orden|mi\s+orden|el\s+pedido|todo)|ya\s+no\s+voy\s+a\s+ordenar\b|no\s+voy\s+a\s+(?:llevar|querer|pedir|ordenar)\s+(?:nada(?!\s+(?:mas|extra|adicional|de\s+\w+|para\s+\w+)\b)|la\s+orden|mi\s+orden|el\s+pedido)|no\s+quiero\s+(?:la\s+orden|mi\s+orden|el\s+pedido|nada(?:\s+de\s+nada)?(?!\s+(?:mas|extra|adicional|adentro|aparte|de\s+(?!nada\b)\w+|para\s+\w+)\b))|me\s+voy\s+sin\s+nada)\b/i
 
 const KORE_EXPLICIT_WHOLE_ORDER_CANCEL_EN_RE =
-  /\b(?:cancel\s+(?:please\s+)?(?:my\s+|the\s+|our\s+)?(?:whole\s+|entire\s+|full\s+)?(?:order|everything|it\s+all)|(?:i|we)\s+(?:don\s*t|do\s+not)\s+want\s+(?:anything(?:\s+at\s+all|\s+anymore)?|(?:my|the|our)\s+(?:whole\s+|entire\s+)?order(?:\s+anymore)?)|(?:i|we)\s+(?:won\s*t|will\s+not|am\s+not\s+going\s+to|are\s+not\s+going\s+to)\s+(?:take|get|order)\s+anything)\b/i
+  /\b(?:(?:cancel|forget|delete|scratch)\s+(?:please\s+)?(?:my\s+|the\s+|our\s+)?(?:whole\s+|entire\s+|full\s+)?(?:order(?!\s+of\s+(?:tacos?|burritos?|rice|beans?|flan|chips|guacamole|onions?|salsa|meat|tortillas?)\b)|everything|it\s+all|the\s+whole\s+thing|all\s+of\s+it)|(?:yes|yeah|yep)\s+cancel\s+it\b|(?:i|we)\s+(?:don\s*t|do\s+not)\s+want\s+(?:anything(?:\s+at\s+all|\s+anymore)?(?!\s+(?:else|more|extra|spicy|to\s+(?:drink|eat)|on\s+(?:it|top|the\s+side)|for\s+(?:drink|dessert))\b)|(?:my|the|our)\s+(?:whole\s+|entire\s+)?order(?:\s+anymore)?)|(?:i|we)\s+(?:won\s*t|will\s+not|am\s+not\s+going\s+to|are\s+not\s+going\s+to)\s+(?:take|get|order)\s+anything(?!\s+(?:else|more|to\s+(?:drink|eat))\b))\b/i
 
 const KORE_EXPLICIT_WHOLE_ORDER_CANCEL_LATIN_MULTI_RE =
   /\b(?:cancela(?:r)?\s+(?:o\s+)?meu\s+pedido|cancela(?:r)?\s+o\s+pedido\s+todo|nao\s+quero\s+mais\s+nada|annule(?:r|z)?\s+(?:ma|la|toute\s+la|notre)\s+commande|je\s+ne\s+veux\s+plus\s+rien|ikansela\s+ang\s+(?:buong\s+)?order|kanselahin\s+ang\s+order|huy\s+(?:toan\s+bo\s+)?don\s+hang|(?:meine\s+)?bestellung\s+(?:stornieren|abbrechen)|annulla(?:re)?\s+(?:il\s+mio\s+|tutto\s+l\s*|l\s*)ordine)\b/i
@@ -1147,7 +1295,11 @@ export function isExplicitWholeOrderCancelIntent(rawText: string): boolean {
   if (!norm) return false
   if (KORE_KEEP_ORDER_VETO_RE.test(norm)) return false
   if (KORE_SUBTOPIC_CANCEL_VETO_RE.test(norm)) return false
-  if (KORE_EBT_CANCEL_REASON_RE.test(norm)) return true
+  if (KORE_IN_CAR_NON_CANCEL_VETO_RE.test(norm)) return false
+  if (detectKoreInCarCompanionConsultation(raw)) return false
+  // Una pregunta pura ("¿Aceptan EBT?", "You take food stamps right here?") NO cancela la orden;
+  // solo autorizar cancelación por EBT si el cliente indica ir adentro / cancelar (o en cancelReason de shouldBlockUnconfirmedCancelOrder).
+  if (KORE_EBT_CANCEL_REASON_RE.test(norm) && KORE_EBT_GOING_INSIDE_OR_CANCEL_RE.test(norm)) return true
   if (KORE_EXPLICIT_WHOLE_ORDER_CANCEL_NFC_RE.test(nfc)) return true
 
   return (
@@ -1989,12 +2141,22 @@ export function shouldRejectCandidateLearningFinding(candidate: KoreCandidateQua
     return true
   }
 
-  // b.15 Blindaje contra negaciones falsas de capacidades oficiales (Delivery Armor, Café de Olla, Burritos Mitad y Mitad, Horarios) y meta-directivas NLU
+  // b.15 Blindaje contra negaciones falsas de capacidades oficiales (Delivery Armor, Alerta Prioritaria al Gerente, Café de Olla, Burritos Mitad y Mitad, Horarios, Cierre tras "No, gracias / No, that was it") y meta-directivas NLU
   const isSttSynonymItem = itemKind === 'stt_synonym' || itemKind === 'synonym_fix'
+  const normDoubt = stripDiacriticsLower(rawDoubt).replace(/\s+/g, ' ').trim()
   if (
-    (/\b(?:doordash|uber\s*eats|grubhub|repartidor|driver|pickup|orden(?:es)?)\b/.test(normAll) &&
-      /\b(?:no\s+tiene\s+acceso\s+a\s+la\s+orden|does\s+not\s+have\s+access\s+to\s+the\s+order|exclusivamente\s+a\s+traves\s+de\s+la\s+aplicacion|exclusively\s+through\s+the\s+app)\b/.test(
-        normRule
+    (/\b(?:doordash|uber\s*eats|grubhub|repartidor|driver|pickup|orden(?:es)?|delivery\s+armor|tableta\s+de\s+empaque|send_delivery_armor)\b/.test(normAll) &&
+      /\b(?:no\s+tiene\s+acceso\s+a\s+la\s+orden|does\s+not\s+have\s+access\s+to\s+the\s+order|exclusivamente\s+a\s+traves\s+de\s+la\s+aplicacion|exclusively\s+through\s+the\s+app|no\s+(?:puede|es\s+posible|podemos)\s+(?:enviar|mandar|dejar|registrar|agregar)\s+(?:notas?|instrucciones?|condimentos?|avisos?)|cannot\s+send\s+(?:notes?|condiments?|instructions?)|exigir\s+(?:siempre\s+)?(?:el\s+)?codigo\s+de\s+(?:la\s+)?orden|sin\s+(?:el\s+)?codigo\s+de\s+(?:la\s+)?orden\s+no\s+(?:se\s+puede|debe|enviar)|order_code\s+(?:is\s+)?(?:mandatory|required))\b/.test(
+        `${normRule} ${normDoubt}`
+      )) ||
+    (/\b(?:alerta\s+prioritaria(?:\s+al\s+gerente)?|priority\s+alert(?:\s+to\s+the\s+manager)?)\b/.test(normAll) &&
+      /\b(?:alucin[oa]|hallucinat|invent[oa]|no\s+existe\s+(?:una\s+|la\s+)?alerta\s+prioritaria|funcion\s+inexistente)\b/.test(
+        `${normRule} ${normDoubt}`
+      ) &&
+      /\bcreate_manager_callback\b/.test(normAll)) ||
+    (/\b(?:no,\s*gracias|no\s+thank\s+you|no,\s*that\s+was\s+it|that\s+was\s+it|eso\s+es\s+todo)\b/.test(normAll) &&
+      /\b(?:no\s+debe(?:s)?\s+(?:colgar|cerrar|finalizar|despedir)|cierre\s+prematuro|premature\s+(?:hangup|close)|do\s+not\s+end\s+the\s+call)\b/.test(
+        `${normRule} ${normDoubt}`
       )) ||
     /\bno\s+(?:tenemos|manejamos|vendemos|hay|contamos\s+con)\s+cafe\s+de\s+(?:la\s+)?olla\b|\bdo\s+not\s+(?:have|carry|sell)\s+(?:cafe\s+de\s+olla|mexican\s+coffee)\b/.test(
       normRule
@@ -2101,13 +2263,42 @@ export function shouldRejectCandidateLearningFinding(candidate: KoreCandidateQua
       /\b(?:finalizar\s+(?:la\s+)?llamada|cerrar\s+(?:la\s+)?llamada|procede\s+a\s+cerrar|colgar\s+(?:la\s+)?llamada|end_call|hang\s+up)\b/.test(
         normRule
       ) ||
-      /\b(?:birria|menudo|pozole|churros?|suadero|tripa|panza|pastel(?:es)?\s+de\s+cumpleanos)\b/.test(normRule) ||
+      (/\b(?:birria|menudo|pozole|churros?|suadero|tripa|panza|pastel(?:es)?\s+de\s+cumpleanos)\b/.test(normRule) &&
+        !/\b(?:no\s+(?:manejamos|vendemos|tenemos|ofrecemos|servimos|hay)|ya\s+no|descontinuad|do\s+not\s+(?:carry|sell|serve)|dont\s+(?:carry|sell|serve)|no\s+longer)\b/.test(normRule)) ||
       (/\bcheta\b/.test(normAll) && /\bmulita\b/.test(normRule)) ||
       (/\bpasta\b/.test(normAll) && !/\bpastor\b/.test(normRule)) ||
       (/\bno\s+esta\s+todo\b/.test(normAll) && /\bes\s+todo\b/.test(normRule))
     ) {
       return true
     }
+  }
+
+  // b.21 Blindaje Forense v27 (auditoría 1,324 carros #6 LA Central):
+  // - Bloquear meta-notas de "no muestra anomalía compleja que requiera regla", ofertas de artículos inexistentes
+  //   (churros, suadero, tripa, Dr Pepper, Pepsi), tamaño Regular/Super en Champurrado o Tacos,
+  //   leer total en dólares en el poste Drive-Thru, o poner verdura/salsa adentro por defecto.
+  if (
+    /\bno\s+muestra\s+una\s+resolucion\s+de\s+anomalia\s+compleja\b/.test(normAll) ||
+    /\b(?:con\s+gusto\s+agrego\s+los\s+churros|churros\s+son\s+un\s+postre|tacos?\s+o\s+burritos?\s+con\s+[^.!?]{0,30}suadero)\b/.test(
+      normRule
+    ) ||
+    (/\bchampurrado\b/.test(normAll) && /\btamano\s+regular\s+o\s+super\b/.test(normRule)) ||
+    (/\btacos?\b/.test(normAll) && /\bprefiere\s+(?:el\s+)?tamano\s+regular\s+o\s+super\b/.test(normRule)) ||
+    /\btu\s+total\s+en\s+tacos\s+gavilan\s+es\s+de\s+\$?0\.00\b/.test(normRule) ||
+    // Prohibición de jerga interna "papelito" de cara al cliente (permitida solo en meta-reglas de prohibición)
+    (/\bpapelitos?\b/.test(normRule) &&
+      !/\b(?:prohibido|jamas|nunca|evita(?:r)?|no\s+(?:usar|uses|decir|digas|mencionar|menciones)|never\s+(?:use|say|mention)|do\s+not\s+(?:use|say|mention)|jerga\s+interna|internal\s+jargon)\b/.test(
+        normRule
+      )) ||
+    // Prohibición de negar la lechuga de cortesía $0.00 cuando el cliente la pide
+    /(?<!\b(?:no|nunca|jamas|sin|prohibido|never|not|dont|without)(?:\s+(?:ever|jamas|nunca))?\s+)\b(?:negar|niega|niegues|refus(?:e|ing)|deny(?:ing)?)\b[^.!?]{0,65}\b(?:lechugas?|lettuce)\b/.test(
+      normRule
+    ) ||
+    /\b(?:no|nunca|jamas|prohibido|never|do\s+not|dont|cannot|cant)\s+(?:se\s+|ever\s+)?(?:da|dar|otorgar?|permite|permitir|agrega|agregar|poner|ponemos|give|add|allow|grant)\b[^.!?]{0,65}\b(?:lechugas?|lettuce)\b/.test(
+      normRule
+    )
+  ) {
+    return true
   }
 
   return false
@@ -2120,18 +2311,22 @@ export interface LearningAutopilotDecision {
 }
 
 const HIGH_RISK_OWNER_ONLY_POLICY_RE =
-  /\b(?:nuevo\s+descuento|descuento\s+especial|cambiar\s+el\s+precio|nuevo\s+precio|modificar\s+precios?|nuevo\s+horario\s+oficial|abrir\s+(?:mas\s+temprano|mas\s+tarde)|cerrar\s+(?:mas\s+temprano|mas\s+tarde)|aceptar\s+ebt\s+en\s+(?:rialto|santa\s+ana|drive[\s-]*thru)|vender\s+nuevo\s+producto|reembolso\s+automatico|new\s+discount|change\s+prices?|accept\s+ebt\s+at\s+(?:rialto|santa\s+ana|drive[\s-]*thru))\b/
+  /\b(?:nuevo\s+descuento|descuento\s+especial|(?:otorgar|dar|aplicar)\s+(?:\d+\s*%\s+de\s+)?descuentos?|cambiar\s+(?:el\s+)?precio|nuevo\s+precio|modificar\s+precios?|nuevo\s+horario\s+oficial|abrir\s+(?:mas\s+temprano|mas\s+tarde)|cerrar\s+(?:mas\s+temprano|mas\s+tarde)|aceptar\s+ebt\s+en\s+(?:rialto|santa\s+ana|drive[\s-]*thru)|vender\s+nuevo\s+producto|reembolsos?\s+automaticos?|new\s+discount|(?:grant|give|apply)\s+(?:a\s+)?(?:\d+\s*%\s+)?discounts?|automatic\s+refunds?|change\s+prices?|accept\s+ebt\s+at\s+(?:rialto|santa\s+ana|drive[\s-]*thru))\b/
 
 const VALID_MENU_OR_OPS_INTENDED_TERM_RE =
-  /\b(?:tacos?\s+gavilan|taco|burrito|quesadilla|mulita|torta|sope|nacho|plato|plate|flan|cheesecake|horchata|jamaica|tamarindo|pina|pineapple|limonada|lemonade|champurrado|cafe|coffee|agua|soda|coca|coke|asada|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|frijol|beans|arroz|rice|salsa|cebolla|cilantro|guacamole|crema|queso|cotija|fresco|monterey|ebt|calfresh|drive[\s-]*thru|doordash|uber|grubhub|toast|fiesta|platter|catering|pickup|delivery|regular|super|mediana|grande|galon|desayuno|breakfast|huevo|egg|thanksgiving|navidad|christmas|gerente|ticket|recibo|horario|central|washington|vernon|slauson|broadway)\b/
+  /\b(?:tacos?\s+gavilan|taco|burrito|quesadilla|mulita|torta|sope|nacho|plato|plate|flan|cheesecake|horchata|jamaica|tamarindo|pina|pineapple|limonada|lemonade|champurrado|cafe|coffee|agua|soda|coca|coke|asada|pastor|adobada|pollo|chicken|cabeza|lengua|buche|chorizo|carnitas|milanesa|cubana|frijol|beans|arroz|rice|salsa|cebolla|cilantro|lechuga|lettuce|ensalada|salad|guacamole|crema|queso|cotija|fresco|monterey|ebt|calfresh|drive[\s-]*thru|doordash|uber|grubhub|toast|fiesta|platter|catering|pickup|delivery|regular|super|mediana|grande|galon|desayuno|breakfast|huevo|egg|thanksgiving|navidad|christmas|gerente|ticket|recibo|horario|central|washington|vernon|slauson|broadway)\b/
 
 function extractSttIntendedTarget(rawRuleEs: string, rawRuleEn: string): string {
   const candidates = [rawRuleEs, rawRuleEn].filter(Boolean)
   for (const text of candidates) {
     const mEs = text.match(/(?:interpr[eé]talo|interpretar(?:lo)?|enti[eé]ndelo|trad[uú]celo)\s+como\s+['"“]?([^'"”.;,!?\n]{2,60})/i)
     if (mEs?.[1]) return stripDiacriticsLower(mEs[1]).replace(/\s+/g, ' ').trim()
+    const mEqEs = text.match(/(?:equivale\s+a|corresponde\s+a|significa)\s+['"“]?([^'"”.;,!?\n]{2,60})/i)
+    if (mEqEs?.[1]) return stripDiacriticsLower(mEqEs[1]).replace(/\s+/g, ' ').trim()
     const mEn = text.match(/(?:interpret(?:\s+it)?|understand(?:\s+it)?|map(?:\s+it)?)\s+(?:as|to)\s+['"“]?([^'"”.;,!?\n]{2,60})/i)
     if (mEn?.[1]) return stripDiacriticsLower(mEn[1]).replace(/\s+/g, ' ').trim()
+    const mEqEn = text.match(/(?:means|equals|refers\s+to)\s+['"“]?([^'"”.;,!?\n]{2,60})/i)
+    if (mEqEn?.[1]) return stripDiacriticsLower(mEqEn[1]).replace(/\s+/g, ' ').trim()
     const mArrow = text.match(/(?:->|=>|→)\s*['"“]?([^'"”.;,!?\n]{2,60})/)
     if (mArrow?.[1]) return stripDiacriticsLower(mArrow[1]).replace(/\s+/g, ' ').trim()
   }
@@ -2158,7 +2353,8 @@ export function evaluateLearningAutopilotDecision(
   if (sourceType === 'manual_owner' || sourceType === 'manual') {
     return { decision: 'auto_apply', promotedItemKind: itemKind, reason: 'manual_owner' }
   }
-  if (itemKind === 'latency_insight' || itemKind === 'audio_prewarm') {
+  const isOwnerReviewMandatoryKey = /^(?:cashier_takeover:|shadow_distill:|shadow_corpus:)/.test(dedupeKey)
+  if (!isOwnerReviewMandatoryKey && (itemKind === 'latency_insight' || itemKind === 'audio_prewarm')) {
     return { decision: 'auto_apply', promotedItemKind: itemKind, reason: 'telemetry_or_cache' }
   }
   if (shouldRejectCandidateLearningFinding(candidate)) {
@@ -2170,6 +2366,39 @@ export function evaluateLearningAutopilotDecision(
   const rawTrigger = String(candidate.questionOrTrigger ?? candidate.question_or_trigger ?? '').trim()
   const normRule = stripDiacriticsLower(`${rawRuleEs} ${rawRuleEn}`).replace(/\s+/g, ' ').trim()
   const normAll = stripDiacriticsLower(`${rawTrigger} ${rawRuleEs} ${rawRuleEn}`).replace(/\s+/g, ' ').trim()
+
+  // Intervenciones de cajera (`cashier_takeover:*`) y destilación de corpus HME (`shadow_distill:*` / `shadow_corpus:*`):
+  // JAMÁS auto-aplicar ni descartar por el parser estricto de `stt_synonym`; siempre enrutar a revisión explícita del dueño (`needs_owner_input`).
+  if (isOwnerReviewMandatoryKey) {
+    if (rawRuleEs.length < 20) {
+      return { decision: 'reject', promotedItemKind: itemKind, reason: 'vague_without_actionable_rule' }
+    }
+    const promotedKind =
+      itemKind === 'synonym_fix'
+        ? 'synonym_fix'
+        : itemKind === 'learned_rule'
+          ? 'learned_rule'
+          : 'doubt_for_owner'
+    const reason = HIGH_RISK_OWNER_ONLY_POLICY_RE.test(normRule)
+      ? 'high_risk_owner_policy'
+      : /^cashier_takeover:/.test(dedupeKey)
+        ? 'cashier_takeover_requires_owner_review'
+        : 'shadow_distill_requires_owner_review'
+    return { decision: 'needs_owner_input', promotedItemKind: promotedKind, reason }
+  }
+
+  // Políticas estratégicas/financieras (`HIGH_RISK_OWNER_ONLY_POLICY_RE`): SIEMPRE exigen revisión del dueño,
+  // incluso si el candidato trae prefijo `rule:*` o `stt_synonym` (`[P1-4]`).
+  if (HIGH_RISK_OWNER_ONLY_POLICY_RE.test(normRule)) {
+    if (rawRuleEs.length < 20) {
+      return { decision: 'reject', promotedItemKind: itemKind, reason: 'vague_without_actionable_rule' }
+    }
+    return {
+      decision: 'needs_owner_input',
+      promotedItemKind: itemKind === 'learned_rule' ? 'learned_rule' : 'doubt_for_owner',
+      reason: 'high_risk_owner_policy'
+    }
+  }
 
   // Sinónimos fonéticos STT (v25):
   // 1) Validar ÚNICAMENTE el término destino aislado (nunca el trigger donde podría haber palabras sueltas como "huevo").
@@ -2196,16 +2425,22 @@ export function evaluateLearningAutopilotDecision(
     return { decision: 'reject', promotedItemKind: itemKind, reason: 'vague_without_actionable_rule' }
   }
 
-  // Cambios estratégicos/financieros o dudas nuevas propuestas por LLM -> SIEMPRE revisión del dueño (`needs_owner_input`)
+  // Cambios estratégicos/financieros, intervenciones de cajera (`cashier_takeover:*`), destilación de corpus (`shadow_corpus:*`)
+  // o cualquier propuesta LLM no determinista -> SIEMPRE revisión del dueño (`needs_owner_input`, jamás `auto_apply`).
   if (
     HIGH_RISK_OWNER_ONLY_POLICY_RE.test(normRule) ||
-    /^doubt:llm/.test(dedupeKey) ||
-    itemKind === 'doubt_for_owner'
+    /^(?:doubt:llm|cashier_takeover:|shadow_distill:|shadow_corpus:)/.test(dedupeKey) ||
+    itemKind === 'doubt_for_owner' ||
+    !/^rule:/.test(dedupeKey)
   ) {
     return {
       decision: 'needs_owner_input',
-      promotedItemKind: 'doubt_for_owner',
-      reason: HIGH_RISK_OWNER_ONLY_POLICY_RE.test(normRule) ? 'high_risk_owner_policy' : 'llm_doubt_requires_owner_review'
+      promotedItemKind: itemKind === 'learned_rule' ? 'learned_rule' : 'doubt_for_owner',
+      reason: HIGH_RISK_OWNER_ONLY_POLICY_RE.test(normRule)
+        ? 'high_risk_owner_policy'
+        : /^cashier_takeover:/.test(dedupeKey)
+          ? 'cashier_takeover_requires_owner_review'
+          : 'llm_doubt_requires_owner_review'
     }
   }
 

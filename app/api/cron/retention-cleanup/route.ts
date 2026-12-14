@@ -20,6 +20,9 @@
  *   * `delivery_platform_orders` (`reconciliation_status = 'MATCHED'` y > 90 días) -> conserva 100% de filas y llaves de conciliación/CPA, removiendo solo bloques webhook voluminosos de `raw_payload`.
  *   * `notifications` > 30 días -> depura notificaciones históricas antiguas (la UI solo muestra la semana laboral actual desde lunes 6:00 AM).
  *   * `phone_calls` y `dt_kore_sim_sessions` > 180 días y ya analizados (`analyzed_at IS NOT NULL`) -> compacta únicamente `transcript` a `[]` conservando 100% de filas, totales, resúmenes y aprendizajes (`phone_learning_items` / `dt_kore_learning_items`).
+ * - **Paso 4 — Expiración automática de notas telefónicas Delivery Armor de jornadas previas (`delivery_armor_phone_notes`)**:
+ *   * Transiciona filas `status = 'pending'` con `business_date < current_pt_business_date` (`6:00 AM America/Los_Angeles`) a `status = 'expired'`
+ *     para que notas no cerradas de días anteriores jamás queden atascadas en reportes de cumplimiento.
  * - **Intocables**: `punches`, `external_accounting_transactions`, `pmix_daily_cache`, `sales_daily_cache`, `food_cost_daily_cache`, `sales_discounts_log`, `phone_learning_items`, `dt_kore_learning_items`, `phone_knowledge_base`.
  *
  * @dataFlow
@@ -34,6 +37,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { getCronSecret } from '@/lib/auth-server'
+import { getCaliforniaBusinessDate } from '@/lib/business-date'
 import { authorizePhoneModuleRequest } from '@/lib/phone-agent-access'
 import { PHONE_EPHEMERAL_STORAGE_DIR } from '@/lib/order-ready-tts'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -290,6 +294,60 @@ async function cleanupExpiredDeliveryEvidence(dryRun: boolean): Promise<{
   }
 }
 
+async function expirePriorBusinessDayDeliveryArmorNotes(dryRun: boolean): Promise<{
+  currentBusinessDate: string
+  eligible: number
+  expired: number
+  errors: string[]
+}> {
+  const currentBusinessDate = getCaliforniaBusinessDate()
+  const errors: string[] = []
+
+  const { data: staleNotes, error: queryErr } = await supabaseAdmin
+    .from('delivery_armor_phone_notes')
+    .select('id')
+    .eq('status', 'pending')
+    .lt('business_date', currentBusinessDate)
+    .order('business_date', { ascending: true })
+    .limit(500)
+
+  if (queryErr) {
+    return {
+      currentBusinessDate,
+      eligible: 0,
+      expired: 0,
+      errors: [queryErr.message],
+    }
+  }
+
+  const ids = (staleNotes || []).map((r) => String(r.id)).filter(Boolean)
+  let expired = 0
+
+  if (!dryRun && ids.length > 0) {
+    const nowIso = new Date().toISOString()
+    for (let i = 0; i < ids.length; i += 150) {
+      const chunk = ids.slice(i, i + 150)
+      const { error: updErr } = await supabaseAdmin
+        .from('delivery_armor_phone_notes')
+        .update({ status: 'expired', updated_at: nowIso })
+        .in('id', chunk)
+        .eq('status', 'pending')
+      if (updErr) {
+        errors.push(`expire delivery_armor_phone_notes chunk ${i}: ${updErr.message}`)
+      } else {
+        expired += chunk.length
+      }
+    }
+  }
+
+  return {
+    currentBusinessDate,
+    eligible: ids.length,
+    expired,
+    errors,
+  }
+}
+
 async function handleRun(request: NextRequest) {
   try {
     if (!hasValidCronBearer(request)) {
@@ -321,6 +379,9 @@ async function handleRun(request: NextRequest) {
       })
     ])
 
+    // Secuencial después del lote de 3 para mantener concurrencia <= 3 (server-db-protection.md Ley 2)
+    const deliveryArmorPhoneNotes = await expirePriorBusinessDayDeliveryArmorNotes(dryRun)
+
     if (dbRetentionRes.error) {
       console.error('[CRON retention-cleanup] DB RPC error:', dbRetentionRes.error.message)
       return NextResponse.json(
@@ -330,6 +391,7 @@ async function handleRun(request: NextRequest) {
           elapsedMs: Date.now() - startedAt,
           ephemeralPhoneTts,
           deliveryEvidence,
+          deliveryArmorPhoneNotes,
           dbRetentionError: dbRetentionRes.error.message
         },
         { status: 500, headers: NO_STORE_HEADERS }
@@ -344,6 +406,7 @@ async function handleRun(request: NextRequest) {
         elapsedMs: Date.now() - startedAt,
         ephemeralPhoneTts,
         deliveryEvidence,
+        deliveryArmorPhoneNotes,
         dbRetention: dbRetentionRes.data
       },
       { headers: NO_STORE_HEADERS }

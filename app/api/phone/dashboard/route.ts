@@ -42,9 +42,13 @@
  *   cuando existen `<= 50` recados pendientes en el alcance (ordenando por urgencia en JS con `mergeAndSortCallbacks` y cayendo al esquema
  *   completo de 6 consultas únicamente cuando `count > 50`).
  * - [2026-11-24] Normalización de nombres de sucursal sin prefijos `#` (`formatStoreDisplayName`) y ordenamiento alfabético A–Z (`sortStoresAlphabetically`) en `stores` y referencias anidadas.
+ * - [2026-12-14] P0.4 / P2.3 Blindaje `ci_small` 2 GB RAM + Accountability: `maxDuration = 30`, `GET` 100% read-only (sin `runStaleSweep`),
+ *   cero `SELECT *` (exclusión de `transcript` en listados de `phone_calls` + endpoint rápido `?callId=<uuid>` con RBAC por tienda),
+ *   RPC `get_phone_dashboard_kpis` con concurrencia acotada `<= 3`, validación de PIN de 4 dígitos (RONOS / `toast_employees.passcode`)
+ *   en PC compartida de tienda, chips de resultado `resolution_outcome` y cierre bidireccional de `delivery_armor_phone_notes`.
  */
 
-import { after, NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import {
   formatStoreDisplayName,
   getInternalStoreNameById,
@@ -73,19 +77,211 @@ import {
 } from '@/lib/phone-agent-access'
 import {
   CarrierType,
-  cleanupOrReconcileExpiredTombstones,
   CRITICAL_CALLBACKS_MAX_ROWS,
   cleanPhoneStoreName,
   evaluateStoreSchedulePure,
   fetchScopedCriticalPendingCallbacksWithCap,
   getCarrierForwardingInstructions,
   invalidatePhoneRoutingDirectoryCache,
-  invalidateStorePhoneContextCache,
-  reconcileCallWithTerminalTombstone
+  invalidateStorePhoneContextCache
 } from '@/lib/phone-agent'
+import { getBusinessDateYmdLA, verifyRonosPin } from '@/lib/delivery-armor'
+import {
+  broadcastDeliveryArmorPhoneNotePing,
+  type DeliveryArmorNoteStatus
+} from '@/lib/delivery-armor-phone-notes'
 
 export const dynamic = 'force-dynamic'
 export const preferredRegion = 'sfo1'
+export const maxDuration = 30
+
+const PHONE_CALLS_LIST_SELECT =
+  'id, call_sid, store_id, source, caller_number, caller_name, caller_name_source, to_number, forwarded_from, language, caller_category, primary_intent, status, resolved_by_ai, duration_seconds, turns_count, summary, unanswered_question, business_date, shift, started_at, ended_at, analyzed_at, kore_analyzed_at, stores(id, name)'
+
+const PHONE_CALL_DETAIL_SELECT =
+  'id, call_sid, store_id, source, caller_number, caller_name, caller_name_source, to_number, forwarded_from, language, caller_category, primary_intent, status, resolved_by_ai, duration_seconds, turns_count, summary, unanswered_question, transcript, business_date, shift, started_at, ended_at, analyzed_at, kore_analyzed_at, stores(id, name)'
+
+const PHONE_CALLBACK_SELECT =
+  'id, call_id, store_id, origin_store_id, source, caller_name, caller_phone, caller_type, urgency, reason_category, reason_summary, ticket_or_order_number, status, resolved_by, resolved_by_user_id, resolution_outcome, resolution_notes, resolved_at, notified_at, supervisor_escalated_at, business_date, created_at, stores!phone_callback_requests_store_id_fkey(id, name)'
+
+const PHONE_AGENT_CONFIG_SELECT =
+  'store_id, is_enabled, routing_mode, carrier_type, twilio_phone_number, forwarding_status, forwarding_verified_at, ring_timeout_seconds, voice_id, default_language, custom_greeting_es, custom_greeting_en, manager_transfer_phone, allow_live_transfer, accepts_ebt, parking_notes_es, parking_notes_en, has_physical_delivery_armor_tablet, dining_room_early_close_minutes, updated_at, updated_by'
+
+const PHONE_KB_SELECT =
+  'id, store_id, category, title, title_en, question_keywords, answer_es, answer_en, is_active, priority, created_at, updated_at, stores(id, name)'
+
+const PHONE_SPECIAL_HOURS_SELECT =
+  'id, store_id, event_date, holiday_name, is_closed, open_time, close_time, notes_es, notes_en, created_at, stores(id, name)'
+
+const ALLOWED_RESOLUTION_OUTCOMES = new Set([
+  'called_resolved',
+  'replacement_authorized',
+  'voicemail_left',
+  'already_resolved_in_store',
+  'duplicate_or_na'
+])
+
+const OUTCOME_NOTE_LABELS_ES: Record<string, string> = {
+  called_resolved: 'Llamé al cliente y resolví',
+  replacement_authorized: 'Reposición / crédito autorizado',
+  voicemail_left: 'No contestó — se dejó buzón de voz',
+  already_resolved_in_store: 'Ya resuelto directamente en sucursal',
+  duplicate_or_na: 'Duplicado / No aplica'
+}
+
+async function runCapped<T>(factories: Array<() => PromiseLike<T>>, concurrency = 3): Promise<T[]> {
+  const cap = Math.max(1, Math.min(3, Math.trunc(concurrency) || 3))
+  const results = new Array<T>(factories.length)
+  let nextIdx = 0
+
+  async function worker() {
+    while (true) {
+      const idx = nextIdx++
+      if (idx >= factories.length) return
+      results[idx] = await factories[idx]()
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(cap, factories.length) }, () => worker())
+  await Promise.all(workers)
+  return results
+}
+
+function getCurrentOperationalWeekStartYmd(todayBusinessDate: string): string {
+  const [y, m, d] = todayBusinessDate.split('-').map(Number)
+  if (!y || !m || !d) return todayBusinessDate
+  const utcDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0))
+  const dow = utcDate.getUTCDay() // 0 = Sun, 1 = Mon .. 6 = Sat
+  const diffSinceMonday = dow === 0 ? 6 : dow - 1
+  utcDate.setUTCDate(utcDate.getUTCDate() - diffSinceMonday)
+  return utcDate.toISOString().slice(0, 10)
+}
+
+async function broadcastPhoneCallbackUpdatedPing(storeId: number, callbackId: string, status: string): Promise<void> {
+  try {
+    const baseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '')
+    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+    if (!baseUrl || !serviceKey || !Number.isInteger(storeId) || storeId <= 0) return
+    await fetch(`${baseUrl}/realtime/v1/api/broadcast`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(1800),
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`
+      },
+      body: JSON.stringify({
+        messages: [
+          {
+            topic: `phone-callbacks-alert-${storeId}`,
+            event: 'callback_updated',
+            payload: {
+              storeId,
+              callbackId,
+              status,
+              ts: Date.now()
+            }
+          }
+        ]
+      })
+    })
+  } catch {
+    // Polling adaptativo actúa como respaldo si Realtime Broadcast presenta latencia transitoria
+  }
+}
+
+async function verifyStoreCallbackEmployeePin(
+  storeId: number,
+  rawPin: string
+): Promise<{ valid: true; fullName: string; userId: number | null } | { valid: false; error: string }> {
+  const cleanPin = String(rawPin || '').trim()
+  if (!/^\d{4}$/.test(cleanPin)) {
+    return { valid: false, error: 'Ingresa un PIN válido de 4 dígitos.' }
+  }
+
+  // 1. Verificar contra toast_employees.passcode de esa sucursal o manager/supervisor activo
+  try {
+    const { data: toastMatches } = await supabaseAdmin
+      .from('toast_employees')
+      .select('id, first_name, last_name, chosen_name, email, store_ids')
+      .eq('passcode', cleanPin)
+      .eq('deleted', false)
+      .limit(10)
+
+    if (Array.isArray(toastMatches) && toastMatches.length > 0) {
+      for (const emp of toastMatches) {
+        const empStores = Array.isArray(emp.store_ids) ? emp.store_ids.map(Number) : []
+        const inThisStore = empStores.length === 0 || empStores.includes(storeId)
+        const displayName =
+          [emp.chosen_name || emp.first_name, emp.last_name]
+            .map((p) => String(p || '').trim())
+            .filter(Boolean)
+            .join(' ') || 'Empleado'
+
+        let matchedUser: { id: number; role: string; store_id: number | null } | null = null
+        if (emp.email) {
+          const { data: uRow } = await supabaseAdmin
+            .from('users')
+            .select('id, role, store_id, is_active')
+            .eq('email', String(emp.email).trim().toLowerCase())
+            .eq('is_active', true)
+            .maybeSingle()
+          if (uRow) {
+            matchedUser = { id: Number(uRow.id), role: String(uRow.role || '').toLowerCase(), store_id: uRow.store_id ? Number(uRow.store_id) : null }
+          }
+        }
+
+        const isGlobalLeader =
+          matchedUser &&
+          ['admin', 'administrador', 'supervisor'].includes(matchedUser.role)
+        const isStoreLeader =
+          matchedUser &&
+          matchedUser.store_id === storeId &&
+          ['manager', 'general_manager', 'gerente', 'asistente', 'assistant'].includes(matchedUser.role)
+
+        if (inThisStore || isGlobalLeader || isStoreLeader) {
+          return {
+            valid: true,
+            fullName: displayName,
+            userId: matchedUser?.id ?? null
+          }
+        }
+      }
+    }
+  } catch {
+    // Continuar con verificación autoritativa de RONOS
+  }
+
+  // 2. Verificar contra padrón activo en tiempo real de RONOS para la sucursal (incluye supervisores/flotantes activos)
+  const ronosCheck = await verifyRonosPin(storeId, cleanPin)
+  if (ronosCheck.valid && ronosCheck.fullName) {
+    let matchedUserId: number | null = null
+    try {
+      const { data: uMatch } = await supabaseAdmin
+        .from('users')
+        .select('id, full_name, is_active')
+        .eq('is_active', true)
+        .ilike('full_name', ronosCheck.fullName.trim())
+        .limit(1)
+        .maybeSingle()
+      if (uMatch?.id && Number.isInteger(Number(uMatch.id))) {
+        matchedUserId = Number(uMatch.id)
+      }
+    } catch {
+      matchedUserId = null
+    }
+    return {
+      valid: true,
+      fullName: ronosCheck.fullName.trim(),
+      userId: matchedUserId
+    }
+  }
+
+  return {
+    valid: false,
+    error: ronosCheck.error || 'PIN de 4 dígitos inválido o no autorizado para esta sucursal.'
+  }
+}
 
 function sanitizeNestedStore<T extends Record<string, any>>(row: T): T {
   if (!row || typeof row !== 'object') return row
@@ -123,8 +319,6 @@ function sanitizeNestedStore<T extends Record<string, any>>(row: T): T {
 const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 const DATE_YYYYMMDD_RE = /^\d{4}-\d{2}-\d{2}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const STALE_SWEEP_INTERVAL_MS = 5 * 60_000
-let lastStaleSweepAt = 0
 
 function isRealCalendarDate(dateStr: string): boolean {
   if (!DATE_YYYYMMDD_RE.test(dateStr)) return false
@@ -230,6 +424,44 @@ function mergeAndSortCallbacks(lists: Array<any[] | null | undefined>): any[] {
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
+    const callIdParam = (searchParams.get('callId') || '').trim()
+
+    if (callIdParam) {
+      if (!UUID_RE.test(callIdParam)) {
+        return NextResponse.json({ error: 'callId inválido' }, { status: 400 })
+      }
+      const auth = await authorizePhoneModuleRequest(request, {
+        permission: 'read_dashboard'
+      })
+      if (!auth.authorized || !auth.user) {
+        return auth.response || NextResponse.json({ error: auth.error || 'No autorizado' }, { status: auth.status || 401 })
+      }
+
+      const { data: callRow, error: callErr } = await supabaseAdmin
+        .from('phone_calls')
+        .select(PHONE_CALL_DETAIL_SELECT)
+        .eq('id', callIdParam)
+        .maybeSingle()
+
+      if (callErr) {
+        return NextResponse.json({ error: `Error al cargar transcripción: ${callErr.message}` }, { status: 500 })
+      }
+      if (!callRow) {
+        return NextResponse.json({ error: 'Llamada no encontrada' }, { status: 404 })
+      }
+      if (
+        !auth.user.isGlobalAdmin &&
+        (callRow.store_id === null ||
+          callRow.store_id === undefined ||
+          !auth.user.allowedStoreIds.includes(Number(callRow.store_id)))
+      ) {
+        return NextResponse.json({ error: 'No tienes autorización para consultar llamadas de otra sucursal.' }, { status: 403 })
+      }
+
+      return NextResponse.json({ call: sanitizeNestedStore(callRow) })
+    }
+
+    const todayBusinessDate = getBusinessDateYmdLA()
     const callbacksOnly = searchParams.get('callbacksOnly') === 'true'
     const storeIdCheck = parseOptionalStoreIdParam(searchParams.get('storeId'))
     if (!storeIdCheck.valid) {
@@ -267,7 +499,7 @@ export async function GET(request: NextRequest) {
         applyCbScope(
           supabaseAdmin
             .from('phone_callback_requests')
-            .select('*, stores!phone_callback_requests_store_id_fkey(id, name)')
+            .select(PHONE_CALLBACK_SELECT)
         )
 
       const buildScopedCbCountQuery = () =>
@@ -277,12 +509,12 @@ export async function GET(request: NextRequest) {
 
       // Ruta rápida (1 sola consulta) para el polling del banner operativo (`status=pending`):
       // Evita 5 consultas redundantes cuando el total de pendientes del alcance es <= 50;
-      // si hay > 50 pendientes cae automáticamente a la partición completa de 6 consultas.
+      // si hay > 50 pendientes cae automáticamente a la partición acotada (concurrencia <= 3).
       if (statusFilter === 'pending') {
         const fastPendingRes = await applyCbScope(
           supabaseAdmin
             .from('phone_callback_requests')
-            .select('*, stores!phone_callback_requests_store_id_fkey(id, name)', { count: 'exact' })
+            .select(PHONE_CALLBACK_SELECT, { count: 'exact' })
         )
           .eq('status', 'pending')
           .order('created_at', { ascending: false })
@@ -312,7 +544,7 @@ export async function GET(request: NextRequest) {
             nonCriticalPendingCap: 100,
             wantsPendingIncluded: true
           })
-          return NextResponse.json({ callbacks: sortedCallbacks, callbacksPagination })
+          return NextResponse.json({ callbacks: sortedCallbacks, callbacksPagination, todayBusinessDate })
         }
       }
 
@@ -323,42 +555,50 @@ export async function GET(request: NextRequest) {
         recentCbRes,
         scopedCriticalCountRes,
         scopedPendingCountRes
-      ] = await Promise.all([
-        wantsPendingIncluded
-          ? fetchScopedCriticalPendingCallbacksWithCap(buildScopedCbQuery)
-          : Promise.resolve({
-              data: [] as any[],
-              error: null,
-              truncated: false,
-              capLimit: CRITICAL_CALLBACKS_MAX_ROWS,
-              pagesFetched: 0
-            }),
-        wantsPendingIncluded
-          ? buildScopedCbQuery()
-              .eq('status', 'pending')
-              .eq('urgency', 'high')
-              .order('created_at', { ascending: false })
-              .limit(200)
-          : Promise.resolve({ data: [] as any[], error: null }),
-        wantsPendingIncluded
-          ? buildScopedCbQuery()
-              .eq('status', 'pending')
-              .not('urgency', 'in', '("critical","urgent","high")')
-              .order('created_at', { ascending: false })
-              .limit(100)
-          : Promise.resolve({ data: [] as any[], error: null }),
-        (() => {
-          let q = buildScopedCbQuery()
-          if (statusFilter) q = q.eq('status', statusFilter)
-          return q.order('created_at', { ascending: false }).limit(50)
-        })(),
-        wantsPendingIncluded
-          ? buildScopedCbCountQuery().eq('status', 'pending').in('urgency', ['critical', 'urgent'])
-          : Promise.resolve({ count: 0, error: null }),
-        wantsPendingIncluded
-          ? buildScopedCbCountQuery().eq('status', 'pending')
-          : Promise.resolve({ count: 0, error: null })
-      ])
+      ] = await runCapped<any>(
+        [
+          () =>
+            wantsPendingIncluded
+              ? fetchScopedCriticalPendingCallbacksWithCap(buildScopedCbQuery)
+              : Promise.resolve({
+                  data: [] as any[],
+                  error: null,
+                  truncated: false,
+                  capLimit: CRITICAL_CALLBACKS_MAX_ROWS,
+                  pagesFetched: 0
+                }),
+          () =>
+            wantsPendingIncluded
+              ? buildScopedCbQuery()
+                  .eq('status', 'pending')
+                  .eq('urgency', 'high')
+                  .order('created_at', { ascending: false })
+                  .limit(200)
+              : Promise.resolve({ data: [] as any[], error: null }),
+          () =>
+            wantsPendingIncluded
+              ? buildScopedCbQuery()
+                  .eq('status', 'pending')
+                  .not('urgency', 'in', '("critical","urgent","high")')
+                  .order('created_at', { ascending: false })
+                  .limit(100)
+              : Promise.resolve({ data: [] as any[], error: null }),
+          () => {
+            let q = buildScopedCbQuery()
+            if (statusFilter) q = q.eq('status', statusFilter)
+            return q.order('created_at', { ascending: false }).limit(50)
+          },
+          () =>
+            wantsPendingIncluded
+              ? buildScopedCbCountQuery().eq('status', 'pending').in('urgency', ['critical', 'urgent'])
+              : Promise.resolve({ count: 0, error: null }),
+          () =>
+            wantsPendingIncluded
+              ? buildScopedCbCountQuery().eq('status', 'pending')
+              : Promise.resolve({ count: 0, error: null })
+        ],
+        3
+      )
 
       const cbQueryErr =
         criticalPendingRes.error ||
@@ -389,7 +629,7 @@ export async function GET(request: NextRequest) {
         nonCriticalPendingCap: 100,
         wantsPendingIncluded
       })
-      return NextResponse.json({ callbacks: sortedCallbacks, callbacksPagination })
+      return NextResponse.json({ callbacks: sortedCallbacks, callbacksPagination, todayBusinessDate })
     }
 
     // Filtros independientes de la pestaña Bitácora (Tab 4): no alteran los KPIs globales ni las preguntas de Tab 2
@@ -421,69 +661,9 @@ export async function GET(request: NextRequest) {
       return q
     }
 
-    // Cerrar automáticamente sesiones huérfanas (> 25 min en `in_progress`) con throttle cada 5 min sin perder cierres pendientes
-    const sweepNow = Date.now()
-    if (sweepNow - lastStaleSweepAt >= STALE_SWEEP_INTERVAL_MS) {
-      lastStaleSweepAt = sweepNow
-      const staleCutoffIso = new Date(sweepNow - 25 * 60 * 1000).toISOString()
-      const oldTombstoneCutoffIso = new Date(sweepNow - 24 * 60 * 60 * 1000).toISOString()
-      const sweepEndedIso = new Date(sweepNow).toISOString()
-      const runStaleSweep = async () => {
-        try {
-          const { data: staleCalls, error: staleErr } = await supabaseAdmin
-            .from('phone_calls')
-            .select('id, call_sid, turns_count')
-            .eq('status', 'in_progress')
-            .lt('started_at', staleCutoffIso)
-            .order('started_at', { ascending: true })
-            .limit(100)
-          if (!staleErr && Array.isArray(staleCalls) && staleCalls.length > 0) {
-            const zeroTurnIds: string[] = []
-            const multiTurnIds: string[] = []
-            for (const sc of staleCalls) {
-              if (!sc?.id || !sc?.call_sid) continue
-              let recFailed = false
-              const reconciled = await reconcileCallWithTerminalTombstone(sc.call_sid).catch(() => {
-                recFailed = true
-                return null
-              })
-              // Solo cerrar como completed por antigüedad si no hubo error al revisar tombstone y no existía tombstone aplicado/pendiente
-              if (!recFailed && reconciled === null) {
-                if (Number(sc.turns_count || 0) === 0) {
-                  zeroTurnIds.push(sc.id)
-                } else {
-                  multiTurnIds.push(sc.id)
-                }
-              }
-            }
-            if (zeroTurnIds.length > 0) {
-              await supabaseAdmin
-                .from('phone_calls')
-                .update({ status: 'completed', ended_at: sweepEndedIso, resolved_by_ai: false })
-                .in('id', zeroTurnIds)
-                .eq('status', 'in_progress')
-                .is('ended_at', null)
-            }
-            if (multiTurnIds.length > 0) {
-              await supabaseAdmin
-                .from('phone_calls')
-                .update({ status: 'completed', ended_at: sweepEndedIso })
-                .in('id', multiTurnIds)
-                .eq('status', 'in_progress')
-                .is('ended_at', null)
-            }
-          }
-          await cleanupOrReconcileExpiredTombstones({ olderThanIso: oldTombstoneCutoffIso })
-        } catch {
-          // Ignorar errores transitorios en barrido de mantenimiento; todo tombstone pendiente permanece intacto
-        }
-      }
-      try {
-        after(() => runStaleSweep())
-      } catch {
-        void runStaleSweep()
-      }
-    }
+    const weekStartBusinessDate = getCurrentOperationalWeekStartYmd(todayBusinessDate)
+    const needsCustomCallbackScopeCounts =
+      Boolean(filterCallsStoreId) || callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator'
 
     const [
       storesRes,
@@ -496,186 +676,221 @@ export async function GET(request: NextRequest) {
       pendingHighCbRes,
       pendingAllCbRes,
       unansweredRes,
-      realCallsCountRes,
-      realEvaluatedCallsCountRes,
-      simCallsCountRes,
-      evaluatedCallsCountRes,
-      resolvedCallsCountRes,
-      realResolvedCallsCountRes,
-      pendingRealCbCountRes,
-      pendingSimCbCountRes,
+      kpiRpcRes,
       scopedCriticalCbCountRes,
       scopedPendingCbCountRes
-    ] = await Promise.all([
-      (() => {
-        let q = supabaseAdmin
-          .from('stores')
-          .select('id, name, address, phone, has_drive_thru, weekly_hours, is_active')
-          .order('name', { ascending: true })
-        if (scopeStoreIds) {
-          q = q.in('id', scopeStoreIds)
+    ] = await runCapped<any>(
+      [
+        () => {
+          let q = supabaseAdmin
+            .from('stores')
+            .select('id, name, address, phone, has_drive_thru, weekly_hours, is_active')
+            .order('name', { ascending: true })
+          if (scopeStoreIds) {
+            q = q.in('id', scopeStoreIds)
+          }
+          return q
+        },
+        () => {
+          let q = supabaseAdmin
+            .from('phone_agent_config')
+            .select(PHONE_AGENT_CONFIG_SELECT)
+            .order('store_id', { ascending: true })
+          if (scopeStoreIds) q = q.in('store_id', scopeStoreIds)
+          return q
+        },
+        () =>
+          supabaseAdmin
+            .from('phone_knowledge_base')
+            .select(PHONE_KB_SELECT)
+            .order('priority', { ascending: false })
+            .order('created_at', { ascending: false }),
+        () =>
+          supabaseAdmin
+            .from('phone_special_hours')
+            .select(PHONE_SPECIAL_HOURS_SELECT)
+            .order('event_date', { ascending: true }),
+        () => {
+          let q = supabaseAdmin
+            .from('phone_calls')
+            .select(PHONE_CALLS_LIST_SELECT)
+            .order('started_at', { ascending: false })
+            .limit(150)
+          q = applyStoreScope(q, filterCallsStoreId)
+          if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
+            q = q.eq('source', callsSourceFilter)
+          }
+          return q
+        },
+        () => {
+          let q = supabaseAdmin
+            .from('phone_callback_requests')
+            .select(PHONE_CALLBACK_SELECT)
+            .order('created_at', { ascending: false })
+            .limit(120)
+          q = applyStoreScope(q, filterCallsStoreId)
+          if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
+            q = q.eq('source', callsSourceFilter)
+          }
+          return q
+        },
+        () =>
+          fetchScopedCriticalPendingCallbacksWithCap(() => {
+            let q = supabaseAdmin
+              .from('phone_callback_requests')
+              .select(PHONE_CALLBACK_SELECT)
+            q = applyStoreScope(q, filterCallsStoreId)
+            if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
+              q = q.eq('source', callsSourceFilter)
+            }
+            return q
+          }),
+        () => {
+          let q = supabaseAdmin
+            .from('phone_callback_requests')
+            .select(PHONE_CALLBACK_SELECT)
+            .eq('status', 'pending')
+            .eq('urgency', 'high')
+            .order('created_at', { ascending: false })
+            .limit(200)
+          q = applyStoreScope(q, filterCallsStoreId)
+          if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
+            q = q.eq('source', callsSourceFilter)
+          }
+          return q
+        },
+        () => {
+          let q = supabaseAdmin
+            .from('phone_callback_requests')
+            .select(PHONE_CALLBACK_SELECT)
+            .eq('status', 'pending')
+            .not('urgency', 'in', '("critical","urgent","high")')
+            .order('created_at', { ascending: false })
+            .limit(120)
+          q = applyStoreScope(q, filterCallsStoreId)
+          if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
+            q = q.eq('source', callsSourceFilter)
+          }
+          return q
+        },
+        () => {
+          let q = supabaseAdmin
+            .from('phone_calls')
+            .select('id, store_id, unanswered_question, caller_number, caller_name, caller_name_source, started_at, source, stores(id, name)')
+            .not('unanswered_question', 'is', null)
+            .order('started_at', { ascending: false })
+            .limit(50)
+          q = applyStoreScope(q, null)
+          return q
+        },
+        () =>
+          supabaseAdmin.rpc('get_phone_dashboard_kpis', {
+            p_store_ids: scopeStoreIds,
+            p_today: todayBusinessDate,
+            p_week_start: weekStartBusinessDate
+          }),
+        () => {
+          if (!needsCustomCallbackScopeCounts) return Promise.resolve({ count: null, error: null })
+          let q = supabaseAdmin
+            .from('phone_callback_requests')
+            .select('id', { count: 'exact', head: true })
+            .eq('status', 'pending')
+            .in('urgency', ['critical', 'urgent'])
+          q = applyStoreScope(q, filterCallsStoreId)
+          if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
+            q = q.eq('source', callsSourceFilter)
+          }
+          return q
+        },
+        () => {
+          if (!needsCustomCallbackScopeCounts) return Promise.resolve({ count: null, error: null })
+          let q = supabaseAdmin
+            .from('phone_callback_requests')
+            .select('id', { count: 'exact', head: true })
+            .eq('status', 'pending')
+          q = applyStoreScope(q, filterCallsStoreId)
+          if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
+            q = q.eq('source', callsSourceFilter)
+          }
+          return q
         }
-        return q
-      })(),
-      (() => {
-        let q = supabaseAdmin.from('phone_agent_config').select('*').order('store_id', { ascending: true })
-        if (scopeStoreIds) q = q.in('store_id', scopeStoreIds)
-        return q
-      })(),
-      supabaseAdmin
-        .from('phone_knowledge_base')
-        .select('*, stores(id, name)')
-        .order('priority', { ascending: false })
-        .order('created_at', { ascending: false }),
-      supabaseAdmin
-        .from('phone_special_hours')
-        .select('*, stores(id, name)')
-        .order('event_date', { ascending: true }),
-      (() => {
-        let q = supabaseAdmin
-          .from('phone_calls')
-          .select('*, stores(id, name)')
-          .order('started_at', { ascending: false })
-          .limit(150)
-        q = applyStoreScope(q, filterCallsStoreId)
-        if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
-          q = q.eq('source', callsSourceFilter)
-        }
-        return q
-      })(),
-      (() => {
-        let q = supabaseAdmin
-          .from('phone_callback_requests')
-          .select('*, stores!phone_callback_requests_store_id_fkey(id, name)')
-          .order('created_at', { ascending: false })
-          .limit(120)
-        q = applyStoreScope(q, filterCallsStoreId)
-        if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
-          q = q.eq('source', callsSourceFilter)
-        }
-        return q
-      })(),
-      fetchScopedCriticalPendingCallbacksWithCap(() => {
-        let q = supabaseAdmin
-          .from('phone_callback_requests')
-          .select('*, stores!phone_callback_requests_store_id_fkey(id, name)')
-        q = applyStoreScope(q, filterCallsStoreId)
-        if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
-          q = q.eq('source', callsSourceFilter)
-        }
-        return q
-      }),
-      (() => {
-        let q = supabaseAdmin
-          .from('phone_callback_requests')
-          .select('*, stores!phone_callback_requests_store_id_fkey(id, name)')
-          .eq('status', 'pending')
-          .eq('urgency', 'high')
-          .order('created_at', { ascending: false })
-          .limit(200)
-        q = applyStoreScope(q, filterCallsStoreId)
-        if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
-          q = q.eq('source', callsSourceFilter)
-        }
-        return q
-      })(),
-      (() => {
-        let q = supabaseAdmin
-          .from('phone_callback_requests')
-          .select('*, stores!phone_callback_requests_store_id_fkey(id, name)')
-          .eq('status', 'pending')
-          .not('urgency', 'in', '("critical","urgent","high")')
-          .order('created_at', { ascending: false })
-          .limit(120)
-        q = applyStoreScope(q, filterCallsStoreId)
-        if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
-          q = q.eq('source', callsSourceFilter)
-        }
-        return q
-      })(),
-      (() => {
-        let q = supabaseAdmin
-          .from('phone_calls')
-          .select('id, store_id, unanswered_question, caller_number, caller_name, caller_name_source, started_at, source, stores(id, name)')
-          .not('unanswered_question', 'is', null)
-          .order('started_at', { ascending: false })
-          .limit(50)
-        q = applyStoreScope(q, null)
-        return q
-      })(),
-      applyStoreScope(
-        supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).eq('source', 'twilio'),
-        null
-      ),
-      applyStoreScope(
-        supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).eq('source', 'twilio').gt('turns_count', 0),
-        null
-      ),
-      applyStoreScope(
-        supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).eq('source', 'simulator'),
-        null
-      ),
-      applyStoreScope(
-        supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).gt('turns_count', 0),
-        null
-      ),
-      applyStoreScope(
-        supabaseAdmin
-          .from('phone_calls')
-          .select('id', { count: 'exact', head: true })
-          .gt('turns_count', 0)
-          .eq('resolved_by_ai', true),
-        null
-      ),
-      applyStoreScope(
-        supabaseAdmin
-          .from('phone_calls')
-          .select('id', { count: 'exact', head: true })
-          .eq('source', 'twilio')
-          .gt('turns_count', 0)
-          .eq('resolved_by_ai', true),
-        null
-      ),
-      applyStoreScope(
-        supabaseAdmin
-          .from('phone_callback_requests')
-          .select('id', { count: 'exact', head: true })
-          .eq('status', 'pending')
-          .eq('source', 'twilio'),
-        null
-      ),
-      applyStoreScope(
-        supabaseAdmin
-          .from('phone_callback_requests')
-          .select('id', { count: 'exact', head: true })
-          .eq('status', 'pending')
-          .eq('source', 'simulator'),
-        null
-      ),
-      (() => {
-        let q = supabaseAdmin
-          .from('phone_callback_requests')
-          .select('id', { count: 'exact', head: true })
-          .eq('status', 'pending')
-          .in('urgency', ['critical', 'urgent'])
-        q = applyStoreScope(q, filterCallsStoreId)
-        if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
-          q = q.eq('source', callsSourceFilter)
-        }
-        return q
-      })(),
-      (() => {
-        let q = supabaseAdmin
-          .from('phone_callback_requests')
-          .select('id', { count: 'exact', head: true })
-          .eq('status', 'pending')
-        q = applyStoreScope(q, filterCallsStoreId)
-        if (callsSourceFilter === 'twilio' || callsSourceFilter === 'simulator') {
-          q = q.eq('source', callsSourceFilter)
-        }
-        return q
-      })()
-    ])
+      ],
+      3
+    )
+
+    let kpiCounts: Record<string, number> | null =
+      !kpiRpcRes?.error && kpiRpcRes?.data && typeof kpiRpcRes.data === 'object'
+        ? (kpiRpcRes.data as Record<string, number>)
+        : null
+
+    let fallbackCriticalScopedCount: number | null = null
+    let fallbackPendingScopedCount: number | null = null
+
+    // Respaldo secuencial/acotado <= 3 si el RPC get_phone_dashboard_kpis aún no estuviera disponible
+    if (!kpiCounts) {
+      const [
+        realCallsCountRes,
+        realEvaluatedCallsCountRes,
+        simCallsCountRes,
+        evaluatedCallsCountRes,
+        resolvedCallsCountRes,
+        realResolvedCallsCountRes,
+        pendingRealCbCountRes,
+        pendingSimCbCountRes,
+        fbCritScopedRes,
+        fbPendScopedRes
+      ] = await runCapped<any>(
+        [
+          () => applyStoreScope(supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).eq('source', 'twilio'), null),
+          () => applyStoreScope(supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).eq('source', 'twilio').gt('turns_count', 0), null),
+          () => applyStoreScope(supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).eq('source', 'simulator'), null),
+          () => applyStoreScope(supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).gt('turns_count', 0), null),
+          () => applyStoreScope(supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).gt('turns_count', 0).eq('resolved_by_ai', true), null),
+          () => applyStoreScope(supabaseAdmin.from('phone_calls').select('id', { count: 'exact', head: true }).eq('source', 'twilio').gt('turns_count', 0).eq('resolved_by_ai', true), null),
+          () => applyStoreScope(supabaseAdmin.from('phone_callback_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending').eq('source', 'twilio'), null),
+          () => applyStoreScope(supabaseAdmin.from('phone_callback_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending').eq('source', 'simulator'), null),
+          () =>
+            !needsCustomCallbackScopeCounts
+              ? applyStoreScope(supabaseAdmin.from('phone_callback_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending').in('urgency', ['critical', 'urgent']), null)
+              : Promise.resolve({ count: scopedCriticalCbCountRes.count ?? 0, error: scopedCriticalCbCountRes.error }),
+          () =>
+            !needsCustomCallbackScopeCounts
+              ? applyStoreScope(supabaseAdmin.from('phone_callback_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending'), null)
+              : Promise.resolve({ count: scopedPendingCbCountRes.count ?? 0, error: scopedPendingCbCountRes.error })
+        ],
+        3
+      )
+      const fbErr =
+        realCallsCountRes.error ||
+        realEvaluatedCallsCountRes.error ||
+        simCallsCountRes.error ||
+        evaluatedCallsCountRes.error ||
+        resolvedCallsCountRes.error ||
+        realResolvedCallsCountRes.error ||
+        pendingRealCbCountRes.error ||
+        pendingSimCbCountRes.error ||
+        fbCritScopedRes.error ||
+        fbPendScopedRes.error
+      if (fbErr) {
+        return NextResponse.json(
+          { error: `Error en conteos KPI de respaldo: ${fbErr.message || String(fbErr)}` },
+          { status: 500 }
+        )
+      }
+      fallbackCriticalScopedCount = Number(fbCritScopedRes.count || 0)
+      fallbackPendingScopedCount = Number(fbPendScopedRes.count || 0)
+      kpiCounts = {
+        realCallsCount: Number(realCallsCountRes.count || 0),
+        realEvaluatedCallsCount: Number(realEvaluatedCallsCountRes.count || 0),
+        simulatorCallsCount: Number(simCallsCountRes.count || 0),
+        evaluatedCallsCount: Number(evaluatedCallsCountRes.count || 0),
+        resolvedByAiCount: Number(resolvedCallsCountRes.count || 0),
+        realResolvedByAiCount: Number(realResolvedCallsCountRes.count || 0),
+        pendingCallbacksCount: Number(pendingRealCbCountRes.count || 0),
+        pendingSimulatorCallbacksCount: Number(pendingSimCbCountRes.count || 0),
+        pendingLearningCount: 0
+      }
+    }
 
     const dashboardChecks: Array<[string, any]> = [
       ['stores', storesRes.error],
@@ -688,14 +903,6 @@ export async function GET(request: NextRequest) {
       ['pending_high_callbacks', pendingHighCbRes.error],
       ['pending_callbacks', pendingAllCbRes.error],
       ['unanswered_questions', unansweredRes.error],
-      ['kpi_real_calls', realCallsCountRes.error],
-      ['kpi_real_evaluated_calls', realEvaluatedCallsCountRes.error],
-      ['kpi_simulator_calls', simCallsCountRes.error],
-      ['kpi_evaluated_calls', evaluatedCallsCountRes.error],
-      ['kpi_resolved_calls', resolvedCallsCountRes.error],
-      ['kpi_real_resolved_calls', realResolvedCallsCountRes.error],
-      ['kpi_pending_real_callbacks', pendingRealCbCountRes.error],
-      ['kpi_pending_simulator_callbacks', pendingSimCbCountRes.error],
       ['scoped_critical_callbacks_count', scopedCriticalCbCountRes.error],
       ['scoped_pending_callbacks_count', scopedPendingCbCountRes.error]
     ]
@@ -736,7 +943,9 @@ export async function GET(request: NextRequest) {
           allow_live_transfer: false,
           accepts_ebt: ![1, 9].includes(s.id),
           parking_notes_es: null,
-          parking_notes_en: null
+          parking_notes_en: null,
+          has_physical_delivery_armor_tablet: [5, 6, 7, 8, 14].includes(Number(s.id)),
+          dining_room_early_close_minutes: Number(s.id) === 6 ? 60 : 0
         }
 
         const scheduleEval = evaluateStoreSchedulePure({
@@ -764,7 +973,7 @@ export async function GET(request: NextRequest) {
           forwardingGuide
         }
       }),
-      (s) => s.name
+      (s: any) => s.name
     )
 
     const calls = (callsRes.data || []).map(sanitizeNestedStore)
@@ -774,23 +983,30 @@ export async function GET(request: NextRequest) {
       pendingAllCbRes.data,
       callbacksRes.data
     ])
+    const resolvedCriticalScopedTotal = needsCustomCallbackScopeCounts
+      ? Number(scopedCriticalCbCountRes.count ?? 0)
+      : Number(kpiCounts.scopedCriticalCallbacksCount ?? fallbackCriticalScopedCount ?? 0)
+    const resolvedPendingScopedTotal = needsCustomCallbackScopeCounts
+      ? Number(scopedPendingCbCountRes.count ?? 0)
+      : Number(kpiCounts.scopedPendingCallbacksCount ?? fallbackPendingScopedCount ?? 0)
+
     const callbacksPagination = buildCallbacksPaginationMeta({
       sortedCallbacks: callbacks,
       criticalCapLimit: pendingCriticalCbRes.capLimit,
       criticalCapTruncated: pendingCriticalCbRes.truncated,
-      criticalExactTotal: scopedCriticalCbCountRes.count ?? 0,
-      pendingExactTotal: scopedPendingCbCountRes.count ?? 0,
+      criticalExactTotal: resolvedCriticalScopedTotal,
+      pendingExactTotal: resolvedPendingScopedTotal,
       nonCriticalPendingCap: 120,
       wantsPendingIncluded: true
     })
 
-    const realCallsCount = Number(realCallsCountRes.count || 0)
-    const realEvaluatedCallsCount = Number(realEvaluatedCallsCountRes.count || 0)
-    const simulatorCallsCount = Number(simCallsCountRes.count || 0)
-    const totalCalls = realCallsCount + simulatorCallsCount
-    const evaluatedCallsCount = Number(evaluatedCallsCountRes.count || 0)
-    const resolvedByAiCount = Number(resolvedCallsCountRes.count || 0)
-    const realResolvedByAiCount = Number(realResolvedCallsCountRes.count || 0)
+    const realCallsCount = Number(kpiCounts.realCallsCount ?? kpiCounts.allTimeTotal ?? 0)
+    const realEvaluatedCallsCount = Number(kpiCounts.realEvaluatedCallsCount ?? kpiCounts.allTimeEvaluated ?? 0)
+    const simulatorCallsCount = Number(kpiCounts.simulatorCallsCount ?? 0)
+    const totalCalls = Number(kpiCounts.totalCalls ?? realCallsCount + simulatorCallsCount)
+    const evaluatedCallsCount = Number(kpiCounts.evaluatedCallsCount ?? realEvaluatedCallsCount)
+    const resolvedByAiCount = Number(kpiCounts.resolvedByAiCount ?? kpiCounts.allTimeAiResolved ?? 0)
+    const realResolvedByAiCount = Number(kpiCounts.realResolvedByAiCount ?? kpiCounts.allTimeAiResolved ?? 0)
     const resolvedByAiPct =
       realEvaluatedCallsCount > 0
         ? Math.round((realResolvedByAiCount / realEvaluatedCallsCount) * 1000) / 10
@@ -799,8 +1015,9 @@ export async function GET(request: NextRequest) {
           : evaluatedCallsCount > 0
             ? Math.round((resolvedByAiCount / evaluatedCallsCount) * 1000) / 10
             : 0
-    const pendingCallbacksCount = Number(pendingRealCbCountRes.count || 0)
-    const pendingSimulatorCallbacksCount = Number(pendingSimCbCountRes.count || 0)
+    const pendingCallbacksCount = Number(kpiCounts.pendingCallbacksCount ?? 0)
+    const pendingSimulatorCallbacksCount = Number(kpiCounts.pendingSimulatorCallbacksCount ?? 0)
+    const pendingLearningCount = Number(kpiCounts.pendingLearningCount ?? 0)
     const estimatedCashierMinutesSaved = Math.round(
       (realCallsCount > 0 ? realResolvedByAiCount : resolvedByAiCount) * 1.5
     )
@@ -831,6 +1048,7 @@ export async function GET(request: NextRequest) {
     )
 
     return NextResponse.json({
+      todayBusinessDate,
       viewer: {
         id: viewer.id,
         name: viewer.name,
@@ -864,6 +1082,13 @@ export async function GET(request: NextRequest) {
         resolvedByAiPct,
         pendingCallbacksCount,
         pendingSimulatorCallbacksCount,
+        pendingLearningCount,
+        todayTotal: Number(kpiCounts.todayTotal ?? 0),
+        todayAiResolved: Number(kpiCounts.todayAiResolved ?? 0),
+        todayCallbacks: Number(kpiCounts.todayCallbacks ?? 0),
+        todayUnanswered: Number(kpiCounts.todayUnanswered ?? 0),
+        weekTotal: Number(kpiCounts.weekTotal ?? 0),
+        weekAiResolved: Number(kpiCounts.weekAiResolved ?? 0),
         estimatedCashierMinutesSaved,
         activeStoresCount: storeRows.filter((s: any) => s.config.is_enabled).length,
         verifiedForwardingCount: storeRows.filter((s: any) => s.config.forwarding_status === 'verified').length
@@ -938,7 +1163,7 @@ export async function POST(request: NextRequest) {
           is_active: true,
           priority
         })
-        .select('*, stores(id, name)')
+        .select(PHONE_KB_SELECT)
         .single()
 
       if (error) throw error
@@ -1033,7 +1258,7 @@ export async function POST(request: NextRequest) {
           .from('phone_special_hours')
           .update(payload)
           .eq('id', existingMatch.id)
-          .select('*, stores(id, name)')
+          .select(PHONE_SPECIAL_HOURS_SELECT)
           .single()
         saved = res.data
         saveErr = res.error
@@ -1041,7 +1266,7 @@ export async function POST(request: NextRequest) {
         const res = await supabaseAdmin
           .from('phone_special_hours')
           .insert(payload)
-          .select('*, stores(id, name)')
+          .select(PHONE_SPECIAL_HOURS_SELECT)
           .single()
         if (res.error?.code === '23505') {
           const raceMatch = await findExisting()
@@ -1050,7 +1275,7 @@ export async function POST(request: NextRequest) {
               .from('phone_special_hours')
               .update(payload)
               .eq('id', raceMatch.id)
-              .select('*, stores(id, name)')
+              .select(PHONE_SPECIAL_HOURS_SELECT)
               .single()
             saved = retry.data
             saveErr = retry.error
@@ -1100,7 +1325,7 @@ export async function PATCH(request: NextRequest) {
 
       const { data: existingCb, error: fetchErr } = await supabaseAdmin
         .from('phone_callback_requests')
-        .select('id, store_id, status')
+        .select('id, store_id, status, urgency, reason_category, resolution_notes, resolution_outcome')
         .eq('id', id)
         .maybeSingle()
 
@@ -1109,7 +1334,8 @@ export async function PATCH(request: NextRequest) {
         return NextResponse.json({ error: 'Recado telefónico no encontrado' }, { status: 404 })
       }
 
-      if (!auth.user.isGlobalAdmin && !auth.user.allowedStoreIds.includes(Number(existingCb.store_id))) {
+      const targetStoreId = Number(existingCb.store_id)
+      if (!auth.user.isGlobalAdmin && !auth.user.allowedStoreIds.includes(targetStoreId)) {
         const assignedStoreLabel = getInternalStoreNameById(auth.user.assignedStoreId) || 'asignada'
         return NextResponse.json(
           { error: `Acceso denegado: Tu cuenta solo tiene autorización sobre la sucursal ${assignedStoreLabel}.` },
@@ -1121,25 +1347,149 @@ export async function PATCH(request: NextRequest) {
       const rawStatus = String(body?.status || 'resolved').trim().toLowerCase()
       const status = allowedStatuses.has(rawStatus) ? rawStatus : 'resolved'
 
-      // Seguridad anti-suplantación: atribuir exclusivamente al usuario autenticado de la sesión (ignorar body.resolved_by_name)
-      const resolverIdentity = String(auth.user.name || auth.user.email || 'Manager').trim().slice(0, 120)
+      const rawOutcome = String(body?.resolution_outcome || '').trim().toLowerCase()
+      const validOutcome = ALLOWED_RESOLUTION_OUTCOMES.has(rawOutcome) ? rawOutcome : null
+      const rawNote =
+        body?.resolution_notes !== undefined && body?.resolution_notes !== null
+          ? String(body.resolution_notes).trim().slice(0, 1000)
+          : ''
+
+      const isCondimentNote = String(existingCb.reason_category || '').toLowerCase() === 'condiments_note'
+      const urgencyNorm = String(existingCb.urgency || '').toLowerCase()
+      const requiresOutcomeOrNote =
+        (status === 'resolved' || status === 'dismissed') &&
+        !isCondimentNote &&
+        (urgencyNorm === 'critical' || urgencyNorm === 'urgent' || urgencyNorm === 'high')
+
+      if (requiresOutcomeOrNote && !validOutcome && rawNote.length < 6) {
+        return NextResponse.json(
+          {
+            error:
+              'Selecciona un chip de resultado o escribe una nota de al menos 6 caracteres para recados de urgencia alta o crítica.',
+            code: 'OUTCOME_OR_NOTE_REQUIRED'
+          },
+          { status: 400 }
+        )
+      }
+
+      const clientSource = String(body?.client_source || body?.clientSource || '').trim().toLowerCase()
+      const rawEmployeePin =
+        body?.employee_pin !== undefined
+          ? String(body.employee_pin || '').trim()
+          : body?.pin !== undefined
+            ? String(body.pin || '').trim()
+            : ''
+      const requiresSharedPcPin =
+        (status === 'resolved' || status === 'dismissed') &&
+        (clientSource === 'store_banner' ||
+          clientSource === 'order_ready_board' ||
+          Boolean(body?.require_pin) ||
+          rawEmployeePin.length > 0)
+
+      let resolverIdentity = String(auth.user.name || auth.user.email || 'Manager').trim().slice(0, 120)
+      let resolvedByUserId: number | null =
+        Number.isInteger(Number(auth.user.id)) && Number(auth.user.id) > 0 ? Number(auth.user.id) : null
+
+      if (requiresSharedPcPin) {
+        if (!/^\d{4}$/.test(rawEmployeePin)) {
+          return NextResponse.json(
+            {
+              error: 'Ingresa tu PIN de empleado de 4 dígitos para registrar quién atendió este recado en la PC de tienda.',
+              code: 'PIN_REQUIRED'
+            },
+            { status: 400 }
+          )
+        }
+        const pinCheck = await verifyStoreCallbackEmployeePin(targetStoreId, rawEmployeePin)
+        if (!pinCheck.valid) {
+          return NextResponse.json(
+            {
+              error: pinCheck.error,
+              code: 'INVALID_PIN'
+            },
+            { status: 403 }
+          )
+        }
+        resolverIdentity = pinCheck.fullName.slice(0, 120)
+        resolvedByUserId = pinCheck.userId
+      }
+
+      const nowIso = new Date().toISOString()
       const updates: Record<string, any> = {
         status,
         resolved_by: status === 'pending' ? null : resolverIdentity,
-        resolved_at: status === 'pending' ? null : new Date().toISOString()
+        resolved_by_user_id: status === 'pending' ? null : resolvedByUserId,
+        resolution_outcome: status === 'pending' ? null : validOutcome,
+        resolved_at: status === 'pending' ? null : nowIso
       }
-      if (body?.resolution_notes !== undefined) {
-        updates.resolution_notes = body.resolution_notes ? String(body.resolution_notes).trim().slice(0, 1000) : null
+
+      if (status === 'pending') {
+        if (body?.resolution_notes !== undefined) {
+          updates.resolution_notes = rawNote || null
+        }
+      } else {
+        const outcomeLabel = validOutcome ? OUTCOME_NOTE_LABELS_ES[validOutcome] : ''
+        const composedNote =
+          rawNote && outcomeLabel
+            ? `[${outcomeLabel}] ${rawNote}`.slice(0, 1000)
+            : rawNote || (outcomeLabel ? outcomeLabel : null)
+        if (composedNote !== null || body?.resolution_notes !== undefined) {
+          updates.resolution_notes = composedNote
+        }
       }
 
       const { data: updated, error } = await supabaseAdmin
         .from('phone_callback_requests')
         .update(updates)
         .eq('id', id)
-        .select('*, stores!phone_callback_requests_store_id_fkey(id, name)')
+        .select(PHONE_CALLBACK_SELECT)
         .single()
 
       if (error) throw error
+
+      // Sincronización Bidireccional: al resolver o descartar un recado, cerrar cualquier fila abierta en delivery_armor_phone_notes con callback_id = id
+      if (status === 'resolved' || status === 'dismissed') {
+        try {
+          const { data: openArmorNotes } = await supabaseAdmin
+            .from('delivery_armor_phone_notes')
+            .select('id, store_id, toast_order_guid, status')
+            .eq('callback_id', id)
+            .in('status', ['pending', 'acknowledged'])
+            .limit(20)
+
+          if (Array.isArray(openArmorNotes) && openArmorNotes.length > 0) {
+            const targetArmorStatus: DeliveryArmorNoteStatus = status === 'dismissed' ? 'dismissed' : 'applied'
+            const openIds = openArmorNotes.map((r: any) => String(r.id)).filter(Boolean)
+            await supabaseAdmin
+              .from('delivery_armor_phone_notes')
+              .update({
+                status: targetArmorStatus,
+                applied_at: nowIso,
+                applied_by_name: `${resolverIdentity} (Recados)`,
+                updated_at: nowIso
+              })
+              .in('id', openIds)
+              .in('status', ['pending', 'acknowledged'])
+
+            await runCapped(
+              openArmorNotes.map((r: any) => () =>
+                broadcastDeliveryArmorPhoneNotePing({
+                  storeId: Number(r.store_id) || targetStoreId,
+                  noteId: String(r.id),
+                  toastOrderGuid: r.toast_order_guid ? String(r.toast_order_guid) : null,
+                  status: targetArmorStatus
+                })
+              ),
+              3
+            )
+          }
+        } catch (syncErr) {
+          console.error('[api/phone/dashboard] Error sincronizando delivery_armor_phone_notes:', syncErr)
+        }
+      }
+
+      void broadcastPhoneCallbackUpdatedPing(targetStoreId, id, status)
+
       return NextResponse.json({ ok: true, callback: sanitizeNestedStore(updated) })
     }
 
@@ -1170,7 +1520,7 @@ export async function PATCH(request: NextRequest) {
 
       const [allStoresRes, allConfigsRes] = await Promise.all([
         supabaseAdmin.from('stores').select('id, name, phone'),
-        supabaseAdmin.from('phone_agent_config').select('*')
+        supabaseAdmin.from('phone_agent_config').select(PHONE_AGENT_CONFIG_SELECT)
       ])
       if (allStoresRes.error) throw allStoresRes.error
       if (allConfigsRes.error) throw allConfigsRes.error
@@ -1328,7 +1678,7 @@ export async function PATCH(request: NextRequest) {
       const { data: updated, error } = await supabaseAdmin
         .from('phone_agent_config')
         .upsert({ store_id: storeId, ...updates }, { onConflict: 'store_id' })
-        .select()
+        .select(PHONE_AGENT_CONFIG_SELECT)
         .single()
 
       if (error) throw error
@@ -1387,7 +1737,7 @@ export async function PATCH(request: NextRequest) {
         .from('phone_knowledge_base')
         .update(updates)
         .eq('id', id)
-        .select('*, stores(id, name)')
+        .select(PHONE_KB_SELECT)
         .single()
 
       if (error) {
@@ -1512,7 +1862,7 @@ export async function PATCH(request: NextRequest) {
         .from('phone_special_hours')
         .update(updates)
         .eq('id', id)
-        .select('*, stores(id, name)')
+        .select(PHONE_SPECIAL_HOURS_SELECT)
         .single()
 
       if (error) {

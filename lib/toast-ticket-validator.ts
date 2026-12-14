@@ -33,6 +33,7 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
 import { formatCustomerStoreName } from '@/lib/customer-store-names'
 import { getAuthToken } from '@/lib/toast-api'
+import { extractPlatformOrderIdentity, type DeliveryPlatform } from '@/lib/delivery-armor'
 
 const TOAST_API_HOST = (process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com').replace(/\/+$/, '')
 const TOAST_ORDERS_CACHE_TTL_MS = 45_000
@@ -99,6 +100,7 @@ interface TicketMatchDetail {
 interface ToastDayOrdersCacheEntry {
   expiresAt: number
   byTicket: Map<string, TicketMatchDetail>
+  byCustomer: Array<{ customerName: string; detail: TicketMatchDetail }>
   complete: boolean
   nextPage: number
   minOrder: number | null
@@ -219,44 +221,58 @@ export function cleanSpokenTicketNumber(rawInput: string | null | undefined): {
     .replace(/\s+/g, ' ')
     .trim()
 
-  // Si no hay dígitos ASCII pero dictaron dígito por dígito ("uno seis cero cero"), convertirlos
-  if (!/\d/.test(working)) {
-    working = working
-      .replace(
-        /\b(cero|zero|oh|uno|una|one|dos|two|tres|three|cuatro|four|cinco|five|seis|six|siete|seven|ocho|eight|nueve|nine)\b/gi,
-        (m) => SPOKEN_SINGLE_DIGITS[m.toLowerCase()] ?? m
-      )
-      .replace(/(?<=\d)\s+(?=\d)/g, '')
+  // Convertir dígitos hablados ("uno seis cero cero" o "cinco 6 C tres A 8 C A") incluso cuando se mezclan con letras/números
+  working = working.replace(
+    /\b(cero|zero|oh|uno|una|one|dos|two|tres|three|cuatro|four|cinco|five|seis|six|siete|seven|ocho|eight|nueve|nine)\b/gi,
+    (m) => SPOKEN_SINGLE_DIGITS[m.toLowerCase()] ?? m
+  )
+  if (/^\d+(?:\s+\d+)+$/.test(working)) {
+    working = working.replace(/\s+/g, '')
   }
 
-  // Quitar prefijos hablados ("el ticket es el #1600", "ticket número 1600", "orden 1600", "el 1600")
+  // Quitar prefijos hablados ("el ticket es el #1600", "ticket número 1600", "orden DoorDash 56C3A8CA", "código DD 56C3A8CA")
   working = working
     .replace(
-      /^(?:(?:mi|el|la|my|the|este|ese)\s+)*(?:(?:ticket|recibo|comprobante|orden|order|receipt|check|cheque|folio|c[oó]digo|code|n[uú]mero|numero|number|num|no)\s*(?:de\s+(?:la\s+|mi\s+)?(?:orden|compra|ticket|recibo)\s*)?(?:es|fue|era|ser[ií]a|is|was|el|la|n[uú]mero|numero|number|num|no|#|:|-)*\s*)+/i,
+      /^(?:(?:mi|el|la|my|the|este|ese)\s+)*(?:(?:ticket|recibo|comprobante|orden|order|receipt|check|cheque|folio|c[oó]digo|code|n[uú]mero|numero|number|num|no|doordash|door\s+dash|uber(?:\s+eats)?|grubhub|dd|ue|sf|cav|gh)\s*(?:de\s+(?:la\s+|mi\s+)?(?:orden|compra|ticket|recibo|doordash|uber(?:\s+eats)?|grubhub)\s*)?(?:es|fue|era|ser[ií]a|is|was|el|la|n[uú]mero|numero|number|num|no|#|:|-)*\s*)+/i,
       ''
     )
+    .replace(/^(?:dd|ue|sf|cav|gh)\s+(?=[#A-Za-z0-9])/i, '')
     .replace(/^(?:es|fue|era|is|was)?\s*(?:el|la|the)?\s*[#:\-]+\s*/i, '')
     .replace(/^(?:el|la|the)\s+(?=[#A-Za-z0-9])/i, '')
     .replace(/^#+/, '')
     .trim()
 
-  // Si dictaron un código hexadecimal de 5 caracteres deletreado ("A-B-C-D-E" o "A B C D E" o "A-9-F-2-B"), colapsarlo
-  if (/^(?:[A-Fa-f0-9][\s\-]+){4}[A-Fa-f0-9]$/.test(working)) {
+  // Colapsar códigos hexadecimales / alfanuméricos de 4 a 10 caracteres dictados letra por letra ("5 6 C 3 A 8 C A" -> "56C3A8CA")
+  if (/^(?:[A-Fa-f0-9][\s\-]+){3,9}[A-Fa-f0-9]$/.test(working)) {
     working = working.replace(/[\s\-]+/g, '').toUpperCase()
+  } else {
+    const inlineSpelledHex = working.match(/\b((?:[A-Fa-f0-9][\s\-]+){3,9}[A-Fa-f0-9])\b/)
+    if (inlineSpelledHex) {
+      const collapsedInline = inlineSpelledHex[1].replace(/[\s\-]+/g, '').toUpperCase()
+      if (/\d/.test(collapsedInline) || collapsedInline.length >= 5) {
+        working = working.replace(inlineSpelledHex[1], collapsedInline)
+      }
+    }
   }
 
-  // Extraer token principal con al menos un dígito (ej. "1600", "0983", "7AF29", "SEED-1043")
-  // o código hexadecimal de 5 caracteres de Uber Eats (ej. "ABCDE", "FACEB")
+  const NON_CODE_HEX_WORDS = new Set(['CAFE', 'CADA', 'DEBE', 'FACE', 'BEEF', 'FEED', 'DEAD', 'DEAF', 'FADE', 'BABA', 'DADA'])
+  const isPlausibleCodeToken = (t: string): boolean => {
+    const u = t.toUpperCase()
+    if (/\d/.test(u)) return true
+    return /^[A-F]{4,10}$/.test(u) && !NON_CODE_HEX_WORDS.has(u)
+  }
+
+  // Extraer token principal (ej. "1600", "0983", "56C3A8CA", "7AF29", "ABCDE", "SEED-1043")
   const explicitHash = raw.match(/#\s*([A-Za-z0-9][A-Za-z0-9\-]{0,19})/)
   let token = ''
-  if (explicitHash && (/\d/.test(explicitHash[1]) || /^[A-Fa-f]{5}$/.test(explicitHash[1]))) {
+  if (explicitHash && isPlausibleCodeToken(explicitHash[1])) {
     token = explicitHash[1].trim()
-  } else if (/^[A-Za-z0-9][A-Za-z0-9\-]{0,19}$/.test(working) && (/\d/.test(working) || /^[A-Fa-f]{5}$/.test(working))) {
+  } else if (/^[A-Za-z0-9][A-Za-z0-9\-]{0,19}$/.test(working) && isPlausibleCodeToken(working)) {
     token = working
   } else {
     const tokenMatches = Array.from(working.matchAll(/\b([A-Za-z0-9][A-Za-z0-9\-]{0,19})\b/g))
       .map((m) => m[1])
-      .filter((t) => /\d/.test(t) || /^[A-Fa-f]{5}$/.test(t))
+      .filter((t) => isPlausibleCodeToken(t))
     if (tokenMatches.length > 0) {
       token = tokenMatches[0]
     }
@@ -273,6 +289,10 @@ export function cleanSpokenTicketNumber(rawInput: string | null | undefined): {
     candidateSet.add(strippedZeros)
   } else {
     candidateSet.add(token.toLowerCase())
+    if (/^[A-F0-9]{6,10}$/.test(normalizedUpper)) {
+      candidateSet.add(`DD ${normalizedUpper}`)
+      candidateSet.add(`SF ${normalizedUpper}`)
+    }
   }
 
   const canonicalTicket = /^\d+$/.test(normalizedUpper)
@@ -582,20 +602,11 @@ async function querySupabaseTicketSources(
   const oraScopeFilter = store.code
     ? `store_code.eq.${store.code},store_id.eq.${store.externalId}`
     : `store_id.eq.${store.externalId}`
+  const safeLikeTicket = canonicalTicket.replace(/[%_\\]/g, '')
+  const safeLikeCust = cleanCust.replace(/[%_,()]/g, '')
 
-  const [
-    oraRes,
-    dtRes,
-    dpaRes,
-    gpoByNumRes,
-    gpoByClientRes,
-    dpoByDisplayRes,
-    dpoByPlatRes,
-    dpoByCustRes,
-    appOrdRes,
-    rangeOraRes,
-    rangeDtRes
-  ] = await Promise.all([
+  // Lote 1 (concurrencia <= 3): Tablas calientes de mostrador/DT y órdenes de plataformas (con comodín %canonicalTicket%)
+  const [oraRes, dtRes, dpoPrimaryRes] = await Promise.all([
     candidates.length > 0
       ? supabaseAdmin
           .from('order_ready_announcements')
@@ -613,6 +624,77 @@ async function querySupabaseTicketSources(
           .in('order_number', candidates)
           .limit(5)
       : Promise.resolve({ data: null, error: null }),
+    safeLikeTicket.length >= 3
+      ? supabaseAdmin
+          .from('delivery_platform_orders')
+          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
+          .eq('store_id', store.id)
+          .eq('business_date', businessDate)
+          .or(`platform_order_id.ilike.%${safeLikeTicket}%,toast_tab_name.ilike.%${safeLikeTicket}%,toast_display_number.eq.${safeLikeTicket}`)
+          .limit(5)
+      : candidates.length > 0
+        ? supabaseAdmin
+            .from('delivery_platform_orders')
+            .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
+            .eq('store_id', store.id)
+            .eq('business_date', businessDate)
+            .in('toast_display_number', candidates)
+            .limit(5)
+        : Promise.resolve({ data: null, error: null })
+  ])
+
+  const oraRows = Array.isArray(oraRes.data) ? oraRes.data : []
+  const matchedOra = oraRows.find((r) => {
+    const sid = String(r.store_id || '').trim()
+    const scode = String(r.store_code || '').trim()
+    return (
+      (store.code && (scode === store.code || sid === store.code)) ||
+      (store.externalId && sid === store.externalId) ||
+      sid === String(store.id)
+    )
+  })
+  if (matchedOra) {
+    return {
+      observedRange: null,
+      hit: {
+        ticketNumber: String(matchedOra.order_number || canonicalTicket).trim(),
+        channel: formatFriendlyChannel(matchedOra.dining_option),
+        itemsSummary: summarizeOrderItems(matchedOra.items_summary),
+        source: 'order_ready_announcements'
+      }
+    }
+  }
+
+  const dtRows = Array.isArray(dtRes.data) ? dtRes.data : []
+  if (dtRows.length > 0) {
+    return {
+      observedRange: null,
+      hit: {
+        ticketNumber: String(dtRows[0].order_number || canonicalTicket).trim(),
+        channel: 'Drive-Thru',
+        itemsSummary: '',
+        source: 'dt_orders'
+      }
+    }
+  }
+
+  const dpoPrimaryRows = Array.isArray(dpoPrimaryRes.data) ? dpoPrimaryRes.data : []
+  if (dpoPrimaryRows.length > 0) {
+    const dpo = dpoPrimaryRows[0] as any
+    return {
+      observedRange: null,
+      hit: {
+        ticketNumber: String(dpo.toast_display_number || dpo.platform_order_id || canonicalTicket || 'DELIVERY').trim(),
+        channel: formatFriendlyChannel(dpo.toast_dining_option || dpo.platform),
+        customerName: String(dpo.toast_tab_name || '').trim() || undefined,
+        itemsSummary: summarizeOrderItems(dpo.items_summary),
+        source: 'delivery_platform_orders'
+      }
+    }
+  }
+
+  // Lote 2 (concurrencia <= 3): Delivery Armor audits + POS local
+  const [dpaRes, gpoByNumRes, gpoByClientRes] = await Promise.all([
     candidates.length > 0 || cleanCust.length >= 3
       ? supabaseAdmin
           .from('delivery_packing_audits')
@@ -631,124 +713,16 @@ async function querySupabaseTicketSources(
           .in('order_number', numericCandidates)
           .limit(10)
       : Promise.resolve({ data: null, error: null }),
-    canonicalTicket
+    safeLikeTicket
       ? supabaseAdmin
           .from('gavilan_pos_orders')
           .select('store_id, store_number, order_number, client_order_id, dining_option, items, is_voided')
           .eq('business_date', businessDate)
           .eq('is_voided', false)
-          .ilike('client_order_id', canonicalTicket)
+          .ilike('client_order_id', `%${safeLikeTicket}%`)
           .limit(5)
-      : Promise.resolve({ data: null, error: null }),
-    candidates.length > 0
-      ? supabaseAdmin
-          .from('delivery_platform_orders')
-          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
-          .eq('store_id', store.id)
-          .eq('business_date', businessDate)
-          .in('toast_display_number', candidates)
-          .limit(5)
-      : Promise.resolve({ data: null, error: null }),
-    canonicalTicket
-      ? supabaseAdmin
-          .from('delivery_platform_orders')
-          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
-          .eq('store_id', store.id)
-          .eq('business_date', businessDate)
-          .ilike('platform_order_id', canonicalTicket)
-          .limit(5)
-      : Promise.resolve({ data: null, error: null }),
-    cleanCust.length >= 3
-      ? supabaseAdmin
-          .from('delivery_platform_orders')
-          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
-          .eq('store_id', store.id)
-          .eq('business_date', businessDate)
-          .ilike('toast_tab_name', `%${cleanCust}%`)
-          .limit(5)
-      : Promise.resolve({ data: null, error: null }),
-    canonicalTicket && canonicalTicket.length >= 4
-      ? supabaseAdmin
-          .from('app_orders')
-          .select('id, store_id, toast_order_guid, pickup_method, status, items_json, created_at')
-          .eq('store_id', store.id)
-          .gte('created_at', recentAuditIso)
-          .order('created_at', { ascending: false })
-          .limit(40)
-      : Promise.resolve({ data: null, error: null }),
-    store.externalId || store.code
-      ? supabaseAdmin
-          .from('order_ready_announcements')
-          .select('order_number')
-          .eq('business_date', businessDate)
-          .or(oraScopeFilter)
-          .limit(1000)
-      : Promise.resolve({ data: null, error: null }),
-    store.externalId
-      ? supabaseAdmin
-          .from('dt_orders')
-          .select('order_number')
-          .eq('store_id', store.externalId)
-          .eq('business_date', businessDate)
-          .limit(1000)
       : Promise.resolve({ data: null, error: null })
   ])
-
-  const serialNumbers: number[] = []
-  let rawRangeCount = 0
-  for (const r of [...(Array.isArray(rangeOraRes.data) ? rangeOraRes.data : []), ...(Array.isArray(rangeDtRes.data) ? rangeDtRes.data : [])]) {
-    rawRangeCount++
-    const rawOrd = String((r as any).order_number || '').trim()
-    if (/^\d+$/.test(rawOrd)) {
-      const n = Number(rawOrd)
-      // Excluir folios offline de 5-6 dígitos (80001+) del rango normal del día
-      if (n >= 1 && n <= 9999) serialNumbers.push(n)
-    }
-  }
-  const observedRange: TicketObservedRange | null =
-    rawRangeCount > 0
-      ? {
-          minOrder: serialNumbers.length > 0 ? Math.min(...serialNumbers) : null,
-          maxOrder: serialNumbers.length > 0 ? Math.max(...serialNumbers) : null,
-          count: rawRangeCount,
-          businessDate
-        }
-      : null
-
-  const oraRows = Array.isArray(oraRes.data) ? oraRes.data : []
-  const matchedOra = oraRows.find((r) => {
-    const sid = String(r.store_id || '').trim()
-    const scode = String(r.store_code || '').trim()
-    return (
-      (store.code && (scode === store.code || sid === store.code)) ||
-      (store.externalId && sid === store.externalId) ||
-      sid === String(store.id)
-    )
-  })
-  if (matchedOra) {
-    return {
-      observedRange,
-      hit: {
-        ticketNumber: String(matchedOra.order_number || canonicalTicket).trim(),
-        channel: formatFriendlyChannel(matchedOra.dining_option),
-        itemsSummary: summarizeOrderItems(matchedOra.items_summary),
-        source: 'order_ready_announcements'
-      }
-    }
-  }
-
-  const dtRows = Array.isArray(dtRes.data) ? dtRes.data : []
-  if (dtRows.length > 0) {
-    return {
-      observedRange,
-      hit: {
-        ticketNumber: String(dtRows[0].order_number || canonicalTicket).trim(),
-        channel: 'Drive-Thru',
-        itemsSummary: '',
-        source: 'dt_orders'
-      }
-    }
-  }
 
   const dpaRows = Array.isArray(dpaRes.data) ? dpaRes.data : []
   const candUpperSet = new Set(candidates.map((c) => c.toUpperCase()))
@@ -777,7 +751,7 @@ async function querySupabaseTicketSources(
   if (matchedDpa) {
     const st = formatDeliveryAuditStatus((matchedDpa as any).status)
     return {
-      observedRange,
+      observedRange: null,
       hit: {
         ticketNumber: String((matchedDpa as any).toast_display_number || (matchedDpa as any).courier_order_reference || canonicalTicket || 'DELIVERY').trim(),
         channel: formatFriendlyChannel((matchedDpa as any).dining_option_name || (matchedDpa as any).platform),
@@ -798,7 +772,7 @@ async function querySupabaseTicketSources(
   )
   if (matchedGpo) {
     return {
-      observedRange,
+      observedRange: null,
       hit: {
         ticketNumber: String(matchedGpo.order_number || matchedGpo.client_order_id || canonicalTicket).trim(),
         channel: formatFriendlyChannel(matchedGpo.dining_option),
@@ -808,15 +782,33 @@ async function querySupabaseTicketSources(
     }
   }
 
-  const dpoRows = [
-    ...(Array.isArray(dpoByDisplayRes.data) ? dpoByDisplayRes.data : []),
-    ...(Array.isArray(dpoByPlatRes.data) ? dpoByPlatRes.data : []),
-    ...(Array.isArray(dpoByCustRes.data) ? dpoByCustRes.data : [])
-  ]
+  // Lote 3 (concurrencia <= 2): Búsqueda por cliente en delivery_platform_orders + app_orders
+  const [dpoByCustRes, appOrdRes] = await Promise.all([
+    safeLikeCust.length >= 3
+      ? supabaseAdmin
+          .from('delivery_platform_orders')
+          .select('store_id, platform, toast_display_number, platform_order_id, toast_dining_option, toast_tab_name, items_summary')
+          .eq('store_id', store.id)
+          .eq('business_date', businessDate)
+          .ilike('toast_tab_name', `%${safeLikeCust}%`)
+          .limit(5)
+      : Promise.resolve({ data: null, error: null }),
+    canonicalTicket && canonicalTicket.length >= 4
+      ? supabaseAdmin
+          .from('app_orders')
+          .select('id, store_id, toast_order_guid, pickup_method, status, items_json, created_at')
+          .eq('store_id', store.id)
+          .gte('created_at', recentAuditIso)
+          .order('created_at', { ascending: false })
+          .limit(40)
+      : Promise.resolve({ data: null, error: null })
+  ])
+
+  const dpoRows = Array.isArray(dpoByCustRes.data) ? dpoByCustRes.data : []
   if (dpoRows.length > 0) {
     const dpo = dpoRows[0] as any
     return {
-      observedRange,
+      observedRange: null,
       hit: {
         ticketNumber: String(dpo.toast_display_number || dpo.platform_order_id || canonicalTicket || 'DELIVERY').trim(),
         channel: formatFriendlyChannel(dpo.toast_dining_option || dpo.platform),
@@ -838,7 +830,7 @@ async function querySupabaseTicketSources(
   })
   if (matchedApp) {
     return {
-      observedRange,
+      observedRange: null,
       hit: {
         ticketNumber: canonicalTicket || String((matchedApp as any).id).slice(0, 8).toUpperCase(),
         channel: `tacosgavilan.com / App (${String((matchedApp as any).pickup_method || 'pickup')})`,
@@ -848,6 +840,75 @@ async function querySupabaseTicketSources(
       }
     }
   }
+
+  // Solo cuando hit === null: consultar MIN/MAX con limit=1 asc + limit=1 desc (concurrencia <= 2, elimina 99.5% de filas)
+  const [oraMinRes, oraMaxRes] = await Promise.all([
+    store.externalId || store.code
+      ? supabaseAdmin
+          .from('order_ready_announcements')
+          .select('order_number')
+          .eq('business_date', businessDate)
+          .or(oraScopeFilter)
+          .order('created_at', { ascending: true })
+          .limit(1)
+      : Promise.resolve({ data: null, error: null }),
+    store.externalId || store.code
+      ? supabaseAdmin
+          .from('order_ready_announcements')
+          .select('order_number')
+          .eq('business_date', businessDate)
+          .or(oraScopeFilter)
+          .order('created_at', { ascending: false })
+          .limit(1)
+      : Promise.resolve({ data: null, error: null })
+  ])
+
+  const [dtMinRes, dtMaxRes] = await Promise.all([
+    store.externalId
+      ? supabaseAdmin
+          .from('dt_orders')
+          .select('order_number')
+          .eq('store_id', store.externalId)
+          .eq('business_date', businessDate)
+          .order('opened_at', { ascending: true })
+          .limit(1)
+      : Promise.resolve({ data: null, error: null }),
+    store.externalId
+      ? supabaseAdmin
+          .from('dt_orders')
+          .select('order_number')
+          .eq('store_id', store.externalId)
+          .eq('business_date', businessDate)
+          .order('opened_at', { ascending: false })
+          .limit(1)
+      : Promise.resolve({ data: null, error: null })
+  ])
+
+  const boundaryRows = [
+    ...(Array.isArray(oraMinRes.data) ? oraMinRes.data : []),
+    ...(Array.isArray(oraMaxRes.data) ? oraMaxRes.data : []),
+    ...(Array.isArray(dtMinRes.data) ? dtMinRes.data : []),
+    ...(Array.isArray(dtMaxRes.data) ? dtMaxRes.data : [])
+  ]
+  const serialNumbers: number[] = []
+  for (const r of boundaryRows) {
+    const rawOrd = String((r as any)?.order_number || '').trim()
+    if (/^\d+$/.test(rawOrd)) {
+      const n = Number(rawOrd)
+      if (n >= 1 && n <= 9999) serialNumbers.push(n)
+    }
+  }
+  const minVal = serialNumbers.length > 0 ? Math.min(...serialNumbers) : null
+  const maxVal = serialNumbers.length > 0 ? Math.max(...serialNumbers) : null
+  const observedRange: TicketObservedRange | null =
+    minVal !== null && maxVal !== null
+      ? {
+          minOrder: minVal,
+          maxOrder: maxVal,
+          count: Math.max(boundaryRows.length, maxVal - minVal + 1),
+          businessDate
+        }
+      : null
 
   return { hit: null, observedRange }
 }
@@ -906,7 +967,40 @@ function indexToastOrderIntoMap(
   const channel = formatFriendlyChannel(rawChannel)
   const itemsSummary = summarizeOrderItems(allSelections)
 
-  const registerKey = (rawDisp: unknown) => {
+  const detectPlatform = (chText: string, tabText: string): DeliveryPlatform => {
+    const combined = `${chText} ${tabText}`.toLowerCase()
+    if (/\b(uber|postmates)\b/.test(combined) || /^\s*uber[-_\s]/i.test(tabText)) return 'UBER_EATS'
+    if (/\b(doordash|door\s*dash|storefront|caviar)\b/.test(combined) || /^\s*(dd|sf|cav)\s+[a-f0-9]{6,10}\b/i.test(tabText)) {
+      return 'DOORDASH'
+    }
+    if (/\bgrubhub\b/.test(combined)) return 'GRUBHUB'
+    return 'TOAST_ONLINE'
+  }
+
+  let resolvedCustomerName: string | undefined
+  for (const chk of activeChecks) {
+    const cust = chk?.customer && typeof chk.customer === 'object' ? chk.customer : null
+    const tab = String(chk?.tabName || '').trim()
+    const plat = detectPlatform(rawChannel, tab)
+    const identity = extractPlatformOrderIdentity({
+      platform: plat,
+      displayNumber: String(chk?.displayNumber || ord.displayNumber || ''),
+      tabName: tab,
+      firstName: cust?.firstName || null,
+      lastName: cust?.lastName || null,
+      email: cust?.email || null,
+      phone: cust?.phone || null
+    })
+    if (
+      identity.cleanCustomerName &&
+      !/^cliente\s+/i.test(identity.cleanCustomerName) &&
+      !resolvedCustomerName
+    ) {
+      resolvedCustomerName = identity.cleanCustomerName
+    }
+  }
+
+  const registerKey = (rawDisp: unknown, preferredTicketLabel?: string) => {
     const clean = String(rawDisp ?? '').trim()
     if (!clean) return
     const upper = clean.toUpperCase()
@@ -918,8 +1012,9 @@ function indexToastOrderIntoMap(
       }
     }
     const detail: TicketMatchDetail = {
-      ticketNumber: clean,
+      ticketNumber: preferredTicketLabel || clean,
       channel,
+      customerName: resolvedCustomerName,
       itemsSummary,
       source: 'toast_live_api'
     }
@@ -930,14 +1025,72 @@ function indexToastOrderIntoMap(
     }
   }
 
+  const canonicalDisplay = String(ord.displayNumber || activeChecks[0]?.displayNumber || '').trim()
   registerKey(ord.displayNumber)
+  if (ord.externalId) {
+    const extClean = String(ord.externalId).trim()
+    registerKey(extClean, canonicalDisplay || extClean)
+    const extAlphaNum = extClean.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+    if (extAlphaNum.length >= 5) {
+      registerKey(extAlphaNum, canonicalDisplay || extClean)
+      if (extAlphaNum.length >= 8) {
+        registerKey(extAlphaNum.slice(0, 8), canonicalDisplay || extAlphaNum.slice(0, 8))
+        registerKey(extAlphaNum.slice(-8), canonicalDisplay || extAlphaNum.slice(-8))
+      }
+      registerKey(extAlphaNum.slice(-4), canonicalDisplay || extClean)
+    }
+  }
+
   for (const chk of activeChecks) {
     registerKey(chk.displayNumber)
+    const cust = chk?.customer && typeof chk.customer === 'object' ? chk.customer : null
+    const tab = String(chk?.tabName || '').trim()
+    if (tab || cust) {
+      const plat = detectPlatform(rawChannel, tab)
+      const identity = extractPlatformOrderIdentity({
+        platform: plat,
+        displayNumber: String(chk?.displayNumber || ord.displayNumber || ''),
+        tabName: tab,
+        firstName: cust?.firstName || null,
+        lastName: cust?.lastName || null,
+        email: cust?.email || null,
+        phone: cust?.phone || null
+      })
+      const displayLabel = identity.shortOrderKey && !identity.shortOrderKey.startsWith('#')
+        ? `${identity.shortOrderKey}${canonicalDisplay ? ` (Toast #${canonicalDisplay})` : ''}`
+        : canonicalDisplay || identity.shortOrderKey
+      if (identity.platformOrderKey && !identity.platformOrderKey.startsWith('#')) {
+        registerKey(identity.platformOrderKey, displayLabel)
+      }
+      if (identity.shortOrderKey && !identity.shortOrderKey.startsWith('#')) {
+        registerKey(identity.shortOrderKey, displayLabel)
+        const bareShort = identity.shortOrderKey.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+        if (bareShort.length >= 4) {
+          registerKey(bareShort, displayLabel)
+          if (bareShort.length > 4) {
+            registerKey(bareShort.slice(-4), displayLabel)
+          }
+        }
+      }
+      if (identity.cleanCustomerName && !/^cliente\s+/i.test(identity.cleanCustomerName)) {
+        entry.byCustomer.push({
+          customerName: identity.cleanCustomerName,
+          detail: {
+            ticketNumber: displayLabel || canonicalDisplay || 'ONLINE',
+            channel,
+            customerName: identity.cleanCustomerName,
+            itemsSummary,
+            source: 'toast_live_api'
+          }
+        })
+      }
+    }
   }
 }
 
 const TOAST_TICKET_LOOKUP_FIELDS = [
   'guid',
+  'externalId',
   'displayNumber',
   'voided',
   'deleted',
@@ -946,6 +1099,8 @@ const TOAST_TICKET_LOOKUP_FIELDS = [
   'checks.voided',
   'checks.deleted',
   'checks.displayNumber',
+  'checks.tabName',
+  'checks.customer',
   'checks.selections.displayName',
   'checks.selections.quantity',
   'checks.selections.voided'
@@ -954,18 +1109,24 @@ const TOAST_TICKET_LOOKUP_FIELDS = [
 async function queryLiveToastTicket(
   storeGuid: string,
   businessDate: string,
-  candidates: string[]
+  candidates: string[],
+  customerName?: string | null
 ): Promise<{ hit: TicketMatchDetail | null; networkError: boolean }> {
   if (!storeGuid) return { hit: null, networkError: true }
 
   const yyyymmdd = businessDate.replace(/-/g, '')
   const cacheKey = `${storeGuid}|${yyyymmdd}`
   const upperCandidates = candidates.map((c) => c.toUpperCase())
+  const cleanCust = String(customerName || '').trim()
 
   const findInEntry = (entry: ToastDayOrdersCacheEntry): TicketMatchDetail | null => {
     for (const key of upperCandidates) {
       const m = entry.byTicket.get(key)
       if (m) return m
+    }
+    if (cleanCust.length >= 3) {
+      const custMatch = entry.byCustomer.find((item) => matchCustomerFuzzy(item.customerName, cleanCust))
+      if (custMatch) return custMatch.detail
     }
     return null
   }
@@ -980,6 +1141,7 @@ async function queryLiveToastTicket(
     entry = {
       expiresAt: nowMs + TOAST_ORDERS_CACHE_TTL_MS,
       byTicket: new Map<string, TicketMatchDetail>(),
+      byCustomer: [],
       complete: false,
       nextPage: 1,
       minOrder: null,
@@ -988,7 +1150,7 @@ async function queryLiveToastTicket(
     toastDayOrdersRamCache.set(cacheKey, entry)
   }
 
-  const inflightKey = `${cacheKey}|${upperCandidates[0] || ''}`
+  const inflightKey = `${cacheKey}|${upperCandidates[0] || cleanCust.toUpperCase() || ''}`
   const existingPromise = inflightToastBatch.get(inflightKey)
   if (existingPromise) return existingPromise
 
@@ -1117,11 +1279,12 @@ export async function validateStoreOrderTicket(
   const relDate = formatTicketRelativeDateLabels(businessDate, now)
   const store = await getStoreTicketMeta(storeId)
   const rawTkTrim = String(ticketOrOrderNumber || '').trim()
+  const rawTkCollapsedHexCheck = rawTkTrim.replace(/[\s\-]+/g, '')
   const looksLikePersonNameNotCode =
     Boolean(rawTkTrim) &&
     !/\d/.test(rawTkTrim) &&
     !/^(?:sin\s*ticket|no\s*ticket)$/i.test(rawTkTrim) &&
-    !/^[A-F0-9]{4,6}$/i.test(rawTkTrim) &&
+    !/^[A-F0-9]{4,10}$/i.test(rawTkCollapsedHexCheck) &&
     (/\s/.test(rawTkTrim) || rawTkTrim.length >= 6 || !/^[A-F]+$/i.test(rawTkTrim))
   const parsed = cleanSpokenTicketNumber(looksLikePersonNameNotCode ? '' : rawTkTrim)
   const cleanCustomer = String(customerName || (looksLikePersonNameNotCode ? rawTkTrim : '')).trim()
@@ -1223,8 +1386,8 @@ export async function validateStoreOrderTicket(
   }
 
   // 2) Fallback secuencial en Toast Live API solo cuando no existe aún en Supabase
-  const toastOutcome = parsed.candidates.length > 0
-    ? await queryLiveToastTicket(store.externalId, businessDate, parsed.candidates)
+  const toastOutcome = parsed.candidates.length > 0 || cleanCustomer.length >= 3
+    ? await queryLiveToastTicket(store.externalId, businessDate, parsed.candidates, cleanCustomer || null)
     : { hit: null, networkError: false }
 
   const postToastEntry = store.externalId ? toastDayOrdersRamCache.get(`${store.externalId}|${yyyymmdd}`) : undefined
@@ -1247,12 +1410,12 @@ export async function validateStoreOrderTicket(
 
   const numericAsked = /^\d+$/.test(parsed.ticketNumber) ? Number(parsed.ticketNumber) : null
   const rangeHintEs =
-    mergedRange && mergedRange.minOrder !== null && mergedRange.maxOrder !== null
-      ? ` (los tickets registrados para el ${businessDate} en esa sucursal van del #${mergedRange.minOrder} al #${mergedRange.maxOrder})`
+    numericAsked !== null && mergedRange && mergedRange.minOrder !== null && mergedRange.maxOrder !== null
+      ? ` (los tickets de mostrador/Drive-Thru registrados para el ${businessDate} en esa sucursal van del #${mergedRange.minOrder} al #${mergedRange.maxOrder})`
       : ''
   const rangeHintEn =
-    mergedRange && mergedRange.minOrder !== null && mergedRange.maxOrder !== null
-      ? ` (registered tickets on ${businessDate} for that location range from #${mergedRange.minOrder} to #${mergedRange.maxOrder})`
+    numericAsked !== null && mergedRange && mergedRange.minOrder !== null && mergedRange.maxOrder !== null
+      ? ` (registered counter/Drive-Thru tickets on ${businessDate} for that location range from #${mergedRange.minOrder} to #${mergedRange.maxOrder})`
       : ''
 
   const clearlyOutOfSyncedRange =

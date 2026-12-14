@@ -1,28 +1,36 @@
 /**
  * @module app/api/cron/process-mobile-outbox/route
- * @description Cron worker endpoint para procesar y reintentar de forma idempotente las órdenes móviles pendientes en app_order_outbox.
- * Despacha comandas hacia Toast KDS e integra reintentos automáticos con backoff exponencial.
+ * @description Cron worker endpoint para procesar y reintentar de forma idempotente las órdenes móviles pendientes en app_order_outbox
+ * (despachando comandas hacia Toast KDS con backoff exponencial) y ejecutar el escalamiento determinista por SLA (Tier 2: 10m critical / 20m high-urgent)
+ * de Recados Telefónicos Prioritarios (`phone_callback_requests`) sin agregar crons extra en Vercel.
  * 
  * @businessRules
  * - Procesa transaccionalmente registros en estado 'PENDING' o 'FAILED' que hayan cumplido su tiempo de espera (next_attempt_at <= NOW()).
  * - Cero éxito ficticio: Las órdenes solo se marcan como 'SUCCEEDED' si Toast POS responde con un identificador de orden real (GUID).
  * - Dead Letter Queue: Si una comanda supera el número máximo de reintentos (max_attempts = 3), se transiciona a 'DEAD_LETTER'
  *   para revisión manual por gerencia de sucursal, sin bloquear la cola general.
+ * - Escalamiento SLA de Contestadora IA (`escalateOverduePhoneCallbacks`): escala una sola vez recados reales pendientes vencidos
+ *   hacia el Supervisor Regional y Administradores Operativos vía Campana Global + Web Push (+ SMS en `critical` si activo),
+ *   aislado en su propio `try/catch` para jamás interferir con el despacho de órdenes móviles.
  * - Ventana sin ventas (Dead Hours): Se omite automáticamente entre 4:15 AM y 6:59 AM (`America/Los_Angeles`), salvo override manual `?force=1`.
  * 
  * @dataFlow
- * - Vercel Cron / Operador manual -> GET /api/cron/process-mobile-outbox -> processOutboxOrders() (lib/toast-orders.ts) ->
- *   Toast API (/orders/v2/orders) -> app_order_outbox + app_orders.
+ * - Vercel Cron / Operador manual -> GET /api/cron/process-mobile-outbox -> processOutboxOrders() (lib/toast-orders.ts)
+ *   + escalateOverduePhoneCallbacks() (lib/phone-callback-notifications.ts) ->
+ *   Toast API (/orders/v2/orders) + app_order_outbox / phone_callback_requests / notifications / Web Push.
  * 
  * @notes
  * - Protegido mediante CRON_SECRET en el header de autorización o query string.
  * - 2026-11-19 (Paquete 2A): Frecuencia ajustada a cada 15 min en `vercel.json` y salto automático en ventana muerta `4:15–6:59 AM LA` con soporte `?force=1`.
+ * - 2026-12-14 (P2.1 Contestadora IA): Integrado `escalateOverduePhoneCallbacks()` no bloqueante y `maxDuration = 60`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { processOutboxOrders } from '@/lib/toast-orders'
+import { escalateOverduePhoneCallbacks } from '@/lib/phone-callback-notifications'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 function getLATimeParts(now: Date = new Date()): { hour: number; minute: number } {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -76,10 +84,34 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const limit = Math.min(Math.max(Number(searchParams.get('limit') || 10), 1), 50)
 
     const summary = await processOutboxOrders(limit)
+
+    let phoneCallbackEscalation: {
+      checked: number
+      escalated: number
+      pushSent: number
+      smsSent: number
+      error?: string
+    } = { checked: 0, escalated: 0, pushSent: 0, smsSent: 0 }
+
+    try {
+      phoneCallbackEscalation = await escalateOverduePhoneCallbacks()
+    } catch (escErr: unknown) {
+      const escMsg = escErr instanceof Error ? escErr.message : String(escErr)
+      console.warn('[CRON PROCESS OUTBOX] Non-fatal phone callback SLA escalation warning:', escMsg)
+      phoneCallbackEscalation = {
+        checked: 0,
+        escalated: 0,
+        pushSent: 0,
+        smsSent: 0,
+        error: escMsg.slice(0, 200),
+      }
+    }
+
     return NextResponse.json({
       ok: true,
       timestamp: new Date().toISOString(),
       ...summary,
+      phoneCallbackEscalation,
     })
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Error interno al procesar outbox'

@@ -20,6 +20,7 @@
  *   - 2026-11-19 (Paquete 2A): Polling KDS ajustado de 4s a 8s en horario operativo, ralentizado automáticamente a 60s durante ventana cerrada (`4:15–6:59 AM LA`) y pausado con guarda `document.visibilityState` (+ recarga inmediata al volver visible).
  *   - 2026-12-01 (Protección Anti-Pestañas Duplicadas): `useTabLeaderGuard('delivery_armor:${storeId}')` + `claimCrossTabVoiceSlot` evitan doble aviso de voz KDS y doble timbre de notas telefónicas cuando se abren 2+ pestañas en la misma tableta, bloquean `fetchOrders` por Realtime broadcast en pestañas ocultas y muestran `<DuplicateTabBanner />` con traspaso de control en 1 toque.
  *   - 2026-12-01 (Fullscreen Nativo Confiable): `ensureFullscreen` ejecuta `requestNativeFullscreen` (`lib/tablet-fullscreen.ts`) sincrónicamente antes de `unlockAudio()` y escucha también `click` confiable (`isTrusted`) para ocultar la barra del navegador desde el primer toque.
+ *   - 2026-12-14 (P2.3 Higiene de Polling + Descarte Honesto de Notas Telefónicas): `AbortController` + timeout de `7s` y limpieza al desmontar en el poller de `8s` de órdenes KDS (cero traslape si Toast tarda >8s), y nuevo botón bilingüe `✕ Orden ya salió / Cancelada` (`action: 'dismiss'` con PIN verificado del empacador) junto a `Confirmar` en tarjetas de notas telefónicas.
  */
 
 'use client'
@@ -590,6 +591,8 @@ export default function BlindajeDeliveryEmpaquePage() {
   const [orders, setOrders] = useState<Order[]>([])
   const [phoneNotes, setPhoneNotes] = useState<PhoneNoteUI[]>([])
   const [applyingPhoneNoteId, setApplyingPhoneNoteId] = useState<string | null>(null)
+  const [phoneNoteBusyAction, setPhoneNoteBusyAction] = useState<'apply' | 'dismiss' | null>(null)
+  const ordersFetchAbortRef = useRef<AbortController | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [bags, setBags] = useState<Record<string, number>>({})
@@ -1507,12 +1510,19 @@ export default function BlindajeDeliveryEmpaquePage() {
 
   const fetchOrders = useCallback(async () => {
     if (!storeReady) return []
+    if (ordersFetchAbortRef.current) {
+      ordersFetchAbortRef.current.abort()
+    }
+    const ctrl = new AbortController()
+    ordersFetchAbortRef.current = ctrl
+    const timeoutId = window.setTimeout(() => ctrl.abort(), 7_000)
     const mySeq = ++fetchSeqRef.current
     setLoading(true)
     try {
       const response = await fetch(`/api/delivery-armor/orders?storeId=${storeId}`, {
         cache: 'no-store',
-        headers: getTabletAuthHeaders()
+        headers: getTabletAuthHeaders(),
+        signal: ctrl.signal
       })
       const data = await response.json()
       if (!response.ok || !data.ok) throw new Error(data.error || t('blindaje_delivery.error_fetch_orders'))
@@ -1733,12 +1743,19 @@ export default function BlindajeDeliveryEmpaquePage() {
       })
       return next
     } catch (caught: any) {
+      if (caught?.name === 'AbortError') {
+        return []
+      }
       // Nunca mostrar alertas rojas de rate-limit (429 / HTML de OpenResty) en la tableta durante el monitoreo de fondo;
-      // las órdenes activas se conservan en pantalla y el siguiente ciclo de 4s sincroniza silenciosamente.
+      // las órdenes activas se conservan en pantalla y el siguiente ciclo de 8s sincroniza silenciosamente.
       console.warn('[BlindajeDelivery] Aviso transitorio en sincronización de fondo:', caught?.message || caught)
       return []
     } finally {
-      setLoading(false)
+      window.clearTimeout(timeoutId)
+      if (ordersFetchAbortRef.current === ctrl) {
+        ordersFetchAbortRef.current = null
+        setLoading(false)
+      }
     }
   }, [storeReady, storeId, packer, getTabletAuthHeaders, persistAnnouncedGuid, persistStickyAudits, enqueueOrderAnnouncement, handleSessionReplacedError, playPhoneNoteAlertChime, t])
 
@@ -1775,6 +1792,10 @@ export default function BlindajeDeliveryEmpaquePage() {
     return () => {
       cancelled = true
       if (timeoutId !== null) window.clearTimeout(timeoutId)
+      if (ordersFetchAbortRef.current) {
+        ordersFetchAbortRef.current.abort()
+        ordersFetchAbortRef.current = null
+      }
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [storeReady, fetchOrders])
@@ -2042,20 +2063,22 @@ export default function BlindajeDeliveryEmpaquePage() {
     [selectedOrderPhoneNotes]
   )
 
-  const handleApplyPhoneNote = useCallback(
-    async (note: PhoneNoteUI, matchedOrderObj?: Order | null) => {
+  const handlePhoneNoteAction = useCallback(
+    async (note: PhoneNoteUI, action: 'apply' | 'dismiss', matchedOrderObj?: Order | null) => {
       if (!packer) return
       recordCashierActivity()
       setApplyingPhoneNoteId(note.id)
+      setPhoneNoteBusyAction(action)
       setError(null)
       try {
         const res = await fetch('/api/delivery-armor/phone-notes', {
           method: 'PATCH',
           headers: getTabletAuthHeaders({ 'Content-Type': 'application/json' }),
+          signal: AbortSignal.timeout(8_000),
           body: JSON.stringify({
             noteId: note.id,
             storeId,
-            action: 'apply',
+            action,
             pin: packer.pin,
             actorName: packer.name,
             matchedOrderGuid: matchedOrderObj?.guid || note.toastOrderGuid || null,
@@ -2064,17 +2087,36 @@ export default function BlindajeDeliveryEmpaquePage() {
         })
         const data = await res.json().catch(() => null)
         if (!res.ok || !data?.ok) {
-          throw new Error(data?.error || 'Error al confirmar la nota telefónica.')
+          throw new Error(data?.error || t('blindaje_delivery.phone_note_action_error'))
         }
         setPhoneNotes(prev => prev.map(item => (item.id === note.id ? (data.note as PhoneNoteUI) : item)))
-        setSuccess(t('blindaje_delivery.phone_note_applied_toast'))
+        setSuccess(
+          action === 'dismiss'
+            ? t('blindaje_delivery.phone_note_closed_toast')
+            : t('blindaje_delivery.phone_note_applied_toast')
+        )
       } catch (e: any) {
-        setError(e?.message || 'Error al confirmar la nota telefónica.')
+        setError(e?.message || t('blindaje_delivery.phone_note_action_error'))
       } finally {
         setApplyingPhoneNoteId(null)
+        setPhoneNoteBusyAction(null)
       }
     },
     [packer, storeId, recordCashierActivity, getTabletAuthHeaders, t]
+  )
+
+  const handleApplyPhoneNote = useCallback(
+    async (note: PhoneNoteUI, matchedOrderObj?: Order | null) => {
+      await handlePhoneNoteAction(note, 'apply', matchedOrderObj)
+    },
+    [handlePhoneNoteAction]
+  )
+
+  const handleDismissPhoneNote = useCallback(
+    async (note: PhoneNoteUI, matchedOrderObj?: Order | null) => {
+      await handlePhoneNoteAction(note, 'dismiss', matchedOrderObj)
+    },
+    [handlePhoneNoteAction]
   )
 
   // Si la cajera abre la vista de "Pasadas" para consultar alguna orden, cerrarla automáticamente a los 45 segundos
@@ -3042,7 +3084,7 @@ export default function BlindajeDeliveryEmpaquePage() {
                         </div>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {matchedOrder ? (
                         <button
                           type="button"
@@ -3050,7 +3092,7 @@ export default function BlindajeDeliveryEmpaquePage() {
                             recordCashierActivity()
                             setSelected(matchedOrder.guid)
                           }}
-                          className="px-5 py-3.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white text-base sm:text-lg font-black shadow-md"
+                          className="px-5 py-3.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white text-base sm:text-lg font-black shadow-md touch-manipulation"
                         >
                           {t('blindaje_delivery.phone_note_open_order_btn')} →
                         </button>
@@ -3059,13 +3101,23 @@ export default function BlindajeDeliveryEmpaquePage() {
                           type="button"
                           disabled={applyingPhoneNoteId === note.id}
                           onClick={() => void handleApplyPhoneNote(note, null)}
-                          className="px-5 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-base sm:text-lg font-black disabled:opacity-40 shadow-md"
+                          className="px-5 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-base sm:text-lg font-black disabled:opacity-40 shadow-md touch-manipulation"
                         >
-                          {applyingPhoneNoteId === note.id
+                          {applyingPhoneNoteId === note.id && phoneNoteBusyAction === 'apply'
                             ? t('blindaje_delivery.phone_note_applying_btn')
                             : `✓ ${t('blindaje_delivery.phone_note_apply_btn')}`}
                         </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={applyingPhoneNoteId === note.id}
+                        onClick={() => void handleDismissPhoneNote(note, matchedOrder)}
+                        className="px-4 py-3.5 rounded-2xl bg-white hover:bg-red-50 text-red-700 border-2 border-red-300 text-sm sm:text-base font-black disabled:opacity-40 shadow-xs touch-manipulation"
+                      >
+                        {applyingPhoneNoteId === note.id && phoneNoteBusyAction === 'dismiss'
+                          ? t('blindaje_delivery.phone_note_dismissing_btn')
+                          : `✕ ${t('blindaje_delivery.phone_note_order_left_or_cancelled_btn')}`}
+                      </button>
                     </div>
                   </div>
                 )
@@ -3423,16 +3475,28 @@ export default function BlindajeDeliveryEmpaquePage() {
                                 </ul>
                               </div>
                             )}
-                            <button
-                              type="button"
-                              disabled={applyingPhoneNoteId === note.id}
-                              onClick={() => void handleApplyPhoneNote(note, order)}
-                              className="w-full h-16 sm:h-20 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xl sm:text-2xl font-black disabled:opacity-40 shadow-md transition-transform touch-manipulation"
-                            >
-                              {applyingPhoneNoteId === note.id
-                                ? t('blindaje_delivery.phone_note_applying_btn')
-                                : `✓ ${t('blindaje_delivery.phone_note_apply_btn')} (${packer.name.split(' ')[0]})`}
-                            </button>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <button
+                                type="button"
+                                disabled={applyingPhoneNoteId === note.id}
+                                onClick={() => void handleApplyPhoneNote(note, order)}
+                                className="sm:col-span-2 w-full h-16 sm:h-20 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-lg sm:text-2xl font-black disabled:opacity-40 shadow-md transition-transform touch-manipulation"
+                              >
+                                {applyingPhoneNoteId === note.id && phoneNoteBusyAction === 'apply'
+                                  ? t('blindaje_delivery.phone_note_applying_btn')
+                                  : `✓ ${t('blindaje_delivery.phone_note_apply_btn')} (${packer.name.split(' ')[0]})`}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={applyingPhoneNoteId === note.id}
+                                onClick={() => void handleDismissPhoneNote(note, order)}
+                                className="sm:col-span-1 w-full h-16 sm:h-20 px-3 rounded-2xl bg-white hover:bg-red-50 active:scale-[0.98] text-red-700 border-2 border-red-300 text-base sm:text-lg font-black disabled:opacity-40 shadow-xs transition-transform touch-manipulation"
+                              >
+                                {applyingPhoneNoteId === note.id && phoneNoteBusyAction === 'dismiss'
+                                  ? t('blindaje_delivery.phone_note_dismissing_btn')
+                                  : `✕ ${t('blindaje_delivery.phone_note_order_left_or_cancelled_btn')}`}
+                              </button>
+                            </div>
                           </div>
                         )
                       })}

@@ -52,7 +52,7 @@
 
 import { createHash } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase'
-import { sanitizeCustomerStoreReferencesInText } from '@/lib/customer-store-names'
+import { formatCustomerStoreName, sanitizeCustomerStoreReferencesInText } from '@/lib/customer-store-names'
 import { evaluateLearningAutopilotDecision, shouldRejectCandidateLearningFinding } from '@/lib/kore-shared-speech'
 import {
   generateGeminiLearningJson,
@@ -242,6 +242,8 @@ export function inferAppliesToChannels(
         proposedRuleEn?: string | null
         ownerInstruction?: string | null
         customerQuote?: string | null
+        koreQuote?: string | null
+        doubtForOwner?: string | null
         dedupeKey?: string | null
         category?: string | null
         itemKind?: string | null
@@ -261,7 +263,8 @@ export function inferAppliesToChannels(
   }
   if (
     dedupe === 'doubt:general_manager_request_without_order_issue' ||
-    dedupe === 'phone_friction:manager_request_without_wrong_order_ticket_gate'
+    dedupe === 'phone_friction:manager_request_without_wrong_order_ticket_gate' ||
+    dedupe.startsWith('doubt:llm_phone:')
   ) {
     return 'phone_only'
   }
@@ -271,7 +274,9 @@ export function inferAppliesToChannels(
     meta.ownerInstruction,
     meta.proposedRuleEs,
     meta.proposedRuleEn,
-    meta.customerQuote
+    meta.customerQuote,
+    meta.koreQuote,
+    meta.doubtForOwner
   ]
     .filter(Boolean)
     .join(' ')
@@ -292,7 +297,7 @@ export function inferAppliesToChannels(
     /\b(?:confirm\s+order|add\s+item|modify\s+item|remove\s+item|set\s+fulfillment|register_driver_pickup|end_session)\b/.test(
       norm
     ) ||
-    /\b(?:pantalla\s+del\s+altavoz|carrito\s+del\s+altavoz|speaker\s+screen|push\s+to\s+talk|start\s+sensitivity\s+low|noise\s+gate|blindaje\s+delivery)\b/.test(
+    /\b(?:pantalla\s+del\s+altavoz|carrito\s+del\s+altavoz|speaker\s+screen|push\s+to\s+talk|start\s+sensitivity\s+low|noise\s+gate)\b/.test(
       norm
     ) ||
     /\b(?:pregunta(?:r)?\s+(?:siempre\s+)?corto\s+.{0,16}(?:regular\s+o\s+super|que\s+carne)|ask\s+(?:briefly|shortly)\s+.{0,16}regular\s+or\s+super)\b/.test(
@@ -314,10 +319,10 @@ export function inferAppliesToChannels(
       norm
     ) ||
     /\bdo\s+not\s+take\s+(?:orders\s+over\s+the\s+phone|phone\s+orders)\b/.test(norm) ||
-    /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|alerta\s+al\s+gerente|devolver\s+la\s+llamada|devuelva\s+la\s+llamada|devolucion\s+de\s+llamada|regresar\s+la\s+llamada|callback\s+request|callback\s+del\s+gerente|flujo\s+de\s+callback|pedir\s+un\s+callback|solicita\s+un\s+callback|solicitud\s+de\s+recado|sin\s+preguntar\s+el\s+motivo)\b/.test(
+    /\b(?:recados?|alerta\s+prioritaria(?:\s+al\s+gerente)?|priority\s+alert|alerta\s+al\s+gerente|gerente\s+en\s+turno|manager\s+on\s+duty|devolver\s+la\s+llamada|devuelva\s+la\s+llamada|devolucion\s+de\s+llamada|regresar\s+la\s+llamada|callback\s+request|callback\s+del\s+gerente|flujo\s+de\s+callback|pedir\s+un\s+callback|solicita\s+un\s+callback|solicitud\s+de\s+recado|sin\s+preguntar\s+el\s+motivo|catering_lead)\b/.test(
       norm
     ) ||
-    /\b(?:create_manager_callback|send_delivery_armor_order_note|validate_order_ticket|request_toast_pickup_time_change|coordinate_wrong_store_order|notas?\s+de\s+entrega|notas?\s+de\s+empaque|numero\s+de\s+ticket|soporte\s+de\s+la\s+aplicacion|numero\s+marcado|linea\s+telefonica|llamada\s+telefonica|transferencia\s+telefonica)\b/.test(
+    /\b(?:create_manager_callback|send_delivery_armor_order_note|validate_order_ticket|request_toast_pickup_time_change|coordinate_wrong_store_order|send_fiesta_platter_prep_alert|end_call|blindaje\s+delivery|delivery\s+armor|tableta\s+de\s+empaque|notas?\s+de\s+entrega|notas?\s+de\s+empaque|numero\s+de\s+ticket|sin\s+ticket|soporte\s+de\s+la\s+aplicacion|numero\s+marcado|linea\s+telefonica|linea\s+transcrita|llamada\s+transcrita|asistente\s+virtual|contestadora|llamada\s+telefonica|transferencia\s+telefonica|tecla\s+9|press\s+9|press\s+nine)\b/.test(
       norm
     ) ||
     /\b(?:desvio\s+condicional|spectrum\s+landline|att\s+wireless|at\s+t\s+wireless|forwardedfrom|ring\s+timeout|numero\s+twilio|taco\s*s?\s+galley)\b/.test(
@@ -792,14 +797,14 @@ export async function buildBilingualPhoneRuleAndFastReply(params: {
   }
 }
 
-interface TurnPair {
+export interface TurnPair {
   userText: string
   assistantText: string
   toolText: string | null
   latencyMs: number | null
 }
 
-function extractTurnPairs(transcript: unknown): TurnPair[] {
+export function extractTurnPairs(transcript: unknown): TurnPair[] {
   if (!Array.isArray(transcript)) return []
   const pairs: TurnPair[] = []
   for (let i = 0; i < transcript.length; i++) {
@@ -807,27 +812,36 @@ function extractTurnPairs(transcript: unknown): TurnPair[] {
     if (!cur || cur.role !== 'user') continue
     const userText = String(cur.text || '').trim()
     if (!userText) continue
-    let toolText: string | null = null
-    let assistantTurn: any = null
+    const toolParts: string[] = []
+    const assistantParts: string[] = []
+    let firstAssistantTurn: any = null
     for (let j = i + 1; j < transcript.length; j++) {
       const nxt = transcript[j] as any
       if (!nxt) continue
       if (nxt.role === 'user') break
-      if (nxt.role === 'tool' && !toolText) toolText = String(nxt.text || '')
-      if (nxt.role === 'assistant') {
-        assistantTurn = nxt
-        break
+      if (nxt.role === 'tool') {
+        const rawTool = String(nxt.text || '').trim()
+        const toolName = nxt.toolName ? String(nxt.toolName).trim() : ''
+        if (rawTool || toolName) {
+          toolParts.push(toolName ? `[${toolName}] ${rawTool}` : rawTool)
+        }
+      } else if (nxt.role === 'assistant') {
+        if (!firstAssistantTurn) firstAssistantTurn = nxt
+        const aTxt = String(nxt.text || '').trim()
+        if (aTxt) assistantParts.push(aTxt)
       }
     }
-    if (!assistantTurn) continue
+    if (!firstAssistantTurn && toolParts.length === 0) continue
+    const assistantText = assistantParts.join(' ').replace(/\s+/g, ' ').trim()
+    if (!assistantText) continue
     const uTs = cur.timestamp ? Date.parse(String(cur.timestamp)) : NaN
-    const aTs = assistantTurn.timestamp ? Date.parse(String(assistantTurn.timestamp)) : NaN
+    const aTs = firstAssistantTurn?.timestamp ? Date.parse(String(firstAssistantTurn.timestamp)) : NaN
     const rawDelta = Number.isFinite(uTs) && Number.isFinite(aTs) ? aTs - uTs : NaN
     const latencyMs = Number.isFinite(rawDelta) && rawDelta >= 0 && rawDelta <= 60_000 ? Math.round(rawDelta) : null
     pairs.push({
       userText,
-      assistantText: String(assistantTurn.text || '').trim(),
-      toolText,
+      assistantText,
+      toolText: toolParts.length > 0 ? toolParts.join(' | ') : null,
       latencyMs
     })
   }
@@ -1493,6 +1507,75 @@ export function extractForensicCallFindings(
   return { findings, enrichmentPriority, correctionFallback }
 }
 
+interface LearningStoreAuditMeta {
+  id: number
+  name: string
+  customerDisplayEs: string
+  address: string
+  hasDriveThru: boolean
+  weeklyHoursSummary: string
+}
+
+let learningStoresMetaCache: { expiresAt: number; byId: Map<number, LearningStoreAuditMeta> } | null = null
+
+async function getLearningStoresMetaMap(): Promise<Map<number, LearningStoreAuditMeta>> {
+  if (learningStoresMetaCache && Date.now() < learningStoresMetaCache.expiresAt) {
+    return learningStoresMetaCache.byId
+  }
+  const byId = new Map<number, LearningStoreAuditMeta>()
+  try {
+    const { data } = await supabaseAdmin
+      .from('stores')
+      .select('id, name, address, has_drive_thru, weekly_hours')
+      .eq('is_active', true)
+      .limit(25)
+    const dayLabels = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
+    for (const row of data || []) {
+      const id = Number(row.id)
+      if (!Number.isInteger(id) || id <= 0) continue
+      const wh = Array.isArray(row.weekly_hours) ? row.weekly_hours : []
+      const sortedWh = [...wh].sort((a: any, b: any) => Number(a?.day ?? 0) - Number(b?.day ?? 0))
+      const whSummary = sortedWh
+        .map((d: any) => `${dayLabels[Number(d?.day) % 7] || d?.day}: ${d?.open || '?'}-${d?.close || '?'}`)
+        .join(', ')
+      byId.set(id, {
+        id,
+        name: String(row.name || `Sucursal #${id}`),
+        customerDisplayEs: formatCustomerStoreName({ id, name: row.name }, 'es'),
+        address: String(row.address || ''),
+        hasDriveThru: Boolean(row.has_drive_thru),
+        weeklyHoursSummary: whSummary || 'No disponible'
+      })
+    }
+    learningStoresMetaCache = { expiresAt: Date.now() + 5 * 60_000, byId }
+  } catch {
+    // No bloquear aprendizaje si falla lectura auxiliar de stores
+  }
+  return byId
+}
+
+function formatCallStartedAtPacific(startedAt: unknown): string {
+  if (!startedAt) return 'Desconocida'
+  const dt = new Date(String(startedAt))
+  if (Number.isNaN(dt.getTime())) return String(startedAt)
+  try {
+    return (
+      new Intl.DateTimeFormat('es-MX', {
+        timeZone: 'America/Los_Angeles',
+        weekday: 'long',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      }).format(dt) + ' PT (America/Los_Angeles)'
+    )
+  } catch {
+    return dt.toISOString()
+  }
+}
+
 async function extractLlmPhoneCallDoubts(
   call: any,
   sourceType: PhoneLearningSourceType,
@@ -1501,23 +1584,31 @@ async function extractLlmPhoneCallDoubts(
   const pairs = extractTurnPairs(call.transcript)
   if (pairs.length === 0) return []
   try {
+    const storesMap = await getLearningStoresMetaMap()
+    const storeMeta = storesMap.get(Number(call.store_id))
+    const callStartedPt = formatCallStartedAtPacific(call.started_at)
+    const storeTruthHeader = storeMeta
+      ? `CONTEXTO REAL VERIFICADO DE ESTA SUCURSAL Y LLAMADA (VERDAD OFICIAL — JAMÁS MARCAR ESTOS DATOS COMO ALUCINACIÓN): Sucursal #${storeMeta.id} ${storeMeta.customerDisplayEs} | Dirección oficial: ${storeMeta.address} | Drive-Thru: ${storeMeta.hasDriveThru ? 'SÍ' : 'NO'}${storeMeta.id === 6 ? ' (en #6 Los Ángeles Central y Washington el comedor cierra 1 hora antes que el Drive-Thru)' : ''} | Horario semanal oficial (weekly_hours): ${storeMeta.weeklyHoursSummary} | Fecha/hora real de inicio de la llamada en California: ${callStartedPt}.`
+      : `FECHA/HORA REAL DE INICIO DE LA LLAMADA EN CALIFORNIA: ${callStartedPt}.`
+
     const transcriptCompact = pairs
       .slice(0, 22)
       .map((p) => {
-        const toolLine = p.toolText ? `\nHERRAMIENTA: ${String(p.toolText).slice(0, 180)}` : ''
-        return `CLIENTE: ${p.userText.slice(0, 180)}${toolLine}\nKORE: ${p.assistantText.slice(0, 240)}`
+        const toolLine = p.toolText ? `\nHERRAMIENTA EJECUTADA: ${String(p.toolText).slice(0, 320)}` : ''
+        return `CLIENTE: ${p.userText.slice(0, 180)}${toolLine}\nKORE: ${p.assistantText.slice(0, 260)}`
       })
       .join('\n---\n')
 
     const coveredSnippet = alreadyCoveredTriggers.slice(0, 35).join(' | ') || 'ninguno'
     const prompt = [
       'Audita esta llamada telefónica real o simulación Kore 3.8 Live de Tacos Gavilan en California (cada llamada ya entra en la línea directa de una sucursal específica).',
-      'POLÍTICAS INQUEBRANTABLES DE TACOS GAVILAN (NUNCA REPORTES ESTO COMO ERROR NI PROPONGAS LO CONTRARIO):',
+      storeTruthHeader,
+      'POLÍTICAS Y COMPORTAMIENTOS OFICIALES CUMPLIDOS DE TACOS GAVILAN (NUNCA REPORTES ESTO COMO ERROR NI ALUCINACIÓN):',
       '  1) CERO PEDIDOS POR TELÉFONO: Kore NUNCA toma pedidos por voz/teléfono. Redirigir a tacosgavilan.com, mostrador o Drive-Thru para ordenar (o Fiesta Platters) es OBLIGATORIO, JAMÁS un error. (Solo es error mandar a la web cuando el cliente únicamente preguntó qué hay en el menú/precios.)',
-      '  2) CERO TRANSFERENCIAS EN VIVO: La línea Twilio NO transfiere llamadas a sucursales, gerentes ni empleados. Ofrecer create_manager_callback pidiendo nombre + confirmación de últimos 4 dígitos del Caller ID (o teléfono de 10 dígitos) es el flujo OFICIAL y OBLIGATORIO (no existe "encargado de catering").',
-      '  3) PROHIBIDO COLGAR EN "OKAY" / "GRACIAS" / "THANK YOU" / "OKAY, GRACIAS" / "SOLAMENTE": Preguntar "¿Te puedo ayudar con algo más?" tras un agradecimiento o acuse breve es OBLIGATORIO; JAMÁS propongas cerrar la llamada automáticamente con esas palabras.',
-      '  4) HERRAMIENTAS EN VIVO EXISTENTES: Kore ya tiene herramientas activas para validar tickets (validate_order_ticket), condimentos/modificaciones sin costo en apps (send_delivery_armor_order_note), cambiar hora de recolección Toast (request_toast_pickup_time_change), sucursal equivocada dual (coordinate_wrong_store_order), Fiesta Platters a cocina (send_fiesta_platter_prep_alert) y calendario real de festivos. JAMÁS propongas negarle estas herramientas ni pedir "crear bases de datos" ya existentes.',
-      '  5) RECLAMOS DE ORDEN INCOMPLETA/EQUIVOCADA: Pedir los 4 datos (qué faltó + ticket, fecha, nombre, teléfono/Caller ID) con advertencia de SIN TICKET es OBLIGATORIO.',
+      '  2) CERO TRANSFERENCIAS EN VIVO Y "ALERTA PRIORITARIA AL GERENTE EN TURNO": La línea Twilio NO transfiere llamadas. Decir "alerta prioritaria al gerente en turno" / "priority alert to the manager on duty" es el nombre hablado OFICIAL de la herramienta create_manager_callback (y también ofrecemos Recado VIP de Catering con reason_category="catering_lead"). Si HERRAMIENTA EJECUTADA muestra create_manager_callback con success:true, JAMÁS digas que Kore alucinó la alerta.',
+      '  3) CIERRE VÁLIDO TRAS "¿ALGO MÁS?" -> "NO, GRACIAS / NO, THAT WAS IT": Está prohibido colgar en un simple "Okay" o "Gracias" aislado sin preguntar "¿Te puedo ayudar con algo más?", PERO cuando Kore ya preguntó "¿Algo más? / Anything else?" y el cliente responde "No, gracias", "No, thank you", "No, that was it", "Eso es todo" o "Bye", despedirse y ejecutar end_call ES 100% OFICIAL Y CORRECTO (JAMÁS lo reportes como cierre prematuro).',
+      '  4) DELIVERY ARMOR Y HERRAMIENTAS EN VIVO: Kore tiene herramientas activas reales para validar tickets (validate_order_ticket, incluyendo códigos hex de 8 caracteres de DoorDash), enviar notas de condimentos gratis o quitar ingredientes sin costo a la tableta de empaque/cocina (send_delivery_armor_order_note, donde order_code ES OPCIONAL y empata oficialmente por customer_name), cambiar hora de recolección Toast (request_toast_pickup_time_change), sucursal equivocada dual (coordinate_wrong_store_order) y Fiesta Platters a tableta PREPARADOR (send_fiesta_platter_prep_alert). JAMÁS acuses a Kore de alucinar estas funciones cuando HERRAMIENTA EJECUTADA aparece arriba.',
+      '  5) RECLAMOS DE ORDEN INCOMPLETA/EQUIVOCADA: Pedir los 4 datos (qué faltó + ticket, fecha, nombre, teléfono/Caller ID) con advertencia de SIN TICKET es OBLIGATORIO (salvo emergencias críticas de seguridad o salud en tienda, que se envían de inmediato).',
       '  6) CERO META-NOTAS DE INGENIERÍA NI RUIDO 1-OFF: PROHIBIDO redactar reglas tipo "Configurar el sistema/modelo/STT...", "Kore debe tener una base de datos...", "Verificar y estandarizar...", "Definir criterio oficial..." ni reportar palabras sueltas de ruido (ej. "Paprika"). Toda proposedRuleEs debe ser una instrucción directa hablada para Kore.',
       'Si Kore cumplió correctamente las políticas y dio datos reales sin que el cliente reportara un error real, DEVUELVE {"items":[]} obligatoriamente.',
       'Solo reporta MÁXIMO 1 hallazgo genuino NO cubierto:',
@@ -1615,6 +1706,8 @@ async function upsertPhoneLearningFinding(
         proposedRuleEs: f.proposedRuleEs,
         proposedRuleEn: f.proposedRuleEn,
         customerQuote: f.customerQuote,
+        koreQuote: f.koreQuote,
+        doubtForOwner: f.doubtForOwner,
         dedupeKey: f.dedupeKey,
         category: f.category,
         itemKind: f.itemKind
@@ -1765,7 +1858,11 @@ async function upsertPhoneLearningFinding(
 
   if (error || !inserted) return 'skipped'
 
-  if (inserted.item_kind !== 'audio_prewarm' && inserted.item_kind !== 'latency_insight') {
+  if (
+    inserted.item_kind !== 'audio_prewarm' &&
+    inserted.item_kind !== 'latency_insight' &&
+    (inserted.applies_to_channels === 'both' || inserted.applies_to_channels === 'drive_thru_only')
+  ) {
     await syncPhoneLearningItemToDriveThru(inserted)
   }
 

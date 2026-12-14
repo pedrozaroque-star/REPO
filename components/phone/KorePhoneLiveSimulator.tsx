@@ -2,24 +2,25 @@
 
 /**
  * @module components/phone/KorePhoneLiveSimulator
- * @description Simulador Telefónico en Vivo (`gemini-3.8-live`) para `/admin/llamadas` de Tacos Gavilan.
+ * @description Simulador Telefónico en Vivo (`gemini-4-live`) para `/admin/llamadas` de Tacos Gavilan.
  * Replica 1 a 1 la arquitectura de voz bidireccional nativa (`AudioWorklet` 16 kHz -> WebSocket `BidiGenerateContentConstrained` ->
  * `KorePlaybackQueue` 24 kHz + *barge-in* instantáneo `< 50 ms`) del módulo HME Drive-Thru (`KoreDriveThruSimulator.tsx`),
  * conectada al cerebro y herramientas oficiales de Recepcionista Telefónica de las 15 sucursales.
  *
  * @businessRules
  * - Soporta tanto conversación por micrófono manos libres (`VAD 650 ms` o `Push-to-Talk`) como envío por chat escrito y
- *   los 35 escenarios rápidos de 1 clic (`sendScenarioOrText`), respondiendo siempre con la voz viva de `Kore 3.8 Live`.
+ *   los 35 escenarios rápidos de 1 clic (`sendScenarioOrText`), respondiendo siempre con la voz viva de `Kore 4 Live`.
  * - Cualquier recado creado durante la simulación se guarda con `source = 'simulator'` (aislado de las pantallas de tienda).
- * - 100% bilingüe (`es` / `en`) vía `useLanguage()` (`lib/i18n.tsx`).
+ * - 100% bilingüe (`es` / `en`) vía `useLanguage()` (`lib/i18n.tsx`) y cabecera nativa clara SM TEG (`dark:*` solo en modo oscuro).
  *
  * @dataFlow
- * - Inicio -> `POST /api/phone/live-session` -> Token efímero bloqueado + saludo pre-calentado -> WebSocket `gemini-3.8-live`.
+ * - Inicio -> `POST /api/phone/live-session` -> Token efímero bloqueado + saludo pre-calentado -> WebSocket `gemini-4-live`.
  * - `toolCall` -> `POST /api/phone/live-tool` -> `toolResponse` + refresco inmediato de KPIs/Bitácora.
  * - Fin / Cuelgue -> `POST /api/phone/live-end` -> persistencia completa en `public.phone_calls`.
  *
  * @notes
- * - Espera `playbackQueue.remainingMs` al recibir `end_call` para jamás cortar la frase final de despedida de Kore.
+ * - Ventana de asentamiento `260 ms` (`180 ms` de quietud tras último frame de audio/transcripción, máx `320 ms`) en `end_call`:
+ *   si la oración de despedida ya está completa, omite `toolResponse` y drena `playbackQueue.remainingMs` para cero palabras duplicadas.
  */
 
 import React, {
@@ -91,6 +92,32 @@ interface LiveTranscriptBubble {
 const WS_BACKPRESSURE_BYTES = 512 * 1024
 const SETUP_TIMEOUT_MS = 10000
 
+function isSimulatorCompleteFarewellSentence(rawText: string): boolean {
+  const clean = String(rawText || '')
+    .replace(/<[^>]{1,60}>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!clean || clean.includes('?')) return false
+  const words = clean.split(/\s+/).filter(Boolean)
+  if (words.length < 4) return false
+  if (!/[.!¡]$/.test(clean)) return false
+  const norm = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+  if (
+    /\b(?:a\s+tacos|en\s+tacos|de\s+tacos|una\s+excelente|un\s+excelente|un\s+buen|have\s+a\s+great|have\s+a\s+wonderful|calling\s+tacos|for\s+calling|gracias\s+por|que\s+tengas|espero\s+que)$/.test(
+      norm
+    )
+  ) {
+    return false
+  }
+  return /\b(?:tacos\s+gavilan|excelente\s+(?:dia|tarde|noche)|buen(?:a|as)?\s+(?:dia|tarde|tardes|noche|noches)|wonderful\s+(?:day|evening|night)|great\s+(?:day|evening|night|rest\s+of\s+your\s+day)|good\s+(?:day|evening|night|rest\s+of\s+your\s+day)|hasta\s+luego|adios|cuidate|take\s+care|goodbye|bye)\b/.test(
+    norm
+  )
+}
+
 export const KorePhoneLiveSimulator = forwardRef<
   KorePhoneLiveSimulatorHandle,
   KorePhoneLiveSimulatorProps
@@ -155,6 +182,8 @@ export const KorePhoneLiveSimulator = forwardRef<
   const lastSpeechEndAtRef = useRef<number | null>(null)
   const awaitingFirstModelAudioRef = useRef(false)
   const pendingAutoHangupRef = useRef(false)
+  const lastAssistantOutputAtRef = useRef<number>(0)
+  const settledEarlyCloseRef = useRef(false)
   const toolQueueRef = useRef<Promise<void>>(Promise.resolve())
   const bubblesRef = useRef<LiveTranscriptBubble[]>([])
   const toolsLogRef = useRef<Array<{ role: 'tool'; text: string; timestamp: string; toolName: string }>>([])
@@ -271,6 +300,8 @@ export const KorePhoneLiveSimulator = forwardRef<
     }
     activeThirdLangRef.current = null
     currentUserTurnTextRef.current = ''
+    lastAssistantOutputAtRef.current = 0
+    settledEarlyCloseRef.current = false
 
     const ws = wsRef.current
     wsRef.current = null
@@ -541,6 +572,8 @@ export const KorePhoneLiveSimulator = forwardRef<
       bubblesRef.current = []
       setBubbles([])
       pendingAutoHangupRef.current = false
+      lastAssistantOutputAtRef.current = 0
+      settledEarlyCloseRef.current = false
       activeThirdLangRef.current = null
       currentUserTurnTextRef.current = ''
       queuedInitialTextRef.current = initialTextToQueue?.trim() || null
@@ -587,6 +620,7 @@ export const KorePhoneLiveSimulator = forwardRef<
         const sessionResPromise = fetch('/api/phone/live-session', {
           method: 'POST',
           headers: getAuthHeadersRef.current(),
+          signal: AbortSignal.timeout(15000),
           body: JSON.stringify({ storeId, lang })
         })
 
@@ -782,6 +816,7 @@ export const KorePhoneLiveSimulator = forwardRef<
             if (sc.interrupted === true) {
               playbackRef.current?.clear()
               pendingAutoHangupRef.current = false
+              settledEarlyCloseRef.current = false
               if (autoHangupTimerRef.current !== null) {
                 window.clearTimeout(autoHangupTimerRef.current)
                 autoHangupTimerRef.current = null
@@ -835,6 +870,7 @@ export const KorePhoneLiveSimulator = forwardRef<
                   }
                   const rate = parsePcmRate(mime, 24000)
                   const samples = decodePcm16ToFloat32(base64ToBytes(b64))
+                  lastAssistantOutputAtRef.current = performance.now()
                   playbackRef.current?.enqueue(samples, rate)
                 }
               }
@@ -842,6 +878,7 @@ export const KorePhoneLiveSimulator = forwardRef<
 
             if (sc.outputTranscription?.text) {
               currentUserTurnTextRef.current = ''
+              lastAssistantOutputAtRef.current = performance.now()
               closeOpenBubbles('user')
               appendOrExtendBubble('assistant', String(sc.outputTranscription.text), turnLatencyMs)
             }
@@ -875,6 +912,15 @@ export const KorePhoneLiveSimulator = forwardRef<
 
           const fCalls = msg?.toolCall?.functionCalls
           if (Array.isArray(fCalls) && fCalls.length > 0) {
+            const isSingleEndCall = fCalls.length === 1 && String(fCalls[0]?.name || '') === 'end_call'
+            const hadAssistantOutputAtToolArrival =
+              performance.now() - lastAssistantOutputAtRef.current < 240 ||
+              (() => {
+                const lIdx = bubblesRef.current.map((b) => b.role).lastIndexOf('user')
+                return bubblesRef.current
+                  .slice(lIdx + 1)
+                  .some((b) => b.role === 'assistant' && b.text.trim().length > 0)
+              })()
             closeOpenBubbles('user')
             toolQueueRef.current = toolQueueRef.current.then(async () => {
               if (myGen !== sessionGenRef.current) return
@@ -906,6 +952,7 @@ export const KorePhoneLiveSimulator = forwardRef<
                   const res = await fetch('/api/phone/live-tool', {
                     method: 'POST',
                     headers: getAuthHeadersRef.current(),
+                    signal: AbortSignal.timeout(15000),
                     body: JSON.stringify({
                       callSid: callSidRef.current,
                       storeId: activeStoreIdRef.current,
@@ -948,6 +995,58 @@ export const KorePhoneLiveSimulator = forwardRef<
                 })
               }
 
+              // P1.2 Settle Window en end_call: esperar 260 ms (180 ms de quietud tras último frame, máx 320 ms)
+              // para permitir que sc.outputTranscription alcance el audio ya encolado y evitar despedidas duplicadas.
+              if (isSingleEndCall && pendingAutoHangupRef.current && hadAssistantOutputAtToolArrival) {
+                const settleStart = performance.now()
+                while (performance.now() - settleStart < 320) {
+                  const elapsed = performance.now() - settleStart
+                  const quietMs = performance.now() - lastAssistantOutputAtRef.current
+                  if (elapsed >= 260 && quietMs >= 180) break
+                  if (quietMs >= 200 && elapsed >= 180) break
+                  await new Promise<void>((r) => window.setTimeout(r, 35))
+                }
+                if (myGen !== sessionGenRef.current || statusRef.current !== 'live') return
+                const latestUserIdx = bubblesRef.current.map((b) => b.role).lastIndexOf('user')
+                const settledAssistantText = bubblesRef.current
+                  .slice(latestUserIdx + 1)
+                  .filter((b) => b.role === 'assistant')
+                  .map((b) => b.text.trim())
+                  .filter(Boolean)
+                  .join(' ')
+                  .trim()
+
+                if (isSimulatorCompleteFarewellSentence(settledAssistantText)) {
+                  closeOpenBubbles()
+                  settledEarlyCloseRef.current = true
+                  const waitMs = Math.min(8000, (playbackRef.current?.remainingMs || 0) + 650)
+                  if (autoHangupTimerRef.current !== null) window.clearTimeout(autoHangupTimerRef.current)
+                  autoHangupTimerRef.current = window.setTimeout(() => {
+                    autoHangupTimerRef.current = null
+                    if (myGen === sessionGenRef.current && statusRef.current === 'live') {
+                      void endCallRef.current({ showEndedBanner: true })
+                    }
+                  }, waitMs)
+                  try {
+                    if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+                      ws.close(1000, 'end_call_settled_complete')
+                    }
+                  } catch {}
+                  return
+                }
+
+                if (settledAssistantText.length > 0 && functionResponses[0]?.response) {
+                  functionResponses[0].response = {
+                    ...functionResponses[0].response,
+                    already_speaking_farewell: true,
+                    instruction:
+                      activeLangRef.current === 'en'
+                        ? `You already started saying "${settledAssistantText}". Finish ONLY the remaining words of that goodbye smoothly (ending with Tacos Gavilan and a warm wish) and STOP immediately — do NOT repeat from the beginning.`
+                        : `Ya empezaste a decir "${settledAssistantText}". Completa ÚNICAMENTE las palabras que faltan de esa despedida con naturalidad (cerrando con Tacos Gavilan y un buen deseo) y DETENTE de inmediato — NO repitas desde el inicio.`
+                  }
+                }
+              }
+
               if (myGen === sessionGenRef.current && wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ toolResponse: { functionResponses } }))
               }
@@ -961,6 +1060,10 @@ export const KorePhoneLiveSimulator = forwardRef<
 
         ws.onclose = (ev) => {
           if (myGen !== sessionGenRef.current) return
+          // Permitir que la cola WebAudio termine de reproducir la despedida cuando cerramos ws tras end_call asentado
+          if (settledEarlyCloseRef.current && ev.code === 1000 && autoHangupTimerRef.current !== null) {
+            return
+          }
           if (statusRef.current !== 'idle' && !closingSessionRef.current) {
             // Si Gemini cerró antes de completar el handshake (ej. llave 402/1011 o token expirado), reintentar 1 vez en silencio
             if (!setupCompletedForThisSocket && ev.code !== 1000 && connectAttempt < 1) {
@@ -1012,6 +1115,8 @@ export const KorePhoneLiveSimulator = forwardRef<
     const nextLang: 'es' | 'en' = activeLangRef.current === 'en' ? 'es' : 'en'
     activeThirdLangRef.current = null
     currentUserTurnTextRef.current = ''
+    lastAssistantOutputAtRef.current = 0
+    settledEarlyCloseRef.current = false
     activeLangRef.current = nextLang
     internalLangSyncRef.current = true
     onLangChangeRef.current?.(nextLang)
@@ -1085,26 +1190,29 @@ export const KorePhoneLiveSimulator = forwardRef<
       data-teg-live-sim={status !== 'idle' ? 'true' : 'false'}
       className="flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden min-h-[580px]"
     >
-      {/* Barra superior estilo llamada en vivo Kore 3.8 Live */}
-      <div className="px-5 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+      {/* Barra superior estilo nativo claro SM TEG — Kore 4 Live */}
+      <div className="px-5 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div
-            className={`w-3 h-3 rounded-full ${
-              status === 'live'
-                ? 'bg-emerald-400 animate-ping'
-                : status === 'connecting'
-                  ? 'bg-amber-400 animate-pulse'
-                  : 'bg-slate-500'
-            }`}
-          />
+          <div className="relative flex items-center justify-center bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800/60 rounded-xl p-2">
+            <PhoneCall size={16} />
+            <span
+              className={`absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-slate-900 ${
+                status === 'live'
+                  ? 'bg-emerald-500 animate-ping'
+                  : status === 'connecting'
+                    ? 'bg-amber-500 animate-pulse'
+                    : 'bg-slate-400 dark:bg-slate-500'
+              }`}
+            />
+          </div>
           <div>
-            <div className="text-sm font-black flex items-center gap-2">
+            <div className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
               <span>Tacos Gavilan — {storeDisplayName}</span>
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-black tracking-wide">
+              <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-400/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-black tracking-wide">
                 KORE 4 LIVE
               </span>
             </div>
-            <div className="text-xs text-slate-400">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
               {status === 'live'
                 ? koreSpeaking
                   ? t('phone_agent.live_kore_speaking')
@@ -1116,7 +1224,7 @@ export const KorePhoneLiveSimulator = forwardRef<
 
         <div className="flex items-center gap-2">
           {latencyStats.avgLatencyMs !== null && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-black">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-black">
               <Zap size={12} />
               {t('phone_agent.live_avg_latency').replace('{ms}', String(latencyStats.avgLatencyMs))}
             </span>
@@ -1126,10 +1234,10 @@ export const KorePhoneLiveSimulator = forwardRef<
             onClick={() => setSpeakerMuted((m) => !m)}
             className={`p-2 rounded-xl border transition ${
               speakerMuted
-                ? 'border-rose-500/50 bg-rose-500/20 text-rose-300'
-                : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                ? 'border-rose-300 dark:border-rose-500/50 bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300'
+                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
             }`}
-            title={speakerMuted ? 'Unmute' : 'Mute'}
+            aria-label={t('phone_agent.live_mic_muted_label')}
           >
             {speakerMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
           </button>
@@ -1184,14 +1292,14 @@ export const KorePhoneLiveSimulator = forwardRef<
                 {micPaused ? t('phone_agent.live_mic_muted_label') : t('phone_agent.live_barge_in_badge')}
               </button>
 
-              <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden text-[11px] font-bold">
+              <div className="inline-flex rounded-xl border border-slate-300 dark:border-slate-700 overflow-hidden text-[11px] font-bold">
                 <button
                   type="button"
                   onClick={() => setMicMode('vad')}
                   className={`px-2.5 py-1.5 transition ${
                     micMode === 'vad'
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      ? 'bg-red-600 text-white'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                   }`}
                 >
                   {t('phone_agent.live_vad_handsfree')}
@@ -1201,8 +1309,8 @@ export const KorePhoneLiveSimulator = forwardRef<
                   onClick={() => setMicMode('ptt')}
                   className={`px-2.5 py-1.5 transition ${
                     micMode === 'ptt'
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      ? 'bg-red-600 text-white'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                   }`}
                 >
                   {t('phone_agent.live_ptt_mode')}

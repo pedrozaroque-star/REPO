@@ -849,23 +849,51 @@ export async function createToastPickupTimeChangeAlert(
     status: 'pending'
   }
 
-  const { data: saved, error: insErr } = await supabaseAdmin
-    .from('delivery_armor_phone_notes')
-    .insert(insertPayload)
-    .select()
-    .single()
+  let saved: any = null
+  let insErr: any = null
+  if (resolvedCallId) {
+    const { data: existingPickupNote } = await supabaseAdmin
+      .from('delivery_armor_phone_notes')
+      .select('id')
+      .eq('call_id', resolvedCallId)
+      .eq('store_id', storeId)
+      .eq('request_type', 'pickup_time_change')
+      .eq('status', 'pending')
+      .maybeSingle()
+    if (existingPickupNote?.id) {
+      const updRes = await supabaseAdmin
+        .from('delivery_armor_phone_notes')
+        .update(insertPayload)
+        .eq('id', existingPickupNote.id)
+        .select()
+        .single()
+      saved = updRes.data
+      insErr = updRes.error
+    }
+  }
+  if (!saved && !insErr) {
+    const insRes = await supabaseAdmin
+      .from('delivery_armor_phone_notes')
+      .insert(insertPayload)
+      .select()
+      .single()
+    saved = insRes.data
+    insErr = insRes.error
+  }
 
   if (insErr || !saved) {
     throw new Error(`Error guardando alerta de cambio de horario Toast: ${insErr?.message || 'desconocido'}`)
   }
 
   const note = mapDbRowToPhoneNote(saved)
-  await broadcastDeliveryArmorPhoneNotePing({
-    storeId,
-    noteId: note.id,
-    toastOrderGuid: note.toastOrderGuid,
-    status: note.status
-  })
+  if ((params.source || 'twilio') !== 'simulator') {
+    await broadcastDeliveryArmorPhoneNotePing({
+      storeId,
+      noteId: note.id,
+      toastOrderGuid: note.toastOrderGuid,
+      status: note.status
+    })
+  }
 
   const orderRef = note.toastDisplayNumber ? `#${note.toastDisplayNumber}` : note.shortOrderKey || note.callerName
   if (isAlreadyReadyOrPacked) {
@@ -1086,7 +1114,14 @@ export async function createWrongStoreTransferAlerts(
         })
         .select('id')
         .single()
-      return inserted?.id ? String(inserted.id) : null
+      if (inserted?.id) {
+        const insertedId = String(inserted.id)
+        import('@/lib/phone-callback-notifications')
+          .then((m) => m.notifyPhoneCallbackCreated(insertedId))
+          .catch(() => {})
+        return insertedId
+      }
+      return null
     } catch (err) {
       console.error('[phone-kitchen-alerts] wrong-store callback insert error:', err)
       return null
@@ -1102,88 +1137,102 @@ export async function createWrongStoreTransferAlerts(
   const stopSummaryEs = `🛑 NO PREPARAR — SUCURSAL EQUIVOCADA: Orden ${orderRef} de ${customerName} se movió para prepararse en ${prepareStoreEs}. NO cocinar ni empacar aquí.`
   const stopSummaryEn = `🛑 DO NOT PREPARE — WRONG LOCATION: Order ${orderRef} for ${customerName} was moved to be prepared at ${prepareStoreEn}. DO NOT cook or pack here.`
 
-  const { data: stopRow, error: stopErr } = await supabaseAdmin
-    .from('delivery_armor_phone_notes')
-    .insert({
-      store_id: paidStoreId,
-      origin_store_id: calledStoreId > 0 ? calledStoreId : null,
-      related_store_id: prepareStoreId,
-      business_date: businessDate,
-      source,
-      call_id: resolvedCallId,
-      callback_id: stopCallbackId,
-      match_status: matched ? 'MATCHED' : 'UNMATCHED',
-      toast_order_guid: matched?.orderGuid || null,
-      toast_display_number: matched?.displayNumber || (params.orderCode ? String(params.orderCode).replace(/^#/, '').trim() : null),
-      platform,
-      platform_order_key: matched?.platformOrderKey || (orderRef !== 'Sin número' ? orderRef : null),
-      short_order_key: matched?.shortOrderKey || (orderRef !== 'Sin número' ? orderRef : null),
-      order_customer_name: matched?.customerName || customerName,
-      order_stage_at_alert: matched ? (matched.audit?.status || matched.kdsStatus) : 'UNMATCHED',
-      caller_name: customerName,
-      caller_phone: callerPhone,
-      request_type: 'wrong_store_stop',
-      note_summary_es: stopSummaryEs,
-      note_summary_en: stopSummaryEn,
-      requested_condiments: [],
-      item_modifications: [
-        `🛑 NO PREPARAR AQUÍ — Se prepara en ${prepareStoreEs}`
-      ],
-      ordered_items_hint: matchedItemsSummary,
-      requested_pickup_time: pickupTimeFormatted,
-      status: 'pending'
-    })
-    .select()
-    .single()
+  const stopPayload = {
+    store_id: paidStoreId,
+    origin_store_id: calledStoreId > 0 ? calledStoreId : null,
+    related_store_id: prepareStoreId,
+    business_date: businessDate,
+    source,
+    call_id: resolvedCallId,
+    callback_id: stopCallbackId,
+    match_status: matched ? 'MATCHED' : 'UNMATCHED',
+    toast_order_guid: matched?.orderGuid || null,
+    toast_display_number: matched?.displayNumber || (params.orderCode ? String(params.orderCode).replace(/^#/, '').trim() : null),
+    platform,
+    platform_order_key: matched?.platformOrderKey || (orderRef !== 'Sin número' ? orderRef : null),
+    short_order_key: matched?.shortOrderKey || (orderRef !== 'Sin número' ? orderRef : null),
+    order_customer_name: matched?.customerName || customerName,
+    order_stage_at_alert: matched ? (matched.audit?.status || matched.kdsStatus) : 'UNMATCHED',
+    caller_name: customerName,
+    caller_phone: callerPhone,
+    request_type: 'wrong_store_stop' as const,
+    note_summary_es: stopSummaryEs,
+    note_summary_en: stopSummaryEn,
+    requested_condiments: [] as string[],
+    item_modifications: [`🛑 NO PREPARAR AQUÍ — Se prepara en ${prepareStoreEs}`],
+    ordered_items_hint: matchedItemsSummary,
+    requested_pickup_time: pickupTimeFormatted,
+    status: 'pending' as const
+  }
+
+  let existingStopId: string | null = null
+  let existingPrepId: string | null = null
+  if (resolvedCallId) {
+    const { data: existingDual } = await supabaseAdmin
+      .from('delivery_armor_phone_notes')
+      .select('id, store_id, request_type')
+      .eq('call_id', resolvedCallId)
+      .in('request_type', ['wrong_store_stop', 'wrong_store_prepare'])
+      .eq('status', 'pending')
+    for (const row of existingDual || []) {
+      if (row.request_type === 'wrong_store_stop' && Number(row.store_id) === paidStoreId) existingStopId = String(row.id)
+      if (row.request_type === 'wrong_store_prepare' && Number(row.store_id) === prepareStoreId) existingPrepId = String(row.id)
+    }
+  }
+
+  const { data: stopRow, error: stopErr } = existingStopId
+    ? await supabaseAdmin.from('delivery_armor_phone_notes').update(stopPayload).eq('id', existingStopId).select().single()
+    : await supabaseAdmin.from('delivery_armor_phone_notes').insert(stopPayload).select().single()
 
   if (stopErr || !stopRow) {
     throw new Error(`Error creando alerta STOP en sucursal origen #${paidStoreId}: ${stopErr?.message}`)
   }
 
-  // 4. Crear alerta PREPARE en prepareStoreId (`wrong_store_prepare`) enlazada a stopRow.id
+  // 4. Crear o actualizar alerta PREPARE en prepareStoreId (`wrong_store_prepare`) enlazada a stopRow.id
   const prepareSummaryEs = `🍳 PREPARAR AQUÍ — ORDEN PAGADA EN ${paidStoreEs.toUpperCase()}: Cliente ${customerName}${callerPhone ? ` (${callerPhone})` : ''} pasará a recoger aquí${pickupTimeFormatted ? ` a las ${pickupTimeFormatted}` : ''}. Orden ${orderRef} ya pagada en ${paidStoreEs} (ya se avisó allá NO prepararla).`
   const prepareSummaryEn = `🍳 PREPARE HERE — PAID AT ${paidStoreEn.toUpperCase()}: Customer ${customerName}${callerPhone ? ` (${callerPhone})` : ''} will pick up here${pickupTimeFormatted ? ` at ${pickupTimeFormatted}` : ''}. Order ${orderRef} was already paid at ${paidStoreEn} (they were alerted NOT to prepare it).`
 
-  const { data: prepareRow, error: prepErr } = await supabaseAdmin
-    .from('delivery_armor_phone_notes')
-    .insert({
-      store_id: prepareStoreId,
-      origin_store_id: calledStoreId > 0 ? calledStoreId : null,
-      related_store_id: paidStoreId,
-      related_note_id: stopRow.id,
-      business_date: businessDate,
-      source,
-      call_id: resolvedCallId,
-      callback_id: prepareCallbackId,
-      match_status: matched ? 'MATCHED' : 'UNMATCHED',
-      toast_order_guid: matched?.orderGuid || null,
-      toast_display_number: matched?.displayNumber || (params.orderCode ? String(params.orderCode).replace(/^#/, '').trim() : null),
-      platform,
-      platform_order_key: matched?.platformOrderKey || (orderRef !== 'Sin número' ? orderRef : null),
-      short_order_key: matched?.shortOrderKey || (orderRef !== 'Sin número' ? orderRef : null),
-      order_customer_name: matched?.customerName || customerName,
-      order_stage_at_alert: matched ? 'PAID_AT_OTHER_STORE' : 'UNMATCHED',
-      caller_name: customerName,
-      caller_phone: callerPhone,
-      request_type: 'wrong_store_prepare',
-      note_summary_es: prepareSummaryEs,
-      note_summary_en: prepareSummaryEn,
-      requested_condiments: [],
-      item_modifications: [
-        `🍳 PREPARAR AQUÍ — Ya pagada en ${paidStoreEs}`,
-        ...(pickupTimeFormatted ? [`⏰ Hora estimada recolección: ${pickupTimeFormatted}`] : []),
-        ...(extraNote ? [extraNote] : [])
-      ],
-      ordered_items_hint: matchedItemsSummary,
-      requested_pickup_time: pickupTimeFormatted,
-      status: 'pending'
-    })
-    .select()
-    .single()
+  const preparePayload = {
+    store_id: prepareStoreId,
+    origin_store_id: calledStoreId > 0 ? calledStoreId : null,
+    related_store_id: paidStoreId,
+    related_note_id: stopRow.id,
+    business_date: businessDate,
+    source,
+    call_id: resolvedCallId,
+    callback_id: prepareCallbackId,
+    match_status: matched ? 'MATCHED' : 'UNMATCHED',
+    toast_order_guid: matched?.orderGuid || null,
+    toast_display_number: matched?.displayNumber || (params.orderCode ? String(params.orderCode).replace(/^#/, '').trim() : null),
+    platform,
+    platform_order_key: matched?.platformOrderKey || (orderRef !== 'Sin número' ? orderRef : null),
+    short_order_key: matched?.shortOrderKey || (orderRef !== 'Sin número' ? orderRef : null),
+    order_customer_name: matched?.customerName || customerName,
+    order_stage_at_alert: matched ? 'PAID_AT_OTHER_STORE' : 'UNMATCHED',
+    caller_name: customerName,
+    caller_phone: callerPhone,
+    request_type: 'wrong_store_prepare' as const,
+    note_summary_es: prepareSummaryEs,
+    note_summary_en: prepareSummaryEn,
+    requested_condiments: [] as string[],
+    item_modifications: [
+      `🍳 PREPARAR AQUÍ — Ya pagada en ${paidStoreEs}`,
+      ...(pickupTimeFormatted ? [`⏰ Hora estimada recolección: ${pickupTimeFormatted}`] : []),
+      ...(extraNote ? [extraNote] : [])
+    ],
+    ordered_items_hint: matchedItemsSummary,
+    requested_pickup_time: pickupTimeFormatted,
+    status: 'pending' as const
+  }
+
+  const { data: prepareRow, error: prepErr } = existingPrepId
+    ? await supabaseAdmin.from('delivery_armor_phone_notes').update(preparePayload).eq('id', existingPrepId).select().single()
+    : await supabaseAdmin.from('delivery_armor_phone_notes').insert(preparePayload).select().single()
 
   if (prepErr || !prepareRow) {
-    // Limpiar stopRow parcial si falló la segunda alerta para evitar desincronización
-    await supabaseAdmin.from('delivery_armor_phone_notes').delete().eq('id', stopRow.id)
+    if (!existingStopId) {
+      await supabaseAdmin.from('delivery_armor_phone_notes').delete().eq('id', stopRow.id)
+    }
     throw new Error(`Error creando alerta PREPARE en sucursal destino #${prepareStoreId}: ${prepErr?.message}`)
   }
 
@@ -1196,21 +1245,23 @@ export async function createWrongStoreTransferAlerts(
   const stopNote = mapDbRowToPhoneNote({ ...stopRow, related_note_id: prepareRow.id })
   const prepareNote = mapDbRowToPhoneNote(prepareRow)
 
-  // 5. Broadcast instantáneo en paralelo a AMBAS sucursales (< 500 ms)
-  await Promise.all([
-    broadcastDeliveryArmorPhoneNotePing({
-      storeId: paidStoreId,
-      noteId: stopNote.id,
-      toastOrderGuid: stopNote.toastOrderGuid,
-      status: stopNote.status
-    }),
-    broadcastDeliveryArmorPhoneNotePing({
-      storeId: prepareStoreId,
-      noteId: prepareNote.id,
-      toastOrderGuid: prepareNote.toastOrderGuid,
-      status: prepareNote.status
-    })
-  ])
+  // 5. Broadcast instantáneo en paralelo a AMBAS sucursales (< 500 ms) solo en llamadas reales (aislar simulador)
+  if (source !== 'simulator') {
+    await Promise.all([
+      broadcastDeliveryArmorPhoneNotePing({
+        storeId: paidStoreId,
+        noteId: stopNote.id,
+        toastOrderGuid: stopNote.toastOrderGuid,
+        status: stopNote.status
+      }),
+      broadcastDeliveryArmorPhoneNotePing({
+        storeId: prepareStoreId,
+        noteId: prepareNote.id,
+        toastOrderGuid: prepareNote.toastOrderGuid,
+        status: prepareNote.status
+      })
+    ])
+  }
 
   return {
     ok: true,
@@ -1247,12 +1298,21 @@ const OFFICIAL_AGUA_ALIASES: Array<{ canonical: string; re: RegExp }> = [
   { canonical: 'Tamarindo', re: /\b(tamarindo|tamarind)\b/i }
 ]
 
+const DISCONTINUED_OR_UNAVAILABLE_PLATTER_MEAT_RE =
+  /\b(tripas?|suadero|birria|panza|menudo|pozole|barbacoa|pescado|fish|camaron|shrimp|chicharron)\b/i
+
+const OFFICIAL_CANONICAL_MEATS_SET = new Set(OFFICIAL_MEAT_ALIASES.map((m) => m.canonical.toLowerCase()))
+
 export function normalizeOfficialMeatName(raw: string): string {
   const s = String(raw || '').trim()
-  for (const entry of OFFICIAL_MEAT_ALIASES) {
-    if (entry.re.test(foldAscii(s))) return entry.canonical
+  const folded = foldAscii(s)
+  if (DISCONTINUED_OR_UNAVAILABLE_PLATTER_MEAT_RE.test(folded)) {
+    return ''
   }
-  return s.slice(0, 40)
+  for (const entry of OFFICIAL_MEAT_ALIASES) {
+    if (entry.re.test(folded)) return entry.canonical
+  }
+  return ''
 }
 
 export function normalizeOfficialAguaName(raw: string): string {
@@ -1279,7 +1339,7 @@ function roundHalfLb(n: number): number {
 
 export interface FiestaPlatterValidationResult {
   ok: boolean
-  code?: 'EXCEEDS_MEAT_LIMIT' | 'UNDER_MEAT_LIMIT' | 'EXCEEDS_AGUA_LIMIT' | 'MISSING_CUSTOMIZATION'
+  code?: 'EXCEEDS_MEAT_LIMIT' | 'UNDER_MEAT_LIMIT' | 'EXCEEDS_AGUA_LIMIT' | 'MISSING_CUSTOMIZATION' | 'DISCONTINUED_MEAT'
   spec?: FiestaPlatterCustomSpec
   messageEs?: string
   messageEn?: string
@@ -1300,12 +1360,26 @@ export function validateAndNormalizeFiestaPlatterSpec(input: {
   const totalMeatLbs = guideline.meatLbs
   const totalAguaGallons = guideline.aguaGallons
 
-  // 1. Procesar y consolidar carnes (puede ser 1 sola carne o varias en cualquier combinación que sume totalMeatLbs)
+  // 1. Procesar y consolidar carnes (rechazar carnes descontinuadas como Tripa o inexistentes)
   const rawMeats = Array.isArray(input.meatBreakdown) ? input.meatBreakdown.filter((m) => m && String(m.meat || '').trim()) : []
   const meatsAgg: Array<{ meat: string; lbs: number | null }> = []
   for (const entry of rawMeats) {
-    const canonical = normalizeOfficialMeatName(entry.meat)
-    if (!canonical) continue
+    const rawMeatLabel = String(entry.meat || '').trim()
+    const foldedMeat = foldAscii(rawMeatLabel)
+    const canonical = normalizeOfficialMeatName(rawMeatLabel)
+    if (!canonical || !OFFICIAL_CANONICAL_MEATS_SET.has(canonical.toLowerCase())) {
+      const isTripa = /\btripas?\b/i.test(foldedMeat)
+      return {
+        ok: false,
+        code: 'DISCONTINUED_MEAT',
+        messageEs: isTripa
+          ? 'La Tripa ya está descontinuada permanentemente en Tacos Gavilan. Pregúntale amablemente al cliente por cuál de nuestras carnes activas desea reemplazarla (Asada, Al Pastor, Pollo, Carnitas, Cabeza, Lengua, Buche o Chorizo).'
+          : `La carne "${rawMeatLabel}" no forma parte del menú activo de Tacos Gavilan. Pregúntale al cliente cuál de nuestras carnes disponibles prefiere (Asada, Al Pastor, Pollo, Carnitas, Cabeza, Lengua, Buche o Chorizo).`,
+        messageEn: isTripa
+          ? 'Tripa is permanently discontinued at Tacos Gavilan. Kindly ask the customer which of our active meats they would like instead (Asada, Al Pastor, Pollo, Carnitas, Cabeza, Lengua, Buche, or Chorizo).'
+          : `"${rawMeatLabel}" is not on the active Tacos Gavilan menu. Kindly ask the customer which of our available meats they prefer (Asada, Al Pastor, Pollo, Carnitas, Cabeza, Lengua, Buche, or Chorizo).`
+      }
+    }
     const lbsVal = entry.lbs != null && Number.isFinite(Number(entry.lbs)) && Number(entry.lbs) > 0 ? Number(entry.lbs) : null
     const existing = meatsAgg.find((x) => x.meat.toLowerCase() === canonical.toLowerCase())
     if (existing) {
@@ -1632,47 +1706,77 @@ export async function createFiestaPlatterCustomPrepAlert(
     ? params.requestedCondiments.map((c) => String(c || '').trim()).filter(Boolean)
     : []
 
-  const { data: saved, error: insErr } = await supabaseAdmin
-    .from('delivery_armor_phone_notes')
-    .insert({
-      store_id: storeId,
-      business_date: businessDate,
-      source: params.source || 'twilio',
-      call_id: resolvedCallId,
-      match_status: matched ? 'MATCHED' : 'UNMATCHED',
-      toast_order_guid: matched?.orderGuid || null,
-      toast_display_number: matched?.displayNumber || (params.orderCode ? String(params.orderCode).replace(/^#/, '').trim() : null),
-      platform,
-      platform_order_key: matched?.platformOrderKey || (params.orderCode ? String(params.orderCode).trim() : null),
-      short_order_key: matched?.shortOrderKey || (params.orderCode ? String(params.orderCode).trim() : null),
-      order_customer_name: matched?.customerName || customerName,
-      order_stage_at_alert: matched ? (matched.audit?.status || matched.kdsStatus) : 'UNMATCHED',
-      caller_name: customerName || matched?.customerName || 'Cliente Fiesta Platter',
-      caller_phone: params.callerPhone ? String(params.callerPhone).trim() : null,
-      request_type: 'fiesta_platter_custom',
-      note_summary_es: summaryEs,
-      note_summary_en: summaryEn,
-      requested_condiments: condiments,
-      item_modifications: modLines,
-      ordered_items_hint: formatItemsSummary(matched?.items) || `Fiesta Platter ${spec.packageSize} personas`,
-      requested_pickup_time: pickupTimeFormatted,
-      platter_spec: spec,
-      status: 'pending'
-    })
-    .select()
-    .single()
+  const platterPayload = {
+    store_id: storeId,
+    business_date: businessDate,
+    source: params.source || 'twilio',
+    call_id: resolvedCallId,
+    match_status: matched ? 'MATCHED' : 'UNMATCHED',
+    toast_order_guid: matched?.orderGuid || null,
+    toast_display_number: matched?.displayNumber || (params.orderCode ? String(params.orderCode).replace(/^#/, '').trim() : null),
+    platform,
+    platform_order_key: matched?.platformOrderKey || (params.orderCode ? String(params.orderCode).trim() : null),
+    short_order_key: matched?.shortOrderKey || (params.orderCode ? String(params.orderCode).trim() : null),
+    order_customer_name: matched?.customerName || customerName,
+    order_stage_at_alert: matched ? (matched.audit?.status || matched.kdsStatus) : 'UNMATCHED',
+    caller_name: customerName || matched?.customerName || 'Cliente Fiesta Platter',
+    caller_phone: params.callerPhone ? String(params.callerPhone).trim() : null,
+    request_type: 'fiesta_platter_custom' as const,
+    note_summary_es: summaryEs,
+    note_summary_en: summaryEn,
+    requested_condiments: condiments,
+    item_modifications: modLines,
+    ordered_items_hint: formatItemsSummary(matched?.items) || `Fiesta Platter ${spec.packageSize} personas`,
+    requested_pickup_time: pickupTimeFormatted,
+    platter_spec: spec,
+    status: 'pending' as const
+  }
+
+  let saved: any = null
+  let insErr: any = null
+  if (resolvedCallId) {
+    const { data: existingPlatterNote } = await supabaseAdmin
+      .from('delivery_armor_phone_notes')
+      .select('id')
+      .eq('call_id', resolvedCallId)
+      .eq('store_id', storeId)
+      .eq('request_type', 'fiesta_platter_custom')
+      .eq('status', 'pending')
+      .maybeSingle()
+    if (existingPlatterNote?.id) {
+      const updRes = await supabaseAdmin
+        .from('delivery_armor_phone_notes')
+        .update(platterPayload)
+        .eq('id', existingPlatterNote.id)
+        .select()
+        .single()
+      saved = updRes.data
+      insErr = updRes.error
+    }
+  }
+  if (!saved && !insErr) {
+    const insRes = await supabaseAdmin
+      .from('delivery_armor_phone_notes')
+      .insert(platterPayload)
+      .select()
+      .single()
+    saved = insRes.data
+    insErr = insRes.error
+  }
 
   if (insErr || !saved) {
     throw new Error(`Error guardando alerta Fiesta Platter para PREPARADOR: ${insErr?.message || 'desconocido'}`)
   }
 
   const note = mapDbRowToPhoneNote(saved)
-  await broadcastDeliveryArmorPhoneNotePing({
-    storeId,
-    noteId: note.id,
-    toastOrderGuid: note.toastOrderGuid,
-    status: note.status
-  })
+  if ((params.source || 'twilio') !== 'simulator') {
+    await broadcastDeliveryArmorPhoneNotePing({
+      storeId,
+      noteId: note.id,
+      toastOrderGuid: note.toastOrderGuid,
+      status: note.status
+    })
+  }
 
   const platLabel = formatPlatformLabel(note.platform)
   const orderRef = note.shortOrderKey || (note.toastDisplayNumber ? `#${note.toastDisplayNumber}` : note.callerName)

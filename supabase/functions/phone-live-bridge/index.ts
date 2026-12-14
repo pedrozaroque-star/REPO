@@ -101,6 +101,18 @@
  *   (2) Instruye invocar `end_call` EN SILENCIO PRIMERO (antes de hablar) para reproducir el clip cacheado íntegro y, si aún así habló primero,
  *       envía `toolResponse` pidiendo completar únicamente las palabras faltantes sin repetir y espera `turnComplete` + flush + `mark`;
  *   (3) Eleva el colchón post-`mark` PSTN de 250 ms -> >= 650 ms (respetando `outboundAudioDrainUntilMs`) y timeout dinámico de drenado.
+ * - v30 (2026-12-14, Blindaje Integral P0-P3 Contestadora IA):
+ *   (1) Erradica "Phantom Priority Alerts" (esquema create_manager_callback con required=["reason_summary"], auto-resolución de Caller ID/categoría/nombre,
+ *       detector bilingüe isUnbackedAlertPromiseTurn, Capa 1 auto-rescate en vivo en turnComplete, Capa 2 auto-rescate post-llamada en persistCallSnapshotImpl(true),
+ *       y disparo outbound a /api/phone/internal/notify-callback para Web Push + Campana + Escalamiento SLA);
+ *   (2) Bypass inmediato en emergencias de seguridad/salud en tienda (isImmediateSafetyOrHealthEmergency -> urgency='critical', espejo a tabletas, regla 911)
+ *       y escape anti-bucle STT en 2.º intento de missingCallerName;
+ *   (3) Protección ci_small 2 GB RAM (concurrencia <= 3, cero limit=1000 en validate_order_ticket, observedRange con limit=1 asc/desc solo si hit===null,
+ *       AbortSignal.timeout(8_000) en todo fetch REST, caché RAM TTL 60s de catálogo, dining_room_early_close_minutes dinámico, timeout auth WS 3.5s,
+ *       inactividad post-turno 45s y tope 8 min);
+ *   (4) Saludo CIPA compacto ~6.5s, ventana de asentamiento 260 ms en end_call + hangupTimer post-mark, guardia DTMF 9 + adaptación bilingüe simétrica ES<->EN,
+ *       códigos hex 8-char DoorDash/3P (checks.tabName,checks.customer,externalId + dictado letra por letra), filtro CNAM por tokens con coma,
+ *       corte <4s de robocalls en streaming (incl. Google Business Listing), captura VIP catering_lead y aviso <30 min antes del cierre.
  */
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts"
@@ -240,28 +252,69 @@ function dbHeaders(extra?: Record<string, string>): Record<string, string> {
   }
 }
 
-async function pgSelect(tableAndQuery: string): Promise<any[]> {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${tableAndQuery}`, {
-    headers: dbHeaders()
+function restFetch(url: string, init?: RequestInit, timeoutMs = 8000): Promise<Response> {
+  return fetch(url, {
+    ...(init || {}),
+    signal: init?.signal ?? AbortSignal.timeout(timeoutMs)
   })
-  if (!res.ok) {
-    const errSnippet = await res.text().catch(() => "")
-    console.error(`[phone-live-bridge] pgSelect HTTP ${res.status} on ${tableAndQuery.slice(0, 140)}:`, errSnippet.slice(0, 220))
+}
+
+function triggerBridgeCallbackNotification(callbackId: string | null | undefined, source?: string | null): void {
+  const cleanId = String(callbackId || "").trim()
+  if (!cleanId || String(source || "twilio").trim().toLowerCase() === "simulator") return
+  const appBase = (
+    Deno.env.get("PUBLIC_APP_URL") ||
+    Deno.env.get("NEXT_PUBLIC_APP_URL") ||
+    cachedSecrets?.publicAppBaseUrl ||
+    "https://tacosgavilan.vercel.app"
+  )
+    .trim()
+    .replace(/\/+$/, "")
+  const p = fetch(`${appBase}/api/phone/internal/notify-callback`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+    },
+    body: JSON.stringify({ callbackId: cleanId }),
+    signal: AbortSignal.timeout(5000)
+  }).catch(() => {})
+  try {
+    if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) {
+      EdgeRuntime.waitUntil(p)
+    }
+  } catch {}
+}
+
+async function pgSelect(tableAndQuery: string): Promise<any[]> {
+  try {
+    const res = await restFetch(`${SUPABASE_URL}/rest/v1/${tableAndQuery}`, {
+      headers: dbHeaders()
+    }, 8000)
+    if (!res.ok) {
+      const errSnippet = await res.text().catch(() => "")
+      console.error(`[phone-live-bridge] pgSelect HTTP ${res.status} on ${tableAndQuery.slice(0, 140)}:`, errSnippet.slice(0, 220))
+      return []
+    }
+    return await res.json().catch(() => [])
+  } catch (err) {
+    console.error(`[phone-live-bridge] pgSelect timeout/error on ${tableAndQuery.slice(0, 140)}:`, String(err))
     return []
   }
-  return await res.json().catch(() => [])
 }
 
 function isJunkCnamName(raw: string | null | undefined): boolean {
   const s = String(raw || "").trim()
   if (!s) return true
+  if (s.length <= 2) return true
+  if (/^(?:false|true|null|none|na|n\/a)$/i.test(s)) return true
   if (s.length <= 3) return true
   if (/^[A-Za-z],\s*[A-Za-z]{1,}$/.test(s)) return true
   if (/[A-Za-z],\s*[A-Za-z]{1,2}$/.test(s)) return true
-  if (/^(?:wireless\s+caller|wireless\s+call|california\s+call|los\s+angeles\s+ca|unknown|unknown\s+name|anonymous|unavailable|private|spam|scam|toll\s+free|cell\s+phone|restricted|name\s+unavailable|valued\s+customer|loyal\s+customer)$/i.test(s)) {
+  if (/^(?:wireless\s+caller|wireless\s+call|california\s+call|los\s+angeles\s+ca|unknown|unknown\s+name|unknown\s+unknown|new\s+number|number\s+new|false|true|no\s+name|anonymous|unavailable|private|spam|scam|toll\s+free|cell\s+phone|restricted|name\s+unavailable|valued\s+customer|loyal\s+customer|cliente\s+en\s+l[ií]nea)$/i.test(s)) {
     return true
   }
-  return false
+  return cleanBridgeCnam(s) === null
 }
 
 function sanitizeBridgeAssistantTranscriptText(raw: string): string {
@@ -292,14 +345,14 @@ async function loadSecrets(force = false): Promise<BridgeSecrets> {
     return cachedSecrets
   }
   const [twRes, gmRes] = await Promise.all([
-    fetch(`${SUPABASE_URL}/storage/v1/object/order-ready-tts/_config/twilio-bridge-config.json`, {
+    restFetch(`${SUPABASE_URL}/storage/v1/object/order-ready-tts/_config/twilio-bridge-config.json`, {
       headers: { Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, apikey: SUPABASE_SERVICE_ROLE_KEY },
       cache: "no-store"
-    }),
-    fetch(`${SUPABASE_URL}/storage/v1/object/order-ready-tts/_config/gemini-keys.json`, {
+    }, 8000),
+    restFetch(`${SUPABASE_URL}/storage/v1/object/order-ready-tts/_config/gemini-keys.json`, {
       headers: { Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, apikey: SUPABASE_SERVICE_ROLE_KEY },
       cache: "no-store"
-    })
+    }, 8000)
   ])
   const twJson = twRes.ok ? await twRes.json().catch(() => ({})) : {}
   const gmJson = gmRes.ok ? await gmRes.json().catch(() => ({})) : {}
@@ -447,9 +500,10 @@ function buildBridgeActiveClosingLabel(
       en: `CLOSED NOW (${schedEval.statusEn})`
     }
   }
+  const earlyCloseMin = getStoreDiningEarlyCloseMinutes(store)
   const activeClose = (schedEval as any).todayCloseFmt || next7Days[0]?.closeFmt || ""
   if ((schedEval as any).isSpilloverActive) {
-    if (storeIdNum === 6) {
+    if (earlyCloseMin > 0) {
       return {
         es: schedEval.statusEs,
         en: schedEval.statusEn
@@ -461,8 +515,8 @@ function buildBridgeActiveClosingLabel(
     }
   }
   const todayInfo = next7Days[0]
-  if (storeIdNum === 6 && todayInfo && !todayInfo.sameCloseAllServices) {
-    if ((schedEval as any).isStore6DriveThruOnlyNow) {
+  if (earlyCloseMin > 0 && todayInfo && !todayInfo.sameCloseAllServices) {
+    if ((schedEval as any).isDriveThruOnlyNow || (schedEval as any).isStore6DriveThruOnlyNow) {
       return {
         es: `SOLO DRIVE-THRU AHORA (Comedor YA cerró ${atTimeEsBridge(todayInfo.diningRoomCloseFmt)}; Drive-Thru cierra ${atTimeEsBridge(todayInfo.driveThruCloseFmt)})`,
         en: `DRIVE-THRU ONLY NOW (Dining Room ALREADY closed at ${todayInfo.diningRoomCloseFmt}; Drive-Thru closes at ${todayInfo.driveThruCloseFmt})`
@@ -477,6 +531,16 @@ function buildBridgeActiveClosingLabel(
     es: `ABIERTO AHORA — HOY CIERRA ${atTimeEsBridge(activeClose)}`,
     en: `OPEN NOW — CLOSES TONIGHT AT ${activeClose}`
   }
+}
+
+function getStoreDiningEarlyCloseMinutes(store: any, config?: any): number {
+  if (store?.has_drive_thru === false) return 0
+  const rawVal = config?.dining_room_early_close_minutes ?? store?.dining_room_early_close_minutes
+  if (rawVal !== undefined && rawVal !== null && rawVal !== "") {
+    const num = Number(rawVal)
+    if (Number.isFinite(num) && num >= 0) return Math.round(num)
+  }
+  return Number(store?.id) === 6 ? 60 : 0
 }
 
 function buildBridgeLiveClockHeader(
@@ -495,13 +559,21 @@ function buildBridgeLiveClockHeader(
   const tomEs = BRIDGE_DAY_NAMES_ES[tomDow]
   const tomEn = BRIDGE_DAY_NAMES_EN[tomDow]
   const activeClose = buildBridgeActiveClosingLabel(store, schedEval, next7Days)
+  const minsLeft = Number((schedEval as any).minutesUntilClose)
+  const closingCutoffLine =
+    schedEval.isOpenNow && Number.isFinite(minsLeft) && minsLeft > 0 && minsLeft <= 30
+      ? `   • ⚠️ CIERRE EN ${minsLeft} MINUTOS (${(schedEval as any).todayCloseFmt || "pronto"}): Los pedidos en línea (tacosgavilan.com, DoorDash, Uber Eats y Grubhub) cierran ~20–30 min antes del cierre; advierte proactivamente pasar DIRECTO ${(schedEval as any).isDriveThruOnlyNow ? "por el Drive-Thru" : store?.has_drive_thru ? "al mostrador o Drive-Thru" : "al mostrador"} antes del cierre.`
+      : ""
   return [
     `⏰ RELOJ EN VIVO DE CALIFORNIA (America/Los_Angeles — IGNORA TU RELOJ INTERNO UTC):`,
     `   • AHORA MISMO: **${formatBridgeHumanDate(pt.dateStr, "es").toUpperCase()}, ${time12} PT** (${formatBridgeHumanDate(pt.dateStr, "en")}, ${time12} PT).`,
     `   • ANCLA DE FECHAS: **HOY = ${todayEs} ${pt.dateStr}** (${todayEn}) | **AYER = ${yestEs} ${pt.yesterdayDateStr}** (${yestEn}) | **MAÑANA = ${tomEs} ${tomDate}** (${tomEn}) | **JORNADA LABORAL (6:00 AM–5:59 AM PT) = ${pt.businessDate}**.`,
     `   • ESTADO Y CIERRE ACTIVO EN ESTE INSTANTE: **${activeClose.es}** / **${activeClose.en}**.`,
+    closingCutoffLine,
     `   • ⚠️ LEY ANTI-ERROR DE FECHA Y HORA (CRÍTICO): Después de las 4:00 PM PT, UTC ya avanzó al día siguiente (${tomDate}), PERO en California **HOY SIGUE SIENDO ${todayEs.toUpperCase()} ${pt.dateStr}**. **JAMÁS** llames "ayer"/"yesterday" a una orden del ${pt.businessDate} (ES DE HOY), y **JAMÁS** leas el horario de MAÑANA (${tomEs}) para responder "¿a qué hora cierran hoy?" (usa SIEMPRE el cierre activo de arriba o invoca \`get_store_hours_and_status\`).`
-  ].join("\n")
+  ]
+    .filter(Boolean)
+    .join("\n")
 }
 
 function getPacificNow(now = new Date()) {
@@ -889,24 +961,28 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
       if (closeM <= 359 && closeM <= openM) {
         const closeFmt = fmt12h(prevSched.close)
         if (closeM > 0 && pt.totalMin < closeM) {
-          const isStore6LastHourDtOnly =
-            storeIdNum === 6 &&
+          const earlyCloseMin = getStoreDiningEarlyCloseMinutes(store)
+          const minsUntilClose = closeM - pt.totalMin
+          const isLastWindowDtOnly =
+            earlyCloseMin > 0 &&
             !(prevSched.holidayKey === "thanksgiving" || prevSched.holidayKey === "christmas_eve" || prevSched.holidayKey === "new_years_eve") &&
-            closeM - pt.totalMin <= 60
-          const drCloseFmt = fmt12h(subtractOneHourBridge(prevSched.close))
+            minsUntilClose <= earlyCloseMin
+          const drCloseFmt = fmt12h(subtractMinutesBridge(prevSched.close, earlyCloseMin))
           return {
             isOpenNow: true,
             isSpilloverActive: true,
-            isStore6DriveThruOnlyNow: isStore6LastHourDtOnly,
+            isDriveThruOnlyNow: isLastWindowDtOnly,
+            isStore6DriveThruOnlyNow: isLastWindowDtOnly,
+            minutesUntilClose: minsUntilClose,
             todayCloseFmt: closeFmt,
-            statusEs: isStore6LastHourDtOnly
+            statusEs: isLastWindowDtOnly
               ? `Abierto ahora SOLO DRIVE-THRU en ${dispEs}: el salón comedor de ${prevDayEs} YA CERRÓ ${atTimeEsBridge(drCloseFmt)}, y únicamente el Drive-Thru permanece abierto hasta ${atTimeEsBridge(closeFmt)} de esta madrugada.`
-              : storeIdNum === 6
+              : earlyCloseMin > 0
                 ? `Abierto ahora en ${dispEs}: el turno nocturno de ${prevDayEs} cierra esta madrugada (Comedor ${atTimeEsBridge(drCloseFmt)}, Drive-Thru ${atTimeEsBridge(closeFmt)}).`
                 : `Abierto ahora en ${dispEs}: el turno nocturno de ${prevDayEs} cierra esta madrugada ${atTimeEsBridge(closeFmt)}.`,
-            statusEn: isStore6LastHourDtOnly
+            statusEn: isLastWindowDtOnly
               ? `Currently open DRIVE-THRU ONLY at ${dispEn}: our ${prevDayEn} dining room ALREADY CLOSED at ${drCloseFmt}, and ONLY the Drive-Thru remains open until ${closeFmt}.`
-              : storeIdNum === 6
+              : earlyCloseMin > 0
                 ? `Currently open at ${dispEn}: our ${prevDayEn} late-night shift closes tonight (Dining Room at ${drCloseFmt}, Drive-Thru at ${closeFmt}).`
                 : `Currently open at ${dispEn}: our ${prevDayEn} late-night shift closes at ${closeFmt}.`,
             closedPromptEs: "",
@@ -968,33 +1044,37 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
   const closeFmt = fmt12h(todaySched.close)
 
   if (isOpenNow) {
+    const earlyCloseMin = getStoreDiningEarlyCloseMinutes(store)
+    const minsUntilClose = closeEffective - pt.totalMin
     const isJointEarlyClose =
       todaySched.holidayKey === "thanksgiving" ||
       todaySched.holidayKey === "christmas_eve" ||
       todaySched.holidayKey === "new_years_eve" ||
       (todaySched.isSpecial && todaySched.close === "16:00")
-    const isStore6DtOnly = storeIdNum === 6 && !isJointEarlyClose && closeEffective - pt.totalMin <= 60
-    const drCloseFmt = fmt12h(subtractOneHourBridge(todaySched.close))
+    const isDtOnlyNow = earlyCloseMin > 0 && !isJointEarlyClose && minsUntilClose <= earlyCloseMin
+    const drCloseFmt = fmt12h(subtractMinutesBridge(todaySched.close, earlyCloseMin))
     const s6NoteEs =
-      storeIdNum === 6
+      earlyCloseMin > 0
         ? isJointEarlyClose
           ? ` (Comedor y Drive-Thru cierran JUNTOS ${atTimeEsBridge(closeFmt)})`
-          : isStore6DtOnly
+          : isDtOnlyNow
             ? ` — ATENCIÓN: el Comedor YA CERRÓ ${atTimeEsBridge(drCloseFmt)}; ahorita SOLO Drive-Thru está abierto hasta ${atTimeEsBridge(closeFmt)}`
             : ` (Comedor cierra ${atTimeEsBridge(drCloseFmt)}, Drive-Thru ${atTimeEsBridge(closeFmt)})`
         : ""
     const s6NoteEn =
-      storeIdNum === 6
+      earlyCloseMin > 0
         ? isJointEarlyClose
           ? ` (BOTH Dining Room and Drive-Thru close together at ${closeFmt})`
-          : isStore6DtOnly
+          : isDtOnlyNow
             ? ` — NOTICE: the Dining Room ALREADY CLOSED at ${drCloseFmt}; ONLY Drive-Thru is open until ${closeFmt}`
             : ` (Dining Room closes at ${drCloseFmt}, Drive-Thru at ${closeFmt})`
         : ""
     return {
       isOpenNow: true,
       isSpilloverActive: false,
-      isStore6DriveThruOnlyNow: isStore6DtOnly,
+      isDriveThruOnlyNow: isDtOnlyNow,
+      isStore6DriveThruOnlyNow: isDtOnlyNow,
+      minutesUntilClose: minsUntilClose,
       todayCloseFmt: closeFmt,
       statusEs: todaySched.isSpecial && todaySched.holidayName
         ? `Abierto en este momento en ${dispEs}; hoy ${todayDayEs} (${todaySched.holidayName}) tenemos horario especial de ${openFmt} a ${closeFmt}${s6NoteEs}.`
@@ -1098,12 +1178,16 @@ function evaluateStoreSchedule(store: any, specialHours: any[], pt = getPacificN
   }
 }
 
-function subtractOneHourBridge(hhmm: string): string {
+function subtractMinutesBridge(hhmm: string, mins: number): string {
   const m = parseMinBridge(hhmm)
-  const prev = (m - 60 + 1440) % 1440
+  const prev = (((m - mins) % 1440) + 1440) % 1440
   const hh = Math.floor(prev / 60)
   const mm = prev % 60
   return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`
+}
+
+function subtractOneHourBridge(hhmm: string): string {
+  return subtractMinutesBridge(hhmm, 60)
 }
 
 type BridgeResolvedDayInfo = {
@@ -1133,7 +1217,8 @@ function buildBridgeResolvedDayInfo(
   dateStr: string,
   dow: number,
   offset: number,
-  specialHours: any[]
+  specialHours: any[],
+  earlyCloseMinutes?: number
 ): BridgeResolvedDayInfo {
   const sched = resolveBridgeDaySchedule(storeIdNum, byDay[dow], dateStr, specialHours)
   const dayEs = BRIDGE_DAY_NAMES_ES[dow]
@@ -1142,7 +1227,13 @@ function buildBridgeResolvedDayInfo(
   const relTagEn = offset === 0 ? "TODAY" : offset === 1 ? "TOMORROW" : offset === 2 ? "DAY AFTER TOMORROW" : ""
   const openFmt = sched.isClosedAllDay ? "CERRADO" : fmt12h(sched.open)
   const closeFmt = sched.isClosedAllDay ? "CERRADO" : fmt12h(sched.close)
-  const isStore6 = storeIdNum === 6
+  const resolvedEarlyMin =
+    typeof earlyCloseMinutes === "number" && Number.isFinite(earlyCloseMinutes)
+      ? Math.max(0, Math.round(earlyCloseMinutes))
+      : storeIdNum === 6
+        ? 60
+        : 0
+  const isStore6 = resolvedEarlyMin > 0
   const isJointEarlyCloseHoliday =
     sched.holidayKey === "thanksgiving" ||
     sched.holidayKey === "christmas_eve" ||
@@ -1153,7 +1244,7 @@ function buildBridgeResolvedDayInfo(
     ? "CERRADO"
     : sameCloseAllServices
       ? closeFmt
-      : fmt12h(subtractOneHourBridge(sched.close))
+      : fmt12h(subtractMinutesBridge(sched.close, resolvedEarlyMin))
   const driveThruCloseFmt = closeFmt
 
   let summaryEs = ""
@@ -1221,11 +1312,12 @@ function buildBridgeResolvedDayInfo(
 function buildBridgeEffectiveNext7Days(store: any, specialHours: any[], pt = getPacificNow()): BridgeResolvedDayInfo[] {
   const byDay = normalizeBridgeWeeklyMap(store?.weekly_hours)
   const storeIdNum = Number(store?.id)
+  const earlyCloseMin = getStoreDiningEarlyCloseMinutes(store)
   const out: BridgeResolvedDayInfo[] = []
   for (let offset = 0; offset < 7; offset++) {
     const dateStr = addBridgeUtcDays(pt.dateStr, offset)
     const dow = (pt.dayOfWeek + offset) % 7
-    out.push(buildBridgeResolvedDayInfo(storeIdNum, byDay, dateStr, dow, offset, specialHours))
+    out.push(buildBridgeResolvedDayInfo(storeIdNum, byDay, dateStr, dow, offset, specialHours, earlyCloseMin))
   }
   return out
 }
@@ -1243,7 +1335,7 @@ function buildBridgeUpcomingHolidays(
   for (let offset = 0; offset <= maxDays; offset++) {
     const dateStr = addBridgeUtcDays(pt.dateStr, offset)
     const dow = (pt.dayOfWeek + offset) % 7
-    const info = buildBridgeResolvedDayInfo(storeIdNum, byDay, dateStr, dow, offset, specialHours)
+    const info = buildBridgeResolvedDayInfo(storeIdNum, byDay, dateStr, dow, offset, specialHours, getStoreDiningEarlyCloseMinutes(store))
     if (info.isSpecial) {
       out.push(info)
     }
@@ -1269,7 +1361,7 @@ function resolveBridgeRequestedDateInfo(
     if (Number.isNaN(dt.getTime())) return null
     const dow = dt.getUTCDay()
     const offset = Math.round((dt.getTime() - new Date(`${pt.dateStr}T12:00:00Z`).getTime()) / 86400000)
-    return buildBridgeResolvedDayInfo(Number(store?.id), byDay, raw, dow, offset, specialHours)
+    return buildBridgeResolvedDayInfo(Number(store?.id), byDay, raw, dow, offset, specialHours, getStoreDiningEarlyCloseMinutes(store))
   }
   const norm = normalizeSearch(raw)
   if (/^(today|hoy)$/.test(norm)) return next7Days[0] || null
@@ -1336,12 +1428,12 @@ function buildInitialGreetingTexts(
       ? scheduleEval.closedPromptEn
       : scheduleEval.closedPromptEs
     : lang === "en"
-      ? "How can I help you today?"
-      : "¿En qué te ayudo hoy?"
+      ? "How can I help?"
+      : "¿En qué te ayudo?"
 
   if (lang === "en") {
-    const switchHint = includeLangSwitchHint ? " Para español, oprima el nueve." : ""
-    const disclosure = `Thanks for calling Tacos Gavilan ${target}!${switchHint} You're speaking with our virtual assistant on a transcribed line.`
+    const switchHint = includeLangSwitchHint ? " Para español, oprima nueve." : ""
+    const disclosure = `Tacos Gavilan ${target}!${switchHint} Virtual assistant on a transcribed line.`
     return {
       disclosureOnly: disclosure,
       questionOnly: postPrompt,
@@ -1350,7 +1442,7 @@ function buildInitialGreetingTexts(
   }
 
   const switchHint = includeLangSwitchHint ? " For English, press nine." : ""
-  const disclosure = `¡Gracias por llamar a Tacos Gavilan ${target}!${switchHint} Hablas con nuestra asistente virtual en una llamada transcrita para atenderte.`
+  const disclosure = `¡Tacos Gavilan ${target}!${switchHint} Asistente virtual en línea transcrita.`
   return {
     disclosureOnly: disclosure,
     questionOnly: postPrompt,
@@ -1492,20 +1584,27 @@ const BRIDGE_US_STATE_CODES = new Set([
 ])
 
 const BRIDGE_CNAM_GARBAGE = new Set([
-  "WIRELESS CALLER", "WIRELESS", "CELL PHONE", "CELLULAR", "CELLULAR CALLER",
-  "MOBILE CALLER", "MOBILE", "UNKNOWN", "UNKNOWN CALLER", "UNAVAILABLE",
+  "WIRELESS CALLER", "WIRELESS", "WIRELESS CALL", "CELL PHONE", "CELLULAR", "CELLULAR CALLER",
+  "MOBILE CALLER", "MOBILE", "UNKNOWN", "UNKNOWN CALLER", "UNKNOWN NAME", "UNKNOWN UNKNOWN",
+  "NEW NUMBER", "NUMBER NEW", "FALSE", "TRUE", "NO NAME", "NAME UNAVAILABLE", "UNAVAILABLE",
   "ANONYMOUS", "RESTRICTED", "PRIVATE", "PRIVATE CALLER", "PRIVATE NUMBER",
   "NO CALLER ID", "OUT OF AREA", "TOLL FREE", "TOLL-FREE", "TOLL FREE CALL",
   "PAYPHONE", "PAY PHONE", "SPAM", "SPAM RISK", "SCAM LIKELY", "POTENTIAL SPAM",
-  "SUSPECTED SPAM", "TELEMARKETER", "ROBOCALL", "CUSTOMER", "CLIENTE", "CALLER",
-  "USER", "USUARIO", "NONE", "N/A", "NA", "NULL", "UNDEFINED", "CALIFORNIA",
-  "LOS ANGELES", "HUNTINGTON PARK", "LYNWOOD", "DOWNEY", "COMPTON", "VERNON",
+  "SUSPECTED SPAM", "TELEMARKETER", "ROBOCALL", "CUSTOMER", "VALUED CUSTOMER", "LOYAL CUSTOMER",
+  "CALIFORNIA CALL", "CLIENTE", "CALLER", "USER", "USUARIO", "NONE", "N/A", "NA", "NULL", "UNDEFINED",
+  "CALIFORNIA", "LOS ANGELES", "HUNTINGTON PARK", "LYNWOOD", "DOWNEY", "COMPTON", "VERNON",
   "BELL", "BELL GARDENS", "SOUTH GATE", "RIALTO", "SANTA ANA", "LONG BEACH",
   "ANAHEIM", "ONTARIO", "FONTANA", "RIVERSIDE", "PASADENA", "INGLEWOOD",
   "HAWTHORNE", "GARDENA", "CARSON", "TORRANCE", "PARAMOUNT", "NORWALK",
   "WHITTIER", "MONTEBELLO", "ALHAMBRA", "EL MONTE", "POMONA", "CORONA",
   "WALNUT PARK", "PICO RIVERA", "MAYWOOD", "CUDAHY", "SAN BERNARDINO",
   "ORANGE COUNTY", "UNITED STATES"
+])
+
+const BRIDGE_CNAM_BAD_COMMA_TOKEN = new Set([
+  "UNKNOWN", "UNAVAILABLE", "ANONYMOUS", "PRIVATE", "RESTRICTED", "FALSE", "TRUE",
+  "NULL", "NONE", "SPAM", "SCAM", "ROBOCALL", "TELEMARKETER", "WIRELESS", "CELLULAR",
+  "CALLER", "VALUED", "CUSTOMER", "CLIENTE"
 ])
 
 const BRIDGE_CNAM_GARBAGE_RE =
@@ -1557,7 +1656,14 @@ function cleanBridgeCnam(rawName: string | null | undefined, callerType?: string
       }
     }
   } else {
-    const commaParts = upper.split(",").map((p) => p.trim())
+    const commaParts = upper.split(",").map((p) => p.trim()).filter(Boolean)
+    if (commaParts.length === 0) return null
+    if (commaParts.some((tok) => BRIDGE_CNAM_GARBAGE.has(tok) || BRIDGE_CNAM_BAD_COMMA_TOKEN.has(tok))) {
+      return null
+    }
+    if (commaParts.every((tok) => tok === "NEW" || tok === "NUMBER")) {
+      return null
+    }
     if (commaParts.length === 2 && BRIDGE_US_STATE_CODES.has(commaParts[1]) && BRIDGE_CNAM_GARBAGE.has(commaParts[0])) {
       return null
     }
@@ -1595,7 +1701,7 @@ async function upsertBridgeCallerIdCache(params: {
   source: "twilio_cnam" | "twilio_lookup"
 }): Promise<void> {
   const now = Date.now()
-  await fetch(`${SUPABASE_URL}/rest/v1/phone_caller_id_cache?on_conflict=phone_digits`, {
+  await restFetch(`${SUPABASE_URL}/rest/v1/phone_caller_id_cache?on_conflict=phone_digits`, {
     method: "POST",
     headers: dbHeaders({ Prefer: "resolution=merge-duplicates" }),
     body: JSON.stringify({
@@ -1682,7 +1788,7 @@ async function resolveBridgeCallerIdentity(params: {
   // Nivel 1: Directorio interno Tacos Gavilan + historial recurrente + caché CNAM (1 solo RPC < 15 ms)
   let dirRow: any = null
   try {
-    const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/resolve_phone_caller_directory`, {
+    const rpcRes = await restFetch(`${SUPABASE_URL}/rest/v1/rpc/resolve_phone_caller_directory`, {
       method: "POST",
       headers: dbHeaders(),
       body: JSON.stringify({ p_digits10: ten })
@@ -1990,10 +2096,13 @@ function detectBridgeExplicitSpanishRequest(text: string): boolean {
 
 const BRIDGE_SPANISH_ANCHOR_WORDS = new Set([
   "que", "para", "como", "donde", "cuando", "quiero", "queria", "tienen", "tienes", "puedo",
-  "pueden", "buenos", "buenas", "disculpa", "disculpe", "por", "favor", "cuanto", "cuanta",
-  "cuesta", "cuestan", "orden", "recibo", "falta", "falto", "faltaron", "sucursal", "tienda",
-  "gerente", "horario", "horarios", "abierto", "abiertos", "cerrado", "cerrados", "gracias",
-  "hola", "ayuda", "necesito", "preguntar", "saber", "venden", "charola", "charolas", "personas"
+  "pueden", "buenos", "buenas", "dias", "tardes", "noches", "disculpa", "disculpe", "por", "favor",
+  "cuanto", "cuanta", "cuesta", "cuestan", "orden", "recibo", "falta", "falto", "faltaron",
+  "sucursal", "tienda", "gerente", "horario", "horarios", "abierto", "abiertos", "cerrado", "cerrados",
+  "gracias", "hola", "ayuda", "necesito", "preguntar", "saber", "venden", "charola", "charolas",
+  "personas", "estoy", "esta", "estan", "ustedes", "llamo", "llamando", "hablar", "alguien",
+  "llegas", "aceptan", "tarjeta", "efectivo", "hora", "cierran", "abren", "hoy", "manana", "ayer",
+  "pero", "porque", "tengo", "hacer", "pedido", "numero", "llamar", "hablo", "espanol"
 ])
 
 const BRIDGE_ENGLISH_ANCHOR_WORDS = new Set([
@@ -2027,6 +2136,190 @@ function detectBridgeClearEnglishTurn(text: string): boolean {
     }
   }
   return esHits === 0 && enHits >= 3
+}
+
+function detectBridgeClearSpanishTurn(text: string): boolean {
+  const norm = normalizeSearch(text)
+  if (!norm || norm.length < 6) return false
+  if (detectBridgeExplicitSpanishRequest(norm)) return true
+  const words = norm.split(" ").filter(Boolean)
+  if (words.length < 3) return false
+  let esHits = 0
+  let enHits = 0
+  const seenEs = new Set<string>()
+  for (const w of words) {
+    if (BRIDGE_ENGLISH_ANCHOR_WORDS.has(w)) enHits++
+    if (BRIDGE_SPANISH_ANCHOR_WORDS.has(w) && !seenEs.has(w)) {
+      seenEs.add(w)
+      esHits++
+    }
+  }
+  return enHits === 0 && esHits >= 3
+}
+
+const BRIDGE_INTAKE_GATING_QUESTION_RE =
+  /\b(?:may\s+i\s+have\s+your\s+name|can\s+i\s+(?:get|have)\s+your\s+name|what\s+is\s+your\s+name|whats\s+your\s+name|me\s+(?:compartes|das|dices|indicas|regalas)\s+tu\s+nombre|cual\s+es\s+tu\s+nombre|tu\s+nombre\s+(?:completo|real|y\s+me\s+confirmas)|confirm(?:ar|as)?\s+(?:si\s+)?(?:te\s+podemos|podemos|este\s+mismo\s+numero|el\s+numero)|best\s+(?:one|number)\s+to\s+reach|number\s+ending\s+in|numero\s+terminado\s+en|10[\s-]digit\s+(?:phone|number)|10\s+digitos|numero\s+de\s+(?:ticket|orden|recibo)|(?:ticket|receipt|order)\s+(?:number|code)|codigo\s+de\s+(?:la\s+|tu\s+)?orden|4[\s-]character\s+(?:order\s+)?code|que\s+(?:platillo|articulo)\s+falto|what\s+(?:item\s+)?was\s+missing|what\s+went\s+wrong|which\s+(?:location|store|branch)|en\s+que\s+sucursal|fecha\s+de\s+compra|purchase\s+date|would\s+you\s+like\s+me\s+to\s+(?:send|log|register|alert)|do\s+you\s+want\s+me\s+to\s+(?:send|log|alert)|(?:te\s+gustaria|quieres|deseas)\s+que\s+(?:envie|mande|registre|deje))\b/i
+
+const BRIDGE_ALERT_PROMISE_EN_RE =
+  /\b(?:(?:i\s*'\s*ve|ive|i\s+have|i\s+just|we\s*'\s*ve|weve|we\s+have)\s+(?:already\s+)?(?:sent|logged|registered|submitted|created|notified|alerted|left|placed)|(?:i\s*'\s*m|im|i\s+am|we\s*'\s*re|were|we\s+are)\s+(?:now\s+|currently\s+)?(?:sending|logging|registering|submitting|creating|alerting|notifying)|(?:i\s*'\s*ll|ill|i\s+will|we\s*'\s*ll|well|we\s+will)\s+(?:immediately\s+|right\s+away\s+)?(?:send|log|register|submit|create|alert|notify))\s+(?:(?:a|an|the|your|our|this|that)\s+)?(?:(?:urgent|high[\s-]priority|immediate|vip)\s+)?(?:priority\s+alert|alert|manager\s+alert|callback(?:\s+request)?|message|report|note|request|both\s+locations|the\s+manager(?:\s+on\s+duty)?)|\b(?:alerting|notified)\s+the\s+manager(?:\s+on\s+duty)?\b|\bmanager(?:\s+on\s+duty)?\s+(?:has\s+(?:already\s+)?received|already\s+has|will\s+receive)\s+(?:(?:a|an|the|your|this)\s+)?(?:(?:urgent|priority)\s+)?(?:alert|message|callback|report)\b|\bmanager(?:\s+on\s+duty)?\s+will\s+(?:reach\s+out|call\s+you(?:\s+back)?|contact\s+you)\b/i
+
+const BRIDGE_ALERT_PROMISE_ES_RE =
+  /\b(?:(?:ya\s+|acabo\s+de\s+|he\s+)?(?:envi(?:e|o|are|ado)|mand(?:e|o|are|ado)|registr(?:e|o|are|ado)|dej(?:e|o|are|ado)|cre(?:e|o|are|ado))|(?:estoy|vamos\s+a|voy\s+a)\s+(?:enviando|enviar|mandando|mandar|registrando|registrar|dejando|dejar))\s+(?:(?:la|una|un|el|tu|su)\s+)?(?:alerta(?:\s+prioritaria|\s+urgente|\s+doble)?|recado(?:\s+prioritario|\s+vip)?|reporte|solicitud|nota\s+al\s+gerente)|\b(?:ya\s+|he\s+)?notifiqu(?:e|emos)\s+al\s+gerente|\bhe\s+notificado\s+al\s+gerente|\bqued[oó]\s+registrad[oa]\s+(?:tu\s+|su\s+|la\s+|el\s+)?(?:alerta|recado|reporte|solicitud)|\b(?:el|la)\s+gerente(?:\s+en\s+turno)?\s+(?:ya\s+(?:tiene|recibio)|recibira)\s+(?:(?:la|una|tu|su)\s+)?(?:alerta|recado|reporte)|\b(?:el|la)\s+gerente(?:\s+en\s+turno)?\s+(?:se\s+comunicara(?:\s+contigo)?|te\s+(?:llamara|contactara))\s+(?:en\s+cuanto|lo\s+antes|hoy)\b/i
+
+function isUnbackedAlertPromiseTurn(rawAssistantText: string): boolean {
+  const clean = sanitizeBridgeAssistantTranscriptText(rawAssistantText)
+  if (!clean || clean.length < 12) return false
+  // Remover cláusulas condicionales/propósito ("To send a priority alert...", "Para enviar una alerta...", "Would you like me to...", "I can send...")
+  const stripped = clean
+    .replace(/(?:^|[.!;]\s*)(?:to|in\s+order\s+to)\s+(?:send|log|register|create|submit)\s+[^,?.!]+[,\s]*/gi, " ")
+    .replace(/(?:^|[.!;]\s*)para\s+(?:poder\s+)?(?:enviar|mandar|registrar|dejar|crear)\s+[^,?.!]+[,\s]*/gi, " ")
+    .replace(/\b(?:would\s+you\s+like|do\s+you\s+want)\s+me\s+to\s+(?:send|log|register|alert)[^?.!]*[?.!]?/gi, " ")
+    .replace(/\b(?:te\s+gustar[ií]a|quieres|deseas)\s+que\s+(?:env[ií]e|mande|registre|deje)[^?.!]*[?.!]?/gi, " ")
+    .replace(/\b(?:i\s+can|we\s+can|i\s+could)\s+(?:also\s+)?(?:send|log|register|create|alert)\b[^?.!]*[?.!]?/gi, " ")
+    .replace(/\b(?:puedo|podemos|podr[ií]a)\s+(?:tambien\s+|también\s+)?(?:enviar|mandar|registrar|dejar)\b[^?.!]*[?.!]?/gi, " ")
+    .replace(/\bif\s+you(?:\s+would|'d)?\s+(?:like|want|share|give|confirm)\b[^.?!]*/gi, " ")
+    .replace(/\bsi\s+(?:gustas|deseas|quieres|me\s+compartes|me\s+confirmas|me\s+das)\b[^.?!]*/gi, " ")
+    .trim()
+  if (!stripped) return false
+
+  const normFull = normalizeSearch(clean)
+  if (/[?¿]/.test(clean) && BRIDGE_INTAKE_GATING_QUESTION_RE.test(normFull)) {
+    return false
+  }
+  const normStripped = normalizeSearch(stripped)
+  return BRIDGE_ALERT_PROMISE_EN_RE.test(stripped) || BRIDGE_ALERT_PROMISE_EN_RE.test(normStripped) || BRIDGE_ALERT_PROMISE_ES_RE.test(normStripped)
+}
+
+function isImmediateSafetyOrHealthEmergency(rawText: string): {
+  isEmergency: boolean
+  category: "safety_emergency" | "food_safety" | null
+} {
+  const norm = normalizeSearch(rawText)
+  if (!norm || norm.length < 5) return { isEmergency: false, category: null }
+
+  // 1. Emergencias de seguridad física, médica, drogas en baño, incendio/gas o autoridades (911/LAFD/policía)
+  const isSafety =
+    /\b(?:overdos(?:e|ing)|sobredosis|drugging|drogandose|usando\s+drogas|(?:drugs?|drogas?|needle|jeringa|fentanyl|fentanilo)\s+(?:in|inside|en)\s+(?:the\s+|el\s+)?(?:restroom|bathroom|mens\s+room|womens\s+room|bano|banos)|shooting\s+up|unconscious|inconsciente|desmayad[oa]|passed\s+out|not\s+breathing|no\s+respira|choking|ahogandose|atragantandose|seizure|convulsion(?:ando)?|heart\s+attack|infarto|bleeding\s+(?:badly|heavily|in)|sangrando\s+(?:mucho|en)|(?:fight|fighting|pelea|peleando|golpeando)\s+(?:in|inside|outside|at|en|afuera)|(?:gun|weapon|knife|pistola|arma|cuchillo|armed\s+man|armed\s+person|hombre\s+armado)|(?:robbery|robbing|active\s+shooter|shots\s+fired|balazos|disparos|asaltando|asalto\s+en)|(?:on\s+fire|fire\s+in|incendio|humo\s+en|smoke\s+coming|gas\s+leak|fuga\s+de\s+gas|huele\s+a\s+gas|smells\s+like\s+gas)|911|9\s*-\s*1\s*-\s*1|lafd|lapd|fire\s+department|captain\s+\w+.*fire|bomberos|ambulance|ambulancia|paramedics?|paramedicos)\b/i.test(
+      norm
+    )
+  if (isSafety) {
+    return { isEmergency: true, category: "safety_emergency" }
+  }
+
+  // 2. Contaminación alimentaria aguda (objeto extraño en comida, intoxicación o reacción alérgica activa)
+  const mentionsBenignPackaging =
+    /\b(?:coca\s+de\s+vidrio|botella\s+de\s+vidrio|glass\s+bottle|mexican\s+coke|vaso\s+de\s+plastico|plastic\s+(?:cup|bag|utensils|fork|spoon|knife|lid)|bolsa\s+de\s+plastico|cubiertos\s+de\s+plastico|tenedor\s+de\s+plastico)\b/i.test(
+      norm
+    )
+  const hasForeignObjectInFood =
+    !mentionsBenignPackaging &&
+    (/\b(?:piece\s+of\s+(?:glass|plastic|metal|wire|wood|bone)|shard\s+of\s+glass|pedazo\s+de\s+(?:vidrio|cristal|plastico|metal|alambre)|(?:hair|glass|plastic|metal|staple|nail|roach|cockroach|bug|worm|fly)\s+(?:in|inside|on)\s+(?:my|our|the|a|an|this)\s+(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plate|platter|food|order|meal|rice|beans|salsa|drink|agua|horchata)|(?:cabello|pelo|vidrio|cristal|plastico|metal|alambre|grapa|clavo|cucaracha|insecto|gusano|mosca)\s+(?:en|dentro\s+de)\s+(?:mi|nuestro|nuestra|el|la|un|una|su|los|las)\s+(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plato|comida|orden|arroz|frijol|frijoles|salsa|bebida|agua|horchata)|(?:encontre|salio|habia|traia|venia)\s+(?:un\s+|una\s+)?(?:cabello|pelo|pedazo\s+de\s+vidrio|vidrio|plastico|metal|cucaracha|insecto|gusano))\b/i.test(
+      norm
+    ) ||
+      /\b(?:cabello|pelo|hair)\b.*\b(?:burrito|taco|quesadilla|mulita|torta|sope|nachos|plato|comida)\b/i.test(norm))
+  const hasAcuteIllnessOrAllergy =
+    /\b(?:food\s+poisoning|intoxicacion(?:\s+alimentaria)?|nos\s+intoxicamos|me\s+intoxique|allergic\s+reaction|reaccion\s+alergica|anaphylaxis|anafilaxia|epipen|throat\s+(?:is\s+)?(?:closing|swelling)|garganta\s+cerrando|(?:vomiting|throwing\s+up|vomitando)\s+(?:after\s+eating|despues\s+de\s+comer)|carne\s+podrida|spoiled\s+meat|rotten\s+meat)\b/i.test(
+      norm
+    )
+  if (hasForeignObjectInFood || hasAcuteIllnessOrAllergy) {
+    return { isEmergency: true, category: "food_safety" }
+  }
+
+  return { isEmergency: false, category: null }
+}
+
+function isBridgeSpamRobocallTranscript(rawText: string): boolean {
+  const norm = normalizeSearch(rawText)
+  if (!norm || norm.length < 10) return false
+  return /\b(?:personal\s+loan|underwriting|prepayment\s+penalties|file\s+has\s+completed\s+review|resolution\s+specialist|press\s+(?:two|2|one|1)\s+to\s+(?:be\s+connected|speak|verify)|press\s+(?:nine|9)\s+to\s+be\s+removed|do\s+not\s+call\s+list|debt\s+relief|merchant\s+cash\s+advance|auto\s+warranty|extended\s+warranty|reduce\s+the\s+interest|accruing\s+on\s+your\s+balance|business\s+funding\s+department|approved\s+for\s+a\s+(?:personal|business)\s+loan|google\s+business\s+(?:listing|profile)|google\s+voice\s+search|verify\s+your\s+(?:google\s+|business\s+)?listing|unclaimed\s+google\s+listing|google\s+listing\s+is\s+(?:not\s+verified|expiring)|important\s+message\s+regarding\s+your\s+google|search\s+engine\s+registration|local\s+business\s+directory|tax\s+relief\s+program|suck\s+my\s+dick|lick\s+my\s+(?:balls|pussy|dick)|chupame\s+la\s+verga|verga\s+en\s+la\s+boca|masturbat)\b/i.test(
+    norm
+  )
+}
+
+function inferBridgeCallbackCategory(rawCat: string, combinedText: string): string {
+  const em = isImmediateSafetyOrHealthEmergency(combinedText)
+  if (em.isEmergency && em.category) return em.category
+
+  const validCats = new Set([
+    "condiments_note",
+    "wrong_store_order",
+    "delivery_issue",
+    "missing_or_wrong_item",
+    "lost_item",
+    "employee_callout",
+    "vendor_arrival",
+    "billing_refund",
+    "catering_lead",
+    "safety_emergency",
+    "food_safety",
+    "other"
+  ])
+  const cleaned = String(rawCat || "").trim().toLowerCase()
+  const mapped =
+    cleaned === "wrong_or_missing_order" || cleaned === "wrong_order" || cleaned === "missing_item"
+      ? "missing_or_wrong_item"
+      : cleaned
+  const norm = normalizeSearch(combinedText)
+
+  if (mapped && mapped !== "other" && validCats.has(mapped)) {
+    return mapped
+  }
+  if (/\b(?:catering|taquiza|banquete|corporativ[oa]|corporate\s+event|company\s+event|evento\s+de\s+empresa|cotizacion.*personas|quote\s+for\s+\d+\s+(?:people|guests)|wedding|boda|school\s+event|church\s+event)\b/i.test(norm)) {
+    return "catering_lead"
+  }
+  if (/\b(?:refund|reembolso|double\s+charge|charged\s+twice|overcharged|cobro\s+doble|doble\s+cobro|me\s+cobraron\s+de\s+mas)\b/i.test(norm)) {
+    return "billing_refund"
+  }
+  if (/\b(?:wrong\s+(?:store|location)|different\s+location|otra\s+sucursal|sucursal\s+equivocada)\b/i.test(norm)) {
+    return "wrong_store_order"
+  }
+  if (/\b(?:doordash|door\s+dash|uber\s*eats|grubhub|postmates|repartidor|driver\s+never)\b/i.test(norm)) {
+    return "delivery_issue"
+  }
+  if (/\b(?:missing|falt[oó]|faltaron|wrong\s+(?:order|item|food)|orden\s+(?:incompleta|equivocada|mal))\b/i.test(norm)) {
+    return "missing_or_wrong_item"
+  }
+  if (/\b(?:lost|forgot\s+my\s+(?:wallet|phone|keys|bag|purse|card)|olvide\s+mi\s+(?:cartera|celular|telefono|bolsa|llaves|tarjeta)|objetos?\s+olvidados?)\b/i.test(norm)) {
+    return "lost_item"
+  }
+  if (/\b(?:sick\s+today|cant\s+make\s+my\s+shift|calling\s+out|no\s+voy\s+a\s+poder\s+ir\s+a\s+trabajar|soy\s+emplead[oa]|mi\s+turno)\b/i.test(norm)) {
+    return "employee_callout"
+  }
+  if (/\b(?:vendor|supplier|toast\s+support|proveedor|entrega\s+de\s+mercancia|mantenimiento|tecnico)\b/i.test(norm)) {
+    return "vendor_arrival"
+  }
+  return validCats.has(mapped) ? mapped : "other"
+}
+
+const BRIDGE_NON_NAME_WORDS = new Set([
+  "calling", "trying", "looking", "asking", "wondering", "ordering", "checking", "waiting", "here", "good",
+  "fine", "upset", "angry", "hungry", "ready", "open", "closed", "missing", "wrong", "late", "driver",
+  "doordash", "ubereats", "uber", "grubhub", "customer", "manager", "someone", "nobody", "true", "false",
+  "llamando", "hablando", "buscando", "esperando", "preguntando", "pidiendo", "cliente", "gerente",
+  "alguien", "aqui", "bien", "molesto", "molesta", "enojado", "enojada"
+])
+
+function extractSpokenCallerNameFromTranscript(userTexts: string[]): string | null {
+  for (let i = userTexts.length - 1; i >= 0; i--) {
+    const t = String(userTexts[i] || "").replace(/\s+/g, " ").trim()
+    if (!t) continue
+    const patterns = [
+      /\b(?:my\s+name\s+is|this\s+is|i\s+am|i'm)\s+((?:captain\s+|officer\s+|dr\.?\s+)?[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'-]{1,20}(?:\s+[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'-]{1,20}){0,2})(?:\s+(?:from|with|calling|at|and|y|de)\b|[,.!?]|$)/i,
+      /\b(?:me\s+llamo|mi\s+nombre\s+es|habla|soy)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'-]{1,20}(?:\s+[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'-]{1,20}){0,2})(?:\s+(?:de|del|y|para|que|llamando)\b|[,.!?]|$)/i
+    ]
+    for (const re of patterns) {
+      const m = t.match(re)
+      if (m && m[1]) {
+        const candidate = m[1].trim()
+        const toks = normalizeSearch(candidate).split(" ").filter(Boolean)
+        if (toks.length >= 1 && toks.length <= 3 && !toks.some((w) => BRIDGE_NON_NAME_WORDS.has(w))) {
+          const formatted = titleCaseBridgePhrase(candidate)
+          if (!isJunkCnamName(formatted)) return formatted.slice(0, 80)
+        }
+      }
+    }
+  }
+  return null
 }
 
 function isVagueOrderDraftSegment(seg: string): boolean {
@@ -2275,11 +2568,7 @@ async function handleTwilioHttpPost(req: Request): Promise<Response> {
   const resumeAttempt = Math.max(0, Math.min(10, Number(reqUrl.searchParams.get("attempt") || "0") || 0))
   const twilioCallStatus = String(params.CallStatus || "").trim().toLowerCase()
 
-  const [stores, configs, specialHours] = await Promise.all([
-    pgSelect("stores?is_active=eq.true&select=id,name,code,external_id,address,phone,has_drive_thru,weekly_hours&order=id.asc"),
-    pgSelect("phone_agent_config?select=*"),
-    pgSelect("phone_special_hours?select=*")
-  ])
+  const { stores, configs, specialHours } = await getCachedGlobalBridgeCatalog()
 
   let storeId: number | null = null
   const qStore = Number(reqUrl.searchParams.get("storeId"))
@@ -2446,13 +2735,13 @@ async function handleTwilioHttpPost(req: Request): Promise<Response> {
   EdgeRuntime.waitUntil(
     (async () => {
       if (isPreconsentSwitch) {
-        await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+        await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
           method: "PATCH",
           headers: dbHeaders(),
           body: JSON.stringify({ language: activeLang, transcript: initialTranscript })
         }).catch(() => null)
       } else {
-        await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?on_conflict=call_sid`, {
+        await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?on_conflict=call_sid`, {
           method: "POST",
           headers: dbHeaders({ Prefer: "resolution=ignore-duplicates" }),
           body: JSON.stringify({
@@ -2476,7 +2765,7 @@ async function handleTwilioHttpPost(req: Request): Promise<Response> {
             shift: pt.shift
           })
         }).catch(() => null)
-        await fetch(`${SUPABASE_URL}/rest/v1/rpc/reconcile_phone_call_with_tombstone_atomic`, {
+        await restFetch(`${SUPABASE_URL}/rest/v1/rpc/reconcile_phone_call_with_tombstone_atomic`, {
           method: "POST",
           headers: dbHeaders(),
           body: JSON.stringify({ p_call_sid: callSid })
@@ -2484,7 +2773,7 @@ async function handleTwilioHttpPost(req: Request): Promise<Response> {
         const fwd10 = normalizeDigits10(forwardedFrom)
         const store10 = normalizeDigits10(store.phone)
         if (fwd10.length === 10 && fwd10 === store10 && config.forwarding_status !== "verified") {
-          await fetch(`${SUPABASE_URL}/rest/v1/phone_agent_config?store_id=eq.${store.id}`, {
+          await restFetch(`${SUPABASE_URL}/rest/v1/phone_agent_config?store_id=eq.${store.id}`, {
             method: "PATCH",
             headers: dbHeaders(),
             body: JSON.stringify({
@@ -2508,7 +2797,7 @@ async function handleTwilioHttpPost(req: Request): Promise<Response> {
         if (lookedUp?.displayName) {
           effectiveCallerName = lookedUp.displayName
           effectiveCallerSource = lookedUp.source || "twilio_lookup"
-          await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+          await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
             method: "PATCH",
             headers: dbHeaders(),
             body: JSON.stringify({
@@ -2815,7 +3104,7 @@ const LIVE_TOOL_DECLARATIONS = [
         reason_category: {
           type: "STRING",
           description:
-            "'condiments_note', 'wrong_store_order', 'delivery_issue', 'missing_or_wrong_item' (o 'wrong_or_missing_order'), 'lost_item', 'employee_callout', 'vendor_arrival', 'billing_refund', u 'other'."
+            "'safety_emergency', 'food_safety', 'catering_lead', 'condiments_note', 'wrong_store_order', 'delivery_issue', 'missing_or_wrong_item' (o 'wrong_or_missing_order'), 'lost_item', 'employee_callout', 'vendor_arrival', 'billing_refund', u 'other'."
         },
         reason_summary: {
           type: "STRING",
@@ -2826,7 +3115,7 @@ const LIVE_TOOL_DECLARATIONS = [
         order_date: { type: "STRING", description: "Fecha o momento de compra dicho por el cliente." },
         target_store_id: { type: "INTEGER", description: "ID de sucursal destino (1, 3..16) si pidió en otra tienda." }
       },
-      required: ["caller_name", "caller_phone", "reason_category", "reason_summary"]
+      required: ["reason_summary"]
     }
   },
   {
@@ -2918,6 +3207,82 @@ const BRIDGE_INSTORE_CATERING_ITEMS: Array<{
   { name: "Side Order Queso Fresco", category: "Side Orders (In Store)", price: 2.39, keywords: "side order queso fresco extra", description: "Porción individual de Queso Fresco." }
 ]
 
+const STATIC_CATALOG_TTL_MS = 60_000
+let globalBridgeCatalogCache: {
+  expiresAt: number
+  stores: any[]
+  configs: any[]
+  specialHours: any[]
+} | null = null
+const perStoreBridgeCatalogCache = new Map<
+  number,
+  { expiresAt: number; menuItems: any[]; kbEntries: any[]; learnedItems: any[] }
+>()
+
+async function getCachedGlobalBridgeCatalog(): Promise<{
+  stores: any[]
+  configs: any[]
+  specialHours: any[]
+}> {
+  const now = Date.now()
+  if (globalBridgeCatalogCache && now < globalBridgeCatalogCache.expiresAt && globalBridgeCatalogCache.stores.length > 0) {
+    return globalBridgeCatalogCache
+  }
+  // Concurrencia <= 3 estricta (Ley 2 server-db-protection.md)
+  const [rawStores, configs, specialHours] = await Promise.all([
+    pgSelect("stores?is_active=eq.true&select=id,name,code,external_id,address,phone,has_drive_thru,weekly_hours&order=id.asc"),
+    pgSelect("phone_agent_config?select=*"),
+    pgSelect("phone_special_hours?select=*")
+  ])
+  const cfgByStore = new Map<number, any>()
+  for (const c of configs) cfgByStore.set(Number(c?.store_id), c)
+  const stores = rawStores.map((s) => {
+    const cfg = cfgByStore.get(Number(s?.id))
+    return {
+      ...s,
+      dining_room_early_close_minutes: getStoreDiningEarlyCloseMinutes(s, cfg)
+    }
+  })
+  if (stores.length > 0) {
+    globalBridgeCatalogCache = { expiresAt: now + STATIC_CATALOG_TTL_MS, stores, configs, specialHours }
+  }
+  return { stores, configs, specialHours }
+}
+
+async function getCachedPerStoreBridgeCatalog(storeId: number): Promise<{
+  menuItems: any[]
+  kbEntries: any[]
+  learnedItems: any[]
+}> {
+  const now = Date.now()
+  const hit = perStoreBridgeCatalogCache.get(storeId)
+  if (hit && now < hit.expiresAt && hit.menuItems.length > 0) {
+    return hit
+  }
+  // Concurrencia <= 3 estricta (Ley 2 server-db-protection.md)
+  const [menuItems, kbEntries, learnedItems] = await Promise.all([
+    pgSelect(
+      `app_menu_cache?store_id=eq.${storeId}&is_available=eq.true&select=category_name,name,description,price&order=category_name.asc,name.asc`
+    ),
+    pgSelect(
+      `phone_knowledge_base?is_active=eq.true&or=(store_id.is.null,store_id.eq.${storeId})&select=id,category,title,title_en,answer_es,answer_en,priority&order=priority.desc`
+    ),
+    pgSelect(
+      `phone_learning_items?status=in.(approved,auto_applied)&applies_to_channels=in.(both,phone_only)&item_kind=in.(doubt_for_owner,learned_rule,fast_reply_macro,stt_synonym)&or=(store_id.is.null,store_id.eq.${storeId})&select=item_kind,status,applies_to_channels,category,question_or_trigger,question_or_trigger_en,proposed_rule_es,proposed_rule_en,store_id&order=status.asc,evidence_count.desc,updated_at.desc&limit=40`
+    )
+  ])
+  if (perStoreBridgeCatalogCache.size > 24) perStoreBridgeCatalogCache.clear()
+  if (menuItems.length > 0) {
+    perStoreBridgeCatalogCache.set(storeId, {
+      expiresAt: now + STATIC_CATALOG_TTL_MS,
+      menuItems,
+      kbEntries,
+      learnedItems
+    })
+  }
+  return { menuItems, kbEntries, learnedItems }
+}
+
 const prewarmedBridgeCache = new Map<string, { at: number; ptDate: string; ptHour: number; data: BridgePromptData }>()
 
 async function getPrewarmedOrBuildBridgeData(
@@ -2944,20 +3309,8 @@ async function buildBridgeSystemPromptAndData(
   callerName = "",
   callerNameSource = ""
 ): Promise<BridgePromptData> {
-  const [stores, configs, specialHours, menuItems, kbEntries, learnedItems] = await Promise.all([
-    pgSelect("stores?is_active=eq.true&select=id,name,code,external_id,address,phone,has_drive_thru,weekly_hours&order=id.asc"),
-    pgSelect("phone_agent_config?select=*"),
-    pgSelect("phone_special_hours?select=*"),
-    pgSelect(
-      `app_menu_cache?store_id=eq.${storeId}&is_available=eq.true&select=category_name,name,description,price&order=category_name.asc,name.asc`
-    ),
-    pgSelect(
-      `phone_knowledge_base?is_active=eq.true&or=(store_id.is.null,store_id.eq.${storeId})&select=id,category,title,title_en,answer_es,answer_en,priority&order=priority.desc`
-    ),
-    pgSelect(
-      `phone_learning_items?status=in.(approved,auto_applied)&applies_to_channels=in.(both,phone_only)&item_kind=in.(doubt_for_owner,learned_rule,fast_reply_macro,stt_synonym)&or=(store_id.is.null,store_id.eq.${storeId})&select=item_kind,status,applies_to_channels,category,question_or_trigger,question_or_trigger_en,proposed_rule_es,proposed_rule_en,store_id&order=status.asc,evidence_count.desc,updated_at.desc&limit=40`
-    )
-  ])
+  const { stores, configs, specialHours } = await getCachedGlobalBridgeCatalog()
+  const { menuItems, kbEntries, learnedItems } = await getCachedPerStoreBridgeCatalog(storeId)
 
   const store = stores.find((s) => Number(s.id) === storeId) || stores[0]
   const config = configs.find((c) => Number(c.store_id) === storeId) || {
@@ -3060,8 +3413,8 @@ async function buildBridgeSystemPromptAndData(
 
   const baseLangAnchor =
     lang === "en"
-      ? "ACTIVE BASE LANGUAGE: ENGLISH — STRICT ENGLISH LOCK ENABLED. You are speaking with an English-speaking caller. Respond 100% in warm, natural American English throughout the ENTIRE call (never mix Spanglish words like 'caja' — say 'register' or 'counter'). STRICTLY FORBIDDEN to switch to Spanish or Portuguese just because the caller has a Hispanic/bilingual accent, says Mexican food names (champurrado, tamales, mulita, asada, carnitas, quesadilla, horchata, salsa, chiles), or STT outputs a 1-word artifact ('Não', '2', 'Aló', 'rain'). Switch to Spanish ONLY if the caller explicitly requests 'en español' / 'habla español' or presses 9 (if they seem to want Spanish, you may offer 'or para español, oprima el nueve'). NEVER respond to non-Latin road noise ('क्या से है...'). Keep all prices strictly in USD ($)."
-      : "IDIOMA BASE ACTIVO: ESPAÑOL — CAMBIO INMEDIATO A INGLÉS + BLOQUEO ESTRICTO. Ya saludaste en español. REGLA CRÍTICA DE IDIOMA: (1) Si el cliente responde en INGLÉS con una oración clara de 3+ palabras (ej. 'Hello, I was wondering...', 'Hi, are you open right now?', 'How much is a party tray?') SIN haber presionado 9, CAMBIA DE INMEDIATO desde ese MISMO turno a inglés americano cálido y natural y QUÉDATE 100% BLOQUEADO EN INGLÉS el resto de la llamada incluso si tiene acento hispano o dice platillos mexicanos. (2) Si el cliente habla en español, quédate 100% EN ESPAÑOL cálido del Sur de California: **ESTÁ PROHIBIDO** saltar a inglés o portugués por palabras sueltas o artefactos STT de 1-2 palabras ('Não', '2', '¿Aló?', 'rain', 'okay', 'bye', 'delivery') ni tras mensajes de herramienta. (3) JAMÁS cambies a un 3.er idioma (portugués, coreano, chino, francés, etc.) salvo que el cliente diga una oración completa y clara de 4+ palabras en ese idioma. (4) JAMÁS respondas a ruido vial/motor no latino ('क्या से है...')."
+      ? "ACTIVE BASE LANGUAGE: ENGLISH — NATURAL BILINGUAL ADAPTATION. Respond in warm, natural American English (never mix Spanglish words like 'caja' — say 'register' or 'counter'). Do NOT switch to Spanish or Portuguese just because the caller has a Hispanic accent, says Mexican food names (champurrado, tamales, mulita, asada, carnitas, quesadilla, horchata, salsa, chiles), or STT outputs a 1-2 word artifact ('Não', '2', 'Aló', 'rain'). HOWEVER, if the caller speaks a full sentence in Spanish (3+ Spanish words) or asks for Spanish, switch naturally and warmly to Spanish right away — NEVER refuse Spanish and NEVER say 'As a reminder, I'm communicating in English today'. NEVER respond to non-Latin road noise ('क्या से है...'). Keep all prices strictly in USD ($)."
+      : "IDIOMA BASE ACTIVO: ESPAÑOL — ADAPTACIÓN BILINGÜE NATURAL. Ya saludaste en español. REGLA DE IDIOMA: (1) Si el cliente habla en INGLÉS con una oración clara de 3+ palabras (ej. 'Hello, I was wondering...', 'Hi, are you open right now?', 'How much is a party tray?') o pide inglés, cambia de inmediato con naturalidad a inglés americano cálido (y si luego el cliente habla una oración clara en español, responde en español con total calidez sin negarte jamás). (2) Mientras hable en español, mantente 100% en español cálido del Sur de California: PROHIBIDO saltar a inglés o portugués por palabras sueltas o artefactos STT de 1-2 palabras ('Não', '2', '¿Aló?', 'rain', 'okay', 'bye', 'delivery'). (3) PROHIBIDO decir frases hostiles como 'As a reminder, I'm communicating in English today'. (4) JAMÁS cambies a un 3.er idioma salvo oración clara de 4+ palabras, y JAMÁS respondas a ruido vial no latino ('क्या से है...')."
 
   const callbackOutcome = schedEval.isOpenNow
     ? "confírmale con calidez que el gerente en turno ya recibió la alerta prioritaria en su pantalla y se comunicará en cuanto sea posible / as soon as possible (PROHIBIDO prometer 'enseguida', 'de inmediato', 'ahorita', 'right away' o 'immediately')."
@@ -3107,11 +3460,14 @@ async function buildBridgeSystemPromptAndData(
     `5. DRIVE-THRU, EBT Y OTRAS SUCURSALES:`,
     `   - Aquí: ${store.has_drive_thru ? "SÍ tenemos Drive-Thru." : "NO tenemos Drive-Thru (solo comedor y mostrador)."} Las 6 con Drive-Thru: West Covina (#3), Los Ángeles Central y Washington (#6), La Puente (#10), Norwalk (#12), Lynwood (#14) y South Gate (#15).`,
     `   - EBT CalFresh aquí: ${config.accepts_ebt ? (store.has_drive_thru ? "SÍ aceptamos EBT ÚNICAMENTE adentro en el mostrador del comedor; JAMÁS por Drive-Thru." : "SÍ aceptamos EBT aquí adentro en el mostrador del comedor (esta sucursal NO tiene Drive-Thru — prohibido mencionar Drive-Thru aquí).") : "NO aceptamos EBT aquí (#1 Rialto y #9 Santa Ana no aceptan EBT); sí efectivo, tarjetas y Apple/Google Pay."}`,
+    config.parking_notes_es || config.parking_notes_en
+      ? `   - Estacionamiento aquí: ${lang === "en" ? config.parking_notes_en || config.parking_notes_es : config.parking_notes_es || config.parking_notes_en}`
+      : "",
     `   - IDs de las 15 sucursales: ${storeIdMapLine}. Para dirección, teléfono u horario en vivo de OTRA sucursal invoca SIEMPRE \`find_other_stores\`.`,
     `6. MENÚ POR VOZ, REGULAR/SUPER, BEBIDAS, POSTRES Y CHAROLAS:`,
     `   - **RECITA EL MENÚ POR VOZ**: Si preguntan qué vendemos o el menú completo, NUNCA los mandes a tacosgavilan.com a verlo ni omitas categorías: incluye **Taco Plate (3 tacos con arroz y frijol)**, **Platos completos**, **Desayunos (hasta 2 PM)**, **Tacos, Burritos (Regular, Super y Meat Only), Quesadillas, Mulitas, Tortas (Asada, Pastor, Milanesa, Cubana, etc.), Sopes (sin lechuga), Super Nachos**, **8 carnes** (Asada, Pastor, Pollo, Cabeza, Lengua, Buche, Chorizo, Carnitas), **Aguas Frescas (Horchata, Jamaica, Piña, Tamarindo), sodas, agua, Café y Champurrado todo el día**, **Flan y Cheesecake** individuales y **Fiesta Platters**.`,
     `   - Jamás digas 'tamaño'/'size' en comida: es **Regular** o **Super** (Burrito Reg = carne/arroz/frijol; Super +queso/guacamole/crema; Mulita/Quesadilla Reg ya llevan queso y Super +guacamole/crema). **BURRITOS MITAD Y MITAD ($0.00 EXTRA)**: en todos los Burritos (Regular, Super, Meat Only y Meat Only Super) SÍ se puede combinar mitad y mitad (50%/50%) de 2 carnes sin cargo extra, además de opciones sin costo en caja como Carne Dorada, Tortilla Dorada y Partido en Dos. **CAFÉ Y CHAMPURRADO TODO EL DÍA (SOLO 2 TAMAÑOS: VASO 16 OZ Y CAJA/OLLA 96 OZ CON 6 VASOS DE 16 OZ Y TAPAS)**: (1) **Café Regular (Coffee) 16 oz = $2.59**; (2) **Café de Olla tradicional con canela 16 oz = $3.79** (JAMÁS digas $2.59 ni lo niegues!); (3) **Olla/Caja Café de Olla 96 oz = $25.39**; (4) **Champurrado 16 oz = $4.09**; (5) **Olla/Caja Champurrado 96 oz = $27.89** en tienda/online ($33.49 en apps; equivale a 6 vasos de 16 oz u 8 de 12 oz; **2+ cajas requieren 40 min** de prep). Complementos de café ($0.00): Coffee Mate, Liquid Creamer, Splenda, Sugar in the Raw. Bebidas frías (incluye **Coke Zero**): SOLO **Mediana 22 oz ($3.59)**, **Grande 32 oz ($4.09)** y **Galón 128 oz ($14.59)** (PROHIBIDO 'chica'/'small'). Postres: SOLO **Flan y Cheesecake** (individuales o enteros en catering; sin pasteles de cumpleaños ni ingreso de pasteles externos, sin churros/menudo/birria/pozole/suadero/tripa/alcohol ni descuentos por volumen). Prep pickup ~7-15 min; nacimos en 1992 (Gage y Main, LA); animales de servicio bienvenidos; empleo en tienda o tacosgavilan.com. Para dudas detalladas invoca \`search_menu_item_price\`.`,
-    `   - **Fiesta Platters**: en caja, **tacosgavilan.com** (pickup o delivery vía order.online) o Uber Eats/DoorDash/Grubhub con **1h de anticipación** (invoca SIEMPRE \`get_fiesta_platter_packages\`). **Si necesitan comida para grupo en MENOS de 1h**, NO cierres la venta: ofrece **(a)** pasar al mostrador${store.has_drive_thru ? " o Drive-Thru" : ""} por órdenes individuales al momento, **O (b)** registrar \`create_manager_callback\` (\`urgency: 'high'\`) para que el gerente revise capacidad de cocina.`,
+    `   - **Fiesta Platters y Captura VIP de Catering Corporativo/Eventos**: en caja, **tacosgavilan.com** (pickup o delivery vía order.online) o Uber Eats/DoorDash/Grubhub con **1h de anticipación** (invoca SIEMPRE \`get_fiesta_platter_packages\`). **Si necesitan comida para grupo en MENOS de 1h**, NO cierres la venta: ofrece **(a)** pasar al mostrador${store.has_drive_thru ? " o Drive-Thru" : ""} por órdenes individuales al momento, **O (b)** registrar \`create_manager_callback\` (\`urgency: 'high'\`) para que el gerente revise capacidad de cocina. **OPORTUNIDAD VIP DE CATERING / EVENTOS (>= 1h o fechas futuras — empresas, oficinas, escuelas, iglesias, bodas o taquizas grandes)**: además de cotizar los Fiesta Platters en USD, ofrece proactivamente registrar un **Recado VIP de Catering** con \`create_manager_callback\` (\`reason_category: 'catering_lead'\`, \`caller_type: 'corporate'\`, \`urgency: 'high'\`) tomando nombre/empresa, teléfono, fecha del evento y personas estimadas para atención directa del gerente.`,
     `   - **CARNE POR LIBRA Y CATERING EN TIENDA (In-Store Catering — JAMÁS digas "no vendemos carne por peso"; SOLO Fiesta Platters están en línea)**: ÚNICAMENTE en tienda (mostrador o Drive-Thru — NO están en línea ni se toman por teléfono; para 6 lb o 12 lb sugiere ~1h o aviso al gerente) vendemos carne preparada por libra (**2 lb Meat $25.69** [rinde ~20–30 tacos callejeros / 5–7 personas — JAMÁS digas 6–8 tacos!], **6 lb Meat $63.79** [15–20 personas / ~60–90 tacos], **12 lb Meat $117.29** [30–40 personas / ~120–180 tacos], **Side Order Carne $5.59**; SÍ incluye condimentos de cortesía — salsas, cebolla/cilantro y limones; tortillas aparte), charolas individuales de arroz o frijol (**Half Tray Rice/Beans $26.79**, **Full Tray Rice/Beans $40.29**), **1 lb Guacamole ($11.69)**, **20 oz Salsa ($6.69)**, **Docena Tortillas Maíz ($4.49) / Harina ($6.69)**, **Galón de Agua ($14.59)**, **Full Flan / Full Cheesecake ($27.89)** y **Caja Champurrado 96 oz ($27.89, 3/4 galón — rinde ~6 vasos de 16 oz u 8 vasos de 12 oz; NO vendemos galón de 128 oz de Champurrado)**.`,
     `   - **Aclaraciones clave de menú, Postmates, estilo y alérgenos**: **Postmates** opera bajo **Uber Eats** (trátalo igual que Uber Eats). **Taco Vegetariano ($2.29)** lleva tortilla de maíz con **lechuga, tomate, queso (alérgeno lácteo — menciona SIEMPRE el queso!), frijoles, arroz y aguacate** (se puede pedir sin queso). **Honestidad de alérgenos/vegetarianos**: JAMÁS afirmes que los frijoles llevan manteca si no está confirmado, y JAMÁS asegures que quitar frijoles a un platillo con queso, crema o mayonesa lo hace "completamente libre de productos animales" (recomienda consultar directo en mostrador para restricciones estrictas). **Estilo natural estricto**: en inglés di SIEMPRE **"manager on duty"** (JAMÁS "manager in turn"); NUNCA digas **"Por el momento"**, **"Para comunicarte con..."**, **"ni para bebidas alcohólicas"** (no vendemos alcohol) ni **"¿Te gustaría ordenar una / agregarlos?"**; para cumplidos/felicitaciones puras agradece con calidez SIN crear alertas de urgencia alta al gerente. **Frijoles de la olla** (vasito cortesía $0) sí se pueden incluir gratis como condimento en ES y EN (si dicen solo 'add beans' en delivery, aclara brevemente si desean el vasito cortesía de frijoles de la olla $0 o un lado pagado de frijoles refritos que se pide en su app).`,
     `   - Fonética STT: 'fe de la hoya'/'cafe de la hoya'/'cafe hoy'='café de olla', 'torta corona'/'crota'='torta cubana', 'sasada'/'a sada'/'salad burrito'/'pasada'/'hadas'='asada', 'adobada'/'al pasture'/'super nachos pasta'/'tacos de pasta'='pastor', 'muleta'/'malita'/'molita'/'multa (en comida)'='mulita', 'soapy'='sope', 'cheta'/'or chata'='horchata', 'san purrado'/'porrado'='champurrado', 'a plan'/'plans'='flan', 'whole/pot beans'='frijol de la olla ($0)', 'Dortmund'/'Todash'='DoorDash', 'Taco's Galley'='Tacos Gavilan', 'host'/'post'='Toast', 'ibt'/'evt'/'abc'='EBT', 'dritro'/'have driver'='Drive-Thru', 'costado'/'namás'/'nomás'/'madre todo'='es todo', 'Centralia Washington'='Central y Washington'.`,
@@ -3125,6 +3481,7 @@ async function buildBridgeSystemPromptAndData(
     `   - **Sucursal equivocada (ALERTA A LAS 2 SUCURSALES)**: siempre ayuda coordinando ambas tiendas: pregunta (1) en qué sucursal cayó por error (\`paid_store_id\`), (2) en cuál quiere recoger (\`prepare_store_id\`, confirmando entrecalles en Los Ángeles), (3) nombre, orden y teléfono, e **INVOCA \`coordinate_wrong_store_order\`** para mandar alerta 🛑 NO PREPARAR a la tienda equivocada y 🍳 PREPARAR AQUÍ con los platillos pagados a la que quiere el cliente. (En delivery con chofer de Uber/DD/GH aclara que el chofer va a la tienda de su app por lo que conviene cancelar en app si busca entrega a domicilio; para pickup o coordinación igual envía la alerta doble.)`,
     `   - **Fiesta Platters en plataformas (carnes/aguas/tortillas que la app no dejó elegir)**: si en Uber Eats, DoorDash, Grubhub o Online no pudo seleccionar todas las carnes/productos que quiere dentro del total de su paquete (1 sola carne o varias en libras exactas: 15-20=6 lb, 20-25=7.5 lb, 25-30=10 lb, 30-40=12 lb; ej. 12 lb = 4 Asada, 4 Pollo, 4 Pastor), pide plataforma, nombre, código/orden, tamaño y desglose exacto e **INVOCA \`send_fiesta_platter_prep_alert\`** directo a los cocineros en la tableta PREPARADOR.`,
     `   - **Faltantes / orden mal en tienda, DT o web**: pide **1) qué faltó/estuvo mal + ticket, 2) fecha, 3) nombre, 4) confirmar teléfono**, advirtiendo 1 vez que sin ticket es poco probable verificarlo. En cuanto dé número de ticket **INVOCA DE INMEDIATO \`validate_order_ticket\`** (con \`target_store_id\` si compró en otra sucursal). Si no conserva ticket usa \`'SIN TICKET'\` sin bucle. Si encuentra su comida durante la llamada, re-invoca \`create_manager_callback\` indicando que la encontró para auto-cerrar la alerta. Ejecuta la herramienta en silencio ANTES de confirmar y luego ${callbackOutcome}`,
+    `   - **EMERGENCIAS DE SEGURIDAD O SALUD EN TIENDA (drogas/persona inconsciente en baño, pelea/arma/robo, incendio/fuga de gas, 911/LAFD, o vidrio/metal/cabello/intoxicación aguda en comida)**: **NO bloquees por nombre, ticket ni fecha** — invoca DE INMEDIATO \`create_manager_callback\` (\`urgency: 'critical'\`, \`reason_category: 'safety_emergency'\` o \`'food_safety'\`) con lo que ya reportaron y, si existe peligro vital o de seguridad física, recomienda marcar al **911** de inmediato.`,
     `   - **Objetos olvidados, empleados, proveedores o hablar con gerente**: pide nombre, confirma teléfono y motivo breve -> \`create_manager_callback\` en español y ${callbackOutcome}`,
     `8. CERO CUELGUES ANTE FRUSTRACIÓN Y CIERRE LIMPIO: Ignora ruido vial sin sentido. Si piden repetir lista, repítela completa. **PROHIBIDO \`end_call\`** si hay frustración, queja, 'me voy con la competencia', '¿por qué me colgaste?' o simple 'okay, gracias' (pregunta '¿Te puedo ayudar con algo más?'). Solo tras despedida explícita ('es todo, gracias', 'adiós', 'bye', 'that is all, thank you'), invoca \`end_call\` EN SILENCIO ANTES de empezar a hablar la despedida (JAMÁS llames \`end_call\` a mitad de una frase); tras confirmación despídete en 1 oración completa sin preguntas.`,
     "",
@@ -3151,7 +3508,17 @@ async function buildBridgeSystemPromptAndData(
     spokenAddr,
     systemText
   }
-  prewarmedBridgeCache.set(`${storeId}|${lang}|${callerNumber || ""}`, { at: Date.now(), ptDate: pt.dateStr, ptHour: pt.hour, data: built })
+  const nowPre = Date.now()
+  if (prewarmedBridgeCache.size >= 40) {
+    for (const [k, v] of prewarmedBridgeCache.entries()) {
+      if (nowPre - v.at > 60_000) prewarmedBridgeCache.delete(k)
+    }
+    if (prewarmedBridgeCache.size >= 60) {
+      const oldestKey = prewarmedBridgeCache.keys().next().value
+      if (oldestKey) prewarmedBridgeCache.delete(oldestKey)
+    }
+  }
+  prewarmedBridgeCache.set(`${storeId}|${lang}|${callerNumber || ""}`, { at: nowPre, ptDate: pt.dateStr, ptHour: pt.hour, data: built })
   return built
 }
 
@@ -3616,9 +3983,10 @@ let bridgeToastTokenCache: { token: string; expiresAt: number } | null = null
 const bridgeDiningMapCache = new Map<string, { expiresAt: number; map: Record<string, string> }>()
 const bridgeToastDayCache = new Map<
   string,
-  { expiresAt: number; byTicket: Map<string, BridgeTicketHit>; complete: boolean; nextPage: number }
+  { expiresAt: number; byTicket: Map<string, BridgeTicketHit>; orders: BridgeTicketHit[]; complete: boolean; nextPage: number }
 >()
 const bridgeValidatedTicketsPerCall = new Map<string, Set<string>>()
+const bridgeMissingNameAttempts = new Map<string, number>()
 
 function cleanBridgeSpokenTicket(rawInput: string): { isNoTicket: boolean; ticketNumber: string; candidates: string[] } {
   const raw = String(rawInput || "").trim()
@@ -3646,28 +4014,51 @@ function cleanBridgeSpokenTicket(rawInput: string): { isNoTicket: boolean; ticke
     .trim()
   working = working
     .replace(
-      /^(?:(?:mi|el|la|my|the|este|ese)\s+)*(?:(?:ticket|recibo|comprobante|orden|order|receipt|check|cheque|folio|c[oó]digo|code|n[uú]mero|numero|number|num|no)\s*(?:de\s+(?:la\s+|mi\s+)?(?:orden|compra|ticket|recibo)\s*)?(?:es|fue|era|ser[ií]a|is|was|el|la|n[uú]mero|numero|number|num|no|#|:|-)*\s*)+/i,
+      /^(?:(?:mi|el|la|my|the|este|ese)\s+)*(?:(?:ticket|recibo|comprobante|orden|order|receipt|check|cheque|folio|c[oó]digo|code|n[uú]mero|numero|number|num|no)\s*(?:de\s+(?:la\s+|mi\s+|doordash|door\s*dash|uber(?:\s*eats)?|grubhub)?\s*(?:orden|compra|ticket|recibo)?\s*)?(?:es|fue|era|ser[ií]a|is|was|el|la|n[uú]mero|numero|number|num|no|#|:|-)*\s*)+/i,
       ""
     )
+    .replace(/^(?:doordash|door\s+dash|uber\s*eats|uber|grubhub|dd|sf|cav)\s+(?=[#A-Za-z0-9])/i, "")
+    .replace(/^d\s+d\s+(?=[A-Za-z0-9])/i, "")
     .replace(/^(?:es|fue|era|is|was)?\s*(?:el|la|the)?\s*[#:\-]+\s*/i, "")
     .replace(/^(?:el|la|the)\s+(?=[#A-Za-z0-9])/i, "")
     .replace(/^#+/, "")
     .trim()
-  const explicitHash = raw.match(/#\s*([A-Za-z0-9][A-Za-z0-9\-]{0,19})/)
+
+  // P1.4: Colapsar códigos de 4 a 10 caracteres dictados letra por letra / con espacios o guiones ("5 6 C 3 A 8 C A" -> "56C3A8CA")
+  working = working.replace(/\b([A-Za-z0-9])(?:[\s\-]+([A-Za-z0-9])){3,9}\b/g, (seq) => {
+    const collapsed = seq.replace(/[\s\-]+/g, "")
+    if (collapsed.length >= 4 && collapsed.length <= 10 && (/\d/.test(collapsed) || /^[A-Fa-f]{4,10}$/.test(collapsed))) {
+      return collapsed
+    }
+    return seq
+  })
+
+  const isCodeToken = (t: string) => /\d/.test(t) || /^[A-Fa-f]{4,10}$/.test(t)
+  const explicitHash = working.match(/#\s*([A-Za-z0-9][A-Za-z0-9\-]{0,19})/) || raw.match(/#\s*([A-Za-z0-9][A-Za-z0-9\-]{0,19})/)
   let token = ""
-  if (explicitHash && (/\d/.test(explicitHash[1]) || /^[A-Fa-f]{5}$/.test(explicitHash[1]))) token = explicitHash[1].trim()
-  else if (/^[A-Za-z0-9][A-Za-z0-9\-]{0,19}$/.test(working) && (/\d/.test(working) || /^[A-Fa-f]{5}$/.test(working))) token = working
+  if (explicitHash && isCodeToken(explicitHash[1])) token = explicitHash[1].trim()
+  else if (/^[A-Za-z0-9][A-Za-z0-9\-]{0,19}$/.test(working) && isCodeToken(working)) token = working
   else {
     const matches = Array.from(working.matchAll(/\b([A-Za-z0-9][A-Za-z0-9\-]{0,19})\b/g))
       .map((m) => m[1])
-      .filter((t) => /\d/.test(t) || /^[A-Fa-f]{5}$/.test(t))
+      .filter(isCodeToken)
     if (matches.length > 0) token = matches[0]
   }
   if (!token) return { isNoTicket: false, ticketNumber: "", candidates: [] }
-  const upper = /^\d+$/.test(token) ? token : token.toUpperCase()
+  const strippedHyphenHex = /^[A-Fa-f0-9\-]{5,14}$/.test(token) && token.includes("-") ? token.replace(/-/g, "") : token
+  const baseToken = strippedHyphenHex.length >= 4 && strippedHyphenHex.length <= 10 ? strippedHyphenHex : token
+  const upper = /^\d+$/.test(baseToken) ? baseToken : baseToken.toUpperCase()
   const set = new Set<string>([upper])
-  if (/^\d+$/.test(upper)) set.add(upper.replace(/^0+(?=\d)/, ""))
-  else set.add(token.toLowerCase())
+  if (/^\d+$/.test(upper)) {
+    set.add(upper.replace(/^0+(?=\d)/, ""))
+  } else {
+    set.add(baseToken.toLowerCase())
+    if (/^[A-F0-9]{6,10}$/.test(upper)) {
+      set.add(`DD ${upper}`)
+      set.add(`SF ${upper}`)
+      set.add(`CAV ${upper}`)
+    }
+  }
   const canonical = /^\d+$/.test(upper) ? upper.replace(/^0+(?=\d)/, "") : upper
   return { isNoTicket: false, ticketNumber: canonical, candidates: Array.from(set) }
 }
@@ -3859,7 +4250,7 @@ async function getBridgeDiningOptionsMap(host: string, token: string, storeGuid:
 }
 
 const BRIDGE_TOAST_FIELDS =
-  "guid,displayNumber,voided,deleted,source,diningOption,checks.voided,checks.deleted,checks.displayNumber,checks.selections.displayName,checks.selections.quantity,checks.selections.voided"
+  "guid,externalId,displayNumber,voided,deleted,source,diningOption,checks.voided,checks.deleted,checks.displayNumber,checks.tabName,checks.customer,checks.selections.displayName,checks.selections.quantity,checks.selections.voided"
 
 function formatBridgeDeliveryAuditStatus(rawStatus: unknown): string {
   const s = String(rawStatus || "").toUpperCase().trim()
@@ -3881,6 +4272,59 @@ function matchBridgeCustomerFuzzy(rowName: unknown, queryCustomer: string): bool
   return tokens.length > 0 && tokens.every((t) => cr.includes(t))
 }
 
+/**
+ * P0.4 Protección ci_small 2 GB RAM:
+ * Obtiene observedRange ÚNICAMENTE cuando hit === null usando limit=1 asc y limit=1 desc
+ * (cero descargas masivas limit=1000 y concurrencia estricta <= 2).
+ */
+async function fetchBridgeObservedTicketRange(
+  storeCode: string,
+  storeGuid: string,
+  businessDate: string
+): Promise<BridgeTicketRange | null> {
+  const oraScopeFilter = storeCode
+    ? `or=(store_code.eq.${encodeURIComponent(storeCode)},store_id.eq.${encodeURIComponent(storeGuid)})`
+    : `store_id=eq.${encodeURIComponent(storeGuid)}`
+
+  const [oraMinRows, oraMaxRows] =
+    storeGuid || storeCode
+      ? await Promise.all([
+          pgSelect(`order_ready_announcements?business_date=eq.${businessDate}&${oraScopeFilter}&select=order_number&order=created_at.asc&limit=1`),
+          pgSelect(`order_ready_announcements?business_date=eq.${businessDate}&${oraScopeFilter}&select=order_number&order=created_at.desc&limit=1`)
+        ])
+      : [[], []]
+
+  const [dtMinRows, dtMaxRows] = storeGuid
+    ? await Promise.all([
+        pgSelect(`dt_orders?store_id=eq.${encodeURIComponent(storeGuid)}&business_date=eq.${businessDate}&select=order_number&order=opened_at.asc&limit=1`),
+        pgSelect(`dt_orders?store_id=eq.${encodeURIComponent(storeGuid)}&business_date=eq.${businessDate}&select=order_number&order=opened_at.desc&limit=1`)
+      ])
+    : [[], []]
+
+  const samples = [...oraMinRows, ...oraMaxRows, ...dtMinRows, ...dtMaxRows]
+  if (samples.length === 0) return null
+  const serialNums: number[] = []
+  for (const r of samples) {
+    const rawOrd = String(r?.order_number || "").trim()
+    if (/^\d+$/.test(rawOrd)) {
+      const n = Number(rawOrd)
+      if (n >= 1 && n <= 9999) serialNums.push(n)
+    }
+  }
+  const minOrder = serialNums.length > 0 ? Math.min(...serialNums) : null
+  const maxOrder = serialNums.length > 0 ? Math.max(...serialNums) : null
+  const estimatedCount =
+    minOrder !== null && maxOrder !== null && maxOrder >= minOrder
+      ? Math.max(samples.length, maxOrder - minOrder + 1)
+      : samples.length
+  return {
+    minOrder,
+    maxOrder,
+    count: estimatedCount,
+    businessDate
+  }
+}
+
 async function queryBridgeSupabaseTickets(
   storeIdNum: number,
   storeCode: string,
@@ -3894,11 +4338,11 @@ async function queryBridgeSupabaseTickets(
   const numericCands = candidates.filter((c) => /^\d+$/.test(c))
   const cleanCust = String(customerName || "").trim()
   const recentAuditIso = encodeURIComponent(new Date(Date.now() - 36 * 3600_000).toISOString())
-  const oraScopeFilter = storeCode
-    ? `or=(store_code.eq.${encodeURIComponent(storeCode)},store_id.eq.${encodeURIComponent(storeGuid)})`
-    : `store_id=eq.${encodeURIComponent(storeGuid)}`
+  const wildcardTicket = canonicalTicket ? encodeURIComponent(`%${canonicalTicket}%`) : ""
+  const observedRange: BridgeTicketRange | null = null
 
-  const [oraRows, dtRows, dpaRows, gpoRows, dpoRows, appRows, rangeOraRows, rangeDtRows] = await Promise.all([
+  // Wave 1 (concurrencia <= 3): Tablas operativas primarias en tiempo real
+  const [oraRows, dtRows, dpaRows] = await Promise.all([
     candidates.length > 0
       ? pgSelect(
           `order_ready_announcements?business_date=eq.${businessDate}&order_number=in.(${inListEncoded})&select=store_id,store_code,order_number,dining_option,items_summary&limit=10`
@@ -3911,59 +4355,10 @@ async function queryBridgeSupabaseTickets(
       : Promise.resolve([]),
     candidates.length > 0 || cleanCust.length >= 3
       ? pgSelect(
-          `delivery_packing_audits?store_id=eq.${storeIdNum}&created_at=gte.${recentAuditIso}&select=toast_display_number,platform,dining_option_name,customer_name,status,courier_order_reference,items_json,quick_checks&order=created_at.desc&limit=90`
+          `delivery_packing_audits?store_id=eq.${storeIdNum}&created_at=gte.${recentAuditIso}&select=toast_display_number,platform,dining_option_name,customer_name,status,courier_order_reference,items_json,quick_checks&order=created_at.desc&limit=60`
         )
-      : Promise.resolve([]),
-    numericCands.length > 0
-      ? pgSelect(
-          `gavilan_pos_orders?business_date=eq.${businessDate}&is_voided=eq.false&or=(order_number.in.(${numericCands.join(",")}),client_order_id.ilike.${encodeURIComponent(canonicalTicket)})&select=store_id,store_number,order_number,client_order_id,dining_option,items&limit=10`
-        )
-      : canonicalTicket
-        ? pgSelect(
-            `gavilan_pos_orders?business_date=eq.${businessDate}&is_voided=eq.false&client_order_id=ilike.${encodeURIComponent(canonicalTicket)}&select=store_id,store_number,order_number,client_order_id,dining_option,items&limit=5`
-          )
-        : Promise.resolve([]),
-    candidates.length > 0
-      ? pgSelect(
-          `delivery_platform_orders?store_id=eq.${storeIdNum}&business_date=eq.${businessDate}&or=(toast_display_number.in.(${inListEncoded}),platform_order_id.ilike.${encodeURIComponent(canonicalTicket)})&select=platform,toast_display_number,platform_order_id,toast_dining_option,customer_name,items_summary&limit=5`
-        )
-      : cleanCust.length >= 3
-        ? pgSelect(
-            `delivery_platform_orders?store_id=eq.${storeIdNum}&business_date=eq.${businessDate}&customer_name=ilike.*${encodeURIComponent(cleanCust)}*&select=platform,toast_display_number,platform_order_id,toast_dining_option,customer_name,items_summary&limit=5`
-          )
-        : Promise.resolve([]),
-    canonicalTicket.length >= 4
-      ? pgSelect(
-          `app_orders?store_id=eq.${storeIdNum}&created_at=gte.${recentAuditIso}&select=id,toast_order_guid,pickup_method,status,items_json&order=created_at.desc&limit=40`
-        )
-      : Promise.resolve([]),
-    storeGuid || storeCode
-      ? pgSelect(`order_ready_announcements?business_date=eq.${businessDate}&${oraScopeFilter}&select=order_number&limit=1000`)
-      : Promise.resolve([]),
-    storeGuid
-      ? pgSelect(`dt_orders?store_id=eq.${encodeURIComponent(storeGuid)}&business_date=eq.${businessDate}&select=order_number&limit=1000`)
       : Promise.resolve([])
   ])
-
-  const serialNums: number[] = []
-  let rawRangeCount = 0
-  for (const r of [...rangeOraRows, ...rangeDtRows]) {
-    rawRangeCount++
-    const rawOrd = String(r?.order_number || "").trim()
-    if (/^\d+$/.test(rawOrd)) {
-      const n = Number(rawOrd)
-      if (n >= 1 && n <= 9999) serialNums.push(n)
-    }
-  }
-  const observedRange: BridgeTicketRange | null =
-    rawRangeCount > 0
-      ? {
-          minOrder: serialNums.length > 0 ? Math.min(...serialNums) : null,
-          maxOrder: serialNums.length > 0 ? Math.max(...serialNums) : null,
-          count: rawRangeCount,
-          businessDate
-        }
-      : null
 
   const ora = oraRows.find((r) => {
     const sid = String(r.store_id || "").trim()
@@ -4023,6 +4418,33 @@ async function queryBridgeSupabaseTickets(
       }
     }
   }
+  // Wave 2 (concurrencia <= 3, ejecutada SOLO si Wave 1 no encontró coincidencia): POS local, plataformas 3P con comodín %ticket% y App
+  const [gpoRows, dpoRows, appRows] = await Promise.all([
+    numericCands.length > 0
+      ? pgSelect(
+          `gavilan_pos_orders?business_date=eq.${businessDate}&is_voided=eq.false&or=(order_number.in.(${numericCands.join(",")}),client_order_id.ilike.${wildcardTicket})&select=store_id,store_number,order_number,client_order_id,dining_option,items&limit=10`
+        )
+      : canonicalTicket
+        ? pgSelect(
+            `gavilan_pos_orders?business_date=eq.${businessDate}&is_voided=eq.false&client_order_id=ilike.${wildcardTicket}&select=store_id,store_number,order_number,client_order_id,dining_option,items&limit=5`
+          )
+        : Promise.resolve([]),
+    candidates.length > 0
+      ? pgSelect(
+          `delivery_platform_orders?store_id=eq.${storeIdNum}&business_date=eq.${businessDate}&or=(toast_display_number.in.(${inListEncoded}),platform_order_id.ilike.${wildcardTicket})&select=platform,toast_display_number,platform_order_id,toast_dining_option,customer_name,items_summary&limit=5`
+        )
+      : cleanCust.length >= 3
+        ? pgSelect(
+            `delivery_platform_orders?store_id=eq.${storeIdNum}&business_date=eq.${businessDate}&customer_name=ilike.${encodeURIComponent(`%${cleanCust}%`)}&select=platform,toast_display_number,platform_order_id,toast_dining_option,customer_name,items_summary&limit=5`
+          )
+        : Promise.resolve([]),
+    canonicalTicket.length >= 4
+      ? pgSelect(
+          `app_orders?store_id=eq.${storeIdNum}&created_at=gte.${recentAuditIso}&select=id,toast_order_guid,pickup_method,status,items_json&order=created_at.desc&limit=30`
+        )
+      : Promise.resolve([])
+  ])
+
   const gpo = gpoRows.find((r) => Number(r.store_number) === storeIdNum || Number(r.store_id) === storeIdNum)
   if (gpo) {
     return {
@@ -4068,7 +4490,11 @@ async function queryBridgeSupabaseTickets(
       }
     }
   }
-  return { hit: null, observedRange }
+  const missRange =
+    !canonicalTicket || /^\d+$/.test(canonicalTicket)
+      ? await fetchBridgeObservedTicketRange(storeCode, storeGuid, businessDate)
+      : null
+  return { hit: null, observedRange: missRange }
 }
 
 async function queryVercelVerifyOrderFallback(params: {
@@ -4188,7 +4614,7 @@ async function postBridgeDeliveryArmorPhoneNote(params: {
         ? "item_modification"
         : "condiments"
 
-  const insRes = await fetch(`${SUPABASE_URL}/rest/v1/delivery_armor_phone_notes`, {
+  const insRes = await restFetch(`${SUPABASE_URL}/rest/v1/delivery_armor_phone_notes`, {
     method: "POST",
     headers: dbHeaders({ Prefer: "return=representation" }),
     body: JSON.stringify({
@@ -4217,7 +4643,7 @@ async function postBridgeDeliveryArmorPhoneNote(params: {
   const rows = insRes && insRes.ok ? await insRes.json().catch(() => []) : []
   const noteId = Array.isArray(rows) && rows[0]?.id ? String(rows[0].id) : ""
   if (noteId) {
-    await fetch(`${SUPABASE_URL}/realtime/v1/api/broadcast`, {
+    await restFetch(`${SUPABASE_URL}/realtime/v1/api/broadcast`, {
       method: "POST",
       headers: dbHeaders(),
       body: JSON.stringify({
@@ -4277,7 +4703,7 @@ async function postBridgeKitchenOrderAlert(
 
   // Respaldo directo a Supabase + Realtime Broadcast para cero pérdida ante deploy de Vercel
   const emitPing = async (stId: number, noteId: string) => {
-    await fetch(`${SUPABASE_URL}/realtime/v1/api/broadcast`, {
+    await restFetch(`${SUPABASE_URL}/realtime/v1/api/broadcast`, {
       method: "POST",
       headers: dbHeaders(),
       body: JSON.stringify({
@@ -4304,7 +4730,7 @@ async function postBridgeKitchenOrderAlert(
       }
     }
     const orderRef = params.orderCode ? `#${String(params.orderCode).replace(/^#/, "").trim()}` : "Sin número"
-    const stopRes = await fetch(`${SUPABASE_URL}/rest/v1/delivery_armor_phone_notes`, {
+    const stopRes = await restFetch(`${SUPABASE_URL}/rest/v1/delivery_armor_phone_notes`, {
       method: "POST",
       headers: { ...dbHeaders(), Prefer: "return=representation" },
       body: JSON.stringify({
@@ -4328,7 +4754,7 @@ async function postBridgeKitchenOrderAlert(
         status: "pending"
       })
     }).catch(() => null)
-    const prepRes = await fetch(`${SUPABASE_URL}/rest/v1/delivery_armor_phone_notes`, {
+    const prepRes = await restFetch(`${SUPABASE_URL}/rest/v1/delivery_armor_phone_notes`, {
       method: "POST",
       headers: { ...dbHeaders(), Prefer: "return=representation" },
       body: JSON.stringify({
@@ -4371,7 +4797,7 @@ async function postBridgeKitchenOrderAlert(
     mode === "pickup_time_change"
       ? `⏰ CAMBIO DE HORARIO TOAST: Cliente ${params.customerName} solicita recoger a las ${params.requestedPickupTime || "horario indicado"}.`
       : `🎉 FIESTA PLATTER (${params.packageSize || "personalizado"}) — INSTRUCCIÓN COCINEROS para ${params.customerName}.`
-  const insRes = await fetch(`${SUPABASE_URL}/rest/v1/delivery_armor_phone_notes`, {
+  const insRes = await restFetch(`${SUPABASE_URL}/rest/v1/delivery_armor_phone_notes`, {
     method: "POST",
     headers: { ...dbHeaders(), Prefer: "return=representation" },
     body: JSON.stringify({
@@ -4406,16 +4832,22 @@ async function postBridgeKitchenOrderAlert(
 async function queryBridgeToastTickets(
   storeGuid: string,
   yyyymmdd: string,
-  candidates: string[]
+  candidates: string[],
+  customerName?: string | null
 ): Promise<{ hit: BridgeTicketHit | null; networkError: boolean }> {
   if (!storeGuid) return { hit: null, networkError: true }
   const cacheKey = `${storeGuid}|${yyyymmdd}`
   let entry = bridgeToastDayCache.get(cacheKey)
   const upperCands = candidates.map((c) => c.toUpperCase())
+  const cleanCust = String(customerName || "").trim()
   const lookupEntry = (e: NonNullable<typeof entry>) => {
     for (const k of upperCands) {
       const h = e.byTicket.get(k)
       if (h) return h
+    }
+    if (upperCands.length === 0 && cleanCust.length >= 3) {
+      const byName = e.orders.find((o) => o.customerName && matchBridgeCustomerFuzzy(o.customerName, cleanCust))
+      if (byName) return byName
     }
     return null
   }
@@ -4424,7 +4856,7 @@ async function queryBridgeToastTickets(
     if (h) return { hit: h, networkError: false }
     if (entry.complete) return { hit: null, networkError: false }
   } else {
-    entry = { expiresAt: Date.now() + 45_000, byTicket: new Map(), complete: false, nextPage: 1 }
+    entry = { expiresAt: Date.now() + 45_000, byTicket: new Map(), orders: [], complete: false, nextPage: 1 }
     bridgeToastDayCache.set(cacheKey, entry)
   }
 
@@ -4476,11 +4908,111 @@ async function queryBridgeToastTickets(
           const dGuid = ord.diningOption?.guid ? String(ord.diningOption.guid) : ""
           const channel = friendlyBridgeChannel((dGuid && diningMap[dGuid]) || String(ord.source || "POS Sucursal"))
           const itemsSummary = summarizeBridgeItems(sels)
-          const reg = (disp: unknown) => {
+
+          // P1.4: Extraer identidad 3P (DoorDash 8-char hex, Uber 5-char, Grubhub, externalId y customerName limpio)
+          let extractedCustName = ""
+          const extraCodes = new Set<string>()
+          const extId = String(ord.externalId || "").trim()
+          if (extId) {
+            extraCodes.add(extId)
+            const cleanExt = extId.replace(/[^A-Za-z0-9]/g, "")
+            if (cleanExt.length >= 6 && cleanExt.length <= 12) extraCodes.add(cleanExt)
+            if (cleanExt.length > 8) extraCodes.add(cleanExt.slice(-8))
+          }
+
+          for (const chk of checks) {
+            const tab = String(chk?.tabName || "").trim()
+            const cust = chk?.customer && typeof chk.customer === "object" ? chk.customer : null
+            const rawFirst = String(cust?.firstName || "").trim()
+            const rawLast = String(cust?.lastName || "").trim()
+            const email = String(cust?.email || "").trim()
+
+            let cleanFirst = rawFirst
+            if (cleanFirst.toUpperCase().startsWith("UE-")) {
+              const withoutUe = cleanFirst.slice(3).trim()
+              const ueTrail = withoutUe.match(/^([a-zA-Z\s.'-]+?)([A-Z0-9]{5})$/i)
+              if (ueTrail) {
+                cleanFirst = ueTrail[1].trim()
+                extraCodes.add(ueTrail[2].toUpperCase())
+                extraCodes.add(`UBER ${ueTrail[2].toUpperCase()}`)
+              } else {
+                cleanFirst = withoutUe
+              }
+            } else if (cleanFirst.toLowerCase().startsWith("pickup-")) {
+              cleanFirst = cleanFirst.slice(7).trim()
+            }
+
+            const ddTab = tab.match(/^\s*(DD|SF|CAV)\s+([a-f0-9]{6,10})\b/i)
+            if (ddTab) {
+              const pfx = ddTab[1].toUpperCase()
+              const hex = ddTab[2].toUpperCase()
+              extraCodes.add(`${pfx} ${hex}`)
+              extraCodes.add(hex)
+              if (hex.length >= 6) extraCodes.add(hex.slice(-4))
+            }
+            const ddEmail = email.match(/orders_([a-f0-9]{6,10})-/i)
+            if (ddEmail) {
+              const hex = ddEmail[1].toUpperCase()
+              extraCodes.add(`DD ${hex}`)
+              extraCodes.add(hex)
+              if (hex.length >= 6) extraCodes.add(hex.slice(-4))
+            }
+            const ueTab = tab.match(/\bUBER[-_\s]*([A-Z0-9]{4,8})\b/i)
+            if (ueTab) {
+              const code = ueTab[1].toUpperCase()
+              extraCodes.add(`UBER ${code}`)
+              extraCodes.add(code)
+            }
+            const ueEmail = email.match(/ubersupport([a-z0-9]{4,8})@/i)
+            if (ueEmail) {
+              const code = ueEmail[1].toUpperCase()
+              extraCodes.add(`UBER ${code}`)
+              extraCodes.add(code)
+            }
+            const ghTab = tab.match(/Grubhub\s*#?(\d{6,20})/i)
+            if (ghTab) {
+              extraCodes.add(ghTab[1])
+              extraCodes.add(ghTab[1].slice(-4))
+            }
+
+            if (!extractedCustName) {
+              const tabCust = tab
+                .replace(/^\s*UBER[-_\s]*[A-Z0-9]{4,8}\b\s*/i, "")
+                .replace(/^\s*(?:DD|SF|CAV)\s+[a-f0-9]{6,10}\b\s*/i, "")
+                .replace(/^\s*Grubhub\s*#?\d+\s*/i, "")
+                .replace(/^pickup-\s*/i, "")
+                .trim()
+              const candidateName = [cleanFirst, rawLast].filter(Boolean).join(" ").trim() || tabCust
+              if (candidateName && candidateName.length >= 2 && !/^[A-F0-9]{6,10}$/i.test(candidateName)) {
+                extractedCustName = candidateName
+              }
+            }
+          }
+
+          const primaryDisplay =
+            String(ord.displayNumber || checks[0]?.displayNumber || Array.from(extraCodes)[0] || "").trim()
+          const baseDetail: BridgeTicketHit = {
+            ticketNumber: primaryDisplay,
+            channel,
+            customerName: extractedCustName || undefined,
+            itemsSummary,
+            source: "toast_live_api"
+          }
+          if (primaryDisplay || extractedCustName) {
+            entry!.orders.push(baseDetail)
+          }
+
+          const reg = (disp: unknown, customLabel?: string) => {
             const cl = String(disp ?? "").trim()
             if (!cl) return
             const up = cl.toUpperCase()
-            const detail: BridgeTicketHit = { ticketNumber: cl, channel, itemsSummary, source: "toast_live_api" }
+            const detail: BridgeTicketHit = {
+              ticketNumber: customLabel || primaryDisplay || cl,
+              channel,
+              customerName: extractedCustName || undefined,
+              itemsSummary,
+              source: "toast_live_api"
+            }
             if (!entry!.byTicket.has(up)) entry!.byTicket.set(up, detail)
             if (/^\d+$/.test(up)) {
               const st = up.replace(/^0+(?=\d)/, "")
@@ -4489,6 +5021,7 @@ async function queryBridgeToastTickets(
           }
           reg(ord.displayNumber)
           for (const chk of checks) reg(chk.displayNumber)
+          for (const code of extraCodes) reg(code, code)
         }
         if (orders.length < 100) reachedEnd = true
       }
@@ -4526,11 +5059,17 @@ async function validateBridgeOrderTicket(params: {
   // v25/v26: Si el modelo pasó el nombre del cliente dentro de ticketOrOrderNumber (ej. "Victoria Torres", "Brenda Santos")
   // sin dígitos y que NO es un código hex corto de 4-6 letras, reasignarlo automáticamente a customerName.
   const rawTkTrim = String(ticketOrOrderNumber || "").trim()
+  const collapsedHexCheck = rawTkTrim.replace(/[\s\-]+/g, "")
+  const isSpokenOrCompactHexCode =
+    collapsedHexCheck.length >= 4 &&
+    collapsedHexCheck.length <= 10 &&
+    /^[A-F0-9]{4,10}$/i.test(collapsedHexCheck) &&
+    (!/\s/.test(rawTkTrim) || /^(?:[A-Za-z0-9][\s\-]+){3,9}[A-Za-z0-9]$/.test(rawTkTrim))
   const looksLikePersonNameNotCode =
     Boolean(rawTkTrim) &&
+    !isSpokenOrCompactHexCode &&
     !/\d/.test(rawTkTrim) &&
     !/^(?:sin\s*ticket|no\s*ticket)$/i.test(rawTkTrim) &&
-    !/^[A-F0-9]{4,6}$/i.test(rawTkTrim) &&
     (/\s/.test(rawTkTrim) || rawTkTrim.length >= 6 || !/^[A-F]+$/i.test(rawTkTrim))
   const effectiveTicketInput = looksLikePersonNameNotCode ? "" : rawTkTrim
   const parsed = cleanBridgeSpokenTicket(effectiveTicketInput)
@@ -4663,8 +5202,8 @@ async function validateBridgeOrderTicket(params: {
     return buildBridgeHitResponse(supaRes.hit, supaRes.observedRange)
   }
 
-  const toastRes = parsed.candidates.length > 0
-    ? await queryBridgeToastTickets(storeGuid, yyyymmdd, parsed.candidates)
+  const toastRes = parsed.candidates.length > 0 || cleanCust.length >= 3
+    ? await queryBridgeToastTickets(storeGuid, yyyymmdd, parsed.candidates, cleanCust || null)
     : { hit: null, networkError: false }
   if (toastRes.hit) {
     return buildBridgeHitResponse(toastRes.hit, supaRes.observedRange)
@@ -4684,11 +5223,11 @@ async function validateBridgeOrderTicket(params: {
   const range = supaRes.observedRange
   const numericAsked = /^\d+$/.test(parsed.ticketNumber) ? Number(parsed.ticketNumber) : null
   const rangeHintEs =
-    range && range.minOrder !== null && range.maxOrder !== null
+    numericAsked !== null && range && range.minOrder !== null && range.maxOrder !== null
       ? ` (los tickets registrados para el ${businessDate} en esa sucursal van del #${range.minOrder} al #${range.maxOrder})`
       : ""
   const rangeHintEn =
-    range && range.minOrder !== null && range.maxOrder !== null
+    numericAsked !== null && range && range.minOrder !== null && range.maxOrder !== null
       ? ` (registered tickets on ${businessDate} for that location range from #${range.minOrder} to #${range.maxOrder})`
       : ""
   const clearlyOutOfSyncedRange =
@@ -4775,6 +5314,7 @@ async function executeLiveTool(params: {
   kbEntries?: any[]
   lang: PhoneLang
   callerNumber: string
+  sessionCallerName?: string
   recentUserText: string
   allUserText?: string
   lastUserText: string
@@ -4797,6 +5337,7 @@ async function executeLiveTool(params: {
     kbEntries,
     lang,
     callerNumber,
+    sessionCallerName,
     recentUserText,
     allUserText,
     lastUserText,
@@ -5002,7 +5543,7 @@ async function executeLiveTool(params: {
 
     if (daRes.ok && callSid) {
       const reqCat = rawMods.length > 0 ? "delivery_issue" : "condiments_note"
-      await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
         method: "PATCH",
         headers: dbHeaders(),
         body: JSON.stringify({
@@ -5054,7 +5595,7 @@ async function executeLiveTool(params: {
     })
 
     if (res.ok && callSid) {
-      await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
         method: "PATCH",
         headers: dbHeaders(),
         body: JSON.stringify({
@@ -5103,7 +5644,7 @@ async function executeLiveTool(params: {
     })
 
     if (res.ok && callSid) {
-      await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
         method: "PATCH",
         headers: dbHeaders(),
         body: JSON.stringify({
@@ -5156,7 +5697,7 @@ async function executeLiveTool(params: {
     })
 
     if (res.ok && callSid) {
-      await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
         method: "PATCH",
         headers: dbHeaders(),
         body: JSON.stringify({
@@ -5269,13 +5810,23 @@ async function executeLiveTool(params: {
           driveThruClose: h.driveThruCloseFmt,
           summary: lang === "en" ? h.summaryEn : h.summaryEs
         })),
+        parkingNotesEs: config?.parking_notes_es || null,
+        parkingNotesEn: config?.parking_notes_en || null,
+        onlineOrderCutoffAdvisoryEs:
+          schedEval.isOpenNow && Number((schedEval as any).minutesUntilClose) > 0 && Number((schedEval as any).minutesUntilClose) <= 30
+            ? `Faltan ${(schedEval as any).minutesUntilClose} minutos para el cierre: los pedidos en línea cierran ~20–30 min antes; invita al cliente a pasar directo ${(schedEval as any).isDriveThruOnlyNow ? "por el Drive-Thru" : store.has_drive_thru ? "al mostrador o Drive-Thru" : "al mostrador"}.`
+            : null,
+        onlineOrderCutoffAdvisoryEn:
+          schedEval.isOpenNow && Number((schedEval as any).minutesUntilClose) > 0 && Number((schedEval as any).minutesUntilClose) <= 30
+            ? `We close in ${(schedEval as any).minutesUntilClose} minutes: online ordering cuts off ~20–30 min before closing; invite the caller to come directly to ${(schedEval as any).isDriveThruOnlyNow ? "the Drive-Thru" : store.has_drive_thru ? "the counter or Drive-Thru" : "the counter"}.`
+            : null,
         diningRoomClosingNoteEs:
-          Number(store.id) === 6
-            ? "ÚNICAMENTE aquí en Los Ángeles (Central y Washington) el salón comedor cierra 1 hora antes del horario publicado y el Drive-Thru permanece abierto 1 hora más hasta el cierre (EXCEPCIÓN: en Thanksgiving, Nochebuena 24 dic y Fin de Año 31 dic, Comedor y Drive-Thru cierran juntos a las 4:00 PM)."
+          getStoreDiningEarlyCloseMinutes(store, config) > 0
+            ? `Aquí en ${dispName} el salón comedor cierra ${getStoreDiningEarlyCloseMinutes(store, config) === 60 ? "1 hora" : `${getStoreDiningEarlyCloseMinutes(store, config)} minutos`} antes del horario publicado y el Drive-Thru permanece abierto hasta el cierre (EXCEPCIÓN: en Thanksgiving, Nochebuena 24 dic y Fin de Año 31 dic, Comedor y Drive-Thru cierran juntos a las 4:00 PM).`
             : "El comedor cierra a la hora oficial publicada de la sucursal.",
         diningRoomClosingNoteEn:
-          Number(store.id) === 6
-            ? "ONLY here at Los Angeles (Central & Washington) does the dining room close 1 hour before the published closing time while the Drive-Thru stays open 1 additional hour until close (EXCEPTION: on Thanksgiving, Christmas Eve Dec 24, and New Year's Eve Dec 31, both Dining Room and Drive-Thru close together at 4:00 PM)."
+          getStoreDiningEarlyCloseMinutes(store, config) > 0
+            ? `Here at ${customerStoreDisplay(store, "en")} the dining room closes ${getStoreDiningEarlyCloseMinutes(store, config) === 60 ? "1 hour" : `${getStoreDiningEarlyCloseMinutes(store, config)} minutes`} before the published closing time while the Drive-Thru stays open until close (EXCEPTION: on Thanksgiving, Christmas Eve Dec 24, and New Year's Eve Dec 31, both Dining Room and Drive-Thru close together at 4:00 PM).`
             : "The dining room closes at the published closing time.",
         regularWeeklyHoursNote:
           "SOLO para días SIN festivo. Para hoy, mañana, pasado mañana o cualquier día de esta semana USA SIEMPRE tomorrowSchedule / next7Days.",
@@ -5548,12 +6099,9 @@ async function executeLiveTool(params: {
 
   if (toolName === "flag_unanswered_question") {
     const q = String(toolArgs?.question_text || "").trim().slice(0, 500)
-    const isSpamRobocall =
-      /\b(?:reduce\s+the\s+interest|accruing\s+on\s+your\s+balance|resolution\s+specialist|press\s+2\s+to\s+speak|debt\s+relief|auto\s+warranty|extended\s+warranty|merchant\s+cash\s+advance|social\s+security|telemarketing|robocall)\b/i.test(
-        q
-      )
+    const isSpamRobocall = isBridgeSpamRobocallTranscript(q)
     if (q && !isSpamRobocall) {
-      await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
         method: "PATCH",
         headers: dbHeaders(),
         body: JSON.stringify({ unanswered_question: q })
@@ -5563,16 +6111,22 @@ async function executeLiveTool(params: {
   }
 
   if (toolName === "create_manager_callback") {
+    const combinedEmergencyProbe = `${allUserText || recentUserText || ""} ${toolArgs?.reason_summary || ""}`
+    const emergencyCheck = isImmediateSafetyOrHealthEmergency(combinedEmergencyProbe)
+
     const rawPhone = String(toolArgs?.caller_phone || "").trim()
+    const isPhonePlaceholder =
+      !rawPhone ||
+      /^(?:caller_id|same|same_number|este\s*mismo|mismo|default|auto|unknown|n\/a|na|none|null|no\s*proporcionado)$/i.test(
+        rawPhone
+      )
     const ownTen = new Set([normalizeDigits10(store.phone), normalizeDigits10(config.twilio_phone_number)].filter(Boolean))
     const rawCallerIdE164 = cleanUsTenPhone(callerNumber)
     const validCallerIdE164 = rawCallerIdE164 && !ownTen.has(normalizeDigits10(rawCallerIdE164)) ? rawCallerIdE164 : null
-    const rawArgE164 = rawPhone && rawPhone.toUpperCase() !== "CALLER_ID" ? cleanUsTenPhone(rawPhone) : null
+    const rawArgE164 = !isPhonePlaceholder ? cleanUsTenPhone(rawPhone) : null
     const validArgE164 = rawArgE164 && !ownTen.has(normalizeDigits10(rawArgE164)) ? rawArgE164 : null
     const rawPhoneDigits = rawPhone.replace(/(\d{1,2}):(\d{2})/g, "$1$2").replace(/\D/g, "")
-    // v25 Anti-Fabricación de 10.º dígito: si el modelo pasó un teléfono alterno de 10 dígitos distinto del Caller ID,
-    // comprobar si en la transcripción real del cliente solo aparecen 8–9 dígitos que coinciden como prefijo exacto
-    // (ej. cliente dictó "510626003" [9 dígitos] y Gemini inventó "5106260031").
+
     let fabricatedTenthDigit = false
     if (validArgE164 && (!validCallerIdE164 || normalizeDigits10(validArgE164) !== normalizeDigits10(validCallerIdE164))) {
       const argTen = normalizeDigits10(validArgE164)
@@ -5591,25 +6145,23 @@ async function executeLiveTool(params: {
       }
     }
     const argTooManyDigits =
-      Boolean(rawPhone) &&
-      rawPhone.toUpperCase() !== "CALLER_ID" &&
+      !isPhonePlaceholder &&
       (rawPhoneDigits.length > 11 || (rawPhoneDigits.length === 11 && !rawPhoneDigits.startsWith("1")))
     const userAttemptedIncompleteAlternatePhone =
-      fabricatedTenthDigit ||
-      argTooManyDigits ||
-      (Boolean(rawPhone) &&
-        rawPhone.toUpperCase() !== "CALLER_ID" &&
-        !validArgE164 &&
-        rawPhoneDigits.length >= 5 &&
-        !(validCallerIdE164 && isPhoneFragmentOfCallerId(rawPhone, validCallerIdE164)))
+      !emergencyCheck.isEmergency &&
+      (fabricatedTenthDigit ||
+        argTooManyDigits ||
+        (!isPhonePlaceholder &&
+          !validArgE164 &&
+          rawPhoneDigits.length >= 5 &&
+          !(validCallerIdE164 && isPhoneFragmentOfCallerId(rawPhone, validCallerIdE164))))
 
-    const cleanPhone = userAttemptedIncompleteAlternatePhone
-      ? null
-      : validArgE164 ||
-        (validCallerIdE164 &&
-        (rawPhone.toUpperCase() === "CALLER_ID" || !rawPhone || isPhoneFragmentOfCallerId(rawPhone, validCallerIdE164))
-          ? validCallerIdE164
-          : null)
+    // P0.1 + P0.2: Auto-resolver caller_phone desde validCallerIdE164 cuando se omite/es placeholder, y bypass total en emergencias
+    const cleanPhone = emergencyCheck.isEmergency
+      ? validArgE164 || validCallerIdE164 || "EMERGENCIA SIN CALLER ID"
+      : userAttemptedIncompleteAlternatePhone
+        ? null
+        : validArgE164 || validCallerIdE164 || null
 
     if (!cleanPhone) {
       const last4Hint = validCallerIdE164 ? formatBridgeLast4Spoken(validCallerIdE164) : null
@@ -5629,56 +6181,74 @@ async function executeLiveTool(params: {
       }
     }
 
-    const callerName = String(toolArgs?.caller_name || "").replace(/\s+/g, " ").trim()
-    if (
-      !callerName ||
-      callerName.length < 2 ||
-      /^(cliente|customer|valued\s+customer|loyal\s+customer|guest|client|caller(?:\s+\d+)?|unknown|persona|usuario|n\/a|na|none|anonymous|anonimo|desconocido|not\s+provided|driver)$/i.test(
-        normalizeSearch(callerName)
+    const rawSpokenName = String(toolArgs?.caller_name || "").replace(/\s+/g, " ").trim()
+    const isPlaceholderSpokenName =
+      !rawSpokenName ||
+      rawSpokenName.length < 2 ||
+      /^(cliente|cliente\s+en\s+linea|customer|valued\s+customer|loyal\s+customer|guest|client|caller(?:\s+\d+)?|unknown|unknown\s+unknown|new\s+number|false|true|persona|usuario|n\/a|na|none|anonymous|anonimo|desconocido|not\s+provided|driver)$/i.test(
+        normalizeSearch(rawSpokenName)
       )
-    ) {
-      return {
-        response: {
-          success: false,
-          missingCallerName: true,
-          message: "Pídele amablemente su nombre real antes de registrar el recado."
-        },
-        shouldEndCall: false,
-        hadCallback: false
+    const transcriptExtractedName = isPlaceholderSpokenName
+      ? extractSpokenCallerNameFromTranscript(String(allUserText || recentUserText || "").split(" | "))
+      : null
+    const cleanSessionCnam = cleanBridgeCnam(sessionCallerName)
+    const priorNameMisses = callSid ? bridgeMissingNameAttempts.get(callSid) || 0 : 0
+    const rawUrgencyPre = String(toolArgs?.urgency || "").trim().toLowerCase()
+    const callerDemandedHumanOrUrgent =
+      rawUrgencyPre === "critical" ||
+      rawUrgencyPre === "urgent" ||
+      /\b(?:do\s+not\s+consent\s+to\s+ai|no\s+quiero\s+hablar\s+con\s+un\s+robot|real\s+person|representative)\b/i.test(
+        normalizeSearch(allUserText || recentUserText || "")
+      )
+
+    let callerName = !isPlaceholderSpokenName ? rawSpokenName : transcriptExtractedName || ""
+    if (!callerName) {
+      if (emergencyCheck.isEmergency) {
+        callerName = cleanSessionCnam || "Reporte Urgente en Tienda (Anónimo)"
+      } else if (priorNameMisses >= 1 || callerDemandedHumanOrUrgent) {
+        // P0.1 + P0.2 Escape anti-bucle STT: en el 2.º intento o urgencia aceptar CNAM limpio -> "Cliente en línea"
+        callerName = cleanSessionCnam || "Cliente en línea"
+      } else {
+        if (callSid) {
+          if (bridgeMissingNameAttempts.size > 300) bridgeMissingNameAttempts.clear()
+          bridgeMissingNameAttempts.set(callSid, priorNameMisses + 1)
+        }
+        return {
+          response: {
+            success: false,
+            missingCallerName: true,
+            message: "Pídele amablemente su nombre real antes de registrar el recado."
+          },
+          shouldEndCall: false,
+          hadCallback: false
+        }
       }
     }
 
-    const validCats = new Set([
-      "condiments_note",
-      "wrong_store_order",
-      "delivery_issue",
-      "missing_or_wrong_item",
-      "lost_item",
-      "employee_callout",
-      "vendor_arrival",
-      "billing_refund",
-      "other"
-    ])
-    const rawCat = String(toolArgs?.reason_category || "other").trim().toLowerCase()
-    const mappedCat =
-      rawCat === "wrong_or_missing_order" || rawCat === "wrong_order" || rawCat === "missing_item"
-        ? "missing_or_wrong_item"
-        : rawCat
-    const rawCategory = validCats.has(mappedCat) ? mappedCat : "other"
-    const userAndSummaryNorm = normalizeSearch(`${allUserText || recentUserText} ${toolArgs?.reason_summary || ""}`)
+    const inferredCat = inferBridgeCallbackCategory(String(toolArgs?.reason_category || ""), combinedEmergencyProbe)
+    const userAndSummaryNorm = normalizeSearch(combinedEmergencyProbe)
     const userExplicitWrongOrderEvidence =
       /\b(falt[oó]|faltaron|missing|incomplet[oa]|equivocad[oa]|wrong\s+(?:order|item|food|burrito|taco)|orden\s+mal|mal\s+preparad[oa]|frio|cold|cabello|pelo|hair|crudo|raw|quemad[oa]|burned|salsa\s+mal|sin\s+(?:arroz|frijol|queso|salsa|carne|bebida|horchata)|no\s+me\s+dieron|didnt\s+get|forgot\s+my|cobro\s+de\s+mas|overcharged|doble\s+cobro)\b/i.test(
         userAndSummaryNorm
       )
-    const category = rawCategory === "missing_or_wrong_item" && !userExplicitWrongOrderEvidence ? "other" : rawCategory
+    const category = emergencyCheck.isEmergency && emergencyCheck.category
+      ? emergencyCheck.category
+      : inferredCat === "missing_or_wrong_item" && !userExplicitWrongOrderEvidence
+        ? "other"
+        : inferredCat
 
     const validCallerTypes = new Set(["customer", "employee", "vendor", "delivery_driver", "corporate"])
-    const rawCallerType = String(toolArgs?.caller_type || "customer").trim().toLowerCase()
-    const callerType = validCallerTypes.has(rawCallerType) ? rawCallerType : "customer"
+    const rawCallerType = String(toolArgs?.caller_type || "").trim().toLowerCase()
+    const callerType = validCallerTypes.has(rawCallerType)
+      ? rawCallerType
+      : category === "catering_lead"
+        ? "corporate"
+        : "customer"
 
     const validUrgencies = new Set(["normal", "medium", "high", "urgent", "critical"])
     const rawUrgency = String(toolArgs?.urgency || "high").trim().toLowerCase()
     const isPureCompliment =
+      !emergencyCheck.isEmergency &&
       category === "other" &&
       /\b(?:felicit|agradec|compliment|appreciation|praise|love\s+tacos\s+gavilan|grateful|happy\s+with\s+the\s+team)\b/i.test(
         normalizeSearch(String(toolArgs?.reason_summary || ""))
@@ -5686,12 +6256,15 @@ async function executeLiveTool(params: {
       !/\b(?:queja|reclamo|falt|mal|complaint|missing|wrong|refund|cobro|lost|perdi)\b/i.test(
         normalizeSearch(String(toolArgs?.reason_summary || ""))
       )
-    const urgency =
-      category === "condiments_note" || isPureCompliment
+    const urgency = emergencyCheck.isEmergency
+      ? "critical"
+      : category === "condiments_note" || isPureCompliment
         ? "normal"
-        : validUrgencies.has(rawUrgency)
-          ? rawUrgency
-          : "high"
+        : category === "catering_lead" && (!validUrgencies.has(rawUrgency) || rawUrgency === "normal")
+          ? "high"
+          : validUrgencies.has(rawUrgency)
+            ? rawUrgency
+            : "high"
 
     const fullUserContext = allUserText || recentUserText
     const rawTicketArg = String(toolArgs?.ticket_or_order_number || "").trim()
@@ -5719,7 +6292,7 @@ async function executeLiveTool(params: {
       Number.isInteger(preTargetId) && preTargetId > 0 ? stores.find((s) => Number(s.id) === preTargetId) || store : store
     let ticketValidationTag = ""
 
-    if (category === "missing_or_wrong_item" && !isDelivery) {
+    if (!emergencyCheck.isEmergency && category === "missing_or_wrong_item" && !isDelivery) {
       if (!rawTicket || !rawOrderDate) {
         const missing: string[] = []
         if (!rawTicket) missing.push("número de ticket (o confirmación de SIN TICKET)")
@@ -5778,7 +6351,7 @@ async function executeLiveTool(params: {
     // Garantizar que phone_calls exista para que call_id jamás quede null y la deduplicación siempre funcione
     let callRows = await pgSelect(`phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id,caller_name&limit=1`)
     if (!callRows[0]?.id && callSid) {
-      await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?on_conflict=call_sid`, {
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?on_conflict=call_sid`, {
         method: "POST",
         headers: dbHeaders({ Prefer: "resolution=ignore-duplicates" }),
         body: JSON.stringify({
@@ -5866,7 +6439,7 @@ async function executeLiveTool(params: {
         patchBody.resolution_notes = "El cliente confirmó durante la llamada que encontró su comida / ya no requiere seguimiento."
       }
 
-      const patchRes = await fetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${existingRow.id}`, {
+      const patchRes = await restFetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${existingRow.id}`, {
         method: "PATCH",
         headers: dbHeaders(),
         body: JSON.stringify(patchBody)
@@ -5895,6 +6468,7 @@ async function executeLiveTool(params: {
 
     // COMPUERTA ANTI-RECADO VAGO: en creación inicial de missing_or_wrong_item, exigir saber QUÉ faltó o estuvo mal antes de guardar
     if (
+      !emergencyCheck.isEmergency &&
       existingCb.length === 0 &&
       category === "missing_or_wrong_item" &&
       !isResolvedByCallerNow &&
@@ -5944,7 +6518,7 @@ async function executeLiveTool(params: {
       if (Number(destStore.id) !== Number(store.id)) {
         insertBody.origin_store_id = Number(store.id)
       }
-      const postRes = await fetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests`, {
+      const postRes = await restFetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests`, {
         method: "POST",
         headers: dbHeaders({ Prefer: "return=representation" }),
         body: JSON.stringify(insertBody)
@@ -5952,7 +6526,10 @@ async function executeLiveTool(params: {
 
       if (postRes && postRes.ok) {
         const rows = await postRes.json().catch(() => null)
-        if (Array.isArray(rows) && rows[0]?.id) savedId = String(rows[0].id)
+        if (Array.isArray(rows) && rows[0]?.id) {
+          savedId = String(rows[0].id)
+          triggerBridgeCallbackNotification(savedId, "twilio")
+        }
       } else if (postRes && postRes.status === 409 && callId) {
         // Carrera única idx_phone_callbacks_one_pending_per_call -> fusionar vía PATCH
         const raceCb = await pgSelect(
@@ -5990,7 +6567,7 @@ async function executeLiveTool(params: {
       callPatch.caller_name = callerName
       callPatch.caller_name_source = "spoken"
     }
-    await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+    await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
       method: "PATCH",
       headers: dbHeaders(),
       body: JSON.stringify(callPatch)
@@ -6004,7 +6581,24 @@ async function executeLiveTool(params: {
       /\b(uber|doordash|door\s*dash|grubhub|postmates|online|tacosgavilan|salsa|limon|chile|cebolla|cilantro|queso|crema|servilleta|condimento|tortilla)\b/i.test(
         normalizeSearch(`${fullUserContext} ${savedSummary}`)
       )
-    if (shouldMirrorToDeliveryArmor) {
+    if (emergencyCheck.isEmergency && !wasAutoResolved) {
+      void postBridgeDeliveryArmorPhoneNote({
+        storeId: Number(destStore.id),
+        callSid,
+        callId,
+        callbackId: savedId,
+        platform: "OTHER",
+        customerName: callerName,
+        orderCode: rawTicket && !/^SIN TICKET/i.test(rawTicket) ? rawTicket : null,
+        orderedItemsHint: null,
+        callerName,
+        callerPhone: cleanPhone,
+        requestType: "other",
+        noteSummaryEs: `🚨 ALERTA CRÍTICA EN TIENDA (${category === "safety_emergency" ? "SEGURIDAD / 911" : "SALUD ALIMENTARIA"}): ${baseReason}`.slice(0, 480),
+        confirmSaveUnmatched: true,
+        businessDate: pt.businessDate
+      }).catch(() => null)
+    } else if (shouldMirrorToDeliveryArmor) {
       const inferredPlat = /doordash|door\s*dash|caviar/i.test(`${fullUserContext} ${savedSummary}`)
         ? "DOORDASH"
         : /uber|postmates/i.test(`${fullUserContext} ${savedSummary}`)
@@ -6097,6 +6691,9 @@ function handleTwilioWebSocket(req: Request): Response {
   let awaitingRefreshMark = ""
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let hadCallback = false
+  let hadDeliveryArmor = false
+  let hadRejectedCallbackAttempt = false
+  let lastRejectedCallbackArgs: Record<string, any> | null = null
   let latestCallbackId = ""
   let latestCallbackSummary = ""
   let latestCallbackCallerName = ""
@@ -6108,12 +6705,19 @@ function handleTwilioWebSocket(req: Request): Response {
   let initialSilencePrompted = false
   let initialSilenceTimer: ReturnType<typeof setTimeout> | null = null
   let deadAirTimer: ReturnType<typeof setTimeout> | null = null
+  let postTurnInactivityTimer: ReturnType<typeof setTimeout> | null = null
+  let maxCallDurationTimer: ReturnType<typeof setTimeout> | null = null
+  let dtmf9DebounceTimer: ReturnType<typeof setTimeout> | null = null
+  let lastNon9DtmfAtMs = 0
+  let lastInboundSpeechActiveAtMs = 0
+  let lastAssistantOutputFrameAtMs = 0
   let pendingEndCall = false
   let geminiClosingForHangup = false
   let turnCounter = 0
   let awaitingHangupMark = ""
   let hangupTimer: ReturnType<typeof setTimeout> | null = null
   let outboundAudioDrainUntilMs = 0
+  let rescueChain = Promise.resolve()
 
   const clearSilenceWatchdogs = () => {
     if (initialSilenceTimer) {
@@ -6124,7 +6728,51 @@ function handleTwilioWebSocket(req: Request): Response {
       clearTimeout(deadAirTimer)
       deadAirTimer = null
     }
+    if (postTurnInactivityTimer) {
+      clearTimeout(postTurnInactivityTimer)
+      postTurnInactivityTimer = null
+    }
   }
+
+  let wsAuthTimer: ReturnType<typeof setTimeout> | null = null
+  const clearAllSessionTimers = () => {
+    clearSilenceWatchdogs()
+    if (wsAuthTimer) {
+      clearTimeout(wsAuthTimer)
+      wsAuthTimer = null
+    }
+    if (maxCallDurationTimer) {
+      clearTimeout(maxCallDurationTimer)
+      maxCallDurationTimer = null
+    }
+    if (dtmf9DebounceTimer) {
+      clearTimeout(dtmf9DebounceTimer)
+      dtmf9DebounceTimer = null
+    }
+    if (refreshTimer) {
+      clearTimeout(refreshTimer)
+      refreshTimer = null
+    }
+    if (hangupTimer) {
+      clearTimeout(hangupTimer)
+      hangupTimer = null
+    }
+  }
+
+  // P0.4: 3.5s WebSocket auth timeout para evitar fugas de memoria/conexiones huérfanas sin evento "start"
+  wsAuthTimer = setTimeout(() => {
+    wsAuthTimer = null
+    if (!authenticated && !closed) {
+      closed = true
+      clearAllSessionTimers()
+      try {
+        if (twilioWs.readyState === WebSocket.OPEN || twilioWs.readyState === WebSocket.CONNECTING) {
+          twilioWs.close(1008, "Auth timeout")
+        }
+      } catch {}
+      resolveSessionDone()
+    }
+  }, 3500)
 
   const inResampler = new StatefulMulaw8kToPcm16k()
   const outResampler = new StatefulPcm24kToMulaw8k()
@@ -6166,31 +6814,27 @@ function handleTwilioWebSocket(req: Request): Response {
       hasAnyCallerActivity = true
       clearSilenceWatchdogs()
       transcript.push({ role: "user", text: clean, timestamp: openUserStartedAtIso || new Date().toISOString() })
-      // v25: Detector en tiempo real de robocalls de préstamos/telemarketing (evita 58s de Gemini Live en grabaciones automáticas)
-      const normRobocallCheck = normalizeSearch(clean)
-      if (
-        !isSpamRobocallCall &&
-        /\b(?:personal\s+loan|underwriting|prepayment\s+penalties|file\s+has\s+completed\s+review|resolution\s+specialist|press\s+(?:two|2)\s+to\s+be\s+connected|debt\s+relief|merchant\s+cash\s+advance|auto\s+warranty|extended\s+warranty|reduce\s+the\s+interest|accruing\s+on\s+your\s+balance|business\s+funding\s+department|approved\s+for\s+a\s+(?:personal|business)\s+loan|suck\s+my\s+dick|lick\s+my\s+(?:balls|pussy|dick)|chupame\s+la\s+verga|verga\s+en\s+la\s+boca|masturbat)\b/i.test(
-          normRobocallCheck
-        )
-      ) {
+      if (!isSpamRobocallCall && isBridgeSpamRobocallTranscript(clean)) {
         isSpamRobocallCall = true
         latestIntent = "spam"
         pendingEndCall = true
         setTimeout(() => {
           void hangupTwilioCallCleanly()
-        }, 450)
+        }, 250)
       }
+      // P1.3: Adaptación bilingüe simétrica (es -> en y en -> es) sin bloqueos hostiles
       const wantsEn =
         activeLang === "es" &&
-        (detectBridgeExplicitEnglishRequest(clean) || (!strictSpanishLock && detectBridgeClearEnglishTurn(clean)))
-      const wantsEs = activeLang === "en" && detectBridgeExplicitSpanishRequest(clean)
+        (detectBridgeExplicitEnglishRequest(clean) || detectBridgeClearEnglishTurn(clean))
+      const wantsEs =
+        activeLang === "en" &&
+        (detectBridgeExplicitSpanishRequest(clean) || detectBridgeClearSpanishTurn(clean))
       if (wantsEn) {
         activeLang = "en"
-        strictEnglishLock = true
+        strictEnglishLock = false
         strictSpanishLock = false
         if (callSid) {
-          void fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+          void restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
             method: "PATCH",
             headers: dbHeaders(),
             body: JSON.stringify({ language: "en" })
@@ -6206,7 +6850,7 @@ function handleTwilioWebSocket(req: Request): Response {
                       role: "user",
                       parts: [
                         {
-                          text: "[SYSTEM LANGUAGE LOCK: ENGLISH] The caller is speaking English. Respond 100% in warm American English from now on. NEVER switch back to Spanish even if the caller has a Hispanic accent or mentions Mexican food names (champurrado, tamales, mulita, asada, carnitas, quesadilla, horchata), unless they explicitly ask for Spanish."
+                          text: "[SYSTEM LANGUAGE CUE: ENGLISH] The caller is speaking English. Respond warmly in natural American English (do not switch for Mexican dish names or accent, but adapt naturally if they speak a full Spanish sentence later; NEVER say 'As a reminder, I'm communicating in English today')."
                         }
                       ]
                     }
@@ -6220,9 +6864,9 @@ function handleTwilioWebSocket(req: Request): Response {
       } else if (wantsEs) {
         activeLang = "es"
         strictEnglishLock = false
-        strictSpanishLock = true
+        strictSpanishLock = false
         if (callSid) {
-          void fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+          void restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
             method: "PATCH",
             headers: dbHeaders(),
             body: JSON.stringify({ language: "es" })
@@ -6238,7 +6882,7 @@ function handleTwilioWebSocket(req: Request): Response {
                       role: "user",
                       parts: [
                         {
-                          text: "[SYSTEM LANGUAGE LOCK: ESPAÑOL] El cliente solicitó hablar en español. Responde 100% en español cálido del Sur de California a partir de ahora."
+                          text: "[SYSTEM LANGUAGE CUE: ESPAÑOL] El cliente está hablando en español. Responde 100% en español cálido del Sur de California con total naturalidad (JAMÁS te niegues a hablar español)."
                         }
                       ]
                     }
@@ -6279,11 +6923,188 @@ function handleTwilioWebSocket(req: Request): Response {
 
   let snapshotChain = Promise.resolve()
 
+  const performDeterministicCallbackRescue = async (rescueTag: "[AUTO-RESCATE EN VIVO]" | "[AUTO-RESCATE IA]", entriesRef: TranscriptEntry[]): Promise<boolean> => {
+    if (!callSid || !bridgeData) return false
+    const storeRef = bridgeData.store
+    const cfgRef = bridgeData.config
+    const ownTen = new Set([normalizeDigits10(storeRef?.phone), normalizeDigits10(cfgRef?.twilio_phone_number)].filter(Boolean))
+    const rawCid = cleanUsTenPhone(callerNumber)
+    let resolvedPhone = rawCid && !ownTen.has(normalizeDigits10(rawCid)) ? rawCid : null
+
+    const userTexts = entriesRef
+      .filter((e) => e.role === "user" && typeof e.text === "string" && e.text.trim().length > 0)
+      .map((e) => e.text.trim())
+    const combinedUserText = userTexts.join(" | ")
+    const rejArgs = lastRejectedCallbackArgs || {}
+
+    if (!resolvedPhone && rejArgs.caller_phone) {
+      const argP = cleanUsTenPhone(String(rejArgs.caller_phone))
+      if (argP && !ownTen.has(normalizeDigits10(argP))) resolvedPhone = argP
+    }
+    if (!resolvedPhone && combinedUserText) {
+      const m10 = combinedUserText.replace(/[^\d]/g, " ").match(/\b(1?\d{10})\b/)
+      if (m10) {
+        const spP = cleanUsTenPhone(m10[1])
+        if (spP && !ownTen.has(normalizeDigits10(spP))) resolvedPhone = spP
+      }
+    }
+
+    const emergencyCheck = isImmediateSafetyOrHealthEmergency(`${combinedUserText} ${rejArgs.reason_summary || ""}`)
+    if (!resolvedPhone && !emergencyCheck.isEmergency) {
+      if (rescueTag === "[AUTO-RESCATE EN VIVO]") return false
+      resolvedPhone = "SIN CALLER ID"
+    }
+    const finalPhone = resolvedPhone || "EMERGENCIA SIN CALLER ID"
+
+    const ptNow = getPacificNow()
+    let callRows = await pgSelect(`phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id,caller_name&limit=1`)
+    if (!callRows[0]?.id) {
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?on_conflict=call_sid`, {
+        method: "POST",
+        headers: dbHeaders({ Prefer: "resolution=ignore-duplicates" }),
+        body: JSON.stringify({
+          call_sid: callSid,
+          store_id: storeRef.id,
+          source: "twilio",
+          caller_number: callerNumber || null,
+          caller_name: cleanBridgeCnam(callerName) || null,
+          caller_name_source: callerNameSource || null,
+          language: activeLang,
+          caller_category: "customer",
+          primary_intent: "other",
+          status: "callback_requested",
+          resolved_by_ai: false,
+          turns_count: Math.max(1, userTexts.length),
+          duration_seconds: 0,
+          transcript: entriesRef,
+          business_date: ptNow.businessDate,
+          shift: ptNow.shift
+        })
+      }).catch(() => null)
+      callRows = await pgSelect(`phone_calls?call_sid=eq.${encodeURIComponent(callSid)}&select=id,caller_name&limit=1`)
+    }
+    const callId = callRows[0]?.id ? String(callRows[0].id) : null
+    if (!callId) return false
+
+    // Verificar 0 filas existentes en phone_callback_requests y delivery_armor_phone_notes para este call_id
+    const [existingCbRows, existingArmorRows] = await Promise.all([
+      pgSelect(`phone_callback_requests?call_id=eq.${callId}&select=id,status,reason_summary,caller_name&limit=1`),
+      pgSelect(`delivery_armor_phone_notes?call_id=eq.${callId}&select=id&limit=1`)
+    ])
+    if (existingCbRows.length > 0) {
+      hadCallback = true
+      if (!latestCallbackId) latestCallbackId = String(existingCbRows[0].id)
+      if (!latestCallbackSummary) latestCallbackSummary = String(existingCbRows[0].reason_summary || "")
+      if (!latestCallbackCallerName && existingCbRows[0].caller_name) latestCallbackCallerName = String(existingCbRows[0].caller_name)
+      return true
+    }
+    if (existingArmorRows.length > 0) {
+      hadDeliveryArmor = true
+      return true
+    }
+
+    const argSpokenName = String(rejArgs.caller_name || "").replace(/\s+/g, " ").trim()
+    const validArgName = argSpokenName.length >= 2 && !isJunkCnamName(argSpokenName) ? argSpokenName : null
+    const finalCallerName =
+      validArgName ||
+      extractSpokenCallerNameFromTranscript(userTexts) ||
+      cleanBridgeCnam(callerName || callRows[0]?.caller_name) ||
+      (emergencyCheck.isEmergency ? "Reporte Urgente en Tienda (Anónimo)" : "Cliente en línea")
+
+    const probeText = `${combinedUserText} ${rejArgs.reason_summary || ""}`
+    const inferredCat = emergencyCheck.isEmergency && emergencyCheck.category
+      ? emergencyCheck.category
+      : inferBridgeCallbackCategory(String(rejArgs.reason_category || ""), probeText)
+    const finalUrgency = emergencyCheck.isEmergency ? "critical" : "high"
+    const finalCallerType = inferredCat === "catering_lead" ? "corporate" : "customer"
+    const rawDetail = String(rejArgs.reason_summary || "").trim() || userTexts.slice(-3).join(" | ").slice(0, 650) || "Cliente solicitó alerta prioritaria al gerente en turno."
+    const finalSummary = `${rescueTag} ${normalizeCallbackReasonToSpanish(rawDetail)}`.slice(0, 1200)
+    const reqTargetId = Number(rejArgs.target_store_id)
+    const destStore =
+      Number.isInteger(reqTargetId) && reqTargetId > 0
+        ? bridgeData.stores.find((s: any) => Number(s.id) === reqTargetId) || storeRef
+        : storeRef
+    const rawTicket = rejArgs.ticket_or_order_number ? String(rejArgs.ticket_or_order_number).trim() : null
+
+    const insertBody: Record<string, unknown> = {
+      call_id: callId,
+      store_id: Number(destStore.id),
+      source: "twilio",
+      caller_name: finalCallerName,
+      caller_phone: finalPhone,
+      caller_type: finalCallerType,
+      urgency: finalUrgency,
+      reason_category: inferredCat,
+      reason_summary: finalSummary,
+      ticket_or_order_number: rawTicket,
+      status: "pending",
+      business_date: ptNow.businessDate
+    }
+    if (Number(destStore.id) !== Number(storeRef.id)) {
+      insertBody.origin_store_id = Number(storeRef.id)
+    }
+
+    const postRes = await restFetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests`, {
+      method: "POST",
+      headers: dbHeaders({ Prefer: "return=representation" }),
+      body: JSON.stringify(insertBody)
+    }).catch(() => null)
+
+    if (postRes && (postRes.ok || postRes.status === 409)) {
+      let newId = ""
+      if (postRes.ok) {
+        const rows = await postRes.json().catch(() => [])
+        if (Array.isArray(rows) && rows[0]?.id) newId = String(rows[0].id)
+      }
+      hadCallback = true
+      if (newId) {
+        latestCallbackId = newId
+        triggerBridgeCallbackNotification(newId, "twilio")
+      }
+      latestCallbackSummary = finalSummary
+      latestCallbackCallerName = finalCallerName
+      if (rawTicket) latestCallbackTicket = rawTicket
+      latestIntent = inferredCat
+
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+        method: "PATCH",
+        headers: dbHeaders(),
+        body: JSON.stringify({
+          status: "callback_requested",
+          resolved_by_ai: false,
+          primary_intent: inferredCat
+        })
+      }).catch(() => null)
+
+      if (emergencyCheck.isEmergency) {
+        void postBridgeDeliveryArmorPhoneNote({
+          storeId: Number(destStore.id),
+          callSid,
+          callId,
+          callbackId: newId || null,
+          platform: "OTHER",
+          customerName: finalCallerName,
+          orderCode: rawTicket,
+          orderedItemsHint: null,
+          callerName: finalCallerName,
+          callerPhone: finalPhone,
+          requestType: "other",
+          noteSummaryEs: `🚨 ALERTA CRÍTICA EN TIENDA: ${finalSummary}`.slice(0, 480),
+          confirmSaveUnmatched: true,
+          businessDate: ptNow.businessDate
+        }).catch(() => null)
+      }
+      return true
+    }
+    return false
+  }
+
   const persistCallSnapshotImpl = async (isFinal: boolean) => {
     if (!authenticated || !callSid) return
     if (isFinal) {
-      // Esperar cualquier herramienta en vuelo (ej. create_manager_callback) antes de sellar el cierre
+      // Esperar cualquier herramienta o auto-rescate en vuelo antes de sellar el cierre
       await toolChain.catch(() => null)
+      await rescueChain.catch(() => null)
     }
     flushOpenUserTurn()
     flushOpenAssistantTurn()
@@ -6304,7 +7125,7 @@ function handleTwilioWebSocket(req: Request): Response {
         deliveryNoteSummary: latestDeliveryNoteSummary || null,
         primaryIntent: latestIntent
       })
-      await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+      await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
         method: "PATCH",
         headers: dbHeaders(),
         body: JSON.stringify({
@@ -6354,7 +7175,7 @@ function handleTwilioWebSocket(req: Request): Response {
               String(pendingCb.reason_summary || ""),
               "[RESUELTO: Cliente confirmó durante la llamada que encontró su comida]"
             )
-            await fetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${pendingCb.id}`, {
+            await restFetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${pendingCb.id}`, {
               method: "PATCH",
               headers: dbHeaders(),
               body: JSON.stringify({
@@ -6388,7 +7209,7 @@ function handleTwilioWebSocket(req: Request): Response {
               if (addendumEs) {
                 const enrichedSummary = mergeBridgeCallbackSummaries(String(pendingCb.reason_summary || ""), addendumEs)
                 if (enrichedSummary && enrichedSummary !== String(pendingCb.reason_summary || "").trim()) {
-                  await fetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${pendingCb.id}`, {
+                  await restFetch(`${SUPABASE_URL}/rest/v1/phone_callback_requests?id=eq.${pendingCb.id}`, {
                     method: "PATCH",
                     headers: dbHeaders(),
                     body: JSON.stringify({ reason_summary: enrichedSummary })
@@ -6402,6 +7223,31 @@ function handleTwilioWebSocket(req: Request): Response {
       }
     }
 
+    const postGreetingAssistantTurns = safeTranscript
+      .filter((t) => t.role === "assistant" && String(t.text || "").trim().length > 0)
+      .slice(1)
+    const anyAssistantPromisedAlert = postGreetingAssistantTurns.some((t) =>
+      isUnbackedAlertPromiseTurn(String(t.text || ""))
+    )
+    const anyEmergencyInUserTurns = isImmediateSafetyOrHealthEmergency(
+      safeUserTurns.map((t) => String(t.text || "")).join(" | ")
+    ).isEmergency
+
+    // P0.1 Capa 2: Guardián Determinista Post-Llamada — evalúa TODOS los turnos del asistente (más intentos rechazados y emergencias)
+    if (
+      !resolvedDuringCall &&
+      !effectiveCb &&
+      !hadDeliveryArmor &&
+      !latestDeliveryNoteSummary &&
+      !isSpamRobocallCall &&
+      (anyAssistantPromisedAlert || hadRejectedCallbackAttempt || anyEmergencyInUserTurns)
+    ) {
+      const rescued = await performDeterministicCallbackRescue("[AUTO-RESCATE IA]", safeTranscript)
+      if (rescued && hadCallback) {
+        effectiveCb = true
+      }
+    }
+
     const nextStatus = resolvedDuringCall
       ? "completed"
       : effectiveCb
@@ -6409,28 +7255,24 @@ function handleTwilioWebSocket(req: Request): Response {
         : existing?.status && !["in_progress", "completed"].includes(existing.status)
           ? existing.status
           : "completed"
-    const postGreetingAssistantTurns = safeTranscript
-      .filter((t) => t.role === "assistant" && String(t.text || "").trim().length > 0)
-      .slice(1)
     const lastAssistantReplyNorm = normalizeSearch(
       postGreetingAssistantTurns[postGreetingAssistantTurns.length - 1]?.text || ""
     )
-    // v25: Métrica honesta de AI_Resolved — no marcar como resuelta si fue spam/robocall, si el cliente colgó sin respuesta
-    // post-saludo, o si abandonó en medio de una toma de datos para recado/gerente/orden.
     const lastAssistantRawText = String(postGreetingAssistantTurns[postGreetingAssistantTurns.length - 1]?.text || "")
     const unfulfilledCallbackPromise =
       !effectiveCb &&
+      !hadDeliveryArmor &&
       !latestDeliveryNoteSummary &&
-      /(?:(?:ya\s+)?(?:envie|mande|registre|registrare|deje|dejare|cree|notifique)\s+(?:la\s+|una\s+|tu\s+|su\s+)?(?:alerta(?:\s+prioritaria)?|recado|informacion|solicitud)|(?:i\s+have|ive)\s+(?:registered|logged|sent|submitted|created)\s+(?:your\s+)?(?:information|info|priority\s+alert|alert|callback|request)|manager\s+on\s+duty\s+(?:has\s+received|will\s+receive)\s+(?:the\s+|your\s+)?priority\s+alert)/i.test(
-        lastAssistantReplyNorm
-      )
+      (anyAssistantPromisedAlert || hadRejectedCallbackAttempt)
     const abandonedDuringIntake =
       unfulfilledCallbackPromise ||
       (postGreetingAssistantTurns.length > 0 &&
+        !hadDeliveryArmor &&
         !latestDeliveryNoteSummary &&
-        /\b(?:me\s+compartes\s+tu\s+nombre|por\s+favor\s+comparteme|may\s+i\s+have\s+your\s+name|could\s+you\s+please\s+share|podrias\s+repetir|no\s+alcanzo\s+a\s+entender|en\s+que\s+te\s+puedo\s+apoyar|specific\s+topic|what\s+topic|best\s+(?:one|number)\s+to\s+reach|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing|topic\s+or\s+reason|reason\s+for\s+your\s+call|motivo\s+de\s+tu\s+llamada|details\s+of\s+the\s+issue)\b/.test(
-          lastAssistantReplyNorm
-        ) &&
+        (BRIDGE_INTAKE_GATING_QUESTION_RE.test(lastAssistantReplyNorm) ||
+          /\b(?:me\s+compartes\s+tu\s+nombre|por\s+favor\s+comparteme|may\s+i\s+have\s+your\s+name|could\s+you\s+please\s+share|podrias\s+repetir|no\s+alcanzo\s+a\s+entender|en\s+que\s+te\s+puedo\s+apoyar|specific\s+topic|what\s+topic|best\s+(?:one|number)\s+to\s+reach|numero\s+de\s+ticket|receipt\s+number|order\s+(?:number|code)|codigo\s+de\s+(?:la\s+)?orden|que\s+platillo\s+falto|what\s+was\s+missing|topic\s+or\s+reason|reason\s+for\s+your\s+call|motivo\s+de\s+tu\s+llamada|details\s+of\s+the\s+issue|nueva\s+hora|what\s+time\s+would\s+you\s+like|que\s+plataforma|which\s+platform)\b/.test(
+            lastAssistantReplyNorm
+          )) &&
         !shouldAllowEndCall(
           safeUserTurns[safeUserTurns.length - 1]?.text || "",
           lastAssistantRawText
@@ -6480,19 +7322,20 @@ function handleTwilioWebSocket(req: Request): Response {
       patch.duration_seconds = durationSeconds
     }
 
-    await fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+    await restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
       method: "PATCH",
       headers: dbHeaders(),
       body: JSON.stringify(patch)
     }).catch(() => null)
 
-    await fetch(`${SUPABASE_URL}/rest/v1/rpc/reconcile_phone_call_with_tombstone_atomic`, {
+    await restFetch(`${SUPABASE_URL}/rest/v1/rpc/reconcile_phone_call_with_tombstone_atomic`, {
       method: "POST",
       headers: dbHeaders(),
       body: JSON.stringify({ p_call_sid: callSid })
     }).catch(() => null)
 
     bridgeValidatedTicketsPerCall.delete(callSid)
+    bridgeMissingNameAttempts.delete(callSid)
   }
 
   const persistCallSnapshot = (isFinal: boolean): Promise<void> => {
@@ -6504,15 +7347,9 @@ function handleTwilioWebSocket(req: Request): Response {
     if (closed) return
     isRefreshingWorker = true
     closed = true
-    if (refreshTimer) {
-      clearTimeout(refreshTimer)
-      refreshTimer = null
-    }
-    if (hangupTimer) {
-      clearTimeout(hangupTimer)
-      hangupTimer = null
-    }
+    clearAllSessionTimers()
     await toolChain.catch(() => null)
+    await rescueChain.catch(() => null)
     try {
       if (geminiWs && geminiWs.readyState === WebSocket.OPEN) geminiWs.close(1000, "cpu_refresh")
     } catch {}
@@ -6526,21 +7363,14 @@ function handleTwilioWebSocket(req: Request): Response {
   const hangupTwilioCallCleanly = async () => {
     if (closed) return
     closed = true
-    if (refreshTimer) {
-      clearTimeout(refreshTimer)
-      refreshTimer = null
-    }
-    if (hangupTimer) {
-      clearTimeout(hangupTimer)
-      hangupTimer = null
-    }
+    clearAllSessionTimers()
     try {
       if (geminiWs && geminiWs.readyState === WebSocket.OPEN) geminiWs.close(1000, "call_complete")
     } catch {}
     await persistCallSnapshot(true)
     if (secretsCache?.twilioAccountSid && secretsCache?.twilioAuthToken && /^CA[0-9a-f]{32}$/i.test(callSid)) {
       const authBasic = btoa(`${secretsCache.twilioAccountSid}:${secretsCache.twilioAuthToken}`)
-      await fetch(
+      await restFetch(
         `https://api.twilio.com/2010-04-01/Accounts/${secretsCache.twilioAccountSid}/Calls/${callSid}.json`,
         {
           method: "POST",
@@ -6549,7 +7379,8 @@ function handleTwilioWebSocket(req: Request): Response {
             "Content-Type": "application/x-www-form-urlencoded"
           },
           body: "Status=completed"
-        }
+        },
+        8000
       ).catch(() => null)
     }
     try {
@@ -6628,22 +7459,22 @@ function handleTwilioWebSocket(req: Request): Response {
           const trimmedIn = openUserText.replace(/\s+/g, " ").trim()
           if (/[\p{Script=Latin}0-9]/u.test(trimmedIn)) {
             hasAnyCallerActivity = true
+            lastInboundSpeechActiveAtMs = Date.now()
             clearSilenceWatchdogs()
             suppressNoiseReplyTurn = false
-            if (
-              activeLang === "es" &&
-              !strictSpanishLock &&
-              (detectBridgeExplicitEnglishRequest(trimmedIn) || detectBridgeClearEnglishTurn(trimmedIn))
-            ) {
-              activeLang = "en"
-              strictEnglishLock = true
-              if (callSid) {
-                void fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
-                  method: "PATCH",
-                  headers: dbHeaders(),
-                  body: JSON.stringify({ language: "en" })
-                }).catch(() => null)
+            // P1.4: Corte < 4s de robocalls / bots de Google Business Listing en streaming de inputTranscription
+            if (!isSpamRobocallCall && isBridgeSpamRobocallTranscript(trimmedIn)) {
+              isSpamRobocallCall = true
+              latestIntent = "spam"
+              pendingEndCall = true
+              suppressNoiseReplyTurn = true
+              outResampler.reset()
+              if (streamSid && twilioWs.readyState === WebSocket.OPEN) {
+                twilioWs.send(JSON.stringify({ event: "clear", streamSid }))
               }
+              setTimeout(() => {
+                void hangupTwilioCallCleanly()
+              }, 200)
             }
           } else if (isBridgeNonLatinRoadNoise(trimmedIn, hasLatinCallerTurn)) {
             suppressNoiseReplyTurn = true
@@ -6686,6 +7517,7 @@ function handleTwilioWebSocket(req: Request): Response {
               .replace(/<\/?\s*(?:function|call|tool_call|tool_code|invoke)(?:\s*:\s*[a-z0-9_]+)?\s*\{[^}\n.]*\.?/gi, " ")
               .replace(/<[^>]{1,60}>/g, "")
             openAssistantText += sanitizedOutChunk
+            lastAssistantOutputFrameAtMs = Date.now()
           }
         }
 
@@ -6704,6 +7536,7 @@ function handleTwilioWebSocket(req: Request): Response {
               const b64 = p?.inlineData?.data
               const mime = String(p?.inlineData?.mimeType || "").toLowerCase()
               if (b64 && (!mime || mime.startsWith("audio/pcm"))) {
+                lastAssistantOutputFrameAtMs = Date.now()
                 const pcm24k = base64ToUint8(b64)
                 const mulaw = outResampler.process(pcm24k)
                 sendMulawToTwilio(mulaw)
@@ -6759,44 +7592,6 @@ function handleTwilioWebSocket(req: Request): Response {
           flushOpenUserTurn()
           flushOpenAssistantTurn()
 
-          // v26 Guardia en vivo contra promesas falsas sin ejecución de create_manager_callback (c5888eba / c044de61)
-          const spokeUnbackedCallbackPromise =
-            !hadCallback &&
-            !callbackToolCalledInTurn &&
-            !latestDeliveryNoteSummary &&
-            falsePromiseRecoverySentCount < 1 &&
-            /(?:(?:ya\s+)?(?:envi[eé]|mand[eé]|registr[eé]|registrar[eé]|dej[eé]|dejar[eé]|cre[eé]|notifiq[uú]e)\s+(?:la\s+|una\s+|tu\s+|su\s+)?(?:alerta(?:\s+prioritaria)?|recado|informaci[oó]n|solicitud)|(?:i(?:'ve|\s+have)?\s+(?:registered|logged|sent|submitted|created)\s+(?:your\s+)?(?:information|info|priority\s+alert|alert|callback|request)|manager\s+on\s+duty\s+(?:has\s+received|will\s+receive)\s+(?:the\s+|your\s+)?priority\s+alert))/i.test(
-              lastSpoken
-            )
-          callbackToolCalledInTurn = false
-          if (spokeUnbackedCallbackPromise && gws.readyState === WebSocket.OPEN) {
-            falsePromiseRecoverySentCount++
-            try {
-              gws.send(
-                JSON.stringify({
-                  clientContent: {
-                    turns: [
-                      {
-                        role: "user",
-                        parts: [
-                          {
-                            text: "[SYSTEM GUARD — CALLBACK TOOL NOT EXECUTED YET]: You just told the caller you sent or registered a manager alert, BUT you did NOT execute create_manager_callback! Call create_manager_callback SILENTLY RIGHT NOW with the caller's real spoken name, caller_phone='CALLER_ID' (or their alternate 10-digit phone), and reason_summary in Spanish. If you do not have their real name yet, politely ask for their name right now."
-                          }
-                        ]
-                      }
-                    ],
-                    turnComplete: true
-                  }
-                })
-              )
-            } catch {}
-          }
-
-          const markName = `turn_${++turnCounter}`
-          if (streamSid && twilioWs.readyState === WebSocket.OPEN) {
-            twilioWs.send(JSON.stringify({ event: "mark", streamSid, mark: { name: markName } }))
-          }
-
           const turnCtx = getTurnContextBeforeFarewell()
           const looksLikeCleanFarewell =
             !lastSpoken.includes("?") &&
@@ -6805,7 +7600,63 @@ function handleTwilioWebSocket(req: Request): Response {
             ) &&
             shouldAllowEndCall(turnCtx.lastUserText, turnCtx.prevAssistantText)
 
+          // P0.1 Capa 1: Auto-Rescate Determinista en Vivo en turnComplete
+          const spokeUnbackedCallbackPromise =
+            !hadCallback &&
+            !hadDeliveryArmor &&
+            !callbackToolCalledInTurn &&
+            !latestDeliveryNoteSummary &&
+            isUnbackedAlertPromiseTurn(lastSpoken)
+          callbackToolCalledInTurn = false
+
+          if (spokeUnbackedCallbackPromise) {
+            const snapshotEntries = [...transcript]
+            rescueChain = rescueChain
+              .then(async () => {
+                const rescuedLive = await performDeterministicCallbackRescue("[AUTO-RESCATE EN VIVO]", snapshotEntries)
+                if (
+                  !rescuedLive &&
+                  !pendingEndCall &&
+                  !looksLikeCleanFarewell &&
+                  falsePromiseRecoverySentCount < 1 &&
+                  !closed &&
+                  gws.readyState === WebSocket.OPEN
+                ) {
+                  falsePromiseRecoverySentCount++
+                  try {
+                    gws.send(
+                      JSON.stringify({
+                        clientContent: {
+                          turns: [
+                            {
+                              role: "user",
+                              parts: [
+                                {
+                                  text: "[SYSTEM GUARD — MISSING CALLBACK PHONE]: Ask the caller for their 10-digit callback phone number right now and immediately invoke create_manager_callback with reason_summary in Spanish."
+                                }
+                              ]
+                            }
+                          ],
+                          turnComplete: true
+                        }
+                      })
+                    )
+                  } catch {}
+                }
+              })
+              .catch(() => undefined)
+          }
+
+          const markName = `turn_${++turnCounter}`
+          if (streamSid && twilioWs.readyState === WebSocket.OPEN) {
+            twilioWs.send(JSON.stringify({ event: "mark", streamSid, mark: { name: markName } }))
+          }
+
           if (pendingEndCall || looksLikeCleanFarewell) {
+            if (postTurnInactivityTimer) {
+              clearTimeout(postTurnInactivityTimer)
+              postTurnInactivityTimer = null
+            }
             awaitingHangupMark = markName
             const drainWaitMs = Math.max(8500, Math.max(0, outboundAudioDrainUntilMs - Date.now()) + 3000)
             if (hangupTimer) clearTimeout(hangupTimer)
@@ -6818,29 +7669,46 @@ function handleTwilioWebSocket(req: Request): Response {
                 if (gws.readyState === WebSocket.OPEN) gws.close(1000, "end_call_turn_complete")
               } catch {}
             }
-          } else if (
-            Date.now() - workerStartedAtMs >= WORKER_CPU_REFRESH_AFTER_MS &&
-            !awaitingRefreshMark &&
-            !isRefreshingWorker
-          ) {
-            awaitingRefreshMark = markName
-            void persistCallSnapshot(false)
-            if (refreshTimer) clearTimeout(refreshTimer)
-            refreshTimer = setTimeout(() => {
-              void refreshWorkerCleanly()
-            }, 4500)
           } else {
-            void persistCallSnapshot(false)
+            // P1.4: Watchdog de inactividad post-turno (45s tras terminar de hablar Kore sin actividad del cliente)
+            if (postTurnInactivityTimer) clearTimeout(postTurnInactivityTimer)
+            const drainRemaining = Math.max(0, outboundAudioDrainUntilMs - Date.now())
+            postTurnInactivityTimer = setTimeout(() => {
+              postTurnInactivityTimer = null
+              if (!closed && !pendingEndCall) {
+                void hangupTwilioCallCleanly()
+              }
+            }, 45_000 + drainRemaining)
+
+            if (
+              Date.now() - workerStartedAtMs >= WORKER_CPU_REFRESH_AFTER_MS &&
+              !awaitingRefreshMark &&
+              !isRefreshingWorker
+            ) {
+              awaitingRefreshMark = markName
+              void persistCallSnapshot(false)
+              if (refreshTimer) clearTimeout(refreshTimer)
+              refreshTimer = setTimeout(() => {
+                void refreshWorkerCleanly()
+              }, 4500)
+            } else {
+              void persistCallSnapshot(false)
+            }
           }
         }
       }
 
       const fCalls = msg?.toolCall?.functionCalls
       if (Array.isArray(fCalls) && fCalls.length > 0 && bridgeData) {
-        const openAssistantBeforeTool = sanitizeBridgeAssistantTranscriptText(openAssistantText)
-        const hadOpenAssistantSpeechBeforeTool = openAssistantBeforeTool.length > 0
+        clearSilenceWatchdogs()
+        const isSingleEndCallTool = fCalls.length === 1 && String(fCalls[0]?.name || "") === "end_call"
+        const hadAssistantActivityBeforeTool =
+          sanitizeBridgeAssistantTranscriptText(openAssistantText).length > 0 ||
+          Date.now() - lastAssistantOutputFrameAtMs < 240
         flushOpenUserTurn()
-        flushOpenAssistantTurn()
+        if (!isSingleEndCallTool) {
+          flushOpenAssistantTurn()
+        }
         const dataRef = bridgeData
         toolChain = toolChain.then(async () => {
           const functionResponses: any[] = []
@@ -6855,7 +7723,6 @@ function handleTwilioWebSocket(req: Request): Response {
           for (const fc of fCalls) {
             const tName = String(fc?.name || "")
             const tArgs = fc?.args && typeof fc.args === "object" ? fc.args : {}
-            if (tName === "create_manager_callback") callbackToolCalledInTurn = true
             const execRes = await executeBridgeTool({
               toolName: tName,
               toolArgs: tArgs,
@@ -6868,6 +7735,7 @@ function handleTwilioWebSocket(req: Request): Response {
               kbEntries: dataRef.kbEntries,
               lang: activeLang,
               callerNumber,
+              sessionCallerName: callerName,
               recentUserText: recentUser,
               allUserText: allUser,
               lastUserText: toolTurnCtx.lastUserText,
@@ -6875,6 +7743,8 @@ function handleTwilioWebSocket(req: Request): Response {
             })
             if (execRes.hadCallback) {
               hadCallback = true
+              callbackToolCalledInTurn = true
+              hadRejectedCallbackAttempt = false
               if (execRes.callbackMeta) {
                 if (execRes.callbackMeta.id) latestCallbackId = execRes.callbackMeta.id
                 latestCallbackSummary = execRes.callbackMeta.summary
@@ -6882,8 +7752,23 @@ function handleTwilioWebSocket(req: Request): Response {
                 latestCallbackTicket = execRes.callbackMeta.ticket
                 latestIntent = execRes.callbackMeta.category
               }
+            } else if (tName === "create_manager_callback" && !execRes.response?.resolvedAutomatically) {
+              hadRejectedCallbackAttempt = true
+              lastRejectedCallbackArgs = tArgs
             }
+
             if (execRes.shouldEndCall) pendingEndCall = true
+
+            const isDeliveryOrKitchenAlertOk =
+              Boolean(execRes.response?.ok) &&
+              (tName === "send_delivery_armor_order_note" ||
+                tName === "request_toast_pickup_time_change" ||
+                tName === "coordinate_wrong_store_order" ||
+                tName === "send_fiesta_platter_prep_alert")
+            if (isDeliveryOrKitchenAlertOk) {
+              hadDeliveryArmor = true
+              callbackToolCalledInTurn = true
+            }
             if (tName === "send_delivery_armor_order_note" && execRes.response?.ok) {
               const platLbl = String(execRes.response?.matchedOrder?.platform || tArgs?.platform || "Delivery")
               const refLbl = String(execRes.response?.matchedOrder?.shortOrderKey || tArgs?.order_code || tArgs?.customer_name || "")
@@ -6895,12 +7780,14 @@ function handleTwilioWebSocket(req: Request): Response {
               }
             }
 
-            transcript.push({
-              role: "tool",
-              toolName: tName,
-              text: JSON.stringify(execRes.response),
-              timestamp: new Date().toISOString()
-            })
+            if (!isSingleEndCallTool) {
+              transcript.push({
+                role: "tool",
+                toolName: tName,
+                text: JSON.stringify(execRes.response),
+                timestamp: new Date().toISOString()
+              })
+            }
 
             functionResponses.push({
               id: fc.id,
@@ -6910,12 +7797,30 @@ function handleTwilioWebSocket(req: Request): Response {
           }
 
           if (
+            isSingleEndCallTool &&
             pendingEndCall &&
-            fCalls.length === 1 &&
-            String(fCalls[0]?.name || "") === "end_call" &&
             !closed &&
             twilioWs.readyState === WebSocket.OPEN
           ) {
+            // P1.2: Ventana de asentamiento de 260 ms (180 ms de quietud tras último frame de audio/transcripción, máx 320 ms)
+            if (hadAssistantActivityBeforeTool || openAssistantText.trim().length > 0) {
+              const settleStartedAt = Date.now()
+              while (!closed && Date.now() - settleStartedAt < 320) {
+                const elapsed = Date.now() - settleStartedAt
+                const quietMs = Date.now() - lastAssistantOutputFrameAtMs
+                if (elapsed >= 260 && quietMs >= 180) break
+                if (quietMs >= 200 && elapsed >= 180) break
+                await new Promise((r) => setTimeout(r, 35))
+              }
+            }
+            flushOpenAssistantTurn()
+            transcript.push({
+              role: "tool",
+              toolName: "end_call",
+              text: JSON.stringify(functionResponses[0]?.response || { ok: true, endingCall: true }),
+              timestamp: new Date().toISOString()
+            })
+
             let lastUserIdx = -1
             for (let i = transcript.length - 1; i >= 0; i--) {
               if (transcript[i].role === "user") {
@@ -6923,11 +7828,14 @@ function handleTwilioWebSocket(req: Request): Response {
                 break
               }
             }
-            const alreadySpokeCompleteFarewell =
-              !hadOpenAssistantSpeechBeforeTool &&
-              transcript
-                .slice(lastUserIdx + 1)
-                .some((e) => e.role === "assistant" && isBridgeCompleteFarewellSentence(String(e.text || "")))
+            const settledAssistantText = transcript
+              .slice(lastUserIdx + 1)
+              .filter((e) => e.role === "assistant")
+              .map((e) => sanitizeBridgeAssistantTranscriptText(String(e.text || "")))
+              .filter(Boolean)
+              .join(" ")
+              .trim()
+            const settledIsCompleteFarewell = isBridgeCompleteFarewellSentence(settledAssistantText)
 
             const armHangupAndCloseGemini = (closeReason: string) => {
               const tail = outResampler.flush()
@@ -6948,18 +7856,21 @@ function handleTwilioWebSocket(req: Request): Response {
               } catch {}
             }
 
-            // v29 CRITICAL FIX: si Gemini 4 Live llamó end_call A MITAD DE LA DESPEDIDA (ej. "Perfecto, gracias por llamar a Tacos"),
-            // PROHIBIDO cerrar gws — mantenerlo abierto, enviar toolResponse pidiendo concluir solo las palabras faltantes
-            // y esperar sc.turnComplete + Twilio mark antes de colgar.
-            if (hadOpenAssistantSpeechBeforeTool) {
+            if (settledIsCompleteFarewell) {
+              // Oración de despedida ya completa -> NO enviar toolResponse a Gemini para evitar "día! día!" / "a great day. a great day."
+              armHangupAndCloseGemini("end_call_settled_complete")
+              return
+            }
+
+            if (settledAssistantText.length > 0) {
               if (functionResponses[0]?.response && typeof functionResponses[0].response === "object") {
                 functionResponses[0].response = {
                   ...functionResponses[0].response,
                   already_speaking_farewell: true,
                   instruction:
                     activeLang === "en"
-                      ? `You already started saying "${openAssistantBeforeTool}". Finish ONLY the remaining words of that goodbye smoothly (ending with Tacos Gavilan and a warm wish) and STOP immediately — do NOT repeat from the beginning or start a second goodbye.`
-                      : `Ya empezaste a decir "${openAssistantBeforeTool}". Completa ÚNICAMENTE las palabras que faltan de esa despedida con naturalidad (cerrando con Tacos Gavilan y un buen deseo) y DETENTE de inmediato — NO repitas desde el inicio ni empieces otra despedida.`
+                      ? `You already started saying "${settledAssistantText}". Finish ONLY the remaining words of that goodbye smoothly (ending with Tacos Gavilan and a warm wish) and STOP immediately — do NOT repeat from the beginning or start a second goodbye.`
+                      : `Ya empezaste a decir "${settledAssistantText}". Completa ÚNICAMENTE las palabras que faltan de esa despedida con naturalidad (cerrando con Tacos Gavilan y un buen deseo) y DETENTE de inmediato — NO repitas desde el inicio ni empieces otra despedida.`
                 }
               }
               if (hangupTimer) clearTimeout(hangupTimer)
@@ -6969,11 +7880,6 @@ function handleTwilioWebSocket(req: Request): Response {
               if (!closed && gws.readyState === WebSocket.OPEN) {
                 gws.send(JSON.stringify({ toolResponse: { functionResponses } }))
               }
-              return
-            }
-
-            if (alreadySpokeCompleteFarewell) {
-              armHangupAndCloseGemini("end_call_already_spoken")
               return
             }
 
@@ -6999,6 +7905,15 @@ function handleTwilioWebSocket(req: Request): Response {
             }
           }
 
+          if (isSingleEndCallTool) {
+            flushOpenAssistantTurn()
+            transcript.push({
+              role: "tool",
+              toolName: "end_call",
+              text: JSON.stringify(functionResponses[0]?.response || { ok: false }),
+              timestamp: new Date().toISOString()
+            })
+          }
           if (!closed && gws.readyState === WebSocket.OPEN) {
             gws.send(JSON.stringify({ toolResponse: { functionResponses } }))
           }
@@ -7025,6 +7940,7 @@ function handleTwilioWebSocket(req: Request): Response {
       if (!closed) {
         const shouldReconnectViaResume = !pendingEndCall && !isRefreshingWorker && twilioWs.readyState === WebSocket.OPEN
         closed = true
+        clearAllSessionTimers()
         void persistCallSnapshot(!shouldReconnectViaResume).finally(() => {
           try {
             if (twilioWs.readyState === WebSocket.OPEN) {
@@ -7055,6 +7971,11 @@ function handleTwilioWebSocket(req: Request): Response {
     const res = inResampler.processInto(mulawView, { inPlaybackWindow }, speechBatchBuf, speechBatchPos)
 
     if (res.speechActive && res.writtenBytes > 0) {
+      lastInboundSpeechActiveAtMs = Date.now()
+      if (postTurnInactivityTimer) {
+        clearTimeout(postTurnInactivityTimer)
+        postTurnInactivityTimer = null
+      }
       silenceFramesTotal = 0
       postSpeechSilenceRemaining = 14 // 1,400 ms post-voz enviando cada 100 ms acorde a silenceDurationMs: 1050
       if (res.pcmBytes.buffer === speechBatchBuf.buffer) {
@@ -7123,11 +8044,16 @@ function handleTwilioWebSocket(req: Request): Response {
         const freshEnough = Math.abs(Date.now() - ts) <= 15 * 60 * 1000
         if (!freshEnough || !constantTimeEqual(expectedSig, sig)) {
           closed = true
+          clearAllSessionTimers()
           twilioWs.close(1008, "Invalid stream signature")
           resolveSessionDone()
           return
         }
         authenticated = true
+        if (wsAuthTimer) {
+          clearTimeout(wsAuthTimer)
+          wsAuthTimer = null
+        }
 
         let resumedTurnsSeed: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> | null = null
         if (isResumeSession && callSid) {
@@ -7230,8 +8156,8 @@ function handleTwilioWebSocket(req: Request): Response {
           }
           const resumeBanner =
             activeLang === "en"
-              ? `[SEAMLESS AUDIO CHANNEL REFRESH — DO NOT RE-GREET. STAY STRICTLY LOCKED IN ENGLISH. STATE SNAPSHOT: ${stateFacts.join(" | ")}. Continue naturally from the conversation below and listen to the caller.]`
-              : `[RECONEXIÓN TRANSPARENTE DE AUDIO — NO VUELVAS A SALUDAR. Mantén el idioma activo. ESTADO ACTIVO DE LA LLAMADA: ${stateFacts.join(" | ")}. Continúa exactamente donde quedó la conversación escuchando al cliente.]`
+              ? `[SEAMLESS AUDIO CHANNEL REFRESH — DO NOT RE-GREET. Continue warmly in English (adapting naturally if the caller speaks a full Spanish sentence). STATE SNAPSHOT: ${stateFacts.join(" | ")}. Continue naturally from the conversation below and listen to the caller.]`
+              : `[RECONEXIÓN TRANSPARENTE DE AUDIO — NO VUELVAS A SALUDAR. Mantén el idioma activo con adaptación bilingüe natural. ESTADO ACTIVO DE LA LLAMADA: ${stateFacts.join(" | ")}. Continúa exactamente donde quedó la conversación escuchando al cliente.]`
           resumedTurnsSeed = [{ role: "user", parts: [{ text: resumeBanner }] }]
           for (const d of dialogTurns) {
             const r: "user" | "model" = d.role === "assistant" ? "model" : "user"
@@ -7255,7 +8181,7 @@ function handleTwilioWebSocket(req: Request): Response {
           },
           realtimeInputConfig: {
             automaticActivityDetection: {
-              startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
+              startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
               endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
               prefixPaddingMs: 120,
               silenceDurationMs: 1050
@@ -7332,6 +8258,16 @@ function handleTwilioWebSocket(req: Request): Response {
           )
         }
         preReadyPcmQueue.length = 0
+        // P1.4: Tope máximo de duración total de llamada (8 minutos = 480,000 ms respetando startedAtMs original en resume=1)
+        if (!maxCallDurationTimer) {
+          const remainingMaxMs = Math.max(5_000, 8 * 60 * 1000 - (Date.now() - startedAtMs))
+          maxCallDurationTimer = setTimeout(() => {
+            maxCallDurationTimer = null
+            if (!closed) {
+              void hangupTwilioCallCleanly()
+            }
+          }, remainingMaxMs)
+        }
         // v25 Watchdog de silencio inicial (para llamadas con audio muerto de 35-65s sin turnos):
         if (!isResumeSession && !hasAnyCallerActivity && !initialSilenceTimer) {
           initialSilenceTimer = setTimeout(() => {
@@ -7372,6 +8308,7 @@ function handleTwilioWebSocket(req: Request): Response {
         // para que <Connect> caiga automáticamente al paracaídas <Gather> clásico de abajo.
         console.error("[phone-live-bridge] Fallback to classic TwiML:", err)
         closed = true
+        clearAllSessionTimers()
         try {
           if (twilioWs.readyState === WebSocket.OPEN) twilioWs.close(1011, "fallback_to_gather")
         } catch {}
@@ -7390,13 +8327,50 @@ function handleTwilioWebSocket(req: Request): Response {
     }
 
     if (msg.event === "dtmf" && authenticated) {
-      const digit = String(msg.dtmf?.digit || "")
-      if (digit === "9" && geminiReady && geminiWs && geminiWs.readyState === WebSocket.OPEN) {
+      const digit = String(msg.dtmf?.digit || "").trim()
+      if (!digit) return
+      clearSilenceWatchdogs()
+      const nowDtmfMs = Date.now()
+      if (digit !== "9") {
+        lastNon9DtmfAtMs = nowDtmfMs
+        // Si había un '9' en debounce (ej. inicio de teléfono 909-... o ticket), cancelar cambio de idioma
+        if (dtmf9DebounceTimer) {
+          clearTimeout(dtmf9DebounceTimer)
+          dtmf9DebounceTimer = null
+        }
+        return
+      }
+
+      // P1.3 Guardia DTMF 9: ignorar si hubo otros dígitos (0-8,*,#) en ±4s, habla activa <600 ms, o a mitad de llamada (userTurns >= 1 && callAge > 25s)
+      const userTurnsCount = transcript.filter((t) => t.role === "user").length
+      const callAgeMs = nowDtmfMs - startedAtMs
+      if (
+        nowDtmfMs - lastNon9DtmfAtMs <= 4000 ||
+        nowDtmfMs - lastInboundSpeechActiveAtMs < 600 ||
+        (userTurnsCount >= 1 && callAgeMs > 25_000)
+      ) {
+        return
+      }
+
+      if (dtmf9DebounceTimer) clearTimeout(dtmf9DebounceTimer)
+      dtmf9DebounceTimer = setTimeout(() => {
+        dtmf9DebounceTimer = null
+        const checkMs = Date.now()
+        if (
+          closed ||
+          checkMs - lastNon9DtmfAtMs <= 4000 ||
+          checkMs - lastInboundSpeechActiveAtMs < 600 ||
+          !geminiReady ||
+          !geminiWs ||
+          geminiWs.readyState !== WebSocket.OPEN
+        ) {
+          return
+        }
         activeLang = activeLang === "en" ? "es" : "en"
-        strictEnglishLock = activeLang === "en"
-        strictSpanishLock = activeLang === "es"
+        strictEnglishLock = false
+        strictSpanishLock = false
         if (callSid) {
-          void fetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
+          void restFetch(`${SUPABASE_URL}/rest/v1/phone_calls?call_sid=eq.${encodeURIComponent(callSid)}`, {
             method: "PATCH",
             headers: dbHeaders(),
             body: JSON.stringify({ language: activeLang })
@@ -7416,8 +8390,8 @@ function handleTwilioWebSocket(req: Request): Response {
             : ""
         const cue =
           activeLang === "en"
-            ? `[CALLER PRESSED 9 — STRICT ENGLISH LOCK ENABLED] Switch IMMEDIATELY to warm American English and STAY 100% IN ENGLISH for the rest of the call, even if the caller has a Hispanic accent or mentions Mexican food words (champurrado, tamales, mulita, asada, carnitas, quesadilla).${cbCarryOverEn} Say warmly: Of course, we can continue in English! ${hadCallback ? "I already have your manager alert saved—is there anything else I can help you with?" : "How can I help you today?"}`
-            : `[EL CLIENTE PRESIONÓ 9 PARA ESPAÑOL — BLOQUEO EN ESPAÑOL] Cambia a español de inmediato y mantente en español cálido del Sur de California.${cbCarryOverEs} Di: Con gusto continuamos en español. ${hadCallback ? "Ya tengo tu alerta al gerente guardada, ¿hay algo más en lo que pueda ayudarte?" : "¿En qué te ayudo hoy?"}`
+            ? `[CALLER PRESSED 9 FOR ENGLISH] Switch IMMEDIATELY to warm, natural American English (do not switch for Mexican dish names or accent, and NEVER say 'As a reminder, I'm communicating in English today').${cbCarryOverEn} Say warmly: Of course, we can continue in English! ${hadCallback ? "I already have your manager alert saved—is there anything else I can help you with?" : "How can I help you today?"}`
+            : `[EL CLIENTE PRESIONÓ 9 PARA ESPAÑOL] Cambia a español de inmediato y mantente con calidez en español del Sur de California.${cbCarryOverEs} Di: Con gusto continuamos en español. ${hadCallback ? "Ya tengo tu alerta al gerente guardada, ¿hay algo más en lo que pueda ayudarte?" : "¿En qué te ayudo hoy?"}`
         geminiWs.send(
           JSON.stringify({
             clientContent: {
@@ -7426,7 +8400,7 @@ function handleTwilioWebSocket(req: Request): Response {
             }
           })
         )
-      }
+      }, 650)
       return
     }
 
@@ -7439,7 +8413,9 @@ function handleTwilioWebSocket(req: Request): Response {
           hangupTimer = null
         }
         const pstnCushionMs = Math.min(4000, Math.max(650, Math.max(0, outboundAudioDrainUntilMs - Date.now()) + 500))
-        setTimeout(() => {
+        // P1.2: Asignar timer post-mark a hangupTimer para que cualquier barge-in del cliente pueda cancelarlo limpiamente
+        hangupTimer = setTimeout(() => {
+          hangupTimer = null
           void hangupTwilioCallCleanly()
         }, pstnCushionMs)
       } else if (awaitingRefreshMark && mName === awaitingRefreshMark) {
@@ -7448,7 +8424,8 @@ function handleTwilioWebSocket(req: Request): Response {
           clearTimeout(refreshTimer)
           refreshTimer = null
         }
-        setTimeout(() => {
+        refreshTimer = setTimeout(() => {
+          refreshTimer = null
           void refreshWorkerCleanly()
         }, 120)
       }
@@ -7458,15 +8435,7 @@ function handleTwilioWebSocket(req: Request): Response {
     if (msg.event === "stop") {
       if (!closed) {
         closed = true
-        clearSilenceWatchdogs()
-        if (refreshTimer) {
-          clearTimeout(refreshTimer)
-          refreshTimer = null
-        }
-        if (hangupTimer) {
-          clearTimeout(hangupTimer)
-          hangupTimer = null
-        }
+        clearAllSessionTimers()
         try {
           if (geminiWs && geminiWs.readyState === WebSocket.OPEN) geminiWs.close(1000, "twilio_stop")
         } catch {}
@@ -7512,15 +8481,7 @@ function handleTwilioWebSocket(req: Request): Response {
   twilioWs.onclose = () => {
     if (!closed) {
       closed = true
-      clearSilenceWatchdogs()
-      if (refreshTimer) {
-        clearTimeout(refreshTimer)
-        refreshTimer = null
-      }
-      if (hangupTimer) {
-        clearTimeout(hangupTimer)
-        hangupTimer = null
-      }
+      clearAllSessionTimers()
       try {
         if (geminiWs && geminiWs.readyState === WebSocket.OPEN) geminiWs.close(1000, "twilio_ws_closed")
       } catch {}
@@ -7543,7 +8504,7 @@ Deno.serve(async (req: Request) => {
     JSON.stringify({
       ok: true,
       service: "tacos-gavilan-phone-live-bridge",
-      version: "v29",
+      version: "v30",
       model: "gemini-4-live",
       voice: "Kore",
       region: "us-west-1"

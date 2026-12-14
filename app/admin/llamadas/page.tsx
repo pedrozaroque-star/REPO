@@ -55,6 +55,11 @@
  * - Optimización 2026-11-19 (Paquete 1B): polling silencioso del dashboard elevado de 12s a 60s con guardia `visibilityState === 'visible'`.
  * - Estandarización 2026-11-24: todas las listas, selectores, tarjetas y badges de sucursales muestran nombres limpios sin `#<número>`
  *   y se ordenan estrictamente A–Z (`formatStoreDisplayName` + `sortStoresAlphabetically`), preservando `formatCustomerStoreName` en vistas de cliente.
+ * - Upgrade 2026-12-14 (P0.3 / P0.4 / P2.1 / P2.3): franja nativa de activación Web Push en 1 toque (`lib/push-client.ts`),
+ *   deep-linking `?tab=calls&storeId=<id>&callbackId=<uuid>` con scroll/resaltado automático y apertura por defecto en `calls`
+ *   para gerentes con recados pendientes, carga diferida de `transcript` vía `?callId=<uuid>` con `<SurpriseLoader size="sm" />`,
+ *   chips bilingües de resultado (`resolution_outcome`) + insignia pulsante de día anterior sin atender, eliminación del doble
+ *   polling oculto de `/api/phone/learning`, slowdown nocturno `300s` (`04:15–06:59 AM PT`) y diseño claro nativo SM TEG.
  */
 
 'use client'
@@ -88,7 +93,7 @@ import {
   Clock,
   CheckCircle2,
   AlertTriangle,
-  Sparkles,
+  BellRing,
   Plus,
   Pencil,
   Trash2,
@@ -117,6 +122,12 @@ import {
   KorePhoneLiveSimulator,
   type KorePhoneLiveSimulatorHandle
 } from '@/components/phone/KorePhoneLiveSimulator'
+import {
+  enableBrowserWebPush,
+  getBrowserPushState,
+  sendTestBrowserWebPush,
+  type BrowserPushCapabilities
+} from '@/lib/push-client'
 
 type VoiceId = 'Kore' | 'Aoede' | 'Zephyr'
 
@@ -239,7 +250,7 @@ interface CallRow {
   turns_count: number
   summary: string | null
   unanswered_question: string | null
-  transcript: Array<{ role: string; text: string; timestamp: string; toolName?: string }>
+  transcript?: Array<{ role: string; text: string; timestamp: string; toolName?: string }> | null
   started_at: string
   stores?: { id: number; name: string } | null
 }
@@ -257,12 +268,67 @@ interface CallbackRow {
   reason_category: string
   reason_summary: string
   ticket_or_order_number: string | null
+  business_date?: string | null
   status: string
   resolved_by: string | null
+  resolved_by_user_id?: number | null
+  resolution_outcome?: string | null
   resolved_at?: string | null
   resolution_notes: string | null
+  notified_at?: string | null
+  supervisor_escalated_at?: string | null
   created_at: string
   stores?: { id: number; name: string } | null
+}
+
+const PHONE_PUSH_BANNER_DISMISS_KEY = 'teg_phone_push_banner_dismissed_v1'
+const DASHBOARD_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const CALLBACK_RESOLUTION_OUTCOME_CHIPS = [
+  { id: 'called_resolved', key: 'phone_agent.outcome_called_resolved' },
+  { id: 'replacement_authorized', key: 'phone_agent.outcome_replacement_authorized' },
+  { id: 'voicemail_left', key: 'phone_agent.outcome_voicemail_left' },
+  { id: 'already_resolved_in_store', key: 'phone_agent.outcome_already_resolved_in_store' },
+  { id: 'duplicate_or_na', key: 'phone_agent.outcome_duplicate_or_na' }
+] as const
+
+function getLocalBusinessDateYmdLA(date: Date = new Date()): string {
+  try {
+    const shifted = new Date(date.getTime() - 6 * 60 * 60 * 1000)
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(shifted)
+    const y = parts.find((p) => p.type === 'year')?.value || ''
+    const m = parts.find((p) => p.type === 'month')?.value || ''
+    const d = parts.find((p) => p.type === 'day')?.value || ''
+    if (y && m && d) return `${y}-${m}-${d}`
+  } catch {}
+  return new Date().toISOString().slice(0, 10)
+}
+
+function getPhoneDashboardPollIntervalMs(now: Date = new Date()): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(now)
+    let hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '12')
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+    if (hour === 24) hour = 0
+    const totalMinutes = hour * 60 + minute
+    // Horas muertas 04:15 AM - 06:59 AM America/Los_Angeles -> 300s (5 min)
+    if (totalMinutes >= 4 * 60 + 15 && totalMinutes < 7 * 60) {
+      return 300_000
+    }
+    return 60_000
+  } catch {
+    return 60_000
+  }
 }
 
 type PhoneLearningChannelScope = 'both' | 'phone_only' | 'drive_thru_only'
@@ -1052,10 +1118,12 @@ export default function ContestadoraIaPage() {
     resolvedByAiPct: 0,
     pendingCallbacksCount: 0,
     pendingSimulatorCallbacksCount: 0,
+    pendingLearningCount: 0,
     estimatedCashierMinutesSaved: 0,
     activeStoresCount: 0,
     verifiedForwardingCount: 0
   })
+  const [todayBusinessDate, setTodayBusinessDate] = useState<string>(() => getLocalBusinessDateYmdLA())
   const [twilioIntegration, setTwilioIntegration] = useState<{
     authTokenConfigured: boolean
     accountSidConfigured: boolean
@@ -1238,8 +1306,27 @@ export default function ContestadoraIaPage() {
   const [callsFilterSource, setCallsFilterSource] = useState<'all' | 'twilio' | 'simulator'>('all')
   const [selectedCallId, setSelectedCallId] = useState<string | null>(null)
   const [selectedCallFallback, setSelectedCallFallback] = useState<CallRow | null>(null)
+  const [loadedTranscriptsByCallId, setLoadedTranscriptsByCallId] = useState<
+    Record<string, Array<{ role: string; text: string; timestamp: string; toolName?: string }>>
+  >({})
+  const [loadingTranscriptCallId, setLoadingTranscriptCallId] = useState<string | null>(null)
+  const [transcriptLoadError, setTranscriptLoadError] = useState<string | null>(null)
+  const transcriptAbortRef = useRef<AbortController | null>(null)
+
   const [callbackNotes, setCallbackNotes] = useState<Record<string, string>>({})
+  const [callbackOutcomes, setCallbackOutcomes] = useState<Record<string, string>>({})
+  const [highlightedCallbackId, setHighlightedCallbackId] = useState<string | null>(null)
+  const pendingScrollCallbackIdRef = useRef<string | null>(null)
+  const explicitUrlTabRef = useRef(false)
+  const hasAutoSelectedInitialTabRef = useRef(false)
   const [replayingMsgIdx, setReplayingMsgIdx] = useState<number | null>(null)
+
+  // Mobile / PC Web Push activation banner state
+  const [pushState, setPushState] = useState<BrowserPushCapabilities | null>(null)
+  const [pushBannerDismissed, setPushBannerDismissed] = useState(true)
+  const [pushWorking, setPushWorking] = useState(false)
+  const [pushShowIosSteps, setPushShowIosSteps] = useState(false)
+  const [pushFeedback, setPushFeedback] = useState<{ ok: boolean; text: string } | null>(null)
 
   // Continuous AI Learning state (/api/phone/learning)
   const [learningStoreFilter, setLearningStoreFilter] = useState<string>('all')
@@ -1402,6 +1489,11 @@ export default function ContestadoraIaPage() {
         }
         setKnowledgeBase(data.knowledgeBase || [])
         setSpecialHours(data.specialHours || [])
+        if (typeof data.todayBusinessDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.todayBusinessDate)) {
+          setTodayBusinessDate(data.todayBusinessDate)
+        } else {
+          setTodayBusinessDate(getLocalBusinessDateYmdLA())
+        }
         setCalls(data.calls || [])
         const loadedCallbacks: CallbackRow[] = Array.isArray(data.callbacks) ? data.callbacks : []
         setCallbacks(loadedCallbacks)
@@ -1414,6 +1506,16 @@ export default function ContestadoraIaPage() {
             String(cb.reason_category || '').toLowerCase() !== 'condiments_note'
         )
         const globalRealPendingKpi = Number(data.kpis?.pendingCallbacksCount ?? realPendingManagerList.length)
+        if (!hasAutoSelectedInitialTabRef.current && data.viewer) {
+          hasAutoSelectedInitialTabRef.current = true
+          if (
+            !explicitUrlTabRef.current &&
+            !data.viewer.isGlobalAdmin &&
+            (globalRealPendingKpi > 0 || realPendingManagerList.length > 0)
+          ) {
+            setActiveTab('calls')
+          }
+        }
         const prevKpiCount = realPendingKpiCountRef.current
         realPendingKpiCountRef.current = globalRealPendingKpi
         realPendingCbCountRef.current = realPendingManagerList.length
@@ -1463,6 +1565,153 @@ export default function ContestadoraIaPage() {
     [callsFilterStoreId, callsFilterSource, getAuthHeaders, showFeedback]
   )
 
+  // Deep-linking por URL (?tab=calls&storeId=<id>&callbackId=<uuid>) + estado inicial de Web Push
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      const sp = new URLSearchParams(window.location.search)
+      const tabParam = (sp.get('tab') || '').trim().toLowerCase()
+      const storeIdParam = (sp.get('storeId') || '').trim()
+      const callbackIdParam = (sp.get('callbackId') || '').trim()
+
+      const allowedTabs = new Set(['simulator', 'knowledge', 'learning', 'stores', 'calls'])
+      if (allowedTabs.has(tabParam)) {
+        explicitUrlTabRef.current = true
+        setActiveTab(tabParam as 'simulator' | 'knowledge' | 'learning' | 'stores' | 'calls')
+      } else if (callbackIdParam && DASHBOARD_UUID_RE.test(callbackIdParam)) {
+        explicitUrlTabRef.current = true
+        setActiveTab('calls')
+      }
+
+      if (storeIdParam && /^\d+$/.test(storeIdParam) && Number(storeIdParam) > 0) {
+        setCallsFilterStoreId(storeIdParam)
+        setSimStoreId(Number(storeIdParam))
+        setLearningStoreFilter(storeIdParam)
+      }
+
+      if (callbackIdParam && DASHBOARD_UUID_RE.test(callbackIdParam)) {
+        setHighlightedCallbackId(callbackIdParam)
+        pendingScrollCallbackIdRef.current = callbackIdParam
+      }
+    } catch {}
+
+    let active = true
+    try {
+      if (sessionStorage.getItem(PHONE_PUSH_BANNER_DISMISS_KEY) === '1') {
+        setPushBannerDismissed(true)
+        return
+      }
+    } catch {}
+    void getBrowserPushState().then((st) => {
+      if (!active) return
+      setPushState(st)
+      if (!st.subscribed && (st.supported || st.needsIosHomeScreenInstall) && st.permission !== 'denied') {
+        setPushBannerDismissed(false)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Auto-scroll y enfoque al recado proveniente de notificación Push / Campana (?callbackId=<uuid>)
+  useEffect(() => {
+    const targetCbId = pendingScrollCallbackIdRef.current
+    if (!targetCbId || activeTab !== 'calls' || callbacks.length === 0) return
+    if (typeof document === 'undefined') return
+    const el = document.getElementById(`phone-callback-card-${targetCbId}`)
+    if (el) {
+      pendingScrollCallbackIdRef.current = null
+      window.setTimeout(() => {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }, 120)
+    }
+  }, [activeTab, callbacks, highlightedCallbackId])
+
+  const fetchSingleCallTranscript = useCallback(
+    async (callId: string) => {
+      if (!callId || !DASHBOARD_UUID_RE.test(callId)) return
+      if (transcriptAbortRef.current) {
+        transcriptAbortRef.current.abort()
+      }
+      const ctrl = new AbortController()
+      transcriptAbortRef.current = ctrl
+      setLoadingTranscriptCallId(callId)
+      setTranscriptLoadError(null)
+      try {
+        const res = await fetch(`/api/phone/dashboard?callId=${encodeURIComponent(callId)}`, {
+          headers: getAuthHeaders(),
+          cache: 'no-store',
+          signal: ctrl.signal
+        })
+        const json = await res.json().catch(() => null)
+        if (!mountedRef.current || ctrl.signal.aborted) return
+        if (!res.ok || !json?.call) {
+          setTranscriptLoadError(json?.error || tRef.current('phone_agent.calls_transcript_load_err'))
+          return
+        }
+        const loadedTranscript = Array.isArray(json.call.transcript) ? json.call.transcript : []
+        setLoadedTranscriptsByCallId((prev) => ({ ...prev, [callId]: loadedTranscript }))
+        setSelectedCallFallback(json.call)
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || !mountedRef.current) return
+        setTranscriptLoadError(tRef.current('phone_agent.calls_transcript_load_err'))
+      } finally {
+        if (transcriptAbortRef.current === ctrl) {
+          transcriptAbortRef.current = null
+        }
+        if (mountedRef.current) {
+          setLoadingTranscriptCallId((cur) => (cur === callId ? null : cur))
+        }
+      }
+    },
+    [getAuthHeaders]
+  )
+
+  useEffect(() => {
+    if (!selectedCallId) {
+      if (transcriptAbortRef.current) {
+        transcriptAbortRef.current.abort()
+        transcriptAbortRef.current = null
+      }
+      setLoadingTranscriptCallId(null)
+      setTranscriptLoadError(null)
+      return
+    }
+    const existingRow = calls.find((c) => c.id === selectedCallId) || selectedCallFallback
+    const alreadyHasTranscript =
+      Array.isArray(existingRow?.transcript) || Array.isArray(loadedTranscriptsByCallId[selectedCallId])
+    if (!alreadyHasTranscript) {
+      void fetchSingleCallTranscript(selectedCallId)
+    }
+  }, [selectedCallId, calls, selectedCallFallback, loadedTranscriptsByCallId, fetchSingleCallTranscript])
+
+  const handleDismissPushBanner = () => {
+    setPushBannerDismissed(true)
+    try {
+      sessionStorage.setItem(PHONE_PUSH_BANNER_DISMISS_KEY, '1')
+    } catch {}
+  }
+
+  const handleActivatePhoneWebPush = async () => {
+    if (pushState?.needsIosHomeScreenInstall) {
+      setPushShowIosSteps((prev) => !prev)
+      return
+    }
+    setPushWorking(true)
+    setPushFeedback(null)
+    const res = await enableBrowserWebPush()
+    if (res.ok) {
+      await sendTestBrowserWebPush().catch(() => null)
+      setPushFeedback({ ok: true, text: t('phone_agent.push_banner_enabled_ok') })
+      setPushState((prev) => (prev ? { ...prev, subscribed: true, permission: 'granted' } : prev))
+      window.setTimeout(() => setPushBannerDismissed(true), 3500)
+    } else {
+      setPushFeedback({ ok: false, text: res.error || t('phone_agent.push_banner_err_default') })
+    }
+    setPushWorking(false)
+  }
+
   useEffect(() => {
     if (skipNextFilterFetchRef.current) {
       skipNextFilterFetchRef.current = false
@@ -1488,11 +1737,15 @@ export default function ContestadoraIaPage() {
     }
   }, [viewer, stores])
 
+  const viewerId = viewer?.id ?? null
+  const viewerIsGlobalAdmin = Boolean(viewer?.isGlobalAdmin)
+  const primaryLoadedStoreId = stores[0]?.id ?? null
+
   const fetchPhoneLearning = useCallback(
     async (silent = false) => {
-      if (!viewer) return
-      if (!viewer.isGlobalAdmin && learningStoreFilter === 'all') {
-        if (stores.length === 0) return
+      if (!viewerId) return
+      if (!viewerIsGlobalAdmin && learningStoreFilter === 'all') {
+        if (!primaryLoadedStoreId) return
       }
       if (learningAbortRef.current) {
         learningAbortRef.current.abort()
@@ -1506,8 +1759,8 @@ export default function ContestadoraIaPage() {
       }
       try {
         const effectiveStoreParam =
-          !viewer.isGlobalAdmin && learningStoreFilter === 'all' && stores.length > 0
-            ? String(stores[0].id)
+          !viewerIsGlobalAdmin && learningStoreFilter === 'all' && primaryLoadedStoreId
+            ? String(primaryLoadedStoreId)
             : learningStoreFilter
         const qs =
           effectiveStoreParam && effectiveStoreParam !== 'all'
@@ -1538,7 +1791,7 @@ export default function ContestadoraIaPage() {
           rawStats.avg_turn_latency_ms ??
           null
         setLearningItems(normalized)
-        const actionablePendingDoubts = viewer.isGlobalAdmin
+        const actionablePendingDoubts = viewerIsGlobalAdmin
           ? Number(
               rawStats.pendingDoubts ??
                 rawStats.pending_doubts ??
@@ -1576,13 +1829,13 @@ export default function ContestadoraIaPage() {
         }
       }
     },
-    [viewer, learningStoreFilter, stores, getAuthHeaders]
+    [viewerId, viewerIsGlobalAdmin, learningStoreFilter, primaryLoadedStoreId, getAuthHeaders]
   )
 
   useEffect(() => {
-    if (!viewer) return
-    void fetchPhoneLearning(activeTab !== 'learning')
-  }, [viewer, learningStoreFilter, activeTab, fetchPhoneLearning])
+    if (!viewerId || activeTab !== 'learning') return
+    void fetchPhoneLearning(false)
+  }, [viewerId, learningStoreFilter, activeTab, fetchPhoneLearning])
 
   const handleAnalyzeCallsNow = async () => {
     if (learningAnalyzingRef.current) return
@@ -1850,23 +2103,42 @@ export default function ContestadoraIaPage() {
     }
   }
 
-  // Polling autenticado silencioso cada 60s + recarga al volver a la pestaña o recuperar red
+  // Polling autenticado adaptativo (60s activo / 300s en horas muertas 04:15–06:59 AM America/Los_Angeles)
+  // + recarga inmediata al volver a la pestaña o recuperar red
   useEffect(() => {
-    const interval = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void fetchDashboard(true)
-      }
-    }, 60000)
+    let cancelled = false
+    let timerId: ReturnType<typeof setTimeout> | null = null
+
+    const scheduleNext = () => {
+      if (cancelled) return
+      if (timerId !== null) clearTimeout(timerId)
+      timerId = setTimeout(() => {
+        if (cancelled) return
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          void fetchDashboard(true)
+        }
+        scheduleNext()
+      }, getPhoneDashboardPollIntervalMs())
+    }
+
+    scheduleNext()
 
     const onVis = () => {
-      if (document.visibilityState === 'visible') void fetchDashboard(true)
+      if (document.visibilityState === 'visible') {
+        void fetchDashboard(true)
+        scheduleNext()
+      }
     }
-    const onOnline = () => void fetchDashboard(true)
+    const onOnline = () => {
+      void fetchDashboard(true)
+      scheduleNext()
+    }
 
     document.addEventListener('visibilitychange', onVis)
     window.addEventListener('online', onOnline)
     return () => {
-      clearInterval(interval)
+      cancelled = true
+      if (timerId !== null) clearTimeout(timerId)
       document.removeEventListener('visibilitychange', onVis)
       window.removeEventListener('online', onOnline)
     }
@@ -3839,10 +4111,23 @@ export default function ContestadoraIaPage() {
     nextStatus: 'resolved' | 'dismissed' | 'pending'
   ) => {
     if (resolvingCallbackIdsRef.current.has(cb.id)) return
+    const note = (callbackNotes[cb.id] || '').trim()
+    const selectedOutcome = (callbackOutcomes[cb.id] || '').trim()
+    const isCondiment = String(cb.reason_category || '').toLowerCase() === 'condiments_note'
+    const urgencyNorm = String(cb.urgency || '').toLowerCase()
+    const needsOutcomeOrNote =
+      nextStatus !== 'pending' &&
+      !isCondiment &&
+      (urgencyNorm === 'critical' || urgencyNorm === 'urgent' || urgencyNorm === 'high')
+
+    if (needsOutcomeOrNote && !selectedOutcome && note.length < 6) {
+      showFeedback('err', t('phone_agent.outcome_required_high_err'))
+      return
+    }
+
     resolvingCallbackIdsRef.current.add(cb.id)
     setResolvingCallbackIds((prev) => ({ ...prev, [cb.id]: true }))
     try {
-      const note = (callbackNotes[cb.id] || '').trim()
       const res = await fetch('/api/phone/dashboard', {
         method: 'PATCH',
         headers: getAuthHeaders(),
@@ -3850,15 +4135,24 @@ export default function ContestadoraIaPage() {
           entity: 'callback_request',
           id: cb.id,
           status: nextStatus,
+          ...(nextStatus !== 'pending' && selectedOutcome ? { resolution_outcome: selectedOutcome } : {}),
           ...(nextStatus !== 'pending' && note ? { resolution_notes: note } : {})
         })
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
+        if (err?.code === 'OUTCOME_OR_NOTE_REQUIRED') {
+          throw new Error(t('phone_agent.outcome_required_high_err'))
+        }
         throw new Error(err.error || t('phone_agent.banner_resolve_error'))
       }
       if (nextStatus !== 'pending') {
         setCallbackNotes((prev) => {
+          const next = { ...prev }
+          delete next[cb.id]
+          return next
+        })
+        setCallbackOutcomes((prev) => {
           const next = { ...prev }
           delete next[cb.id]
           return next
@@ -3954,6 +4248,9 @@ export default function ContestadoraIaPage() {
   const getIntentLabel = (intent: string): string => {
     const norm = String(intent || 'general').toLowerCase()
     const knownIntents = new Set([
+      'safety_emergency',
+      'food_safety',
+      'catering_lead',
       'spam',
       'employee_callout',
       'wrong_store_order',
@@ -4027,6 +4324,9 @@ export default function ContestadoraIaPage() {
     const norm = String(category || '').toLowerCase()
     if (norm === 'general') return t('phone_agent.reason_other')
     const knownReasons = new Set([
+      'safety_emergency',
+      'food_safety',
+      'catering_lead',
       'condiments_note',
       'wrong_store_order',
       'delivery_issue',
@@ -4160,6 +4460,66 @@ export default function ContestadoraIaPage() {
           </div>
         </div>
 
+        {/* WEB PUSH ACTIVATION STRIP FOR STORE MANAGERS, ASSISTANTS & SUPERVISORS (NATIVE LIGHT SM TEG) */}
+        {!pushBannerDismissed && pushState && (
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 border-l-4 border-l-red-600 px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+              <div className="bg-red-50 dark:bg-red-950/40 text-red-600 border border-red-200 dark:border-red-900/50 rounded-xl p-2 shrink-0">
+                {pushState.needsIosHomeScreenInstall ? <Smartphone size={18} /> : <BellRing size={18} />}
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                  {t('phone_agent.push_banner_title')}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                  {pushState.needsIosHomeScreenInstall
+                    ? t('phone_agent.push_banner_ios_desc')
+                    : t('phone_agent.push_banner_desc')}
+                </p>
+                {pushShowIosSteps && pushState.needsIosHomeScreenInstall && (
+                  <p className="text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 rounded-lg px-2.5 py-1.5 mt-1">
+                    {t('phone_agent.push_banner_ios_steps')}
+                  </p>
+                )}
+                {pushFeedback && (
+                  <p
+                    className={`text-xs font-bold mt-1 flex items-center gap-1 ${
+                      pushFeedback.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600'
+                    }`}
+                  >
+                    {pushFeedback.ok && <CheckCircle2 size={13} />}
+                    <span>{pushFeedback.text}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {!pushState.subscribed && (
+                <button
+                  type="button"
+                  onClick={() => void handleActivatePhoneWebPush()}
+                  disabled={pushWorking}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {pushWorking ? <Loader2 size={14} className="animate-spin" /> : <BellRing size={14} />}
+                  <span>
+                    {pushWorking ? t('phone_agent.push_banner_enabling') : t('phone_agent.push_banner_btn')}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleDismissPushBanner}
+                aria-label={t('common.close')}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* RBAC STORE SCOPE NOTICE FOR MANAGERS / ASSISTANTS */}
         {!isGlobalAdmin && stores.length > 0 && (
           <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/80 dark:bg-indigo-950/30 px-4 py-3 flex flex-wrap items-center gap-2.5 text-xs text-indigo-900 dark:text-indigo-200">
@@ -4231,7 +4591,7 @@ export default function ContestadoraIaPage() {
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 {t('phone_agent.kpi_resolved_ai')}
               </span>
-              <Sparkles size={18} className="text-blue-600" />
+              <CheckCircle2 size={18} className="text-emerald-600" />
             </div>
             <div className="mt-2 flex items-baseline gap-2 flex-wrap">
               <span className="text-2xl font-black text-slate-900 dark:text-white">
@@ -4336,11 +4696,11 @@ export default function ContestadoraIaPage() {
                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
             }`}
           >
-            <Sparkles size={17} />
+            <MessageSquareQuote size={17} />
             {t('phone_agent.tab_learning')}
-            {learningStats.pendingDoubts > 0 ? (
+            {(learningStats.pendingDoubts > 0 ? learningStats.pendingDoubts : kpis.pendingLearningCount) > 0 ? (
               <span className="px-2 py-0.5 text-xs rounded-full bg-amber-500 text-white font-black tabular-nums">
-                {learningStats.pendingDoubts}
+                {learningStats.pendingDoubts > 0 ? learningStats.pendingDoubts : kpis.pendingLearningCount}
               </span>
             ) : learningStats.activeRules > 0 ? (
               <span className="px-2 py-0.5 text-xs rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 tabular-nums">
@@ -4420,7 +4780,7 @@ export default function ContestadoraIaPage() {
                     }}
                     className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-black transition ${
                       simEngineMode === 'classic'
-                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 shadow-2xs'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
                     }`}
                   >
@@ -4719,19 +5079,19 @@ export default function ContestadoraIaPage() {
               data-teg-live-sim={simActive ? 'true' : 'false'}
               className="lg:col-span-7 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden min-h-[560px]"
             >
-              {/* Phone Call Top Bar */}
-              <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+              {/* Phone Call Top Bar — Native Light SM TEG Design */}
+              <div className="px-5 py-4 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <div
                     className={`w-3 h-3 rounded-full ${
-                      simActive ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'
+                      simActive ? 'bg-emerald-500 animate-ping' : 'bg-slate-400 dark:bg-slate-500'
                     }`}
                   />
                   <div>
-                    <div className="text-sm font-black">
+                    <div className="text-sm font-black text-slate-900 dark:text-white">
                       {currentSimStore ? `Tacos Gavilan — ${currentSimStoreDisplayName}` : 'Tacos Gavilan'}
                     </div>
-                    <div className="text-xs text-slate-400">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
                       {simActive
                         ? `${t('phone_agent.sim_call_in_progress')} (${currentSimStore?.config.voice_id || 'Kore'})`
                         : t('phone_agent.sim_ready_to_call')}
@@ -4741,13 +5101,13 @@ export default function ContestadoraIaPage() {
 
                 <div className="flex items-center gap-2">
                   {simSynthesizingAudio && !simSpeaking && !simMuted && (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-bold">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200 text-xs font-bold">
                       <RefreshCw size={12} className="animate-spin" />
                       {t('phone_agent.sim_synthesizing_voice')}
                     </span>
                   )}
                   {simSpeaking && !simMuted && (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-bold">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold">
                       <Volume2 size={14} className="animate-bounce" />
                       {currentSimStore?.config.voice_id || 'Kore'} • {t('phone_agent.sim_speaking_badge')}
                     </span>
@@ -4773,8 +5133,8 @@ export default function ContestadoraIaPage() {
                     title={simMuted ? t('phone_agent.sim_unmute_voice') : t('phone_agent.sim_mute_voice')}
                     className={`p-2 rounded-xl border text-xs font-bold transition ${
                       simMuted
-                        ? 'bg-rose-500/20 border-rose-400/50 text-rose-200 hover:bg-rose-500/30'
-                        : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                        ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-100'
+                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
                     {simMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
@@ -5592,8 +5952,8 @@ export default function ContestadoraIaPage() {
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-sm">
                 <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
                   <div className="flex items-start gap-3.5">
-                    <div className="p-3 bg-gradient-to-br from-amber-500 to-orange-600 rounded-2xl shadow-md shadow-orange-500/20 shrink-0">
-                      <Sparkles className="text-white" size={22} />
+                    <div className="bg-red-50 dark:bg-red-950/40 text-red-600 border border-red-200 dark:border-red-900/50 rounded-xl p-2.5 shrink-0">
+                      <MessageSquareQuote size={22} />
                     </div>
                     <div className="space-y-1">
                       <h2 className="text-lg font-black text-slate-900 dark:text-white">
@@ -5607,8 +5967,8 @@ export default function ContestadoraIaPage() {
                           <Clock size={13} className="shrink-0" />
                           <span>{t('phone_agent.learning_cron_notice')}</span>
                         </div>
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900/60 text-[11px] font-bold text-indigo-800 dark:text-indigo-300">
-                          <Sparkles size={13} className="shrink-0" />
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          <BookOpen size={13} className="shrink-0" />
                           <span>{t('phone_agent.learning_bridge_notice')}</span>
                         </div>
                       </div>
@@ -5636,12 +5996,12 @@ export default function ContestadoraIaPage() {
                       type="button"
                       disabled={learningAnalyzing}
                       onClick={() => void handleAnalyzeCallsNow()}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white text-xs sm:text-sm font-black shadow-sm transition active:scale-95 disabled:opacity-60 cursor-pointer"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-black shadow-sm transition active:scale-95 disabled:opacity-60 cursor-pointer"
                     >
                       {learningAnalyzing ? (
                         <Loader2 size={15} className="animate-spin" />
                       ) : (
-                        <Sparkles size={15} />
+                        <MessageSquareQuote size={15} />
                       )}
                       <span>
                         {learningAnalyzing
@@ -7104,10 +7464,21 @@ export default function ContestadoraIaPage() {
                       cb.ticket_or_order_number && /\bsin\s+ticket\b/i.test(cb.ticket_or_order_number)
                     )
                     const isRowBusy = Boolean(resolvingCallbackIds[cb.id])
+                    const cbBusinessDate =
+                      (cb.business_date && /^\d{4}-\d{2}-\d{2}$/.test(cb.business_date) ? cb.business_date : '') ||
+                      (cb.created_at ? getLocalBusinessDateYmdLA(new Date(cb.created_at)) : '')
+                    const isPrevBusinessDayPending = Boolean(
+                      cb.status === 'pending' && cbBusinessDate && todayBusinessDate && cbBusinessDate < todayBusinessDate
+                    )
+                    const isHighlightedCb = highlightedCallbackId === cb.id
+                    const selectedOutcome = callbackOutcomes[cb.id] || ''
                     return (
                       <div
+                        id={`phone-callback-card-${cb.id}`}
                         key={cb.id}
-                        className={`rounded-xl border p-4 space-y-2.5 ${
+                        className={`rounded-xl border p-4 space-y-2.5 transition-shadow ${
+                          isHighlightedCb ? 'ring-2 ring-red-600 ring-offset-2 dark:ring-offset-slate-950 ' : ''
+                        }${
                           cb.status === 'pending'
                             ? isCondimentNote
                               ? 'bg-sky-50/80 dark:bg-sky-950/25 border-sky-300 dark:border-sky-800'
@@ -7135,6 +7506,16 @@ export default function ContestadoraIaPage() {
                                   ? `🌶️ ${resolveCleanStoreLabel(cb.store_id, cb.stores?.name)} • ${reasonLabel || getCallerTypeLabel(cb.caller_type)}`
                                   : `${resolveCleanStoreLabel(cb.store_id, cb.stores?.name)} • ${getCallerTypeLabel(cb.caller_type)} • ${getUrgencyLabel(cb.urgency)}${reasonLabel ? ` • ${reasonLabel}` : ''}`}
                               </span>
+                              {isPrevBusinessDayPending && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-amber-300 text-red-950 shadow-2xs animate-pulse">
+                                  {t('phone_agent.prev_day_unattended_badge')}
+                                </span>
+                              )}
+                              {cb.supervisor_escalated_at && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-red-100 text-red-800 dark:bg-red-950/80 dark:text-red-200 border border-red-300 dark:border-red-800">
+                                  {t('phone_agent.supervisor_escalated_badge')}
+                                </span>
+                              )}
                               {isCrossStore && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-indigo-100 text-indigo-900 dark:bg-indigo-900 dark:text-indigo-100">
                                   ↪️ {t('phone_agent.banner_routed_from_prefix')}
@@ -7216,56 +7597,95 @@ export default function ContestadoraIaPage() {
                         </div>
 
                         {cb.status === 'pending' ? (
-                          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1">
-                            <input
-                              type="text"
-                              value={callbackNotes[cb.id] || ''}
-                              onChange={(e) =>
-                                setCallbackNotes((prev) => ({
-                                  ...prev,
-                                  [cb.id]: e.target.value.slice(0, 250)
-                                }))
-                              }
-                              placeholder={t('phone_agent.callbacks_resolution_note_placeholder')}
-                              className="flex-1 min-w-[140px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
-                            />
-                            <button
-                              type="button"
-                              disabled={isRowBusy}
-                              onClick={() => void handleUpdateCallbackStatus(cb, 'resolved')}
-                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg disabled:opacity-50 text-white text-xs font-black shrink-0 ${
-                                isCondimentNote
-                                  ? 'bg-sky-700 hover:bg-sky-800'
-                                  : 'bg-emerald-600 hover:bg-emerald-700'
-                              }`}
-                            >
-                              <CheckCircle2 size={13} />
-                              {isCondimentNote
-                                ? t('phone_agent.banner_condiments_mark_done')
-                                : t('phone_agent.callbacks_mark_resolved')}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isRowBusy}
-                              onClick={() => void handleUpdateCallbackStatus(cb, 'dismissed')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold shrink-0"
-                            >
-                              <X size={12} />
-                              {t('phone_agent.callbacks_dismiss_btn')}
-                            </button>
+                          <div className="space-y-2 pt-1">
+                            {!isCondimentNote && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mr-0.5">
+                                  {t('phone_agent.outcome_label')}
+                                </span>
+                                {CALLBACK_RESOLUTION_OUTCOME_CHIPS.map((chip) => {
+                                  const isChipSelected = selectedOutcome === chip.id
+                                  return (
+                                    <button
+                                      key={chip.id}
+                                      type="button"
+                                      onClick={() =>
+                                        setCallbackOutcomes((prev) => ({
+                                          ...prev,
+                                          [cb.id]: prev[cb.id] === chip.id ? '' : chip.id
+                                        }))
+                                      }
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                                        isChipSelected
+                                          ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                      }`}
+                                    >
+                                      {t(chip.key)}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            )}
+                            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                              <input
+                                type="text"
+                                value={callbackNotes[cb.id] || ''}
+                                onChange={(e) =>
+                                  setCallbackNotes((prev) => ({
+                                    ...prev,
+                                    [cb.id]: e.target.value.slice(0, 250)
+                                  }))
+                                }
+                                placeholder={t('phone_agent.callbacks_resolution_note_placeholder')}
+                                className="flex-1 min-w-[140px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={isRowBusy}
+                                onClick={() => void handleUpdateCallbackStatus(cb, 'resolved')}
+                                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg disabled:opacity-50 text-white text-xs font-black shrink-0 ${
+                                  isCondimentNote
+                                    ? 'bg-sky-700 hover:bg-sky-800'
+                                    : 'bg-emerald-600 hover:bg-emerald-700'
+                                }`}
+                              >
+                                <CheckCircle2 size={13} />
+                                {isCondimentNote
+                                  ? t('phone_agent.banner_condiments_mark_done')
+                                  : t('phone_agent.callbacks_mark_resolved')}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isRowBusy}
+                                onClick={() => void handleUpdateCallbackStatus(cb, 'dismissed')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold shrink-0"
+                              >
+                                <X size={12} />
+                                {t('phone_agent.callbacks_dismiss_btn')}
+                              </button>
+                            </div>
                           </div>
                         ) : (
                           <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2 flex-wrap">
                             <div className="text-[11px] text-slate-500 space-y-0.5 min-w-0">
                               {cb.resolved_by && (
-                                <div>
-                                  <span className="font-bold">
-                                    {t('phone_agent.callbacks_resolved_by')}
-                                  </span>{' '}
-                                  {cb.resolved_by}
-                                  {cb.resolved_at
-                                    ? ` (${formatStoreDateTime(cb.resolved_at, isEn)})`
-                                    : ''}
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span>
+                                    <span className="font-bold">
+                                      {t('phone_agent.callbacks_resolved_by')}
+                                    </span>{' '}
+                                    {cb.resolved_by}
+                                    {cb.resolved_at
+                                      ? ` (${formatStoreDateTime(cb.resolved_at, isEn)})`
+                                      : ''}
+                                  </span>
+                                  {cb.resolution_outcome &&
+                                    CALLBACK_RESOLUTION_OUTCOME_CHIPS.some((c) => c.id === cb.resolution_outcome) && (
+                                      <span className="px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold">
+                                        {t(`phone_agent.outcome_${cb.resolution_outcome}`)}
+                                      </span>
+                                    )}
                                 </div>
                               )}
                               {cb.resolution_notes && (
@@ -7540,9 +7960,45 @@ export default function ContestadoraIaPage() {
 
                   <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
                     {(() => {
-                      const validTranscript = (
-                        Array.isArray(selectedCallDetail.transcript) ? selectedCallDetail.transcript : []
-                      ).filter((item): item is NonNullable<typeof item> => Boolean(item && typeof item === 'object'))
+                      const resolvedRawTranscript = Array.isArray(selectedCallDetail.transcript)
+                        ? selectedCallDetail.transcript
+                        : loadedTranscriptsByCallId[selectedCallDetail.id]
+                      if (!Array.isArray(resolvedRawTranscript)) {
+                        if (loadingTranscriptCallId === selectedCallDetail.id) {
+                          return (
+                            <SurpriseLoader
+                              size="sm"
+                              message={t('phone_agent.calls_transcript_loading')}
+                            />
+                          )
+                        }
+                        if (transcriptLoadError) {
+                          return (
+                            <div className="py-6 text-center space-y-2">
+                              <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                                {transcriptLoadError}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => void fetchSingleCallTranscript(selectedCallDetail.id)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                              >
+                                <RefreshCw size={13} />
+                                <span>{t('phone_agent.refresh')}</span>
+                              </button>
+                            </div>
+                          )
+                        }
+                        return (
+                          <SurpriseLoader
+                            size="sm"
+                            message={t('phone_agent.calls_transcript_loading')}
+                          />
+                        )
+                      }
+                      const validTranscript = resolvedRawTranscript.filter(
+                        (item): item is NonNullable<typeof item> => Boolean(item && typeof item === 'object')
+                      )
                       if (validTranscript.length === 0) {
                         return (
                           <p className="text-xs text-slate-500 text-center py-6">

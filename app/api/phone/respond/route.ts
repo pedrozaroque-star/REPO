@@ -41,7 +41,7 @@ import {
   processPhoneAgentTurn,
   verifyTwilioWebhookSignature
 } from '@/lib/phone-agent'
-import { SUPABASE_PHONE_LIVE_BRIDGE_HTTP_URL, SUPABASE_PHONE_LIVE_BRIDGE_WSS_URL, signTwilioStreamParams } from '@/lib/phone-live-kore'
+import { SUPABASE_PHONE_LIVE_BRIDGE_WSS_URL, signTwilioStreamParams } from '@/lib/phone-live-kore'
 import { resolvePhoneCallerIdentity } from '@/lib/phone-caller-id'
 import { supabaseAdmin } from '@/lib/supabase'
 import {
@@ -190,6 +190,7 @@ export async function POST(request: Request) {
     const isRetry = reqUrl.searchParams.get('retry') === '1'
     const isTurn0 = reqUrl.searchParams.get('turn0') === '1'
     const isPreconsent = reqUrl.searchParams.get('preconsent') === '1'
+    const isBridgeResume = reqUrl.searchParams.get('bridge_resume') === '1'
 
     const callSid = (params.CallSid || `TWILIO_${Date.now()}`).trim()
     const speechResult = (params.SpeechResult || '').trim()
@@ -228,6 +229,80 @@ export async function POST(request: Request) {
 
     const storeId = ctx.store.id
     const voice: VoiceId = resolvePhoneFemaleVoice(ctx.config.voice_id)
+
+    // Failover post-<Connect><Stream> (`bridge_resume=1`):
+    // - Si la llamada ya concluyó en phone-live-bridge (ended_at, end_call, completed/callback_requested o despedida final), colgar limpio.
+    // - Si phone-live-bridge sufrió 502/504 o corte prematuro (turns_count === 0 o llamada aún en curso sin cierre), entrar a <Gather> en Vercel.
+    if (isBridgeResume) {
+      const twStatus = (params.CallStatus || '').trim().toLowerCase()
+      if (['completed', 'canceled', 'cancelled', 'busy', 'failed', 'no-answer'].includes(twStatus)) {
+        return new Response(
+          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Hangup/>\n</Response>`,
+          { status: 200, headers: { 'Content-Type': 'text/xml; charset=utf-8' } }
+        )
+      }
+
+      const { data: bridgeCall } = await supabaseAdmin
+        .from('phone_calls')
+        .select('id, status, ended_at, turns_count, language, transcript')
+        .eq('call_sid', callSid)
+        .maybeSingle()
+
+      if (bridgeCall?.language === 'en' || bridgeCall?.language === 'es') {
+        currentLang = bridgeCall.language as PhoneLang
+      }
+
+      const dbStatus = String(bridgeCall?.status || '').toLowerCase()
+      const trArr = Array.isArray(bridgeCall?.transcript) ? bridgeCall.transcript : []
+      const hasEndCallTool = trArr.some((t: any) => t?.role === 'tool' && t?.toolName === 'end_call')
+      const lastAssistantTurn = [...trArr].reverse().find((t: any) => t?.role === 'assistant')
+      const lastAssistantText = String(lastAssistantTurn?.text || '')
+      const endedWithFarewell =
+        Number(bridgeCall?.turns_count || 0) > 0 &&
+        /\b(excelente\s+d[ií]a|buen\s+d[ií]a|gracias\s+por\s+llamar\s+a\s+tacos\s+gavilan|have\s+a\s+(?:great|wonderful)\s+(?:day|night)|thank\s+you\s+for\s+calling\s+tacos\s+gavilan)\b/i.test(
+          lastAssistantText
+        ) &&
+        !/\?/.test(lastAssistantText)
+
+      const alreadyCompleted =
+        Boolean(bridgeCall?.ended_at) ||
+        hasEndCallTool ||
+        endedWithFarewell ||
+        ['completed', 'callback_requested', 'transferred', 'canceled', 'cancelled', 'busy', 'failed', 'no-answer'].includes(dbStatus)
+
+      if (alreadyCompleted) {
+        return new Response(
+          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Hangup/>\n</Response>`,
+          { status: 200, headers: { 'Content-Type': 'text/xml; charset=utf-8' } }
+        )
+      }
+
+      const turnsSoFar = Number(bridgeCall?.turns_count || 0)
+      const resumePrompt =
+        turnsSoFar === 0
+          ? getPostDisclosurePrompt(currentLang, ctx.scheduleEval)
+          : currentLang === 'en'
+            ? 'How else can I help you today?'
+            : '¿En qué más te ayudo?'
+      const { tag: resumeTag } = await synthesizeRespondPlayOrFallback(
+        baseUrl,
+        resumePrompt,
+        currentLang,
+        voice,
+        getRespondTtsBudgetMs()
+      )
+      const nextGatherUrl = `${baseUrl}/api/phone/respond?storeId=${storeId}&lang=${currentLang}${turnsSoFar === 0 ? '&turn0=1' : ''}`
+      return new Response(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Gather ${buildTwilioGatherAttrs(currentLang, nextGatherUrl)}>
+    ${resumeTag}
+  </Gather>
+  <Redirect method="POST">${escapeXml(nextGatherUrl)}&amp;silence=1</Redirect>
+</Response>`,
+        { status: 200, headers: { 'Content-Type': 'text/xml; charset=utf-8' } }
+      )
+    }
 
     if (!ctx.config.is_enabled && isTurn0) {
       const greetingTarget = formatCustomerGreetingTarget(ctx.store, currentLang) || ctx.store.name
@@ -365,9 +440,9 @@ export async function POST(request: Request) {
   </Connect>`
           : ''
 
-        const resumeBridgeUrl = `${SUPABASE_PHONE_LIVE_BRIDGE_HTTP_URL}?storeId=${storeId}&resume=1&attempt=1`
+        const resumeVercelUrl = `${baseUrl}/api/phone/respond?storeId=${storeId}&lang=${switchedLang}&bridge_resume=1`
         const postSwitchedBlock = switchedLiveStreamBlock
-          ? `  <Redirect method="POST">${escapeXml(resumeBridgeUrl)}</Redirect>`
+          ? `  <Redirect method="POST">${escapeXml(resumeVercelUrl)}</Redirect>`
           : `  <Gather ${buildTwilioGatherAttrs(switchedLang, nextUrl)}>
     ${qTag}
   </Gather>
@@ -437,15 +512,53 @@ ${postSwitchedBlock}
     }
 
     // Si el usuario oprimió una tecla distinta de 9 durante el aviso inicial (`preconsent=1`),
-    // reproducir sin interrupción la frase legal de transcripción antes de abrir captura de voz (`input="speech"`).
+    // reproducir sin interrupción la frase legal de transcripción y mantener la entrada a Gemini Live (`<Connect><Stream>`).
     if (isPreconsent && digits && digits !== '9') {
       const mandatoryCipaSentence =
         currentLang === 'en'
-          ? "You're speaking with our virtual assistant on a transcribed line."
-          : 'Hablas con nuestra asistente virtual en una llamada transcrita para atenderte.'
+          ? 'Virtual assistant on a transcribed line.'
+          : 'Asistente virtual en línea transcrita.'
       const postQ = getPostDisclosurePrompt(currentLang, ctx.scheduleEval)
       const nextUrlAfterConsent = `${baseUrl}/api/phone/respond?storeId=${storeId}&lang=${currentLang}${isTurn0 ? '&turn0=1' : ''}`
       const cipaBudgetMs = getRespondTtsBudgetMs()
+      const streamTs = Date.now()
+      const streamSig =
+        process.env.PHONE_LIVE_BRIDGE_DISABLED === '1'
+          ? ''
+          : signTwilioStreamParams({ callSid, storeId, lang: currentLang, ts: streamTs })
+
+      if (streamSig) {
+        const { tag: cipaPlayTag } = await synthesizeRespondPlayOrFallback(
+          baseUrl,
+          mandatoryCipaSentence,
+          currentLang,
+          voice,
+          cipaBudgetMs
+        )
+        const resumeVercelUrl = `${baseUrl}/api/phone/respond?storeId=${storeId}&lang=${currentLang}&bridge_resume=1`
+        return new Response(
+          `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  ${cipaPlayTag}
+  <Connect>
+    <Stream url="${escapeXml(SUPABASE_PHONE_LIVE_BRIDGE_WSS_URL)}">
+      <Parameter name="callSid" value="${escapeXml(callSid)}" />
+      <Parameter name="storeId" value="${storeId}" />
+      <Parameter name="lang" value="${currentLang}" />
+      <Parameter name="callerNumber" value="${escapeXml((params.From || '').trim())}" />
+      <Parameter name="callerName" value="${escapeXml((params.CallerName || '').trim())}" />
+      <Parameter name="toNumber" value="${escapeXml((params.To || '').trim())}" />
+      <Parameter name="forwardedFrom" value="${escapeXml((params.ForwardedFrom || '').trim())}" />
+      <Parameter name="ts" value="${streamTs}" />
+      <Parameter name="sig" value="${escapeXml(streamSig)}" />
+    </Stream>
+  </Connect>
+  <Redirect method="POST">${escapeXml(resumeVercelUrl)}</Redirect>
+</Response>`,
+          { status: 200, headers: { 'Content-Type': 'text/xml; charset=utf-8' } }
+        )
+      }
+
       const [cipaRes, postQRes] = await Promise.all([
         synthesizeRespondPlayOrFallback(baseUrl, mandatoryCipaSentence, currentLang, voice, cipaBudgetMs),
         synthesizeRespondPlayOrFallback(baseUrl, postQ, currentLang, voice, cipaBudgetMs)

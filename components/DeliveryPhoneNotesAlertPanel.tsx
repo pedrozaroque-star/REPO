@@ -6,10 +6,11 @@
  *   mientras se despliegan las tabletas dedicadas de empaque en todas las sucursales.
  *
  * @businessRules
- * - **Regla de Sucursales con Tableta Física Delivery Armor**: `#6 LA Central`, `#7 Slauson` y `#8 Hollywood` (`STORES_WITH_PHYSICAL_DELIVERY_ARMOR_TABLET`)
- *   suprimen aquí las notas regulares de condimentos (atendidas en su tableta Delivery Armor), PERO muestran siempre alertas operativas
+ * - **Regla de Sucursales con Tableta Física Delivery Armor**: `#5 LA Broadway`, `#6 LA Central`, `#7 Slauson`, `#8 Hollywood` y `#14 Lynwood` (`STORES_WITH_PHYSICAL_DELIVERY_ARMOR_TABLET`, o bandera dinámica `hasPhysicalDeliveryArmorTablet` desde la API)
+ *   suprimen aquí las notas regulares de condimentos (atendidas en su tableta física Delivery Armor), mientras las 10 sucursales sin tableta física dedicada
+ *   (`#1, #3, #4, #9, #10, #11, #12, #13, #15, #16`) timbran automáticamente en su tableta `PREPARADOR`, y TODAS las 15 sucursales muestran siempre alertas operativas
  *   críticas dirigidas a parrilla/mostrador (`pickup_time_change`, `wrong_store_stop`, `wrong_store_prepare`, `fiesta_platter_custom`
- *   y modificaciones `IN_KITCHEN`) en las 15 sucursales.
+ *   y modificaciones `IN_KITCHEN`).
  * - **Cero Ruido en Reposo**: Cuando no hay alertas `pending` o `acknowledged` para la sucursal activa, renderiza `null`
  *   (0 px de altura) para no estorbar la operación normal de llamado de clientes ni parrilla.
  * - **Tiempo Real < 500 ms + Fallback Seguro**: Se suscribe al canal Supabase Realtime Broadcast
@@ -80,9 +81,11 @@ const STORE_ID_BY_CODE: Record<string, number> = {
  * Al desplegar nuevas tabletas físicas en otras tiendas, basta agregar su `store_id` aquí.
  */
 export const STORES_WITH_PHYSICAL_DELIVERY_ARMOR_TABLET = new Set<number>([
-  6, // #6 LA Central (Los Ángeles - Central y Washington)
-  7, // #7 Slauson (Los Ángeles - Slauson y Broadway)
-  8  // #8 Hollywood
+  5,  // #5 LA Broadway (Los Ángeles - Vernon y Broadway)
+  6,  // #6 LA Central (Los Ángeles - Central y Washington)
+  7,  // #7 Slauson (Los Ángeles - Slauson y Broadway)
+  8,  // #8 Hollywood
+  14  // #14 Lynwood
 ])
 
 /**
@@ -100,27 +103,37 @@ export const KITCHEN_ALWAYS_ON_PREPARADOR_REQUEST_TYPES = new Set<DeliveryArmorN
   'fiesta_platter_custom'
 ])
 
-export function shouldShowTemporaryDeliveryPhoneAlertForStore(storeId: number | null | undefined): boolean {
+export function shouldShowTemporaryDeliveryPhoneAlertForStore(
+  storeId: number | null | undefined,
+  hasPhysicalDeliveryArmorTablet?: boolean | null
+): boolean {
   if (typeof storeId !== 'number' || !Number.isInteger(storeId) || storeId <= 0) return false
+  if (typeof hasPhysicalDeliveryArmorTablet === 'boolean') {
+    return !hasPhysicalDeliveryArmorTablet
+  }
   return !STORES_WITH_PHYSICAL_DELIVERY_ARMOR_TABLET.has(storeId)
 }
 
 export function shouldShowDeliveryPhoneNoteOnPreparador(
   storeId: number | null | undefined,
   requestType: DeliveryArmorNoteRequestType | string | null | undefined,
-  orderStageAtAlert?: string | null
+  orderStageAtAlert?: string | null,
+  hasPhysicalDeliveryArmorTablet?: boolean | null
 ): boolean {
   if (typeof storeId !== 'number' || !Number.isInteger(storeId) || storeId <= 0) return false
   const rt = String(requestType || 'condiments') as DeliveryArmorNoteRequestType
   if (KITCHEN_ALWAYS_ON_PREPARADOR_REQUEST_TYPES.has(rt)) return true
   // Si la orden delivery sigue en estatus PREPARACIÓN (`IN_KITCHEN`) y el cliente pidió quitar/modificar
   // un ingrediente del platillo (ej. "sin frijol en el burrito"), mostrarlo en PREPARADOR en las 15 tiendas
-  // (incluyendo #6 LA Central, #7 Slauson y #8 Hollywood) para que los cocineros lo apliquen antes de terminar el platillo.
+  // (incluyendo las tiendas con tableta física Delivery Armor) para que los cocineros lo apliquen antes de terminar el platillo.
   if (
     (rt === 'item_modification' || rt === 'both') &&
     String(orderStageAtAlert || '').toUpperCase() === 'IN_KITCHEN'
   ) {
     return true
+  }
+  if (typeof hasPhysicalDeliveryArmorTablet === 'boolean') {
+    return !hasPhysicalDeliveryArmorTablet
   }
   return !STORES_WITH_PHYSICAL_DELIVERY_ARMOR_TABLET.has(storeId)
 }
@@ -179,6 +192,8 @@ export interface DeliveryPhoneNotesAlertPanelProps {
   soundEnabled?: boolean
   /** Contexto visual y etiqueta de auditoría (`tablet` = `/inventory/preparador`, `board` = `/order-ready-board`). */
   variant?: 'tablet' | 'board'
+  /** Override opcional si la sucursal opera con tableta física dedicada de Delivery Armor. */
+  hasPhysicalDeliveryArmorTablet?: boolean | null
 }
 
 export default function DeliveryPhoneNotesAlertPanel({
@@ -187,7 +202,8 @@ export default function DeliveryPhoneNotesAlertPanel({
   ready = true,
   includeSimulator = false,
   soundEnabled = true,
-  variant = 'tablet'
+  variant = 'tablet',
+  hasPhysicalDeliveryArmorTablet = null
 }: DeliveryPhoneNotesAlertPanelProps) {
   const { language, t } = useLanguage()
 
@@ -364,10 +380,21 @@ export default function DeliveryPhoneNotesAlertPanel({
           return
         }
         const allNotes: DeliveryArmorPhoneNote[] = Array.isArray(data?.notes) ? data.notes : []
+        const resolvedHasPhysicalTablet =
+          typeof data?.hasPhysicalDeliveryArmorTablet === 'boolean'
+            ? data.hasPhysicalDeliveryArmorTablet
+            : typeof data?.has_physical_delivery_armor_tablet === 'boolean'
+              ? data.has_physical_delivery_armor_tablet
+              : hasPhysicalDeliveryArmorTablet
         const active = allNotes.filter(
           (n) =>
             (n.status === 'pending' || n.status === 'acknowledged') &&
-            shouldShowDeliveryPhoneNoteOnPreparador(targetStoreId, n.requestType, n.orderStageAtAlert)
+            shouldShowDeliveryPhoneNoteOnPreparador(
+              targetStoreId,
+              n.requestType,
+              n.orderStageAtAlert,
+              resolvedHasPhysicalTablet
+            )
         )
 
         const wasInitialized = initializedStoreRef.current === targetStoreId
@@ -394,7 +421,7 @@ export default function DeliveryPhoneNotesAlertPanel({
         window.clearTimeout(timeoutId)
       }
     },
-    [effectiveStoreId, includeSimulator, ready, getAuthHeaders, playPhoneNoteAlertChime]
+    [effectiveStoreId, includeSimulator, ready, getAuthHeaders, playPhoneNoteAlertChime, hasPhysicalDeliveryArmorTablet]
   )
 
   // Reiniciar memoria de alertas anunciadas al cambiar de tienda

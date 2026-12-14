@@ -33,6 +33,11 @@ export const dictionaries: Record<Language, Dictionary> = {
             previous: 'Anterior',
             next: 'Siguiente',
         },
+        notification_bell: {
+            title: 'Notificaciones',
+            empty: 'No tienes notificaciones nuevas',
+            close: 'Cerrar',
+        },
         changelog: {
             modal_title: 'Historial de Versiones y Novedades',
             modal_subtitle: 'Registro canónico de lanzamientos, arquitectura y mejoras de SM TEG',
@@ -814,7 +819,37 @@ export const dictionaries: Record<Language, Dictionary> = {
             live_barge_in_badge: 'Interrupción natural activa',
             live_avg_latency: ' Respuesta prom.: {ms} ms',
             live_ended_cleanly: 'Llamada finalizada y guardada en Bitácora.',
-            caller_label: 'Persona que llama'
+            caller_label: 'Persona que llama',
+            reason_safety_emergency: 'Emergencia en Tienda',
+            reason_food_safety: 'Inocuidad / Calidad Crítica',
+            reason_catering_lead: 'Cotización Catering VIP',
+            intent_safety_emergency: 'Emergencia en Tienda',
+            intent_food_safety: 'Inocuidad / Calidad',
+            intent_catering_lead: 'Cotización Catering VIP',
+            outcome_label: 'Resultado de atención:',
+            outcome_called_resolved: '📞 Llamé y resolví',
+            outcome_replacement_authorized: '🎟️ Reposición / crédito autorizado',
+            outcome_voicemail_left: '📵 No contestó — dejé buzón',
+            outcome_already_resolved_in_store: '✅ Ya resuelto en tienda',
+            outcome_duplicate_or_na: '🚫 Duplicado / No aplica',
+            outcome_required_high_err: 'Selecciona un chip de resultado o escribe una nota de al menos 6 caracteres para recados de urgencia alta o crítica.',
+            pin_placeholder: 'PIN 4 díg.',
+            pin_required_err: 'Ingresa tu PIN de empleado de 4 dígitos para registrar quién atendió este recado en la PC de tienda.',
+            pin_invalid_err: 'PIN de 4 dígitos inválido o no autorizado para esta sucursal.',
+            banner_dismiss_btn: 'Descartar',
+            prev_day_unattended_badge: '⚠️ DÍA ANTERIOR SIN ATENDER',
+            banner_elapsed_hr_min: 'Hace {h}h {m}m',
+            supervisor_escalated_badge: 'Escalado a Supervisor',
+            calls_transcript_loading: 'Cargando conversación completa...',
+            calls_transcript_load_err: 'No se pudo cargar la transcripción de esta llamada.',
+            push_banner_title: 'Activa las Alertas Push de Recados Telefónicos en este Celular o PC',
+            push_banner_desc: 'Recibe al instante recados urgentes de clientes, inocuidad y emergencias en tienda aunque la PC esté en Modo TV ($0).',
+            push_banner_ios_desc: 'En iPhone/iPad: toca Compartir → "Agregar a pantalla de inicio" y abre Tacos Gavilan para activar Push móvil.',
+            push_banner_ios_steps: 'Pasos en iPhone/iPad: 1) Toca Compartir en Safari, 2) Elige "Agregar a pantalla de inicio", 3) Abre Tacos Gavilan desde tu pantalla de inicio y presiona "Activar Alertas Push".',
+            push_banner_btn: 'Activar Alertas Push',
+            push_banner_enabling: 'Activando...',
+            push_banner_enabled_ok: '¡Alertas Push activadas! Recibirás notificaciones inmediatas de tu sucursal.',
+            push_banner_err_default: 'No se pudo activar Push en este navegador. Verifica los permisos del sitio.'
         },
         // HOME HUB (/inicio)
         home_hub: {
@@ -8807,7 +8842,9 @@ export const dictionaries: Record<Language, Dictionary> = {
             quick_summary_title: 'Resumen rápido',
             quick_summary_items_count: '{count} art.',
             quick_summary_drinks_label: 'Bebidas',
-            quick_summary_food_label: 'Platillos'
+            quick_summary_food_label: 'Platillos',
+            phone_note_order_left_or_cancelled_btn: 'Orden ya salió / Cancelada',
+            phone_note_dismissing_btn: 'Cerrando...'
         },
         gavilan_pos: {
             brand_title: 'Gavilan POS Cloud & Terminal Suite',
@@ -13350,6 +13387,11 @@ export const dictionaries: Record<Language, Dictionary> = {
             previous: 'Previous',
             next: 'Next',
         },
+        notification_bell: {
+            title: 'Notifications',
+            empty: 'You have no new notifications',
+            close: 'Close',
+        },
         changelog: {
             modal_title: 'Version History & Release Notes',
             modal_subtitle: 'Canonical release log, architecture, and system improvements',
@@ -14131,7 +14173,37 @@ export const dictionaries: Record<Language, Dictionary> = {
             live_barge_in_badge: 'Natural barge-in active',
             live_avg_latency: ' Avg reply: {ms} ms',
             live_ended_cleanly: 'Live call completed and saved to Call Log.',
-            caller_label: 'Caller'
+            caller_label: 'Caller',
+            reason_safety_emergency: 'In-Store Emergency',
+            reason_food_safety: 'Food Safety / Critical Quality',
+            reason_catering_lead: 'VIP Catering Lead',
+            intent_safety_emergency: 'In-Store Emergency',
+            intent_food_safety: 'Food Safety / Quality',
+            intent_catering_lead: 'VIP Catering Inquiry',
+            outcome_label: 'Resolution outcome:',
+            outcome_called_resolved: '📞 Called & resolved',
+            outcome_replacement_authorized: '🎟️ Replacement / credit authorized',
+            outcome_voicemail_left: '📵 No answer — left voicemail',
+            outcome_already_resolved_in_store: '✅ Already resolved in store',
+            outcome_duplicate_or_na: '🚫 Duplicate / N/A',
+            outcome_required_high_err: 'Select an outcome chip or enter a note of at least 6 characters for high or critical callbacks.',
+            pin_placeholder: '4-digit PIN',
+            pin_required_err: 'Enter your 4-digit employee PIN to record who handled this callback on the Store PC.',
+            pin_invalid_err: 'Invalid or unauthorized 4-digit PIN for this location.',
+            banner_dismiss_btn: 'Dismiss',
+            prev_day_unattended_badge: '⚠️ PREVIOUS DAY UNATTENDED',
+            banner_elapsed_hr_min: '{h}h {m}m ago',
+            supervisor_escalated_badge: 'Escalated to Supervisor',
+            calls_transcript_loading: 'Loading full conversation...',
+            calls_transcript_load_err: 'Could not load the transcript for this call.',
+            push_banner_title: 'Enable Phone Callback Push Alerts on this Mobile Device or PC',
+            push_banner_desc: 'Receive instant urgent customer callbacks, food safety alerts, and in-store emergencies even when the Store PC is in TV Mode ($0).',
+            push_banner_ios_desc: 'On iPhone/iPad: tap Share → "Add to Home Screen" and open Tacos Gavilan to enable mobile Push.',
+            push_banner_ios_steps: 'Steps on iPhone/iPad: 1) Tap Share in Safari, 2) Choose "Add to Home Screen", 3) Open Tacos Gavilan from your Home Screen and tap "Enable Push Alerts".',
+            push_banner_btn: 'Enable Push Alerts',
+            push_banner_enabling: 'Enabling...',
+            push_banner_enabled_ok: 'Push Alerts enabled! You will receive instant notifications for your location.',
+            push_banner_err_default: 'Could not enable Push in this browser. Check site notification permissions.'
         },
         // HOME HUB (/inicio)
         home_hub: {
@@ -22124,7 +22196,9 @@ export const dictionaries: Record<Language, Dictionary> = {
             quick_summary_title: 'Quick summary',
             quick_summary_items_count: '{count} items',
             quick_summary_drinks_label: 'Drinks',
-            quick_summary_food_label: 'Food'
+            quick_summary_food_label: 'Food',
+            phone_note_order_left_or_cancelled_btn: 'Order already left / Cancelled',
+            phone_note_dismissing_btn: 'Closing...'
         },
         gavilan_pos: {
             brand_title: 'Gavilan POS Cloud & Terminal Suite',

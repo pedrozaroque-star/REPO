@@ -32,6 +32,7 @@ import { getCaliforniaBusinessDate, getCaliforniaShift } from '@/lib/business-da
 import {
   getPhoneRoutingDirectory,
   reconcileCallWithTerminalTombstone,
+  rescueUnfulfilledCallbackForCallSid,
   resolveStoreFromIncomingCall,
   upsertPhoneCallStatusTombstone,
   verifyTwilioWebhookSignature
@@ -177,6 +178,16 @@ export async function POST(request: Request) {
         try {
           // Dar 1.5s para que phone-live-bridge termine su persistCallSnapshot(true) al cerrar el stream
           await new Promise((resolve) => setTimeout(resolve, 1500))
+          // Red secundaria determinista de auto-rescate post-llamada si Kore prometió alerta al gerente y existen 0 filas en DB
+          const rescueRes = await rescueUnfulfilledCallbackForCallSid(callSid).catch((rescueErr) => {
+            console.warn('[api/phone/status auto-rescue]', rescueErr)
+            return null
+          })
+          if (rescueRes?.rescued && rescueRes.callbackId) {
+            import('@/lib/phone-callback-notifications')
+              .then((m) => m.notifyPhoneCallbackCreated(String(rescueRes.callbackId)))
+              .catch(() => {})
+          }
           await analyzeUnprocessedPhoneCalls({
             storeId: targetStoreId,
             limit: 5,

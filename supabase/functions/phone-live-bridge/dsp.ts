@@ -15,6 +15,9 @@
  * - v13 Ultra-Low-CPU (2026-11-23): tabla `MULAW_FLOAT_TABLE` pre-escalada a [-1, 1] (elimina 8,000 mul/s en entrada) y
  *   buffer `Int16Array` reutilizable con `copyWithin` in-place + redondeo entero sin `Math.round` en `StatefulPcm24kToMulaw8k`
  *   para evitar `CPU Time exceeded` en llamadas largas.
+ * - v30 Adaptive Noise-Floor Tracker (2026-12-14): rastreador lento de piso de ruido estacionario cuando `gateOpen > 3.5s`
+ *   sin modulación silábica (tope `0.055`), evitando que ruido continuo de calle/campana (`RMS >= 0.021`) deje la compuerta
+ *   VAD abierta indefinidamente tras la primera palabra del cliente.
  */
 
 const MULAW_BIAS = 0x84
@@ -93,6 +96,10 @@ export class StatefulMulaw8kToPcm16k {
   private hpPrevY = 0
   private noiseFloor = 0.008
   private gateOpen = false
+  private gateOpenMs = 0
+  private envFast = 0.008
+  private envSlow = 0.008
+  private modDevEma = 0
   private holdChunks = 0
   private gain = 1.0
   private readonly preRollClean: [Float32Array, Float32Array, Float32Array] = [
@@ -119,6 +126,10 @@ export class StatefulMulaw8kToPcm16k {
     this.hpPrevY = 0
     this.noiseFloor = 0.008
     this.gateOpen = false
+    this.gateOpenMs = 0
+    this.envFast = 0.008
+    this.envSlow = 0.008
+    this.modDevEma = 0
     this.holdChunks = 0
     this.gain = 1.0
     this.preRollHead = 0
@@ -204,20 +215,48 @@ export class StatefulMulaw8kToPcm16k {
     this.hpPrevY = hpY
     const rawRms = Math.sqrt(sumSq / n)
 
-    // 2. Actualizar piso de ruido solo cuando la señal está baja y fuera de ráfagas de eco
+    // 2. Actualizar piso de ruido:
+    //    (a) En reposo (!gateOpen) fuera de eco cuando la señal es sub-umbral (< 0.055).
+    //    (b) Rastreador lento anti-atasco: si gateOpen lleva > 3.5s continuos SIN modulación silábica
+    //        (ruido estacionario de calle/campana/auto), elevar gradualmente noiseFloor hasta tope 0.055.
     const inEchoWindow = Boolean(opts?.inPlaybackWindow)
-    if (!this.gateOpen && !inEchoWindow && rawRms < 0.04) {
-      this.noiseFloor = this.noiseFloor * 0.94 + (rawRms > 0.002 ? rawRms : 0.002) * 0.06
+    const frameMs = n * 0.125 // 8 kHz -> 0.125 ms por muestra (160 muestras = 20 ms)
+    if (!this.gateOpen) {
+      this.gateOpenMs = 0
+      this.envFast = rawRms
+      this.envSlow = rawRms
+      this.modDevEma = 0
+      if (!inEchoWindow && rawRms < 0.055 && rawRms < this.noiseFloor * 2.05 + 0.004) {
+        const sampleFloor = rawRms > 0.002 ? rawRms : 0.002
+        const nextFloor = this.noiseFloor * 0.94 + sampleFloor * 0.06
+        this.noiseFloor = nextFloor < 0.055 ? nextFloor : 0.055
+      }
+    } else if (!inEchoWindow) {
+      this.gateOpenMs += frameMs
+      this.envFast = this.envFast * 0.75 + rawRms * 0.25
+      this.envSlow = this.envSlow * 0.96 + rawRms * 0.04
+      const denom = this.envSlow > 0.001 ? this.envSlow : 0.001
+      const diff = this.envFast >= this.envSlow ? this.envFast - this.envSlow : this.envSlow - this.envFast
+      const relMod = diff / denom
+      this.modDevEma = this.modDevEma * 0.94 + relMod * 0.06
+      if (this.gateOpenMs > 3500 && this.modDevEma < 0.20 && rawRms < 0.075) {
+        const clampedTarget = rawRms < 0.055 ? (rawRms > 0.002 ? rawRms : 0.002) : 0.055
+        if (clampedTarget > this.noiseFloor) {
+          const adapted = this.noiseFloor * 0.955 + clampedTarget * 0.045
+          this.noiseFloor = adapted < 0.055 ? adapted : 0.055
+        }
+      }
     }
+
     let baseOpenThreshold = this.noiseFloor * 2.1
     if (baseOpenThreshold < 0.011) baseOpenThreshold = 0.011
-    else if (baseOpenThreshold > 0.032) baseOpenThreshold = 0.032
+    else if (baseOpenThreshold > 0.088) baseOpenThreshold = 0.088
 
     let openThreshold = baseOpenThreshold
     if (inEchoWindow) {
       openThreshold = this.noiseFloor * 2.8
       if (openThreshold < 0.025) openThreshold = 0.025
-      else if (openThreshold > 0.042) openThreshold = 0.042
+      else if (openThreshold > 0.105) openThreshold = 0.105
     }
     const sustainThreshold = openThreshold * 0.65
 

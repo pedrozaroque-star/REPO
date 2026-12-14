@@ -112,6 +112,14 @@ const CNAM_GARBAGE_EXACT = new Set([
   'NA',
   'NULL',
   'UNDEFINED',
+  'FALSE',
+  'TRUE',
+  'NEW NUMBER',
+  'UNKNOWN UNKNOWN',
+  'UNKNOWN NAME',
+  'CALIFORNIA CALL',
+  'VALUED CUSTOMER',
+  'LOYAL CUSTOMER',
   'CALIFORNIA',
   'LOS ANGELES',
   'HUNTINGTON PARK',
@@ -153,7 +161,62 @@ const CNAM_GARBAGE_EXACT = new Set([
 ])
 
 const CNAM_GARBAGE_SUBSTRING_RE =
-  /\b(wireless\s+caller|cell\s+phone|mobile\s+caller|spam\s+risk|scam\s+likely|potential\s+spam|suspected\s+spam|telemarketer|robocall|unavailable|anonymous|restricted|private\s+caller|out\s+of\s+area|toll[\s-]free|no\s+caller\s+id|unknown\s+name)\b/i
+  /\b(wireless\s+caller|cell\s+phone|mobile\s+caller|spam\s+risk|scam\s+likely|potential\s+spam|suspected\s+spam|telemarketer|robocall|unavailable|anonymous|restricted|private\s+caller|out\s+of\s+area|toll[\s-]free|no\s+caller\s+id|unknown\s+name|unknown\s+unknown|new\s+number|california\s+call|valued\s+customer|loyal\s+customer)\b/i
+
+/**
+ * Tokens que NUNCA pueden ser nombre o apellido real en formato CNAM `APELLIDO,NOMBRE`
+ * (se excluyen ciudades como `CORONA` o `BELL` porque sí existen como apellidos reales: `"CORONA,MARIA"`).
+ */
+const CNAM_NON_PERSON_COMMA_TOKENS = new Set([
+  'WIRELESS CALLER',
+  'WIRELESS',
+  'CELL PHONE',
+  'CELLULAR',
+  'CELLULAR CALLER',
+  'MOBILE CALLER',
+  'MOBILE',
+  'UNKNOWN',
+  'UNKNOWN CALLER',
+  'UNKNOWN UNKNOWN',
+  'UNKNOWN NAME',
+  'UNAVAILABLE',
+  'ANONYMOUS',
+  'RESTRICTED',
+  'PRIVATE',
+  'PRIVATE CALLER',
+  'PRIVATE NUMBER',
+  'NO CALLER ID',
+  'OUT OF AREA',
+  'TOLL FREE',
+  'TOLL-FREE',
+  'TOLL FREE CALL',
+  'PAYPHONE',
+  'PAY PHONE',
+  'SPAM',
+  'SPAM RISK',
+  'SCAM LIKELY',
+  'POTENTIAL SPAM',
+  'SUSPECTED SPAM',
+  'TELEMARKETER',
+  'ROBOCALL',
+  'CUSTOMER',
+  'VALUED CUSTOMER',
+  'LOYAL CUSTOMER',
+  'CALIFORNIA CALL',
+  'CLIENTE',
+  'CALLER',
+  'USER',
+  'USUARIO',
+  'NUMBER',
+  'NEW NUMBER',
+  'FALSE',
+  'TRUE',
+  'NONE',
+  'N/A',
+  'NA',
+  'NULL',
+  'UNDEFINED'
+])
 
 const KEEP_UPPER_WORDS = new Set(['LLC', 'INC', 'USA', 'US', 'TV', 'II', 'III', 'IV'])
 
@@ -255,8 +318,14 @@ export function cleanAndHumanizeCnam(
       }
     }
   } else {
-    // Descartar "LOS ANGELES, CA" cuando la parte previa a la coma es ciudad conocida y la segunda es estado US
-    const commaParts = upper.split(',').map((p) => p.trim())
+    // Validar cada token separado por coma ANTES de invertir APELLIDO,NOMBRE ("UNKNOWN,UNKNOWN", "NUMBER,NEW", "LOS ANGELES, CA")
+    const commaParts = upper.split(',').map((p) => p.trim()).filter(Boolean)
+    if (
+      commaParts.some((tok) => CNAM_NON_PERSON_COMMA_TOKENS.has(tok) || CNAM_GARBAGE_SUBSTRING_RE.test(tok)) ||
+      commaParts.every((tok) => CNAM_GARBAGE_EXACT.has(tok) || US_STATE_CODES.has(tok))
+    ) {
+      return null
+    }
     if (commaParts.length === 2 && US_STATE_CODES.has(commaParts[1]) && CNAM_GARBAGE_EXACT.has(commaParts[0])) {
       return null
     }

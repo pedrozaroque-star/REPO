@@ -44,7 +44,7 @@ import {
   resolveStoreFromIncomingCall,
   verifyTwilioWebhookSignature
 } from '@/lib/phone-agent'
-import { SUPABASE_PHONE_LIVE_BRIDGE_HTTP_URL, SUPABASE_PHONE_LIVE_BRIDGE_WSS_URL, signTwilioStreamParams } from '@/lib/phone-live-kore'
+import { SUPABASE_PHONE_LIVE_BRIDGE_WSS_URL, signTwilioStreamParams } from '@/lib/phone-live-kore'
 import { resolvePhoneCallerIdentity } from '@/lib/phone-caller-id'
 
 export const dynamic = 'force-dynamic'
@@ -55,6 +55,13 @@ function normalizeDigits10(phone: string | null | undefined): string {
   const digits = String(phone || '').replace(/\D/g, '')
   return digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits
 }
+
+const TOLL_FREE_AREA_CODE_RE = /^(800|888|877|866|855|844|833)\d{7}$/
+const WHITELISTED_TOLL_FREE_NUMBERS_10 = new Set([
+  '8559731040', // DoorDash Support / Merchant Operations
+  '8552228111', // DoorDash Merchant Dispatch
+  '8887753129'  // Tacos Gavilan Official Twilio Toll-Free
+])
 
 function resolvePublicWebhookBaseUrl(request: Request): string {
   const envBase = (process.env.TWILIO_WEBHOOK_BASE_URL || '').trim().replace(/\/+$/, '')
@@ -170,8 +177,42 @@ export async function POST(request: Request) {
     const { store, config, scheduleEval } = ctx
     const lang: PhoneLang = (config.default_language === 'en' ? 'en' : 'es') as PhoneLang
     const blockedCallerTen = new Set(
-      [normalizeDigits10(store.phone), normalizeDigits10(config.twilio_phone_number)].filter((d) => d.length === 10)
+      [
+        normalizeDigits10(store.phone),
+        normalizeDigits10(config.twilio_phone_number),
+        normalizeDigits10(process.env.TWILIO_TOLL_FREE_NUMBER)
+      ].filter((d) => d.length === 10)
     )
+
+    // Filtro gratuito anti-robocall ($0 costo Gemini) para números entrantes Toll-Free (+1800/888/877/866/855/844/833) fuera de lista blanca
+    const callerDigits10 = normalizeDigits10(fromNumber)
+    const isTollFreeInbound =
+      TOLL_FREE_AREA_CODE_RE.test(callerDigits10) &&
+      !WHITELISTED_TOLL_FREE_NUMBERS_10.has(callerDigits10) &&
+      !blockedCallerTen.has(callerDigits10)
+    const isTollFreeGateCallback = reqUrl.searchParams.get('tf_verified') === '1'
+
+    if (isTollFreeGateCallback) {
+      if ((params.Digits || '').trim() !== '1') {
+        return new Response(
+          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Hangup/>\n</Response>`,
+          { status: 200, headers: { 'Content-Type': 'text/xml; charset=utf-8' } }
+        )
+      }
+    } else if (isTollFreeInbound) {
+      const tfVerifyUrl = `${baseUrl}/api/phone/incoming?storeId=${store.id}&tf_verified=1`
+      return new Response(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Gather input="dtmf" numDigits="1" timeout="4" action="${escapeXml(tfVerifyUrl)}" method="POST">
+    ${buildTwilioFallbackSay('Oprima uno para Tacos Gavilan.', 'es')}
+    ${buildTwilioFallbackSay('Press one for Tacos Gavilan.', 'en')}
+  </Gather>
+  <Hangup/>
+</Response>`,
+        { status: 200, headers: { 'Content-Type': 'text/xml; charset=utf-8' } }
+      )
+    }
     const callerIdentity = await resolvePhoneCallerIdentity({
       phone: fromNumber,
       twilioCallerName: rawTwilioCallerName,
@@ -424,9 +465,9 @@ export async function POST(request: Request) {
   </Connect>`
       : ''
 
-    const resumeBridgeUrl = `${SUPABASE_PHONE_LIVE_BRIDGE_HTTP_URL}?storeId=${store.id}&resume=1&attempt=1`
+    const resumeVercelUrl = `${baseUrl}/api/phone/respond?storeId=${store.id}&lang=${lang}&bridge_resume=1`
     const postConnectFallbackBlock = liveStreamBlock
-      ? `  <Redirect method="POST">${escapeXml(resumeBridgeUrl)}</Redirect>`
+      ? `  <Redirect method="POST">${escapeXml(resumeVercelUrl)}</Redirect>`
       : `  <Gather ${buildTwilioGatherAttrs(lang, respondUrl)}>
     ${questionTag}
   </Gather>

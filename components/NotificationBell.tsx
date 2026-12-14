@@ -24,12 +24,15 @@
  * - Fix 2026-11-20: corregida columna inexistente `resource_id` -> `reference_id` (esquema real de `public.notifications`,
  *   que provocaba error PostgreSQL `42703` serializado como `{}`), corregido borde de lunes 00:00–05:59 AM en `getMonday6AM`
  *   para respetar el inicio del día laboral a las 6:00 AM, y mejorado el formato de errores PostgREST en el bloque `catch`.
+ * - Upgrade 2026-12-14 (P2.3): cálculo de `getMonday6AM` anclado estrictamente a `America/Los_Angeles` (PST/PDT) e internacionalización
+ *   100% bilingüe (`es`/`en`) vía `useLanguage()` (`t('notification_bell.*')`).
  */
 'use client'
 
 import { useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { createPortal } from 'react-dom'
+import { useLanguage } from '@/lib/i18n'
 import { getSupabaseClient, getValidBrowserTegToken, isSupabaseAuthError } from '@/lib/supabase'
 import { ensureFreshTabletAuth } from '@/lib/tablet-cache-cleaner'
 
@@ -109,17 +112,67 @@ export function isNotificationKioskRoute(pathname: string | null | undefined): b
   )
 }
 
-function getMonday6AM(now: Date = new Date()): Date {
-  const day = now.getDay()
-  const diffSinceMonday = day === 0 ? 6 : day - 1
-  const monday6AM = new Date(now)
-  monday6AM.setDate(now.getDate() - diffSinceMonday)
-  monday6AM.setHours(6, 0, 0, 0)
-  // Día laboral Tacos Gavilan inicia a las 6:00 AM: lunes entre 00:00 y 05:59 aún pertenece a la semana anterior
-  if (monday6AM > now) {
-    monday6AM.setDate(monday6AM.getDate() - 7)
+export function getMonday6AM(now: Date = new Date()): Date {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+    const parts = fmt.formatToParts(now)
+    const getPart = (type: string) => parts.find((p) => p.type === type)?.value || ''
+    const year = parseInt(getPart('year'), 10)
+    const month = parseInt(getPart('month'), 10)
+    const day = parseInt(getPart('day'), 10)
+    const rawHour = parseInt(getPart('hour') || '0', 10)
+    const hour = rawHour === 24 ? 0 : rawHour
+    const wkMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+    const dow = wkMap[getPart('weekday')] ?? 1
+
+    // Día laboral Tacos Gavilan inicia a las 6:00 AM America/Los_Angeles: lunes 00:00–05:59 PT pertenece a la semana anterior
+    let diffDaysSinceMonday = dow === 0 ? 6 : dow - 1
+    if (dow === 1 && hour < 6) {
+      diffDaysSinceMonday = 7
+    }
+
+    const mondayCalUtc = new Date(Date.UTC(year, month - 1, day - diffDaysSinceMonday, 12, 0, 0))
+    const monY = mondayCalUtc.getUTCFullYear()
+    const monM = mondayCalUtc.getUTCMonth() + 1
+    const monD = mondayCalUtc.getUTCDate()
+
+    // Alinear exactamente a las 06:00:00.000 America/Los_Angeles (maneja automáticamente PST UTC-8 y PDT UTC-7)
+    let candidateUtcMs = Date.UTC(monY, monM - 1, monD, 14, 0, 0, 0) // 06:00 PST base
+    const candParts = fmt.formatToParts(new Date(candidateUtcMs))
+    const cGet = (type: string) => candParts.find((p) => p.type === type)?.value || ''
+    const cY = parseInt(cGet('year'), 10)
+    const cM = parseInt(cGet('month'), 10)
+    const cD = parseInt(cGet('day'), 10)
+    const cRawH = parseInt(cGet('hour') || '0', 10)
+    const cH = cRawH === 24 ? 0 : cRawH
+    const cMin = parseInt(cGet('minute') || '0', 10)
+    const cSec = parseInt(cGet('second') || '0', 10)
+
+    const targetPseudoMs = Date.UTC(monY, monM - 1, monD, 6, 0, 0, 0)
+    const observedPseudoMs = Date.UTC(cY, cM - 1, cD, cH, cMin, cSec, 0)
+    candidateUtcMs += targetPseudoMs - observedPseudoMs
+    return new Date(candidateUtcMs)
+  } catch {
+    const day = now.getDay()
+    const diffSinceMonday = day === 0 ? 6 : day - 1
+    const monday6AM = new Date(now)
+    monday6AM.setDate(now.getDate() - diffSinceMonday)
+    monday6AM.setHours(6, 0, 0, 0)
+    if (monday6AM > now) {
+      monday6AM.setDate(monday6AM.getDate() - 7)
+    }
+    return monday6AM
   }
-  return monday6AM
 }
 
 function emitStoreUpdate(next: NotificationStoreSnapshot) {
@@ -431,6 +484,7 @@ export default function NotificationBell({
   disabled = false,
   enableEntranceEffects = true,
 }: NotificationBellProps) {
+  const { t, language } = useLanguage()
   const router = useRouter()
   const pathname = usePathname()
   const isKioskRoute = isNotificationKioskRoute(pathname)
@@ -536,9 +590,10 @@ export default function NotificationBell({
             <div className={`fixed z-50 top-16 left-2 right-2 w-auto md:w-96 md:left-auto md:right-4 bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-gray-200 dark:border-slate-700 overflow-hidden ring-1 ring-black/5 dark:ring-white/5 animate-in slide-in-from-top-2 fade-in duration-200 transition-all max-h-[80vh] flex flex-col max-w-[calc(100vw-16px)]`}>
 
               <div className="px-4 py-3 bg-gray-50 dark:bg-slate-800 border-b border-gray-100 dark:border-slate-700 flex justify-between items-center">
-                <h3 className="text-sm font-semibold text-gray-700 dark:text-slate-200">Notificaciones</h3>
+                <h3 className="text-sm font-semibold text-gray-700 dark:text-slate-200">{t('notification_bell.title')}</h3>
                 <button
                   onClick={() => setIsOpen(false)}
+                  aria-label={t('notification_bell.close')}
                   className="text-gray-400 hover:text-gray-600 dark:text-slate-400 dark:hover:text-slate-200 md:hidden"
                 >
                   ✕
@@ -549,7 +604,7 @@ export default function NotificationBell({
                 {notifications.length === 0 ? (
                   <div className="px-4 py-8 text-center text-gray-500 dark:text-slate-400">
                     <p className="text-3xl mb-2">🔕</p>
-                    <p className="text-sm">No tienes notificaciones nuevas</p>
+                    <p className="text-sm">{t('notification_bell.empty')}</p>
                   </div>
                 ) : (
                   <div className="divide-y divide-gray-100 dark:divide-slate-800">
@@ -571,7 +626,8 @@ export default function NotificationBell({
                               {notification.message}
                             </p>
                             <p className="text-[10px] text-gray-400 dark:text-slate-500 mt-1">
-                              {new Date(notification.created_at).toLocaleString('es-MX', {
+                              {new Date(notification.created_at).toLocaleString(language === 'en' ? 'en-US' : 'es-US', {
+                                timeZone: 'America/Los_Angeles',
                                 day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
                               })}
                             </p>
@@ -588,7 +644,7 @@ export default function NotificationBell({
                   onClick={() => setIsOpen(false)}
                   className="text-xs text-blue-600 font-medium hover:text-blue-800"
                 >
-                  Close
+                  {t('notification_bell.close')}
                 </button>
               </div>
             </div>
