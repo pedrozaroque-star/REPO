@@ -26,6 +26,7 @@
  *   se deja la URL original de Basecamp temporalmente y se procesan en segundo plano por el worker.
  * - 2026-11-19 (Paquete 2A): Cuando es disparado por cron interno (`x-internal-cron: 1` o Vercel Cron), omite ventana nocturna `10:00 PM–6:59 AM LA` (`?force=1` override; usuarios manuales siempre corren); omite upserts no-op en `bc_people`, `bc_projects` y `bc_attachment_cache`; y acota `triggerBackgroundAttachmentDownloader` dentro de `after()` (Next 16) únicamente cuando hay proyectos/contenido cambiados o máximo 1×/hora.
  * - 2026-11-21 (Autonomía 100% Standalone): Si `bc_system_config.runtime_mode === 'standalone'`, retorna `200 OK { skipped: true, standalone: true }` antes de adquirir lock; ante `402 Payment Required` / cuenta cancelada `404` / `invalid_grant` activa `triggerBasecampAutoCutover` sin ensuciar `bc_sync_log`; y protege `bc_people.avatar_url` en Supabase Storage para jamás ser sobrescrito por URLs externas de Basecamp/37signals.
+ * - 2026-12-14 (Webhooks + Red de Seguridad Push/Notificaciones): `ensureProjectWebhook` se ejecuta con `await` y solo tipos elegibles por Basecamp 3 (sin `Campfire::Line` ni `Boost`); además, si un comentario o To-do genuino de Basecamp 3 (creado en las últimas 6h, sin banner TEG) entra por sync incremental porque un webhook se perdió o retrasó, dispara `createBasecampInAppNotifications` (bandeja `Hey!`, Campana Global, Web Push iOS/Android/PC y SMS) + correo, con tope anti-tormenta y exclusión mutua idempotente.
  */
 
 import { NextResponse, after } from 'next/server'
@@ -70,6 +71,12 @@ import {
 import { verifyStaffAuth } from '@/lib/auth-server'
 import { checkAndAutoEnableTollFreeSmsIfPending } from '@/lib/basecamp-sms'
 import {
+  createBasecampInAppNotifications,
+  sendBasecampTodoNotificationEmail,
+  sendBasecampMessageNotificationEmail,
+  extractMentionedPersonIds,
+} from '@/lib/basecamp-todo-email'
+import {
   stripTegAuthorBanner,
   findPersonInListByFuzzyName,
   isMaskedOrEmptyEmail,
@@ -81,7 +88,17 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 300 // 5 minutos máximo para Vercel
 
 const BG_DOWNLOADER_COOLDOWN_MS = 60 * 60 * 1000 // Máximo 1 barrido periódico/hora en ticks sin cambios
+const SYNC_NOTIFY_MAX_AGE_MS = 6 * 60 * 60 * 1000 // Solo notificar eventos recientes (<= 6h) que no llegaron por webhook
+const SYNC_NOTIFY_MAX_ITEMS_PER_RUN = 10 // Tope anti-tormenta por corrida del cron
 let lastBgDownloaderRunAt = 0
+
+function isRecentForSyncNotification(createdAtIso: string | null | undefined): boolean {
+  if (!createdAtIso) return false
+  const ms = new Date(createdAtIso).getTime()
+  if (!Number.isFinite(ms)) return false
+  const ageMs = Date.now() - ms
+  return ageMs >= -5 * 60 * 1000 && ageMs <= SYNC_NOTIFY_MAX_AGE_MS
+}
 
 function getLATimeParts(now: Date = new Date()): { hour: number; minute: number } {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -1269,7 +1286,15 @@ export async function POST(request: Request) {
         return ''
       }
     })()
-    const webhookOrigin = (process.env.NEXT_PUBLIC_APP_URL || (reqOrigin.startsWith('https://') ? reqOrigin : '')).replace(/\/+$/, '')
+    const webhookOrigin = (
+      process.env.NEXT_PUBLIC_APP_URL ||
+      (process.env.VERCEL_PROJECT_PRODUCTION_URL
+        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.replace(/^https?:\/\//i, '')}`
+        : '') ||
+      (reqOrigin.startsWith('https://') ? reqOrigin : '')
+    ).replace(/\/+$/, '')
+    const appOriginForNotify = webhookOrigin || 'https://tacosgavilan.vercel.app'
+    let syncNotificationsDispatched = 0
 
     for (const project of projects) {
       if (targetProjectBcId && project.id !== targetProjectBcId) {
@@ -1282,9 +1307,13 @@ export async function POST(request: Request) {
         continue
       }
 
-      // Ensure real-time webhook is registered on Basecamp when running in HTTPS production
+      // Ensure real-time webhook is registered on Basecamp when running in HTTPS production (awaited so Vercel never kills it)
       if (webhookOrigin.startsWith('https://')) {
-        ensureProjectWebhook(project.id, `${webhookOrigin}/api/basecamp/webhook`).catch(() => {})
+        try {
+          await ensureProjectWebhook(project.id, `${webhookOrigin}/api/basecamp/webhook`)
+        } catch (whErr: any) {
+          console.warn(`⚠️ [Sync] ensureProjectWebhook warning for project ${project.id}:`, whErr?.message || whErr)
+        }
       }
 
       console.log(`\n📁 Processing project: "${project.name}" (bc_id: ${project.id})`)
@@ -1685,25 +1714,92 @@ export async function POST(request: Request) {
                   }
                 }
 
+                // Safety-net notification for brand-new external Basecamp 3 Todos if webhook was missed
+                if (
+                  !forceFullSync &&
+                  !existingTodo &&
+                  !extractedTodoAuthor &&
+                  !t.completed &&
+                  isRecentForSyncNotification(t.created_at) &&
+                  syncNotificationsDispatched < SYNC_NOTIFY_MAX_ITEMS_PER_RUN
+                ) {
+                  const mentionedInNewTodo = extractMentionedPersonIds(processedTodoDesc, allKnownPeopleList)
+                  if (mergedAssigneePersonIds.size > 0 || mentionedInNewTodo.length > 0) {
+                    try {
+                      const { data: existingNotif } = await supabase
+                        .from('bc_notifications')
+                        .select('id')
+                        .eq('recording_type', 'todo')
+                        .eq('recording_id', todoUuid)
+                        .limit(1)
+                      if (!existingNotif || existingNotif.length === 0) {
+                        syncNotificationsDispatched++
+                        const actorNameForSync = t.creator?.name || 'Basecamp'
+                        const actorEmailForSync = t.creator?.email_address || undefined
+                        await createBasecampInAppNotifications({
+                          projectUuid,
+                          recordingType: 'todo',
+                          recordingUuid: todoUuid,
+                          actorPersonId: finalTodoAuthorUuid,
+                          actorName: actorNameForSync,
+                          actorEmail: actorEmailForSync,
+                          title: String(t.content || t.title || 'Nueva tarea'),
+                          rawHtml: processedTodoDesc,
+                          mentionedPersonIds: mentionedInNewTodo,
+                          assignedPersonIds: Array.from(mergedAssigneePersonIds),
+                          defaultType: 'assigned',
+                        })
+                        await sendBasecampTodoNotificationEmail({
+                          event: 'assigned',
+                          todoDbId: todoUuid,
+                          actorPersonId: finalTodoAuthorUuid,
+                          actorName: actorNameForSync,
+                          actorEmail: actorEmailForSync,
+                          appOrigin: appOriginForNotify,
+                        })
+                      }
+                    } catch (syncTodoNotifErr: any) {
+                      console.warn(`      ⚠️ [Sync] Todo notify warning for ${t.id}:`, syncTodoNotifErr?.message || syncTodoNotifErr)
+                    }
+                  }
+                }
+
                 // Sync comments on todo (scoped to parent_id so we NEVER hit PostgREST 1,000-row cap)
                 if (t.comments_count > 0) {
                   try {
                     const [comments, { data: existingTodoComments }] = await Promise.all([
                       fetchComments(project.id, t.id),
-                      supabase.from('bc_comments').select('bc_id, author_person_id').eq('parent_id', todoUuid),
+                      supabase.from('bc_comments').select('bc_id, author_person_id, created_at').eq('parent_id', todoUuid),
                     ])
                     const existingComAuthorMap = new Map<number, string>()
+                    const existingTodoCommentBcIds = new Set<number>()
+                    const existingTodoCommentAuthors = new Set<string>()
+                    const syntheticCommentMsList: number[] = []
                     let localSyntheticComCount = 0
                     for (const ec of existingTodoComments || []) {
-                      if (ec.bc_id != null && Number(ec.bc_id) >= SYNTHETIC_BC_ID_THRESHOLD) {
-                        localSyntheticComCount++
+                      if (ec.bc_id != null) {
+                        const bcNum = Number(ec.bc_id)
+                        existingTodoCommentBcIds.add(bcNum)
+                        if (bcNum >= SYNTHETIC_BC_ID_THRESHOLD) {
+                          localSyntheticComCount++
+                          const synMs = ec.created_at ? new Date(ec.created_at).getTime() : 0
+                          if (Number.isFinite(synMs) && synMs > 0) syntheticCommentMsList.push(synMs)
+                        }
                       }
-                      if (ec.bc_id && ec.author_person_id) {
-                        existingComAuthorMap.set(Number(ec.bc_id), ec.author_person_id)
+                      if (ec.author_person_id) {
+                        existingTodoCommentAuthors.add(ec.author_person_id)
+                        if (ec.bc_id) existingComAuthorMap.set(Number(ec.bc_id), ec.author_person_id)
                       }
                     }
 
                     const commentRows = []
+                    const newlySyncedTodoComments: Array<{
+                      bcId: number
+                      authorUuid: string | null
+                      actorName: string
+                      actorEmail?: string
+                      html: string
+                    }> = []
                     for (const c of comments) {
                       const rawCommentContent = await processHtmlContent(
                         c.content || '',
@@ -1734,6 +1830,27 @@ export async function POST(request: Request) {
                         created_at: c.created_at || new Date().toISOString(),
                         updated_at: c.updated_at || c.created_at || new Date().toISOString(),
                       })
+
+                      const cMs = c.created_at ? new Date(c.created_at).getTime() : 0
+                      const matchesRecentSynthetic =
+                        Number.isFinite(cMs) &&
+                        syntheticCommentMsList.some((synMs) => Math.abs(cMs - synMs) <= 120_000)
+
+                      if (
+                        !forceFullSync &&
+                        !existingTodoCommentBcIds.has(Number(c.id)) &&
+                        !extractedCommentAuthor &&
+                        !matchesRecentSynthetic &&
+                        isRecentForSyncNotification(c.created_at)
+                      ) {
+                        newlySyncedTodoComments.push({
+                          bcId: Number(c.id),
+                          authorUuid: finalCommentAuthorUuid,
+                          actorName: c.creator?.name || 'Basecamp',
+                          actorEmail: c.creator?.email_address || undefined,
+                          html: processedCommentContent,
+                        })
+                      }
                     }
 
                     if (commentRows.length > 0) {
@@ -1751,6 +1868,50 @@ export async function POST(request: Request) {
                             .from('bc_todos')
                             .update({ comments_count: exactTotalComments })
                             .eq('id', todoUuid)
+                        }
+
+                        // Safety-net notification for brand-new external Basecamp 3 comments if webhook was missed
+                        for (const nc of newlySyncedTodoComments) {
+                          if (syncNotificationsDispatched >= SYNC_NOTIFY_MAX_ITEMS_PER_RUN) break
+                          syncNotificationsDispatched++
+                          try {
+                            const involvedForSyncComment = Array.from(
+                              new Set<string>(
+                                [
+                                  finalTodoAuthorUuid,
+                                  ...Array.from(mergedAssigneePersonIds),
+                                  ...Array.from(existingTodoCommentAuthors),
+                                ].filter(Boolean) as string[]
+                              )
+                            )
+                            await createBasecampInAppNotifications({
+                              projectUuid,
+                              recordingType: 'todo',
+                              recordingUuid: todoUuid,
+                              actorPersonId: nc.authorUuid,
+                              actorName: nc.actorName,
+                              actorEmail: nc.actorEmail,
+                              title: String(t.content || t.title || 'Nuevo comentario'),
+                              rawHtml: nc.html,
+                              involvedPersonIds: involvedForSyncComment,
+                              defaultType: 'comment',
+                            })
+                            await sendBasecampTodoNotificationEmail({
+                              event: 'commented',
+                              todoDbId: todoUuid,
+                              actorPersonId: nc.authorUuid,
+                              actorName: nc.actorName,
+                              actorEmail: nc.actorEmail,
+                              commentHtml: nc.html,
+                              appOrigin: appOriginForNotify,
+                            })
+                            if (nc.authorUuid) existingTodoCommentAuthors.add(nc.authorUuid)
+                          } catch (syncComNotifErr: any) {
+                            console.warn(
+                              `      ⚠️ [Sync] Todo comment notify warning for ${nc.bcId}:`,
+                              syncComNotifErr?.message || syncComNotifErr
+                            )
+                          }
                         }
                       }
                     }
@@ -1931,16 +2092,33 @@ export async function POST(request: Request) {
               try {
                 const [comments, { data: existingMsgComments }] = await Promise.all([
                   fetchComments(project.id, m.id),
-                  supabase.from('bc_comments').select('bc_id, author_person_id').eq('parent_id', messageUuid),
+                  supabase.from('bc_comments').select('bc_id, author_person_id, created_at').eq('parent_id', messageUuid),
                 ])
                 const existingComAuthorMap = new Map<number, string>()
+                const existingMsgComBcIds = new Set<number>()
+                const syntheticMsgComMsList: number[] = []
                 for (const ec of existingMsgComments || []) {
+                  if (ec.bc_id != null) {
+                    const bcNum = Number(ec.bc_id)
+                    existingMsgComBcIds.add(bcNum)
+                    if (bcNum >= SYNTHETIC_BC_ID_THRESHOLD) {
+                      const synMs = ec.created_at ? new Date(ec.created_at).getTime() : 0
+                      if (Number.isFinite(synMs) && synMs > 0) syntheticMsgComMsList.push(synMs)
+                    }
+                  }
                   if (ec.bc_id && ec.author_person_id) {
                     existingComAuthorMap.set(Number(ec.bc_id), ec.author_person_id)
                   }
                 }
 
                 const commentRows = []
+                const newlySyncedMsgComments: Array<{
+                  bcId: number
+                  authorUuid: string | null
+                  actorName: string
+                  actorEmail?: string
+                  html: string
+                }> = []
                 for (const c of comments) {
                   const rawCommentContent = await processHtmlContent(
                     c.content || '',
@@ -1971,6 +2149,27 @@ export async function POST(request: Request) {
                     created_at: c.created_at || new Date().toISOString(),
                     updated_at: c.updated_at || c.created_at || new Date().toISOString(),
                   })
+
+                  const cMs = c.created_at ? new Date(c.created_at).getTime() : 0
+                  const matchesRecentSynthetic =
+                    Number.isFinite(cMs) &&
+                    syntheticMsgComMsList.some((synMs) => Math.abs(cMs - synMs) <= 120_000)
+
+                  if (
+                    !forceFullSync &&
+                    !existingMsgComBcIds.has(Number(c.id)) &&
+                    !extractedCommentAuthor &&
+                    !matchesRecentSynthetic &&
+                    isRecentForSyncNotification(c.created_at)
+                  ) {
+                    newlySyncedMsgComments.push({
+                      bcId: Number(c.id),
+                      authorUuid: finalCommentAuthorUuid,
+                      actorName: c.creator?.name || 'Basecamp',
+                      actorEmail: c.creator?.email_address || undefined,
+                      html: processedCommentContent,
+                    })
+                  }
                 }
 
                 if (commentRows.length > 0) {
@@ -1982,6 +2181,41 @@ export async function POST(request: Request) {
                     console.error(`      ❌ comments error for message ${m.id}:`, comErr.message)
                   } else {
                     counters.comments += comments.length
+
+                    // Safety-net notification for brand-new external Basecamp 3 message comments
+                    for (const nc of newlySyncedMsgComments) {
+                      if (syncNotificationsDispatched >= SYNC_NOTIFY_MAX_ITEMS_PER_RUN) break
+                      syncNotificationsDispatched++
+                      try {
+                        await createBasecampInAppNotifications({
+                          projectUuid,
+                          recordingType: 'message',
+                          recordingUuid: messageUuid,
+                          actorPersonId: nc.authorUuid,
+                          actorName: nc.actorName,
+                          actorEmail: nc.actorEmail,
+                          title: String(m.subject || m.title || 'Anuncio'),
+                          rawHtml: nc.html,
+                          involvedPersonIds: finalMsgAuthorUuid ? [finalMsgAuthorUuid] : [],
+                          defaultType: 'comment',
+                        })
+                        await sendBasecampMessageNotificationEmail({
+                          event: 'commented',
+                          messageDbId: messageUuid,
+                          actorPersonId: nc.authorUuid,
+                          actorName: nc.actorName,
+                          actorEmail: nc.actorEmail,
+                          commentHtml: nc.html,
+                          appOrigin: appOriginForNotify,
+                          skipInAppNotifications: true,
+                        })
+                      } catch (syncMsgNotifErr: any) {
+                        console.warn(
+                          `      ⚠️ [Sync] Message comment notify warning for ${nc.bcId}:`,
+                          syncMsgNotifErr?.message || syncMsgNotifErr
+                        )
+                      }
+                    }
                   }
                 }
               } catch (comFetchErr: any) {

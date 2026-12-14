@@ -512,33 +512,44 @@ export async function dispatchBasecampGlobalBellAndSms(
     }
 
     // 1.5. MOBILE & DESKTOP WEB PUSH ($0, instant lock-screen notification for involved users)
-    const pushTargetUserIds = Array.from(matchedByUserId.values())
-      .filter(({ eventType }) => shouldSendSmsForEvent(smsConfig, params.recordingType, eventType))
-      .map(({ user }) => user.id)
+    // Group recipients by eventType so @mentions always get `🔔 @Mención` even when mixed with regular commenters,
+    // and use a unique tag suffix so iOS Safari PWA / Android Chrome never silently suppress back-to-back replies.
+    const pushUserIdsByEvent = new Map<BasecampSmsEventType, number[]>()
+    for (const { user, eventType } of matchedByUserId.values()) {
+      if (!shouldSendSmsForEvent(smsConfig, params.recordingType, eventType)) continue
+      const list = pushUserIdsByEvent.get(eventType) || []
+      list.push(user.id)
+      pushUserIdsByEvent.set(eventType, list)
+    }
 
-    if (pushTargetUserIds.length > 0) {
-      const topEvent = Array.from(matchedByUserId.values())[0]?.eventType || 'comment'
-      const pushPrefix =
-        topEvent === 'mention'
-          ? '🔔 @Mención'
-          : topEvent === 'assigned'
-            ? '📋 Asignado'
-            : topEvent === 'message'
-              ? '📢 Board'
-              : '💬 Basecamp'
-      const pushRes = await sendWebPushToUsers({
-        userIds: pushTargetUserIds,
-        payload: {
-          title: truncateText(`${pushPrefix} · ${params.actorName}: ${params.title}`, 110),
-          body: truncateText(
-            params.snippet || `${params.actorName} pidió tu atención en "${params.title}". Toca para responder.`,
-            200
-          ),
-          url: relativeLink,
-          tag: `teg-bc-${params.recordingUuid}`,
-        },
-      })
-      result.pushSent = pushRes.sent
+    if (pushUserIdsByEvent.size > 0) {
+      const pushTagNonce = Date.now().toString(36)
+      for (const [evType, targetIds] of pushUserIdsByEvent.entries()) {
+        if (targetIds.length === 0) continue
+        const pushPrefix =
+          evType === 'mention'
+            ? '🔔 @Mención'
+            : evType === 'assigned'
+              ? '📋 Asignado'
+              : evType === 'message'
+                ? '📢 Board'
+                : evType === 'completed'
+                  ? '✅ Completado'
+                  : '💬 Basecamp'
+        const pushRes = await sendWebPushToUsers({
+          userIds: targetIds,
+          payload: {
+            title: truncateText(`${pushPrefix} · ${params.actorName}: ${params.title}`, 110),
+            body: truncateText(
+              params.snippet || `${params.actorName} pidió tu atención en "${params.title}". Toca para responder.`,
+              200
+            ),
+            url: relativeLink,
+            tag: `teg-bc-${params.recordingUuid}-${pushTagNonce}`,
+          },
+        })
+        result.pushSent += pushRes.sent
+      }
     }
 
     // 2. TWILIO TOLL-FREE SMS DISPATCH (only when enabled + sender configured)

@@ -897,11 +897,12 @@ export async function POST(request: Request) {
         parentType = 'todo'
         const { data: todo } = await supabase
           .from('bc_todos')
-          .select('id, title')
+          .select('id, title, created_by_person_id')
           .eq('bc_id', parentBcId)
           .maybeSingle()
         parentUuid = todo?.id || null
         if (todo?.title) parentTitle = todo.title
+        parentAuthorPersonId = todo?.created_by_person_id || null
       }
 
       if (parentUuid) {
@@ -984,8 +985,28 @@ export async function POST(request: Request) {
 
           if (!existingComment || newlyMentioned.length > 0) {
             const reqOrigin = new URL(request.url).origin
-            const involvedForComment =
-              !existingComment && parentType === 'message' && parentAuthorPersonId ? [parentAuthorPersonId] : []
+            const commentActorEmail =
+              fullComment.creator?.email_address || payload.creator?.email_address || undefined
+            const involvedForComment: string[] = []
+            if (!existingComment) {
+              if (parentAuthorPersonId) involvedForComment.push(parentAuthorPersonId)
+              if (parentType === 'todo') {
+                const [{ data: assRows }, { data: priorComs }] = await Promise.all([
+                  supabase.from('bc_todo_assignees').select('person_id').eq('todo_id', parentUuid),
+                  supabase
+                    .from('bc_comments')
+                    .select('author_person_id')
+                    .eq('parent_type', 'todo')
+                    .eq('parent_id', parentUuid),
+                ])
+                for (const r of assRows || []) {
+                  if (r.person_id) involvedForComment.push(r.person_id)
+                }
+                for (const pc of priorComs || []) {
+                  if (pc.author_person_id) involvedForComment.push(pc.author_person_id)
+                }
+              }
+            }
 
             await Promise.all([
               createBasecampInAppNotifications({
@@ -994,6 +1015,7 @@ export async function POST(request: Request) {
                 recordingUuid: parentUuid,
                 actorPersonId: authorUuid,
                 actorName: commentActorName,
+                actorEmail: commentActorEmail,
                 title: parentTitle,
                 rawHtml: !existingComment ? resolvedCommentContent : undefined,
                 mentionedPersonIds: newlyMentioned,
@@ -1006,6 +1028,7 @@ export async function POST(request: Request) {
                     todoDbId: parentUuid,
                     actorPersonId: authorUuid,
                     actorName: commentActorName,
+                    actorEmail: commentActorEmail,
                     commentHtml: resolvedCommentContent,
                     appOrigin: reqOrigin,
                   })
@@ -1015,6 +1038,7 @@ export async function POST(request: Request) {
                     messageDbId: parentUuid,
                     actorPersonId: authorUuid,
                     actorName: commentActorName,
+                    actorEmail: commentActorEmail,
                     commentHtml: resolvedCommentContent,
                     ...(existingComment
                       ? { mentionedPersonIdsOverride: newlyMentioned, onlyMentionedOnComment: true }

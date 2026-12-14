@@ -1776,17 +1776,19 @@ export async function fetchProjectWebhooks(projectId: number): Promise<BasecampW
 }
 
 /**
- * Asegura que exista un webhook activo apuntando a nuestro endpoint en el proyecto de Basecamp.
+ * Garantiza que un proyecto de Basecamp 3 tenga registrado y activo un webhook en tiempo real
+ * hacia `/api/basecamp/webhook`. Solo solicita tipos oficialmente elegibles por Basecamp 3
+ * (Basecamp rechaza `Campfire::Line` y `Boost` con HTTP 400 `must be eligible`), y si algún
+ * proyecto tiene herramientas apagadas en su `dock`, cae a `types: []` (todos los tipos elegibles).
  * Basecamp exige HTTPS en `payload_url`.
  */
-let boostWebhookTypeRejected = false
-
 export async function ensureProjectWebhook(projectId: number, payloadUrl: string): Promise<BasecampWebhook | null> {
   if (!payloadUrl.startsWith('https://')) {
     return null
   }
 
   try {
+    // Official Basecamp 3 eligible webhook recording types (Campfire::Line & Boost are rejected with 400)
     const desiredTypes = [
       'Todo',
       'Todolist',
@@ -1794,32 +1796,33 @@ export async function ensureProjectWebhook(projectId: number, payloadUrl: string
       'Message',
       'Document',
       'Upload',
-      'Campfire::Line',
       'Question::Answer',
       'Schedule::Entry',
-      'Boost',
     ]
-    const effectiveTypes = boostWebhookTypeRejected
-      ? desiredTypes.filter((t) => t !== 'Boost')
-      : desiredTypes
 
     const existing = await fetchProjectWebhooks(projectId)
     const match = existing.find((w) => w.payload_url === payloadUrl)
-    const hasAllEffectiveTypes = Boolean(
-      match && Array.isArray(match.types) && effectiveTypes.every((dt) => match.types.includes(dt))
+    const isAllTypesSubscribed = Boolean(match && Array.isArray(match.types) && match.types.length === 0)
+    const hasAllDesiredTypes = Boolean(
+      match &&
+        Array.isArray(match.types) &&
+        (isAllTypesSubscribed || desiredTypes.every((dt) => match.types.includes(dt)))
     )
-    if (match && match.active && hasAllEffectiveTypes) {
+    if (match && match.active && hasAllDesiredTypes) {
       return match
     }
 
     const upsertWebhook = async (typesList: string[]): Promise<BasecampWebhook> => {
       if (match) {
-        const mergedTypes = Array.from(new Set([...(Array.isArray(match.types) ? match.types : []), ...typesList]))
+        const nextTypes =
+          typesList.length === 0
+            ? []
+            : Array.from(new Set([...(Array.isArray(match.types) ? match.types : []), ...typesList]))
         return basecampFetch<BasecampWebhook>(`/buckets/${projectId}/webhooks/${match.id}.json`, {
           method: 'PUT',
           body: JSON.stringify({
             payload_url: payloadUrl,
-            types: mergedTypes,
+            types: nextTypes,
             active: true,
           }),
           noPaginate: true,
@@ -1836,15 +1839,11 @@ export async function ensureProjectWebhook(projectId: number, payloadUrl: string
     }
 
     try {
-      return await upsertWebhook(effectiveTypes)
+      return await upsertWebhook(desiredTypes)
     } catch (innerErr: any) {
-      if (String(innerErr?.message || '').includes('must be eligible') && effectiveTypes.includes('Boost')) {
-        boostWebhookTypeRejected = true
-        const coreTypes = desiredTypes.filter((t) => t !== 'Boost')
-        if (match && match.active && Array.isArray(match.types) && coreTypes.every((dt) => match.types.includes(dt))) {
-          return match
-        }
-        return await upsertWebhook(coreTypes)
+      if (String(innerErr?.message || '').includes('must be eligible')) {
+        // Fallback: empty `types` subscribes to ALL eligible recording types enabled on this project
+        return await upsertWebhook([])
       }
       throw innerErr
     }

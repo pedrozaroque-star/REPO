@@ -124,9 +124,16 @@ export function findPersonInListByFuzzyName<
 >(people: T[], targetName?: string | null, targetEmail?: string | null): T | null {
   if (!Array.isArray(people) || people.length === 0) return null
 
+  const sortRealFirst = (arr: T[]) =>
+    [...arr].sort((a, b) => {
+      const aReal = isRealBasecampId((a as any)?.bc_id) ? 0 : 1
+      const bReal = isRealBasecampId((b as any)?.bc_id) ? 0 : 1
+      return aReal - bReal
+    })
+
   const ordered = [
-    ...people.filter((p) => (p as any)?.is_active !== false),
-    ...people.filter((p) => (p as any)?.is_active === false),
+    ...sortRealFirst(people.filter((p) => (p as any)?.is_active !== false)),
+    ...sortRealFirst(people.filter((p) => (p as any)?.is_active === false)),
   ]
 
   const cleanEmail = canonicalizeBasecampEmail(targetEmail)
@@ -224,10 +231,17 @@ export async function resolveOrCreateTegPerson(
     console.warn('⚠️ [Basecamp Person Resolver] Failed to query bc_people:', error.message)
   }
 
+  const sortRealFirst = (arr: any[]) =>
+    [...arr].sort((a, b) => {
+      const aReal = isRealBasecampId(a?.bc_id) ? 0 : 1
+      const bReal = isRealBasecampId(b?.bc_id) ? 0 : 1
+      return aReal - bReal
+    })
+
   const people: any[] = allPeople || []
   const orderedPeople = [
-    ...people.filter((p) => p?.is_active !== false),
-    ...people.filter((p) => p?.is_active === false),
+    ...sortRealFirst(people.filter((p) => p?.is_active !== false)),
+    ...sortRealFirst(people.filter((p) => p?.is_active === false)),
   ]
 
   // Pass 1: Exact canonicalized email match
