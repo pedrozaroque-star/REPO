@@ -178,6 +178,14 @@
         {
             "path": "/api/cron/ubereats-holiday-watchdog",
             "schedule": "58 * * * *"
+        },
+        {
+            "path": "/api/cron/monitor-minipc-health",
+            "schedule": "8,18,27,35,48,57 0-9,18-23 * * *"
+        },
+        {
+            "path": "/api/cron/monitor-minipc-health",
+            "schedule": "8,35 10-17 * * *"
         }
     ]
 }
