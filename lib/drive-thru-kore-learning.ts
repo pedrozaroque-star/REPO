@@ -2640,31 +2640,38 @@ const REMOVE_MODIFIER_MAP: Array<[RegExp, string]> = [
   [/\b(?:cilantro)\b/i, 'No Cilantro'],
 ]
 
-function canonicalizeRemovalModifier(raw: string): string | null {
+function canonicalizeRemovalModifiers(raw: string): string[] {
   const cleaned = String(raw || '')
     .replace(/^\s*(?:no|sin|without)\s+/i, '')
     .trim()
-  if (!cleaned) return null
-  for (const [re, target] of REMOVE_MODIFIER_MAP) {
-    if (re.test(cleaned)) return target
+  if (!cleaned) return []
+  if (/\bverduras?\b/i.test(cleaned)) {
+    return ['No Onion', 'No Cilantro']
   }
-  return `No ${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}`
+  const matched: string[] = []
+  for (const [re, target] of REMOVE_MODIFIER_MAP) {
+    if (re.test(cleaned) && !matched.includes(target)) matched.push(target)
+  }
+  if (matched.length > 0) return matched
+  return [`No ${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}`]
 }
 
 /**
  * Normaliza un platillo estructurado emitido por Gemini en `shadow-ingest` para cuadrar al 100% con
  * Toast POS (`applyKoreTool('add_items')`) sin perder exclusiones ni fallar por reglas vigentes:
- * - Champurrado / Café de Olla: 16 oz directo (sin Medium/Small/Large); 96 oz solo si caja/box/olla/galón/96oz.
+ * - Champurrado / Café de Olla: 16 oz directo (sin Medium/Small/Large); 96 oz solo si caja/cajita/barrilito/box/olla/galón/galones/96oz.
  * - Cortesías: Frijol de la Olla / Vasito de Frijoles -> `Frijol de la Olla (Cortesía)`; Cebolla Asada -> `Cebolla Asada (Cortesía)`.
  * - Super Nachos: auto-agrega `Queso on the chips` si no especificaron queso aparte o sin queso.
- * - `remove_modifiers` se convierte a `"No <Ingrediente>"` dentro de `modifiers` (ya que `add_items` ignora `remove_modifiers`).
- * - `partido por la mitad` / `cut in half` -> `Partido en Dos` (jamás `Half`); `extra carne/asada` -> `Double Meat`.
- * - Quita paréntesis descriptivos en `item_name` (salvo `(Cortesía)` y `(96oz)`).
+ * - `remove_modifiers` y paréntesis descriptivos en `item_name` (ej. `(no beans)`, `(término medio, tortillas de harina)`) se promueven a `modifiers[]`.
+ * - `partido por la mitad` / `cut in half` -> `Partido en Dos` (jamás `Half`); `extra/doble carne/asada` -> `Double Meat`.
  */
 export function normalizeShadowStructuredItem(
   entry: ShadowStructuredItemInput
 ): NormalizedShadowOrderCandidate | null {
-  let itemName = String(entry?.item_name || '').replace(/\s+/g, ' ').trim()
+  let itemName = String(entry?.item_name || '')
+    .replace(/\b(s[uú]per)(?=(?:burritos?|quesadillas?|mulitas?|nachos?|tortas?|tacos?|sopes?|platos?)\b)/gi, '$1 ')
+    .replace(/\s+/g, ' ')
+    .trim()
   if (!itemName) return null
 
   const notesParts: string[] = []
@@ -2672,12 +2679,21 @@ export function normalizeShadowStructuredItem(
     notesParts.push(String(entry.notes).trim().slice(0, 180))
   }
 
-  // Quitar paréntesis espurios en item_name (ej. "Burrito Pollo (sin frijoles)"), conservando (Cortesía) / (96oz)
+  // Extraer contenido entre paréntesis en item_name hacia modifiers[] (ej. "Chicken Burrito (no beans)",
+  // "Huevos Rancheros (término medio, tortillas de harina)"), conservando (Cortesía) / (96oz) / (16oz).
+  const extractedParenModifiers: string[] = []
   itemName = itemName
-    .replace(/\(([^)]{1,60})\)/g, (full, inner) => {
-      if (/^(?:cortes[ií]a|96\s*oz|16\s*oz)$/i.test(String(inner || '').trim())) return full
+    .replace(/\(([^)]{1,90})\)/g, (full, inner) => {
+      if (/^(?:cortes[ií]a|courtesy|96\s*oz|16\s*oz|22\s*oz|32\s*oz|20\s*oz)$/i.test(String(inner || '').trim())) {
+        return full
+      }
       const trimmedInner = String(inner || '').trim()
-      if (trimmedInner) notesParts.push(trimmedInner)
+      if (trimmedInner) {
+        for (const piece of trimmedInner.split(/[,;/]+/)) {
+          const cleanPiece = piece.trim()
+          if (cleanPiece) extractedParenModifiers.push(cleanPiece)
+        }
+      }
       return ''
     })
     .replace(/\s+/g, ' ')
@@ -2706,12 +2722,14 @@ export function normalizeShadowStructuredItem(
     itemName = 'Lechuga aparte (Cortesía)'
   }
 
-  // Champurrado & Café de Olla: 16 oz directo (jamás "Medium"/"Small"/"Large")
+  // Champurrado & Café de Olla: 16 oz directo (jamás "Medium"/"Small"/"Large"); 96 oz si piden caja/cajita/barrilito/olla/galón/galones/térmico
   const isChampurrado = /\bchampurrad[oa]s?\b/i.test(normItem)
-  const isCafeDeOlla = /\bcafe\s+de\s+(?:la\s+)?olla\b/i.test(normItem)
-  const wants96Box = /\b(?:96\s*(?:oz|onzas?)|box|caja|olla\s+para\s+llevar|to[\s-]*go\s+box|galon|gallon|termico)\b/i.test(
-    normItem
-  )
+  const isCafeDeOlla = /\bcafes?\s+de\s+(?:la\s+)?olla\b|\bollas?\s+(?:de\s+)?cafes?\b/i.test(normItem)
+  const hasCommon96BoxCue =
+    /\b(?:96\s*(?:oz|onzas?)|96oz|box(?:es)?|cajas?|cajitas?|barrilitos?|barril(?:es)?|totes?|olla\s+para\s+llevar|ollas?\s+(?:de\s+)?(?:champurrad[oa]s?|cafes?)|to[\s-]*go\s+box(?:es)?|galon(?:es)?|gallons?|termic[oa]s?|6\s*vasos?|seis\s*vasos?)\b/i.test(
+      normItem
+    )
+  const wants96Box = hasCommon96BoxCue || (isChampurrado && /\bollas?\b/i.test(normItem))
   if (isChampurrado) {
     itemName = wants96Box ? 'Champurrado To-Go Box (96oz)' : 'Champurrado'
   } else if (isCafeDeOlla) {
@@ -2720,15 +2738,18 @@ export function normalizeShadowStructuredItem(
 
   // Detectar si el propio item_name traía "partido por la mitad" y sacarlo al modificador oficial
   let hasCutInHalf = false
-  if (/\b(?:partid[oa]\s+(?:a|por)\s+la\s+mitad|partid[oa]\s+en\s+dos|cut\s+in\s+half)\b/i.test(normItem)) {
+  if (/\b(?:(?:partid[oa]s?|cortad[oa]s?|cortar(?:lo|la)?|partir(?:lo|la)?)\s+(?:(?:a|por)\s+(?:la\s+)?mitad|en\s+(?:dos|2))|cut\s+in\s+(?:half|two|2))\b/i.test(normItem)) {
     hasCutInHalf = true
     itemName = itemName
-      .replace(/\b(?:partid[oa]\s+(?:a|por)\s+la\s+mitad|partid[oa]\s+en\s+dos|cut\s+in\s+half)\b/gi, '')
+      .replace(/\b(?:(?:partid[oa]s?|cortad[oa]s?|cortar(?:lo|la)?|partir(?:lo|la)?)\s+(?:(?:a|por)\s+(?:la\s+)?mitad|en\s+(?:dos|2))|cut\s+in\s+(?:half|two|2))\b/gi, '')
       .replace(/\s+/g, ' ')
       .trim()
   }
 
-  const rawMods = Array.isArray(entry?.modifiers) ? entry.modifiers : []
+  const rawMods = [
+    ...(Array.isArray(entry?.modifiers) ? entry.modifiers : []),
+    ...extractedParenModifiers,
+  ]
   const rawRemovals = Array.isArray(entry?.remove_modifiers) ? entry.remove_modifiers : []
   const modSet = new Set<string>()
   const modsOut: string[] = []
@@ -2752,20 +2773,23 @@ export function normalizeShadowStructuredItem(
     if ((isChampurrado || isCafeDeOlla) && /^(?:small|medium|large|chico|chica|mediano|mediana|grande|regular)$/i.test(mNorm)) {
       continue
     }
-    // "partido por la mitad" / "cut in half" -> Partido en Dos (jamás Half)
-    if (/\b(?:partid[oa]\s+(?:a|por)\s+la\s+mitad|partid[oa]\s+en\s+dos|cut\s+in\s+half)\b/i.test(mNorm)) {
+    // "partido por la mitad" / "cortarlo por la mitad" / "cut in half" -> Partido en Dos (jamás Half)
+    if (/\b(?:(?:partid[oa]s?|cortad[oa]s?|cortar(?:lo|la)?|partir(?:lo|la)?)\s+(?:(?:a|por)\s+(?:la\s+)?mitad|en\s+(?:dos|2))|cut\s+in\s+(?:half|two|2))\b/i.test(mNorm)) {
       pushMod('Partido en Dos')
       continue
     }
-    // "extra asada" / "extra carne" / "double protein" -> Double Meat
-    if (/^extra\s+(?:carne|meat|asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)$/i.test(mNorm)) {
+    // "extra asada" / "doble pastor" / "más carne" / "double protein" -> Double Meat
+    if (
+      /^(?:con\s+|with\s+)?(?:extra|doble|double|add|mas|more)\s+(?:de\s+)?(?:carne(?:\s+asada)?|meat|protein|asada|steak|beef|pastor|adobada|pollo|chicken|cabeza|lengua|tongue|buche|chorizo|carnitas|milanesa)$/i.test(
+        mNorm
+      )
+    ) {
       pushMod('Double Meat')
       continue
     }
     // "sin X" dentro de modifiers -> "No <X>"
     if (/^(?:sin|without)\s+/i.test(mNorm)) {
-      const rem = canonicalizeRemovalModifier(m)
-      if (rem) pushMod(rem)
+      for (const rem of canonicalizeRemovalModifiers(m)) pushMod(rem)
       continue
     }
     // Lechuga explícita aparte o arriba/adentro de cortesía ($0.00)
@@ -2810,10 +2834,9 @@ export function normalizeShadowStructuredItem(
     pushMod('Partido en Dos')
   }
 
-  // Convertir remove_modifiers -> "No <X>" en modifiers[] porque add_items ignora remove_modifiers
+  // Convertir remove_modifiers -> "No <X>" en modifiers[]
   for (const rawRem of rawRemovals) {
-    const rem = canonicalizeRemovalModifier(String(rawRem || ''))
-    if (rem) pushMod(rem)
+    for (const rem of canonicalizeRemovalModifiers(String(rawRem || ''))) pushMod(rem)
   }
 
   // Super Nachos: auto-aplicar Queso on the chips por defecto salvo que pidan Queso on the side o No Cheese

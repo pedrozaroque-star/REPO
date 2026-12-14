@@ -57,6 +57,11 @@
  *   ante acuses `"Okay, gracias"` sin despedida explícita) y `normalizePhoneCallbackReasonToSpanish`.
  * - Calibrado v10 (`2026-11-21`, auditoría integral de 60 llamadas): añade guardias puros `hasDisallowedForeignScript`,
  *   `isPhoneTicketNotFoundAdmission` (`SIN TICKET`) y `isShortEnglishExclamationOnly` (evita saltos ES->EN por `"no my god"`).
+ * - Calibrado v11 (`2026-12-14`): `hasUnresolvedCompoundOrderItems` soporta `addedItemsCount === 0` para guardias `clarify_*`,
+ *   separa `hot_drinks` vs `cold_drinks`, divide `con un/una/dos...`, cubre `iced tea`, `jarritos`, `chilaquiles`, `pan tostado`,
+ *   `libras`, `docena/orden de tortillas`, `charolas/trays`, `20 oz salsa` y solicitudes fuera de menú (`Pepsi`, `Dr Pepper`, `tripa`,
+ *   `birria`, `papas/fries`, `churros`, `takis`, etc.); `Taco Plate` satisface `taco_plate` + `tacos`; y `shouldBlockUnconfirmedCancelOrder`
+ *   bloquea colisiones acústicas como `"quita todo"` / `"quita eso"` en 1 paso salvo confirmación previa de Kore.
  */
 
 export type KoreSpeechChannelMode = 'phone' | 'drive_thru'
@@ -973,6 +978,12 @@ const COMPOUND_ITEM_HEAD_FAMILY_MAP: ReadonlyArray<readonly [RegExp, string]> = 
   [/\b__item_taco_plate__\b/, 'taco_plate'],
   [/\b__item_brc_burrito__\b/, 'burrito'],
   [/\b__item_breakfast_egg__\b/, 'breakfast_eggs'],
+  [/\b__item_chilaquiles__\b/, 'chilaquiles'],
+  [/\b__item_pan_tostado__\b/, 'pan_tostado'],
+  [/\b__item_meat_pound__\b/, 'meat_by_pound'],
+  [/\b__item_tortillas_pack__\b/, 'tortillas'],
+  [/\b__item_catering_tray__\b/, 'trays'],
+  [/\b__item_salsa_20oz__\b/, 'salsa_20oz'],
   [/\b__item_nachos__\b/, 'nachos'],
   [/\b__item_courtesy_beans__\b/, 'courtesy_beans'],
   [/\b__item_courtesy_onions__\b/, 'courtesy_onions'],
@@ -986,20 +997,36 @@ const COMPOUND_ITEM_HEAD_FAMILY_MAP: ReadonlyArray<readonly [RegExp, string]> = 
   [/\bnachos?\b/, 'nachos'],
   [/\b(?:platos?|plates?)\b/, 'plato'],
   [/\bhuevos?\b/, 'breakfast_eggs'],
-  [/\b(?:horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|champurrados?|cafes?|coffees?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?|waters?)\b/, 'drink'],
+  [/\bchilaquiles?\b/, 'chilaquiles'],
+  [/\b(?:champurrados?|cafes?|coffees?|cafecitos?)\b/, 'hot_drinks'],
+  [
+    /\b(?:horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|iced\s+teas?|ice\s+teas?|tes?\s+(?:helados?|frios?)|jarritos?|sidral(?:es)?|sangrias?|boings?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?|waters?)\b/,
+    'cold_drinks'
+  ],
   [/\b(?:flan(?:es)?|cheesecakes?|postres?|desserts?)\b/, 'dessert'],
-  [/\b(?:chips|totopos)\b/, 'side']
+  [/\b(?:chips|totopos)\b/, 'side'],
+  // Solicitudes comunes fuera de menú para que turnos compuestos ("Tres tacos de asada y una Pepsi", "Tres de pastor y uno de tripa")
+  // cuenten la 2.ª cláusula y supriman el Fast Clip (SILENT), dejando a Kore avisar amablemente qué sí manejamos:
+  [
+    /\b(?:pepsis?|dr\.?\s*peppers?|doctor\s+peppers?|mountain\s+dews?|mtn\s+dews?|squirts?|seven\s*ups?|7\s*ups?|root\s+beers?|sierra\s+mist|starry|atoles?)\b/,
+    'out_of_menu_drink'
+  ],
+  [/\b(?:tripas?|tripes?|tripitas?|birrias?|quesabirrias?|suaderos?)\b/, 'out_of_menu_meat'],
+  [
+    /\b(?:papas?(?:\s+fritas?)?|french\s+fries|fries|churros?|pastel(?:es)?|cakes?|helados?|nieves?|ice\s+creams?|takis?|tamal(?:es)?)\b/,
+    'out_of_menu_food'
+  ]
 ]
 
 /**
  * Retorna `true` cuando el turno del cliente pidió más artículos/familias distintas de comida o bebida
  * de los que se agregaron realmente en esa llamada a herramienta (ej. `"Quiero un taco de asada y dos burritos."`
- * con `addedItemsCount === 1`, porque los burritos aún requieren aclarar `Regular o Super`), evitando que un
- * fast-clip parcial (`ack_1_taco_asada`) silencie la pregunta de Kore sobre los artículos restantes.
+ * con `addedItemsCount === 1`, o `"Quiero un burrito de asada y una Sprite mediana"` con `addedItemsCount === 0`
+ * al fallar con `clarify_regular_or_super`), evitando que un fast-clip parcial o de aclaración silencie los demás ítems.
  */
 export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedItemsCount: number): boolean {
   const safeAdded = Number.isFinite(addedItemsCount) ? Math.max(0, Math.trunc(addedItemsCount)) : 0
-  if (safeAdded <= 0) return false
+  const baselineThreshold = Math.max(1, safeAdded)
   const raw = String(customerTurnText ?? '').trim()
   if (!raw) return false
 
@@ -1013,17 +1040,38 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
 
   if (!norm) return false
 
-  // Si es una corrección/reemplazo ("cambiar X por Y", "en vez de X"), no tratar el platillo viejo como item faltante
-  if (/\b(?:cambiar|cambia|cambialo|cambiame|en\s+vez\s+de|en\s+lugar\s+de|instead\s+of|change|swap|replace)\b/.test(norm)) {
-    return false
-  }
+  // Proteger "torta ... con pan tostado" (= Pan Dorado en la torta, no el desayuno Pan Tostado aparte)
+  norm = norm.replace(/\b(tortas?(?:\s+(?:de|with|con)\s+[a-z]+)?)\s+con\s+pan\s+tostado\b/g, '$1')
 
-  // Colapsar platillos compuestos de 1 solo SKU antes de contar cláusulas
+  // Colapsar platillos compuestos de 1 solo SKU antes de limpiar reemplazos o contar cláusulas
   norm = norm
     .replace(/\b(?:taco\s+plates?|platos?\s+de\s+(?:tres|3)\s+tacos?|combos?\s+de\s+(?:tres|3)\s+tacos?)\b/g, ' __item_taco_plate__ ')
     .replace(
+      /\b__item_taco_plate__\s+(?:con|de|with|of)\s+(?:(?:\d+|un|uno|una|dos|tres|one|two|three)\s+(?:tacos?\s+)?(?:de\s+|of\s+)?(?:asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas)(?:\s*(?:,|y|and)\s*)?)+/g,
+      ' __item_taco_plate__ '
+    )
+    .replace(
       /\b(?:(?:platos?|burritos?|tortas?)\s+(?:de\s+)?huevos?(?:\s+(?:rancheros?|a\s+la\s+mexicana|mexicana|con\s+(?:asada|chorizo|jamon|salchicha|queso)))?|breakfast\s+(?:burritos?|tortas?|plates?)(?:\s+(?:de\s+|with\s+)?(?:asada|chorizo|ham|jamon|sausage|salchicha|bacon|cheese|queso))?)\b/g,
       ' __item_breakfast_egg__ '
+    )
+    .replace(/\bchilaquiles?\b/g, ' __item_chilaquiles__ ')
+    .replace(/\b(?:pan(?:es)?\s+tostados?|toasted\s+breads?)(?:\s+con\s+frijol(?:es)?(?:\s+y\s+queso)?)?\b/g, ' __item_pan_tostado__ ')
+    .replace(/\b(?:1|una?|one)\s*(?:lbs?|libras?|pounds?)\s+(?:de\s+|of\s+)?guac(?:amole)?\b/g, ' __item_side_dish__ ')
+    .replace(
+      /\b(?:\d{1,2}|una?|dos|tres|cuatro|cinco|seis|ocho|diez|doce|one|two|three|four|six|twelve)\s*(?:lbs?|libras?|pounds?)(?:\s+(?:de\s+|of\s+)?(?:carne|meat|asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas))?\b/g,
+      ' __item_meat_pound__ '
+    )
+    .replace(
+      /\b(?:docenas?|dozens?|dz|orden(?:es)?|orders?|paquetes?|packs?)\s+(?:de\s+|of\s+)?tortillas?(?:\s+(?:de\s+)?(?:maiz|harina|corn|flour))?\b/g,
+      ' __item_tortillas_pack__ '
+    )
+    .replace(
+      /\b(?:(?:media|half|full|completa|1\s*\/\s*2)\s+)?(?:charolas?|trays?|party\s+trays?|fiesta\s+platters?)(?:\s+(?:de\s+|of\s+)?(?:arroz|rice|frijol(?:es)?|beans?))?\b/g,
+      ' __item_catering_tray__ '
+    )
+    .replace(
+      /\b(?:20\s*(?:oz|onzas?)\s+(?:de\s+|of\s+)?salsas?(?:\s+(?:verde|roja|green|red))?|salsas?\s+(?:(?:verde|roja|green|red)\s+)?(?:de\s+)?20\s*(?:oz|onzas?))\b/g,
+      ' __item_salsa_20oz__ '
     )
     .replace(/\b(?:super\s+)?burritos?\s+(?:de\s+)?(?:frijol(?:es)?|arroz|queso)(?:[\s,y/]+(?:frijol(?:es)?|arroz|queso))*\b/g, ' __item_brc_burrito__ ')
     .replace(/\b(?:beans?|rice|cheese)(?:[\s,/]+(?:and\s+)?(?:beans?|rice|cheese))+\s+burritos?\b/g, ' __item_brc_burrito__ ')
@@ -1037,18 +1085,42 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
     )
     .replace(/\b(?:sin|without|no)\s+[a-z]+(?:\s+(?:y|ni|and|or)\s+[a-z]+)?\b/g, ' ')
 
+  // Retirar únicamente el platillo origen X en reemplazos ("cambiar X por Y", "en vez de X") sin abortar turnos con 2+ cláusulas ("cambia X por Y y dame una horchata")
+  norm = norm
+    .replace(
+      /\b(?:cambiar|cambia|cambial[oa]s?|cambiame|reemplaza(?:r)?|change|swap|switch|replace)\s+[^,;]+?\s+(?:por|a|to|for|with)\b/g,
+      ' '
+    )
+    .replace(
+      /\b(?:en\s+vez\s+de(?:l)?|en\s+lugar\s+de(?:l)?|instead\s+of)\s+(?:el\s+|la\s+|los\s+|las\s+|mi\s+|mis\s+|un\s+|una\s+|unos\s+|unas\s+|the\s+|my\s+|our\s+|a\s+|an\s+)?(?:__item_[a-z0-9_]+__|[a-z0-9]+(?:\s+(?:regular|super|grande|mediana|medium|large))?(?:\s+(?:de|of)\s+[a-z0-9]+)?)\b/g,
+      ' '
+    )
+
   const clauses = norm
-    .split(/\s+(?:y|e|tambien|ademas|mas|and|plus|also)\s+|[,;]+/)
+    .split(
+      /\s+(?:y|e|tambien|ademas|mas|and|plus|also)\s+|[,;]+|\s+con\s+(?=(?:un|uno|una|unos|unas|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|\d{1,2})\b(?:\s+(?!poquit[oa]|poco|pizca|chorrito)))|\s+with\s+(?=(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b(?:\s+(?!little|bit)))/
+    )
     .map((c) => c.trim())
     .filter(Boolean)
 
   let specificItemClauses = 0
   let genericUmbrellaDrinkClauses = 0
   const distinctFamilies = new Set<string>()
-  const followUpMeatClauseRe =
-    /^\s*(?:un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2}|otro|otra|otros|otras)\s+(?:de\s+)?(?:asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|milanesa|cuban[oa]|vegetarian[oa]|veggie|queso|frijol)\b/
+  const optionalOrderVerbPrefix =
+    '(?:(?:por\\s+favor\\s+)?(?:me\\s+(?:das?|da|pones?|pone|agregas?|traes?|sirves?|puedes?\\s+dar)|dame|deme|ponme|ponle|agrega(?:me|le)?|quiero|quisiera|llevo|voy\\s+a\\s+(?:querer|llevar|pedir)|(?:i|we)\\s+(?:ll|will)\\s+(?:take|have|get)|let\\s+me\\s+(?:get|have)|can\\s+(?:i|we)\\s+(?:get|have)|give\\s+me)\\s+)?'
+  const followUpMeatClauseRe = new RegExp(
+    '^\\s*' +
+      optionalOrderVerbPrefix +
+      '(?:un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|\\d{1,2}|otro|otra|otros|otras)\\s+(?:de\\s+)?(?:asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|milanesa|cuban[oa]|vegetarian[oa]|veggie|queso|frijol)\\b'
+  )
+  const initialExplicitDeMeatClauseRe = new RegExp(
+    '^\\s*' +
+      optionalOrderVerbPrefix +
+      '(?:un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|\\d{1,2})\\s+(?:de|of)\\s+(?:asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas|milanesa|cuban[oa]|vegetarian[oa]|veggie)\\b'
+  )
 
-  for (const clause of clauses) {
+  for (let idx = 0; idx < clauses.length; idx++) {
+    const clause = clauses[idx]
     let matchedSpecificInClause = false
     for (const [re, fam] of COMPOUND_ITEM_HEAD_FAMILY_MAP) {
       if (re.test(clause)) {
@@ -1056,8 +1128,13 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
         distinctFamilies.add(fam)
       }
     }
-    if (!matchedSpecificInClause && specificItemClauses > 0 && followUpMeatClauseRe.test(clause)) {
-      matchedSpecificInClause = true
+    if (!matchedSpecificInClause) {
+      if (specificItemClauses > 0 && followUpMeatClauseRe.test(clause)) {
+        matchedSpecificInClause = true
+      } else if (clauses.length >= 2 && initialExplicitDeMeatClauseRe.test(clause)) {
+        matchedSpecificInClause = true
+        distinctFamilies.add('meat_qty_clause')
+      }
     }
     if (matchedSpecificInClause) {
       specificItemClauses++
@@ -1071,7 +1148,7 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
       ? Math.max(specificItemClauses, distinctFamilies.size)
       : genericUmbrellaDrinkClauses
 
-  return totalMentionedItems > safeAdded
+  return totalMentionedItems > baselineThreshold
 }
 
 const CUSTOMER_HOLD_REQUEST_RE =
@@ -1263,11 +1340,13 @@ const KORE_SUBTOPIC_CANCEL_VETO_RE =
 const KORE_IN_CAR_NON_CANCEL_VETO_RE =
   /\b(?:no\s+quiero\s+nada\s+(?:mas|extra|adicional|adentro|aparte|de\s+(?:cebolla|cilantro|salsa|chile|frijol|frijoles|arroz|crema|queso|guacamole|lechuga|tomate|mayo|mayonesa|verdura|hielo|picante|tomar|beber|bebida|postre)|para\s+(?:tomar|beber|comer))|(?:el|ella|tu|mi\s+hijo|mi\s+hija|el\s+nino|la\s+nina|dice\s+que)\s+no\s+quiere\s+nada|(?:he|she)\s+(?:doesn\s*t|does\s+not)\s+want\s+anything|miento\s+miento|me\s+equivoque)\b/i
 
+// NOTA FORENSE (a64ae7b0): JAMÁS incluir "quita todo" / "quítame todo" / "quita eso" / "borra eso" / "borra todo"
+// como cancelación total en 1 paso (colisión acústica real con "la cajita esa que viene" o exclusión de condimentos).
 const KORE_EXPLICIT_WHOLE_ORDER_CANCEL_ES_RE =
-  /\b(?:(?:cancel(?:a|ar|ame|eme|en|e|alo|ala)|borra(?:me)?|quita(?:me)?)\s+(?:por\s+favor\s+)?(?:toda\s+|todo\s+)?(?:mi\s+|la\s+|el\s+|nuestra\s+|nuestro\s+)?(?:(?:orden|pedido)(?!\s+de\s+(?:tacos?|burritos?|arroz|frijol(?:es)?|flan|chips|guacamole|ceboll|salsa|quesadillas?|mulitas?|tortas?|sopes?|nachos?|carne|tortillas?)\b)|compra|cuenta|ticket|todo)|(?:toda\s+|mi\s+|la\s+)(?:orden|compra|cuenta)\s+cancelad[oa]|(?:^|(?:si|mejor)\s+)cancelal[ao]\b(?!\s+(?:la|el|los|las|un|una|esa|ese)\s+(?:soda|coca|horchata|jamaica|taco|burrito|torta|sope|quesadilla|mulita))|ya\s+no\s+(?:quiero|voy\s+a\s+(?:querer|llevar|pedir|ordenar)|llevo)\s+(?:nada(?!\s+(?:mas|extra|adicional|adentro|aparte|de\s+\w+|para\s+\w+)\b)|la\s+orden|mi\s+orden|el\s+pedido|todo)|ya\s+no\s+voy\s+a\s+ordenar\b|no\s+voy\s+a\s+(?:llevar|querer|pedir|ordenar)\s+(?:nada(?!\s+(?:mas|extra|adicional|de\s+\w+|para\s+\w+)\b)|la\s+orden|mi\s+orden|el\s+pedido)|no\s+quiero\s+(?:la\s+orden|mi\s+orden|el\s+pedido|nada(?:\s+de\s+nada)?(?!\s+(?:mas|extra|adicional|adentro|aparte|de\s+(?!nada\b)\w+|para\s+\w+)\b))|me\s+voy\s+sin\s+nada)\b/i
+  /\b(?:cancel(?:a|ar|ame|eme|en|e|alo|ala)\s+(?:por\s+favor\s+)?(?:toda\s+|todo\s+)?(?:mi\s+|la\s+|el\s+|nuestra\s+|nuestro\s+)?(?:(?:orden|pedido)(?!\s+de\s+(?:tacos?|burritos?|arroz|frijol(?:es)?|flan|chips|guacamole|ceboll|salsa|quesadillas?|mulitas?|tortas?|sopes?|nachos?|carne|tortillas?)\b)|compra|cuenta|ticket|todo)|borra(?:me)?\s+(?:por\s+favor\s+)?toda\s+(?:mi\s+|la\s+|nuestra\s+)?(?:orden|compra|cuenta)\b|(?:toda\s+|mi\s+|la\s+)(?:orden|compra|cuenta)\s+cancelad[oa]|(?:^|(?:si|mejor)\s+)cancelal[ao]\b(?!\s+(?:la|el|los|las|un|una|esa|ese)\s+(?:soda|coca|horchata|jamaica|taco|burrito|torta|sope|quesadilla|mulita))|ya\s+no\s+(?:quiero|voy\s+a\s+(?:querer|llevar|pedir|ordenar)|llevo)\s+(?:nada(?!\s+(?:mas|extra|adicional|adentro|aparte|de\s+\w+|para\s+\w+)\b)|la\s+orden|mi\s+orden|el\s+pedido|todo)|ya\s+no\s+voy\s+a\s+ordenar\b|no\s+voy\s+a\s+(?:llevar|querer|pedir|ordenar)\s+(?:nada(?!\s+(?:mas|extra|adicional|de\s+\w+|para\s+\w+)\b)|la\s+orden|mi\s+orden|el\s+pedido)|no\s+quiero\s+(?:la\s+orden|mi\s+orden|el\s+pedido|nada(?:\s+de\s+nada)?(?!\s+(?:mas|extra|adicional|adentro|aparte|de\s+(?!nada\b)\w+|para\s+\w+)\b))|me\s+voy\s+sin\s+nada)\b/i
 
 const KORE_EXPLICIT_WHOLE_ORDER_CANCEL_EN_RE =
-  /\b(?:(?:cancel|forget|delete|scratch)\s+(?:please\s+)?(?:my\s+|the\s+|our\s+)?(?:whole\s+|entire\s+|full\s+)?(?:order(?!\s+of\s+(?:tacos?|burritos?|rice|beans?|flan|chips|guacamole|onions?|salsa|meat|tortillas?)\b)|everything|it\s+all|the\s+whole\s+thing|all\s+of\s+it)|(?:yes|yeah|yep)\s+cancel\s+it\b|(?:i|we)\s+(?:don\s*t|do\s+not)\s+want\s+(?:anything(?:\s+at\s+all|\s+anymore)?(?!\s+(?:else|more|extra|spicy|to\s+(?:drink|eat)|on\s+(?:it|top|the\s+side)|for\s+(?:drink|dessert))\b)|(?:my|the|our)\s+(?:whole\s+|entire\s+)?order(?:\s+anymore)?)|(?:i|we)\s+(?:won\s*t|will\s+not|am\s+not\s+going\s+to|are\s+not\s+going\s+to)\s+(?:take|get|order)\s+anything(?!\s+(?:else|more|to\s+(?:drink|eat))\b))\b/i
+  /\b(?:cancel\s+(?:please\s+)?(?:my\s+|the\s+|our\s+)?(?:whole\s+|entire\s+|full\s+)?(?:order(?!\s+of\s+(?:tacos?|burritos?|rice|beans?|flan|chips|guacamole|onions?|salsa|meat|tortillas?)\b)|everything|it\s+all|the\s+whole\s+thing|all\s+of\s+it)|(?:delete|scratch)\s+(?:please\s+)?(?:my\s+|the\s+|our\s+)?(?:whole\s+|entire\s+|full\s+)order\b|(?:yes|yeah|yep)\s+cancel\s+it\b|(?:i|we)\s+(?:don\s*t|do\s+not)\s+want\s+(?:anything(?:\s+at\s+all|\s+anymore)?(?!\s+(?:else|more|extra|spicy|to\s+(?:drink|eat)|on\s+(?:it|top|the\s+side)|for\s+(?:drink|dessert))\b)|(?:my|the|our)\s+(?:whole\s+|entire\s+)?order(?:\s+anymore)?)|(?:i|we)\s+(?:won\s*t|will\s+not|am\s+not\s+going\s+to|are\s+not\s+going\s+to)\s+(?:take|get|order)\s+anything(?!\s+(?:else|more|to\s+(?:drink|eat))\b))\b/i
 
 const KORE_EXPLICIT_WHOLE_ORDER_CANCEL_LATIN_MULTI_RE =
   /\b(?:cancela(?:r)?\s+(?:o\s+)?meu\s+pedido|cancela(?:r)?\s+o\s+pedido\s+todo|nao\s+quero\s+mais\s+nada|annule(?:r|z)?\s+(?:ma|la|toute\s+la|notre)\s+commande|je\s+ne\s+veux\s+plus\s+rien|ikansela\s+ang\s+(?:buong\s+)?order|kanselahin\s+ang\s+order|huy\s+(?:toan\s+bo\s+)?don\s+hang|(?:meine\s+)?bestellung\s+(?:stornieren|abbrechen)|annulla(?:re)?\s+(?:il\s+mio\s+|tutto\s+l\s*|l\s*)ordine)\b/i
@@ -1309,14 +1388,39 @@ export function isExplicitWholeOrderCancelIntent(rawText: string): boolean {
   )
 }
 
+const KORE_ASKED_WHOLE_ORDER_CANCEL_CONFIRM_RE =
+  /\b(?:cancelar\s+(?:toda\s+|todo\s+)?(?:la|su|tu|el)\s+(?:orden|pedido)|desea\s+cancelar|quiere\s+cancelar|segur[oa]\s+(?:de\s+|que\s+(?:desea|quiere)\s+)?cancelar|(?:want|like)\s+(?:me\s+)?to\s+cancel\s+(?:your|the)\s+(?:whole\s+|entire\s+)?order|sure\s+you\s+want\s+to\s+cancel)\b/i
+
+const KORE_AFFIRMATIVE_WHOLE_CANCEL_REPLY_RE =
+  /^(?:s[ií]|si|yes|yeah|yep|yup|claro|aja|aj[aá]|simon|sim[oó]n|por\s+favor|please|correcto|exacto|asi\s+es|as[ií]\s+es|quita\s+todo|quitame\s+todo|borra\s+todo|cancelal[ao]|canc[eé]lal[ao]|cancel\s+it)(?:[\s,]+(?:por\s+favor|please|quita\s+todo|borra\s+todo|cancelal[ao]|canc[eé]lal[ao]|cancel\s+it|gracias|thanks))*[\s.,!?]*$/i
+
+const KORE_PURE_EBT_QUESTION_ONLY_RE =
+  /\b(?:aceptan|agarran|toman|reciben|manejan|puedo\s+pagar\s+con|se\s+puede\s+pagar\s+con|do\s+you\s+(?:guys\s+)?(?:take|accept)|can\s+i\s+(?:pay\s+with|use))\s+(?:la\s+)?(?:tarjeta\s+(?:de\s+)?)?(?:ebt|calfresh|cal\s*fresh|food\s*stamps?|estampillas?(?:\s+de\s+comida)?)\b/i
+
 /**
  * Determina si una invocación de `cancel_order` sobre una orden activa debe bloquearse por falta de confirmación
- * explícita del cliente: permite EBT en `cancelReason` o intención explícita en `customerTurnText`; bloquea todo lo demás.
+ * explícita del cliente:
+ * - Bloquea colisiones acústicas como `"quita todo"` / `"quita eso"` en 1 paso (salvo que `lastKoreText` ya haya preguntado
+ *   si desea cancelar toda la orden y el cliente confirme afirmativamente).
+ * - Bloquea preguntas puras `"¿Aceptan EBT?"` antes de que el cliente decida pasar al comedor o cancelar.
+ * - Permite retiro explícito por EBT al comedor o intención inequívoca de cancelación total.
  */
 export function shouldBlockUnconfirmedCancelOrder(
   customerTurnText: string,
-  cancelReason?: string | null
+  cancelReason?: string | null,
+  lastKoreText?: string | null
 ): boolean {
+  const rawTurn = String(customerTurnText ?? '').trim()
+  const turnNorm = stripDiacriticsLower(rawTurn)
+    .replace(/['’`]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (turnNorm && KORE_KEEP_ORDER_VETO_RE.test(turnNorm)) {
+    return true
+  }
+
   const reasonNorm = stripDiacriticsLower(String(cancelReason ?? ''))
     .replace(/['’`]+/g, '')
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
@@ -1324,9 +1428,33 @@ export function shouldBlockUnconfirmedCancelOrder(
     .trim()
 
   if (reasonNorm && KORE_EBT_CANCEL_REASON_RE.test(reasonNorm)) {
+    const isPureEbtQuestion =
+      Boolean(turnNorm) &&
+      KORE_PURE_EBT_QUESTION_ONLY_RE.test(turnNorm) &&
+      !KORE_EBT_GOING_INSIDE_OR_CANCEL_RE.test(turnNorm) &&
+      !/\b(?:solo\s+(?:traigo|tengo)|nomas\s+(?:traigo|tengo)|no\s+(?:traigo|tengo)\s+(?:efectivo|cash|otra|tarjeta)|only\s+have\s+ebt)\b/i.test(
+        turnNorm
+      )
+    if (!isPureEbtQuestion) {
+      return false
+    }
+    return true
+  }
+
+  const korePrev = stripDiacriticsLower(String(lastKoreText ?? ''))
+    .replace(/['’`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (
+    korePrev &&
+    KORE_ASKED_WHOLE_ORDER_CANCEL_CONFIRM_RE.test(korePrev) &&
+    rawTurn &&
+    KORE_AFFIRMATIVE_WHOLE_CANCEL_REPLY_RE.test(turnNorm)
+  ) {
     return false
   }
-  return !isExplicitWholeOrderCancelIntent(customerTurnText)
+
+  return !isExplicitWholeOrderCancelIntent(rawTurn)
 }
 
 const KORE_SELF_ECHO_SIGNATURE_RE =
@@ -1534,8 +1662,16 @@ export type KoreSessionOrderCategory =
   | 'sopes'
   | 'nachos'
   | 'platos'
+  | 'chilaquiles'
+  | 'pan_tostado'
+  | 'meat_by_pound'
+  | 'tortillas'
+  | 'trays'
+  | 'salsa_20oz'
   | 'coffee'
   | 'champurrado'
+  | 'hot_drinks'
+  | 'cold_drinks'
   | 'drinks'
   | 'desserts'
 
@@ -1543,7 +1679,7 @@ const PURE_MENU_AVAILABILITY_QUESTION_RE =
   /\b(?:que\s+(?:bebidas?|postres?|carnes?|tienes?|tienen|hay|mas\s+tienes?|mas\s+tienen|lleva|trae|precio|cuesta)|(?:bebidas?|postres?|aguas?)\s+(?:calientes?\s+|frias?\s+)?(?:no\s+)?(?:tienes?|tienen|hay|venden|sirven?)|(?:el\s+|un\s+)?(?:cafe|champurrado)\s+(?:lo\s+)?sirve(?:n)?\s+en\s+vaso|cuanto\s+(?:cuesta|cuestan|vale|valen|sale|salen|es)|cual\s+es\s+la\s+diferencia|que\s+precio\s+tiene|do\s+you\s+have\s+(?:any\s+)?(?:drinks?|desserts?|hot\s+drinks?)|what\s+(?:drinks?|desserts?|meats?)\s+do\s+you|how\s+much\s+(?:is|are))\b/i
 
 const AFFIRMATIVE_ORDER_VERB_RE =
-  /\b(?:quiero|quisiera|querria|dame|deme|me\s+(?:das?|da|pones?|pone|agregas?|traes?|sirves?)|ponme|agregame|agrega|llevo|voy\s+a\s+(?:querer|llevar|pedir)|i\s+(?:want|would\s+like)|i\s*d\s+like|can\s+i\s+(?:get|have)|give\s+me|let\s+me\s+get|gostaria|je\s+voudrais|vorrei|ich\s+mochte|gusto\s+ko|cho\s+toi)\b|(?:주세요|할게요|ください|お願いします|我要|我想|给我)/iu
+  /\b(?:quiero|quisiera|querria|dame|deme|me\s+(?:das?|da|pones?|pone|agregas?|traes?|sirves?)|ponme|ponle|agregame|agrega|llevo|voy\s+a\s+(?:querer|llevar|pedir)|i\s+(?:want|would\s+like|will\s+(?:take|have|get))|i\s*['’`]?\s*ll\s+(?:take|have|get)|i\s*d\s+like|we\s+(?:will\s+(?:take|have|get))|we\s*['’`]?\s*ll\s+(?:take|have|get)|can\s+(?:i|we)\s+(?:get|have)|give\s+me|let\s+me\s+(?:get|have)|gostaria|je\s+voudrais|vorrei|ich\s+mochte|gusto\s+ko|cho\s+toi)\b|(?:주세요|할게요|ください|お願いします|我要|我想|给我)/iu
 
 const SESSION_CATEGORY_MATCHERS: ReadonlyArray<readonly [RegExp, KoreSessionOrderCategory]> = [
   [/\b__cat_taco_plate__\b/, 'taco_plate'],
@@ -1555,11 +1691,17 @@ const SESSION_CATEGORY_MATCHERS: ReadonlyArray<readonly [RegExp, KoreSessionOrde
   [/(?:\bsopes?\b|소페)/iu, 'sopes'],
   [/(?:\bnachos?\b|나초)/iu, 'nachos'],
   [/\b(?:platos?|plates?)\b/i, 'platos'],
+  [/\bchilaquiles?\b/i, 'chilaquiles'],
+  [/\b__cat_pan_tostado__\b/i, 'pan_tostado'],
+  [/\b__cat_meat_pound__\b/i, 'meat_by_pound'],
+  [/\b__cat_tortillas__\b/i, 'tortillas'],
+  [/\b__cat_trays__\b/i, 'trays'],
+  [/\b__cat_salsa_20oz__\b/i, 'salsa_20oz'],
   [/\b(?:cafes?|coffees?|cafecitos?)\b/i, 'coffee'],
   [/\bchampurrados?\b/i, 'champurrado'],
   [
-    /\b(?:horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?\s+(?:frescas?|embotelladas?|naturales?|de\s+\w+)|bottled\s+waters?)\b/i,
-    'drinks'
+    /\b(?:horchatas?|jamaicas?|tamarindos?|pinas?|limonadas?|lemonades?|iced\s+teas?|ice\s+teas?|tes?\s+(?:helados?|frios?)|jarritos?|sidral(?:es)?|sangrias?|boings?|cocas?|cokes?|sprites?|fantas?|sodas?|refrescos?|aguas?\s+(?:frescas?|embotelladas?|naturales?|de\s+\w+)|bottled\s+waters?)\b/i,
+    'cold_drinks'
   ],
   [/\b(?:flan(?:es)?|cheesecakes?)\b/i, 'desserts']
 ]
@@ -1596,14 +1738,32 @@ export function extractMentionedOrderCategories(rawText: string): string[] {
     }
   }
 
-  // Proteger Taco Plate antes de limpiar/buscar "tacos" o "plato"
+  // Proteger Taco Plate y categorías nuevas antes de limpiar/buscar "tacos", "plato" o "pan tostado" en torta
   norm = norm
+    .replace(/\b(tortas?(?:\s+(?:de|with|con)\s+[a-z]+)?)\s+con\s+pan\s+tostado\b/gi, '$1')
     .replace(
       /\b(?:taco\s+plates?|platos?\s+de\s+(?:tres|3)\s+tacos?|combos?\s+de\s+(?:tres|3)\s+tacos?)\b/gi,
       ' __cat_taco_plate__ '
     )
     .replace(/(?:タコス?プレート)/gu, ' __cat_taco_plate__ ')
     .replace(/\b(?:fiesta\s+platters?|party\s+trays?)\b/gi, ' ')
+    .replace(/\b(?:pan(?:es)?\s+tostados?|toasted\s+breads?)\b/gi, ' __cat_pan_tostado__ ')
+    .replace(
+      /\b(?:\d{1,2}|una?|dos|tres|cuatro|cinco|seis|ocho|diez|doce|one|two|three|four|six|twelve)\s*(?:lbs?|libras?|pounds?)(?!\s+(?:de\s+|of\s+)?guac)(?:\s+(?:de\s+|of\s+)?(?:carne|meat|asada|pastor|pollo|chicken|steak|cabeza|lengua|buche|chorizo|carnitas))?\b/gi,
+      ' __cat_meat_pound__ '
+    )
+    .replace(
+      /\b(?:docenas?|dozens?|dz|orden(?:es)?|orders?|paquetes?|packs?)\s+(?:de\s+|of\s+)?tortillas?(?:\s+(?:de\s+)?(?:maiz|harina|corn|flour))?\b/gi,
+      ' __cat_tortillas__ '
+    )
+    .replace(
+      /\b(?:(?:media|half|full|completa|1\s*\/\s*2)\s+)?(?:charolas?|trays?)(?:\s+(?:de\s+|of\s+)?(?:arroz|rice|frijol(?:es)?|beans?))?\b/gi,
+      ' __cat_trays__ '
+    )
+    .replace(
+      /\b(?:20\s*(?:oz\.?|onzas?)\s+(?:de\s+|of\s+)?salsas?(?:\s+(?:verde|roja|green|red))?|salsas?\s+(?:(?:verde|roja|green|red)\s+)?(?:de\s+)?20\s*(?:oz\.?|onzas?))\b/gi,
+      ' __cat_salsa_20oz__ '
+    )
     // Retirar el origen X en "cambiar X por Y" / "change/swap/switch X to/for Y" / "en vez de X" / "instead of X"
     .replace(
       /\b(?:cambiar|cambia|cambialo|cambiame|change|swap|switch)\s+(?:el\s+|la\s+|los\s+|las\s+|mi\s+|mis\s+|the\s+|my\s+|our\s+|a\s+|an\s+)?(?:(?:asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|regular|super)\s+)?(?:__cat_taco_plate__|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|nachos?|platos?|plates?|cafes?|coffees?|champurrados?)(?:\s+(?:de|of)\s+\w+)?\s+(?:por|to|for)\b/gi,
@@ -1640,6 +1800,7 @@ function classifyOrderLineToSessionCategories(line: { name: string; category: st
   const out: KoreSessionOrderCategory[] = []
   if (n === 'taco plate' || /^taco\s+plates?$/.test(c)) {
     out.push('taco_plate')
+    out.push('tacos')
     return out
   }
   if (c === 'tacos' || /^tacos?\b/.test(n)) out.push('tacos')
@@ -1650,18 +1811,34 @@ function classifyOrderLineToSessionCategories(line: { name: string; category: st
   if (c === 'sopes' || /\bsopes?\b/.test(n)) out.push('sopes')
   if (c === 'nachos' || /\bnachos?\b/.test(n)) out.push('nachos')
   if (c === 'platos' || c === 'plates' || /^plato\s+/.test(n)) out.push('platos')
-  if (/\b(?:coffee|cafe)\b/.test(n)) {
+  if (/\bchilaquiles?\b/.test(n)) out.push('chilaquiles')
+  if (/\bpan\s+tostado\b/.test(n)) out.push('pan_tostado')
+  if (/\b\d+\s*lb\s+meat\b|\blibras?\s+de\s+carne\b/.test(n)) out.push('meat_by_pound')
+  if (/\b(?:dz\.?\s+tortillas?|tortilla\s+de\s+maiz|orden\s+harina|tortillas?\s+(?:maiz|harina))\b/.test(n)) {
+    out.push('tortillas')
+  }
+  if (/\b(?:half|full)\s+tray\b|\bcharola\b/.test(n)) out.push('trays')
+  if (/\b20\s*oz\.?\s*salsa\b/.test(n)) out.push('salsa_20oz')
+  const isHotCoffee = /\b(?:coffee|cafe)\b/.test(n)
+  const isHotChampurrado = /\bchampurrado\b/.test(n)
+  if (isHotCoffee) {
     out.push('coffee')
-    out.push('drinks')
+    out.push('hot_drinks')
   }
-  if (/\bchampurrado\b/.test(n)) {
+  if (isHotChampurrado) {
     out.push('champurrado')
-    out.push('drinks')
+    out.push('hot_drinks')
   }
+  // JAMÁS marcar 'cold_drinks' ni 'drinks' con Champurrado o Café (evita que un Champurrado oculte una Horchata pendiente)
   if (
-    /\b(?:drinks?|aguas?\s+frescas?|fountain\s+drinks?|misc\.\s*drinks?)\b/.test(c) ||
-    /\b(?:horchata|jamaica|pina|tamarindo|lemonade|coke|sprite|fanta|water|tea)\b/.test(n)
+    !isHotCoffee &&
+    !isHotChampurrado &&
+    (/\b(?:drinks?|aguas?\s+frescas?|fountain\s+drinks?|misc\.\s*drinks?)\b/.test(c) ||
+      /\b(?:horchata|jamaica|pina|tamarindo|lemonade|limonada|coke|coca|sprite|fanta|jarritos?|sidral|sangria|boing|water|agua|iced\s+tea|tea)\b/.test(
+        n
+      ))
   ) {
+    if (!out.includes('cold_drinks')) out.push('cold_drinks')
     if (!out.includes('drinks')) out.push('drinks')
   }
   if (c === 'desserts' || /\b(?:flan|cheesecake)\b/.test(n)) out.push('desserts')
@@ -1681,9 +1858,16 @@ const EXPLICIT_CATEGORY_REMOVAL_PATTERNS: ReadonlyArray<readonly [RegExp, KoreSe
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}sopes?\\b`, 'i'), 'sopes'],
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}nachos?\\b`, 'i'), 'nachos'],
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:platos?|plates?)\\b`, 'i'), 'platos'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}chilaquiles?\\b`, 'i'), 'chilaquiles'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}pan(?:es)?\\s+tostados?\\b`, 'i'), 'pan_tostado'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:\\d+\\s*)?(?:libras?|lbs?|pounds?)\\b`, 'i'), 'meat_by_pound'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:docenas?\\s+de\\s+|orden(?:es)?\\s+de\\s+)?tortillas?\\b`, 'i'), 'tortillas'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:media\\s+|half\\s+|full\\s+)?(?:charolas?|trays?)\\b`, 'i'), 'trays'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:20\\s*oz\\.?\\s+)?salsas?\\b`, 'i'), 'salsa_20oz'],
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:cafes?|coffees?)\\b`, 'i'), 'coffee'],
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}champurrados?\\b`, 'i'), 'champurrado'],
-  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:drinks?|sodas?|refrescos?|horchatas?|jamaicas?|lemonades?|waters?|aguas?)\\b`, 'i'), 'drinks'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:drinks?|sodas?|refrescos?|horchatas?|jamaicas?|lemonades?|limonadas?|iced\\s+teas?|tes?\\s+helados?|jarritos?|waters?|aguas?)\\b`, 'i'), 'cold_drinks'],
+  [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:drinks?|sodas?|refrescos?|horchatas?|jamaicas?|lemonades?|limonadas?|iced\\s+teas?|tes?\\s+helados?|jarritos?|waters?|aguas?)\\b`, 'i'), 'drinks'],
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}(?:flan(?:es)?|cheesecakes?|desserts?|postres?)\\b`, 'i'), 'desserts']
 ]
 

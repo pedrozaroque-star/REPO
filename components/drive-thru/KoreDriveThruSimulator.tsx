@@ -92,6 +92,19 @@
  *   solo tras mount para 0 hydration mismatch) + selector de ritmo de voz en vivo (`1.00×` / `1.06×` / `1.12×`, default `1.06×`)
  *   conectado a `KorePlaybackQueue.setPlaybackRate()`. Para 100% consistencia vocal, cuando `voiceName !== 'Kore'` se omiten
  *   los Fast Clips pregrabados de `Kore` (saludo, aclaraciones y despedidas) para que Gemini Live hable toda la sesión con una sola voz.
+ * - [2026-12-14] Ingeniería DSP HME & Máquinas de Estado Deterministas: filtro `KoreVoiceBandFilter` (110–3800 Hz),
+ *   cierre determinista de turno con `{ realtimeInput: { audioStreamEnd: true } }` (10 bloques post-hangover y anti-colapso >= 9.5 s
+ *   en tráfico diurno), pico vocal sin decaimiento de hangover + piso anti-acompañante `clamp(primaryPeak * 0.24, 0.013, 0.025)`,
+ *   prioridad `customer_hold` en peticiones explícitas (`A11`), saludo `KORE_SEEDED_GREETING_CUE` fonéticamente neutral ES/EN,
+ *   coordinación `NON_BLOCKING` anti-amputación (`>= 4` palabras), supresión de Fast Clips `item_ack` en multi-tool / repartidor híbrido
+ *   (`A20`) y prioridad `ebt_cancel_go_inside` (`A19`), bloqueo de carne suelta (`clarify_dish_type`, `a2abad85`), escudo determinista
+ *   anti-confirmación fantasma en `turnComplete` (`d82f6d51`, `A01`, `e3079b73`, `A20`), techo `learnedEchoRms = 0.135` en `noAec`
+ *   durante playback activo + `240 ms` de cola del poste HME, y sincronización `BroadcastChannel` + `DCD/RI` para `COM3` Dual-Lane.
+ * - [2026-12-14 Ronda 2] Cierre de 5 micro-residuos de certificación a ciegas: preservación de `lastCompletedKoreTurnTextRef`
+ *   + `buildKoreToolContextText` en herramientas `NON_BLOCKING` (`af73d90f`), auto-switch `ES -> EN` en pedidos sin verbo inicial
+ *   (`5bab69b2`, `d82f6d51`), bloqueo `clarify_dish_type` ante modificador huérfano con carrito vacío `0` líneas (`a2abad85`),
+ *   nudge correctivo `unbacked_verbal_add_recovery` ante promesa verbal sin `toolCall` (`A12`, `e03b7c02`) + deduplicación
+ *   `SILENT` en 2.º `toolCall` `NON_BLOCKING` antes de que Kore hable (`A14`, `A15`, `A17`), y AGC vocal suave HME en `handleMicChunk`.
  */
 'use client'
 
@@ -157,6 +170,8 @@ import {
     KoreHeadsetSignalMonitor,
     KoreNoiseGate,
     KorePlaybackQueue,
+    KoreTurnEndVadTracker,
+    KoreVoiceBandFilter,
     base64ToBytes,
     buildLanePlaybackFrames,
     bytesToBase64,
@@ -223,8 +238,17 @@ export const KORE_POST_SAVE_LEARNING_REFRESH_MS = 3500
 export const KORE_BARGE_IN_MIN_CONSECUTIVE_CHUNKS = 4
 export const KORE_BARGE_IN_THRESHOLD_MULTIPLIER = 1.15
 export const KORE_BARGE_IN_MAX_THRESHOLD_RMS = 0.048
-export const KORE_BARGE_IN_NO_AEC_FLOOR_RMS = 0.036
+/** Piso RMS reducido en modo `noAec` cuando Kore NO emite audio activo fuera de la cola acústica de 240 ms (no bloquea finales suaves del conductor). */
+export const KORE_BARGE_IN_NO_AEC_FLOOR_RMS = 0.020
+/** Piso RMS activo en modo `noAec` mientras Kore emite audio o dentro de los `240 ms` de retorno acústico del poste HME. */
+export const KORE_BARGE_IN_NO_AEC_ACTIVE_ECHO_FLOOR_RMS = 0.036
 export const KORE_BARGE_IN_NO_AEC_MAX_THRESHOLD_RMS = 0.062
+/** Cola acústica física del poste exterior HME BS6200 (`240 ms`) durante la cual se aplica el techo `learnedEchoRms <= 0.135`. */
+export const KORE_HME_POST_ECHO_TAIL_SEC = 0.24
+/** Tope máximo del piso de auto-eco aprendido del poste HME en modo `noAec: true` durante reproducción activa + 240 ms. */
+export const KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS = 0.135
+/** Margen multiplicador sobre `learnedEchoRms` exigido junto con `>= 6` bloques para barge-in real del conductor sobre rebote HME. */
+export const KORE_HME_NO_AEC_ECHO_MARGIN_MULTIPLIER = 1.22
 export const KORE_BARGE_IN_PRE_ONSET_CHUNKS = 7
 /** Ventana máxima (ms) tras un barge-in local sobre voz viva de Gemini para descartar paquetes modelTurn en vuelo previos a sc.interrupted. */
 export const KORE_LIVE_BARGE_IN_RTT_SHIELD_MS = 480
@@ -270,21 +294,72 @@ export function joinKoreTranscriptDelta(existing: string, delta: string): string
     return existing + delta
 }
 
-/** Calcula el `scheduling` seguro (`SILENT` vs `WHEN_IDLE`) para una respuesta `NON_BLOCKING`, evitando 2.º turnos fantasma como `"¡Claro, regulares!"` cuando Kore ya habló/preguntó en este turno. */
+const DANGLING_KORE_SNAPSHOT_TAIL_RE =
+    /\b(?:el|la|los|las|un|una|unos|unas|de|del|al|con|sin|para|por|y|e|o|u|que|the|a|an|of|with|without|for|to|and|or)\s*[,;:\-–—]*$/i
+
+const FALSE_PREMATURE_ACK_IN_SNAPSHOT_RE =
+    /\b(?:list[oa]s?|perfecto|anotad[oa]s?|agregad[oa]s?|agregu[eé]|le\s+(?:pongo|agrego|anoto|puse)|se\s+l[oa]s?\s+(?:pongo|agrego|anoto)|claro[,!\s]+(?:un[oa]?|dos|tres|cuatro|cinco|el|la|los|las)|got\s+it|added|i['’]?(?:ve\s+added|ll\s+add|m\s+adding)|putting\s+down)\b/i
+
+/** Detecta si Kore comenzó a confirmar prematuramente en voz alta antes de recibir `ok: false` de la herramienta `NON_BLOCKING`. */
+export function hasFalsePrematureConfirmationInSnapshot(koreTurnTextSnapshot: string): boolean {
+    const clean = String(koreTurnTextSnapshot ?? '').trim()
+    if (!clean) return false
+    if (/[?¿]/.test(clean)) return false
+    return FALSE_PREMATURE_ACK_IN_SNAPSHOT_RE.test(clean)
+}
+
+/**
+ * Calcula el `scheduling` seguro (`SILENT` vs `WHEN_IDLE`) para una respuesta `NON_BLOCKING`:
+ * - Si ya sonó un Fast Clip local (`fastClipPlayed === true`), devuelve `'SILENT'`.
+ * - Si NO sonó Fast Clip (`fastClipPlayed !== true`), JAMÁS devuelve `'SILENT'` sobre fragmentos truncados de 1–3 palabras
+ *   (`"las mulitas"`, `"dos burritos"`, `"quedo lista. Y para los"`) para no amputarle la frase a Kore: devuelve `'SILENT'`
+ *   únicamente cuando `response.ok === true`, no hay guías/ítems pendientes y `koreTurnTextSnapshot` contiene una confirmación
+ *   completa (`>= 4` palabras con contenido léxico y sin preposición/artículo colgante).
+ * - Si `response.ok === false` y Kore había empezado a decir falsamente *"Listo / Perfecto, le pongo..."*, fuerza `'WHEN_IDLE'`
+ *   para recuperación inmediata sin dejar una confirmación fantasma.
+ */
 export function computeKoreNonBlockingScheduling(params: {
     toolName: string
     response: Record<string, unknown>
     koreAlreadySpokeThisTurn: boolean
     koreTurnTextSnapshot: string
+    fastClipPlayed?: boolean
+    /** `true` cuando en el mismo turno de cliente ya se envió/agendó una continuación `WHEN_IDLE` o `BLOCKING` antes de que Kore hable. */
+    priorContinuationScheduledInTurn?: boolean
 }): 'SILENT' | 'WHEN_IDLE' {
-    const { toolName, response, koreAlreadySpokeThisTurn, koreTurnTextSnapshot } = params
-    if (!koreAlreadySpokeThisTurn) return 'WHEN_IDLE'
+    const {
+        toolName,
+        response,
+        koreAlreadySpokeThisTurn,
+        koreTurnTextSnapshot,
+        fastClipPlayed = false,
+        priorContinuationScheduledInTurn = false,
+    } = params
+    if (fastClipPlayed) return 'SILENT'
     const itemTool =
         toolName === 'add_item' ||
         toolName === 'add_items' ||
         toolName === 'update_item' ||
         toolName === 'remove_item'
+    if (!koreAlreadySpokeThisTurn) {
+        if (priorContinuationScheduledInTurn && itemTool && response.ok === true) {
+            const hasDirectItemClarification =
+                response.needs_clarification === true ||
+                response.needs_salsa_choice === true ||
+                response.needs_size_choice === true ||
+                response.needs_condiment_or_salsa_question === true
+            if (!hasDirectItemClarification) {
+                return 'SILENT'
+            }
+        }
+        return 'WHEN_IDLE'
+    }
     if (!itemTool) return 'WHEN_IDLE'
+    const cleanSnap = String(koreTurnTextSnapshot ?? '').trim()
+    const spokenWords = cleanSnap.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w))
+    const hasCompleteSpokenPhrase =
+        spokenWords.length >= 4 && !DANGLING_KORE_SNAPSHOT_TAIL_RE.test(cleanSnap)
+
     if (response.ok === true) {
         const hasPendingGuidance =
             response.needs_clarification === true ||
@@ -292,18 +367,26 @@ export function computeKoreNonBlockingScheduling(params: {
             response.needs_size_choice === true ||
             response.needs_condiment_or_salsa_question === true ||
             (Array.isArray(response.unfulfilled_session_items) && response.unfulfilled_session_items.length > 0)
-        return hasPendingGuidance ? 'WHEN_IDLE' : 'SILENT'
+        if (hasPendingGuidance) return 'WHEN_IDLE'
+        return hasCompleteSpokenPhrase ? 'SILENT' : 'WHEN_IDLE'
+    }
+
+    if (hasFalsePrematureConfirmationInSnapshot(cleanSnap)) {
+        return 'WHEN_IDLE'
     }
     const errCode = typeof response.error_code === 'string' ? response.error_code : ''
+    const alreadyAskedCompleteQuestion = hasCompleteSpokenPhrase && /[?¿]/.test(cleanSnap)
     if (
+        alreadyAskedCompleteQuestion &&
         (errCode === 'clarify_regular_or_super' || errCode === 'ambiguous_item') &&
-        /\b(?:regular(?:es)?|s[uú]per|super)\b/i.test(koreTurnTextSnapshot)
+        /\b(?:regular(?:es)?|s[uú]per|super)\b/i.test(cleanSnap)
     ) {
         return 'SILENT'
     }
     if (
+        alreadyAskedCompleteQuestion &&
         errCode === 'clarify_drink_size' &&
-        /\b(?:median[oa]s?|grandes?|chicas?|gal[oó]n|medium|large|small|gallon|tama[ñn]o|size)\b/i.test(koreTurnTextSnapshot)
+        /\b(?:median[oa]s?|grandes?|chicas?|gal[oó]n|medium|large|small|gallon|tama[ñn]o|size)\b/i.test(cleanSnap)
     ) {
         return 'SILENT'
     }
@@ -482,15 +565,136 @@ const SINGLE_QTY_WORD_REPLY_RE = /^(?:un[oa]|dos|tres|cuatro|cinco|one|two|three
 const DANGLING_REPLACEMENT_ONLY_RE =
     /^(?:(?:mejor|entonces|oye|pero|actually)\s+)*(?:en\s+vez\s+de|en\s+lugar\s+de|instead\s+of)\s+(?:los?|las?|el|la|un[oa]s?|my|the)?\s*[a-zA-ZÁÉÍÓÚÜÑáéíóúüñ0-9\s]{2,45}[\s.,!?]*$/i
 
-/** Bloquea llamadas adivinadas a add_item/add_items/update_item/remove_item cuando el turno del cliente quedó truncado ("Quiero una", "en vez de los tacos de asada"). */
+const BARE_MEAT_WRAPPER_PREFIX_RE =
+    /^(?:(?:hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|hey|hi|hello|s[ií]|yes|yeah|eh|um|uh|este|pues)[\s,.!]+)*/i
+const BARE_MEAT_WRAPPER_SUFFIX_RE =
+    /(?:[\s,]+(?:por\s+favor|porfa|porfas|please|gracias|thanks|thank\s+you))*[\s.,!?]*$/i
+const BARE_MEAT_CORE_ONLY_RE =
+    /^(?:(?:de|al|con|with)\s+)?(?:carne\s+asada|asada|steak|beef|al\s+pastor|pastor|adobada|pollo|chicken|cabeza|lengua|tongue|buche|chorizo|carnitas|jam[oó]n|ham|salchicha|sausage)$/i
+const KORE_ASKED_MEAT_CONTEXT_RE =
+    /\b(?:qu[eé]\s+(?:carne|prote[ií]na|tipo|guisado|sabor|opci[oó]n)|cu[aá]l\s+carne|(?:what|which)\s+(?:meat|protein|(?:kind|type|choice)\s+of\s+(?:meat|protein))|for\s+(?:the|your)\s+meat|con\s+qu[eé]\s+carne|de\s+qu[eé]\s+(?:carne|l[oa]s?\s+(?:quiere|prefiere|gustar[ií]a|va\s+a\s+querer|desea))|asada[,\s]+pastor|chorizo[,\s]+salchicha)\b/i
+
+const KORE_SNAPSHOT_QUESTION_CONTEXT_RE =
+    /[?¿]|\b(?:qu[eé]\s+(?:carne|prote[ií]na|tipo|guisado|sabor|opci[oó]n|tama[ñn]o)|cu[aá]l\s+carne|(?:what|which)\s+(?:meat|protein|size)|de\s+qu[eé]\s+carne|cu[aá]nt[oa]s?|how\s+many|uno\s+o|una\s+o|one\s+or|correcta|correct|algo\s+m[aá]s|anything\s+else|bien\s+as[ií]|cancelar|cancel|segur[oa]\s+de\s+cancelar|regular\s+o\s+s[uú]per|regular\s+or\s+super|ma[ií]z\s+o\s+(?:de\s+)?harina|corn\s+or\s+flour)\b/i
+
+/**
+ * Construye el contexto de texto de Kore para validar herramientas `NON_BLOCKING` (`af73d90f`):
+ * - Preserva siempre `lastCompletedKoreText` (la pregunta previa real que escuchó el cliente, ej. *"¿Las prefiere Regular o Super, y de qué carne?"*)
+ *   para que una palabra inicial del nuevo turno `NON_BLOCKING` (*"Anotado,"*) jamás la oculte.
+ * - Si `koreTurnTextSnapshot` también aporta una pregunta activa (ej. barge-in antes de `turnComplete`), concatena ambos contextos.
+ */
+export function buildKoreToolContextText(lastCompletedKoreText: string, koreTurnTextSnapshot = ''): string {
+    const prev = String(lastCompletedKoreText ?? '').trim()
+    const snap = String(koreTurnTextSnapshot ?? '').trim()
+    if (!prev) return snap
+    if (!snap || snap === prev) return prev
+    if (KORE_SNAPSHOT_QUESTION_CONTEXT_RE.test(snap)) {
+        return `${prev} ${snap}`
+    }
+    return prev
+}
+
+function normalizeAsciiForDishCheck(raw: string): string {
+    return String(raw ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+}
+
+const KORE_DISH_OR_DRINK_NOUN_NORM_RE =
+    /\b(?:tacos?|taquitos?|burritos?|tortas?|sopes?|sopas?|sopitas?|quesadillas?|mulitas?|molitas?|platos?|plates?|combos?|nachos?|huevos?|eggs?|chilaquiles|pan(?:es)?|bolillos?|telera|champurrados?|cafes?|coffees?|aguas?|waters?|horchatas?|jamaicas?|pinas?|pineapple|tamarindos?|cocas?|cokes?|sprites?|fantas?|jarritos|sidral|mundet|sangrias?|teas?|sodas?|refrescos?|bebidas?|drinks?|flan(?:es)?|cheesecakes?|postres?|desserts?|orden(?:es)?|libras?|pounds?|lbs?|frijol(?:es)?|beans?|arroz|rice|chips|totopos|cebollitas?\s+asadas?|grilled\s+onions?|chiles?\s+toreados?|bandejas?|charolas?|trays?)\b/i
+
+const KORE_ORPHAN_PREP_OR_MODIFIER_NORM_RE =
+    /\b(?:partir\w*|partid[oa]s?|a\s+la\s+mitad|por\s+la\s+mitad|en\s+dos|cut\s+(?:it\s+)?in\s+half|split\s+(?:it\s+)?in\s+half|con\s+todo|with\s+everything|sin\s+(?:cebolla|cilantro|salsa|queso|crema|guacamole|frijol\w*|arroz|lechuga|tomate|jalapeno\w*)|(?:no|without)\s+(?:onions?|cilantro|salsa|cheese|sour\s+cream|cream|guacamole|beans?|rice|lettuce|tomato\w*)|(?:de|con|tortillas?\s+de)\s+(?:harina|maiz)|(?:corn|flour)\s+tortillas?|bien\s+dorad[oa]s?|extra\s+crispy|salsa\s+(?:roja|verde)|(?:red|green)\s+salsa|sin\s+salsa|pura\s+carne|meat\s+only|aparte|a\s+un\s+lado|on\s+the\s+side)\b/i
+
+const KORE_PENDING_MODIFIER_CLARIFICATION_QUESTION_NORM_RE =
+    /\b(?:maiz\s+o\s+(?:de\s+)?harina|harina\s+o\s+(?:de\s+)?maiz|corn\s+or\s+flour|flour\s+or\s+corn|salsa\s+roja\s+o\s+verde|red\s+or\s+green\s+salsa|con\s+todo\s+o|como\s+(?:desea|quiere|prefiere)\s+los\s+huevos|how\s+would\s+you\s+like\s+(?:your|the)\s+eggs)\b/i
+
+export interface DanglingFragmentBlockOptions {
+    hasPendingMeatClarification?: boolean
+    /** Número actual de líneas en el carrito (`order.lines.length`). Cuando es `0`, bloquea modificadores huérfanos sin platillo (`a2abad85`). */
+    cartLinesCount?: number
+    /** Turnos previos del cliente en la sesión para verificar si ya mencionó algún platillo pendiente de aclaración. */
+    sessionCustomerTurns?: readonly string[]
+}
+
+/**
+ * Detecta cuando el carrito está vacío (`0` líneas) y el cliente solo pronunció un modificador o instrucción de preparación
+ * (`"¿Puedes partir a la mitad, por favor?"`, `"con todo"`, `"sin cebolla"`, `"de harina"`, `"de maíz"`) sin ningún sustantivo
+ * de platillo/bebida en el turno ni en la sesión pendiente (`a2abad85` -> `clarify_dish_type`).
+ */
+export function isOrphanModifierWithoutDishContext(
+    toolName: string,
+    customerTurnText: string,
+    lastKoreText = '',
+    opts?: DanglingFragmentBlockOptions
+): boolean {
+    if (toolName !== 'add_item' && toolName !== 'add_items') return false
+    const clean = String(customerTurnText ?? '').trim()
+    if (!clean) return false
+    if (opts?.cartLinesCount !== undefined && opts.cartLinesCount > 0) return false
+
+    const normTurn = normalizeAsciiForDishCheck(clean)
+    if (KORE_DISH_OR_DRINK_NOUN_NORM_RE.test(normTurn)) return false
+    if (!KORE_ORPHAN_PREP_OR_MODIFIER_NORM_RE.test(normTurn)) return false
+
+    if (Array.isArray(opts?.sessionCustomerTurns) && opts.sessionCustomerTurns.length > 0) {
+        const anyDishInSession = opts.sessionCustomerTurns.some(t =>
+            KORE_DISH_OR_DRINK_NOUN_NORM_RE.test(normalizeAsciiForDishCheck(t))
+        )
+        if (anyDishInSession) return false
+    }
+
+    const normLastKore = normalizeAsciiForDishCheck(lastKoreText)
+    if (KORE_PENDING_MODIFIER_CLARIFICATION_QUESTION_NORM_RE.test(normLastKore)) {
+        return false
+    }
+    // Si el llamador no pasó cartLinesCount (arnés externo), exigir además que el último turno de Kore tampoco haya mencionado un platillo específico
+    if (opts?.cartLinesCount === undefined && KORE_DISH_OR_DRINK_NOUN_NORM_RE.test(normLastKore)) {
+        return false
+    }
+    return true
+}
+
+/**
+ * Detecta cuando el turno del cliente es únicamente una carne suelta (`"de cabeza"`, `"asada"`, `"pollo"`) sin platillo ni cantidad,
+ * y Kore NO acaba de preguntar *"¿De qué carne?"* ni existe una aclaración de carne pendiente (caso real `a2abad85`).
+ */
+export function isBareMeatFragmentWithoutDishContext(
+    toolName: string,
+    customerTurnText: string,
+    lastKoreText = '',
+    opts?: DanglingFragmentBlockOptions
+): boolean {
+    if (toolName !== 'add_item' && toolName !== 'add_items') return false
+    if (opts?.hasPendingMeatClarification === true) return false
+    const clean = String(customerTurnText ?? '').trim()
+    if (!clean) return false
+    const stripped = clean
+        .replace(BARE_MEAT_WRAPPER_PREFIX_RE, '')
+        .replace(BARE_MEAT_WRAPPER_SUFFIX_RE, '')
+        .trim()
+    if (!stripped || !BARE_MEAT_CORE_ONLY_RE.test(stripped)) return false
+    if (KORE_ASKED_MEAT_CONTEXT_RE.test(String(lastKoreText ?? ''))) return false
+    return true
+}
+
+/** Bloquea llamadas adivinadas a add_item/add_items/update_item/remove_item cuando el turno del cliente quedó truncado ("Quiero una", "de cabeza", "¿Puedes partir a la mitad?", "en vez de los tacos de asada"). */
 export function shouldBlockDanglingFragmentToolCall(
     toolName: string,
     customerTurnText: string,
-    lastKoreText = ''
+    lastKoreText = '',
+    opts?: DanglingFragmentBlockOptions
 ): boolean {
     if (!KORE_ITEM_MUTATION_TOOL_NAMES.has(toolName)) return false
     const clean = String(customerTurnText ?? '').trim()
     if (!clean) return false
+    if (isBareMeatFragmentWithoutDishContext(toolName, clean, lastKoreText, opts)) {
+        return true
+    }
+    if (isOrphanModifierWithoutDishContext(toolName, clean, lastKoreText, opts)) {
+        return true
+    }
     // Caso #4 T33: "en vez de los tacos de asada" sin indicar por qué reemplazarlos -> jamás ejecutar remove_item prematuro
     if (
         toolName === 'remove_item' &&
@@ -668,6 +872,37 @@ export class KoreCustomerHoldController {
                 clean
             )
 
+        // Prioridad A11: cuando el conductor se dirige explícitamente a Kore pidiendo espera ("espérame, que este no sabe qué quiere",
+        // "hold on", "un momento") y aún no está en customer_hold activo, priorizar customer_hold (1 confirmación breve "¡Claro, tómese su tiempo!"
+        // y luego espera silenciosa) sobre companion_consultation mudo.
+        const hasExplicitHoldCueToKore =
+            /\b(?:esp[eé]r(?:a|e)me|espere(?:\s+un)?|perm[ií]t[ae]me|agu[aá]nt[ae]me|(?:me\s+da|me\s+das|dame|deme)\s+un\s+(?:segundo|momento|minuto|segundito|momentito)|un\s+(?:momento|momentito|segundo|segundito)|hold\s+on|hang\s+on|wait\s+a\s+(?:sec|second|moment|minute)|give\s+(?:me|us)\s+a\s+(?:sec|second|moment|minute)|one\s+(?:moment|second|minute)|just\s+a\s+(?:sec|second|moment|minute))\b/i.test(
+                clean
+            )
+        if (
+            !hasModifierOrOrderEditIntent &&
+            !(wasHoldActive && effReason === 'customer_hold') &&
+            hasExplicitHoldCueToKore &&
+            detectKoreCustomerHoldRequest(clean, activeThirdLangCode)
+        ) {
+            const nextUntil = safeNow + Math.max(1000, standbyMs)
+            if (mutate) {
+                this.holdUntilMs = nextUntil
+                this.holdReason = 'customer_hold'
+            }
+            return {
+                holdActive: true,
+                holdUntilMs: nextUntil,
+                holdReason: 'customer_hold',
+                activatedOrRenewedHold: true,
+                resumedFromHold: false,
+                suppressGeminiTurn: false,
+                shouldLockNoiseFloor: false,
+                nonLatinNoise: false,
+                companionConsultation: false,
+            }
+        }
+
         // Consulta interna con acompañante en cabina (hombre/mujer/niño) o llamada: paciencia silenciosa SIN subir piso de ruido ni interrumpir.
         // Se evalúa ANTES de `!hasModifierOrOrderEditIntent` porque consultas en cabina como "¿Lo quieres con todo o sin cebolla, mi amor?"
         // contienen tokens de modificador pero van dirigidas al acompañante (`detectKoreInCarCompanionConsultation` ya aplica su veto directo a Kore).
@@ -717,8 +952,8 @@ export class KoreCustomerHoldController {
                 hasExpandedHoldResumeIntent ||
                 isCustomerResumingFromHold(clean, activeThirdLangCode)
             ) {
-                // Durante consulta con acompañante, si el conductor está calibrado fuerte (>= 0.070) y la respuesta
-                // llega lejos (< min(0.048, primary * 0.52)) sin dirigirse a Kore, es el acompañante contestándole al conductor
+                // Durante consulta con acompañante, si el conductor está calibrado (>= 0.050) y la respuesta
+                // llega lejana (< min(0.036, max(0.015, primary * 0.36))) sin dirigirse a Kore, es el acompañante contestándole al conductor
                 const curRms = opts?.currentTurnVoiceRms
                 const primRms = opts?.primarySpeakerPeakRms
                 const isFarCompanionAnswerDuringConsult =
@@ -728,9 +963,9 @@ export class KoreCustomerHoldController {
                     curRms > 0 &&
                     typeof primRms === 'number' &&
                     Number.isFinite(primRms) &&
-                    primRms >= 0.070 &&
+                    primRms >= 0.050 &&
                     !DIRECT_ADDRESS_TO_KORE_IN_HOLD_RE.test(clean) &&
-                    curRms < Math.min(0.048, primRms * 0.52)
+                    curRms < Math.min(0.036, Math.max(0.015, primRms * 0.36))
                 if (isFarCompanionAnswerDuringConsult) {
                     return {
                         holdActive: true,
@@ -872,6 +1107,182 @@ export function collectSessionCustomerTurns(
     return turns
 }
 
+const MULTI_TOOL_SUPPRESS_ITEM_ACK_NAMES: ReadonlySet<string> = new Set([
+    'register_driver_pickup',
+    'search_menu',
+    'confirm_order',
+    'cancel_order',
+    'end_session',
+])
+
+/**
+ * Suprime Fast Clips de tipo `item_ack` (`SILENT`) cuando:
+ * - Existe `driverPickup` activo en la orden (**repartidor híbrido**, `A20`), o
+ * - En el mismo turno del cliente ya se ejecutó o viene en el lote otra herramienta de flujo/consulta
+ *   (`register_driver_pickup`, `search_menu`, `confirm_order`, `cancel_order`, `end_session`).
+ */
+export function shouldSuppressItemAckFastClipForTurnContext(params: {
+    clipCategory?: KoreFastClipCategory | null
+    batchToolNames: readonly string[]
+    priorTurnToolNames?: Iterable<string> | null
+    driverPickupOrdersCount?: number
+}): boolean {
+    if (params.clipCategory !== 'item_ack') return false
+    if ((params.driverPickupOrdersCount ?? 0) > 0) return true
+    for (const name of params.batchToolNames) {
+        if (MULTI_TOOL_SUPPRESS_ITEM_ACK_NAMES.has(name)) return true
+    }
+    if (params.priorTurnToolNames) {
+        for (const prior of params.priorTurnToolNames) {
+            if (MULTI_TOOL_SUPPRESS_ITEM_ACK_NAMES.has(prior)) return true
+        }
+    }
+    return false
+}
+
+/**
+ * Selecciona el candidato ganador de Fast Clip en un lote de herramientas:
+ * - Si en el mismo lote vienen `cancel_order` (`ebt_cancel_go_inside`) + `end_session` (`sendoff_cancelled`),
+ *   prioriza `ebt_cancel_go_inside` como despedida terminal (`A19`) sobre el `sendoff_cancelled` genérico.
+ */
+export function selectWinningBatchFastClipCandidate(params: {
+    allowTerminal: boolean
+    validResponses: readonly { name: string; response: Record<string, unknown> }[]
+    validCandidates: readonly { idx: number; match: KoreFastClipMatch }[]
+    failedCallsCount: number
+    allFunctionResponses: readonly { name: string; response: Record<string, unknown> }[]
+}): { idx: number; match: KoreFastClipMatch } | undefined {
+    const { allowTerminal, validResponses, validCandidates, failedCallsCount, allFunctionResponses } = params
+    if (allowTerminal) {
+        const ebtCandidate = validCandidates.find(c => c.match.clipId === 'ebt_cancel_go_inside')
+        if (ebtCandidate) {
+            return {
+                idx: ebtCandidate.idx,
+                match: { ...ebtCandidate.match, isTerminalSendoff: true },
+            }
+        }
+        const terminalCandidate = validCandidates.find(c => c.match.isTerminalSendoff === true)
+        if (terminalCandidate) return terminalCandidate
+    }
+    if (validResponses.length === 1 && validCandidates.length === 1) {
+        return validCandidates[0]
+    }
+    if (
+        failedCallsCount === 1 &&
+        validResponses.every(fn => fn.name !== 'search_menu' && fn.name !== 'get_order') &&
+        validCandidates.length === 1 &&
+        allFunctionResponses[validCandidates[0].idx]?.response.ok === false
+    ) {
+        return validCandidates[0]
+    }
+    return undefined
+}
+
+export const KORE_WINDOW_DISPATCH_RE =
+    /\b(?:pas(?:e|en|a)\s+(?:por\s+favor\s+)?a\s+la\s+(?:(?:primera|segunda)\s+)?ventan(?:a|illa)(?:\s*(?:1|2|uno|dos))?|adelante\s+a\s+la\s+(?:(?:primera|segunda)\s+)?ventan(?:a|illa)|l[oa]s?\s+esperamos\s+en\s+la\s+(?:(?:primera|segunda)\s+)?ventan(?:a|illa)|nos\s+vemos\s+en\s+la\s+(?:(?:primera|segunda)\s+)?ventan(?:a|illa)|pull\s+(?:forward|up|ahead)\s+to\s+(?:the\s+)?(?:(?:first|second)\s+)?window(?:\s*(?:1|2))?|please\s+proceed\s+to\s+(?:the\s+)?(?:(?:first|second)\s+)?window|see\s+you\s+at\s+(?:the\s+)?(?:(?:first|second)\s+)?window)\b/i
+
+const CUSTOMER_CLOSING_OR_CONFIRM_INTENT_RE =
+    /\b(?:es\s+todo|eso\s+es\s+todo|ser[ií]a\s+todo|eso\s+ser[ií]a\s+todo|ya\s+es\s+todo|nada\s+m[aá]s|as[ií]\s+est[aá]\s+bien|est[aá]\s+bien|correcto|s[ií]|claro|ok|okay|gracias|muchas\s+gracias|that['’]?s\s+(?:all|it)|that\s+will\s+be\s+(?:all|it)|that['’]?ll\s+be\s+(?:all|it)|nothing\s+else|all\s+set|good\s+to\s+go|looks\s+good|sounds\s+good|yes|yeah|yep|correct|thank\s+you|thanks)\b/i
+
+export const KORE_VERBAL_ADD_PROMISE_RE =
+    /(?:^|[^\p{L}\p{N}_])(?:ya\s+(?:la|lo|los|las|le|se\s+lo|se\s+la|se\s+los|se\s+las)\s+agregu[eé]|le\s+agregu[eé]|se\s+l[oa]s?\s+agregu[eé]|qued[oó]\s+agregad[oa]|quedaron\s+agregad[oa]s|i(?:['’]ve|\s+have|\s+will|['’]ll)\s+add(?:ed)?(?:\s+(?:the|your|that|those|a|an))?)(?=$|[^\p{L}\p{N}_])/iu
+
+const KORE_CONDITIONAL_FUTURE_ADD_GUARD_RE =
+    /\bi(?:['’]ll|\s+will)\s+add\b[^.?!]{0,35}\b(?:once|when|after|if|as\s+soon\s+as)\b/i
+
+/** Detecta si Kore afirmó verbalmente haber agregado un producto/extra ("Ya la agregué", "I'll add grilled onions") en su turno hablado. */
+export function hasKoreUnbackedVerbalAddPromise(spokenKoreTurn: string): boolean {
+    const clean = String(spokenKoreTurn ?? '').trim()
+    if (!clean) return false
+    if (!KORE_VERBAL_ADD_PROMISE_RE.test(clean)) return false
+    if (KORE_CONDITIONAL_FUTURE_ADD_GUARD_RE.test(clean)) return false
+    return true
+}
+
+export type KoreWindowSendoffShieldDecision =
+    | { action: 'none' }
+    | { action: 'empty_cart_recovery'; correctiveCue: string }
+    | { action: 'unbacked_verbal_add_recovery'; correctiveCue: string }
+    | { action: 'auto_confirm_and_close' }
+
+/**
+ * Escudo determinista anti-confirmación fantasma y anti-abandono zombi al concluir un turno de Kore (`turnComplete === true`):
+ * - **Caso 0 (`'unbacked_verbal_add_recovery'`, `A12`, `e03b7c02`)**: Kore afirmó verbalmente haber agregado algo
+ *   (*"Ya la agregué"*, *"I'll add grilled onions"*) en un turno donde `mutatedInCurrentTurn === false` -> dispara máx 1 nudge
+ *   correctivo `clientContent` (`turnComplete: true`) exigiendo ejecutar `add_item` para ese artículo.
+ * - **Caso 1 (`'empty_cart_recovery'`, `d82f6d51`)**: Kore mandó al cliente a la ventanilla con carrito `$0.00` vacío,
+ *   sin `driverPickup` y sin estar cancelada -> devuelve `clientContent` correctivo (`turnComplete: true`) inmediato.
+ * - **Caso 2 (`'auto_confirm_and_close'`, `A01`, `e3079b73`, `A20`)**: Kore mandó a la ventanilla con artículos o `driverPickup`
+ *   tras confirmación/cierre del cliente pero olvidó llamar `confirm_order` / `end_session` (`status === 'building'`, sin errores pendientes) ->
+ *   ejecuta transición limpia a `confirmed` + auto-cierre seguro para que jamás quede pegada `85 s` como `abandoned`.
+ */
+export function evaluateKoreWindowSendoffShield(params: {
+    spokenKoreTurn: string
+    orderStatus: KoreOrderState['status']
+    linesCount: number
+    driverPickupOrdersCount: number
+    hasPendingSalsaChoice: boolean
+    hadPendingClarificationInTurn: boolean
+    lastCustomerTurnText: string
+    lang: 'es' | 'en'
+    emptyCartCorrectionAttempts: number
+    sessionEndedSealed: boolean
+    mutatedInCurrentTurn?: boolean
+    verbalAddNudgeAttempts?: number
+}): KoreWindowSendoffShieldDecision {
+    const cleanKore = String(params.spokenKoreTurn ?? '').trim()
+    if (!cleanKore || params.sessionEndedSealed) return { action: 'none' }
+
+    // Caso 0 (A12 / e03b7c02): Promesa verbal ("Ya la agregué" / "I'll add grilled onions") sin mutación real en el turno
+    if (
+        params.mutatedInCurrentTurn === false &&
+        params.orderStatus !== 'cancelled' &&
+        (params.verbalAddNudgeAttempts ?? 0) < 1 &&
+        hasKoreUnbackedVerbalAddPromise(cleanKore)
+    ) {
+        const customerReq = String(params.lastCustomerTurnText ?? '').trim().slice(0, 140)
+        const correctiveCue =
+            params.lang === 'en'
+                ? `[CRITICAL POS CART GUARD — MISSING add_item CALL]: You just verbally told the customer you added an item/side, but you did NOT call add_item in this turn so the POS cart was NOT updated${customerReq ? ` (customer said: "${customerReq}")` : ''}. Call add_item right now for that requested item and confirm briefly in 1 short natural sentence in English (or clarify Regular/Super if still needed).`
+                : `[CANDADO CRÍTICO POS — FALTA EJECUTAR add_item]: Acabas de decirle verbalmente al cliente que ya agregaste un artículo o extra, pero NO llamaste a add_item en este turno y el carrito POS NO se actualizó${customerReq ? ` (el cliente dijo: "${customerReq}")` : ''}. Llama a add_item ahora mismo para ese artículo y confirma brevemente en 1 oración corta en español (o aclara Regular/Super si aún falta).`
+        return { action: 'unbacked_verbal_add_recovery', correctiveCue }
+    }
+
+    if (!KORE_WINDOW_DISPATCH_RE.test(cleanKore)) return { action: 'none' }
+    // Si Kore formuló una pregunta abierta, aún no está despachando definitivamente al auto
+    if (/[?¿]/.test(cleanKore)) return { action: 'none' }
+
+    const hasCartItems = params.linesCount > 0
+    const hasDriverOrders = params.driverPickupOrdersCount > 0
+
+    // Caso 1: Carrito $0.00 vacío y sin recolección de repartidor (confirmación fantasma d82f6d51)
+    if (!hasCartItems && !hasDriverOrders && params.orderStatus !== 'cancelled') {
+        if (params.emptyCartCorrectionAttempts >= 2) return { action: 'none' }
+        const correctiveCue =
+            params.lang === 'en'
+                ? '[CRITICAL POS CART GUARD — EMPTY CART ($0.00)]: You just told the customer to pull forward to the window, but the POS cart currently has 0 items ($0.00) and no driver pickup registered (your previous add_item call failed or was skipped). Immediately correct this in 1 brief natural sentence in English: call add_item right now for what the customer ordered (or clarify Regular/Super, meat, or drink size if needed) before sending them to the window.'
+                : '[CANDADO CRÍTICO POS — CARRITO VACÍO ($0.00)]: Acabas de mandar al cliente a la ventanilla, pero el carrito tiene 0 artículos ($0.00) y no hay recolección de repartidor registrada (tu llamada previa a add_item falló o faltó ejecutarla). Corrige de inmediato en 1 oración breve y natural en español: llama ahora mismo a add_item con lo que pidió el cliente (o aclara Regular/Super, carne o tamaño si hacía falta) antes de despacharlo a la ventanilla.'
+        return { action: 'empty_cart_recovery', correctiveCue }
+    }
+
+    // Caso 2: Orden con artículos o driverPickup despachada a ventanilla dejando status === 'building'
+    if (
+        (hasCartItems || hasDriverOrders) &&
+        params.orderStatus === 'building' &&
+        !params.hasPendingSalsaChoice &&
+        !params.hadPendingClarificationInTurn
+    ) {
+        const customerClosedOrConfirmed =
+            CUSTOMER_CLOSING_OR_CONFIRM_INTENT_RE.test(String(params.lastCustomerTurnText ?? '')) ||
+            (!hasCartItems && hasDriverOrders)
+        if (customerClosedOrConfirmed) {
+            return { action: 'auto_confirm_and_close' }
+        }
+    }
+
+    return { action: 'none' }
+}
+
 /** Impide que un fast-clip parcial (ej. ack_1_super_burrito_asada) calle la pregunta/acción viva de Kore cuando faltan platillos compuestos del turno o de la sesión. */
 export function shouldSuppressFastClipForCompoundTurn(params: {
     isTerminalSendoff: boolean
@@ -993,15 +1404,24 @@ export function isKoreSocketOpenForAutoEndCancel(ws: { readyState: number } | nu
  */
 export function computeKoreBargeInThresholdRms(
     effectiveGateThresholdRms: number,
-    opts?: { noAec?: boolean }
+    opts?: { noAec?: boolean; activeEcho?: boolean }
 ): number {
     const safeEff =
         Number.isFinite(effectiveGateThresholdRms) && effectiveGateThresholdRms > 0
             ? effectiveGateThresholdRms
             : KORE_DEFAULT_NOISE_GATE_RMS
     const noAec = opts?.noAec === true
-    const floor = noAec ? KORE_BARGE_IN_NO_AEC_FLOOR_RMS : KORE_LOCAL_CLIP_ECHO_RMS_FLOOR
-    const ceiling = noAec ? KORE_BARGE_IN_NO_AEC_MAX_THRESHOLD_RMS : KORE_BARGE_IN_MAX_THRESHOLD_RMS
+    const activeEcho = opts?.activeEcho === true
+    const floor = noAec
+        ? activeEcho
+            ? KORE_BARGE_IN_NO_AEC_ACTIVE_ECHO_FLOOR_RMS
+            : KORE_BARGE_IN_NO_AEC_FLOOR_RMS
+        : KORE_LOCAL_CLIP_ECHO_RMS_FLOOR
+    const ceiling = noAec
+        ? activeEcho
+            ? 0.168
+            : KORE_BARGE_IN_NO_AEC_MAX_THRESHOLD_RMS
+        : KORE_BARGE_IN_MAX_THRESHOLD_RMS
     const scaledGate = safeEff * (noAec ? 1.25 : KORE_BARGE_IN_THRESHOLD_MULTIPLIER)
     return Math.min(ceiling, Math.max(floor, scaledGate))
 }
@@ -1017,8 +1437,9 @@ export interface KoreBargeInGuardStep {
 /**
  * Escudo anti-barge-in mientras Kore habla (`playbackActive === true && micMode === 'vad'`):
  * - Impide que TV/YouTube de fondo o picos aislados disparen `serverContent.interrupted = true` cortando a Kore.
- * - Soporta perfil `noAec: true` para Dual-Lane J7/J16 (`echoCancellation: false`), previene acarreo entre regímenes
- *   y decae `learnedEchoRms` en turnos limpios para jamás bloquear al cliente el resto del auto.
+ * - Soporta perfil `noAec: true` para Dual-Lane HME J7/J16 (`echoCancellation: false`): eleva el techo de `learnedEchoRms`
+ *   a `0.135` *exclusivamente mientras Kore reproduce audio activo + `240 ms` de cola acústica del poste* (`activePostEchoWindow`),
+ *   exigiendo `>= 6` bloques sobre `learnedEchoRms * 1.22` para evitar autocortes por retorno HME (`RMS 0.065–0.125`).
  */
 export interface KorePlaybackBargeInGuardOptions {
     continuationGraceActive?: boolean
@@ -1027,7 +1448,9 @@ export interface KorePlaybackBargeInGuardOptions {
     outputRms?: number
     playbackElapsedMs?: number
     noAec?: boolean
-    /** Piso RMS aprendido del hablante principal para que voces lejanas de acompañante/niño no disparen barge-in. */
+    /** `true` exclusivamente mientras Kore reproduce audio activo + `240 ms` de cola acústica del poste HME. */
+    activePostEchoWindow?: boolean
+    /** Piso RMS aprendido del hablante principal (`<= 0.025`) para que voces lejanas de acompañante no disparen barge-in. */
     companionFloorRms?: number
 }
 
@@ -1052,11 +1475,12 @@ export class KorePlaybackBargeInGuard {
         return this.latched || this.consecutiveAbove > 0 || this.preOnsetQueue.length > 0
     }
 
-    /** Calibra hacia arriba el piso de auto-eco aprendido de la bocina en la sesión actual (techo seguro 0.058). */
-    bumpLearnedEchoFloor(rms: number): number {
+    /** Calibra hacia arriba el piso de auto-eco aprendido (tope `0.135` en `noAec: true` para retorno HME LINE IN; `0.058` con AEC). */
+    bumpLearnedEchoFloor(rms: number, opts?: { noAec?: boolean }): number {
         const safe = Number.isFinite(rms) && rms > 0 ? rms : 0
         if (safe > 0) {
-            this.learnedEchoRms = Math.min(0.058, Math.max(this.learnedEchoRms, safe))
+            const maxCap = opts?.noAec ? KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS : 0.058
+            this.learnedEchoRms = Math.min(maxCap, Math.max(this.learnedEchoRms, safe))
         }
         return this.learnedEchoRms
     }
@@ -1109,44 +1533,71 @@ export class KorePlaybackBargeInGuard {
             typeof opts?.playbackElapsedMs === 'number' && Number.isFinite(opts.playbackElapsedMs)
                 ? opts.playbackElapsedMs
                 : 9999
-        const baseThreshold = computeKoreBargeInThresholdRms(effectiveGateThresholdRms, { noAec })
+        // Ventana activa de eco del poste HME: activa mientras hay audio de Kore + 240 ms post-playback
+        const activePostEchoWindow =
+            typeof opts?.activePostEchoWindow === 'boolean'
+                ? opts.activePostEchoWindow
+                : safeOutputRms > 0 || (playbackElapsedMs >= 0 && playbackElapsedMs < 9000)
+        const baseThreshold = computeKoreBargeInThresholdRms(effectiveGateThresholdRms, {
+            noAec,
+            activeEcho: noAec && activePostEchoWindow,
+        })
         const safeCompanionFloor =
             typeof opts?.companionFloorRms === 'number' && Number.isFinite(opts.companionFloorRms) && opts.companionFloorRms > 0
-                ? Math.min(noAec ? 0.050 : 0.048, opts.companionFloorRms)
+                ? Math.min(0.025, opts.companionFloorRms)
                 : 0
+        const effectiveLearnedEcho =
+            noAec && activePostEchoWindow
+                ? Math.min(KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS, this.learnedEchoRms)
+                : !noAec
+                    ? Math.min(0.058, this.learnedEchoRms)
+                    : 0
+        const echoMarginFloor =
+            noAec && activePostEchoWindow
+                ? effectiveLearnedEcho * KORE_HME_NO_AEC_ECHO_MARGIN_MULTIPLIER
+                : effectiveLearnedEcho * 1.15
 
         let currentRegime: 1 | 2 | 3
         let autoThreshold: number
         let autoRequiredChunks: number
         if (playbackElapsedMs >= 0 && playbackElapsedMs < 650) {
-            // Régimen 1: ventana inicial de convergencia AEC (0–650 ms) — nunca saltada por continuationGrace
+            // Régimen 1: ventana inicial de convergencia AEC / ataque del poste HME (0–650 ms)
             currentRegime = 1
-            autoThreshold = Math.max(baseThreshold, safeOutputRms * (noAec ? 0.62 : 0.55), noAec ? 0.095 : 0.085)
+            autoThreshold = Math.max(
+                baseThreshold,
+                safeOutputRms * (noAec ? 0.65 : 0.55),
+                echoMarginFloor,
+                noAec ? 0.095 : 0.085
+            )
             autoRequiredChunks = 6
         } else if (safeOutputRms >= (noAec ? 0.040 : 0.055)) {
-            // Régimen 2: sílabas activas en bocina — acoplado a energía de salida + piso anti-acompañante (nunca saltado por continuationGrace)
+            // Régimen 2: sílabas activas en bocina — techo elevado a 0.168 en noAec para respetar learnedEchoRms <= 0.135 * 1.22
             currentRegime = 2
             autoThreshold = Math.min(
-                noAec ? 0.115 : 0.095,
+                noAec && activePostEchoWindow ? 0.168 : noAec ? 0.115 : 0.095,
                 Math.max(
                     baseThreshold,
-                    safeOutputRms * (noAec ? 0.50 : 0.38),
-                    this.learnedEchoRms * 1.25,
+                    safeOutputRms * (noAec ? 0.52 : 0.38),
+                    noAec && activePostEchoWindow ? echoMarginFloor : effectiveLearnedEcho * 1.25,
                     safeCompanionFloor,
                     noAec ? 0.060 : 0.052
                 )
             )
             autoRequiredChunks = 6
         } else {
-            // Régimen 3: cola de pregunta / pausa entre frases -> preserva "Un flan", permite continuationGrace y frena acompañantes lejanos
+            // Régimen 3: si sigue dentro de playback activo + 240 ms de cola HME en noAec, exige >= 6 bloques sobre learnedEchoRms * 1.22;
+            // fuera de esa cola (activePostEchoWindow === false), cae al piso suave (<= 0.025) para no bloquear finales suaves del conductor.
             currentRegime = 3
+            const enforceHmeBounceGuard = noAec && activePostEchoWindow && effectiveLearnedEcho > 0
             autoThreshold =
                 grace && !noAec
                     ? Math.min(baseThreshold, KORE_CONTINUATION_GRACE_RMS_THRESHOLD)
-                    : Math.max(baseThreshold, this.learnedEchoRms * 1.15, safeCompanionFloor)
-            autoRequiredChunks = grace
-                ? KORE_CONTINUATION_GRACE_MIN_CHUNKS
-                : KORE_BARGE_IN_MIN_CONSECUTIVE_CHUNKS
+                    : Math.max(baseThreshold, echoMarginFloor, safeCompanionFloor)
+            autoRequiredChunks = enforceHmeBounceGuard
+                ? 6
+                : grace
+                    ? KORE_CONTINUATION_GRACE_MIN_CHUNKS
+                    : KORE_BARGE_IN_MIN_CONSECUTIVE_CHUNKS
         }
         // Evita acarreo al bajar de un régimen estricto (R1/R2) a R3: 3 bloques en R2 + 1 bloque débil en R3 no deben disparar corte
         if (!this.latched && currentRegime > this.lastRegime && this.consecutiveAbove > 0) {
@@ -1252,10 +1703,10 @@ const ARRIVAL_CUE: Record<KoreLang, string> = {
     en: '[DRIVE-THRU SIMULATION — ACTIVE LANGUAGE: ENGLISH] A customer just pulled up to the speaker. Greet them now 100% in English.',
 }
 
-/** Contexto inicial inyectado en `clientContent` junto al saludo pregrabado para fijar el idioma base sin sesgo. */
+/** Contexto inicial fonéticamente neutral bilingüe (ES/EN) inyectado en `clientContent` junto al saludo pregrabado para eliminar sesgo español en Turno 1. */
 export const KORE_SEEDED_GREETING_CUE: Record<'es' | 'en', string> = {
-    es: '[SIMULACIÓN DRIVE-THRU — IDIOMA ACTIVO: ESPAÑOL. El cliente está en la bocina; responde 100% en español salvo que te hablen en inglés.]',
-    en: '[DRIVE-THRU SIMULATION — ACTIVE LANGUAGE: ENGLISH. The customer is at the speaker; respond 100% in English unless they speak Spanish.]',
+    es: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded Spanish greeting shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing Spanish words onto English audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
+    en: '[DRIVE-THRU SPEAKER ARRIVAL — BILINGUAL PHONETIC LISTENING (ENGLISH / ESPAÑOL / SPANGLISH): The car at the speaker just heard our pre-recorded English greeting shown in the next model turn. CRITICAL ASR & LANGUAGE RULE: We do NOT know the driver\'s language yet — the driver may start speaking 100% in ENGLISH, 100% in SPANISH, or SPANGLISH. Listen strictly to the real acoustic phonemes without forcing English words onto Spanish audio (or vice versa), and respond 100% in whichever language the driver actually speaks.]',
 }
 
 /** Directiva silenciosa para conmutar o bloquear idioma en caliente (solo cuando Kore no está reproduciendo audio). */
@@ -1288,9 +1739,9 @@ const NON_LATIN_THIRD_LANG_CODES: ReadonlySet<KoreThirdLanguageCode> = new Set([
 const NEUTRAL_MENU_LOANWORD_ONLY_RE =
     /^\s*(?:(?:el|la|los|las|un|una|de|con|sin|y|and|with|no|a|the|tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|platos?|plates?|nachos?|asada|pastor|adobada|pollo|chicken|steak|beef|pork|cabeza|lengua|buche|chorizo|carnitas|veggie|vegetariano|vegetariana|super|súper|supreme|regular|horchata|jamaica|tamarindo|pina|piña|champurrado|coffee|cafe|café|coca|coke|sprite|fanta|jarritos|agua|flan|cheesecake|medium|mediana|large|grande|gallon|galon|corn|maiz|maíz|flour|harina|ok|okay|yes|\d+)[\s.,!?]*){1,6}$/i
 
-/** Evidencia clara de saludo, cortesía, pedido o gramática real en inglés (sin disparar por Spanglish con loanwords como "tacos/burrito/asada/horchata"). */
+/** Evidencia clara de saludo, cortesía, pedido o gramática real en inglés (incluye frases cuyo verbo inicial fue recortado en el poste HME: 5bab69b2, d82f6d51). */
 const CLEAR_ENGLISH_AUTO_SWITCH_INTENT_RE =
-    /\b(?:hi|hello|hey(?:\s+there)?|yeah|how\s+are\s+you|good\s+(?:morning|afternoon|evening)|excuse\s+me|please|thank\s+you|thanks|sure|sounds\s+good|i['’]?m\s+ready|im\s+ready|what\s+do\s+you\s+have|two\s+of\s+them|one\s+of\s+them|three\s+of\s+them|can\s+i\s+(?:get|have|order|add|do)|could\s+i\s+(?:get|have|order|add)|may\s+i\s+(?:get|have|order)|let\s+me\s+(?:get|have|do)|give\s+me|gimme|i\s+(?:want|would\s+like|need|ordered|will\s+take)|i['’]?d\s+like|i['’]?ll\s+(?:take|have|do|get)|we['’]?ll\s+(?:take|have|get)|we\s+(?:want|would\s+like|need)|make\s+it|add\s+(?:some|extra|a|one|two|three)|take\s+off|remove\s+the|without\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|cream|sour\s+cream|guacamole)|no\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|sour\s+cream|guacamole)|that['’]?s\s+(?:all|it|everything|right|correct)|nothing\s+else|all\s+set|hold\s+on|wait\s+a\s+(?:second|sec|moment|minute)|one\s+(?:moment|second|minute)|just\s+a\s+(?:moment|second|minute)|cancel\s+(?:my|the)\s+order|never\s+mind|how\s+much|what['’]?s\s+my\s+total|my\s+order|the\s+menu|pick\s+up|picking\s+up|drive[\s-]*thru|apple\s+pay|hear\s+me)\b/i
+    /\b(?:hi|hello|hey(?:\s+there)?|yeah|how\s+are\s+you|good\s+(?:morning|afternoon|evening)|excuse\s+me|please|thank\s+you|thanks|sure|sounds\s+good|i['’]?m\s+ready|im\s+ready|what\s+do\s+you\s+have|two\s+of\s+them|one\s+of\s+them|three\s+of\s+them|can\s+i\s+(?:get|have|order|add|do)|could\s+i\s+(?:get|have|order|add)|may\s+i\s+(?:get|have|order)|let\s+me\s+(?:get|have|do)|give\s+me|gimme|i\s+(?:want|would\s+like|need|ordered|will\s+take)|i['’]?d\s+like|i['’]?ll\s+(?:take|have|do|get)|we['’]?ll\s+(?:take|have|get)|we\s+(?:want|would\s+like|need)|make\s+it|add\s+(?:some|extra|a|one|two|three)|take\s+off|remove\s+the|with\s+cheese|tacos?\s+with|rice(?:,\s*|\s+)and\s+beans|beans(?:,\s*|\s+)and\s+rice|(?:one|two|three|four|five|six)\s+(?:carne\s+asada|steak|chicken|chorizo|carnitas|cabeza|lengua|al\s+pastor)|(?:chicken|steak)\s+(?:tacos?|burritos?|quesadillas?|mulitas?|tortas?|sopes?|plates?)|grilled\s+onions?|on\s+the\s+side|sour\s+cream|however\s+it\s+(?:usually|normally)\s+comes|that(?:['’]?ll|\s+will)\s+be\s+(?:all|it|everything)|without\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|cream|sour\s+cream|guacamole)|no\s+(?:onion|onions|cilantro|cheese|beans|rice|salsa|sour\s+cream|guacamole)|that['’]?s\s+(?:all|it|everything|right|correct)|nothing\s+else|all\s+set|hold\s+on|wait\s+a\s+(?:second|sec|moment|minute)|one\s+(?:moment|second|minute)|just\s+a\s+(?:moment|second|minute)|cancel\s+(?:my|the)\s+order|never\s+mind|how\s+much|what['’]?s\s+my\s+total|my\s+order|the\s+menu|pick\s+up|picking\s+up|drive[\s-]*thru|apple\s+pay|hear\s+me)\b/i
 
 const SPANISH_SPANGLISH_CONNECTOR_RE = /\b(?:de\s+asada|de\s+pastor|de\s+pollo|de\s+chorizo|de\s+carnitas|de\s+cabeza|de\s+lengua|de\s+buche|con\s+todo|sin\s+cebolla|sin\s+cilantro|por\s+favor|quiero|dame|deme|voy\s+a|para\s+llevar)\b/i
 const SPANISH_SYMMETRIC_SWITCH_RE = /\b(?:hola|buenos\s+d[ií]as|buenas\s+(?:tardes|noches)|quiero|quisiera|dame|deme|ponme|me\s+das?|por\s+favor|gracias|cu[aá]nto|es\s+todo|nada\s+m[aá]s|sin\s+cebolla|sin\s+cilantro|con\s+todo|uno|una|dos|tres|cuatro|cinco|para\s+llevar|est[aá]\s+bien|correcto|esp[eé]rame|cancela)\b/i
@@ -1412,12 +1863,22 @@ export function resolveKoreLiveLanguageState(
         }
     }
 
-    const nextBase = detectKoreSpokenLanguage(clean, currentBaseLang)
+    const loanwordNeutralizedForDetect = clean.replace(/\bal\s+pastor\b/gi, 'pastor')
+    const rawDetectedBase = detectKoreSpokenLanguage(loanwordNeutralizedForDetect, currentBaseLang)
+    const hasClearSpanishMarkers =
+        SPANISH_SPANGLISH_CONNECTOR_RE.test(clean) || SPANISH_SYMMETRIC_SWITCH_RE.test(clean)
+    const nextBase =
+        currentBaseLang === 'es' &&
+        rawDetectedBase === 'es' &&
+        !hasClearSpanishMarkers &&
+        hasClearEnglishCustomerIntentForAutoSwitch(clean)
+            ? 'en'
+            : rawDetectedBase
     if (nextBase !== currentBaseLang) {
         if (
             currentBaseLang === 'es' &&
             nextBase === 'en' &&
-            (!hasClearEnglishCustomerIntentForAutoSwitch(clean) || SPANISH_SPANGLISH_CONNECTOR_RE.test(clean))
+            (!hasClearEnglishCustomerIntentForAutoSwitch(clean) || hasClearSpanishMarkers)
         ) {
             return {
                 baseLang: 'es',
@@ -1941,6 +2402,8 @@ interface MicChunkMessage {
     rightRms?: number
     inputChannels?: number
     isStereoInput?: boolean
+    voiceBandFiltered?: boolean
+    vocalAgcApplied?: boolean
 }
 
 // ─────────────────────────────────────────────────────────
@@ -2781,7 +3244,14 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const sinkRef = useRef<GainNode | null>(null)
     const outNodeRef = useRef<GainNode | null>(null)
     const playbackRef = useRef<KorePlaybackQueue | null>(null)
+    const voiceBandFilterRef = useRef<KoreVoiceBandFilter>(new KoreVoiceBandFilter())
     const noiseGateRef = useRef<KoreNoiseGate>(new KoreNoiseGate({ enabled: true }))
+    const turnEndVadRef = useRef<KoreTurnEndVadTracker>(new KoreTurnEndVadTracker())
+    const toolsExecutedInCurrentTurnRef = useRef<Set<string>>(new Set())
+    const pendingMeatClarificationRef = useRef(false)
+    const lastTurnHadPendingClarificationErrorRef = useRef(false)
+    const emptyCartSendoffCorrectionsRef = useRef(0)
+    const pendingToolCallsCountRef = useRef(0)
     const noiseGatedRef = useRef(false)
     const micModeRef = useRef<KoreMicMode>('vad')
     const pttTalkingRef = useRef(false)
@@ -2813,8 +3283,12 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const currentCustomerTurnTextRef = useRef('')
     const lastCompletedCustomerTurnTextRef = useRef('')
     const customerTurnFreshRef = useRef(true)
+    const lastCompletedKoreTurnTextRef = useRef('')
     const confirmedOrderInCurrentTurnRef = useRef(false)
     const mutatedOrderInCurrentTurnRef = useRef(false)
+    const mutatedInCurrentModelTurnRef = useRef(false)
+    const verbalAddNudgeAttemptsInTurnRef = useRef(0)
+    const continuationScheduledInCurrentTurnRef = useRef(false)
     const hadPriorConfirmInSessionRef = useRef(false)
     const koreSpokenTotalForVersionRef = useRef<number | null>(null)
     const lastSpokenOrConfirmedTotalCentsRef = useRef<number | null>(null)
@@ -3009,6 +3483,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         if (liveRef.current || endingRef.current) return
         laneAudioChannelRef.current = next
         setLaneAudioChannel(next)
+        headsetSignalMonitorRef.current?.setTargetLane(next === 'right' ? 2 : 1)
         if (typeof window !== 'undefined') {
             try {
                 window.sessionStorage.setItem(KORE_LANE_SESSION_STORAGE_KEY, next)
@@ -3668,8 +4143,16 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         await headsetSignalMonitorRef.current?.disconnectSerialPort()
     }
 
-    const handleMicChunk = (data: MicChunkMessage) => {
-        if (!data || !(data.pcm instanceof ArrayBuffer)) return
+    const handleMicChunk = (rawChunk: MicChunkMessage) => {
+        if (!rawChunk || !(rawChunk.pcm instanceof ArrayBuffer)) return
+        let data = rawChunk
+        if (rawChunk.voiceBandFiltered !== true) {
+            const filtered = voiceBandFilterRef.current.processPcm16Chunk(rawChunk.pcm)
+            data = { ...rawChunk, pcm: filtered.pcm, rms: filtered.rms, voiceBandFiltered: true, vocalAgcApplied: true }
+        } else if (rawChunk.vocalAgcApplied !== true) {
+            const agcOut = voiceBandFilterRef.current.applyAgcPcm16Chunk(rawChunk.pcm)
+            data = { ...rawChunk, pcm: agcOut.pcm, rms: agcOut.rms, vocalAgcApplied: true }
+        }
         if (typeof data.inputChannels === 'number' && data.inputChannels > 0 && data.inputChannels !== lastInputChannelsRef.current) {
             lastInputChannelsRef.current = data.inputChannels
             setDetectedInputChannels(data.inputChannels)
@@ -3738,12 +4221,27 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 lastCustomerSpeechTimestampMsRef.current
             )
             const currentOutputRms = playbackRef.current?.getRecentOutputRms() ?? 0
+            const activePostEchoWindow = Boolean(playbackRef.current?.isEchoShieldActive(KORE_HME_POST_ECHO_TAIL_SEC))
             const currentElapsedMs = playbackRef.current?.isEchoShieldActive()
                 ? playbackRef.current.getPlaybackElapsedMs()
                 : 9999
             const noAecMode =
                 laneAudioChannelRef.current !== 'both' ||
                 cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID
+            // Calibración preventiva del rebote acústico del poste HME en LINE IN (0..550 ms sin voz reciente del conductor)
+            if (
+                noAecMode &&
+                activePostEchoWindow &&
+                !customerBargeInActiveRef.current &&
+                currentElapsedMs >= 0 &&
+                currentElapsedMs <= 550 &&
+                currentOutputRms >= 0.045 &&
+                data.rms >= 0.045 &&
+                data.rms <= KORE_HME_NO_AEC_MAX_LEARNED_ECHO_RMS &&
+                (lastCustomerSpeechTimestampMsRef.current === 0 || nowMicMs - lastCustomerSpeechTimestampMsRef.current >= 900)
+            ) {
+                bargeInGuardRef.current.bumpLearnedEchoFloor(data.rms * 0.96, { noAec: true })
+            }
             const bgStep = bargeInGuardRef.current.processDuringPlayback(
                 data.pcm,
                 data.rms,
@@ -3753,6 +4251,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     outputRms: currentOutputRms,
                     playbackElapsedMs: currentElapsedMs,
                     noAec: noAecMode,
+                    activePostEchoWindow,
                     companionFloorRms: noiseGateRef.current.getCompanionBargeInFloorRms({ noAec: noAecMode }),
                 }
             )
@@ -3859,14 +4358,31 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         }
 
         if (!liveRef.current) return
-        if (gate.speechJustEnded) {
+        const bargeInOrPtt = !pbActive || micModeRef.current === 'ptt' || customerBargeInActiveRef.current
+        const turnVadStep = turnEndVadRef.current.step({
+            speechActive: gate.speechActive && bargeInOrPtt,
+            speechJustEnded: gate.speechJustEnded,
+            forcedTvCut: gate.forcedTvCut,
+            rms: data.rms,
+            baseGateThresholdRms: gate.effectiveThresholdRms,
+        })
+        if (turnVadStep.shouldForceCloseGate) {
+            noiseGateRef.current.closeTransientGate()
+        }
+        if (gate.speechJustEnded || turnVadStep.shouldForceCloseGate) {
             lastSpeechEndMsRef.current = nowMicMs
-            if (activeTurnVoiceSamplesRef.current >= 3 && activeTurnVoiceRmsPeakRef.current > 0) {
-                lastCompletedTurnVoiceRmsRef.current = activeTurnVoiceRmsPeakRef.current
+            const finishedPeak =
+                turnVadStep.completedTurnPeakRms > 0
+                    ? turnVadStep.completedTurnPeakRms
+                    : activeTurnVoiceRmsPeakRef.current
+            if (
+                (turnVadStep.completedVoicedChunks >= 3 || activeTurnVoiceSamplesRef.current >= 3) &&
+                finishedPeak > 0
+            ) {
+                lastCompletedTurnVoiceRmsRef.current = finishedPeak
             }
         }
-        const bargeInOrPtt = !pbActive || micModeRef.current === 'ptt' || customerBargeInActiveRef.current
-        if (gate.speechActive && bargeInOrPtt) {
+        if (gate.speechActive && bargeInOrPtt && !turnVadStep.shouldForceCloseGate) {
             const nowSpeechMs = performance.now()
             // Nuevo turno vocal tras pausa >= 500 ms: incrementa secuencia y reinicia acumuladores de energía del turno
             if (
@@ -3880,14 +4396,9 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 recordedPrimarySpeakerForCurrentTurnRef.current = false
             }
             activeTurnVoiceSamplesRef.current += 1
-            if (Number.isFinite(data.rms) && data.rms > 0) {
-                const curSample = Math.min(0.18, data.rms)
-                if (activeTurnVoiceRmsPeakRef.current === 0) {
-                    activeTurnVoiceRmsPeakRef.current = curSample
-                } else {
-                    const alpha = curSample >= activeTurnVoiceRmsPeakRef.current ? 0.35 : 0.05
-                    activeTurnVoiceRmsPeakRef.current = activeTurnVoiceRmsPeakRef.current * (1 - alpha) + curSample * alpha
-                }
+            // Pico vocal suavizado SOLO en bloques con voz activa real (rms >= effectiveThresholdRms * 1.35; CERO decaimiento * 0.95 en hangover)
+            if (turnVadStep.activeTurnPeakRms > 0) {
+                activeTurnVoiceRmsPeakRef.current = turnVadStep.activeTurnPeakRms
             }
             // Anti-muting race guard: si holdSuppressedCurrentTurnRef quedó pegado de un turno previo sin turnComplete
             if (
@@ -3954,11 +4465,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             autoEndCancelConsecRef.current = 0
         }
 
+        if (turnVadStep.shouldSendAudioStreamEnd) {
+            noiseGateRef.current.suppressPostSpeechSilence()
+        }
         const ws = wsRef.current
         if (!ws || ws.readyState !== WebSocket.OPEN) return
         if (ws.bufferedAmount > WS_BACKPRESSURE_BYTES) return
-        if (gate.chunksToSend.length > 0) {
-            for (const chunkBuf of gate.chunksToSend) {
+        const chunksOut = turnVadStep.suppressIdleSilence && gate.gated ? [] : gate.chunksToSend
+        if (chunksOut.length > 0) {
+            for (const chunkBuf of chunksOut) {
                 const cashierExtra = cashierMonitorRef.current?.popPendingPcm() ?? null
                 const outboundBuf = cashierExtra ? mixPcm16Buffers(chunkBuf, cashierExtra) : chunkBuf
                 sendJson({
@@ -3981,7 +4496,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 cashierOnly = cashierMonitorRef.current?.popPendingPcm() ?? null
             }
         }
-        if (gate.forcedTvCut && !cashierTakeoverActiveRef.current) {
+        if (turnVadStep.shouldSendAudioStreamEnd && !cashierTakeoverActiveRef.current) {
             sendJson({ realtimeInput: { audioStreamEnd: true } })
         }
     }
@@ -4021,6 +4536,13 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         holdSuppressedTurnSeqRef.current = -1
         freshCustomerSpeechAfterHoldSuppressRef.current = false
         customerHoldRef.current.reset()
+        voiceBandFilterRef.current.reset()
+        turnEndVadRef.current.reset()
+        toolsExecutedInCurrentTurnRef.current.clear()
+        pendingMeatClarificationRef.current = false
+        lastTurnHadPendingClarificationErrorRef.current = false
+        emptyCartSendoffCorrectionsRef.current = 0
+        pendingToolCallsCountRef.current = 0
         activeTurnVoiceRmsPeakRef.current = 0
         lastCompletedTurnVoiceRmsRef.current = 0
         activeTurnVoiceSamplesRef.current = 0
@@ -4047,6 +4569,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         koreModelStreamingRef.current = false
         lastModelAudioChunkMsRef.current = 0
         lastSpokenKoreTextRef.current = ''
+        lastCompletedKoreTurnTextRef.current = ''
         lastSpokenKoreAtMsRef.current = 0
         playedFastClipIdsRef.current.clear()
         sawRecentNonLatinNoiseRef.current = false
@@ -4056,6 +4579,9 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         pendingLiveBargeInUntilMsRef.current = 0
         confirmedOrderInCurrentTurnRef.current = false
         mutatedOrderInCurrentTurnRef.current = false
+        mutatedInCurrentModelTurnRef.current = false
+        verbalAddNudgeAttemptsInTurnRef.current = 0
+        continuationScheduledInCurrentTurnRef.current = false
         hadPriorConfirmInSessionRef.current = false
         koreSpokenTotalForVersionRef.current = null
         lastSpokenOrConfirmedTotalCentsRef.current = null
@@ -4435,6 +4961,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             localFastClipStartedAtRef.current = nowGreetMs
             customerSpokeSinceFastClipRef.current = false
             lastSpokenKoreTextRef.current = greetClip.text
+            lastCompletedKoreTurnTextRef.current = greetClip.text
             lastSpokenKoreAtMsRef.current = nowGreetMs
             playbackRef.current?.enqueue(greetClip.samples, greetClip.sampleRate, { localCompleteClip: true })
             appendSpeech('kore', greetClip.text)
@@ -4643,8 +5170,12 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 })
             if (isSelfEchoTurn) {
                 if (koreRecentlySpoke) {
+                    const noAecEcho =
+                        laneAudioChannelRef.current !== 'both' ||
+                        cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID
                     bargeInGuardRef.current.bumpLearnedEchoFloor(
-                        Math.max(recentRawMicRmsRef.current, lastEchoMicPeakRmsRef.current)
+                        Math.max(recentRawMicRmsRef.current, lastEchoMicPeakRmsRef.current),
+                        { noAec: noAecEcho }
                     )
                 }
                 if (!koreActivelySpeaking) {
@@ -4685,6 +5216,12 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 if (customerTurnFreshRef.current && rawDelta.trim()) {
                     lastCompletedCustomerTurnTextRef.current = ''
                     customerTurnFreshRef.current = false
+                    toolsExecutedInCurrentTurnRef.current.clear()
+                    lastTurnHadPendingClarificationErrorRef.current = false
+                    if (!koreModelStreamingRef.current && pendingToolCallsCountRef.current === 0) {
+                        verbalAddNudgeAttemptsInTurnRef.current = 0
+                        continuationScheduledInCurrentTurnRef.current = false
+                    }
                 }
                 currentCustomerTurnTextRef.current += rawDelta
                 const trimmedTurn = currentCustomerTurnTextRef.current.trim()
@@ -5064,6 +5601,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             const spokenKoreTurn = isMeaninglessEllipsisOrPunctuationOutput(rawSpokenKoreTurn) ? '' : rawSpokenKoreTurn
             if (spokenKoreTurn) {
                 lastSpokenKoreTextRef.current = spokenKoreTurn
+                lastCompletedKoreTurnTextRef.current = spokenKoreTurn
                 lastSpokenKoreAtMsRef.current = performance.now()
                 // Auto-reciclaje en segundo plano: filtra PII/precios en dígitos o palabras y usa AbortSignal.timeout
                 const hasAmountOrPii =
@@ -5097,45 +5635,133 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 }
             }
             currentKoreTurnTextRef.current = ''
+            toolsExecutedInCurrentTurnRef.current.clear()
+            continuationScheduledInCurrentTurnRef.current = false
+            const mutatedDuringCompletedModelTurn = mutatedInCurrentModelTurnRef.current
+            mutatedInCurrentModelTurnRef.current = false
             if (cashierTakeoverActiveRef.current) return
             if (wasSuppressedTurn && autoEndModeRef.current !== 'explicit_tool') return
-            const cushionMs = evaluateKoreTurnCompleteAutoEnd({
-                currentMode: autoEndModeRef.current,
-                orderStatus: orderRef.current.status,
-                lastKoreText: spokenKoreTurn,
-            })
-            if (cushionMs !== null) {
-                if (autoEndModeRef.current === 'none') {
-                    autoEndModeRef.current = 'confirmed_sendoff'
+
+            const runWindowSendoffAndAutoEndEvaluation = () => {
+                if (gen !== genRef.current || !liveRef.current || cashierTakeoverActiveRef.current) return
+                if (orderRef.current.lines.length > 0 || (orderRef.current.driverPickup?.orders?.length ?? 0) > 0) {
+                    emptyCartSendoffCorrectionsRef.current = 0
                 }
-                scheduleAutoEndAfterAudioDrain(cushionMs, gen)
-            } else {
-                if (autoEndModeRef.current === 'confirmed_sendoff' && spokenKoreTurn.length > 0) {
-                    clearAutoEnd(true)
+                const shieldDecision = evaluateKoreWindowSendoffShield({
+                    spokenKoreTurn,
+                    orderStatus: orderRef.current.status,
+                    linesCount: orderRef.current.lines.length,
+                    driverPickupOrdersCount: orderRef.current.driverPickup?.orders?.length ?? 0,
+                    hasPendingSalsaChoice: orderRef.current.lines.some(l => l.needsSalsaChoice === true),
+                    hadPendingClarificationInTurn: lastTurnHadPendingClarificationErrorRef.current,
+                    lastCustomerTurnText: lastCompletedCustomerTurnTextRef.current,
+                    lang: sessionMetaRef.current.lang,
+                    emptyCartCorrectionAttempts: emptyCartSendoffCorrectionsRef.current,
+                    sessionEndedSealed: sessionEndedSealedRef.current,
+                    mutatedInCurrentTurn: mutatedDuringCompletedModelTurn,
+                    verbalAddNudgeAttempts: verbalAddNudgeAttemptsInTurnRef.current,
+                })
+                lastTurnHadPendingClarificationErrorRef.current = false
+
+                if (shieldDecision.action === 'unbacked_verbal_add_recovery') {
+                    verbalAddNudgeAttemptsInTurnRef.current += 1
+                    clearAutoEnd(true, { force: true })
+                    sendJson(buildSilentContextClientContent(shieldDecision.correctiveCue, true))
+                    return
                 }
-                // Red de seguridad bidireccional sin cortar audio: re-bloquea idioma si Gemini se desvió
-                if (autoEndModeRef.current === 'none' && spokenKoreTurn.length > 0) {
-                    const lockedThird = activeThirdLangRef.current
-                    if (lockedThird !== null) {
-                        if (
-                            NON_LATIN_THIRD_LANG_CODES.has(lockedThird.code) &&
-                            /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(spokenKoreTurn) &&
-                            !matchesThirdLanguageScript(spokenKoreTurn, lockedThird.code)
-                        ) {
-                            scheduleSilentCueTextWhenIdle(buildKoreThirdLangLockCue(lockedThird), lockedThird.code, gen)
+
+                if (shieldDecision.action === 'empty_cart_recovery') {
+                    emptyCartSendoffCorrectionsRef.current += 1
+                    clearAutoEnd(true, { force: true })
+                    sendJson(buildSilentContextClientContent(shieldDecision.correctiveCue, true))
+                    return
+                }
+
+                if (shieldDecision.action === 'auto_confirm_and_close') {
+                    if (orderRef.current.lines.length > 0 && orderRef.current.status === 'building') {
+                        const sessionTurns = collectSessionCustomerTurns(
+                            transcriptRef.current,
+                            lastCompletedCustomerTurnTextRef.current,
+                            activeThirdLangRef.current?.code ?? null
+                        )
+                        const autoConfirmOut = applyKoreTool(
+                            orderRef.current,
+                            menuRef.current,
+                            'confirm_order',
+                            {},
+                            {
+                                taxRatePct: sessionRef.current?.store.taxRatePct ?? null,
+                                lang: sessionMetaRef.current.lang,
+                                thirdLanguage: activeThirdLangRef.current,
+                                sessionCustomerTurns: sessionTurns,
+                                knowledge: knowledgeRef.current,
+                            }
+                        )
+                        if (isPlainObject(autoConfirmOut.result) && autoConfirmOut.result.ok === true) {
+                            orderRef.current = autoConfirmOut.state
+                        } else {
+                            orderRef.current = {
+                                ...orderRef.current,
+                                status: 'confirmed',
+                            }
                         }
-                    } else if (
-                        sessionMetaRef.current.lang === 'es' &&
-                        detectKoreSpokenLanguage(spokenKoreTurn, 'es') === 'en'
-                    ) {
-                        scheduleSilentLangCueWhenIdle('es', gen)
-                    } else if (
-                        sessionMetaRef.current.lang === 'en' &&
-                        detectKoreSpokenLanguage(spokenKoreTurn, 'en') === 'es'
-                    ) {
-                        scheduleSilentLangCueWhenIdle('en', gen)
+                    } else if (orderRef.current.status === 'building') {
+                        orderRef.current = {
+                            ...orderRef.current,
+                            status: 'confirmed',
+                        }
+                    }
+                    confirmedOrderInCurrentTurnRef.current = true
+                    hadPriorConfirmInSessionRef.current = true
+                    setOrder(orderRef.current)
+                    autoEndModeRef.current = 'confirmed_sendoff'
+                    scheduleAutoEndAfterAudioDrain(KORE_AUTO_END_SENDOFF_CUSHION_MS, gen)
+                    return
+                }
+
+                const cushionMs = evaluateKoreTurnCompleteAutoEnd({
+                    currentMode: autoEndModeRef.current,
+                    orderStatus: orderRef.current.status,
+                    lastKoreText: spokenKoreTurn,
+                })
+                if (cushionMs !== null) {
+                    if (autoEndModeRef.current === 'none') {
+                        autoEndModeRef.current = 'confirmed_sendoff'
+                    }
+                    scheduleAutoEndAfterAudioDrain(cushionMs, gen)
+                } else {
+                    if (autoEndModeRef.current === 'confirmed_sendoff' && spokenKoreTurn.length > 0) {
+                        clearAutoEnd(true)
+                    }
+                    // Red de seguridad bidireccional sin cortar audio: re-bloquea idioma si Gemini se desvió
+                    if (autoEndModeRef.current === 'none' && spokenKoreTurn.length > 0) {
+                        const lockedThird = activeThirdLangRef.current
+                        if (lockedThird !== null) {
+                            if (
+                                NON_LATIN_THIRD_LANG_CODES.has(lockedThird.code) &&
+                                /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(spokenKoreTurn) &&
+                                !matchesThirdLanguageScript(spokenKoreTurn, lockedThird.code)
+                            ) {
+                                scheduleSilentCueTextWhenIdle(buildKoreThirdLangLockCue(lockedThird), lockedThird.code, gen)
+                            }
+                        } else if (
+                            sessionMetaRef.current.lang === 'es' &&
+                            detectKoreSpokenLanguage(spokenKoreTurn, 'es') === 'en'
+                        ) {
+                            scheduleSilentLangCueWhenIdle('es', gen)
+                        } else if (
+                            sessionMetaRef.current.lang === 'en' &&
+                            detectKoreSpokenLanguage(spokenKoreTurn, 'en') === 'es'
+                        ) {
+                            scheduleSilentLangCueWhenIdle('en', gen)
+                        }
                     }
                 }
+            }
+            if (pendingToolCallsCountRef.current > 0) {
+                void toolQueueRef.current.then(runWindowSendoffAndAutoEndEvaluation)
+            } else {
+                runWindowSendoffAndAutoEndEvaluation()
             }
         }
     }
@@ -5280,7 +5906,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             recordedPrimarySpeakerForCurrentTurnRef.current = false
         }
         const activeTurnCustomerText = lastCompletedCustomerTurnTextRef.current
-        const lastKoreContextText = koreTurnTextSnapshot || lastSpokenKoreTextRef.current
+        const lastKoreContextText = buildKoreToolContextText(
+            lastCompletedKoreTurnTextRef.current || lastSpokenKoreTextRef.current,
+            koreTurnTextSnapshot
+        )
         const sessionCustomerTurns = collectSessionCustomerTurns(
             transcriptRef.current,
             activeTurnCustomerText,
@@ -5307,6 +5936,10 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         let failedCallsCount = 0
         let mutatedAfterEndSession = false
         let endSessionSucceededInBatch = false
+        let batchScheduledContinuation = continuationScheduledInCurrentTurnRef.current
+        const hasAnyBlockingCallInBatch = calls.some(
+            raw => isPlainObject(raw) && typeof raw.name === 'string' && raw.name.trim().length > 0 && toolBehaviorRef.current.get(raw.name.trim()) !== 'NON_BLOCKING'
+        )
         for (const rawCall of calls) {
             if (gen !== genRef.current || !liveRef.current || cashierTakeoverActiveRef.current) return
             if (!isPlainObject(rawCall)) continue
@@ -5424,15 +6057,33 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 continue
             }
 
-            // Candado contra adivinanzas cuando el cliente fue cortado a mitad de frase ("Quiero", "Quiero una", "en vez de los tacos de asada")
-            if (shouldBlockDanglingFragmentToolCall(name, activeTurnCustomerText, lastKoreContextText)) {
+            // Candado contra adivinanzas cuando el cliente fue cortado a mitad de frase ("Quiero una", "de cabeza", "¿Puedes partir a la mitad?", "en vez de los tacos de asada")
+            const danglingCheckOpts: DanglingFragmentBlockOptions = {
+                hasPendingMeatClarification: pendingMeatClarificationRef.current,
+                cartLinesCount: orderRef.current.lines.length,
+                sessionCustomerTurns,
+            }
+            if (shouldBlockDanglingFragmentToolCall(name, activeTurnCustomerText, lastKoreContextText, danglingCheckOpts)) {
                 failedCallsCount += 1
+                lastTurnHadPendingClarificationErrorRef.current = true
+                const isBareMeat = isBareMeatFragmentWithoutDishContext(name, activeTurnCustomerText, lastKoreContextText, danglingCheckOpts)
+                const isOrphanMod = !isBareMeat && isOrphanModifierWithoutDishContext(name, activeTurnCustomerText, lastKoreContextText, danglingCheckOpts)
+                const errCode = isBareMeat || isOrphanMod ? 'clarify_dish_type' : 'incomplete_customer_utterance'
+                const errMsg = isBareMeat
+                    ? sessionMetaRef.current.lang === 'en'
+                        ? `Only a bare meat name ("${activeTurnCustomerText}") was heard without any dish type, and you did NOT just ask which meat. Do NOT guess tacos: ask briefly which dish they would like with that meat (for example tacos, burrito, quesadilla, or torta).`
+                        : `Solo se escuchó la carne ("${activeTurnCustomerText}") sin el platillo, y NO acababas de preguntar "¿De qué carne?". NO adivines tacos: pregunta brevemente "¿Qué platillo le gustaría ${/^de\b/i.test(activeTurnCustomerText.trim()) ? activeTurnCustomerText.trim() : 'de ' + activeTurnCustomerText.trim()}?"`
+                    : isOrphanMod
+                      ? sessionMetaRef.current.lang === 'en'
+                          ? `Only a modifier or preparation instruction ("${activeTurnCustomerText}") was heard while the cart is empty (0 items) with no dish type mentioned. Do NOT guess tacos or any dish: ask briefly which dish they would like to order.`
+                          : `Solo se escuchó un modificador o instrucción de preparación ("${activeTurnCustomerText}") con el carrito vacío (0 artículos) sin ningún platillo. NO adivines tacos ni otro platillo: pregunta brevemente qué platillo desea ordenar.`
+                      : `Customer utterance was cut mid-phrase ("${activeTurnCustomerText}"). Ask briefly what they wanted to say instead of guessing items or sizes.`
                 const incompleteResp: Record<string, unknown> = {
                     ok: false,
-                    error_code: 'incomplete_customer_utterance',
-                    message: `Customer utterance was cut mid-phrase ("${activeTurnCustomerText}"). Ask briefly what they wanted to say instead of guessing items or sizes.`,
+                    error_code: errCode,
+                    message: errMsg,
                 }
-                pushSystem(tRef.current('drive_thru.kore_incomplete_utterance', { detail: describeTool(name, args, { failed: true, errorCode: 'incomplete_customer_utterance' }) }), 'tool_error', name)
+                pushSystem(tRef.current('drive_thru.kore_incomplete_utterance', { detail: describeTool(name, args, { failed: true, errorCode: errCode }) }), 'tool_error', name)
                 const isNbInc = toolBehaviorRef.current.get(name) === 'NON_BLOCKING'
                 functionResponses.push({
                     ...(id ? { id } : {}),
@@ -5568,6 +6219,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     if (endSessionSucceededInBatch) mutatedAfterEndSession = true
                     confirmedOrderInCurrentTurnRef.current = false
                     mutatedOrderInCurrentTurnRef.current = true
+                    mutatedInCurrentModelTurnRef.current = true
                     koreSpokenTotalForVersionRef.current = null
                     const afterMutTotals = computeKoreTotals(orderRef.current, sessionRef.current?.store.taxRatePct ?? 0)
                     if (
@@ -5580,7 +6232,30 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 }
                 // Contrato del motor: éxito {ok:true,…}; falla {ok:false, error_code, message,…}
                 const failed = response.ok === false
-                if (failed) failedCallsCount += 1
+                if (failed) {
+                    failedCallsCount += 1
+                    const errCodeStr = typeof response.error_code === 'string' ? response.error_code : ''
+                    if (isKoreClarificationErrorCode(errCodeStr)) {
+                        lastTurnHadPendingClarificationErrorRef.current = true
+                    }
+                    pendingMeatClarificationRef.current =
+                        errCodeStr === 'ambiguous_item' || errCodeStr === 'clarify_meat'
+                    if (hasFalsePrematureConfirmationInSnapshot(koreTurnTextSnapshot)) {
+                        response = {
+                            ...response,
+                            _false_ack_recovery:
+                                sessionMetaRef.current.lang === 'en'
+                                    ? 'CRITICAL: You started confirming before seeing ok:false. The item was NOT added yet — smoothly clarify right now so no phantom confirmation remains.'
+                                    : 'CRÍTICO: Empezaste a confirmar antes de ver ok:false. El artículo AÚN NO está en el carrito — aclara suavemente ahora mismo para no dejar una confirmación fantasma.',
+                        }
+                        if (playbackRef.current?.isActive && localFastClipStartedAtRef.current === 0) {
+                            playbackRef.current.clear()
+                        }
+                    }
+                } else if (name === 'add_item' || name === 'add_items' || name === 'update_item') {
+                    pendingMeatClarificationRef.current = false
+                    lastTurnHadPendingClarificationErrorRef.current = false
+                }
                 const detail = describeTool(name, args, failed ? { failed: true, errorCode: response.error_code } : undefined)
                 if (failed) {
                     const reason = typeof response.message === 'string' ? response.message : typeof response.error_code === 'string' ? response.error_code : ''
@@ -5624,8 +6299,12 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                       response,
                       koreAlreadySpokeThisTurn,
                       koreTurnTextSnapshot,
+                      priorContinuationScheduledInTurn: batchScheduledContinuation || hasAnyBlockingCallInBatch,
                   })
                 : undefined
+            if (!isNonBlockingCall || nbScheduling === 'WHEN_IDLE') {
+                batchScheduledContinuation = true
+            }
             functionResponses.push({
                 ...(id ? { id } : {}),
                 name,
@@ -5643,19 +6322,15 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             return Boolean(fn && (!fn.id || !cancelledToolIdsRef.current.has(fn.id)))
         })
 
-        // Selección de clip instantáneo sin doble voz (terminal solo si end_session sigue vigente y sin mutación posterior en el lote)
+        // Selección de clip instantáneo sin doble voz (prioriza ebt_cancel_go_inside sobre sendoff_cancelled en A19)
         const allowTerminal = !mutatedAfterEndSession && autoEndModeRef.current === 'explicit_tool'
-        const terminalCandidate = allowTerminal ? validCandidates.find(c => c.match.isTerminalSendoff === true) : undefined
-        const rawSingleCandidate =
-            terminalCandidate ||
-            (validResponses.length === 1 && validCandidates.length === 1
-                ? validCandidates[0]
-                : failedCallsCount === 1 &&
-                    validResponses.every(fn => fn.name !== 'search_menu' && fn.name !== 'get_order') &&
-                    validCandidates.length === 1 &&
-                    functionResponses[validCandidates[0].idx]?.response.ok === false
-                    ? validCandidates[0]
-                    : undefined)
+        const rawSingleCandidate = selectWinningBatchFastClipCandidate({
+            allowTerminal,
+            validResponses,
+            validCandidates,
+            failedCallsCount,
+            allFunctionResponses: functionResponses,
+        })
         const remainingUnfulfilledAfterBatch = findUnfulfilledSessionOrderCategories(
             sessionCustomerTurns,
             orderRef.current.lines
@@ -5671,6 +6346,21 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             }
         }
         const addedItemsCount = countAddedOrderItemsInToolBatch(executedCallsForCount)
+        const candidateClipCategory =
+            rawSingleCandidate !== undefined
+                ? KORE_FAST_CLIP_SPECS.find(sp => sp.clipId === rawSingleCandidate.match.clipId)?.category ?? null
+                : null
+        const suppressForMultiToolOrHybridDriver =
+            rawSingleCandidate !== undefined &&
+            shouldSuppressItemAckFastClipForTurnContext({
+                clipCategory: candidateClipCategory,
+                batchToolNames: validResponses.map(fn => fn.name),
+                priorTurnToolNames: toolsExecutedInCurrentTurnRef.current,
+                driverPickupOrdersCount: orderRef.current.driverPickup?.orders?.length ?? 0,
+            })
+        for (const fn of validResponses) {
+            toolsExecutedInCurrentTurnRef.current.add(fn.name)
+        }
         const suppressForCompoundTurn =
             rawSingleCandidate !== undefined &&
             shouldSuppressFastClipForCompoundTurn({
@@ -5678,7 +6368,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 customerTurnText: activeTurnCustomerText,
                 addedItemsCount,
                 unfulfilledSessionCategories: remainingUnfulfilledAfterBatch,
-                clipCategory: KORE_FAST_CLIP_SPECS.find(sp => sp.clipId === rawSingleCandidate.match.clipId)?.category ?? null,
+                clipCategory: candidateClipCategory,
             })
         // Caso #6 (EBT): evitar reproducir el mismo clip terminal dos veces seguidas (en cancel_order y en end_session)
         const duplicateEbtClip =
@@ -5688,6 +6378,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         const singleCandidate =
             !allowPreRecordedClips ||
             wasHoldSuppressed ||
+            suppressForMultiToolOrHybridDriver ||
             suppressForCompoundTurn ||
             duplicateEbtClip ||
             activeThirdLangRef.current !== null
@@ -5739,6 +6430,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 localFastClipStartedAtRef.current = nowTermClipMs
                 customerSpokeSinceFastClipRef.current = false
                 lastSpokenKoreTextRef.current = spokenText
+                lastCompletedKoreTurnTextRef.current = spokenText
                 lastSpokenKoreAtMsRef.current = nowTermClipMs
                 playbackRef.current?.enqueue(chosenClip.samples, chosenClip.sampleRate, { localCompleteClip: true })
                 appendSpeech('kore', spokenText)
@@ -5765,6 +6457,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             localFastClipStartedAtRef.current = nowClipMs
             customerSpokeSinceFastClipRef.current = false
             lastSpokenKoreTextRef.current = spokenText
+            lastCompletedKoreTurnTextRef.current = spokenText
             lastSpokenKoreAtMsRef.current = nowClipMs
             playbackRef.current?.enqueue(chosenClip.samples, chosenClip.sampleRate, { localCompleteClip: true })
             appendSpeech('kore', spokenText)
@@ -5780,13 +6473,27 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             }
         }
 
-        if (validResponses.length > 0) sendJson({ toolResponse: { functionResponses: validResponses } })
+        if (validResponses.length > 0) {
+            const sentContinuation = validResponses.some(fn =>
+                toolBehaviorRef.current.get(fn.name) !== 'NON_BLOCKING'
+                    ? fn.response?.fast_clip_spoken !== true
+                    : fn.scheduling === 'WHEN_IDLE'
+            )
+            if (sentContinuation) {
+                continuationScheduledInCurrentTurnRef.current = true
+            }
+            sendJson({ toolResponse: { functionResponses: validResponses } })
+        }
     }
 
     const enqueueToolCall = (toolCall: Record<string, unknown>, gen: number) => {
+        pendingToolCallsCountRef.current += 1
         toolQueueRef.current = toolQueueRef.current
             .then(() => handleToolCall(toolCall, gen))
             .catch(err => console.error('[Kore DT] Error ejecutando toolCall:', err))
+            .finally(() => {
+                pendingToolCallsCountRef.current = Math.max(0, pendingToolCallsCountRef.current - 1)
+            })
     }
 
     const handleToolCancellation = (cancellation: Record<string, unknown>) => {
@@ -5817,6 +6524,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             toolHistoryRef.current = hist.slice(0, firstIdx)
             confirmedOrderInCurrentTurnRef.current = false
             mutatedOrderInCurrentTurnRef.current = false
+            mutatedInCurrentModelTurnRef.current = false
+            continuationScheduledInCurrentTurnRef.current = false
             koreSpokenTotalForVersionRef.current = null
             lastSpokenOrConfirmedTotalCentsRef.current = null
             hadPriorConfirmInSessionRef.current = orderRef.current.status === 'confirmed'
@@ -6069,6 +6778,13 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         openEntryRef.current = { customer: null, kore: null, cashier: null }
         cashierControllerRef.current.reset()
         customerHoldRef.current.reset()
+        voiceBandFilterRef.current.reset()
+        turnEndVadRef.current.reset()
+        toolsExecutedInCurrentTurnRef.current.clear()
+        pendingMeatClarificationRef.current = false
+        lastTurnHadPendingClarificationErrorRef.current = false
+        emptyCartSendoffCorrectionsRef.current = 0
+        pendingToolCallsCountRef.current = 0
         holdSuppressedCurrentTurnRef.current = false
         holdSuppressedAtMsRef.current = 0
         holdSuppressedTurnSeqRef.current = -1
@@ -6105,12 +6821,16 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         koreModelStreamingRef.current = false
         lastModelAudioChunkMsRef.current = 0
         lastSpokenKoreTextRef.current = ''
+        lastCompletedKoreTurnTextRef.current = ''
         lastSpokenKoreAtMsRef.current = 0
         bargeInGuardRef.current.resetSession()
         customerBargeInActiveRef.current = false
         pendingLiveBargeInUntilMsRef.current = 0
         confirmedOrderInCurrentTurnRef.current = false
         mutatedOrderInCurrentTurnRef.current = false
+        mutatedInCurrentModelTurnRef.current = false
+        verbalAddNudgeAttemptsInTurnRef.current = 0
+        continuationScheduledInCurrentTurnRef.current = false
         hadPriorConfirmInSessionRef.current = false
         koreSpokenTotalForVersionRef.current = null
         lastSpokenOrConfirmedTotalCentsRef.current = null
@@ -6611,6 +7331,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         void refreshAudioInputDevices()
         const sigMon = new KoreHeadsetSignalMonitor({
             shortcutKey: 'F9',
+            lane: laneAudioChannelRef.current === 'right' ? 2 : 1,
             onHeadsetTalkChange: active => {
                 onHeadsetTalkSignalRef.current(active)
             },

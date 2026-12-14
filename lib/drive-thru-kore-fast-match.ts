@@ -32,12 +32,19 @@
  * - Módulo 100% determinista, inmutable y libre de efectos secundarios (`KORE_FAST_CLIP_SPECS.length === 139`).
  * - Fase 19 (`cb6234d1`): `matchKoreFastClipForToolOutcome` soporta `customerTurnText` opcional y omite el acuse parcial
  *   cuando `hasUnresolvedCompoundOrderItems(customerTurnText, newlyAdded.length) === true` (ej. `"Quiero un taco de asada y dos burritos"`).
+ * - Blindaje Fast-Match (`2026-12-14`): exporta `hasSimultaneousHoldCompanionOrQuestion` detectando preguntas con o sin `¿?`,
+ *   evalúa guardias de espera/pregunta y `hasUnresolvedCompoundOrderItems(turn, 0)` también en `res.ok === false` (`clarify_*`),
+ *   evita `clarify_plato_tortillas` cuando faltan múltiples grupos obligatorios (`Huevos Rancheros` -> `Huevos Modifiers` + `Tortillas`),
+ *   suprime `item_ack` ante cierre simultáneo (`"es todo"`), `driverPickup` híbrido, órdenes separadas o modificadores no reflejados,
+ *   suprime clips `ops` de `register_driver_pickup` si el conductor también pide comida/bebida o hace otra pregunta (`A20`),
+ *   y en `end_session` devuelve `null` cuando `ebt_cancel_go_inside`/`ebt_not_accepted_city` ya sonó o `cancelReason` es EBT (`A19`).
  */
 
 import type { KoreOrderLine, KoreOrderState } from '@/lib/drive-thru-kore-order'
 import {
   detectKoreCustomerHoldRequest,
   detectKoreInCarCompanionConsultation,
+  extractMentionedOrderCategories,
   hasUnresolvedCompoundOrderItems,
   normalizeKoreCustomerSpeech
 } from '@/lib/kore-shared-speech'
@@ -1216,7 +1223,16 @@ function matchFailureClarification(
       return null
     }
     if (/\btortillas\b/.test(combined)) {
-      return buildMatch('clarify_plato_tortillas', lang)
+      const missingGroupCount = (messageField.match(/\bneeds\s+/gi) || []).length
+      const hasOtherModifierRequirementOrConflict =
+        missingGroupCount > 1 ||
+        /\b(?:huevos?\s+modifiers?|egg\s+style|over\s+easy|scrambled|estrellados|revueltos|allows\s+(?:only\s+one|at\s+most)|conflicto\s+en\s+modificadores|modifier\s+rule\s+conflict)\b/i.test(
+          messageField
+        )
+      if (!hasOtherModifierRequirementOrConflict) {
+        return buildMatch('clarify_plato_tortillas', lang)
+      }
+      return null
     }
     return null
   }
@@ -1462,6 +1478,163 @@ function matchUpdateItemFastClip(
   return null
 }
 
+/**
+ * Guardia pura de contexto conversacional: detecta si en el mismo turno el cliente pidió espera, consultó a un acompañante
+ * o formuló una pregunta de precio/menú/receta/pagos/horario (CON o SIN signos `¿?`, ya que el STT en vivo suele omitirlos).
+ */
+export function hasSimultaneousHoldCompanionOrQuestion(rawTurn: string | undefined): boolean {
+  const cleanTurn = String(rawTurn ?? '').trim()
+  if (!cleanTurn) return false
+  if (detectKoreCustomerHoldRequest(cleanTurn) || detectKoreInCarCompanionConsultation(cleanTurn)) {
+    return true
+  }
+  const speechNorm = normalizeKoreCustomerSpeech(cleanTurn, { mode: 'drive_thru' })
+  const turnPlain = normPlain(speechNorm)
+  // 1) Pausa/espera o consulta embebida junto con un platillo ("Un taco de asada, espérame que le pregunto a mi esposa")
+  if (
+    /\b(?:espera(?:me|te)?|espere(?:me)?|permit[ae](?:me)?|un\s+(?:momento|momentito|segundo|minuto)|le\s+pregunto|hold\s+(?:on|up)|give\s+me\s+a\s+(?:second|minute)|one\s+(?:second|minute))\b/.test(
+      turnPlain
+    )
+  ) {
+    return true
+  }
+  // 2) Patrones interrogativos claros en español o inglés (CON o SIN signos ¿?)
+  if (
+    /\b(?:a\s+como|cuanto\s+(?:cuesta|cuestan|vale|valen|sale|salen|es|son|seria|cobran)|tell\s+me\s+how\s+much|how\s+much\s+(?:is|are|does|do|for|would)|que\s+(?:carnes?|aguas?|sabores?|bebidas?|refrescos?|sodas?|postres?|desayunos?|platos?|precio|trae|traen|lleva|llevan|incluye|incluyen|tiene|tienen)|what\s+(?:kind\s+of\s+|types?\s+of\s+)?(?:meats?|drinks?|flavors?|sodas?|desserts?|comes?\s+(?:in|with|on)|is\s+(?:in|on))|(?:tienen|manejan|venden)\s+[a-z0-9]+|hay\s+(?!que\b)[a-z0-9]+|do\s+you\s+(?:guys\s+|all\s+|still\s+)?(?:have|sell|carry|take|accept|make|serve)|(?:aceptan|agarran|toman|reciben)\s+(?:la\s+|tarjeta\s+(?:de\s+)?)?(?:ebt|calfresh|cal\s*fresh|estampillas?|food\s*stamps?|tarjeta|apple\s*pay|google\s*pay|efectivo|cash)|(?:a\s+que|hasta\s+que)\s+hora(?:s)?|what\s+time\s+do\s+you\s+(?:guys\s+)?(?:close|open|stop)|hablar\s+con\s+(?:el|la|un)\s+(?:manager|gerente|encargad[oa])|speak\s+(?:to|with)\s+(?:a|the)\s+manager)\b/.test(
+      turnPlain
+    )
+  ) {
+    return true
+  }
+  // 3) Preguntas breves explícitas con signo ¿? sobre precio/horario/políticas
+  if (
+    /[?¿]/.test(cleanTurn) &&
+    /\b(?:ebt|calfresh|food\s*stamps?|cierran|abren|close|open|horario|hours|cuanto|how\s+much|precio|price|aceptan|take\s+ebt|tienen|do\s+you\s+(?:have|accept|take)|venden|lleva|comes\s+with|manager|gerente)\b/.test(
+      turnPlain
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
+const SIMULTANEOUS_CLOSING_INTENT_RE =
+  /\b(?:es\s+todo(?!\s+lo\s+que)|eso\s+es\s+todo|ser[ií]a\s+todo|eso\s+ser[ií]a\s+todo|ya\s+es\s+todo|ya\s+ser[ií]a\s+todo|nada\s+m[aá]s|that\s*['’`]?\s*s\s+(?:all|it)|thats\s+(?:all|it)|that\s+will\s+be\s+(?:all|it)|that\s*['’`]?\s*ll\s+be\s+(?:all|it)|nothing\s+else)\b/i
+
+const DELIVERY_DRIVER_TURN_CUE_RE =
+  /\b(?:doordash|door\s*dash|dordash|uber\s*eats?|ubereats|grub\s*hub|postmates|recoger|pick\s*up|picking\s+up)\b/i
+
+const SEPARATE_ORDERS_TURN_CUE_RE =
+  /\b(?:(?:dos|2|tres|3|cuatro|4|varias)\s+ordenes|ordenes\s+separadas|(?:otra|segunda|tercera)\s+orden|cuentas?\s+separadas?|separate\s+orders?|(?:two|2|three|3)\s+(?:separate\s+)?orders?|(?:second|another)\s+order)\b/i
+
+function shouldSuppressItemAckContext(
+  rawTurn: string | undefined,
+  stateBefore?: KoreOrderState,
+  stateAfter?: KoreOrderState
+): boolean {
+  if (
+    stateAfter?.sessionKind === 'driver_pickup' ||
+    stateBefore?.sessionKind === 'driver_pickup' ||
+    (stateAfter?.driverPickup?.orders?.length ?? 0) > 0 ||
+    (stateBefore?.driverPickup?.orders?.length ?? 0) > 0
+  ) {
+    return true
+  }
+  const cleanTurn = String(rawTurn ?? '').trim()
+  if (!cleanTurn) return false
+  if (SIMULTANEOUS_CLOSING_INTENT_RE.test(cleanTurn)) {
+    return true
+  }
+  const speechNorm = normalizeKoreCustomerSpeech(cleanTurn, { mode: 'drive_thru' })
+  if (SIMULTANEOUS_CLOSING_INTENT_RE.test(speechNorm) || DELIVERY_DRIVER_TURN_CUE_RE.test(speechNorm)) {
+    return true
+  }
+  const turnPlain = normPlain(speechNorm)
+  if (DELIVERY_DRIVER_TURN_CUE_RE.test(turnPlain) || SEPARATE_ORDERS_TURN_CUE_RE.test(turnPlain)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Retorna `true` cuando `customerTurnText` solicitó una negación o modificador ("sin frijoles", "no onions",
+ * "con queso", "with sour cream", "pura carne", "partida en dos", "con lechuga", "con todo", "extra", "adentro", etc.)
+ * que NO quedó reflejado en `newlyAdded` (ni en `modifiers`, ni en `notes`, ni en un SKU dedicado como `Meat Only`),
+ * evitando que un Fast Clip plano oculte un modificador omitido.
+ */
+function hasUnreflectedTurnModifierOrNegation(
+  rawTurn: string | undefined,
+  newlyAdded: readonly KoreOrderLine[]
+): boolean {
+  const cleanTurn = String(rawTurn ?? '').trim()
+  if (!cleanTurn || newlyAdded.length === 0) return false
+  const turnPlain = normPlain(normalizeKoreCustomerSpeech(cleanTurn, { mode: 'drive_thru' }))
+  if (!turnPlain) return false
+
+  const capPlain = normPlain(
+    newlyAdded
+      .map((l) => [l.name, l.notes || '', ...(l.modifiers || []).map((m) => m.name)].join(' '))
+      .join(' ')
+  )
+  const modNoteOnlyPlain = normPlain(
+    newlyAdded
+      .map((l) => [l.notes || '', ...(l.modifiers || []).map((m) => m.name)].join(' '))
+      .join(' ')
+  )
+
+  // 1) Exclusiones explícitas ("sin X", "without X", "hold the X", o "no <ingrediente>")
+  const hasSinOrWithout = /\b(?:sin\s+(?!nada\s+mas\b)[a-z]+|(?:without|hold\s+the)\s+[a-z]+)\b/.test(turnPlain)
+  const hasIngredientNo =
+    /\bno\s+(?:beans?|frijol(?:es)?|rice|arroz|cheese|queso|sour\s+cream|crema|guac(?:amole)?|aguacate|onions?|cebollas?|cilantro|verduras?|salsas?|sauce|chiles?|jalapenos?|picante|spicy|lettuce|lechuga|tomato(?:es)?|tomate|jitomate|mayo(?:nnaise)?|mayonesa|ice|hielo|meat|carne|lemon|limon|tortillas?|chips)\b/.test(
+      turnPlain
+    )
+  if (hasSinOrWithout || hasIngredientNo) {
+    const reflectedMeatlessSku =
+      /\b(?:sin\s+carne|without\s+meat|no\s+meat)\b/.test(turnPlain) &&
+      /\b(?:queso|cheese|frijol|beans?|vegetarian|veggie)\b/.test(capPlain)
+    const reflectedBlackCoffee = /\bsin\s+nada\b/.test(turnPlain) && /\bcoffee\b/.test(capPlain)
+    const reflectedInModOrNote = /\b(?:no|sin|without)\b/.test(modNoteOnlyPlain)
+    if (!reflectedMeatlessSku && !reflectedBlackCoffee && !reflectedInModOrNote) {
+      return true
+    }
+  }
+
+  // 2) Pura carne / solo carne / meat only -> debe reflejarse en SKU "Meat Only" o en modifiers/notes
+  if (/\b(?:pura\s+carne|solo\s+carne|meat\s+only)\b/.test(turnPlain)) {
+    if (!/\b(?:meat\s+only|pura\s+carne|solo\s+carne)\b/.test(capPlain)) return true
+  }
+
+  // 3) Queso / Crema / Aguacate-Guacamole
+  if (/\b(?:con\s+queso|with\s+cheese)\b/.test(turnPlain)) {
+    if (!/\b(?:cheese|queso|fri\s+que)\b/.test(capPlain)) return true
+  }
+  if (/\b(?:con\s+crema|sour\s+cream)\b/.test(turnPlain)) {
+    if (!/\b(?:sour\s+cream|crema)\b/.test(capPlain)) return true
+  }
+  if (/\b(?:aguacates?|guacamole)\b/.test(turnPlain)) {
+    if (!/\b(?:guacamole|aguacate|avocado)\b/.test(capPlain)) return true
+  }
+
+  // 4) Preparación / condimentos / extras ("partida", "in half", "adentro", "inside", "lechuga", "lettuce", "extra", "doble", "double", "con todo", "all the way")
+  if (/\b(?:partid[oa]s?|in\s+half)\b/.test(turnPlain)) {
+    if (!/\b(?:partid[oa]|half|mitad)\b/.test(capPlain)) return true
+  }
+  if (/\b(?:adentro|inside)\b/.test(turnPlain)) {
+    if (!/\b(?:adentro|inside)\b/.test(capPlain)) return true
+  }
+  if (/\b(?:lechugas?|lettuce)\b/.test(turnPlain)) {
+    if (!/\b(?:lechuga|lettuce)\b/.test(capPlain)) return true
+  }
+  if (/\b(?:extra|doble|double)\b/.test(turnPlain)) {
+    if (!/\b(?:extra|doble|double)\b/.test(capPlain)) return true
+  }
+  if (/\b(?:con\s+todo|all\s+the\s+way)\b/.test(turnPlain)) {
+    if (!/\b(?:onions?\s+cilantro|con\s+todo|salsa\s+(?:verde|roja))\b/.test(capPlain)) return true
+  }
+
+  return false
+}
+
 export interface MatchKoreFastClipParams {
   toolName: string
   args: Record<string, unknown>
@@ -1529,52 +1702,24 @@ export function matchKoreFastClipForToolOutcome(
     return null
   }
 
-  // Guardia de contexto conversacional: si el cliente en este mismo turno pidió espera, consultó a un acompañante
-  // o hizo una pregunta operativa/de menú simultánea (ej. "Un taco de asada, ¿y aceptan EBT?"), no disparar Fast Clip ciego:
-  const hasSimultaneousHoldCompanionOrQuestion = (rawTurn: string | undefined): boolean => {
-    const cleanTurn = String(rawTurn ?? '').trim()
-    if (!cleanTurn) return false
-    if (detectKoreCustomerHoldRequest(cleanTurn) || detectKoreInCarCompanionConsultation(cleanTurn)) {
-      return true
-    }
-    const turnPlain = normPlain(cleanTurn)
-    // Detectar pausa/espera o consulta embebida junto con un platillo ("Un taco de asada, espérame que le pregunto a mi esposa")
-    if (
-      /\b(?:espera(?:me|te)?|espere(?:me)?|permit[ae](?:me)?|un\s+(?:momento|momentito|segundo|minuto)|le\s+pregunto|hold\s+(?:on|up)|give\s+me\s+a\s+(?:second|minute)|one\s+(?:second|minute))\b/.test(
-        turnPlain
-      )
-    ) {
-      return true
-    }
-    // Pregunta operativa o de política incrustada junto al pedido
-    if (
-      /[?¿]/.test(cleanTurn) &&
-      /\b(?:ebt|calfresh|food\s*stamps?|cierran|abren|close|open|horario|hours|cuanto|how\s+much|precio|price|aceptan|take\s+ebt|tienen|do\s+you\s+(?:have|accept|take)|venden|lleva|comes\s+with|manager|gerente)\b/.test(
-        turnPlain
-      )
-    ) {
-      return true
-    }
-    return false
-  }
-
   // 1) Despedida final (`end_session`)
   if (tool === 'end_session') {
     if (res.ok !== true || res.should_end_session !== true) return null
     const reasonText = `${params.stateAfter?.cancelReason || ''} ${String(res.reason || '')} ${String(args.reason || '')}`
+    const hasEbtReason = /\b(?:ebt|calfresh|food\s*stamps?|estampillas?|snap\s+(?:card|ebt|benefits?|tarjeta))\b/i.test(
+      reasonText
+    )
+    // A19: Jamás disparar sendoff_cancelled ni cortar a mitad ebt_cancel_go_inside / ebt_not_accepted_city cuando end_session llega 200 ms después
+    if (
+      alreadyPlayed?.has('ebt_cancel_go_inside') ||
+      alreadyPlayed?.has('ebt_not_accepted_city') ||
+      res.ebt_not_accepted_in_city === true ||
+      hasEbtReason
+    ) {
+      return null
+    }
     const isCancelledStatus = params.stateAfter?.status === 'cancelled' || res.status === 'cancelled'
     if (isCancelledStatus) {
-      const isEbtNotValidReason = /\b(?:no\s+v[aá]lid[oa]|no\s+acept(?:a|an|amos|ad[oa]s?)|no\s+contamos|no\s+disponible|sin\s+terminal|not\s+accepted|not\s+valid|rialto|santa\s+ana)\b/i.test(
-        reasonText
-      )
-      const isEbtCancel =
-        /\b(?:ebt|calfresh|food\s*stamps?|estampillas?|snap\s+(?:card|ebt|benefits?|tarjeta))\b/i.test(reasonText) &&
-        res.ebt_not_accepted_in_city !== true &&
-        !isEbtNotValidReason &&
-        !alreadyPlayed?.has('ebt_not_accepted_city')
-      if (isEbtCancel && !alreadyPlayed?.has('ebt_cancel_go_inside')) {
-        return buildMatch('ebt_cancel_go_inside', lang, true)
-      }
       return buildMatch('sendoff_cancelled', lang, true)
     }
     const hasPersonalFoodLines = (params.stateAfter?.lines?.length ?? 0) > 0
@@ -1609,6 +1754,18 @@ export function matchKoreFastClipForToolOutcome(
     if (res.ok !== true || res.lookup_degraded === true) return null
     // Repartidor Híbrido: si ya tiene comida personal en su ticket (`lines.length > 0`), dejar que Kore confirme ambos sin mandarlo aún a Ventana 2
     if ((params.stateAfter?.lines?.length ?? 0) > 0 || res.hybrid_driver_order === true) return null
+    // A20: Suprimir Fast Clips 'ops' (driver_not_found_win2, etc.) si el turno del conductor también pide comida/bebida o hace otra pregunta/espera
+    const cleanDriverTurn = String(params.customerTurnText ?? '').trim()
+    if (cleanDriverTurn) {
+      const driverTurnWithoutBrand = cleanDriverTurn.replace(/\btacos?\s+(?:el\s+)?gavil[aá]n\b/gi, ' ').trim()
+      if (
+        hasSimultaneousHoldCompanionOrQuestion(cleanDriverTurn) ||
+        hasUnresolvedCompoundOrderItems(driverTurnWithoutBrand, 0) ||
+        extractMentionedOrderCategories(driverTurnWithoutBrand).length > 0
+      ) {
+        return null
+      }
+    }
     const orders = Array.isArray(res.orders)
       ? (res.orders as Array<Record<string, unknown>>)
       : Array.isArray(params.stateAfter?.driverPickup?.orders)
@@ -1652,7 +1809,8 @@ export function matchKoreFastClipForToolOutcome(
       afterLines.length > 0 &&
       !hasPendingContext &&
       !isCompoundReplaceTurn &&
-      !hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText)
+      !hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText) &&
+      !shouldSuppressItemAckContext(params.customerTurnText, params.stateBefore, params.stateAfter)
     ) {
       return buildMatch(seed % 2 === 0 ? 'removed_ack_1' : 'removed_ack_2', lang)
     }
@@ -1664,10 +1822,21 @@ export function matchKoreFastClipForToolOutcome(
     if (Array.isArray(res.pending_salsa_choice) && res.pending_salsa_choice.length > 0) return null
     const warnings = Array.isArray(res.warnings) ? res.warnings : []
     if (res.ok === true && warnings.length === 0) {
-      if (hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText)) return null
+      if (
+        hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText) ||
+        shouldSuppressItemAckContext(params.customerTurnText, params.stateBefore, params.stateAfter)
+      ) {
+        return null
+      }
       return matchUpdateItemFastClip(args, res, params.stateBefore, params.stateAfter, lang, params.customerTurnText)
     }
     if (res.ok === false) {
+      if (
+        hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText) ||
+        (params.customerTurnText && hasUnresolvedCompoundOrderItems(params.customerTurnText, 0))
+      ) {
+        return null
+      }
       return matchFailureClarification(
         String(res.error_code || ''),
         String(args.item_name ?? args.itemName ?? args.replace_item_name ?? args.new_item_name ?? ''),
@@ -1683,6 +1852,12 @@ export function matchKoreFastClipForToolOutcome(
   // 6) Agregar 1 o varios productos (`add_item` / `add_items`)
   if (tool === 'add_item' || tool === 'add_items') {
     if (res.ok === false) {
+      if (
+        hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText) ||
+        (params.customerTurnText && hasUnresolvedCompoundOrderItems(params.customerTurnText, 0))
+      ) {
+        return null
+      }
       if (tool === 'add_item') {
         return matchFailureClarification(
           String(res.error_code || ''),
@@ -1731,10 +1906,16 @@ export function matchKoreFastClipForToolOutcome(
           : tool === 'add_items' && Array.isArray(args.items)
             ? args.items.length
             : 1
-      if (hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText)) {
+      if (
+        hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText) ||
+        shouldSuppressItemAckContext(params.customerTurnText, params.stateBefore, params.stateAfter)
+      ) {
         return null
       }
       if (params.customerTurnText && hasUnresolvedCompoundOrderItems(params.customerTurnText, effectiveAddedCount)) {
+        return null
+      }
+      if (hasUnreflectedTurnModifierOrNegation(params.customerTurnText, newlyAdded)) {
         return null
       }
       if (Array.isArray(res.unfulfilled_session_items) && res.unfulfilled_session_items.length > 0) {
