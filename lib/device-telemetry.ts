@@ -711,8 +711,15 @@ export function parseClientEnvironment(input: {
     }
   }
 
-  // Bot check
-  if (/bot|crawler|spider|headlesschrome|lighthouse|pingdom|uptime|vercel-cron|curl\/|python-requests/i.test(ua)) {
+  // Bot check (incluye rastreadores de Google Play, Apple, Meta y navegadores headless)
+  const trimmedUa = ua.trim()
+  if (
+    /^PlayStore-Google$/i.test(trimmedUa) ||
+    /^Google$/i.test(trimmedUa) ||
+    /bot|crawler|spider|headlesschrome|playwright|puppeteer|phantomjs|lighthouse|pingdom|uptime|vercel-cron|curl\/|python-requests|facebookexternalhit|meta-externalagent|facebot|slackbot|twitterbot|discordbot|linkedinbot|whatsapp|bytespider|ahrefsbot|semrushbot/i.test(
+      trimmedUa
+    )
+  ) {
     return {
       deviceCategory: 'bot',
       deviceBrand: 'Automated',
@@ -855,6 +862,22 @@ export function parseClientEnvironment(input: {
     deviceModel = 'Linux Desktop'
     osName = 'Linux'
     deviceCategory = 'desktop'
+  }
+  // 9. Native Mobile HTTP clients (React Native / Expo Android okhttp or iOS CFNetwork on customer_app)
+  else if (surfaceType === 'customer_app' && /^okhttp\//i.test(trimmedUa)) {
+    deviceBrand = 'Android'
+    deviceModel = 'Tacos Gavilan App'
+    osName = 'Android'
+    osVersion = null
+    deviceCategory = 'mobile'
+    appMode = 'native_app'
+  } else if (surfaceType === 'customer_app' && /CFNetwork|Darwin/i.test(trimmedUa)) {
+    deviceBrand = 'Apple'
+    deviceModel = 'iPhone (App)'
+    osName = 'iOS'
+    osVersion = null
+    deviceCategory = 'mobile'
+    appMode = 'native_app'
   }
 
   // Override category for dedicated TV / Kiosk surfaces if still desktop/unknown
@@ -1161,4 +1184,43 @@ export function isExemptPublicTrackingPath(pathname: string | null | undefined):
   return EXEMPT_PUBLIC_TRACKING_PREFIXES.some(
     (prefix) => withoutTrailingSlash === prefix || withoutTrailingSlash.startsWith(`${prefix}/`)
   )
+}
+
+const PUBLIC_CRAWLER_UA_RE =
+  /^(?:PlayStore-Google|Google)$|Googlebot|AdsBot-Google|Mediapartners-Google|Google-InspectionTool|Google-Safety|APIs-Google|Applebot|facebookexternalhit|meta-externalagent|Facebot|Twitterbot|Slackbot|Discordbot|LinkedInBot|WhatsApp|bingbot|Bytespider|AhrefsBot|SemrushBot|UptimeRobot|Pingdom|Vercelbot|Lighthouse/i
+
+const HEADLESS_AUTOMATION_UA_RE = /HeadlessChrome|Playwright|Puppeteer|PhantomJS/i
+
+function isLoopbackIpAddress(ip: string | null | undefined): boolean {
+  if (!ip) return false
+  const clean = ip.trim().toLowerCase()
+  return clean === '::1' || clean === '127.0.0.1' || clean === '::ffff:127.0.0.1'
+}
+
+/**
+ * Determina si una petición proviene de un rastreador público conocido (Googlebot, PlayStore-Google,
+ * Applebot, Meta, etc.) o de pruebas locales headless (`HeadlessChrome` en `::1`) que no deben
+ * contaminar las métricas ni las tablas de `system_devices` / `device_access_logs`.
+ *
+ * Nunca ignora sesiones reales autenticadas desde navegadores normales (incluido Chrome normal local)
+ * ni peticiones con token válido que suplanten un User-Agent de rastreador público.
+ */
+export function shouldIgnoreAutomatedTelemetry(params: {
+  userAgent?: string | null
+  ipAddress?: string | null
+  hasAuthenticatedActor?: boolean
+}): boolean {
+  const ua = typeof params.userAgent === 'string' ? params.userAgent.trim() : ''
+  if (!ua) return false
+
+  const hasAuth = Boolean(params.hasAuthenticatedActor)
+  if (HEADLESS_AUTOMATION_UA_RE.test(ua)) {
+    return !hasAuth || isLoopbackIpAddress(params.ipAddress)
+  }
+
+  if (PUBLIC_CRAWLER_UA_RE.test(ua)) {
+    return !hasAuth
+  }
+
+  return false
 }

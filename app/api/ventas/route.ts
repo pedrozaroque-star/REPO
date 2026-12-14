@@ -20,7 +20,7 @@ import { diffCalendarDays, isValidIsoDate } from '@/lib/inventory/food-cost-sale
 
 export const dynamic = 'force-dynamic'
 
-const VENTAS_ALLOWED_ROLES = ['admin', 'administrador', 'supervisor', 'manager', 'gerente', 'general_manager']
+const VENTAS_ALLOWED_ROLES = ['admin', 'administrador', 'supervisor', 'manager', 'gerente', 'general_manager', 'planificador']
 const ALLOWED_GROUP_BY = new Set(['hour', 'day', 'week', 'month', 'year'])
 
 function isUsableCachedProjection(cached: any): boolean {

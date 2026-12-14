@@ -21,7 +21,7 @@ import { shouldAllowSalesCacheUpsert } from '@/lib/inventory/food-cost-sales-res
 
 export const dynamic = 'force-dynamic'
 
-const SALES_LIVE_ROLES = ['admin', 'supervisor', 'manager', 'gerente', 'general_manager']
+const SALES_LIVE_ROLES = ['admin', 'supervisor', 'manager', 'gerente', 'general_manager', 'planificador']
 
 export async function POST(request: NextRequest) {
     try {
@@ -54,7 +54,9 @@ export async function POST(request: NextRequest) {
                 }
             }
 
-            const isGlobalRole = ['admin', 'administrador', 'supervisor'].includes(effectiveRole)
+            const isGlobalRole =
+                ['admin', 'administrador', 'supervisor'].includes(effectiveRole) ||
+                (effectiveRole === 'planificador' && !effectiveUserStoreId)
             if (!isGlobalRole) {
                 if (!rawStoreId || rawStoreId.toLowerCase() === 'all') {
                     return NextResponse.json(

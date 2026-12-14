@@ -2104,8 +2104,18 @@ export function verifyAdminAuth(request: Request, options?: { allowCron?: boolea
     }
   }
 
-  // 5. Exigir rol 'admin' obligatorio
+  // 5. Exigir rol 'admin' obligatorio (bloqueando cuentas restringidas exclusivamente al Planificador)
   const userRole = (user.role || user.user_role || '').toLowerCase()
+  const userEmailNorm = String(user.email || '').trim().toLowerCase()
+  if (userEmailNorm === 'stephany@cingularhr.com') {
+    const error = 'Acceso denegado: Cuenta restringida exclusivamente al Planificador'
+    return {
+      authorized: false,
+      error,
+      status: 403,
+      response: NextResponse.json({ error }, { status: 403 })
+    }
+  }
   if (userRole !== 'admin') {
     const error = 'Acceso denegado: Se requiere rol de administrador'
     return {
@@ -2211,6 +2221,16 @@ export async function verifyAdminAuthAsync(
   }
 
   const userRole = (user.role || user.user_role || '').toLowerCase()
+  const userEmailNorm = String(user.email || '').trim().toLowerCase()
+  if (userEmailNorm === 'stephany@cingularhr.com') {
+    const error = 'Acceso denegado: Cuenta restringida exclusivamente al Planificador'
+    return {
+      authorized: false,
+      error,
+      status: 403,
+      response: NextResponse.json({ error }, { status: 403 }),
+    }
+  }
   if (userRole !== 'admin') {
     const error = 'Acceso denegado: Se requiere rol de administrador'
     return {

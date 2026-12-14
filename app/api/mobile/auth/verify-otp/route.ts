@@ -759,9 +759,20 @@ export async function POST(request: Request): Promise<NextResponse> {
       rewards = defaultRewards
     }
 
+    const incomingMobileUid = request.headers.get('x-device-uid')?.trim() || null
+    const mobileUa = request.headers.get('user-agent') || 'okhttp'
+    const fallbackMobileUid = `mob_usr_${crypto
+      .createHash('sha256')
+      .update(`${authUserId}|${mobileUa.slice(0, 80)}`)
+      .digest('hex')
+      .slice(0, 20)}`
+
     await recordServerLoginEvent(request, {
       eventType: 'login_mobile_otp',
       path: '/api/mobile/auth/verify-otp',
+      deviceContext: {
+        deviceUid: incomingMobileUid || fallbackMobileUid,
+      },
       actor: {
         userId: authUserId,
         userEmail: sanitizedUserProfile.email || sanitizedUserProfile.phone,

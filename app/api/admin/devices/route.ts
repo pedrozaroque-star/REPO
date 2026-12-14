@@ -22,6 +22,9 @@
  * - [2026-12-02] Agregados campos de revocación/bloqueo (`force_logout_after`, `is_blocked`,
  *   `blocked_reason`, `revoked_by_email`, `revoked_at`) y filtro `accessFilter`
  *   (`staff_auth` | `public_kiosk` | `blocked_revoked`).
+ * - [2026-12-14] Enriquecida la vista `view=users` con catálogo activo de `public.users`, tiendas y
+ *   `public.user_push_subscriptions` para calcular adopción en vivo de PWA + Push (`pushAdoptionStats`),
+ *   soportando filtros `pushFilter` y `roleFilter` sin `SELECT *`.
  */
 
 import { NextResponse } from 'next/server'
@@ -32,10 +35,12 @@ import {
   getCaliforniaBusinessDate,
   getCaliforniaShift,
 } from '@/lib/business-date'
+import { formatStoreDisplayName } from '@/lib/store-display'
 import {
   DEVICE_ONLINE_WINDOW_MS,
   isDeviceRevocationPending,
   isTrackedDeviceOnline,
+  resolveStoreMetadata,
   type DeviceAccessLogRow,
   type DeviceTelemetrySummary,
   type DeviceTrustStatus,
@@ -212,6 +217,7 @@ interface UserViewDeviceRow {
   trust_status: string | null
   device_category: string | null
   surface_type: string | null
+  app_mode: string | null
   last_path: string | null
   device_brand: string | null
   device_model: string | null
@@ -239,6 +245,19 @@ interface UserViewDeviceRow {
   revoked_at: string | null
 }
 
+export type UserPushAdoptionStatus = 'ready' | 'pwa_no_push' | 'pc_only' | 'missing' | 'na'
+
+export interface PushAdoptionStats {
+  totalStaff: number
+  readyCount: number
+  pwaNoPushCount: number
+  pcOnlyCount: number
+  missingCount: number
+  missingPhonePushCount: number
+  managersTotal: number
+  managersReady: number
+}
+
 export interface UserDevicesSummaryItem {
   userKey: string
   userId: string | null
@@ -256,12 +275,22 @@ export interface UserDevicesSummaryItem {
   lastLoginAt: string | null
   cities: string[]
   ips: string[]
+  pushStatus: UserPushAdoptionStatus
+  phonePushCount: number
+  desktopPushCount: number
+  pushLabels: string[]
+  lastPushSuccessAt: string | null
+  hasPersonalPhonePwa: boolean
+  hasSharedPhonePwa: boolean
+  phoneOsList: string[]
+  isActiveStaffCatalog: boolean
   devices: Array<{
     id: string
     device_uid: string
     custom_label: string | null
     trust_status: string
     device_category: string
+    app_mode: string | null
     device_brand: string | null
     device_model: string | null
     os_name: string | null
@@ -277,6 +306,25 @@ export interface UserDevicesSummaryItem {
     surface_type: string | null
     last_path: string | null
   }>
+}
+
+function normalizeUserRoleBucket(role: string | null | undefined, userType: string): string {
+  if (userType !== 'staff') return 'other'
+  const r = String(role || '').trim().toLowerCase()
+  if (['manager', 'gerente', 'general_manager'].includes(r)) return 'manager'
+  if (['supervisor', 'regional_manager'].includes(r)) return 'supervisor'
+  if (['admin', 'administrador'].includes(r)) return 'admin'
+  if (['asistente', 'assistant'].includes(r)) return 'asistente'
+  return 'other'
+}
+
+function getRoleSortRank(role: string | null | undefined, userType: string): number {
+  const bucket = normalizeUserRoleBucket(role, userType)
+  if (bucket === 'manager') return 1
+  if (bucket === 'supervisor') return 2
+  if (bucket === 'admin') return 3
+  if (bucket === 'asistente') return 4
+  return 5
 }
 
 export async function GET(request: Request) {
@@ -298,6 +346,8 @@ export async function GET(request: Request) {
     const storeFilter = (searchParams.get('store') || 'all').trim().toUpperCase()
     const trustFilter = (searchParams.get('trust') || 'all').trim().toLowerCase()
     const accessFilter = (searchParams.get('accessFilter') || 'all').trim().toLowerCase()
+    const pushFilter = (searchParams.get('pushFilter') || 'all').trim().toLowerCase()
+    const roleFilter = (searchParams.get('roleFilter') || 'all').trim().toLowerCase()
     const eventFilter = (searchParams.get('eventType') || 'all').trim().toLowerCase()
     const shiftFilter = (searchParams.get('shift') || 'all').trim().toUpperCase()
     const includeSummary = searchParams.get('includeSummary') !== '0'
@@ -584,7 +634,7 @@ export async function GET(request: Request) {
       )
     }
 
-    // 4. View: Grouped By User (who is connecting from which devices)
+    // 4. View: Grouped By User (who is connecting from which devices + live PWA & Push adoption)
     if (view === 'users') {
       const USERS_PAGE_SIZE = 500
       const USERS_MAX_PAGES = 6
@@ -595,7 +645,7 @@ export async function GET(request: Request) {
         const { data: pageRows, error: uDevErr } = await supabaseAdmin
           .from('system_devices')
           .select(
-            'id, device_uid, custom_label, trust_status, device_category, surface_type, last_path, device_brand, device_model, os_name, os_version, browser_name, last_ip, geo_city, last_user_id, last_user_email, last_user_name, last_user_role, last_user_type, last_store_code, last_store_name, last_seen_at, last_login_at, total_sessions, total_logins, known_users, force_logout_after, is_blocked, blocked_reason, revoked_by_email, revoked_at'
+            'id, device_uid, custom_label, trust_status, device_category, surface_type, app_mode, last_path, device_brand, device_model, os_name, os_version, browser_name, last_ip, geo_city, last_user_id, last_user_email, last_user_name, last_user_role, last_user_type, last_store_code, last_store_name, last_seen_at, last_login_at, total_sessions, total_logins, known_users, force_logout_after, is_blocked, blocked_reason, revoked_by_email, revoked_at'
           )
           .order('last_seen_at', { ascending: false })
           .order('id', { ascending: true })
@@ -607,7 +657,132 @@ export async function GET(request: Request) {
         if (pageRows.length < USERS_PAGE_SIZE) break
       }
 
+      // Parallel fetch of small catalog tables (concurrency = 3, explicit scalar columns, bounded LIMIT)
+      const [activeUsersRes, storesRes, pushSubsRes] = await Promise.all([
+        supabaseAdmin
+          .from('users')
+          .select('id, full_name, email, role, store_id, last_login')
+          .eq('is_active', true)
+          .order('id', { ascending: true })
+          .limit(300),
+        supabaseAdmin.from('stores').select('id, name').order('id', { ascending: true }).limit(50),
+        supabaseAdmin
+          .from('user_push_subscriptions')
+          .select('user_id, device_label, user_agent, is_active, last_success_at')
+          .eq('is_active', true)
+          .limit(500),
+      ])
+
+      const storeById = new Map<number, { name: string; code: string | null }>()
+      for (const s of (storesRes.data || []) as Array<{ id: number; name: string | null }>) {
+        const cleanName = formatStoreDisplayName(s.name || '')
+        const meta = resolveStoreMetadata(s.id)
+        const fallbackMeta = !meta.storeCode && cleanName ? resolveStoreMetadata(cleanName) : meta
+        storeById.set(s.id, {
+          name: cleanName || fallbackMeta.storeName || '',
+          code: fallbackMeta.storeCode || null,
+        })
+      }
+
+      const pushByUserId = new Map<
+        string,
+        {
+          phonePushCount: number
+          desktopPushCount: number
+          pushLabels: string[]
+          lastPushSuccessAt: string | null
+        }
+      >()
+      for (const sub of (pushSubsRes.data || []) as Array<{
+        user_id: number | string | null
+        device_label: string | null
+        user_agent: string | null
+        is_active: boolean | null
+        last_success_at: string | null
+      }>) {
+        if (!sub || sub.user_id === null || sub.user_id === undefined) continue
+        const uidStr = String(sub.user_id)
+        const existing = pushByUserId.get(uidStr) || {
+          phonePushCount: 0,
+          desktopPushCount: 0,
+          pushLabels: [],
+          lastPushSuccessAt: null,
+        }
+        const ua = String(sub.user_agent || '')
+        const label = String(sub.device_label || '').trim()
+        const isMobilePush =
+          /iPhone|iPad|iPod|Android|Mobile/i.test(ua) || /iPhone|iPad|Android/i.test(label)
+        if (isMobilePush) existing.phonePushCount += 1
+        else existing.desktopPushCount += 1
+        const displayLabel =
+          label ||
+          (/iPhone|iPad/i.test(ua)
+            ? 'iPhone (PWA)'
+            : /Android/i.test(ua)
+              ? 'Android'
+              : /Mac/i.test(ua)
+                ? 'Mac'
+                : 'PC')
+        if (!existing.pushLabels.includes(displayLabel) && existing.pushLabels.length < 6) {
+          existing.pushLabels.push(displayLabel)
+        }
+        if (
+          sub.last_success_at &&
+          (!existing.lastPushSuccessAt ||
+            Date.parse(sub.last_success_at) > Date.parse(existing.lastPushSuccessAt))
+        ) {
+          existing.lastPushSuccessAt = sub.last_success_at
+        }
+        pushByUserId.set(uidStr, existing)
+      }
+
       const userMap = new Map<string, UserDevicesSummaryItem>()
+
+      // Pre-seed ALL active staff from public.users so staff with 0 devices still show up for Push adoption audits
+      for (const au of (activeUsersRes.data || []) as Array<{
+        id: number
+        full_name: string | null
+        email: string | null
+        role: string | null
+        store_id: number | null
+        last_login: string | null
+      }>) {
+        if (!au.email) continue
+        const emailLower = au.email.trim().toLowerCase()
+        if (!emailLower) continue
+        const key = `email:${emailLower}`
+        const storeMeta = au.store_id ? storeById.get(Number(au.store_id)) : null
+        const pushInfo = pushByUserId.get(String(au.id))
+        userMap.set(key, {
+          userKey: key,
+          userId: String(au.id),
+          email: emailLower,
+          name: (au.full_name || '').trim() || emailLower,
+          role: au.role ? String(au.role).trim() : null,
+          userType: 'staff',
+          storeName: storeMeta?.name || null,
+          storeCode: storeMeta?.code || null,
+          deviceCount: 0,
+          onlineDeviceCount: 0,
+          totalLogins: 0,
+          totalSessions: 0,
+          lastSeenAt: au.last_login || '',
+          lastLoginAt: au.last_login || null,
+          cities: [],
+          ips: [],
+          pushStatus: 'missing',
+          phonePushCount: pushInfo?.phonePushCount || 0,
+          desktopPushCount: pushInfo?.desktopPushCount || 0,
+          pushLabels: pushInfo?.pushLabels ? [...pushInfo.pushLabels] : [],
+          lastPushSuccessAt: pushInfo?.lastPushSuccessAt || null,
+          hasPersonalPhonePwa: false,
+          hasSharedPhonePwa: false,
+          phoneOsList: [],
+          isActiveStaffCatalog: true,
+          devices: [],
+        })
+      }
+
       const addDeviceToUser = (
         key: string,
         u: {
@@ -619,11 +794,13 @@ export async function GET(request: Request) {
           lastSeenAt: string
           loginsCount: number
         },
-        dev: UserViewDeviceRow
+        dev: UserViewDeviceRow,
+        distinctUsersOnDevice: number
       ) => {
         const online = isTrackedDeviceOnline(dev.last_seen_at, nowMs)
         let agg = userMap.get(key)
         if (!agg) {
+          const pushInfo = u.id ? pushByUserId.get(String(u.id)) : undefined
           agg = {
             userKey: key,
             userId: u.id,
@@ -641,6 +818,15 @@ export async function GET(request: Request) {
             lastLoginAt: dev.last_login_at || null,
             cities: [],
             ips: [],
+            pushStatus: u.userType === 'staff' ? 'missing' : 'na',
+            phonePushCount: pushInfo?.phonePushCount || 0,
+            desktopPushCount: pushInfo?.desktopPushCount || 0,
+            pushLabels: pushInfo?.pushLabels ? [...pushInfo.pushLabels] : [],
+            lastPushSuccessAt: pushInfo?.lastPushSuccessAt || null,
+            hasPersonalPhonePwa: false,
+            hasSharedPhonePwa: false,
+            phoneOsList: [],
+            isActiveStaffCatalog: false,
             devices: [],
           }
           userMap.set(key, agg)
@@ -653,6 +839,7 @@ export async function GET(request: Request) {
             custom_label: dev.custom_label ?? null,
             trust_status: dev.trust_status ?? 'unverified',
             device_category: dev.device_category ?? 'unknown',
+            app_mode: dev.app_mode ?? null,
             device_brand: dev.device_brand ?? null,
             device_model: dev.device_model ?? null,
             os_name: dev.os_name ?? null,
@@ -671,6 +858,20 @@ export async function GET(request: Request) {
           agg.deviceCount = agg.devices.length
           if (online) agg.onlineDeviceCount += 1
           agg.totalSessions += Number(dev.total_sessions) || 0
+
+          if (dev.device_category === 'mobile') {
+            const osClean = (dev.os_name || '').trim()
+            if (osClean && !agg.phoneOsList.includes(osClean) && agg.phoneOsList.length < 4) {
+              agg.phoneOsList.push(osClean)
+            }
+            if (dev.app_mode === 'pwa_standalone') {
+              if (distinctUsersOnDevice <= 1) {
+                agg.hasPersonalPhonePwa = true
+              } else {
+                agg.hasSharedPhonePwa = true
+              }
+            }
+          }
         }
         agg.totalLogins += Math.max(0, Number(u.loginsCount) || 0)
         if (dev.geo_city && !agg.cities.includes(dev.geo_city) && agg.cities.length < 8) {
@@ -681,8 +882,10 @@ export async function GET(request: Request) {
         }
         if (Date.parse(dev.last_seen_at || '') > Date.parse(agg.lastSeenAt || '')) {
           agg.lastSeenAt = dev.last_seen_at
-          if (dev.last_store_name) agg.storeName = dev.last_store_name
-          if (dev.last_store_code) agg.storeCode = dev.last_store_code
+          if (!agg.isActiveStaffCatalog || !agg.storeName) {
+            if (dev.last_store_name) agg.storeName = dev.last_store_name
+            if (dev.last_store_code) agg.storeCode = dev.last_store_code
+          }
         }
         if (
           dev.last_login_at &&
@@ -694,6 +897,18 @@ export async function GET(request: Request) {
 
       for (const dev of devRows || []) {
         const knownList = Array.isArray(dev.known_users) ? dev.known_users : []
+        const distinctKeys = new Set<string>()
+        for (const ku of knownList) {
+          if (!ku) continue
+          const dk = ku.email
+            ? `email:${String(ku.email).toLowerCase()}`
+            : ku.id
+              ? `id:${String(ku.id)}`
+              : ''
+          if (dk) distinctKeys.add(dk)
+        }
+        const distinctUsersOnDevice = Math.max(1, distinctKeys.size)
+
         if (knownList.length > 0) {
           for (const ku of knownList) {
             if (!ku || (!ku.email && !ku.id)) continue
@@ -711,7 +926,8 @@ export async function GET(request: Request) {
                 lastSeenAt: ku.last_seen_at || dev.last_seen_at,
                 loginsCount: Number(ku.logins_count) || 0,
               },
-              dev
+              dev,
+              distinctUsersOnDevice
             )
           }
         } else if (dev.last_user_email || dev.last_user_id) {
@@ -729,16 +945,83 @@ export async function GET(request: Request) {
               lastSeenAt: dev.last_seen_at,
               loginsCount: Number(dev.total_logins) || 0,
             },
-            dev
+            dev,
+            1
           )
         }
       }
 
+      // Finalize pushStatus for every aggregated user
+      for (const agg of userMap.values()) {
+        if (agg.userType !== 'staff' && !agg.isActiveStaffCatalog) {
+          agg.pushStatus = 'na'
+        } else if (agg.phonePushCount > 0) {
+          agg.pushStatus = 'ready'
+        } else if (agg.hasPersonalPhonePwa) {
+          agg.pushStatus = 'pwa_no_push'
+        } else if (agg.desktopPushCount > 0) {
+          agg.pushStatus = 'pc_only'
+        } else {
+          agg.pushStatus = 'missing'
+        }
+      }
+
       let users = Array.from(userMap.values())
+
+      // Compute adoption stats BEFORE pushFilter/search (respecting storeFilter & roleFilter for context)
+      const staffBeforePushFilter = users.filter((u) => {
+        if (!u.isActiveStaffCatalog) return false
+        if (storeFilter && storeFilter !== 'ALL') {
+          const matchStore =
+            storeFilter === 'UNASSIGNED' ? !u.storeCode : u.storeCode === storeFilter
+          if (!matchStore) return false
+        }
+        if (roleFilter && roleFilter !== 'all') {
+          if (normalizeUserRoleBucket(u.role, u.userType) !== roleFilter) return false
+        }
+        return true
+      })
+
+      const allActiveManagers = users.filter(
+        (u) => u.isActiveStaffCatalog && normalizeUserRoleBucket(u.role, u.userType) === 'manager'
+      )
+
+      const pushAdoptionStats: PushAdoptionStats = {
+        totalStaff: staffBeforePushFilter.length,
+        readyCount: staffBeforePushFilter.filter((u) => u.pushStatus === 'ready').length,
+        pwaNoPushCount: staffBeforePushFilter.filter((u) => u.pushStatus === 'pwa_no_push').length,
+        pcOnlyCount: staffBeforePushFilter.filter((u) => u.pushStatus === 'pc_only').length,
+        missingCount: staffBeforePushFilter.filter((u) => u.pushStatus === 'missing').length,
+        missingPhonePushCount: staffBeforePushFilter.filter(
+          (u) =>
+            u.pushStatus === 'pwa_no_push' ||
+            u.pushStatus === 'pc_only' ||
+            u.pushStatus === 'missing'
+        ).length,
+        managersTotal: allActiveManagers.length,
+        managersReady: allActiveManagers.filter((u) => u.pushStatus === 'ready').length,
+      }
+
       if (storeFilter && storeFilter !== 'ALL') {
         users = users.filter((u) =>
           storeFilter === 'UNASSIGNED' ? !u.storeCode : u.storeCode === storeFilter
         )
+      }
+      if (roleFilter && roleFilter !== 'all') {
+        users = users.filter((u) => normalizeUserRoleBucket(u.role, u.userType) === roleFilter)
+      }
+      if (pushFilter && pushFilter !== 'all') {
+        if (pushFilter === 'missing_phone_push') {
+          users = users.filter(
+            (u) =>
+              u.isActiveStaffCatalog &&
+              (u.pushStatus === 'pwa_no_push' ||
+                u.pushStatus === 'pc_only' ||
+                u.pushStatus === 'missing')
+          )
+        } else {
+          users = users.filter((u) => u.pushStatus === pushFilter)
+        }
       }
       if (search) {
         const needle = search.toLowerCase()
@@ -748,9 +1031,13 @@ export async function GET(request: Request) {
             u.email || '',
             u.role || '',
             u.storeName || '',
+            ...u.pushLabels,
+            ...u.phoneOsList,
             ...u.cities,
             ...u.ips,
-            ...u.devices.map((d) => `${d.custom_label || ''} ${d.device_brand || ''} ${d.device_model || ''}`),
+            ...u.devices.map(
+              (d) => `${d.custom_label || ''} ${d.device_brand || ''} ${d.device_model || ''}`
+            ),
           ]
             .join(' ')
             .toLowerCase()
@@ -758,7 +1045,26 @@ export async function GET(request: Request) {
         )
       }
 
-      users.sort((a, b) => Date.parse(b.lastSeenAt || '') - Date.parse(a.lastSeenAt || ''))
+      if (pushFilter && pushFilter !== 'all') {
+        users.sort((a, b) => {
+          const rankDiff =
+            getRoleSortRank(a.role, a.userType) - getRoleSortRank(b.role, b.userType)
+          if (rankDiff !== 0) return rankDiff
+          const storeDiff = (a.storeName || 'zzz').localeCompare(b.storeName || 'zzz')
+          if (storeDiff !== 0) return storeDiff
+          return a.name.localeCompare(b.name)
+        })
+      } else {
+        users.sort((a, b) => {
+          const tsA = Date.parse(a.lastSeenAt || '') || 0
+          const tsB = Date.parse(b.lastSeenAt || '') || 0
+          if (tsA !== tsB) return tsB - tsA
+          const rankDiff =
+            getRoleSortRank(a.role, a.userType) - getRoleSortRank(b.role, b.userType)
+          if (rankDiff !== 0) return rankDiff
+          return a.name.localeCompare(b.name)
+        })
+      }
 
       return NextResponse.json(
         {
@@ -767,6 +1073,7 @@ export async function GET(request: Request) {
           shiftPeriod: currentShift,
           serverTimeIso: new Date(nowMs).toISOString(),
           summary,
+          pushAdoptionStats,
           users,
           totalUsers: users.length,
         },

@@ -256,6 +256,13 @@ export async function POST(request: Request) {
       actor,
     })
 
+    if (saved.ignored) {
+      return NextResponse.json(
+        { ok: true, ignored: true },
+        { status: 200, headers: NO_STORE_HEADERS }
+      )
+    }
+
     const effectivePath = sanitizeRoutePath(body.path) || '/'
     const isExemptPath =
       isExemptPublicTrackingPath(body.path) || isExemptPublicTrackingPath(effectivePath)

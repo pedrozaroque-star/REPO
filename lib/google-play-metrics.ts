@@ -59,7 +59,7 @@ export const GOOGLE_PLAY_APP_ID = '4975972200539868998' as const
 export const GOOGLE_PLAY_STORE_URL =
   `https://play.google.com/store/apps/details?id=${GOOGLE_PLAY_PACKAGE_NAME}` as const
 export const GOOGLE_PLAY_CONSOLE_URL =
-  `https://play.google.com/console/u/0/developers/${GOOGLE_PLAY_DEVELOPER_ID}/app/${GOOGLE_PLAY_APP_ID}/app-dashboard` as const
+  `https://play.google.com/console/developers/${GOOGLE_PLAY_DEVELOPER_ID}/app/${GOOGLE_PLAY_APP_ID}/app-dashboard?authuser=carlos@tacosgavilan.com` as const
 
 export const GOOGLE_PLAY_FETCH_TIMEOUT_MS = 12_000
 export const GOOGLE_PLAY_CACHE_TTL_MS = 10 * 60 * 1000 // 10 minutos

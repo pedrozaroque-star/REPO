@@ -35,6 +35,9 @@
  * - [2026-12-02] Agregados badges de tipo de acceso (`DeviceAccessKindBadge`), filtro `accessFilter`,
  *   indicadores visuales de dispositivos bloqueados/revocados, modal nativo claro de Forzar Cierre Masivo
  *   y botón de revocación de todas las sesiones por usuario en Tab 3 (`Por Usuario`).
+ * - [2026-12-14] Integrada barra ejecutiva y filtros en vivo de adopción **App Móvil (PWA) + Push** en Tab 3
+ *   (`Por Usuario`) con cruce real de `public.users` + `public.user_push_subscriptions` + `pwa_standalone`
+ *   personal vs compartido de tienda, y nuevas columnas Push en la exportación CSV de usuarios.
  */
 
 'use client'
@@ -62,7 +65,11 @@ import {
   type DeviceTrustStatus,
   type SystemDeviceRow,
 } from '@/lib/device-telemetry'
-import type { UserDevicesSummaryItem } from '@/app/api/admin/devices/route'
+import type {
+  PushAdoptionStats,
+  UserDevicesSummaryItem,
+  UserPushAdoptionStatus,
+} from '@/app/api/admin/devices/route'
 import DeviceInspectorModal, {
   DeviceAccessKindBadge,
   DeviceBlockedBadge,
@@ -88,6 +95,8 @@ import {
   AlertTriangle,
   Battery,
   BatteryCharging,
+  Bell,
+  BellOff,
   Calendar,
   CheckCircle2,
   ChevronLeft,
@@ -108,6 +117,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Store,
   Users,
   Wifi,
@@ -139,6 +149,47 @@ function getErrorMessage(err: unknown): string | null {
 type ActiveTab = 'devices' | 'logs' | 'users'
 type RangePreset = 'today' | '7d' | '30d' | '90d' | 'all'
 type AccessFilter = 'all' | 'staff_auth' | 'public_kiosk' | 'blocked_revoked'
+type PushFilter = 'all' | 'missing_phone_push' | 'ready' | 'pwa_no_push' | 'pc_only' | 'missing'
+type RoleFilter = 'all' | 'manager' | 'supervisor' | 'admin' | 'asistente' | 'other'
+
+function getPushStatusBadgeMeta(
+  status: UserPushAdoptionStatus,
+  t: (key: string) => string
+): { label: string; className: string; kind: 'ready' | 'warn' | 'info' | 'missing' | 'na' } {
+  if (status === 'ready') {
+    return {
+      label: t('devices.push.badgeReady'),
+      className:
+        'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
+      kind: 'ready',
+    }
+  }
+  if (status === 'pwa_no_push') {
+    return {
+      label: t('devices.push.badgePwaNoPush'),
+      className:
+        'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
+      kind: 'warn',
+    }
+  }
+  if (status === 'pc_only') {
+    return {
+      label: t('devices.push.badgePcOnly'),
+      className:
+        'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800',
+      kind: 'info',
+    }
+  }
+  if (status === 'missing') {
+    return {
+      label: t('devices.push.badgeMissing'),
+      className:
+        'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800',
+      kind: 'missing',
+    }
+  }
+  return { label: '', className: '', kind: 'na' }
+}
 
 interface PaginationInfo {
   page: number
@@ -398,6 +449,8 @@ function DevicesRegistryContent() {
   const [storeFilter, setStoreFilter] = useState<string>('ALL')
   const [trustFilter, setTrustFilter] = useState<string>('all')
   const [accessFilter, setAccessFilter] = useState<AccessFilter>('all')
+  const [pushFilter, setPushFilter] = useState<PushFilter>('all')
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>('all')
   const [eventFilter, setEventFilter] = useState<string>('all')
   const [shiftFilter, setShiftFilter] = useState<'all' | 'AM' | 'PM'>('all')
   const [rangePreset, setRangePreset] = useState<RangePreset>('30d')
@@ -432,6 +485,7 @@ function DevicesRegistryContent() {
   })
 
   const [users, setUsers] = useState<UserDevicesSummaryItem[]>([])
+  const [pushAdoptionStats, setPushAdoptionStats] = useState<PushAdoptionStats | null>(null)
 
   // UI states
   const [initialLoading, setInitialLoading] = useState(true)
@@ -522,6 +576,9 @@ function DevicesRegistryContent() {
           if (surfaceFilter !== 'all') params.set('surface', surfaceFilter)
           if (customStartDate) params.set('startDate', customStartDate)
           if (customEndDate) params.set('endDate', customEndDate)
+        } else if (activeTab === 'users') {
+          if (pushFilter !== 'all') params.set('pushFilter', pushFilter)
+          if (roleFilter !== 'all') params.set('roleFilter', roleFilter)
         }
 
         const res = await fetch(`/api/admin/devices?${params.toString()}`, {
@@ -562,6 +619,9 @@ function DevicesRegistryContent() {
           }
         } else if (activeTab === 'users') {
           setUsers(Array.isArray(data.users) ? (data.users as UserDevicesSummaryItem[]) : [])
+          setPushAdoptionStats(
+            data.pushAdoptionStats ? (data.pushAdoptionStats as PushAdoptionStats) : null
+          )
         }
 
         lastSuccessMsRef.current = Date.now()
@@ -584,7 +644,9 @@ function DevicesRegistryContent() {
       debouncedSearch,
       eventFilter,
       page,
+      pushFilter,
       rangePreset,
+      roleFilter,
       shiftFilter,
       statusFilter,
       storeFilter,
@@ -676,6 +738,8 @@ function DevicesRegistryContent() {
       storeFilter !== 'ALL' ||
       trustFilter !== 'all' ||
       accessFilter !== 'all' ||
+      pushFilter !== 'all' ||
+      roleFilter !== 'all' ||
       eventFilter !== 'all' ||
       shiftFilter !== 'all' ||
       rangePreset !== '30d' ||
@@ -688,7 +752,9 @@ function DevicesRegistryContent() {
     customEndDate,
     customStartDate,
     eventFilter,
+    pushFilter,
     rangePreset,
+    roleFilter,
     searchInput,
     shiftFilter,
     statusFilter,
@@ -706,6 +772,8 @@ function DevicesRegistryContent() {
     setStoreFilter('ALL')
     setTrustFilter('all')
     setAccessFilter('all')
+    setPushFilter('all')
+    setRoleFilter('all')
     setEventFilter('all')
     setShiftFilter('all')
     setRangePreset('30d')
@@ -935,6 +1003,11 @@ function DevicesRegistryContent() {
     const headers = [
       t('devices.table.user'),
       t('devices.table.storeAndRoute'),
+      t('devices.push.csvPushStatus'),
+      t('devices.push.csvPhonePwa'),
+      t('devices.push.csvPhonePushCount'),
+      t('devices.push.csvPcPushCount'),
+      t('devices.push.csvPushDevices'),
       t('devices.table.devicesCount'),
       t('devices.table.onlineCount'),
       t('devices.table.loginsCount'),
@@ -946,11 +1019,16 @@ function DevicesRegistryContent() {
     const rows = users.map((u) => [
       [u.name, u.email, u.role].filter(Boolean).join(' · '),
       formatStoreDisplayName(u.storeName || u.storeCode || ''),
+      getPushStatusBadgeMeta(u.pushStatus, t).label || 'N/A',
+      u.hasPersonalPhonePwa ? 'Sí' : u.hasSharedPhonePwa ? 'Compartido' : 'No',
+      u.phonePushCount,
+      u.desktopPushCount,
+      u.pushLabels.join(' | '),
       u.deviceCount,
       u.onlineDeviceCount,
       u.totalLogins,
       u.totalSessions,
-      formatLaDateTime(u.lastSeenAt, language, true),
+      u.lastSeenAt ? formatLaDateTime(u.lastSeenAt, language, true) : '',
       u.lastLoginAt ? formatLaDateTime(u.lastLoginAt, language, false) : '',
       [...u.cities, ...u.ips].join(' | '),
     ])
@@ -1747,6 +1825,43 @@ function DevicesRegistryContent() {
                   <option value="all">{t('devices.filters.shiftAll')}</option>
                   <option value="AM">{t('devices.filters.shiftAm')}</option>
                   <option value="PM">{t('devices.filters.shiftPm')}</option>
+                </select>
+              </>
+            )}
+
+            {/* Tab 3 (Users) Specific Filters: Role & App/Push Adoption */}
+            {activeTab === 'users' && (
+              <>
+                <select
+                  value={roleFilter}
+                  onChange={(e) => {
+                    setRoleFilter(e.target.value as RoleFilter)
+                    setPage(1)
+                  }}
+                  className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                >
+                  <option value="all">{t('devices.filters.roleAll')}</option>
+                  <option value="manager">{t('devices.filters.roleManager')}</option>
+                  <option value="supervisor">{t('devices.filters.roleSupervisor')}</option>
+                  <option value="admin">{t('devices.filters.roleAdmin')}</option>
+                  <option value="asistente">{t('devices.filters.roleAsistente')}</option>
+                  <option value="other">{t('devices.filters.roleOther')}</option>
+                </select>
+
+                <select
+                  value={pushFilter}
+                  onChange={(e) => {
+                    setPushFilter(e.target.value as PushFilter)
+                    setPage(1)
+                  }}
+                  className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                >
+                  <option value="all">{t('devices.filters.pushAll')}</option>
+                  <option value="missing_phone_push">{t('devices.filters.pushMissingPhone')}</option>
+                  <option value="pwa_no_push">{t('devices.filters.pushPwaNoPush')}</option>
+                  <option value="missing">{t('devices.filters.pushMissing')}</option>
+                  <option value="pc_only">{t('devices.filters.pushPcOnly')}</option>
+                  <option value="ready">{t('devices.filters.pushReady')}</option>
                 </select>
               </>
             )}
@@ -2616,6 +2731,134 @@ function DevicesRegistryContent() {
             {/* ================================================================= */}
             {activeTab === 'users' && (
               <>
+                {/* Live Mobile App (PWA) & Push Notifications Adoption Strip */}
+                {pushAdoptionStats && (
+                  <div className="px-4 pt-4">
+                    <div className="bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <div className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200/80 dark:border-red-900/60">
+                            <Bell size={14} />
+                          </div>
+                          <div>
+                            <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                              {t('devices.push.barTitle')}
+                            </h3>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {t('devices.push.managersRatio')}:{' '}
+                              <span className="font-bold text-slate-800 dark:text-slate-100">
+                                {pushAdoptionStats.managersReady} / {pushAdoptionStats.managersTotal}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPushFilter((prev) =>
+                              prev === 'missing_phone_push' ? 'all' : 'missing_phone_push'
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            pushFilter === 'missing_phone_push'
+                              ? 'bg-red-600 text-white border-red-600 hover:bg-red-700'
+                              : 'bg-white dark:bg-slate-900 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40'
+                          }`}
+                        >
+                          <BellOff size={13} />
+                          <span>
+                            {t('devices.push.missingAllBtn')} ({pushAdoptionStats.missingPhonePushCount})
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPushFilter((prev) => (prev === 'ready' ? 'all' : 'ready'))
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors ${
+                            pushFilter === 'ready'
+                              ? 'bg-emerald-50 border-emerald-400 dark:bg-emerald-950/50 dark:border-emerald-600'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-emerald-300'
+                          }`}
+                        >
+                          <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                            {t('devices.push.readyPhone')}
+                          </div>
+                          <div className="text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
+                            {pushAdoptionStats.readyCount}{' '}
+                            <span className="text-xs font-medium text-slate-400">
+                              / {pushAdoptionStats.totalStaff}
+                            </span>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPushFilter((prev) =>
+                              prev === 'pwa_no_push' ? 'all' : 'pwa_no_push'
+                            )
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors ${
+                            pushFilter === 'pwa_no_push'
+                              ? 'bg-amber-50 border-amber-400 dark:bg-amber-950/50 dark:border-amber-600'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-amber-300'
+                          }`}
+                        >
+                          <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                            {t('devices.push.pwaNoPush')}
+                          </div>
+                          <div className="text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
+                            {pushAdoptionStats.pwaNoPushCount}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPushFilter((prev) => (prev === 'pc_only' ? 'all' : 'pc_only'))
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors ${
+                            pushFilter === 'pc_only'
+                              ? 'bg-sky-50 border-sky-400 dark:bg-sky-950/50 dark:border-sky-600'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-sky-300'
+                          }`}
+                        >
+                          <div className="text-[10px] font-semibold text-sky-700 dark:text-sky-400">
+                            {t('devices.push.pcOnly')}
+                          </div>
+                          <div className="text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
+                            {pushAdoptionStats.pcOnlyCount}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPushFilter((prev) => (prev === 'missing' ? 'all' : 'missing'))
+                          }
+                          className={`text-left px-3 py-2 rounded-lg border transition-colors ${
+                            pushFilter === 'missing'
+                              ? 'bg-red-50 border-red-400 dark:bg-red-950/50 dark:border-red-600'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-red-300'
+                          }`}
+                        >
+                          <div className="text-[10px] font-semibold text-red-700 dark:text-red-400">
+                            {t('devices.push.missingBoth')}
+                          </div>
+                          <div className="text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
+                            {pushAdoptionStats.missingCount}
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {users.length === 0 ? (
                   <div className="py-16 px-4 text-center space-y-2">
                     <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-slate-100 dark:bg-slate-800 text-slate-400">
@@ -2668,6 +2911,36 @@ function DevicesRegistryContent() {
                                     <span>{cleanStore}</span>
                                   </div>
                                 )}
+                                {/* Live App (PWA) & Push Status Pill */}
+                                {u.pushStatus && u.pushStatus !== 'na' && (() => {
+                                  const badge = getPushStatusBadgeMeta(u.pushStatus, t)
+                                  return (
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${badge.className}`}
+                                      >
+                                        {badge.kind === 'ready' ? (
+                                          <Bell size={10} />
+                                        ) : badge.kind === 'warn' ? (
+                                          <Smartphone size={10} />
+                                        ) : (
+                                          <BellOff size={10} />
+                                        )}
+                                        <span>{badge.label}</span>
+                                      </span>
+                                      {u.pushLabels && u.pushLabels.length > 0 && (
+                                        <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
+                                          {u.pushLabels.join(' · ')}
+                                        </span>
+                                      )}
+                                      {u.pushStatus === 'missing' && u.hasSharedPhonePwa && (
+                                        <span className="text-[10px] text-amber-700 dark:text-amber-300 font-medium">
+                                          ({t('devices.push.sharedStorePhoneHint')})
+                                        </span>
+                                      )}
+                                    </div>
+                                  )
+                                })()}
                               </div>
                             </div>
 
@@ -2699,7 +2972,9 @@ function DevicesRegistryContent() {
                                 {t('devices.table.lastSeen')}
                               </span>
                               <span className="font-semibold text-slate-800 dark:text-slate-100">
-                                {formatLaDateTime(u.lastSeenAt, language, false)}
+                                {u.lastSeenAt
+                                  ? formatLaDateTime(u.lastSeenAt, language, false)
+                                  : t('devices.inspector.notAvailable')}
                               </span>
                             </div>
                             <div>
@@ -2761,6 +3036,11 @@ function DevicesRegistryContent() {
 
                           {/* Clickable Device Chips */}
                           <div className="flex flex-wrap gap-2 pt-1">
+                            {u.devices.length === 0 && (
+                              <span className="text-[11px] italic text-slate-400 dark:text-slate-500">
+                                {t('devices.push.noDevicesYet')}
+                              </span>
+                            )}
                             {u.devices.map((dev) => {
                               const chipTitle = formatSafeDeviceTitle(
                                 dev,

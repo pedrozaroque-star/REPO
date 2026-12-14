@@ -55,6 +55,7 @@ import {
   sanitizeDimensions,
   sanitizeRoutePath,
   sanitizeSessionKey,
+  shouldIgnoreAutomatedTelemetry,
   type ClientHardwareHints,
   type DeviceAccessEventType,
   type DeviceAppMode,
@@ -478,6 +479,7 @@ export async function upsertDeviceAndAccessLog(params: {
   hardwareOverride?: PassiveHardwareOverride | null
 }): Promise<{
   ok: boolean
+  ignored?: boolean
   deviceId?: string
   deviceUid?: string
   logId?: number
@@ -491,6 +493,17 @@ export async function upsertDeviceAndAccessLog(params: {
   const shiftPeriod = getCaliforniaShift(now)
 
   const ua = sanitizeCleanString(telemetry?.userAgent, 350) || net.userAgent
+
+  if (
+    !hardwareOverride &&
+    shouldIgnoreAutomatedTelemetry({
+      userAgent: ua,
+      ipAddress: net.ipAddress,
+      hasAuthenticatedActor: Boolean(actor?.userId || actor?.userEmail),
+    })
+  ) {
+    return { ok: true, ignored: true }
+  }
   const mergedHints: ClientHardwareHints = {
     model: sanitizeCleanString(telemetry?.clientHints?.model, 80) || net.headerHints.model || null,
     platform: sanitizeCleanString(telemetry?.clientHints?.platform, 48) || net.headerHints.platform || null,

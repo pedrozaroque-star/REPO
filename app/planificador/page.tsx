@@ -670,7 +670,7 @@ export default function SchedulePlanner() {
                     if (uData.google_email_connected && !isProtectedExec(uData.google_email_connected) && !isProtectedExec(uData.email)) {
                         setGoogleConnected(true)
                         setGoogleEmail(uData.google_email_connected)
-                    } else if (isProtectedExec(uData.email) || isProtectedExec(uData.google_email_connected) || (uData.role || '').toLowerCase() === 'admin') {
+                    } else if (isProtectedExec(uData.email) || isProtectedExec(uData.google_email_connected) || ['admin', 'planificador'].includes((uData.role || '').toLowerCase())) {
                         setGoogleConnected(true)
                         setGoogleEmail('noreply@tacosgavilan.com')
                     }
