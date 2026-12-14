@@ -77,6 +77,7 @@ import { GmailConnectModal } from './components/GmailConnectModal'
 import { SalesDetailModal } from './components/SalesDetailModal'
 import { MobilePlannerView } from './components/MobilePlannerView'
 import { CloneModal } from './components/CloneModal'
+import OrderReadyPushPromptBanner from '@/components/OrderReadyPushPromptBanner'
 
 // Hooks
 import { useWeeklyStats } from './hooks/useWeeklyStats'
@@ -2567,6 +2568,12 @@ export default function SchedulePlanner() {
                     onConnectGmail={() => setIsGmailModalOpen(true)}
                 />
             )}
+
+            {/* Banner Oficial: Instalación de App Móvil Tacos Gavilan y Activación Push desde Basecamp (oculto solo para rol externo exclusivo planificador) */}
+            {normalizedRole !== 'planificador' &&
+                (user?.email || '').trim().toLowerCase() !== 'stephany@cingularhr.com' && (
+                    <OrderReadyPushPromptBanner variant="planner" />
+                )}
 
             <AnimatePresence>
                 {!isMobile && isToolbarVisible && (

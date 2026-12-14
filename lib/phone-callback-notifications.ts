@@ -1,8 +1,10 @@
 /**
  * @module lib/phone-callback-notifications
- * @description Motor unificado e idempotente de alertas multi-canal en tiempo real (Tier 1 `t = 0s`)
- *              y escalamiento determinista por SLA (Tier 2 `10m` / `20m`) para Recados Telefónicos
- *              Prioritarios (`public.phone_callback_requests`) de la Contestadora IA (Kore) en Tacos Gavilan.
+ * @description Motor unificado e idempotente de alertas multi-canal en tiempo real (Tier 1 `t = 0s`),
+ *              red de seguridad (`dispatchUnnotifiedPhoneAlertsSafetyNet`) y escalamiento determinista
+ *              por SLA (Tier 2 `10m` / `20m`) para Recados Telefónicos Prioritarios
+ *              (`public.phone_callback_requests`) y Notas Telefónicas de Órdenes en Vivo
+ *              (`public.delivery_armor_phone_notes`) de la Contestadora IA (Kore) en Tacos Gavilan.
  *
  * @businessRules
  * - Marca comercial estricta: **Tacos Gavilan** (jamás "Tacos El Gavilan"); las sucursales de Los Ángeles
@@ -54,6 +56,30 @@ export interface NotifyPhoneCallbackInput {
   source?: string | null
 }
 
+export interface NotifyPhoneNoteInput {
+  noteId: string
+  source?: string | null
+}
+
+interface DeliveryArmorPhoneNoteScalarRow {
+  id: string
+  store_id: number
+  source: string | null
+  callback_id: string | null
+  toast_display_number: string | null
+  platform: string | null
+  short_order_key: string | null
+  order_customer_name: string | null
+  caller_name: string | null
+  caller_phone: string | null
+  request_type: string | null
+  note_summary_es: string | null
+  requested_pickup_time: string | null
+  status: string
+  notified_at: string | null
+  created_at: string
+}
+
 interface CallbackScalarRow {
   id: string
   call_id: string | null
@@ -93,6 +119,44 @@ interface StaffUserRow {
 
 const CALLBACK_SCALAR_COLUMNS =
   'id, call_id, store_id, origin_store_id, source, caller_name, caller_phone, caller_type, urgency, reason_category, reason_summary, ticket_or_order_number, status, notified_at, supervisor_escalated_at, business_date, created_at'
+
+const PHONE_NOTE_SCALAR_COLUMNS =
+  'id, store_id, source, callback_id, toast_display_number, platform, short_order_key, order_customer_name, caller_name, caller_phone, request_type, note_summary_es, requested_pickup_time, status, notified_at, created_at'
+
+const STORE_RECIPIENT_ROLES = ['manager', 'general_manager', 'gerente', 'asistente', 'assistant']
+const MANAGER_ROLE_SET = new Set(['manager', 'general_manager', 'gerente'])
+
+function normalizeIdentityToken(raw: string | null | undefined): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/tacos\s*gavilan/g, '')
+    .replace(/[^a-z0-9]/g, '')
+}
+
+function hasPersonalHumanStoreManager(managers: StaffUserRow[], storeRow: StoreScalarRow | null): boolean {
+  if (managers.length === 0) return false
+  const storeNameNorm = normalizeIdentityToken(storeRow?.name)
+  const storeCodeNorm = normalizeIdentityToken(storeRow?.code)
+  return managers.some((m) => {
+    const nameNorm = normalizeIdentityToken(m.full_name)
+    if (!nameNorm) return false
+    if (storeNameNorm && nameNorm === storeNameNorm) return false
+    if (storeCodeNorm && nameNorm === storeCodeNorm) return false
+    return true
+  })
+}
+
+function formatPhoneNotePrefix(requestTypeRaw: string | null | undefined): string {
+  const rt = String(requestTypeRaw || 'condiments').trim().toLowerCase()
+  if (rt === 'pickup_time_change') return '🕒 Cambio de Hora (Teléfono)'
+  if (rt === 'fiesta_platter_custom') return '🍱 Fiesta Platter (Teléfono)'
+  if (rt === 'wrong_store_stop') return '🛑 NO Preparar (Orden Movida)'
+  if (rt === 'wrong_store_prepare') return '🍳 Preparar Aquí (Orden Movida)'
+  if (rt === 'item_modification' || rt === 'both') return '📝 Ajuste de Orden (Teléfono)'
+  return '🌶️ Nota de Orden (Teléfono)'
+}
 
 const CRITICAL_SLA_MS = 10 * 60 * 1000 // 10 minutos
 const HIGH_SLA_MS = 20 * 60 * 1000 // 20 minutos
@@ -449,20 +513,24 @@ export async function notifyPhoneCallbackCreated(
         .select('id, full_name, email, phone, role, store_id, is_active')
         .eq('is_active', true)
         .eq('store_id', cb.store_id)
-        .in('role', ['manager', 'asistente', 'assistant'])
+        .in('role', STORE_RECIPIENT_ROLES)
         .limit(30),
     ])
 
     const storeRow = (storeRes.data || null) as StoreScalarRow | null
     const storeStaff = ((storeUsersRes.data || []) as StaffUserRow[]).filter((u) => u.is_active !== false)
+    const managers = storeStaff.filter((u) => MANAGER_ROLE_SET.has(String(u.role || '').toLowerCase()))
+    const assistants = storeStaff.filter((u) => !MANAGER_ROLE_SET.has(String(u.role || '').toLowerCase()))
+    const missingHumanManager = !hasPersonalHumanStoreManager(managers, storeRow)
 
     const urgencyNorm = String(cb.urgency || 'normal').trim().toLowerCase()
     const categoryNorm = String(cb.reason_category || 'other').trim().toLowerCase()
-    const includeSupervisorImmediately =
+    const isUrgentOrCritical =
       urgencyNorm === 'critical' ||
       urgencyNorm === 'urgent' ||
       categoryNorm === 'safety_emergency' ||
       categoryNorm === 'food_safety'
+    const includeSupervisorImmediately = isUrgentOrCritical || missingHumanManager
 
     let supervisorUser: StaffUserRow | null = null
     if (includeSupervisorImmediately && storeRow?.supervisor_id) {
@@ -487,9 +555,7 @@ export async function notifyPhoneCallbackCreated(
     })
 
     const recipientsById = new Map<number, StaffUserRow>()
-    // Orden de prioridad: manager -> supervisor (si aplica) -> asistente
-    const managers = storeStaff.filter((u) => String(u.role || '').toLowerCase() === 'manager')
-    const assistants = storeStaff.filter((u) => String(u.role || '').toLowerCase() !== 'manager')
+    // Orden de prioridad: manager -> supervisor (si aplica o sucursal sin gerente humano como Bell) -> asistente
     for (const m of managers) recipientsById.set(Number(m.id), m)
     if (supervisorUser) recipientsById.set(Number(supervisorUser.id), supervisorUser)
     for (const a of assistants) recipientsById.set(Number(a.id), a)
@@ -516,7 +582,7 @@ export async function notifyPhoneCallbackCreated(
       `${summaryClean}${phoneDisplay ? ` (Tel: ${phoneDisplay})` : ''}`,
       260
     )
-    const bellType: 'alert' | 'warning' = includeSupervisorImmediately ? 'alert' : 'warning'
+    const bellType: 'alert' | 'info' = urgencyNorm === 'normal' ? 'info' : 'alert'
     const nowIso = new Date().toISOString()
 
     const bellRows = recipients.map((u) => ({
@@ -787,4 +853,251 @@ export async function escalateOverduePhoneCallbacks(): Promise<{
     pushSent,
     smsSent,
   }
+}
+
+/**
+ * Tier 1 (`t = 0s`): Notifica de forma idempotente al Manager y Asistentes de la sucursal (y al Supervisor
+ * Regional si la sucursal no tiene gerente personal asignado, ej. Bell) cuando un cliente deja por teléfono
+ * una nota de orden activa en `public.delivery_armor_phone_notes` (condimentos, ajustes, cambio de horario
+ * de recolección Toast o personalización de Fiesta Platter).
+ *
+ * Omite registros `source === 'simulator'` y registros con `callback_id != null` (ya cubiertos por
+ * `notifyPhoneCallbackCreated` para evitar doble notificación).
+ */
+export async function notifyDeliveryArmorPhoneNoteCreated(
+  input: string | NotifyPhoneNoteInput
+): Promise<{ ok: boolean; bellInserted: number; pushSent: number; skipped?: string }> {
+  const noteId = typeof input === 'string' ? input.trim() : String(input?.noteId || '').trim()
+  const sourceHint =
+    typeof input === 'object' && input !== null && input.source ? String(input.source).trim().toLowerCase() : null
+
+  if (!noteId) {
+    return { ok: false, bellInserted: 0, pushSent: 0, skipped: 'missing_note_id' }
+  }
+  if (sourceHint === 'simulator') {
+    return { ok: true, bellInserted: 0, pushSent: 0, skipped: 'simulator' }
+  }
+
+  try {
+    const { data: rawNote, error: fetchErr } = await supabaseAdmin
+      .from('delivery_armor_phone_notes')
+      .select(PHONE_NOTE_SCALAR_COLUMNS)
+      .eq('id', noteId)
+      .maybeSingle()
+
+    if (fetchErr || !rawNote) {
+      return {
+        ok: false,
+        bellInserted: 0,
+        pushSent: 0,
+        skipped: fetchErr ? `db_error:${fetchErr.message}` : 'not_found',
+      }
+    }
+
+    const note = rawNote as unknown as DeliveryArmorPhoneNoteScalarRow
+    const rowSource = String(note.source || 'twilio').trim().toLowerCase()
+    if (rowSource === 'simulator') {
+      return { ok: true, bellInserted: 0, pushSent: 0, skipped: 'simulator' }
+    }
+    if (String(note.status || '').trim().toLowerCase() !== 'pending') {
+      return { ok: true, bellInserted: 0, pushSent: 0, skipped: 'not_pending' }
+    }
+    if (note.callback_id) {
+      return { ok: true, bellInserted: 0, pushSent: 0, skipped: 'covered_by_callback' }
+    }
+    if (note.notified_at) {
+      return { ok: true, bellInserted: 0, pushSent: 0, skipped: 'already_notified' }
+    }
+
+    const claimedIso = new Date().toISOString()
+    const { data: claimed, error: claimErr } = await supabaseAdmin
+      .from('delivery_armor_phone_notes')
+      .update({ notified_at: claimedIso })
+      .eq('id', note.id)
+      .eq('status', 'pending')
+      .is('notified_at', null)
+      .select('id')
+      .maybeSingle()
+
+    if (claimErr) {
+      return { ok: false, bellInserted: 0, pushSent: 0, skipped: `claim_error:${claimErr.message}` }
+    }
+    if (!claimed) {
+      return { ok: true, bellInserted: 0, pushSent: 0, skipped: 'already_notified' }
+    }
+
+    const [storeRes, storeUsersRes] = await Promise.all([
+      supabaseAdmin
+        .from('stores')
+        .select('id, name, code, supervisor_id')
+        .eq('id', note.store_id)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('users')
+        .select('id, full_name, email, phone, role, store_id, is_active')
+        .eq('is_active', true)
+        .eq('store_id', note.store_id)
+        .in('role', STORE_RECIPIENT_ROLES)
+        .limit(30),
+    ])
+
+    const storeRow = (storeRes.data || null) as StoreScalarRow | null
+    const storeStaff = ((storeUsersRes.data || []) as StaffUserRow[]).filter((u) => u.is_active !== false)
+    const managers = storeStaff.filter((u) => MANAGER_ROLE_SET.has(String(u.role || '').toLowerCase()))
+    const assistants = storeStaff.filter((u) => !MANAGER_ROLE_SET.has(String(u.role || '').toLowerCase()))
+    const missingHumanManager = !hasPersonalHumanStoreManager(managers, storeRow)
+
+    let supervisorUser: StaffUserRow | null = null
+    if (missingHumanManager && storeRow?.supervisor_id) {
+      const { data: supData } = await supabaseAdmin
+        .from('users')
+        .select('id, full_name, email, phone, role, store_id, is_active')
+        .eq('id', Number(storeRow.supervisor_id))
+        .eq('is_active', true)
+        .maybeSingle()
+      if (supData) {
+        supervisorUser = supData as StaffUserRow
+      }
+    }
+
+    const recipientsById = new Map<number, StaffUserRow>()
+    for (const m of managers) recipientsById.set(Number(m.id), m)
+    if (supervisorUser) recipientsById.set(Number(supervisorUser.id), supervisorUser)
+    for (const a of assistants) recipientsById.set(Number(a.id), a)
+
+    const recipients = Array.from(recipientsById.values())
+    if (recipients.length === 0) {
+      return { ok: true, bellInserted: 0, pushSent: 0, skipped: 'no_active_recipients' }
+    }
+
+    const storeLabel =
+      formatCustomerStoreName(note.store_id, 'es') ||
+      formatCustomerStoreName({ id: note.store_id, name: storeRow?.name, code: storeRow?.code }, 'es') ||
+      'Sucursal'
+
+    const prefix = formatPhoneNotePrefix(note.request_type)
+    const customerLabel = truncateClean(
+      note.order_customer_name || note.caller_name || 'Cliente en línea',
+      42
+    )
+    const orderKey = note.toast_display_number
+      ? `#${String(note.toast_display_number).replace(/^#/, '')}`
+      : note.short_order_key
+        ? String(note.short_order_key)
+        : ''
+    const orderSuffix = orderKey ? ` · Orden ${truncateClean(orderKey, 18)}` : ''
+    const summaryClean = truncateClean(
+      note.note_summary_es ||
+        (note.requested_pickup_time ? `Nuevo horario solicitado: ${note.requested_pickup_time}` : 'Mensaje telefónico de orden'),
+      195
+    )
+    const relativeLink = '/order-ready-board'
+
+    const bellTitle = truncateClean(`${prefix} · ${storeLabel}: ${customerLabel}${orderSuffix}`, 180)
+    const noteBellType: 'alert' | 'info' =
+      String(note.request_type || '').toLowerCase() === 'condiments' ? 'info' : 'alert'
+    const bellRows = recipients.map((u) => ({
+      user_id: String(u.id),
+      type: noteBellType,
+      title: bellTitle,
+      message: summaryClean,
+      link: relativeLink,
+      is_read: false,
+      read: false,
+      reference_type: 'delivery_armor_phone_note',
+      reference_id: note.id,
+      created_at: claimedIso,
+    }))
+
+    let bellInserted = 0
+    const { error: bellErr } = await supabaseAdmin.from('notifications').insert(bellRows)
+    if (!bellErr) {
+      bellInserted = bellRows.length
+    } else {
+      console.warn('[phone-callback-notifications] Phone note bell warning:', bellErr.message)
+    }
+
+    const pushRes = await sendWebPushToUsers({
+      userIds: recipients.map((u) => Number(u.id)),
+      payload: {
+        title: truncateClean(`Tacos Gavilan ${storeLabel} · ${prefix}`, 115),
+        body: truncateClean(`${customerLabel}${orderSuffix}: ${summaryClean}`, 200),
+        url: relativeLink,
+        tag: `teg-phone-note-${note.id}`,
+      },
+    })
+
+    return {
+      ok: true,
+      bellInserted,
+      pushSent: pushRes.sent,
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.warn('[phone-callback-notifications] Unexpected phone note notify error:', msg)
+    return { ok: false, bellInserted: 0, pushSent: 0, skipped: `exception:${msg.slice(0, 120)}` }
+  }
+}
+
+/**
+ * Red de seguridad Tier 1 (invocada desde `/api/cron/process-mobile-outbox`):
+ * Si una llamada real dejó un `phone_callback_requests` o `delivery_armor_phone_notes` pendiente con
+ * `notified_at IS NULL` (por ejemplo, si un deploy o micro-corte interrumpió el webhook), lo despacha
+ * de forma secuencial e idempotente para garantizar 0% pérdida de Web Push a gerentes.
+ */
+export async function dispatchUnnotifiedPhoneAlertsSafetyNet(): Promise<{
+  callbacksDispatched: number
+  notesDispatched: number
+  pushSent: number
+}> {
+  if (!isWithinPhoneEscalationWindowLA()) {
+    return { callbacksDispatched: 0, notesDispatched: 0, pushSent: 0 }
+  }
+
+  const cbCutoffIso = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString()
+  const noteCutoffIso = new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString()
+
+  const [cbRes, noteRes] = await Promise.all([
+    supabaseAdmin
+      .from('phone_callback_requests')
+      .select('id')
+      .eq('status', 'pending')
+      .is('notified_at', null)
+      .neq('source', 'simulator')
+      .gte('created_at', cbCutoffIso)
+      .order('created_at', { ascending: true })
+      .limit(15),
+    supabaseAdmin
+      .from('delivery_armor_phone_notes')
+      .select('id')
+      .eq('status', 'pending')
+      .is('notified_at', null)
+      .is('callback_id', null)
+      .neq('source', 'simulator')
+      .gte('created_at', noteCutoffIso)
+      .order('created_at', { ascending: true })
+      .limit(15),
+  ])
+
+  let callbacksDispatched = 0
+  let notesDispatched = 0
+  let pushSent = 0
+
+  for (const row of (cbRes.data || []) as Array<{ id: string }>) {
+    const r = await notifyPhoneCallbackCreated({ callbackId: String(row.id), source: 'twilio' })
+    if (r.ok && !r.skipped) {
+      callbacksDispatched += 1
+      pushSent += r.pushSent
+    }
+  }
+
+  for (const row of (noteRes.data || []) as Array<{ id: string }>) {
+    const r = await notifyDeliveryArmorPhoneNoteCreated({ noteId: String(row.id), source: 'twilio' })
+    if (r.ok && !r.skipped) {
+      notesDispatched += 1
+      pushSent += r.pushSent
+    }
+  }
+
+  return { callbacksDispatched, notesDispatched, pushSent }
 }

@@ -851,6 +851,7 @@ export async function createToastPickupTimeChangeAlert(
 
   let saved: any = null
   let insErr: any = null
+  let wasExistingPickupNote = false
   if (resolvedCallId) {
     const { data: existingPickupNote } = await supabaseAdmin
       .from('delivery_armor_phone_notes')
@@ -861,6 +862,7 @@ export async function createToastPickupTimeChangeAlert(
       .eq('status', 'pending')
       .maybeSingle()
     if (existingPickupNote?.id) {
+      wasExistingPickupNote = true
       const updRes = await supabaseAdmin
         .from('delivery_armor_phone_notes')
         .update(insertPayload)
@@ -893,6 +895,16 @@ export async function createToastPickupTimeChangeAlert(
       toastOrderGuid: note.toastOrderGuid,
       status: note.status
     })
+    if (!wasExistingPickupNote) {
+      import('@/lib/phone-callback-notifications')
+        .then((m) =>
+          m.notifyDeliveryArmorPhoneNoteCreated({
+            noteId: note.id,
+            source: params.source || 'twilio',
+          })
+        )
+        .catch(() => {})
+    }
   }
 
   const orderRef = note.toastDisplayNumber ? `#${note.toastDisplayNumber}` : note.shortOrderKey || note.callerName
@@ -1734,6 +1746,7 @@ export async function createFiestaPlatterCustomPrepAlert(
 
   let saved: any = null
   let insErr: any = null
+  let wasExistingPlatterNote = false
   if (resolvedCallId) {
     const { data: existingPlatterNote } = await supabaseAdmin
       .from('delivery_armor_phone_notes')
@@ -1744,6 +1757,7 @@ export async function createFiestaPlatterCustomPrepAlert(
       .eq('status', 'pending')
       .maybeSingle()
     if (existingPlatterNote?.id) {
+      wasExistingPlatterNote = true
       const updRes = await supabaseAdmin
         .from('delivery_armor_phone_notes')
         .update(platterPayload)
@@ -1776,6 +1790,16 @@ export async function createFiestaPlatterCustomPrepAlert(
       toastOrderGuid: note.toastOrderGuid,
       status: note.status
     })
+    if (!wasExistingPlatterNote) {
+      import('@/lib/phone-callback-notifications')
+        .then((m) =>
+          m.notifyDeliveryArmorPhoneNoteCreated({
+            noteId: note.id,
+            source: params.source || 'twilio',
+          })
+        )
+        .catch(() => {})
+    }
   }
 
   const platLabel = formatPlatformLabel(note.platform)

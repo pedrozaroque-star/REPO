@@ -166,12 +166,25 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: 'Usuario inválido' }, { status: 400 })
   }
 
+  const body = await req.json().catch(() => ({}))
+  const context = String(body?.context || 'basecamp').trim().toLowerCase()
+  const isPhoneOrBoard = context === 'phone' || context === 'order_ready_board'
+
   const result = await sendWebPushToUsers({
     userIds: [uid],
     payload: {
-      title: 'Tacos Gavilan — Push Móvil Activo 🔔',
-      body: '¡Listo! Así te llegarán en tiempo real los comentarios y menciones de Basecamp en tu celular o PC.',
-      url: '/basecamp',
+      title: isPhoneOrBoard
+        ? 'Tacos Gavilan — Alertas Push Activas 📞🔔'
+        : 'Tacos Gavilan — Push Móvil Activo 🔔',
+      body: isPhoneOrBoard
+        ? '¡Listo! En este dispositivo recibirás al instante los mensajes y recados de llamadas telefónicas de tu sucursal.'
+        : '¡Listo! Así te llegarán en tiempo real los comentarios y menciones de Basecamp en tu celular o PC.',
+      url:
+        context === 'order_ready_board'
+          ? '/order-ready-board'
+          : context === 'phone'
+            ? '/admin/llamadas?tab=calls'
+            : '/basecamp',
       tag: `teg-push-test-${Date.now()}`,
     },
   })

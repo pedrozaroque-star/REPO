@@ -78,6 +78,7 @@
  * - BLINDAJE DE SESIÓN STAFF POR PESTAÑA Y AUTO-RECUPERACIÓN 24/7 (2026-11-24): Todas las llamadas a `/api/order-ready/{my-stores,orders,call,telemetry,settings}` adjuntan `getTabletNoCacheHeaders()` (`teg_tab_staff_token` aislado en `sessionStorage` inmune a sesiones de empleados en `/mis-horarios`), `my-stores` reintenta automáticamente ante micro-cortes para no bloquear `storeOk`, y `teg_board_audio_unlocked` reanuda `AudioContext` tras recargas cuando Chrome lo permite.
  * - PROTECCIÓN ANTI-PESTAÑAS DUPLICADAS Y CERO ECO DE BOCINA (2026-12-01): `useTabLeaderGuard('order_ready_board:${store}')` elige una sola pestaña líder por sucursal en la misma PC. La líder mantiene la bocina activa incluso en segundo plano (para que el gerente pueda usar otra pestaña de trabajo), mientras toda pestaña duplicada silencia audio/timbres/Smart Auto-Timer/`speaker_board` heartbeat/`syncToast`, pausa lecturas Realtime cuando está oculta y muestra `<DuplicateTabBanner />` con botón "Activar audio aquí" (`takeOver`), reforzado con `claimCrossTabVoiceSlot` en `processAudioQueue`.
  * - FULLSCREEN NATIVO UNIFICADO (2026-12-01): `toggleFullscreen` usa `requestNativeFullscreen` / `exitNativeFullscreen` (`lib/tablet-fullscreen.ts`) sobre `document.documentElement` con `{ navigationUI: 'hide' }`, `data-no-touch-booster="true"`, `z-[9999]` y `h-dvh`.
+ * - ACTIVACIÓN WEB PUSH NATIVA EN DISPOSITIVOS STAFF (2026-12-14): Monta `<OrderReadyPushPromptBanner />` y `<OrderReadyPushHeaderButton />` (ocultos en Modo TV/Fullscreen de comedor) para activar alertas Push de mensajes telefónicos en celulares PWA (Android/iPhone), tabletas y PCs de sucursal, excluyendo PWAs móviles (`manifest.json` `display: fullscreen`) del detector `isWindowKioskFullscreen` de TVs de comedor.
  */
 
 'use client'
@@ -148,6 +149,10 @@ import { purgeTabletStaleCaches, getTabletNoCacheHeaders, ensureFreshTabletAuth 
 import PhoneCallbackAlertBanner from '@/components/PhoneCallbackAlertBanner'
 import DeliveryPhoneNotesAlertPanel from '@/components/DeliveryPhoneNotesAlertPanel'
 import DuplicateTabBanner from '@/components/DuplicateTabBanner'
+import OrderReadyPushPromptBanner, {
+  OrderReadyPushHeaderButton,
+  useOrderReadyPushController,
+} from '@/components/OrderReadyPushPromptBanner'
 import OrderReadyVoiceAuditModal from '@/components/OrderReadyVoiceAuditModal'
 import KitchenTimersSettingsModal from '@/components/KitchenTimersSettingsModal'
 import { useTabLeaderGuard, claimCrossTabVoiceSlot } from '@/lib/tab-leader-guard'
@@ -974,6 +979,9 @@ function OrderReadyBoardContent() {
     )
   })
   const [isWindowKioskFullscreen, setIsWindowKioskFullscreen] = useState<boolean>(false)
+  const pushController = useOrderReadyPushController(
+    storeOk && !isFullscreen && !isKioskTvQuery && !isWindowKioskFullscreen
+  )
 
   // Sincronizar estado con eventos nativos del navegador (F11, ESC), modo TV URL (?tv=1 / ?kiosk=1 / ?fullscreen=1) y viewport completo
   useEffect(() => {
@@ -994,13 +1002,20 @@ function OrderReadyBoardContent() {
       } else if (!cssFullscreenRef.current) {
         setIsFullscreen(false)
       }
+      // IMPORTANTE: `public/manifest.json` usa `"display": "fullscreen"` para PWAs instaladas en iPhone/Android/iPad.
+      // Nunca clasificar celulares o tabletas móviles de Managers como TV de comedor (`isWindowKioskFullscreen`).
+      const ua = navigator.userAgent || ''
+      const isMobileOrTabletHandset =
+        /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
+        (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1) ||
+        window.innerWidth < 1024
       const displayFs = typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: fullscreen)').matches
       const fillsScreen =
         window.screen &&
         window.outerHeight >= window.screen.height - 8 &&
         window.outerWidth >= window.screen.width - 8 &&
         window.innerHeight >= window.screen.height - 40
-      setIsWindowKioskFullscreen(Boolean(displayFs || fillsScreen))
+      setIsWindowKioskFullscreen(!isMobileOrTabletHandset && Boolean(displayFs || fillsScreen))
     }
     const handleEscExitCssFs = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && cssFullscreenRef.current) {
@@ -3468,9 +3483,10 @@ function OrderReadyBoardContent() {
         />
       )}
 
-      {/* Banner de Recados Telefónicos Prioritarios y Alertas Delivery Armor Temporales (Contestadora IA — Ocultos en Modo TV/F11 de clientes para proteger PII) */}
+      {/* Activación Web Push Nativa, Recados Telefónicos Prioritarios y Alertas Delivery Armor Temporales (Ocultos en Modo TV/F11 de clientes) */}
       {!isFullscreen && !isKioskTvQuery && !isWindowKioskFullscreen && (
         <>
+          <OrderReadyPushPromptBanner controller={pushController} isDark={isDark} />
           <DeliveryPhoneNotesAlertPanel
             storeCode={selectedStore}
             ready={storeOk}
@@ -3741,24 +3757,27 @@ function OrderReadyBoardContent() {
             </button>
           )}
 
-          {/* Botón Cronómetros de Bodega (3) — Permite al Manager desde su PC editar tiempos de Frijoles Molidos, Frijoles de la Olla y Champurrado */}
+          {/* Botón Activación / Prueba Web Push de Llamadas + Cronómetros de Bodega (Ocultos en Modo TV de clientes) */}
           {!isFullscreen && !isKioskTvQuery && !isWindowKioskFullscreen && storeOk && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                setShowKitchenTimersModal(true)
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                isDark
-                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-              }`}
-              title={t('prep.beanTimer.managerBoardTimersHint')}
-            >
-              <Timer className="w-3.5 h-3.5 text-red-600" />
-              <span className="hidden lg:inline">{t('prep.beanTimer.managerBoardTimersBtn')}</span>
-            </button>
+            <>
+              <OrderReadyPushHeaderButton controller={pushController} isDark={isDark} />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setShowKitchenTimersModal(true)
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                  isDark
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+                title={t('prep.beanTimer.managerBoardTimersHint')}
+              >
+                <Timer className="w-3.5 h-3.5 text-red-600" />
+                <span className="hidden lg:inline">{t('prep.beanTimer.managerBoardTimersBtn')}</span>
+              </button>
+            </>
           )}
 
           {/* Botón de Auditoría en Vivo (Uso de Tabletas de Cocina & Estado de Bocinas AI) */}

@@ -484,6 +484,9 @@ export async function purgeTabletStaleCaches(options: CacheCleanerOptions = {}):
       sk === TAB_STAFF_USER_KEY ||
       sk === DEVICE_SESSION_STORAGE_KEY ||
       sk === 'teg_board_audio_unlocked' ||
+      sk === 'teg_staff_basecamp_push_notice_v1' ||
+      sk === 'teg_orb_push_banner_dismissed_v1' ||
+      sk === 'teg_phone_push_banner_dismissed_v1' ||
       sk === 'teg_chunk_recovery_at' ||
       sk === 'teg_update_completed' ||
       (!clearSessionStorage && (sk.startsWith('blindaje_packer_') || sk.startsWith('blindaje_kds_announced_')))
@@ -516,12 +519,23 @@ export async function purgeTabletStaleCaches(options: CacheCleanerOptions = {}):
     }
   }
 
-  // 4. Desregistrar cualquier Service Worker obsoleto que pueda interceptar peticiones /api/order-ready/*
+  // 4. Desregistrar cualquier Service Worker obsoleto que pueda interceptar peticiones /api/order-ready/*,
+  //    PRESERVANDO siempre el Service Worker oficial de Web Push (/sw-push.js, que no tiene listener `fetch`).
   if (clearBrowserCaches && 'serviceWorker' in navigator) {
     try {
+      const isOfficialPushServiceWorker = (reg: ServiceWorkerRegistration): boolean => {
+        const urls = [
+          reg.active?.scriptURL,
+          reg.waiting?.scriptURL,
+          reg.installing?.scriptURL,
+        ].filter(Boolean) as string[]
+        return urls.some((u) => /\/sw-push\.js(?:\?|$)/i.test(u))
+      }
+
       const registrations = await navigator.serviceWorker.getRegistrations()
       await Promise.all(
         registrations.map(async (reg) => {
+          if (isOfficialPushServiceWorker(reg)) return
           const ok = await reg.unregister()
           if (ok) unregisteredServiceWorkers++
         })

@@ -259,31 +259,56 @@ function restFetch(url: string, init?: RequestInit, timeoutMs = 8000): Promise<R
   })
 }
 
-function triggerBridgeCallbackNotification(callbackId: string | null | undefined, source?: string | null): void {
-  const cleanId = String(callbackId || "").trim()
-  if (!cleanId || String(source || "twilio").trim().toLowerCase() === "simulator") return
-  const appBase = (
-    Deno.env.get("PUBLIC_APP_URL") ||
-    Deno.env.get("NEXT_PUBLIC_APP_URL") ||
-    cachedSecrets?.publicAppBaseUrl ||
-    "https://tacosgavilan.vercel.app"
-  )
-    .trim()
-    .replace(/\/+$/, "")
-  const p = fetch(`${appBase}/api/phone/internal/notify-callback`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
-    },
-    body: JSON.stringify({ callbackId: cleanId }),
-    signal: AbortSignal.timeout(5000)
-  }).catch(() => {})
+function dispatchBridgeInternalNotify(body: Record<string, string>, source?: string | null): void {
+  if (String(source || "twilio").trim().toLowerCase() === "simulator") return
+  const p = (async () => {
+    try {
+      const secrets = cachedSecrets || (await loadSecrets().catch(() => null))
+      const appBase = (
+        Deno.env.get("PUBLIC_APP_URL") ||
+        Deno.env.get("NEXT_PUBLIC_APP_URL") ||
+        secrets?.publicAppBaseUrl ||
+        "https://tacosgavilan.vercel.app"
+      )
+        .trim()
+        .replace(/\/+$/, "")
+      const authSecret = String(secrets?.ttsSigningSecret || SUPABASE_SERVICE_ROLE_KEY || "").trim()
+      if (!authSecret) return
+      const res = await fetch(`${appBase}/api/phone/internal/notify-callback`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authSecret}`,
+          "x-internal-secret": authSecret
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8000)
+      })
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => "")
+        console.warn(`[phone-live-bridge] notify-callback HTTP ${res.status}:`, errTxt.slice(0, 180))
+      }
+    } catch (err) {
+      console.warn("[phone-live-bridge] notify-callback dispatch warning:", String(err).slice(0, 180))
+    }
+  })()
   try {
     if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) {
       EdgeRuntime.waitUntil(p)
     }
   } catch {}
+}
+
+function triggerBridgeCallbackNotification(callbackId: string | null | undefined, source?: string | null): void {
+  const cleanId = String(callbackId || "").trim()
+  if (!cleanId) return
+  dispatchBridgeInternalNotify({ callbackId: cleanId }, source)
+}
+
+function triggerBridgePhoneNoteNotification(noteId: string | null | undefined, source?: string | null): void {
+  const cleanId = String(noteId || "").trim()
+  if (!cleanId) return
+  dispatchBridgeInternalNotify({ noteId: cleanId }, source)
 }
 
 async function pgSelect(tableAndQuery: string): Promise<any[]> {
@@ -4656,6 +4681,9 @@ async function postBridgeDeliveryArmorPhoneNote(params: {
         ]
       })
     }).catch(() => null)
+    if (!params.callbackId) {
+      triggerBridgePhoneNoteNotification(noteId, "twilio")
+    }
   }
   return {
     ok: Boolean(noteId),
@@ -4782,8 +4810,14 @@ async function postBridgeKitchenOrderAlert(
     const prepRows = prepRes && prepRes.ok ? await prepRes.json().catch(() => []) : []
     const sId = Array.isArray(stopRows) && stopRows[0]?.id ? String(stopRows[0].id) : ""
     const pId = Array.isArray(prepRows) && prepRows[0]?.id ? String(prepRows[0].id) : ""
-    if (sId) await emitPing(paidStoreId, sId)
-    if (pId) await emitPing(prepareStoreId, pId)
+    if (sId) {
+      await emitPing(paidStoreId, sId)
+      triggerBridgePhoneNoteNotification(sId, "twilio")
+    }
+    if (pId) {
+      await emitPing(prepareStoreId, pId)
+      triggerBridgePhoneNoteNotification(pId, "twilio")
+    }
     return {
       ok: Boolean(sId && pId),
       outcome: "DUAL_ALERTS_SENT_UNMATCHED",
@@ -4820,7 +4854,10 @@ async function postBridgeKitchenOrderAlert(
   }).catch(() => null)
   const rows = insRes && insRes.ok ? await insRes.json().catch(() => []) : []
   const noteId = Array.isArray(rows) && rows[0]?.id ? String(rows[0].id) : ""
-  if (noteId) await emitPing(params.storeId, noteId)
+  if (noteId) {
+    await emitPing(params.storeId, noteId)
+    triggerBridgePhoneNoteNotification(noteId, "twilio")
+  }
   return {
     ok: Boolean(noteId),
     outcome: mode === "pickup_time_change" ? "SENT_UNMATCHED_ALERT" : "SENT_UNMATCHED_TO_PREPARADOR",
@@ -6421,6 +6458,7 @@ async function executeLiveTool(params: {
       const prevCat = String(existingRow.reason_category || "other")
       const mergedCategory = prevCat === "condiments_note" && category !== "condiments_note" ? category : category || prevCat
 
+      const storeChanged = Number(destStore.id) !== Number(existingRow.store_id)
       const patchBody: Record<string, unknown> = {
         caller_name: callerName,
         caller_phone: cleanPhone,
@@ -6431,6 +6469,9 @@ async function executeLiveTool(params: {
         urgency: mergedUrgency,
         store_id: Number(destStore.id),
         origin_store_id: Number(destStore.id) !== Number(store.id) ? Number(store.id) : null
+      }
+      if (storeChanged && !isResolvedByCallerNow) {
+        patchBody.notified_at = null
       }
       if (isResolvedByCallerNow) {
         patchBody.status = "resolved"
@@ -6444,6 +6485,9 @@ async function executeLiveTool(params: {
         headers: dbHeaders(),
         body: JSON.stringify(patchBody)
       }).catch(() => null)
+      if (patchRes && patchRes.ok && storeChanged && !isResolvedByCallerNow) {
+        triggerBridgeCallbackNotification(String(existingRow.id), "twilio")
+      }
       return {
         ok: Boolean(patchRes && patchRes.ok),
         savedSummary: mergedSummary,

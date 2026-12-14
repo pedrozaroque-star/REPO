@@ -27,7 +27,10 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { processOutboxOrders } from '@/lib/toast-orders'
-import { escalateOverduePhoneCallbacks } from '@/lib/phone-callback-notifications'
+import {
+  dispatchUnnotifiedPhoneAlertsSafetyNet,
+  escalateOverduePhoneCallbacks,
+} from '@/lib/phone-callback-notifications'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -85,6 +88,26 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
     const summary = await processOutboxOrders(limit)
 
+    let phoneTier1Catchup: {
+      callbacksDispatched: number
+      notesDispatched: number
+      pushSent: number
+      error?: string
+    } = { callbacksDispatched: 0, notesDispatched: 0, pushSent: 0 }
+
+    try {
+      phoneTier1Catchup = await dispatchUnnotifiedPhoneAlertsSafetyNet()
+    } catch (t1Err: unknown) {
+      const t1Msg = t1Err instanceof Error ? t1Err.message : String(t1Err)
+      console.warn('[CRON PROCESS OUTBOX] Non-fatal phone Tier-1 safety net warning:', t1Msg)
+      phoneTier1Catchup = {
+        callbacksDispatched: 0,
+        notesDispatched: 0,
+        pushSent: 0,
+        error: t1Msg.slice(0, 200),
+      }
+    }
+
     let phoneCallbackEscalation: {
       checked: number
       escalated: number
@@ -111,6 +134,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       ok: true,
       timestamp: new Date().toISOString(),
       ...summary,
+      phoneTier1Catchup,
       phoneCallbackEscalation,
     })
   } catch (error: unknown) {

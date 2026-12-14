@@ -12,6 +12,10 @@
 
 'use client'
 
+import { ensureFreshTabletAuth, getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
+
+export type PushTestContext = 'basecamp' | 'phone' | 'order_ready_board'
+
 export interface BrowserPushCapabilities {
   supported: boolean
   isIos: boolean
@@ -20,6 +24,7 @@ export interface BrowserPushCapabilities {
   permission: NotificationPermission | 'unsupported'
   subscribed: boolean
   endpoint: string | null
+  serverLinked?: boolean
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -34,7 +39,9 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray
 }
 
-export async function getBrowserPushState(): Promise<BrowserPushCapabilities> {
+export async function getBrowserPushState(options?: {
+  verifyServerSync?: boolean
+}): Promise<BrowserPushCapabilities> {
   if (typeof window === 'undefined') {
     return {
       supported: false,
@@ -80,14 +87,37 @@ export async function getBrowserPushState(): Promise<BrowserPushCapabilities> {
     endpoint = null
   }
 
+  let serverLinked: boolean | undefined = undefined
+  if (endpoint && options?.verifyServerSync) {
+    try {
+      await ensureFreshTabletAuth(false).catch(() => null)
+      const checkRes = await fetch('/api/push/subscribe', {
+        headers: getTabletNoCacheHeaders(),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8_000),
+      })
+      if (checkRes.ok) {
+        const checkJson = await checkRes.json().catch(() => null)
+        const subs = Array.isArray(checkJson?.subscriptions) ? checkJson.subscriptions : []
+        serverLinked = subs.some(
+          (s: { endpoint?: string; is_active?: boolean }) =>
+            String(s?.endpoint || '').trim() === endpoint && s?.is_active !== false
+        )
+      }
+    } catch {
+      // Ante micro-corte transitorio de red, conservar estado local del navegador sin bloquear UI
+    }
+  }
+
   return {
     supported: true,
     isIos,
     isStandalonePwa,
     needsIosHomeScreenInstall: false,
     permission: Notification.permission,
-    subscribed: Boolean(endpoint),
+    subscribed: Boolean(endpoint) && (serverLinked === undefined ? true : serverLinked),
     endpoint,
+    serverLinked,
   }
 }
 
@@ -120,7 +150,14 @@ export async function enableBrowserWebPush(): Promise<{
     }
   }
 
-  const keyRes = await fetch('/api/push/subscribe', { cache: 'no-store' })
+  await ensureFreshTabletAuth(false).catch(() => null)
+  const authHeaders = getTabletNoCacheHeaders()
+
+  const keyRes = await fetch('/api/push/subscribe', {
+    headers: authHeaders,
+    cache: 'no-store',
+    signal: AbortSignal.timeout(10_000),
+  })
   const keyJson = await keyRes.json().catch(() => null)
   if (!keyRes.ok || !keyJson?.publicKey) {
     return { ok: false, error: keyJson?.error || 'No se pudo obtener la llave VAPID pública.' }
@@ -139,8 +176,12 @@ export async function enableBrowserWebPush(): Promise<{
 
   const saveRes = await fetch('/api/push/subscribe', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      ...authHeaders,
+      'Content-Type': 'application/json',
+    },
     body: JSON.stringify({ subscription: subscription.toJSON() }),
+    signal: AbortSignal.timeout(10_000),
   })
   const saveJson = await saveRes.json().catch(() => null)
   if (!saveRes.ok) {
@@ -158,10 +199,15 @@ export async function disableBrowserWebPush(): Promise<{ ok: boolean; error?: st
     if (sub) {
       await sub.unsubscribe().catch(() => false)
     }
+    await ensureFreshTabletAuth(false).catch(() => null)
     await fetch('/api/push/subscribe', {
       method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        ...getTabletNoCacheHeaders(),
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({ endpoint }),
+      signal: AbortSignal.timeout(10_000),
     })
     return { ok: true }
   } catch (err: any) {
@@ -169,12 +215,19 @@ export async function disableBrowserWebPush(): Promise<{ ok: boolean; error?: st
   }
 }
 
-export async function sendTestBrowserWebPush(): Promise<{ ok: boolean; error?: string }> {
+export async function sendTestBrowserWebPush(
+  context: PushTestContext = 'basecamp'
+): Promise<{ ok: boolean; error?: string }> {
   try {
+    await ensureFreshTabletAuth(false).catch(() => null)
     const res = await fetch('/api/push/subscribe', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'test' }),
+      headers: {
+        ...getTabletNoCacheHeaders(),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'test', context }),
+      signal: AbortSignal.timeout(10_000),
     })
     const json = await res.json().catch(() => null)
     if (!res.ok) {

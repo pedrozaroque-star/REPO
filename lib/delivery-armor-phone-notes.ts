@@ -1232,6 +1232,13 @@ export async function createOrUpdateDeliveryArmorPhoneNote(
     status: note.status
   })
 
+  // 6. Web Push + Campana Global a Manager/Asistentes de la sucursal en creación real (sin duplicar si ya tiene callback_id)
+  if (!updatedExisting && source !== 'simulator' && !params.callbackId) {
+    import('@/lib/phone-callback-notifications')
+      .then((m) => m.notifyDeliveryArmorPhoneNoteCreated({ noteId: note.id, source }))
+      .catch(() => {})
+  }
+
   const platLabel = formatPlatformLabel(note.platform)
   const orderRef = note.shortOrderKey || (note.toastDisplayNumber ? `#${note.toastDisplayNumber}` : note.orderCustomerName || customerName)
 

@@ -21,7 +21,10 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { getCronSecret, safeTimingEqual } from '@/lib/auth-server'
-import { notifyPhoneCallbackCreated } from '@/lib/phone-callback-notifications'
+import {
+  notifyDeliveryArmorPhoneNoteCreated,
+  notifyPhoneCallbackCreated,
+} from '@/lib/phone-callback-notifications'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 15
@@ -30,10 +33,11 @@ const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
 
 function isAuthorizedInternalRequest(request: NextRequest): boolean {
   const serviceRoleKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  const ttsSigningSecret = String(process.env.PHONE_TTS_SIGNING_SECRET || '').trim()
   const cronSecret = getCronSecret()
   const internalWebhookSecret = String(process.env.INTERNAL_WEBHOOK_SECRET || '').trim()
 
-  const validSecrets = [serviceRoleKey, cronSecret, internalWebhookSecret].filter(
+  const validSecrets = [serviceRoleKey, ttsSigningSecret, cronSecret, internalWebhookSecret].filter(
     (s): s is string => Boolean(s && s.length >= 12 && s !== 'placeholder')
   )
   if (validSecrets.length === 0) {
@@ -67,20 +71,32 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     const body = await request.json().catch(() => null)
     const callbackId = typeof body?.callbackId === 'string' ? body.callbackId.trim() : ''
+    const noteId = typeof body?.noteId === 'string' ? body.noteId.trim() : ''
     const source = typeof body?.source === 'string' ? body.source.trim() : null
 
-    if (!callbackId) {
+    if (!callbackId && !noteId) {
       return NextResponse.json(
-        { ok: false, error: 'callbackId es obligatorio' },
+        { ok: false, error: 'callbackId o noteId es obligatorio' },
         { status: 400, headers: NO_STORE_HEADERS }
       )
     }
 
-    const result = await notifyPhoneCallbackCreated({ callbackId, source })
+    if (callbackId) {
+      const result = await notifyPhoneCallbackCreated({ callbackId, source })
+      return NextResponse.json(
+        {
+          callbackId,
+          ...result,
+        },
+        { status: 200, headers: NO_STORE_HEADERS }
+      )
+    }
+
+    const noteResult = await notifyDeliveryArmorPhoneNoteCreated({ noteId, source })
     return NextResponse.json(
       {
-        callbackId,
-        ...result,
+        noteId,
+        ...noteResult,
       },
       { status: 200, headers: NO_STORE_HEADERS }
     )

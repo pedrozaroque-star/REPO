@@ -1702,7 +1702,7 @@ export default function ContestadoraIaPage() {
     setPushFeedback(null)
     const res = await enableBrowserWebPush()
     if (res.ok) {
-      await sendTestBrowserWebPush().catch(() => null)
+      await sendTestBrowserWebPush('phone').catch(() => null)
       setPushFeedback({ ok: true, text: t('phone_agent.push_banner_enabled_ok') })
       setPushState((prev) => (prev ? { ...prev, subscribed: true, permission: 'granted' } : prev))
       window.setTimeout(() => setPushBannerDismissed(true), 3500)
