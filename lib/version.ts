@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.49.0',
-    versionNumber: '2.49.0',
+    version: 'v2.50.0',
+    versionNumber: '2.50.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.49.0',
-    labelEn: 'December 2026 • SM TEG v2.49.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.50.0',
+    labelEn: 'December 2026 • SM TEG v2.50.0',
     brand: 'SM TEG',
     lastUpdated: '2026-12-14'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.50.0',
+        date: '14-Dic-2026',
+        titleEs: 'Champurrado Maestro Live (Bolsas Enteras 1|2|3 + FIFO 6h + T3 + Webhook 4 Canales), Kore Drive-Thru DSP 110–3800Hz/AGC/COM3 + Paridad Phone Live Bridge v37, Centinela Térmico Predictivo Mini PC Cron #46 y Dispositivos Adopción PWA/Web Push + robots.ts (87.7h)',
+        titleEn: 'Champurrado Maestro Live (Whole-Bag 1|2|3 + 6h FIFO + T3 + 4-Channel Webhook), Kore Drive-Thru 110–3800Hz Vocal DSP/AGC/COM3 + Phone Live Bridge v37 Parity, Predictive Mini PC Thermal Sentinel Cron #46 & Connected Devices PWA/Web Push Adoption + robots.ts (87.7h)',
+        highlightsEs: [
+            'Champurrado Maestro Live en Cocina Trasera, Tableta 1, Webhook 4 Canales & Orden Diaria Multi-Pack (9 archivos + 3 migraciones 20261214211150, 20261214214307, 20261214221836 + tabla #228 champurrado_live_state): control 100% visual sin decimales en bolsas enteras (1|2|3, proporción 1:1), vida útil estricta FIFO 6h con aviso anticipado y descarte, elasticidad climática real de 90 días, rush intradía sin freno de $500, sincronía 1:1 con Cronómetro T3, badge vivo "Champurrado hirviendo" en Tableta 1, deducción POS en vivo 4 canales y escalado 192oz/288oz en Orden Diaria',
+            'Kore Drive-Thru Rondas 1–2 (DSP HME 110–3800 Hz, AGC Suave, COM3 Dual-Lane & Blindaje Anti-Fantasma — 8 archivos) & Paridad Phone Live Bridge v37 (87845589): filtro vocal Butterworth 110–3800 Hz + AGC exterior HME, BroadcastChannel para compartir COM3 entre carriles, scheduling NON_BLOCKING sin confirmaciones fantasma, bebidas calientes 16 oz directas, extras pagados, higiene de prompt usted/femenino y paridad de 45 reglas activas con v37',
+            'Centinela Térmico Predictivo Mini PC Drive-Thru Cron #46 (commit fda7ed06 + LibreHardwareMonitor): telemetría térmica remota vía remote_fleet_commands en #6 LA Central y nuevo cron predictivo adaptativo /api/cron/monitor-minipc-health (lib/minipc-health-sentinel.ts), elevando la plataforma a 46 crons sin colisiones',
+            'Dispositivos Tablero Vivo de Adopción PWA/Web Push, Filtro Anti-Bot + app/robots.ts, Rol Planificador & Bloqueo Admin 403 (12 archivos): adopción móvil PWA y Web Push por usuario/rol en /admin/dispositivos, filtro de crawlers/headless + robots.txt bloqueando /login y rutas internas, device_uid determinista en OTP móvil, acceso planificador en ventas/live-sync, guardia 403 en verifyAdminAuth y Diciembre 2026 consolidado en 87.7h (13 días, 31 migraciones, 228/228 RLS, 46 crons, Edge v37)'
+        ],
+        highlightsEn: [
+            'Champurrado Maestro Live across Back-Kitchen, Front Tablet, 4-Channel Toast Webhook & Multi-Pack Daily Order (9 files + 3 migrations 20261214211150, 20261214214307, 20261214221836 + table #228 champurrado_live_state): 100% visual zero-decimal whole-bag control (1|2|3, 1:1 ratio), strict 6h FIFO shelf-life with early refresh & discard, 90-day weather elasticity, intraday rush without $500 floor, 1:1 T3 timer sync, live "Champurrado boiling" badge on Front Tablet, 4-channel live Toast POS deduction & 192oz/288oz multi-pack Daily Order scaling',
+            'Kore Drive-Thru Rounds 1–2 (HME 110–3800 Hz Vocal DSP, Soft AGC, COM3 Dual-Lane & Anti-Phantom State Machine — 8 files) & Phone Live Bridge v37 Parity (87845589): Butterworth 110–3800 Hz vocal filter + soft outdoor AGC, BroadcastChannel COM3 dual-lane sharing, non-blocking anti-phantom dispatch locks, direct 16 oz hot drinks & paid add-ons, strict polite Spanish prompt hygiene & 45-rule parity with v37',
+            'Predictive Mini PC Drive-Thru Thermal Sentinel Cron #46 (commit fda7ed06 + LibreHardwareMonitor): remote thermal monitoring via remote_fleet_commands at #6 LA Central and new adaptive predictive cron /api/cron/monitor-minipc-health (lib/minipc-health-sentinel.ts), scaling to 46 collision-free crons',
+            'Connected Devices Live PWA/Web Push Adoption Dashboard, Anti-Bot Telemetry + app/robots.ts, Planificador Sales Access & Admin 403 Guard (12 files): per-user/role PWA & Web Push adoption view in /admin/dispositivos, crawler/headless telemetry filter + robots.txt blocking /login & internal routes, deterministic fallback device_uid in mobile OTP, planificador access in sales/live-sync, 403 guard in verifyAdminAuth, and December 2026 updated to 87.7h (13 days, 31 migrations, 228/228 RLS, 46 crons, Edge v37)'
+        ]
+    },
     {
         version: 'v2.49.0',
         date: '14-Dic-2026',
