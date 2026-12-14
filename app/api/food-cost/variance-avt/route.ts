@@ -49,6 +49,10 @@
  *      inclusión de modificadores (sin tope `qtySold` y excluyendo empaque de sub-tacos), respeto a `coreHandledItemIds` /
  *      `step18ProcessedKeys`, y precios históricos desde `inventory_price_history` en rangos cerrados.
  *   3) Uso de `resolveCachedFoodCostDollars` + `isInvalidFoodCostCacheRow` en `food_cost_daily_cache` y propagación de zona/cobertura a `cogsBridge`.
+ * - [2026-12-14] Pasado el 6.º parámetro `inventoryItemId` (`String(catItem.id)`, `String(modItem.id)`, `String(waxCat.id)`)
+ *   a `calculateInventoryUsage(...)` en Stage B fallback para evitar doble división `/ 60` en `271W Papelito Para Torta`,
+ *   alineación Stage A de GUIDs de sub-tacos en `Taco Plate` y modificadores (`Con Lechuga (In Store)` `c347ef71...`),
+ *   y corte de `inventory_price_history` alineado al cierre real del día laboral (`endDate + 1 05:59:59 LA`).
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -631,7 +635,7 @@ async function computeVarianceAvtPayload(params: {
           .range(from, to)
       ).catch(() => [])
       if (priceHistoryRows.length > 0) {
-        const endWindowInstantMs = buildLAInstant(endDate, 23, 59).getTime()
+        const endWindowInstantMs = buildLAInstant(addDaysIso(endDate, 1), 5, 59).getTime() + 59_999
         const latestHistByItemId = new Map<string, { cost: number; qpu: number }>()
         for (const ph of priceHistoryRows) {
           const iid = String(ph.inventory_item_id || '')
@@ -1085,9 +1089,75 @@ async function computeVarianceAvtPayload(params: {
                   }
                 }
 
+                const isTacoPlateSel =
+                  p.guid === 'e5bb7d3e-2a4c-4293-86a8-6b2ccae940ad' ||
+                  /\b(?:taco\s*plates?|plates?\s*of\s*tacos?|platos?\s*de\s*tacos?)\b/i.test(
+                    String(baseMenuName || p.name || '')
+                  )
+                const isSubTacoToken = (txtNorm: string) =>
+                  /taco\s+(?:asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche|vegetar|veggie|vegie|tripa)/.test(
+                    txtNorm
+                  )
+                const modGuidTacoEntries: Array<{ guid: string; name: string; norm: string; count: number }> = []
+                const modGuidCandidatesByNorm = new Map<
+                  string,
+                  Array<{ guid: string; name: string; count: number }>
+                >()
+                for (const [guid, count] of modGuidCounts.entries()) {
+                  const modName = menuNameByGuid.get(guid)
+                  if (!modName) continue
+                  const stripped = modName.replace(/\(\s*in\s+store\s*\)/gi, '').trim()
+                  const cleanMod = normMod(stripped)
+                  const arr = modGuidCandidatesByNorm.get(cleanMod) || []
+                  arr.push({ guid, name: modName, count })
+                  modGuidCandidatesByNorm.set(cleanMod, arr)
+                  if (isTacoPlateSel && (SUB_TACO_MOD_GUIDS.has(guid) || isSubTacoToken(cleanMod))) {
+                    modGuidTacoEntries.push({ guid, name: stripped, norm: cleanMod, count })
+                  }
+                }
+                const modGuidTacoSum = modGuidTacoEntries.reduce((sum, e) => sum + e.count, 0)
+                const useModGuidsForTacoPlate =
+                  isTacoPlateSel && modGuidTacoEntries.length > 0 && modGuidTacoSum > 0
+                if (useModGuidsForTacoPlate) {
+                  const scaleToExact3 =
+                    Math.abs(modGuidTacoSum - 3 * sQty) < 1e-9 || Math.abs(modGuidTacoSum - 3) < 1e-9
+                      ? 1
+                      : (3 * sQty) / modGuidTacoSum
+                  for (const entry of modGuidTacoEntries) {
+                    resolvedMods.push({
+                      guid: entry.guid,
+                      name: entry.name,
+                      quantity: entry.count * scaleToExact3,
+                    })
+                    resolvedNormSet.add(entry.norm)
+                  }
+                }
+
+                const parenTacoEntries: Array<[string, { raw: string; count: number }]> = []
                 for (const [tokNorm, { raw, count }] of parenTokenCounts.entries()) {
-                  resolvedMods.push({ name: raw, quantity: count * sQty })
+                  if (isTacoPlateSel && isSubTacoToken(tokNorm)) {
+                    if (!useModGuidsForTacoPlate) parenTacoEntries.push([tokNorm, { raw, count }])
+                    continue
+                  }
+                  const guidMatches = modGuidCandidatesByNorm.get(tokNorm)
+                  if (guidMatches && guidMatches.length === 1) {
+                    resolvedMods.push({
+                      guid: guidMatches[0].guid,
+                      name: guidMatches[0].name,
+                      quantity: guidMatches[0].count,
+                    })
+                  } else {
+                    resolvedMods.push({ name: raw, quantity: count * sQty })
+                  }
                   resolvedNormSet.add(tokNorm)
+                }
+                if (isTacoPlateSel && !useModGuidsForTacoPlate && parenTacoEntries.length > 0) {
+                  const parenTacoSum = parenTacoEntries.reduce((sum, [, info]) => sum + info.count, 0)
+                  const scaleParen = parenTacoSum > 0 ? (3 * sQty) / parenTacoSum : sQty
+                  for (const [tokNorm, { raw, count }] of parenTacoEntries) {
+                    resolvedMods.push({ name: raw, quantity: count * scaleParen })
+                    resolvedNormSet.add(tokNorm)
+                  }
                 }
 
                 for (const [guid, count] of modGuidCounts.entries()) {
@@ -1231,7 +1301,8 @@ async function computeVarianceAvtPayload(params: {
                 rawU.unit,
                 catItem.unit_type || 'pza',
                 catItem.quantity_per_unit,
-                catItem.unit_measure
+                catItem.unit_measure,
+                String(catItem.id)
               )
               if (invU > 0) {
                 dayUsageMap.set(String(catItem.id), (dayUsageMap.get(String(catItem.id)) || 0) + invU)
@@ -1295,7 +1366,8 @@ async function computeVarianceAvtPayload(params: {
                     rawM.unit,
                     modItem.unit_type || 'pza',
                     modItem.quantity_per_unit,
-                    modItem.unit_measure
+                    modItem.unit_measure,
+                    String(modItem.id)
                   )
                   if (invM > 0) {
                     dayUsageMap.set(String(modItem.id), (dayUsageMap.get(String(modItem.id)) || 0) + invM)
@@ -1314,7 +1386,8 @@ async function computeVarianceAvtPayload(params: {
                   rawW.unit,
                   waxCat.unit_type || 'pza',
                   waxCat.quantity_per_unit,
-                  waxCat.unit_measure
+                  waxCat.unit_measure,
+                  String(waxCat.id)
                 )
                 if (invW > 0) {
                   dayUsageMap.set(WAX_EL1254_ITEM_ID, (dayUsageMap.get(WAX_EL1254_ITEM_ID) || 0) + invW)

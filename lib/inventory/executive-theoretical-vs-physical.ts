@@ -89,6 +89,9 @@
  *     4) Alcance puro de alimentos vía `isNonFoodCogsOrSupplyItem` + `FOOD_ONLY_LIQUIDS_ITEM_IDS` + plantilla diaria por sucursal,
  *        ratio Bodega empírico QBO `0.8333` (`023W`/`029W` = `1.0`), rechazo estricto de `null`/`""` en conteos, guardia contra
  *        conteos copiados (`phys=0` vs `theo >= $50`) y corte inmediato sin reintentos ante `57014/522/524/521`.
+ *   - [2026-12-14] Homologación Stage A de `271W Papelito Para Torta` con `usage-sync.ts` y `variance-avt/route.ts`:
+ *     resolución de sub-tacos de `Taco Plate` desde `modGuidCounts` (`useModGuidsForTacoPlate` + escalado a `3 * sliceQty`)
+ *     y preservación del `guid` oficial en tokens parentéticos (ej. `Con Lechuga (In Store)` `c347ef71-4e88-4d08-b762-eb04b2605597`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -160,6 +163,27 @@ import {
 export { TVF_STATUS_THRESHOLDS, type TvfStatusThresholds, type VarianceHealthStatus }
 
 const PAPELITO_ITEM_ID = PAPELITO_TORTA_ITEM_ID
+const CON_LECHUGA_IN_STORE_MOD_GUID = 'c347ef71-4e88-4d08-b762-eb04b2605597'
+const SUB_TACO_MOD_GUIDS_TVF = new Set<string>([
+  '6141b8b8-8707-4632-a837-81cfccffc0e6',
+  'a29735c2-48a6-4f65-86c1-e2f27614f718',
+  '87bbf158-caf5-4d15-b747-d8af3185c802',
+  '2073726e-5ec6-417d-a6d2-ae367e663c04',
+  '24d8b7d3-a261-42a3-bdbb-d44345d51548',
+  'f6c84203-de05-485b-b1db-c80ff297d211',
+  '51886888-6e37-477b-8147-9741c7145d0b',
+  'f97a828f-18d0-48aa-ad0d-2b26d0ff59a1',
+  '7b591175-fa2c-455a-83cf-2627cd11fcad',
+  '805f478f-ccde-4f29-9382-cf2fbd52fb81',
+  'b269208e-224e-4d32-b6b6-b5348a4e60e6',
+  'cf155144-c32d-4e59-a8de-2df89174e5af',
+  '7a6f5b1f-0ae1-4f32-b12b-db59a4f7ae2b',
+  'd2cc407f-0e92-4fd3-8dcd-2b9f80e95ef9',
+  '8d294851-8467-4f2f-8516-3a257a8dc303',
+  '1bf17785-6d16-453f-b456-4ba6db53ad32',
+  '51e161dc-41cb-4c5c-a3a4-4b16f936bbad',
+  '5bcb26d6-53ee-4c9c-9f72-bf66faba53bd',
+])
 // Postres externos TRACK_ONLY (no se despachan vía Orden Diaria Bodega) y duplicados de catálogo
 const EXTRA_TRACK_ONLY_DESSERT_IDS = new Set<string>([
   '8ba55664-5ca9-4886-8ac8-acf1fd070713', // 251W Cheesecake
@@ -1391,16 +1415,84 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         }
       }
 
-      const basePerOrderMods = Array.from(parenTokenCounts.values())
-      const resolvedNormSet = new Set<string>(parenTokenCounts.keys())
-      const hasJackInParens = Array.from(resolvedNormSet).some((k) => /^jack\s+cheese\b/.test(k))
+      const resolvedNormSet = new Set<string>()
+      const hasJackInParens = Array.from(parenTokenCounts.keys()).some((k) => /^jack\s+cheese\b/.test(k))
 
-      // 2) Contar ocurrencias exactas en modifier_guids para modificadores omitidos de pm.name (ej. "No Crema", "No Cheese", "No Mayo")
+      // 2) Contar ocurrencias exactas en modifier_guids para resolver sub-tacos de Taco Plate (3 * qty),
+      //    preservar GUID oficial en tokens parentéticos (ej. Con Lechuga (In Store) c347ef71...) y exclusiones parciales
       const modGuidCounts = new Map<string, number>()
       if (Array.isArray(pm.modifier_guids)) {
         for (const mg of pm.modifier_guids) {
           const gStr = String(mg || '').trim()
           if (gStr) modGuidCounts.set(gStr, (modGuidCounts.get(gStr) || 0) + 1)
+        }
+      }
+
+      const isTacoPlateSel =
+        pmGuid === 'e5bb7d3e-2a4c-4293-86a8-6b2ccae940ad' ||
+        isTacoPlateMenuItem(catalogBaseName || rawName)
+      const isSubTacoToken = (txtNorm: string) =>
+        /taco\s+(?:asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche|vegetar|veggie|vegie|tripa)/.test(
+          txtNorm
+        )
+
+      const modGuidTacoEntries: Array<{ guid: string; name: string; norm: string; count: number }> = []
+      const modGuidCandidatesByNorm = new Map<string, Array<{ guid: string; name: string; count: number }>>()
+      for (const [mg, rawCnt] of modGuidCounts.entries()) {
+        const rawModName = toastNameByGuid.get(mg)
+        if (!rawModName) continue
+        const cleanModName = rawModName.replace(/\s*\(\s*in\s+store\s*\)\s*$/i, '').trim()
+        const normMod = normalize(cleanModName)
+        if (!normMod) continue
+        const arr = modGuidCandidatesByNorm.get(normMod) || []
+        arr.push({ guid: mg, name: rawModName, count: rawCnt })
+        modGuidCandidatesByNorm.set(normMod, arr)
+        if (isTacoPlateSel && (SUB_TACO_MOD_GUIDS_TVF.has(mg) || isSubTacoToken(normMod))) {
+          modGuidTacoEntries.push({ guid: mg, name: cleanModName, norm: normMod, count: rawCnt })
+        }
+      }
+
+      const basePerOrderMods: Array<{ guid?: string; raw: string; perUnitQty: number }> = []
+      const modGuidTacoSum = modGuidTacoEntries.reduce((sum, e) => sum + e.count, 0)
+      const useModGuidsForTacoPlate = isTacoPlateSel && modGuidTacoEntries.length > 0 && modGuidTacoSum > 0
+      if (useModGuidsForTacoPlate) {
+        for (const entry of modGuidTacoEntries) {
+          basePerOrderMods.push({
+            guid: entry.guid,
+            raw: entry.name,
+            perUnitQty: (entry.count / modGuidTacoSum) * 3,
+          })
+          resolvedNormSet.add(entry.norm)
+        }
+      }
+
+      const parenTacoEntries: Array<[string, { raw: string; count: number }]> = []
+      for (const [tokNorm, { raw, count }] of parenTokenCounts.entries()) {
+        if (isTacoPlateSel && isSubTacoToken(tokNorm)) {
+          if (!useModGuidsForTacoPlate) parenTacoEntries.push([tokNorm, { raw, count }])
+          continue
+        }
+        const guidMatches = modGuidCandidatesByNorm.get(tokNorm)
+        if (guidMatches && guidMatches.length === 1) {
+          basePerOrderMods.push({
+            guid: guidMatches[0].guid,
+            raw: guidMatches[0].name,
+            perUnitQty: qty > 0 ? guidMatches[0].count / qty : count,
+          })
+        } else {
+          basePerOrderMods.push({ raw, perUnitQty: count })
+        }
+        resolvedNormSet.add(tokNorm)
+      }
+
+      if (isTacoPlateSel && !useModGuidsForTacoPlate && parenTacoEntries.length > 0) {
+        const parenTacoSum = parenTacoEntries.reduce((sum, [, info]) => sum + info.count, 0)
+        for (const [tokNorm, { raw, count }] of parenTacoEntries) {
+          basePerOrderMods.push({
+            raw,
+            perUnitQty: parenTacoSum > 0 ? (count / parenTacoSum) * 3 : count,
+          })
+          resolvedNormSet.add(tokNorm)
         }
       }
 
@@ -1413,14 +1505,15 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
         if (!normMod || resolvedNormSet.has(normMod) || resolvedNormSet.has(normalize(rawModName))) continue
 
         const isRemovalMod = /^(?:no|sin)\s+/.test(normMod) || /^(?:solo\s+(?:frijol(?:es)?|arroz)|meat\s*only)\b/.test(normMod)
-        // Si no había paréntesis en pm.name, permitir también modificadores funcionales de tortilla/queso; de lo contrario, solo exclusiones "No/Sin"
-        if (!isRemovalMod && parenTokenCounts.size > 0) continue
+        const isOfficialConLechuga = mg === CON_LECHUGA_IN_STORE_MOD_GUID || /^con\s+lechuga\b/.test(normMod)
+        // Si no había paréntesis en pm.name, permitir también modificadores funcionales; de lo contrario, exclusiones "No/Sin" o Con Lechuga oficial
+        if (!isRemovalMod && !isOfficialConLechuga && parenTokenCounts.size > 0) continue
         if (hasJackInParens && /^(?:no|sin)\s+(?:jack|cheese|queso)\b/.test(normMod) && rawCnt < qty) continue
 
         const effCount = Math.min(qty, Math.max(0, Math.round(rawCnt)))
         if (effCount <= 0) continue
         resolvedNormSet.add(normMod)
-        partialGuidMods.push({ guid: mg, name: cleanModName, effCount })
+        partialGuidMods.push({ guid: mg, name: isOfficialConLechuga ? rawModName : cleanModName, effCount })
       }
 
       const ch = String(pm.group_name || 'In Store')
@@ -1435,8 +1528,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
           price: unitPrice,
           quantity: qty,
           modifiers: basePerOrderMods.map((bm) => ({
+            ...(bm.guid ? { guid: bm.guid } : {}),
             name: bm.raw,
-            quantity: bm.count * qty,
+            quantity: bm.perUnitQty * qty,
           })),
         })
       } else {
@@ -1451,8 +1545,9 @@ export async function computeExecutiveTheoreticalVsPhysicalReport(params: {
           if (sliceQty <= 0) continue
           const sliceMods: Array<{ guid?: string | null; name: string; quantity: number }> = basePerOrderMods.map(
             (bm) => ({
+              ...(bm.guid ? { guid: bm.guid } : {}),
               name: bm.raw,
-              quantity: bm.count * sliceQty,
+              quantity: bm.perUnitQty * sliceQty,
             })
           )
           for (const pmMod of partialGuidMods) {

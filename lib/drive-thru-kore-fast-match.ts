@@ -2,18 +2,18 @@
  * @module lib/drive-thru-kore-fast-match
  * @description Motor PURO e isomórfico (servidor + navegador, cero imports `node:*` ni Supabase) que empata en `< 1 ms`
  * el resultado de cualquier herramienta (`applyKoreTool` / `driver-lookup`) de "Kore Drive-Thru" contra el banco expandido 4x
- * de **`140` situaciones comunes bilingües (`+ 4` bienvenidas por tienda = `144` situaciones = `288` audios `Kore 3.8` ES/EN)**
+ * de **`139` situaciones comunes bilingües (`+ 4` bienvenidas por tienda = `143` situaciones = `286` audios `Kore 3.8` ES/EN)**
  * derivadas de la minería profunda sobre los **6,408 tickets detallados de Toast (`toast_ticket_consumption_snapshots` con
  * `dining_option_name = 'Drive Thru'`)** y las **400,400+ órdenes históricas de `dt_orders`**.
  *
  * @businessRules
  * - **Cero intercepción de `confirm_order`**: `confirm_order` NUNCA se reemplaza por un clip fijo porque debe leer en vivo
- *   los artículos exactos y el total dinámico en dólares (`USD`) de esa orden.
- * - **Aclaraciones inmediatas por familia (`18` `clarify_*`)**: cubre *"¿Su burrito lo prefiere Regular o Super?"*,
+ *   los artículos exactos y modificadores solicitados (sin leer el total en dólares en el poste por regla vigente 2026-12-11).
+ * - **Aclaraciones inmediatas por familia (`17` `clarify_*`)**: cubre *"¿Su burrito lo prefiere Regular o Super?"*,
  *   quesadilla/mulita Regular o Super, elección de carne en tacos/tortas/sopes/platos, tamaño de horchata/jamaica/aguas frescas
  *   (`Mediana, grande o de galón`), tamaño y sabor de refrescos (`Mediana o grande`, más `clarify_no_small_drink` cuando piden
- *   tamaño *"chico/small"* aclarando en `< 10 ms` que el tamaño inicial es Mediana de `22 oz`), 3 tacos de `Taco Plate`,
- *   queso de `Super Nachos` y tortillas de `Plato`.
+ *   tamaño *"chico/small"* aclarando en `< 10 ms` que el tamaño inicial es Mediana de `22 oz`), 3 tacos de `Taco Plate`
+ *   y tortillas de `Plato` (`Super Nachos` auto-aplica `Queso on the chips` $0.00 sin preguntar).
  * - **Platillos individuales × cantidades reales (`83` `TOP_SINGLE_LINE_ACKS`) + Combos de 2 líneas (`10` `TOP_TWO_LINE_COMBO_ACKS`)
  *   + Modificadores (`8` `mod_*`) + Acuses rotativos (`6` `added_ack_*` + `2` `removed_ack_*`)**: todos validados 1:1 contra
  *   los nombres exactos de `app_menu_cache` y las cortesías `$0.00` (`Cebolla Asada (Cortesía)`, `Frijol de la Olla (Cortesía)`).
@@ -29,13 +29,18 @@
  *   `handleToolCall` y reproduce el `Float32Array` pre-decodificado en `< 10 ms` sin superposición de voz.
  *
  * @notes
- * - Módulo 100% determinista, inmutable y libre de efectos secundarios (`KORE_FAST_CLIP_SPECS.length === 140`).
+ * - Módulo 100% determinista, inmutable y libre de efectos secundarios (`KORE_FAST_CLIP_SPECS.length === 139`).
  * - Fase 19 (`cb6234d1`): `matchKoreFastClipForToolOutcome` soporta `customerTurnText` opcional y omite el acuse parcial
  *   cuando `hasUnresolvedCompoundOrderItems(customerTurnText, newlyAdded.length) === true` (ej. `"Quiero un taco de asada y dos burritos"`).
  */
 
 import type { KoreOrderLine, KoreOrderState } from '@/lib/drive-thru-kore-order'
-import { hasUnresolvedCompoundOrderItems } from '@/lib/kore-shared-speech'
+import {
+  detectKoreCustomerHoldRequest,
+  detectKoreInCarCompanionConsultation,
+  hasUnresolvedCompoundOrderItems,
+  normalizeKoreCustomerSpeech
+} from '@/lib/kore-shared-speech'
 
 export type KoreFastClipCategory = 'clarify' | 'item_ack' | 'ops' | 'sendoff'
 
@@ -157,12 +162,6 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
     textEn: 'The Taco Plate comes with three tacos—what meats would you like?'
   },
   {
-    clipId: 'clarify_nachos_queso',
-    category: 'clarify',
-    textEs: '¿El queso derretido arriba de los nachos o aparte?',
-    textEn: 'Would you like the melted cheese on the chips or on the side?'
-  },
-  {
     clipId: 'clarify_plato_tortillas',
     category: 'clarify',
     textEs: '¿Con tortillas de maíz o de harina?',
@@ -175,8 +174,8 @@ export const KORE_FAST_CLIP_SPECS: ReadonlyArray<KoreFastClipSpec> = Object.free
   {
     clipId: 'breakfast_closed_2pm',
     category: 'ops',
-    textEs: 'Los desayunos terminan a las 2:00 de la tarde; ¿le gustaría algo del menú regular, como burritos, tacos, quesadillas o tortas?',
-    textEn: 'Breakfast ends at 2:00 PM—would you like something from our regular menu, like burritos, tacos, quesadillas, or tortas?'
+    textEs: 'Los desayunos se sirven de 6:00 de la mañana a 2:00 de la tarde; ¿le gustaría algo del menú regular, como burritos, tacos, quesadillas o tortas?',
+    textEn: 'Breakfast is served from 6:00 AM to 2:00 PM—would you like something from our regular menu, like burritos, tacos, quesadillas, or tortas?'
   },
   {
     clipId: 'ebt_cancel_go_inside',
@@ -1104,10 +1103,25 @@ function hasOnlyFreeModifiers(line: KoreOrderLine): boolean {
  * solicitadas explícitamente por el cliente, de modo que `add_item`/`add_items` NO use un clip genérico
  * sin modificadores (permitiendo que Kore confirme el platillo junto con sus condimentos solicitados).
  */
+/** En Super Nachos, `Queso on the chips ($0.00)` es el default implícito de cocina y NO debe bloquear `ack_1_super_nachos_asada`. */
+function isImplicitDefaultNachoQuesoOnChips(line: KoreOrderLine, m: { name?: unknown; priceCents?: unknown }): boolean {
+  return (
+    /\bsuper\s+nachos\b/.test(normPlain(line.name)) &&
+    Number(m?.priceCents ?? 0) === 0 &&
+    /^queso\s+on\s+the\s+chips$/.test(normPlain(m?.name))
+  )
+}
+
+function getNonDefaultLineModifiers(line: KoreOrderLine) {
+  if (!Array.isArray(line.modifiers) || line.modifiers.length === 0) return []
+  return line.modifiers.filter((m) => !isImplicitDefaultNachoQuesoOnChips(line, m))
+}
+
 function hasExplicitCondimentOrExclusionModifiers(line: KoreOrderLine): boolean {
   if (line.notes && line.notes.trim()) return true
-  if (!Array.isArray(line.modifiers) || line.modifiers.length === 0) return false
-  return line.modifiers.some((m) => {
+  const nonDefaultMods = getNonDefaultLineModifiers(line)
+  if (nonDefaultMods.length === 0) return false
+  return nonDefaultMods.some((m) => {
     const grp = normPlain(m.groupName)
     const nm = normPlain(m.name)
     if (
@@ -1115,25 +1129,26 @@ function hasExplicitCondimentOrExclusionModifiers(line: KoreOrderLine): boolean 
     ) {
       return true
     }
-    if (/^(?:no|sin|without|light|extra|double)\b|\bon\s+the\s+side\b|\baparte\b/.test(nm)) return true
+    if (/^(?:no|sin|without|light|extra|double)\b|\bon\s+(?:the\s+)?side\b|\baparte\b|\badentro\b|\binside\b/.test(nm)) return true
     return false
   })
 }
 
 function hasSpecialPrepOrHalfMeatOrCafeNote(line: KoreOrderLine): boolean {
   const noteNorm = normPlain(line.notes)
-  if (/\bcafe\s+de\s+(?:la\s+)?olla\b|\bmitad\b|\bhalf\b|\bseparad|\baparte\b|\bon\s+(?:the\s+)?side\b|\bon\s+side\b/.test(noteNorm)) {
+  if (/\bcafe\s+de\s+(?:la\s+)?olla\b|\bmitad\b|\bhalf\b|\bseparad|\baparte\b|\badentro\b|\binside\b|\bon\s+(?:the\s+)?side\b|\bon\s+side\b/.test(noteNorm)) {
     return true
   }
-  if (!Array.isArray(line.modifiers) || line.modifiers.length === 0) return false
-  return line.modifiers.some((m) => {
+  const nonDefaultMods = getNonDefaultLineModifiers(line)
+  if (nonDefaultMods.length === 0) return false
+  return nonDefaultMods.some((m) => {
     const nm = normPlain(m.name)
     const grp = normPlain(m.groupName)
     return (
       /^half\s+(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)$/.test(nm) ||
       /half\s*meat/.test(grp) ||
       grp === 'prep options' ||
-      /\b(?:carne\s+dorada|tortilla\s+dorada|pan\s+dorado|sope\s+dorado|partido\s+(?:en\s+dos|4))\b/.test(nm)
+      /\b(?:carne\s+dorada|tortilla\s+dorada|pan\s+dorado|sope\s+dorado|partido\s+(?:en\s+dos|4)|aparte|adentro|inside|on\s+(?:the\s+)?side)\b/.test(nm)
     )
   })
 }
@@ -1200,9 +1215,6 @@ function matchFailureClarification(
       }
       return null
     }
-    if (/\bqueso\s+modifiers?\b|\bsuper\s+nachos\b/.test(combined)) {
-      return buildMatch('clarify_nachos_queso', lang)
-    }
     if (/\btortillas\b/.test(combined)) {
       return buildMatch('clarify_plato_tortillas', lang)
     }
@@ -1226,10 +1238,12 @@ function matchFailureClarification(
     }
 
     if (errorCode === 'clarify_drink_size') {
+      const drinkCtx = `${normQuery} ${normPlain(itemField)} ${optNames.join(' ')}`
+      // Bebidas calientes (16 oz directo) o agua embotellada JAMÁS deben disparar "¿Mediana o grande?"
+      if (/\b(?:champurrado|coffee|cafe|bottled\s+water)\b/.test(drinkCtx)) return null
       if (/there is no small size|no existe tama[nñ]o chico/i.test(messageField)) {
         return buildMatch('clarify_no_small_drink', lang)
       }
-      const drinkCtx = `${normQuery} ${normPlain(itemField)} ${optNames.join(' ')}`
       if (/\b(?:horchata|orchata)\b/.test(drinkCtx)) return buildMatch('clarify_horchata_size', lang)
       if (/\b(?:jamaica|hibiscus)\b/.test(drinkCtx)) return buildMatch('clarify_jamaica_size', lang)
       const hasGallonOpt = optNames.some((n) => /\bgallon\b/.test(n))
@@ -1253,7 +1267,8 @@ function matchFailureClarification(
     }
 
     // A) Burrito / Quesadilla / Mulita: exigir SIEMPRE ambas variantes Regular y Super (jamás desayunos ni Beans/Cheese sin Super)
-    const hasEggOrBreakfastOpt = optNames.some((n) => /\b(?:huevos?|egg|eggs|chilaquiles|desayuno)\b/.test(n))
+    const breakfastCueRe = /\b(?:huevos?|eggs?|chilaquiles|desayunos?|breakfast|bacon|tocino|ham|jamon|sausage|salchicha|machaca)\b/
+    const hasEggOrBreakfastOpt = breakfastCueRe.test(normQuery) || optNames.some((n) => breakfastCueRe.test(n))
     const hasSuperVariant = optNames.some((n) => /\bsuper\s+(?:burrito|quesadilla|mulita)\b/.test(n))
     const hasRegularVariant = optNames.some(
       (n) => /\b(?:burrito|quesadilla|mulita)\b/.test(n) && !/\bsuper\b/.test(n)
@@ -1363,7 +1378,7 @@ function matchUpdateItemFastClip(
   }
   if (
     customerTurnText &&
-    /\b(?:y\s+(?:ponme|dame|agrega|quiero|tambien|quitame|cambia)|en\s+vez|en\s+lugar|instead|and\s+(?:add|give|make|also|remove))\b/i.test(
+    /\b(?:y\s+(?:ponme|ponle|dame|agrega(?:le|me)?|quiero|tambien|quitame|cambia)|en\s+vez|en\s+lugar|mejor\s+(?:un|una|dame|ponme|quiero)|instead|i\s*ll\s+take|let\s+me\s+get|and\s+(?:add|give|make|also|remove))\b/i.test(
       normPlain(customerTurnText)
     )
   ) {
@@ -1411,6 +1426,22 @@ function matchUpdateItemFastClip(
     return null
   }
   const combined = `${modEntries.join(' ')} ${rawNotes}`.trim()
+  // Si especifica "aparte"/"on the side" o "adentro"/"inside", dejar que Kore lo confirme explícitamente en vivo:
+  if (/\b(?:aparte|al\s+lado|on\s+(?:the\s+)?side|on\s+side|adentro|inside)\b/.test(combined)) {
+    return null
+  }
+
+  // Si contiene negación ("sin"/"no"/"without"), JAMÁS disparar acuses positivos ("¡Listo, con salsa verde!") ni truncar compuestos ("sin cebolla y sin cilantro"):
+  const hasNegation = /\b(?:sin|no|without)\b/.test(combined)
+  if (hasNegation) {
+    const isPureNoOnion =
+      /^(?:sin|no|without)\s+(?:cebollas?|onions?)$/.test(combined)
+    if (isPureNoOnion) return buildMatch('mod_sin_cebolla', lang)
+    const isPureNoCilantro =
+      /^(?:sin|no|without)\s+cilantro$/.test(combined)
+    if (isPureNoCilantro) return buildMatch('mod_sin_cilantro', lang)
+    return null
+  }
 
   if (/\b(?:con\s+todo|with\s+everything|everything\s+on\s+it)\b/.test(combined)) {
     return buildMatch('mod_con_todo', lang)
@@ -1420,12 +1451,6 @@ function matchUpdateItemFastClip(
   }
   if (/\b(?:frijol(?:es)?\s+de\s+(?:la\s+)?olla|(?:whole\s+)?pot\s+beans?)\b/.test(combined)) {
     return buildMatch('mod_frijol_olla_free', lang)
-  }
-  if (/\b(?:sin\s+cebolla|no\s+cebolla|no\s+onions?|without\s+onions?)\b/.test(combined)) {
-    return buildMatch('mod_sin_cebolla', lang)
-  }
-  if (/\b(?:sin\s+cilantro|no\s+cilantro|without\s+cilantro)\b/.test(combined)) {
-    return buildMatch('mod_sin_cilantro', lang)
   }
   if (/\b(?:salsa\s+verde|con\s+verde|green\s+salsa|green\s+sauce)\b/.test(combined)) {
     return buildMatch('mod_salsa_verde', lang)
@@ -1452,8 +1477,8 @@ export interface MatchKoreFastClipParams {
 
 /**
  * Empata de forma pura el resultado de una herramienta de Kore Drive-Thru con un clip de voz pregrabado (`Kore 3.8`).
- * Devuelve `null` cuando la respuesta requiere texto dinámico de Gemini (ej. `confirm_order` con total exacto en USD,
- * `search_menu`, `get_order` o errores complejos con múltiples partes).
+ * Devuelve `null` cuando la respuesta requiere texto dinámico de Gemini (ej. `confirm_order` con readback exacto de artículos
+ * y modificadores sin leer total en el poste, `search_menu`, `get_order` o errores complejos con múltiples partes).
  */
 export function matchKoreFastClipForToolOutcome(params: MatchKoreFastClipParams): KoreFastClipMatch | null
 export function matchKoreFastClipForToolOutcome(
@@ -1499,9 +1524,38 @@ export function matchKoreFastClipForToolOutcome(
   const seed = extractSeed(params.variantSeed, params.stateAfter || ({ lines: [], status: 'building', nextLineNumber: 1, version: 0 } as KoreOrderState))
   const alreadyPlayed = params.alreadyPlayedClipIds || null
 
-  // NUNCA interceptar confirm_order (debe leer artículos + total dinámico en dólares), get_order ni search_menu.
+  // NUNCA interceptar confirm_order (readback exacto en vivo sin total hablado), get_order ni search_menu.
   if (tool === 'confirm_order' || tool === 'get_order' || tool === 'search_menu') {
     return null
+  }
+
+  // Guardia de contexto conversacional: si el cliente en este mismo turno pidió espera, consultó a un acompañante
+  // o hizo una pregunta operativa/de menú simultánea (ej. "Un taco de asada, ¿y aceptan EBT?"), no disparar Fast Clip ciego:
+  const hasSimultaneousHoldCompanionOrQuestion = (rawTurn: string | undefined): boolean => {
+    const cleanTurn = String(rawTurn ?? '').trim()
+    if (!cleanTurn) return false
+    if (detectKoreCustomerHoldRequest(cleanTurn) || detectKoreInCarCompanionConsultation(cleanTurn)) {
+      return true
+    }
+    const turnPlain = normPlain(cleanTurn)
+    // Detectar pausa/espera o consulta embebida junto con un platillo ("Un taco de asada, espérame que le pregunto a mi esposa")
+    if (
+      /\b(?:espera(?:me|te)?|espere(?:me)?|permit[ae](?:me)?|un\s+(?:momento|momentito|segundo|minuto)|le\s+pregunto|hold\s+(?:on|up)|give\s+me\s+a\s+(?:second|minute)|one\s+(?:second|minute))\b/.test(
+        turnPlain
+      )
+    ) {
+      return true
+    }
+    // Pregunta operativa o de política incrustada junto al pedido
+    if (
+      /[?¿]/.test(cleanTurn) &&
+      /\b(?:ebt|calfresh|food\s*stamps?|cierran|abren|close|open|horario|hours|cuanto|how\s+much|precio|price|aceptan|take\s+ebt|tienen|do\s+you\s+(?:have|accept|take)|venden|lleva|comes\s+with|manager|gerente)\b/.test(
+        turnPlain
+      )
+    ) {
+      return true
+    }
+    return false
   }
 
   // 1) Despedida final (`end_session`)
@@ -1510,11 +1564,11 @@ export function matchKoreFastClipForToolOutcome(
     const reasonText = `${params.stateAfter?.cancelReason || ''} ${String(res.reason || '')} ${String(args.reason || '')}`
     const isCancelledStatus = params.stateAfter?.status === 'cancelled' || res.status === 'cancelled'
     if (isCancelledStatus) {
-      const isEbtNotValidReason = /\b(?:no\s+v[aá]lid[oa]|no\s+acept|not\s+accepted|not\s+valid|rialto|santa\s+ana)\b/i.test(
+      const isEbtNotValidReason = /\b(?:no\s+v[aá]lid[oa]|no\s+acept(?:a|an|amos|ad[oa]s?)|no\s+contamos|no\s+disponible|sin\s+terminal|not\s+accepted|not\s+valid|rialto|santa\s+ana)\b/i.test(
         reasonText
       )
       const isEbtCancel =
-        /\b(?:ebt|calfresh|food\s*stamps?|estampillas?|snap)\b/i.test(reasonText) &&
+        /\b(?:ebt|calfresh|food\s*stamps?|estampillas?|snap\s+(?:card|ebt|benefits?|tarjeta))\b/i.test(reasonText) &&
         res.ebt_not_accepted_in_city !== true &&
         !isEbtNotValidReason &&
         !alreadyPlayed?.has('ebt_not_accepted_city')
@@ -1523,11 +1577,16 @@ export function matchKoreFastClipForToolOutcome(
       }
       return buildMatch('sendoff_cancelled', lang, true)
     }
-    const isDriver =
+    const hasPersonalFoodLines = (params.stateAfter?.lines?.length ?? 0) > 0
+    const hasDriverPickupContext =
       params.stateAfter?.sessionKind === 'driver_pickup' ||
       (params.stateAfter?.driverPickup?.orders?.length ?? 0) > 0 ||
       res.reason === 'driver_dispatched'
-    if (isDriver) {
+    // Repartidor Híbrido (pickup de app + comida personal por pagar): no disparar sendoff pregrabado de una sola ventana
+    if (hasPersonalFoodLines && hasDriverPickupContext) {
+      return null
+    }
+    if (hasDriverPickupContext) {
       return buildMatch('sendoff_window2_driver', lang, true)
     }
     const win1ClipId = WINDOW1_SENDOFF_VARIANTS[seed % WINDOW1_SENDOFF_VARIANTS.length]
@@ -1548,6 +1607,8 @@ export function matchKoreFastClipForToolOutcome(
   // 3) Recolección de repartidor (`register_driver_pickup`) con estatus en Blindaje Delivery
   if (tool === 'register_driver_pickup') {
     if (res.ok !== true || res.lookup_degraded === true) return null
+    // Repartidor Híbrido: si ya tiene comida personal en su ticket (`lines.length > 0`), dejar que Kore confirme ambos sin mandarlo aún a Ventana 2
+    if ((params.stateAfter?.lines?.length ?? 0) > 0 || res.hybrid_driver_order === true) return null
     const orders = Array.isArray(res.orders)
       ? (res.orders as Array<Record<string, unknown>>)
       : Array.isArray(params.stateAfter?.driverPickup?.orders)
@@ -1581,10 +1642,18 @@ export function matchKoreFastClipForToolOutcome(
       (Array.isArray(res.unfulfilled_session_items) && res.unfulfilled_session_items.length > 0)
     const isCompoundReplaceTurn =
       Boolean(params.customerTurnText) &&
-      /\b(?:y\s+(?:ponme|dame|agrega|quiero|cambia)|en\s+vez|en\s+lugar|mejor\s+(?:dame|ponme|quiero)|instead|replace|swap|and\s+(?:add|give|make))\b/i.test(
+      /\b(?:y\s+(?:ponme|ponle|dame|agrega(?:le|me)?|quiero|cambia)|en\s+vez|en\s+lugar|mejor\s+(?:un|una|dame|ponme|quiero)|instead|replace|swap|i\s*ll\s+take|let\s+me\s+get|and\s+(?:add|give|make))\b/i.test(
         normPlain(params.customerTurnText)
       )
-    if (res.ok === true && warnings.length === 0 && !isPartialRemoval && afterLines.length > 0 && !hasPendingContext && !isCompoundReplaceTurn) {
+    if (
+      res.ok === true &&
+      warnings.length === 0 &&
+      !isPartialRemoval &&
+      afterLines.length > 0 &&
+      !hasPendingContext &&
+      !isCompoundReplaceTurn &&
+      !hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText)
+    ) {
       return buildMatch(seed % 2 === 0 ? 'removed_ack_1' : 'removed_ack_2', lang)
     }
     return null
@@ -1595,6 +1664,7 @@ export function matchKoreFastClipForToolOutcome(
     if (Array.isArray(res.pending_salsa_choice) && res.pending_salsa_choice.length > 0) return null
     const warnings = Array.isArray(res.warnings) ? res.warnings : []
     if (res.ok === true && warnings.length === 0) {
+      if (hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText)) return null
       return matchUpdateItemFastClip(args, res, params.stateBefore, params.stateAfter, lang, params.customerTurnText)
     }
     if (res.ok === false) {
@@ -1661,6 +1731,9 @@ export function matchKoreFastClipForToolOutcome(
           : tool === 'add_items' && Array.isArray(args.items)
             ? args.items.length
             : 1
+      if (hasSimultaneousHoldCompanionOrQuestion(params.customerTurnText)) {
+        return null
+      }
       if (params.customerTurnText && hasUnresolvedCompoundOrderItems(params.customerTurnText, effectiveAddedCount)) {
         return null
       }
@@ -1673,12 +1746,13 @@ export function matchKoreFastClipForToolOutcome(
       ) {
         return null
       }
-      // Si cualquier línea nueva tiene modificadores (gratis o pagados) o notas, dejar que Gemini confirme el platillo + sus modificadores en vivo:
+      // Si cualquier línea nueva tiene modificadores explícitos (excluyendo el default `Queso on the chips` $0.00 de Super Nachos) o notas,
+      // dejar que Gemini confirme el platillo + sus modificadores en vivo:
       if (
         newlyAdded.some(
           (l) =>
             !hasOnlyFreeModifiers(l) ||
-            (Array.isArray(l.modifiers) && l.modifiers.length > 0) ||
+            getNonDefaultLineModifiers(l).length > 0 ||
             Boolean(l.notes && l.notes.trim()) ||
             hasSpecialPrepOrHalfMeatOrCafeNote(l) ||
             hasExplicitCondimentOrExclusionModifiers(l)
@@ -1686,12 +1760,14 @@ export function matchKoreFastClipForToolOutcome(
       ) {
         return null
       }
-      if (
-        params.customerTurnText &&
-        /\bchampur{1,2}ado\b/i.test(params.customerTurnText) &&
-        /\b(?:grande|large|mediano|medium|chico|peque[nñ]o|small|caja|box)\b/i.test(params.customerTurnText)
-      ) {
-        return null
+      if (params.customerTurnText) {
+        const normalizedTurn = normPlain(normalizeKoreCustomerSpeech(params.customerTurnText, { mode: 'drive_thru' }))
+        if (
+          /\b(?:champur{1,2}ado|cafe|coffee)\b/.test(normalizedTurn) &&
+          /\b(?:grande|large|median[oa]|medium|chic[oa]|pequen[oa]|small|caja|box|olla|96|galon|gallon)\b/.test(normalizedTurn)
+        ) {
+          return null
+        }
       }
 
       if (newlyAdded.length === 1) {

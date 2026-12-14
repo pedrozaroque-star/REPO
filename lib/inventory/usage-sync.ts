@@ -40,6 +40,9 @@
  *     `getPartyTrayVirtualRecipe`), corrección Stage B (sin tope `qtySold` en modificadores que rompía 3× en Taco Plate, exclusión de empaques
  *     `cogs_*` en sub-tacos y respeto a `coreHandledItemIds` / `step18ProcessedKeys`), y actualización de `updated_at` + poda segura
  *     post-upsert de ítems huérfanos en `inventory_usage_log`.
+ *   - [2026-12-14] Pasado el 6.º parámetro `inventoryItemId` a `calculateInventoryUsage(...)` en Stage B (`item.id`, `modItem.id`,
+ *     `waxItem.id`, `boxItem.id`) para que `271W Papelito Para Torta` jamás se divida entre `60`, y preservado el `guid` oficial
+ *     de `modGuidCounts` al cruzar tokens parentéticos en Stage A (`Con Lechuga (In Store)` `c347ef71...`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -418,13 +421,32 @@ export async function syncDailyInventoryUsage(
             }
           }
 
+          const modGuidCandidatesByNorm = new Map<string, Array<{ guid: string; name: string; count: number }>>()
+          for (const [guid, count] of modGuidCounts.entries()) {
+            const modName = menuItemNameMap.get(guid)
+            if (!modName) continue
+            const normMod = normalizeModText(modName.replace(/\(\s*in\s+store\s*\)/gi, ''))
+            const arr = modGuidCandidatesByNorm.get(normMod) || []
+            arr.push({ guid, name: modName, count })
+            modGuidCandidatesByNorm.set(normMod, arr)
+          }
+
           const parenTacoEntries: Array<[string, { raw: string; count: number }]> = []
           for (const [tokNorm, info] of parenTokenCounts.entries()) {
             if (isTacoPlateSel && isSubTacoToken(tokNorm)) {
               if (!useModGuidsForTacoPlate) parenTacoEntries.push([tokNorm, info])
               continue
             }
-            resolvedMods.push({ name: info.raw, quantity: info.count * sQty })
+            const guidMatches = modGuidCandidatesByNorm.get(tokNorm)
+            if (guidMatches && guidMatches.length === 1) {
+              resolvedMods.push({
+                guid: guidMatches[0].guid,
+                name: guidMatches[0].name,
+                quantity: guidMatches[0].count,
+              })
+            } else {
+              resolvedMods.push({ name: info.raw, quantity: info.count * sQty })
+            }
             resolvedNormSet.add(tokNorm)
           }
 
@@ -608,7 +630,8 @@ export async function syncDailyInventoryUsage(
           rawUsage.unit,
           item.unit_type || 'pza',
           item.quantity_per_unit,
-          item.unit_measure
+          item.unit_measure,
+          item.id
         )
 
         const current = usageAccumulator.get(item.id) || 0
@@ -681,7 +704,8 @@ export async function syncDailyInventoryUsage(
             rawUsage.unit,
             modItem.unit_type || 'pza',
             modItem.quantity_per_unit,
-            modItem.unit_measure
+            modItem.unit_measure,
+            modItem.id
           )
 
           const current = usageAccumulator.get(modItem.id) || 0
@@ -702,7 +726,8 @@ export async function syncDailyInventoryUsage(
           rawWax.unit,
           waxItem.unit_type || 'pza',
           waxItem.quantity_per_unit,
-          waxItem.unit_measure
+          waxItem.unit_measure,
+          waxItem.id
         )
         if (waxUsage > 0) {
           usageAccumulator.set(WAX_EL1254_ITEM_ID, (usageAccumulator.get(WAX_EL1254_ITEM_ID) || 0) + waxUsage)
@@ -730,7 +755,8 @@ export async function syncDailyInventoryUsage(
         'pza',
         boxItem.unit_type || 'pza',
         boxItem.quantity_per_unit,
-        boxItem.unit_measure
+        boxItem.unit_measure,
+        boxItem.id
       )
       if (boxUsage > 0) {
         usageAccumulator.set(

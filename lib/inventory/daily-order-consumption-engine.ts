@@ -196,6 +196,11 @@
  *     exposición de `coreHandledItemIds` + `step18ProcessedKeys` para integración exacta sin drops ni doble conteo con Stage B.
  *   - [2026-12-04] Recalibración oficial de 5 carnes por nuevos cortes heredada automáticamente de `CALIBRATED_PROTEIN_SPECS`
  *     (`1.0–1.3 oz` en `1.5 fl oz`, `3.8–4.7 oz` en `6 fl oz`, `7.6–9.4 oz` en `Meat Only`; Side Order Carne fallback Asada `3.8 oz`).
+ *   - [2026-12-14] Paridad 1:1 de `271W Papelito Para Torta` con `public.recipes` y regla oficial de dirección:
+ *     `Taco Plate` consume `0 pzas` por defecto y suma `+1 pza` únicamente por cada sub-taco `Taco Vegetariano`;
+ *     `Burrito Vegetariano` regular (`9dabcfaf...`) consume `1 pza` (junto con `Super Burrito Vegetariano` `2 pzas`,
+ *     `Platos` / `Huevos` / `Tortas` / `Taco Vegetariano` `1 pza`, excluyendo `Pan Tostado` y marcadores de plato vacío);
+ *     el modificador `Con Lechuga (In Store)` (`c347ef71...`) suma `+0.5 pza`; y `271W` queda siempre anclado en `coreHandledItemIds`.
  */
 
 import {
@@ -916,19 +921,39 @@ export function calculateDailyOrderConsumption(
 
       // El papelito es un preparado por platillo, NO el papel wax de envolver.
       // La tienda lo cuenta por piezas incluso cuando la caja de 60 está abierta.
-      const isTacoPlateDish = /\b(?:taco\s*plates?|plates?\s*of\s*tacos?|platos?\s*de\s*tacos?)\b/.test(normName)
+      const isTacoPlateDish =
+        sel.guid === 'e5bb7d3e-2a4c-4293-86a8-6b2ccae940ad' ||
+        /\b(?:taco\s*plates?|plates?\s*of\s*tacos?|platos?\s*de\s*tacos?)\b/.test(normName)
+      const isEmptyPlateOrToastDish =
+        /^(?:no\s+plato|en\s+plato|platos?\s+(?:extra|vacios?|negros?)|pan\s*tostado)\b/.test(normName)
       const isVegetarianModifier = mods.some(m => /vegetar|veggie|vegie/.test(m.norm))
-      const isVegetarianSuperBurrito = /super\s+burrito\s+(?:vegetar|veggie|vegie)/.test(normName) ||
+      const isVegetarianSuperBurrito =
+        sel.guid === 'dc914aa7-ed66-4d21-ae3f-8fac731c217a' ||
+        /super\s+burrito\s+(?:vegetar|veggie|vegie)/.test(normName) ||
         (isSuperBurrito && isVegetarianModifier)
+      const isVegetarianRegularBurrito =
+        !isVegetarianSuperBurrito &&
+        (sel.guid === '9dabcfaf-5cb7-413c-95c0-4a20d88155c7' ||
+          (/\bburrito\b/.test(normName) && (/vegetar|veggie|vegie/.test(normName) || isVegetarianModifier)))
       if (isVegetarianSuperBurrito) {
         papelitoCount += 2 * sQty
       } else if (
         !isTacoPlateDish &&
-        (/torta|plato|plate/.test(normName) ||
+        !isEmptyPlateOrToastDish &&
+        (/\b(?:tortas?|platos?|plates?)\b/.test(normName) ||
+          isVegetarianRegularBurrito ||
           (!/burrito/.test(normName) && (/vegetar|veggie|vegie/.test(normName) || isVegetarianModifier)) ||
           (!/burrito/.test(normName) && /huevos?|chilaquil|machaca|omelet/.test(normName)))
       ) {
         papelitoCount += sQty
+      }
+      // Modificador oficial Con Lechuga (In Store) (c347ef71-4e88-4d08-b762-eb04b2605597): +0.5 pza de 271W en public.recipes
+      const conLechugaModUnits = sumModUnits(m =>
+        m.guid === 'c347ef71-4e88-4d08-b762-eb04b2605597' ||
+        /^con\s+lechuga\s*\(\s*in\s+store\s*\)$/.test(m.norm)
+      )
+      if (conLechugaModUnits > 0) {
+        papelitoCount += 0.5 * conLechugaModUnits
       }
       // Toppings medidos para TODAS las tortas, incluidos los productos con
       // receta específica que continúan abajo. Evitar doble conteo de sus líneas DB.
@@ -1308,6 +1333,14 @@ export function calculateDailyOrderConsumption(
             uncoveredMap.set(key, prior)
           } else {
             tacoChoices.forEach(tm => {
+              if (
+                tm.guid === '5bcb26d6-53ee-4c9c-9f72-bf66faba53bd' ||
+                tm.guid === '7b591175-fa2c-455a-83cf-2627cd11fcad' ||
+                /taco\s+(?:vegetar|veggie|vegie)/.test(tm.norm)
+              ) {
+                papelitoCount += 1 * tm.qty * modifierFactor
+                return
+              }
               const prot = resolveProteinToken(tm.norm)
               if (!prot) return
               const spec = CALIBRATED_PROTEIN_SPECS[prot]
@@ -1868,6 +1901,9 @@ export function calculateDailyOrderConsumption(
   registerUsage(itemNachoChips, nachoChipBags, 'bolsas_4.5_oz')
   registerUsage(itemHuevos, huevoCount / 180, 'cajas_15_dz')
   registerUsage(itemQuesadillaBodega, quesadillaBodegaCount / 12, 'paquetes_12_ct')
+  if (itemPapelitoTorta) {
+    coreHandledItemIds.add(itemPapelitoTorta.id)
+  }
   registerUsage(itemPapelitoTorta, papelitoCount, 'piezas_preparadas')
   registerUsage(itemFlan, flanCount, 'piezas')
   registerUsage(itemCheesecake, cheesecakeCount, 'piezas')

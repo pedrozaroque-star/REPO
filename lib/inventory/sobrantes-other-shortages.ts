@@ -31,6 +31,9 @@
  *     vía `calculateDailyOrderConsumption` sobre `ctx.pmixByStoreDate` sin lecturas extra de DB, y exclusión
  *     fail-closed si falta cobertura real en un día abierto para evitar falsas alarmas `>= $150` por días
  *     tratados como `0` teórico), y lookback de traslados ampliado a `-35 días` alineado al ritmo salsabar.
+ *   - [2026-12-14] Homologación Stage A de `getFallbackTheoForStoreDate` con `usage-sync.ts` y `variance-avt/route.ts`:
+ *     resolución de sub-tacos de `Taco Plate` desde `modGuidCounts` (`useModGuidsForTacoPlate` + escala `3 * sQty`)
+ *     y preservación del `guid` oficial en tokens parentéticos (`Con Lechuga (In Store)` `c347ef71-4e88-4d08-b762-eb04b2605597`).
  */
 
 import { getSupabaseAdminClient } from '@/lib/supabase'
@@ -104,6 +107,26 @@ const OTHER_PROTEINS_META: Array<{
 ]
 
 const ALL_PROTEIN_ID_SET = new Set<string>(Object.values(ACTIVE_PROTEIN_IDS))
+const SUB_TACO_MOD_GUIDS_SOBR = new Set<string>([
+  '6141b8b8-8707-4632-a837-81cfccffc0e6',
+  'a29735c2-48a6-4f65-86c1-e2f27614f718',
+  '87bbf158-caf5-4d15-b747-d8af3185c802',
+  '2073726e-5ec6-417d-a6d2-ae367e663c04',
+  '24d8b7d3-a261-42a3-bdbb-d44345d51548',
+  'f6c84203-de05-485b-b1db-c80ff297d211',
+  '51886888-6e37-477b-8147-9741c7145d0b',
+  'f97a828f-18d0-48aa-ad0d-2b26d0ff59a1',
+  '7b591175-fa2c-455a-83cf-2627cd11fcad',
+  '805f478f-ccde-4f29-9382-cf2fbd52fb81',
+  'b269208e-224e-4d32-b6b6-b5348a4e60e6',
+  'cf155144-c32d-4e59-a8de-2df89174e5af',
+  '7a6f5b1f-0ae1-4f32-b12b-db59a4f7ae2b',
+  'd2cc407f-0e92-4fd3-8dcd-2b9f80e95ef9',
+  '8d294851-8467-4f2f-8516-3a257a8dc303',
+  '1bf17785-6d16-453f-b456-4ba6db53ad32',
+  '51e161dc-41cb-4c5c-a3a4-4b16f936bbad',
+  '5bcb26d6-53ee-4c9c-9f72-bf66faba53bd',
+])
 
 function round1(v: number): number {
   return Number.isFinite(v) ? Math.round(v * 10) / 10 : 0
@@ -564,9 +587,71 @@ export async function computeOtherMajorWeeklyShortages(params: {
                 parenTokenCounts.set(tokNorm, prev)
               }
             }
+            const isTacoPlateSel =
+              p.guid === 'e5bb7d3e-2a4c-4293-86a8-6b2ccae940ad' ||
+              /\b(?:taco\s*plates?|plates?\s*of\s*tacos?|platos?\s*de\s*tacos?)\b/i.test(
+                String(baseMenuName || p.name || '')
+              )
+            const isSubTacoToken = (txtNorm: string) =>
+              /taco\s+(?:asada|pastor|pollo|chicken|cabeza|lengua|chorizo|carnitas|buche|vegetar|veggie|vegie|tripa)/.test(
+                txtNorm
+              )
+            const modGuidTacoEntries: Array<{ guid: string; name: string; norm: string; count: number }> = []
+            const modGuidCandidatesByNorm = new Map<string, Array<{ guid: string; name: string; count: number }>>()
+            for (const [guid, count] of modGuidCounts.entries()) {
+              const modName = ctx.toastNameByGuid.get(guid)
+              if (!modName) continue
+              const stripped = modName.replace(/\(\s*in\s+store\s*\)/gi, '').trim()
+              const cleanMod = normModFallback(stripped)
+              const arr = modGuidCandidatesByNorm.get(cleanMod) || []
+              arr.push({ guid, name: modName, count })
+              modGuidCandidatesByNorm.set(cleanMod, arr)
+              if (isTacoPlateSel && (SUB_TACO_MOD_GUIDS_SOBR.has(guid) || isSubTacoToken(cleanMod))) {
+                modGuidTacoEntries.push({ guid, name: stripped, norm: cleanMod, count })
+              }
+            }
+            const modGuidTacoSum = modGuidTacoEntries.reduce((sum, e) => sum + e.count, 0)
+            const useModGuidsForTacoPlate = isTacoPlateSel && modGuidTacoEntries.length > 0 && modGuidTacoSum > 0
+            if (useModGuidsForTacoPlate) {
+              const scaleToExact3 =
+                Math.abs(modGuidTacoSum - 3 * sQty) < 1e-9 || Math.abs(modGuidTacoSum - 3) < 1e-9
+                  ? 1
+                  : (3 * sQty) / modGuidTacoSum
+              for (const entry of modGuidTacoEntries) {
+                resolvedMods.push({
+                  guid: entry.guid,
+                  name: entry.name,
+                  quantity: entry.count * scaleToExact3,
+                })
+                resolvedNormSet.add(entry.norm)
+              }
+            }
+
+            const parenTacoEntries: Array<[string, { raw: string; count: number }]> = []
             for (const [tokNorm, { raw, count }] of parenTokenCounts.entries()) {
-              resolvedMods.push({ name: raw, quantity: count * sQty })
+              if (isTacoPlateSel && isSubTacoToken(tokNorm)) {
+                if (!useModGuidsForTacoPlate) parenTacoEntries.push([tokNorm, { raw, count }])
+                continue
+              }
+              const guidMatches = modGuidCandidatesByNorm.get(tokNorm)
+              if (guidMatches && guidMatches.length === 1) {
+                resolvedMods.push({
+                  guid: guidMatches[0].guid,
+                  name: guidMatches[0].name,
+                  quantity: guidMatches[0].count,
+                })
+              } else {
+                resolvedMods.push({ name: raw, quantity: count * sQty })
+              }
               resolvedNormSet.add(tokNorm)
+            }
+            if (isTacoPlateSel && !useModGuidsForTacoPlate && parenTacoEntries.length > 0) {
+              const parenTacoSum = parenTacoEntries.reduce((sum, [, info]) => sum + info.count, 0)
+              const scaleParen = parenTacoSum > 0 ? (3 * sQty) / parenTacoSum : sQty
+              for (const [tokNorm, { raw, count }] of parenTacoEntries) {
+                resolvedMods.push({ name: raw, quantity: count * scaleParen })
+                resolvedNormSet.add(tokNorm)
+              }
             }
             for (const [guid, count] of modGuidCounts.entries()) {
               const modName = ctx.toastNameByGuid.get(guid)

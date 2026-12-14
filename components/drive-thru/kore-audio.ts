@@ -129,8 +129,11 @@ export const KORE_NOISE_GATE_HOLD_CHUNKS = 16
 /** Factor de histéresis Schmitt-Trigger para mantener abierto el Noise Gate una vez iniciada la frase del cliente. */
 export const KORE_NOISE_GATE_SUSTAIN_RATIO = 0.40
 
-/** Tope máximo del umbral de sostenimiento (permite continuar frases suaves a RMS 0.012+ aunque haya subido el piso). */
+/** Tope máximo del umbral de sostenimiento en cuarto silencioso (permite continuar frases suaves a RMS 0.012+). */
 export const KORE_NOISE_GATE_MAX_SUSTAIN_RMS = 0.0115
+
+/** Tope máximo del umbral de sostenimiento adaptativo en poste HME real (`noiseSuppression: false`) con motor ralentí aprendido. */
+export const KORE_NOISE_GATE_MAX_ADAPTIVE_SUSTAIN_RMS = 0.028
 
 /** Bloques cerrados consecutivos (~512 ms = 16 × 32 ms) tras los cuales `ambientFloorRms` se ajusta suavemente al fondo estacionario. */
 export const KORE_NOISE_GATE_CLOSED_DECAY_ONSET_CHUNKS = 16
@@ -400,6 +403,8 @@ class KorePcm16Capture extends AudioWorkletProcessor {
           if (this.channelMode !== data.channelMode) {
             this.channelMode = data.channelMode;
             this.acc = 0;
+            this.leftAcc = 0;
+            this.rightAcc = 0;
             this.accCount = 0;
             this.dcPrevIn = 0;
             this.dcPrevOut = 0;
@@ -659,6 +664,7 @@ export class KorePlaybackQueue {
     private lastScheduledEndSec = -1
     private lastNaturalEndSec = -1
     private recentUnderruns = 0
+    private turnSealed = false
 
     constructor(
         ctx: AudioContext,
@@ -778,13 +784,20 @@ export class KorePlaybackQueue {
     /** Resetea el contador de underruns al concluir limpiamente un turno (`sc.turnComplete`) sin borrar la cola de eco activa. */
     resetUnderruns(): void {
         this.recentUnderruns = 0
+        this.turnSealed = true
         if (this.sources.size === 0) {
             this.lastNaturalEndSec = -1
+            this.burstStartedAtSec = -1
+            this.turnSealed = false
         }
     }
 
     enqueue(samples: Float32Array, sampleRate: number, opts?: { localCompleteClip?: boolean }): void {
         if (samples.length === 0 || this.ctx.state === 'closed') return
+        if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+            void this.ctx.resume().catch(() => undefined)
+        }
+        this.turnSealed = false
         const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : KORE_OUTPUT_SAMPLE_RATE
         const frames = buildLanePlaybackFrames(samples, this.outputChannel)
         const buffer = this.ctx.createBuffer(frames.channels, samples.length, safeRate)
@@ -856,7 +869,14 @@ export class KorePlaybackQueue {
         src.onended = () => {
             try { src.disconnect() } catch { /* noop */ }
             if (this.sources.delete(src) && this.sources.size === 0) {
-                this.lastNaturalEndSec = this.ctx.currentTime
+                if (this.turnSealed) {
+                    // Turno concluido por sc.turnComplete: el siguiente bloque será turno nuevo (no underrun ni salto de Régimen 1)
+                    this.lastNaturalEndSec = -1
+                    this.burstStartedAtSec = -1
+                    this.turnSealed = false
+                } else {
+                    this.lastNaturalEndSec = this.ctx.currentTime
+                }
                 this.onActiveChange(false)
             }
         }
@@ -877,6 +897,7 @@ export class KorePlaybackQueue {
         this.lastScheduledEndSec = -1
         this.lastNaturalEndSec = -1
         this.recentUnderruns = 0
+        this.turnSealed = false
         if (hadSources) this.onActiveChange(false)
     }
 
@@ -937,6 +958,8 @@ export class KoreNoiseGate {
     private recentOpenAvgRms = 0
     private postSpeechSilenceChunks = 0
     private idleKeepaliveCounter = 0
+    private primarySpeakerPeakRms = 0
+    private primarySpeakerSamples = 0
     private silenceCache = new Map<number, ArrayBuffer>()
 
     constructor(opts?: {
@@ -988,6 +1011,47 @@ export class KoreNoiseGate {
         return this.ambientFloorRms
     }
 
+    /** Nivel RMS suavizado de la voz cercana del hablante principal (conductor en ventana). */
+    get primarySpeakerRmsValue(): number {
+        return this.primarySpeakerPeakRms
+    }
+
+    /** Número de turnos confirmados usados para calibrar al hablante principal en el auto actual. */
+    get primarySpeakerSampleCount(): number {
+        return this.primarySpeakerSamples
+    }
+
+    /**
+     * Registra un turno real confirmado del hablante principal (quien inició la orden en la ventana)
+     * para estimar su proximidad acústica y evitar que voces lejanas de copiloto/asiento trasero/niños
+     * interrumpan (barge-in) a Kore mientras responde.
+     */
+    recordPrimarySpeakerSpeech(rms: number): number {
+        const safe = Number.isFinite(rms) && rms > 0 ? Math.min(0.18, rms) : 0
+        if (safe < 0.025) return this.primarySpeakerPeakRms
+        if (this.primarySpeakerSamples === 0 || this.primarySpeakerPeakRms === 0) {
+            this.primarySpeakerPeakRms = safe
+        } else {
+            // Decaimiento 0.18 permite adaptarse en 1-2 turnos si el conductor se inclinó y luego se recargó
+            const alpha = safe >= this.primarySpeakerPeakRms ? 0.30 : 0.18
+            this.primarySpeakerPeakRms = this.primarySpeakerPeakRms * (1 - alpha) + safe * alpha
+        }
+        this.primarySpeakerSamples = Math.min(200, this.primarySpeakerSamples + 1)
+        return this.primarySpeakerPeakRms
+    }
+
+    /**
+     * Calcula el piso RMS anti-acompañante para barge-in mientras Kore habla:
+     * - Inactivo (`0`) si el hablante principal aún no se calibra (`< 2` turnos) o habla muy suave (`< 0.045`).
+     * - Activo en `clamp(primarySpeakerPeakRms * 0.48, 0.026, noAec ? 0.050 : 0.048)` para bloquear voces
+     *   lejanas de acompañante (hombre/mujer/niño en cabina) sin bloquear jamás al conductor recargado a `0.055+`.
+     */
+    getCompanionBargeInFloorRms(opts?: { noAec?: boolean }): number {
+        if (this.primarySpeakerSamples < 2 || this.primarySpeakerPeakRms < 0.045) return 0
+        const maxFloor = opts?.noAec ? 0.050 : 0.048
+        return Math.min(maxFloor, Math.max(0.026, this.primarySpeakerPeakRms * 0.48))
+    }
+
     /** Umbral dinámico efectivo de APERTURA considerando el piso adaptativo de TV/fondo (`ambientFloorRms`). */
     get effectiveThresholdRms(): number {
         if (!this.enabled || this.threshold <= 0) return this.threshold
@@ -995,17 +1059,27 @@ export class KoreNoiseGate {
         return Math.min(KORE_NOISE_GATE_MAX_EFFECTIVE_RMS, Math.max(this.threshold, dynamic))
     }
 
-    /** Umbral de SOSTENIMIENTO (histéresis Schmitt-Trigger) una vez que el cliente ya abrió el gate. */
+    /**
+     * Umbral de SOSTENIMIENTO (histéresis Schmitt-Trigger) una vez que el cliente ya abrió el gate.
+     * Cuando `ambientFloorRms > 0` (motor ralentí / tráfico en poste HME sin DSP), escala sobre
+     * `ambientFloorRms * 1.18` (tope `0.028` y `<= openThr * 0.82`) para cerrar limpiamente en `512 ms`
+     * en lugar de quedar pegado `3.68 s` hasta `forcedTvCut`.
+     */
     get sustainThresholdRms(): number {
         if (!this.enabled || this.threshold <= 0) return this.threshold
         const openThr = this.effectiveThresholdRms
-        return Math.max(
-            this.threshold,
-            Math.min(
-                KORE_NOISE_GATE_MAX_SUSTAIN_RMS,
-                Math.max(openThr * KORE_NOISE_GATE_SUSTAIN_RATIO, this.ambientFloorRms * 1.25)
-            )
+        const quietSustain = Math.min(
+            KORE_NOISE_GATE_MAX_SUSTAIN_RMS,
+            openThr * KORE_NOISE_GATE_SUSTAIN_RATIO
         )
+        const ambientSustain =
+            this.ambientFloorRms > 0
+                ? Math.min(
+                      Math.min(KORE_NOISE_GATE_MAX_ADAPTIVE_SUSTAIN_RMS, openThr * 0.82),
+                      this.ambientFloorRms * 1.18
+                  )
+                : 0
+        return Math.max(this.threshold, quietSustain, ambientSustain)
     }
 
     setEnabled(enabled: boolean): void {
@@ -1023,6 +1097,8 @@ export class KoreNoiseGate {
             this.closedStreakChunks = 0
             this.continuousOpenWithoutNearPeakChunks = 0
             this.recentOpenAvgRms = 0
+            this.primarySpeakerPeakRms = 0
+            this.primarySpeakerSamples = 0
         }
     }
 
@@ -1032,7 +1108,7 @@ export class KoreNoiseGate {
         }
     }
 
-    /** Cierra únicamente la ventana transitoria de voz preservando `ambientFloorRms` aprendido en la sala. */
+    /** Cierra únicamente la ventana transitoria de voz preservando `ambientFloorRms` y el perfil del hablante principal del auto actual. */
     closeTransientGate(): void {
         this.open = false
         this.holdRemaining = 0
@@ -1094,6 +1170,8 @@ export class KoreNoiseGate {
         this.recentOpenAvgRms = 0
         this.postSpeechSilenceChunks = 0
         this.idleKeepaliveCounter = 0
+        this.primarySpeakerPeakRms = 0
+        this.primarySpeakerSamples = 0
     }
 
     private getSilence(byteLength: number): ArrayBuffer {
@@ -1498,6 +1576,11 @@ export class KoreCashierChannelMonitor {
         return this.pendingMixQueue.length
     }
 
+    /** `true` cuando este monitor corre su propio worklet sobre `stereoStream` (evita doble conteo VAD desde `handleMicChunk`). */
+    get managesOwnStereoStream(): boolean {
+        return this.opts.mode === 'stereo_right' && Boolean(this.opts.ctx && this.opts.stereoStream)
+    }
+
     /** Inicia la captura secundaria si `mode === 'device'` o si se pasa un `stereoStream` explícito. */
     async start(): Promise<void> {
         this.stopped = false
@@ -1774,6 +1857,8 @@ export class KoreHeadsetSignalMonitor {
     private port: KoreSerialPortLike | null = null
     private pollTimer: ReturnType<typeof setInterval> | null = null
     private pollInFlight = false
+    private stopped = false
+    private consecutivePollErrors = 0
     private serialTalkActive = false
     private keyTalkActive = false
     private combinedTalkActive = false
@@ -1814,6 +1899,7 @@ export class KoreHeadsetSignalMonitor {
 
     /** Adjunta escuchas de teclado/HID (`F9` por defecto) sobre `window` o el `EventTarget` indicado. */
     attachKeyboard(target?: EventTarget | null): void {
+        this.stopped = false
         this.detachKeyboard()
         const tgt = target ?? (typeof window !== 'undefined' ? window : null)
         if (!tgt || typeof tgt.addEventListener !== 'function') return
@@ -1867,6 +1953,7 @@ export class KoreHeadsetSignalMonitor {
 
     /** Abre un puerto Web Serial (o usa `portOverride` en pruebas) e inicia el sondeo de `CTS` y `DSR`. */
     async connectSerialPort(portOverride?: KoreSerialPortLike): Promise<void> {
+        this.stopped = false
         await this.disconnectSerialPort()
         let selectedPort = portOverride ?? null
         if (!selectedPort) {
@@ -1876,13 +1963,23 @@ export class KoreHeadsetSignalMonitor {
             const nav = navigator as unknown as { serial: { requestPort: () => Promise<KoreSerialPortLike> } }
             selectedPort = await nav.serial.requestPort()
         }
+        if (this.stopped) return
         await selectedPort.open({ baudRate: 9600 })
+        if (this.stopped) {
+            try { await selectedPort.close() } catch { /* noop */ }
+            return
+        }
         if (typeof selectedPort.setSignals === 'function') {
             await selectedPort.setSignals({ dataTerminalReady: true, requestToSend: true }).catch(() => {
                 /* algunos adaptadores virtuales omiten setSignals */
             })
         }
+        if (this.stopped) {
+            try { await selectedPort.close() } catch { /* noop */ }
+            return
+        }
         this.port = selectedPort
+        this.consecutivePollErrors = 0
         this.vehiclePresent = null
         this.vehicleCandidate = null
         this.vehicleCandidateSinceMs = 0
@@ -1890,21 +1987,43 @@ export class KoreHeadsetSignalMonitor {
 
         const intervalMs = Math.max(8, this.opts.pollIntervalMs ?? KORE_SERIAL_POLL_MS)
         await this.pollSerialOnce(Date.now())
+        if (this.stopped || !this.port) return
         this.pollTimer = setInterval(() => {
             void this.pollSerialOnce(Date.now())
         }, intervalMs)
     }
 
+    /** Intenta reconectar silenciosamente un puerto Web Serial ya autorizado (`navigator.serial.getPorts()`) sin gesto del usuario. */
+    async tryAutoReconnectSerialPort(): Promise<boolean> {
+        if (this.port) return true
+        if (typeof navigator === 'undefined') return false
+        const nav = navigator as unknown as { serial?: { getPorts?: () => Promise<KoreSerialPortLike[]> } }
+        if (!nav.serial || typeof nav.serial.getPorts !== 'function') return false
+        try {
+            const ports = await nav.serial.getPorts()
+            if (!Array.isArray(ports) || ports.length === 0) return false
+            await this.connectSerialPort(ports[0])
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /** Ejecuta una lectura puntual de `getSignals()` (expuesta también para simulación determinista con reloj). */
     async pollSerialOnce(nowMs = Date.now()): Promise<void> {
-        if (!this.port || this.pollInFlight) return
+        if (this.stopped || !this.port || this.pollInFlight) return
         this.pollInFlight = true
         try {
             const sig = await this.port.getSignals()
+            if (this.stopped || !this.port) return
+            this.consecutivePollErrors = 0
             this.applySerialSignals(sig, nowMs)
         } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e)
-            await this.disconnectSerialPort(msg)
+            this.consecutivePollErrors += 1
+            if (this.consecutivePollErrors >= 3) {
+                const msg = e instanceof Error ? e.message : String(e)
+                await this.disconnectSerialPort(msg)
+            }
         } finally {
             this.pollInFlight = false
         }
@@ -1974,6 +2093,7 @@ export class KoreHeadsetSignalMonitor {
 
     /** Limpieza total síncrona/asíncrona al desmontar el simulador. */
     stop(): void {
+        this.stopped = true
         this.detachKeyboard()
         void this.disconnectSerialPort()
     }

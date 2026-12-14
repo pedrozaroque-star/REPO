@@ -1,30 +1,43 @@
 /**
  * @module api/cron/learn-kore-drive-thru
- * @description Cron diario de Aprendizaje Continuo para "Kore Drive-Thru" (`25 13 * * *` UTC = 5:25 AM PST / 6:25 AM PDT).
- * Analiza todas las simulaciones pendientes en `dt_kore_sim_sessions` (`analyzed_at IS NULL`) y las preguntas sin
- * respuesta recientes en `phone_calls` (`unanswered_question`), generando reglas operativas e ítems de revisión en
- * `dt_kore_learning_items` e invalidando la caché en memoria para las siguientes sesiones de voz.
+ * @description Cron de Aprendizaje Continuo para "Kore Drive-Thru" (`29 5,8,11 * * *` UTC = 9:29 PM, 12:29 AM y
+ * 3:29 AM PST — 3×/día en horario valle fuera de `12:00–21:00 PT` y con `>= 3 min` de separación de todos los
+ * demás crons). Ejecuta secuencialmente con presupuesto interno de tiempo (`46_000 ms` dentro de `maxDuration = 60`):
+ *   1) Análisis de simulaciones pendientes (`dt_kore_sim_sessions` con `analyzed_at IS NULL`) y llamadas telefónicas
+ *      (`phone_calls` con `kore_analyzed_at IS NULL`).
+ *   2) Destilación segura por lotes del corpus real de audios HME (`distillShadowCorpusInsights`: `<= 120` carros
+ *      por corrida, umbral `>= 3` carros recurrentes, 1 llamada Gemini 4 consolidada, todo nuevo hallazgo nace en
+ *      `needs_owner_input` `drive_thru_only` + digest de telemetría con 0 slots del prompt).
+ *   3) Pre-calentamiento acotado de Fast Clips (`prewarmAllKoreFastClips`, concurrencia `<= 2`).
  *
  * @businessRules
  * - **Fail-closed auth**: exige `Authorization: Bearer <CRON_SECRET>` válido (comparación en tiempo constante) O una
  *   sesión administrativa autenticada con permiso global (`admin` / `supervisor` vía `authorizePhoneModuleRequest`).
  *   Si ninguna credencial es válida, rechaza con `401`/`403` incluso en entornos sin `CRON_SECRET`.
+ * - **Protección de servidores (`server-db-protection.md`)**: ejecución 100% secuencial (sin `Promise.all` paralelo
+ *   entre análisis DB/LLM y TTS), concurrencia máxima `<= 2` en prewarm, presupuesto de tiempo `46_000 ms`.
  * - **Idempotencia**: seguro de ejecutar múltiples veces al día; nunca borra sesiones reales ni duplica hallazgos.
  *
  * @dataFlow
- * - Vercel Cron (`25 13 * * *`) o Admin -> `GET / POST /api/cron/learn-kore-drive-thru`
- *   -> `analyzeUnprocessedKoreSessions({ includePhoneCalls: true, triggerSource: 'cron_daily' })` -> JSON resumen.
+ * - Vercel Cron (`29 5,8,11 * * *`) o Admin -> `GET / POST /api/cron/learn-kore-drive-thru`
+ *   -> `analyzeUnprocessedKoreSessions` -> `distillShadowCorpusInsights` -> `prewarmAllKoreFastClips` -> JSON resumen.
  *
  * @notes
  * - Configurado en `vercel.json` preservando intactos todos los crons críticos (`/api/cron/sync-sales`, `/api/cron/sync-labor`, etc.).
- * - Blindaje Single-Key Paid Tier 1 (2026-11-20): cuando `pool.length <= 1`, ejecuta análisis LLM y pre-grabación TTS de forma secuencial (`concurrency: 1`) para evitar ráfagas concurrentes sobre la llave activa.
+ * - Upgrade 2026-12-13: integra `distillShadowCorpusInsights` (Nivel 2), baja concurrencia de `4` a `<= 2`,
+ *   elimina `Promise.all` simultáneo y añade `deadlineMs = startedAt + 46_000`.
  */
 
 import { timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { getCronSecret } from '@/lib/auth-server'
 import { authorizePhoneModuleRequest } from '@/lib/phone-agent-access'
-import { analyzeUnprocessedKoreSessions, getKoreLearningDashboard } from '@/lib/drive-thru-kore-learning'
+import {
+  analyzeUnprocessedKoreSessions,
+  distillShadowCorpusInsights,
+  getKoreLearningDashboard,
+  type ShadowCorpusDistillationSummary
+} from '@/lib/drive-thru-kore-learning'
 import { prewarmAllKoreFastClips } from '@/lib/drive-thru-kore-fast-clips'
 import { getGeminiKeyPoolWithRemote } from '@/lib/order-ready-tts'
 
@@ -32,6 +45,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, max-age=0' }
+const CRON_TIME_BUDGET_MS = 46_000
 
 function hasValidCronBearer(request: NextRequest): boolean {
   const secret = getCronSecret()
@@ -45,6 +59,8 @@ function hasValidCronBearer(request: NextRequest): boolean {
 }
 
 async function handleRun(request: NextRequest) {
+  const startedAtMs = Date.now()
+  const deadlineMs = startedAtMs + CRON_TIME_BUDGET_MS
   try {
     if (!hasValidCronBearer(request)) {
       const auth = await authorizePhoneModuleRequest(request, { permission: 'manage_global' })
@@ -58,43 +74,51 @@ async function handleRun(request: NextRequest) {
     const keyPool = await getGeminiKeyPoolWithRemote()
     const isSingleKey = keyPool.length <= 1
 
-    let summary: Awaited<ReturnType<typeof analyzeUnprocessedKoreSessions>>
-    let fastClipsPrewarm: Awaited<ReturnType<typeof prewarmAllKoreFastClips>> | { error: string }
+    // Fase 1: Simulaciones Kore + llamadas telefónicas pendientes
+    const summary = await analyzeUnprocessedKoreSessions({
+      storeId,
+      limit: 30,
+      includePhoneCalls: true,
+      triggerSource: 'cron_daily'
+    })
 
-    if (isSingleKey) {
-      summary = await analyzeUnprocessedKoreSessions({
-        storeId,
-        limit: 40,
-        includePhoneCalls: true,
-        triggerSource: 'cron_daily'
-      })
-      fastClipsPrewarm = await prewarmAllKoreFastClips({
-        storeIds: storeId ? [storeId] : undefined,
-        concurrency: 1,
-        maxClipsToSynthesize: 30
+    // Fase 2: Destilación segura por lotes del corpus real HME (exige >= 25s restantes para garantizar ventana completa >= 18s a Gemini 4)
+    let shadowDistillation: ShadowCorpusDistillationSummary | { skipped: string } | { error: string }
+    if (deadlineMs - Date.now() >= 25_000) {
+      shadowDistillation = await distillShadowCorpusInsights({
+        storeId: storeId ?? 6,
+        maxSessions: 120,
+        minRecurrence: 3,
+        deadlineMs: Math.min(deadlineMs - 6_000, Date.now() + 26_000)
       }).catch((e: any) => ({ error: String(e?.message || e).slice(0, 180) }))
     } else {
-      ;[summary, fastClipsPrewarm] = await Promise.all([
-        analyzeUnprocessedKoreSessions({
-          storeId,
-          limit: 40,
-          includePhoneCalls: true,
-          triggerSource: 'cron_daily'
-        }),
-        prewarmAllKoreFastClips({
-          storeIds: storeId ? [storeId] : undefined,
-          concurrency: 4,
-          maxClipsToSynthesize: 30
-        }).catch((e: any) => ({ error: String(e?.message || e).slice(0, 180) }))
-      ])
+      shadowDistillation = { skipped: 'time_budget_low' }
     }
+
+    // Fase 3: Pre-calentamiento acotado de Fast Clips (secuencial o concurrencia <= 2, nunca 4)
+    let fastClipsPrewarm:
+      | Awaited<ReturnType<typeof prewarmAllKoreFastClips>>
+      | { skipped: string }
+      | { error: string }
+    if (deadlineMs - Date.now() >= 10_000) {
+      fastClipsPrewarm = await prewarmAllKoreFastClips({
+        storeIds: storeId ? [storeId] : undefined,
+        concurrency: isSingleKey ? 1 : 2,
+        maxClipsToSynthesize: 15
+      }).catch((e: any) => ({ error: String(e?.message || e).slice(0, 180) }))
+    } else {
+      fastClipsPrewarm = { skipped: 'time_budget_low' }
+    }
+
     const dashboard = await getKoreLearningDashboard(storeId)
 
     return NextResponse.json(
       {
         ok: true,
         ranAt: new Date().toISOString(),
+        elapsedMs: Date.now() - startedAtMs,
         summary,
+        shadowDistillation,
         fastClipsPrewarm,
         stats: dashboard.stats
       },

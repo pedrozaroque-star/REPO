@@ -161,7 +161,7 @@
         },
         {
             "path": "/api/cron/learn-kore-drive-thru",
-            "schedule": "25 13 * * *"
+            "schedule": "29 5,8,11 * * *"
         },
         {
             "path": "/api/cron/learn-phone-agent",

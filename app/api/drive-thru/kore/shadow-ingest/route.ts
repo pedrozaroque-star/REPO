@@ -3,10 +3,11 @@
  * @description Receptor seguro de grabaciones pasivas ("Modo Escucha Real HME") desde las Mini PCs
  *   de Drive-Thru (`MeLE Quieter 4C`). Recibe clips WAV mono de 16 kHz por carril (`L = J7 Carril 1`,
  *   `R = J16 Carril 2`), archiva el audio de entrenamiento en el bucket privado `order-ready-tts`
- *   (`dt-training/...`), transcribe y diariza Cliente vs Cajera con Gemini Flash y registra la
- *   conversación real estructurada (`observedItems`, `customerSlang`, `cashierPhrases`) en
- *   `dt_kore_sim_sessions` con `analyzed_at` sellado para revisión/curación limpia (sin inyectar
- *   reglas `auto_applied` sin curar al prompt en vivo de Kore).
+ *   (`dt-training/...`), transcribe y diariza Conductor vs Acompañante vs Cajera con Gemini 4
+ *   (`gemini-4-hydrogen` -> `gemini-4-neon`), cotiza contra el catálogo real de Toast POS con 2.ª pasada
+ *   graciosa y registra la conversación estructurada (`observedItems`, `customerSlang`, `cashierPhrases`,
+ *   `companionChatter`, `unavailableRequests`, `splitOrders`, `multiCarMerged`) en `dt_kore_sim_sessions`
+ *   con `analyzed_at` sellado para destilación segura por lotes (`distillShadowCorpusInsights`).
  * @businessRules
  * - Autenticación exclusiva por token criptográfico de agente Windows (`authenticateWindowsAgent` —
  *   `X-TEG-Agent-Token`), cero llaves Gemini/Supabase almacenadas en las Mini PCs de tienda.
@@ -14,22 +15,26 @@
  *   automáticamente ruido de motor, viento o estática sin contaminar `dt_kore_sim_sessions`.
  * - Los audios de entrenamiento se guardan únicamente en bucket privado (`public = false`) bajo
  *   `dt-training/{storeCode}/{YYYY-MM-DD}/{clipName}`.
- * - Idempotente por `clipName`: reintentos del uploader nunca duplican filas en `dt_kore_sim_sessions`.
+ * - Idempotente por `clipName` acotado a las últimas 48 horas (`created_at >= cutoff48h`, aprovechando
+ *   `idx_dt_kore_sim_sessions_store_created` sin escaneos históricos crecientes sobre JSONB).
  * - Blindaje anti-contaminación (`shadowMode: true`): las grabaciones pasivas reales NO representan un
  *   fallo de Kore ni una intervención de rescate de cajera (`cashierIntervention.active = false`), y
- *   se insertan con `analyzed_at` sellado para impedir que el analizador automático genere reglas
- *   `auto_applied` alucinadas desde ruido ambiental del carril. El aprendizaje desde estos audios se
- *   extrae mediante auditoría curada y aprobación explícita del dueño.
+ *   se insertan con `analyzed_at` sellado para impedir reglas `auto_applied` ruidosas; el aprendizaje
+ *   continuo se destila por recurrencia (`>= 3` carros) vía `distillShadowCorpusInsights` en el cron.
+ * - Compatibilidad UI: los turnos de acompañante se guardan con `role: 'customer'` y `speaker: 'companion'`
+ *   (nunca un rol desconocido que la UI pudiera pintar como Kore), preservando 100% del diálogo en carro.
  * @dataFlow
  *   Mini PC `dt-shadow-uploader` (audio/wav + X-TEG-Agent-Token) → `POST /api/drive-thru/kore/shadow-ingest`
- *   → Supabase Storage (`order-ready-tts/dt-training/...`) + Gemini Flash → `dt_kore_sim_sessions`
- *   (dataset estructurado listo para curación y entrenamiento).
+ *   → Gemini 4 (`gemini-4-hydrogen` -> `gemini-4-neon`) + Supabase Storage (`order-ready-tts/dt-training/...`)
+ *   + Toast POS pricing (`applyKoreTool`) → `dt_kore_sim_sessions` → cron `distillShadowCorpusInsights`.
  * @notes
- * - `AbortSignal.timeout(28_000)` en llamadas a Gemini, `maxDuration = 60`, `dynamic = 'force-dynamic'`.
+ * - Presupuesto global de tiempo `48_000 ms` en `transcribeShadowWav` (tope `22_000 ms`/intento) dentro de
+ *   `maxDuration = 60`, `dynamic = 'force-dynamic'`, con corte temprano ante `HTTP 400` de audio inválido.
  * - Tope estricto de payload de audio `<= 4.2 MB` para permanecer seguro bajo el límite `4.5 MB` de Vercel.
- * - Fix 2026-12-11: desactivado el auto-disparo ciego `after(analyzeUnprocessedKoreSessions)` y
- *   cambiado `cashierIntervention.active` a `false` tras detectar reglas ruidosas generadas de audio
- *   ambiental crudo en vivo.
+ * - Upgrade 2026-12-13: calibración POS (Champurrado/Café 16 oz directo, Super Nachos `Queso on the chips`,
+ *   `Partido en Dos` vs `Half <Meat>`, `remove_modifiers -> No X`, lechuga de cortesía `$0.00` bajo pedido
+ *   `Con Lechuga` / `Lechuga aparte` / `"sin lechuga"` en 1 paso y cero jerga interna `"papelito"`, 2.ª pasada graciosa en `invalid_modifiers`,
+ *   cotización de drivers híbridos con ítems propios, detección `multiCarMerged` y captura de acompañantes).
  */
 
 import { NextResponse } from 'next/server'
@@ -43,6 +48,12 @@ import {
   createKoreOrderState,
   type KoreOrderState,
 } from '@/lib/drive-thru-kore-order'
+import {
+  detectMultiCarMerged,
+  extractInvalidModifierNames,
+  normalizeShadowStructuredItem,
+  type ShadowStructuredItemInput,
+} from '@/lib/drive-thru-kore-learning'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -53,14 +64,6 @@ const TRANSCRIBE_MODELS = [
   'gemini-4-neon',
 ] as const
 
-interface ShadowStructuredItem {
-  item_name?: string
-  quantity?: number
-  modifiers?: string[]
-  remove_modifiers?: string[]
-  notes?: string
-}
-
 interface ShadowTranscriptResult {
   is_meaningful_conversation?: boolean
   lang?: 'es' | 'en'
@@ -68,9 +71,14 @@ interface ShadowTranscriptResult {
   outcome?: 'confirmed' | 'cancelled' | 'abandoned'
   summary?: string
   observed_items?: string[]
-  structured_items?: ShadowStructuredItem[]
+  structured_items?: ShadowStructuredItemInput[]
+  unavailable_requests?: string[]
   customer_slang?: string[]
   cashier_phrases?: string[]
+  has_companion_chatter?: boolean
+  companion_chatter?: string[]
+  split_orders?: boolean
+  multi_car_merged?: boolean
   transcript?: Array<{ role?: string; text?: string }>
 }
 
@@ -152,19 +160,27 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
   }
   const b64 = wavBytes.toString('base64')
   const prompt = [
-    `Eres un auditor experto de audio de Drive-Thru de Tacos Gavilan (taquería mexicana en California, sucursal ${storeCode}, Carril ${lane}).`,
+    `Eres un auditor experto de audio de Drive-Thru de Tacos Gavilan (taquería mexicana en California, precios USD, sucursal ${storeCode}, Carril ${lane}).`,
     'Escucha con máxima atención este audio REAL grabado del intercomunicador HME del Drive-Thru.',
-    'Tu tarea es transcribir fielmente lo que dicen el CLIENTE y la CAJERA, en su idioma original exacto (español o inglés, sin traducir ni inventar palabras).',
+    'Tu tarea es transcribir fielmente lo que dicen el CONDUCTOR/CLIENTE, sus ACOMPAÑANTES dentro del carro y la CAJERA, en su idioma original exacto (español o inglés, sin traducir ni inventar palabras).',
     'Reglas estrictas:',
     '1. Si el audio contiene solo ruido de motor, viento, estática, música de carro o fragmentos incomprensibles sin una interacción real de Drive-Thru, marca is_meaningful_conversation = false y transcript = [].',
-    '2. Diariza cada turno como "customer" (cliente en el carro) o "cashier" (cajera/empleado en el headset HME).',
+    '2. Diariza cada turno como "customer" (conductor/cliente hablando al poste), "companion" (acompañante/pareja/niño hablando dentro del carro al conductor — JAMÁS omitas estas frases; también cópialas brevemente en companion_chatter y marca has_companion_chatter = true), o "cashier" (cajera/empleado en el headset HME).',
     '3. Captura en observed_items los platillos/bebidas/modificadores que pidió el cliente (ej. "3 Tacos Asada", "1 Burrito Regular Pastor sin arroz", "1 Horchata Grande").',
-    '4. Captura en structured_items cada producto REALMENTE ordenado listo para cotizar en Toast POS: [{"item_name":"string","quantity":number,"modifiers":["string"],"remove_modifiers":["string"],"notes":"string"}]. Reglas de normalización Tacos Gavilan: (a) Burrito/Quesadilla/Mulita sin decir "Super" => "Regular" (ej. "Burrito Regular Asada", "Quesadilla Regular Pastor", "Mulita Regular Pollo"); si dice "Super" o pide aguacate/guacamole y crema => "Super" (ej. "Super Burrito Asada", "Super Quesadilla Pollo"); (b) Bebidas/aguas "chica"/"chiquita"/"regular"/sin tamaño => "Medium" (ej. "Horchata Medium", "Pina Medium", "Jamaica Large", "Coke Large"); (c) "burro" => Burrito, "molita" => Mulita, "chaporrado"/"churro de tomar" => "Champurrado", "torta" => "Torta Asada" / "Torta Pollo" / "Torta Cubana" / "Torta Milanesa"; (d) Burrito mitad y mitad (ej. buche y asada) => item_name "Burrito Regular Asada" + modifiers ["Half Buche"]; (e) Solo incluye productos finales confirmados (si el cliente cambió un platillo por otro, deja solo el final).',
-    '5. Captura en customer_slang modismos reales, formas coloquiales de pedir, pronunciaciones o combinaciones reales del cliente (ej. "de los doraditos", "con verdura aparte", "mitad y mitad").',
-    '6. Captura en cashier_phrases cómo agilizó o respondió la cajera (ej. preguntas cortas, cierres rápidos, respuestas sobre menú).',
-    '7. Marca session_kind = "driver_pickup" solo si es un repartidor de DoorDash/Uber Eats/Grubhub recogiendo pedido; si es cliente normal, usa "customer_order".',
+    '4. Captura en structured_items cada producto REALMENTE ordenado listo para cotizar en Toast POS: [{"item_name":"string","quantity":number,"modifiers":["string"],"notes":"string"}]. Reglas de normalización Tacos Gavilan:',
+    '   (a) Burrito/Quesadilla/Mulita sin decir "Super" => "Regular" (ej. "Burrito Regular Asada", "Quesadilla Regular Pastor", "Mulita Regular Pollo"); si dice "Super" o pide guacamole y crema => "Super". PROHIBIDO poner paréntesis descriptivos en item_name (ej. NO "Burrito Pollo (sin frijoles)"); pon exclusiones en modifiers.',
+    '   (b) Aguas frescas y sodas de fuente "chica"/"regular"/sin tamaño => "Medium" (ej. "Horchata Medium", "Pina Medium", "Jamaica Large", "Coke Large"). EXCEPCIÓN OBLIGATORIA: Champurrado y Café de Olla son vaso único de 16 oz directo => usa SIEMPRE "Champurrado" o "Cafe de Olla" (JAMÁS "Champurrado Medium"/"Small"/"Large"); usa "Champurrado To-Go Box (96oz)" o "Cafe de Olla To-Go Box (96oz)" SOLO si piden caja/box/olla/galón/96 oz.',
+    '   (c) Sinónimos y cortesías: "burro" => Burrito, "molita"/"molida" => Mulita, "chaporrado"/"san purrado"/"churro de tomar" => "Champurrado", "regáleme frijol"/"vasito de frijoles"/"frijol de la olla"/"frijoles de cortesía" => "Frijol de la Olla (Cortesía)" (NUNCA "Taco Frijol" ni "Beans"), "cebolla asada"/"grilled onions" => "Cebolla Asada (Cortesía)", "lechuga aparte"/"un poquito de lechuga aparte" (pedida suelta sin platillo) => "Lechuga aparte (Cortesía)" ($0.00, JAMÁS uses el SKU interno "Papelito").',
+    '   (d) Super Nachos: incluye SIEMPRE "Queso on the chips" en modifiers por defecto, SALVO que pidan "Queso on the side" o "No Cheese".',
+    '   (e) Mitad y mitad vs partido en dos: Burrito de 2 carnes (ej. buche y asada) => item_name "Burrito Regular Asada" + modifiers ["Half Buche"]. Si piden partirlo a la mitad ("partido por la mitad"/"partido en dos"/"cut in half") => modifiers ["Partido en Dos"] (JAMÁS "Half").',
+    '   (f) Exclusiones y modificadores: escribe exclusiones en modifiers como "No Rice", "No Beans", "No Lettuce", "No Tomato", "No Mayo", "No Guacamole", "No Cheese", "No Sour Cream" (incluyendo "No Lettuce" si piden preventivamente "sin lechuga"/"no lettuce" en Sopes/Tacos). Si el cliente pide explícitamente agregar lechuga en Sopes, Tacos, Burritos, Mulitas, Quesadillas o Taco Plate ("con lechuga", "extra lettuce", "lechuga aparte", "lettuce on the side"), escribe "Con Lechuga" (arriba/adentro) o "Lechuga aparte" (aparte) en modifiers (cortesía $0.00; JAMÁS uses "Papelito"). NUNCA metas ingredientes ya incluidos por defecto ("Beans", "Cheese", "Rice", "Meat") en modifiers. Usa "Double Meat" para "extra carne"/"extra asada". Pon instrucciones libres ("poquito queso", "rice and beans on the side", "solo carne y queso") en notes, NO en modifiers.',
+    '   (g) Verdura (cebolla y cilantro) y salsas SIEMPRE van aparte ($0.00) por defecto; inclúyelas en modifiers ("Onions & Cilantro", "Con Cebolla", "Con Cilantro", "Salsa Verde", "Salsa Roja") solo si el cliente las pidió explícitamente.',
+    '   (h) Solo incluye productos finales confirmados (si cambió un platillo por otro, deja solo el final). Productos que NO vendemos (Tripa, Dr Pepper, Pepsi, Churros, Birria, Suadero, Fries, Tamales, Menudo, Pasteles) van SOLO en unavailable_requests, NUNCA en structured_items.',
+    '5. Captura en customer_slang modismos reales, Spanglish o formas coloquiales de pedir comida/modificadores (omite muletillas triviales como "es todo", "gracias", "me da").',
+    '6. Captura en cashier_phrases cómo agilizó o respondió la cajera.',
+    '7. Marca session_kind = "driver_pickup" solo si es repartidor DoorDash/Uber Eats/Grubhub recogiendo pedido (si además ordena comida para sí mismo, inclúyela en structured_items). Marca split_orders = true si pide 2+ órdenes separadas. Marca multi_car_merged = true si el clip grabó claramente 2 carros distintos seguidos.',
     'Devuelve EXCLUSIVAMENTE un JSON válido con esta forma exacta:',
-    '{"is_meaningful_conversation":boolean,"lang":"es"|"en","session_kind":"customer_order"|"driver_pickup","outcome":"confirmed"|"cancelled"|"abandoned","summary":"string breve en español","observed_items":["string"],"structured_items":[{"item_name":"string","quantity":1,"modifiers":["string"],"remove_modifiers":["string"],"notes":""}],"customer_slang":["string"],"cashier_phrases":["string"],"transcript":[{"role":"customer"|"cashier","text":"string"}]}',
+    '{"is_meaningful_conversation":boolean,"lang":"es"|"en","session_kind":"customer_order"|"driver_pickup","outcome":"confirmed"|"cancelled"|"abandoned","summary":"string breve en español","observed_items":["string"],"structured_items":[{"item_name":"string","quantity":1,"modifiers":["string"],"notes":""}],"unavailable_requests":["string"],"customer_slang":["string"],"cashier_phrases":["string"],"has_companion_chatter":boolean,"companion_chatter":["string"],"split_orders":boolean,"multi_car_merged":boolean,"transcript":[{"role":"customer"|"companion"|"cashier","text":"string"}]}',
   ].join('\n')
 
   // Priorizar llaves AQ. y luego clásicas (igual que generateGeminiLearningJson en lib/order-ready-tts.ts)
@@ -172,9 +188,19 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
   const classicKeys = keys.filter((k) => !k.startsWith('AQ.'))
   const orderedKeys = [...aqKeys, ...classicKeys].slice(0, 6)
 
+  const deadlineMs = Date.now() + 48_000
   let lastErr = 'UNKNOWN'
+  let abortAll = false
   for (const model of TRANSCRIBE_MODELS) {
+    if (abortAll || Date.now() >= deadlineMs - 5_000) break
     for (const key of orderedKeys) {
+      const remainingMs = deadlineMs - Date.now()
+      if (remainingMs < 5_000) {
+        lastErr = `TIME_BUDGET_EXCEEDED_${model}`
+        abortAll = true
+        break
+      }
+      const attemptTimeoutMs = Math.min(22_000, Math.max(5_000, remainingMs - 1_000))
       try {
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -201,13 +227,17 @@ async function transcribeShadowWav(wavBytes: Buffer, lane: 1 | 2, storeCode: str
                 thinkingConfig: { thinkingLevel: 'low' },
               },
             }),
-            signal: AbortSignal.timeout(40_000),
+            signal: AbortSignal.timeout(attemptTimeoutMs),
           }
         )
         if (!res.ok) {
           const errBody = await res.text().catch(() => '')
           lastErr = `HTTP_${res.status}_${model}:${errBody.slice(0, 140)}`
           if (res.status === 404) break
+          if (res.status === 400 && !/API_KEY_INVALID|API key not valid/i.test(errBody)) {
+            abortAll = true
+            break
+          }
           continue
         }
         const json = (await res.json()) as any
@@ -270,11 +300,13 @@ export async function POST(request: Request) {
     const endedAt = new Date(Math.max(startedAt.getTime() + 1000, startedAt.getTime() + durationSec * 1000))
     const dayYmd = getLaDateYmd(startedAt)
 
-    // 1) Idempotencia por clipName en las últimas 24h (evita duplicados por reintentos)
+    // 1) Idempotencia por clipName acotada a las últimas 48h (aprovecha idx_dt_kore_sim_sessions_store_created)
+    const cutoff48h = new Date(now.getTime() - 48 * 3600_000).toISOString()
     const { data: existing } = await supabaseAdmin
       .from('dt_kore_sim_sessions')
       .select('id')
       .eq('store_id', storeId)
+      .gte('created_at', cutoff48h)
       .contains('order_json', { clipName })
       .limit(1)
     if (existing && existing.length > 0) {
@@ -291,12 +323,20 @@ export async function POST(request: Request) {
       )
     }
 
+    // Mantener role estrictamente 'customer' | 'cashier' para 100% compatibilidad UI,
+    // preservando speaker: 'driver' | 'companion' | 'cashier' para auditoría y entrenamiento de acompañantes.
     const cleanedTranscript = (Array.isArray(tr.parsed.transcript) ? tr.parsed.transcript : [])
-      .map((t, idx) => ({
-        role: String(t?.role || '').toLowerCase() === 'cashier' ? 'cashier' : 'customer',
-        text: String(t?.text || '').trim().slice(0, 1800),
-        ts: new Date(startedAt.getTime() + idx * 2000).toISOString(),
-      }))
+      .map((t, idx) => {
+        const rawRole = String(t?.role || '').toLowerCase().trim()
+        const isCashier = rawRole === 'cashier'
+        const isCompanion = rawRole === 'companion' || rawRole === 'passenger'
+        return {
+          role: isCashier ? 'cashier' : 'customer',
+          speaker: isCashier ? 'cashier' : isCompanion ? 'companion' : 'driver',
+          text: String(t?.text || '').trim().slice(0, 1800),
+          ts: new Date(startedAt.getTime() + idx * 2000).toISOString(),
+        }
+      })
       .filter((t) => t.text.length >= 2)
 
     if (!tr.parsed.is_meaningful_conversation || cleanedTranscript.length === 0) {
@@ -318,8 +358,15 @@ export async function POST(request: Request) {
           contentType: 'audio/wav',
           upsert: true,
         })
+      if (upErr) {
+        console.warn('[shadow-ingest] Storage upload warning:', upErr.message)
+      }
       audioUploaded = !upErr
-    } catch {
+    } catch (upCatch) {
+      console.warn(
+        '[shadow-ingest] Storage upload exception:',
+        upCatch instanceof Error ? upCatch.message : String(upCatch)
+      )
       audioUploaded = false
     }
 
@@ -334,6 +381,10 @@ export async function POST(request: Request) {
       .map((x) => String(x || '').trim())
       .filter(Boolean)
       .slice(0, 40)
+    const unavailableRequests = (Array.isArray(tr.parsed.unavailable_requests) ? tr.parsed.unavailable_requests : [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+      .slice(0, 20)
     const customerSlang = (Array.isArray(tr.parsed.customer_slang) ? tr.parsed.customer_slang : [])
       .map((x) => String(x || '').trim())
       .filter(Boolean)
@@ -342,13 +393,31 @@ export async function POST(request: Request) {
       .map((x) => String(x || '').trim())
       .filter(Boolean)
       .slice(0, 20)
+    const companionFromTurns = cleanedTranscript
+      .filter((t) => t.speaker === 'companion')
+      .map((t) => t.text.slice(0, 240))
+    const companionChatter = Array.from(
+      new Set([
+        ...(Array.isArray(tr.parsed.companion_chatter)
+          ? tr.parsed.companion_chatter.map((x) => String(x || '').trim().slice(0, 240)).filter(Boolean)
+          : []),
+        ...companionFromTurns,
+      ])
+    ).slice(0, 20)
+    const hasCompanionChatter = Boolean(tr.parsed.has_companion_chatter) || companionChatter.length > 0
+    const splitOrders = Boolean(tr.parsed.split_orders)
+    const multiCarMerged = detectMultiCarMerged(cleanedTranscript, tr.parsed.multi_car_merged)
 
     // 4) Cotizar contra el menú real Toast POS de la sucursal (`loadKoreMenu` + tasa real)
+    // También cotiza drivers híbridos que recogen pedido de app Y piden comida para sí mismos (`rawStructured.length > 0`).
     let pricedState: KoreOrderState = createKoreOrderState()
     let taxRatePct: number | null = null
     let taxIsEstimate = true
     let unmatchedItems: Array<Record<string, unknown>> = []
-    if (sessionKind === 'customer_order') {
+    const unmatchedModifiers: Array<{ itemName: string; droppedModifiers: string[] }> = []
+    const rawStructured = Array.isArray(tr.parsed.structured_items) ? tr.parsed.structured_items : []
+
+    if (sessionKind === 'customer_order' || rawStructured.length > 0) {
       try {
         const [menu, taxInfo] = await Promise.all([
           loadKoreMenu(storeId),
@@ -357,32 +426,20 @@ export async function POST(request: Request) {
         taxRatePct = taxInfo.taxRatePct
         taxIsEstimate = taxInfo.taxIsEstimate
 
-        const rawStructured = Array.isArray(tr.parsed.structured_items) ? tr.parsed.structured_items : []
-        const candidateItems: Array<Record<string, unknown>> = []
+        const candidateItems: Array<{ item_name: string; quantity: number; modifiers?: string[]; notes?: string }> = []
         for (const entry of rawStructured.slice(0, 25)) {
-          const itemName = String(entry?.item_name || '').trim()
-          if (!itemName) continue
-          const qty = Number(entry?.quantity)
-          candidateItems.push({
-            item_name: itemName,
-            quantity: Number.isFinite(qty) && qty >= 1 ? Math.min(30, Math.round(qty)) : 1,
-            modifiers: Array.isArray(entry?.modifiers)
-              ? entry.modifiers.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 12)
-              : undefined,
-            remove_modifiers: Array.isArray(entry?.remove_modifiers)
-              ? entry.remove_modifiers.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 12)
-              : undefined,
-            notes: entry?.notes ? String(entry.notes).trim().slice(0, 200) : undefined,
-          })
+          const normalized = normalizeShadowStructuredItem(entry)
+          if (normalized) candidateItems.push(normalized)
         }
-        // Fallback si Gemini solo llenó observed_items
-        if (candidateItems.length === 0 && observedItems.length > 0) {
+        // Fallback si Gemini solo llenó observed_items en una orden de cliente
+        if (candidateItems.length === 0 && sessionKind === 'customer_order' && observedItems.length > 0) {
           for (const rawObs of observedItems.slice(0, 20)) {
             const mQty = rawObs.match(/^(\d+)\s+(.+)$/)
-            candidateItems.push({
+            const normalized = normalizeShadowStructuredItem({
               item_name: mQty ? mQty[2].trim() : rawObs,
               quantity: mQty ? Math.min(30, Math.max(1, Number(mQty[1]) || 1)) : 1,
             })
+            if (normalized) candidateItems.push(normalized)
           }
         }
         if (candidateItems.length > 0 && menu.length > 0) {
@@ -396,7 +453,130 @@ export async function POST(request: Request) {
           pricedState = outcomeRes.state
           const rawFailed = (outcomeRes.result as any)?.failed_items
           if (Array.isArray(rawFailed) && rawFailed.length > 0) {
-            unmatchedItems = rawFailed.slice(0, 20)
+            const remainingFailed: Array<Record<string, unknown>> = []
+            const consumedCandidateIdx = new Set<number>()
+
+            // 2.ª pasada graciosa: si el SKU existe pero falló solo por modificadores libres (`invalid_modifiers`)
+            // o por tortilla no mencionada en Plato (`modifier_rules`), mover notas a `notes` y cotizar el SKU real.
+            for (const failed of rawFailed.slice(0, 20)) {
+              const errCode = String(failed?.error_code || '')
+              const failedName = String(failed?.item_name || '').trim()
+              const candIdx = candidateItems.findIndex(
+                (c, i) => !consumedCandidateIdx.has(i) && c.item_name.toLowerCase() === failedName.toLowerCase()
+              )
+              if (candIdx === -1) {
+                remainingFailed.push(failed)
+                continue
+              }
+              const orig = candidateItems[candIdx]
+
+              if (errCode === 'invalid_modifiers') {
+                consumedCandidateIdx.add(candIdx)
+                const badMods = extractInvalidModifierNames(String(failed?.message || ''))
+                const badSet = new Set(badMods.map((b) => b.toLowerCase()))
+                const keptMods = (orig.modifiers || []).filter((m) => !badSet.has(m.toLowerCase()))
+                const dropped = badMods.length > 0 ? badMods : orig.modifiers || []
+                const fallbackNote = [orig.notes, dropped.length ? `[obs: ${dropped.join(', ')}]` : '']
+                  .filter(Boolean)
+                  .join(' | ')
+                  .slice(0, 200)
+                let retry = applyKoreTool(
+                  pricedState,
+                  menu,
+                  'add_item',
+                  {
+                    item_name: orig.item_name,
+                    quantity: orig.quantity,
+                    ...(keptMods.length > 0 ? { modifiers: keptMods } : {}),
+                    ...(fallbackNote ? { notes: fallbackNote } : {}),
+                  },
+                  { lang, taxRatePct, now: startedAt }
+                )
+                if (retry.result.ok !== true && keptMods.length > 0) {
+                  retry = applyKoreTool(
+                    pricedState,
+                    menu,
+                    'add_item',
+                    {
+                      item_name: orig.item_name,
+                      quantity: orig.quantity,
+                      ...(fallbackNote ? { notes: fallbackNote } : {}),
+                    },
+                    { lang, taxRatePct, now: startedAt }
+                  )
+                }
+                if (retry.result.ok === true) {
+                  pricedState = retry.state
+                  if (dropped.length > 0) {
+                    unmatchedModifiers.push({ itemName: orig.item_name, droppedModifiers: dropped.slice(0, 8) })
+                  }
+                  continue
+                }
+              } else if (
+                errCode === 'modifier_rules' &&
+                /\bTortillas\b/i.test(String(failed?.message || '')) &&
+                /\bplato\b/i.test(orig.item_name)
+              ) {
+                consumedCandidateIdx.add(candIdx)
+                const retryPlato = applyKoreTool(
+                  pricedState,
+                  menu,
+                  'add_item',
+                  {
+                    item_name: orig.item_name,
+                    quantity: orig.quantity,
+                    modifiers: [...(orig.modifiers || []), 'Corn Tortillas'],
+                    notes: [orig.notes, '[shadow-default: Corn Tortillas]'].filter(Boolean).join(' | ').slice(0, 200),
+                  },
+                  { lang, taxRatePct, now: startedAt }
+                )
+                if (retryPlato.result.ok === true) {
+                  pricedState = retryPlato.state
+                  unmatchedModifiers.push({
+                    itemName: orig.item_name,
+                    droppedModifiers: ['missing_tortillas_defaulted'],
+                  })
+                  continue
+                }
+              } else if (
+                errCode === 'modifier_rules' &&
+                /\btaco\s*plate\b/i.test(orig.item_name) &&
+                /pass\s+"(3x\s+Taco\s+[^"]+)"/i.test(String(failed?.message || ''))
+              ) {
+                consumedCandidateIdx.add(candIdx)
+                const mThree = /pass\s+"(3x\s+Taco\s+([^"]+))"/i.exec(String(failed?.message || ''))
+                const targetThreeMod = mThree?.[1]?.trim() || ''
+                const singleMeatCore = (mThree?.[2] || '').trim().toLowerCase()
+                if (targetThreeMod) {
+                  const otherMods = (orig.modifiers || []).filter((m) => {
+                    const low = m.trim().toLowerCase().replace(/^1x\s+/, '').replace(/^taco\s+/, '')
+                    return !singleMeatCore || low !== singleMeatCore
+                  })
+                  const retryTacoPlate = applyKoreTool(
+                    pricedState,
+                    menu,
+                    'add_item',
+                    {
+                      item_name: orig.item_name,
+                      quantity: orig.quantity,
+                      modifiers: [targetThreeMod, ...otherMods],
+                      notes: [orig.notes, `[shadow-default: ${targetThreeMod}]`].filter(Boolean).join(' | ').slice(0, 200),
+                    },
+                    { lang, taxRatePct, now: startedAt }
+                  )
+                  if (retryTacoPlate.result.ok === true) {
+                    pricedState = retryTacoPlate.state
+                    unmatchedModifiers.push({
+                      itemName: orig.item_name,
+                      droppedModifiers: ['single_meat_expanded_to_3x'],
+                    })
+                    continue
+                  }
+                }
+              }
+              remainingFailed.push(failed)
+            }
+            unmatchedItems = remainingFailed.slice(0, 20)
           }
         }
       } catch (priceErr) {
@@ -418,8 +598,15 @@ export async function POST(request: Request) {
       summary: String(tr.parsed.summary || '').trim().slice(0, 500),
       observedItems,
       unmatchedItems,
+      unmatchedModifiers,
+      unavailableRequests,
       customerSlang,
       cashierPhrases,
+      hasCompanionChatter,
+      companionChatter,
+      splitOrders,
+      multiCarMerged,
+      shadowDistilledAt: null,
       lines: pricedState.lines,
       cashierIntervention: {
         active: false,
@@ -474,6 +661,11 @@ export async function POST(request: Request) {
       pricedItemCount: totals.itemCount,
       totalCents: totals.totalCents,
       unmatchedCount: unmatchedItems.length,
+      unmatchedModifiersCount: unmatchedModifiers.length,
+      unavailableCount: unavailableRequests.length,
+      hasCompanionChatter,
+      splitOrders,
+      multiCarMerged,
       audioUploaded,
       audioStoragePath: audioUploaded ? audioStoragePath : null,
     })

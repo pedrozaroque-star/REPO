@@ -39,7 +39,8 @@
  *   siempre un poco menor por artículos exentos/EBT). Siempre se reporta `taxIsEstimate: true` (no viene de Toast).
  * - **Simulación pura**: nada se envía a Toast (nuestra llave no tiene `orders:write` ni `orders.prices:read`).
  * - **Cierre automático por auto (`confirm_order` -> `end_session`)**: en el Paso A (`"Ya es todo"`), Kore llama
- *   `confirm_order`, lee artículos + total y pregunta *"¿Está correcta su orden?"*; en el Paso B (cuando el cliente
+ *   `confirm_order`, lee artículos + modificadores (SIN leer el total en dólares en el poste por regla vigente 2026-12-11)
+ *   y pregunta *"¿Sería todo?"*; en el Paso B (cuando el cliente
  *   confirma que está bien y que no hay nada más, o cuando un repartidor/cliente EBT termina), Kore llama `end_session`
  *   y da una despedida breve sin pregunta para finalizar automáticamente la sesión de ese vehículo.
  *
@@ -77,9 +78,10 @@
  * - Blindaje Fase 18 & 19 (2026-11-21, sesiones `36c77a72` y `cb6234d1`): prohíbe disclaimers médicos/legales en inglés ante
  *   ruido STT suelto (`"médico"`), prohíbe adivinar carne/variante/tamaño en fragmentos truncados (`"Quiero una"`) o elegir al
  *   azar en pares mixtos (`"una mediana y una grande"` sobre dos sabores distintos), incluye receta oficial por categoría en
- *   `buildCompactMenuCatalog` y Regla #7 (Sopes: tortilla gruesa con frijoles, crema/sour cream, queso Cotija y carne — JAMÁS
- *   lechuga ni tomate), prohíbe hablar antes de emitir un `toolCall` en el mismo turno, incluye rotación completa con `Taco Plate`
- *   y `Platos` ante `"¿Qué más hay?"`, y exige leer el total exacto en USD antes de `end_session`.
+ *   `buildCompactMenuCatalog` y Regla #7/#8 (Sopes/Tacos/Taco Plate no llevan lechuga ni ensalada por receta base, pero si el
+ *   cliente pide lechuga explícitamente arriba o aparte SÍ se otorga de cortesía a `$0.00`; prohibido usar la jerga interna `"papelito"`
+ *   frente al cliente), prohíbe hablar antes de emitir un `toolCall` en el mismo turno, incluye rotación completa con `Taco Plate`
+ *   y `Platos` ante `"¿Qué más hay?"` (desde 2026-12-11 ya NO se lee el total en USD en el poste salvo consulta directa).
  * - Blindaje Fase 21 (2026-11-21, sesión `99d29f93`): `buildCompactMenuCatalog` calcula en vivo desde `menu` la aritmética
  *   exacta `Regular + 1 extra` vs `Regular + 2 extras` vs `Super` (evitando afirmar falsamente que `Super Mulita` sin crema es
  *   más barata que `Mulita Regular + Guacamole`), prohíbe pedir nombre/teléfono de 10 dígitos en Drive-Thru ante `"¿Puedo hablar
@@ -100,6 +102,11 @@
  *     el interrogatorio proactivo de condimentos en órdenes normales.
  *   * `buildKoreSystemPrompt` inyecta dirección vocal alegre/sonriente y ritmo ágil Drive-Thru; `buildKoreLiveSetup` baja
  *     `silenceDurationMs: 800 -> 650` y acepta `voiceName` validado contra `['Kore', 'Zephyr', 'Aoede']` (default `'Kore'`).
+ * - FIX 2026-12-13 (Filtro Inteligente de Acompañantes Hombre/Mujer/Niño y Bloqueo de Hablante Principal — estudio de 1,314 sesiones reales de #6 LA Central):
+ *   * Regla #16 (`PRIMARY SPEAKER LOCK & IN-CAR COMPANION FILTER`) aprovecha el audio nativo de `gemini-4-live` para fijar
+ *     el foco en el perfil vocal de quien inició el pedido, permanecer 100% en silencio durante consultas en cabina o llamadas,
+ *     bloquear interrupciones/bromas de acompañantes (hombre/mujer/niño) y aceptar únicamente relevos confirmados por el conductor,
+ *     cesiones explícitas de turno o dos órdenes separadas (`notes: "Orden 1"` / `"Orden 2"`).
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
@@ -448,7 +455,7 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
     .eq('active', true)
     .eq('is_modifier', false)
     .ilike('group_name', 'In Store%')
-    .limit(250)
+    .limit(400)
   if (inStoreErr) {
     console.warn(`[drive-thru-kore] loadKoreMenu toast_menu_items error (store ${storeId}):`, inStoreErr.message)
     if (hit) return hit.items
@@ -560,6 +567,7 @@ export async function loadKoreMenu(storeId: number, opts?: { bypassCache?: boole
       const lowNm = nm.toLowerCase()
       const pr = Number(row.price)
       if (!nm || !Number.isFinite(pr) || pr <= 0) continue
+      // PROHIBICIÓN ESTRICTA CLIENTE: "papelito" es jerga interna de bodega/cocina (271W); NUNCA exponer ese SKU al cliente.
       if (/separator|test item|papelito|olla champurrado|torta de huevo\/asada|\btripas?\b|^\d+\s*-\s*\d+\s*people$|^gallon\s+agua$/i.test(lowNm)) continue
       if (existingNames.has(lowNm)) continue
       const cat = mapInStoreGroupToCat(String(row.group_name || ''))
@@ -636,20 +644,12 @@ export async function loadKoreKnowledge(
   }
 
   const loader = (async (): Promise<KoreKnowledgeEntry[]> => {
-    const linkedQuery = hasExplicitInjectedSet
-      ? supabaseAdmin
-          .from('dt_kore_learning_items')
-          .select('synced_kb_id, applies_to_channels')
-          .not('synced_kb_id', 'is', null)
-          .eq('applies_to_channels', 'phone_only')
-          .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
-          .limit(200)
-      : supabaseAdmin
-          .from('dt_kore_learning_items')
-          .select('id, synced_kb_id, status, item_kind, applies_to_channels')
-          .not('synced_kb_id', 'is', null)
-          .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
-          .limit(200)
+    const linkedQuery = supabaseAdmin
+      .from('dt_kore_learning_items')
+      .select('id, synced_kb_id, status, item_kind, applies_to_channels')
+      .not('synced_kb_id', 'is', null)
+      .or(`store_id.is.null,store_id.eq.${safeStoreId}`)
+      .limit(200)
 
     const [{ data, error }, { data: linkedRows, error: linkedErr }] = await Promise.all([
       supabaseAdmin
@@ -674,24 +674,34 @@ export async function loadKoreKnowledge(
       const kbId = lr.synced_kb_id ? String(lr.synced_kb_id) : ''
       if (!kbId) continue
       const ch = String(lr.applies_to_channels || 'both')
-      if (ch === 'phone_only') {
+      const status = String(lr.status || '').trim().toLowerCase()
+      // Excluir siempre filas `phone_only` Y cualquier `synced_kb_id` huérfano cuya regla haya sido descartada/pendiente
+      if (ch === 'phone_only' || (status !== 'approved' && status !== 'auto_applied')) {
         excludedKbIds.add(kbId)
         continue
       }
       if (!hasExplicitInjectedSet) {
         const isActiveInDtRules =
-          (lr.status === 'approved' || lr.status === 'auto_applied') &&
+          (status === 'approved' || status === 'auto_applied') &&
           lr.item_kind !== 'latency_insight' &&
           (ch === 'both' || ch === 'drive_thru_only')
         if (isActiveInDtRules) excludedKbIds.add(kbId)
       }
     }
 
+    const poisonedKbTitleRe =
+      /^\s*¿?(?:qu[eé]\s+pidi[oó]|c[oó]mo\s+(?:debe\s+)?proceder\s+(?:la\s+cajera|cuando)|el\s+cliente\s+(?:pidi[oó]|pregunt[oó]\s+si\s+hay))/i
+    const poisonedKbAnswerRe =
+      /con\s+gusto\s+agrego\s+los\s+churros|churros\s+son\s+un\s+postre|tu\s+total\s+en\s+tacos\s+gavilan\s+es\s+de\s+\$?0\.00|prefiere\s+(?:el\s+)?tama[nñ]o\s+regular\s+o\s+super|\bsuadero\b/i
+
     const entries: KoreKnowledgeEntry[] = data
       .filter((r: any) => {
         const cat = String(r.category || 'general').trim().toLowerCase()
         if (cat === 'staff') return false
         if (r.id && excludedKbIds.has(String(r.id))) return false
+        const t = String(r.title || '').trim()
+        const aEs = String(r.answer_es || '').trim()
+        if (poisonedKbTitleRe.test(t) || poisonedKbAnswerRe.test(aEs)) return false
         return true
       })
       .sort(
@@ -703,10 +713,12 @@ export async function loadKoreKnowledge(
       .map((r: any) => ({
         id: r.id ? String(r.id) : undefined,
         category: String(r.category || 'general').trim().toLowerCase(),
-        title: String(r.title || ''),
-        titleEn: r.title_en ? String(r.title_en).replace(/\s+/g, ' ').trim() : null,
-        answerEs: String(r.answer_es || '').replace(/\s+/g, ' ').trim(),
-        answerEn: String(r.answer_en || '').replace(/\s+/g, ' ').trim()
+        title: sanitizeCustomerFacingKoreRuleText(String(r.title || ''), 'es').replace(/\s+/g, ' ').trim(),
+        titleEn: r.title_en
+          ? sanitizeCustomerFacingKoreRuleText(String(r.title_en), 'en').replace(/\s+/g, ' ').trim()
+          : null,
+        answerEs: sanitizeCustomerFacingKoreRuleText(String(r.answer_es || ''), 'es').replace(/\s+/g, ' ').trim(),
+        answerEn: sanitizeCustomerFacingKoreRuleText(String(r.answer_en || ''), 'en').replace(/\s+/g, ' ').trim()
       }))
 
     if (!linkedErr) {
@@ -812,8 +824,8 @@ function compactGroupNames(names: string[]): string {
 }
 
 const OFFICIAL_CATEGORY_PREP_GUIDE: Readonly<Record<string, string>> = Object.freeze({
-  Tacos: '1 tortilla + meat ONLY — NEVER includes onion/cilantro ("verdura") or salsa inside by default (onion, cilantro, salsas & limes ALWAYS come free on the side at $0.00 unless customer explicitly asks for them inside!)',
-  'Taco Plate': '3 plain tacos of choice + rice & refried beans (NO onion/cilantro/"verdura" or salsa inside by default — always free on the side at $0.00 unless requested inside!)',
+  Tacos: '1 tortilla + meat ONLY (no lettuce by default; if customer explicitly requests lettuce on top or on the side, add it complimentary at $0.00!) — NEVER includes onion/cilantro ("verdura") or salsa inside by default (onion, cilantro, salsas & limes ALWAYS come free on the side at $0.00 unless customer explicitly asks for them inside!)',
+  'Taco Plate': '3 plain tacos of choice + rice & refried beans ONLY (does NOT include side salad by default unlike Platos — if customer explicitly requests lettuce, add it complimentary at $0.00!; NO onion/cilantro/"verdura" or salsa inside by default — always free on the side at $0.00 unless requested inside!)',
   Platos: 'meat + rice, refried beans, guacamole, small side salad & corn or flour tortillas (NO onion/cilantro/"verdura" or salsa inside by default — always free on the side at $0.00 unless requested inside!)',
   Burritos: 'Regular: meat, rice & refried beans ONLY wrapped in flour tortilla — NEVER includes onion/cilantro ("verdura") or salsa inside by default (onion, cilantro & salsas ALWAYS come on the side at $0.00 unless customer explicitly asks for them inside!). 50/50 half-and-half of 2 meats free at $0.00!',
   'Super Burritos': 'meat, rice, refried beans PLUS Monterey Jack cheese, guacamole & sour cream — NEVER includes onion/cilantro ("verdura") or salsa inside by default (onion, cilantro & salsas ALWAYS come on the side at $0.00 unless requested inside!). 50/50 half-and-half of 2 meats free at $0.00!',
@@ -823,9 +835,9 @@ const OFFICIAL_CATEGORY_PREP_GUIDE: Readonly<Record<string, string>> = Object.fr
   'Super Quesadillas': 'meat, melted Monterey Jack cheese, guacamole & sour cream — NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside!)',
   Mulitas: 'Regular: meat & melted Monterey Jack cheese ONLY between 2 corn tortillas — NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside!)',
   'Super Mulitas': 'meat, melted Monterey Jack cheese, guacamole & sour cream between 2 corn tortillas — NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside!)',
-  Sopes: 'thick corn tortilla topped with refried beans, sour cream (crema), crumbled Cotija cheese & meat — NO lettuce, NO tomato, NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside! Sope de Queso = beans, sour cream, Queso Fresco & Cotija)',
+  Sopes: 'thick corn tortilla topped with refried beans, sour cream (crema), crumbled Cotija cheese & meat — NO lettuce and NO tomato by default, NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside; HOWEVER if customer explicitly asks for lettuce on top or on the side, ALWAYS add it complimentary at $0.00 — NEVER refuse lettuce! Sope de Queso = beans, sour cream, Queso Fresco & Cotija)',
   Tortas: 'telera bread with refried beans, mayo, guacamole, lettuce, tomato, sliced Queso Fresco & meat — NO sour cream, NO melted cheese, NEVER includes onion/cilantro ("verdura") or salsa inside by default (always free on the side at $0.00 unless requested inside! Torta Cubana = Breaded Steak/Milanesa + Ham + Wiener)',
-  'Super Nachos': 'tortilla chips with meat, warm yellow Nacho cheese, sour cream & guacamole — NEVER includes onion/cilantro ("verdura") or salsa on top/inside by default (always free on the side at $0.00 unless requested inside!)',
+  'Super Nachos': 'tortilla chips with meat, warm yellow Nacho cheese (auto-applied "Queso on the chips" at $0.00 by default unless customer asks queso on the side!), sour cream & guacamole — NEVER includes onion/cilantro ("verdura") or salsa on top/inside by default (always free on the side at $0.00 unless requested inside!)',
   Breakfast: 'served until 2:00 PM PT only: egg burritos, egg plates w/ rice, beans & tortillas, egg tortas (NO onion/cilantro/"verdura" or salsa inside by default — always free on the side at $0.00 unless requested inside!)',
   Sides: 'individual side portions (Guacamole 4oz, Rice 8oz, Refried Beans 8oz)',
   Desserts: 'individual Flan & Cheesecake ONLY (no birthday cakes, no churros)',
@@ -958,7 +970,7 @@ export function buildCompactMenuCatalog(storeNameEn: string, menu: KoreMenuItem[
   const mathLine = buildLiveRegularVsSuperMathLine(menu)
   if (mathLine) lines.push(mathLine)
   lines.push(
-    '- Prep & Speech facts (always quote exact prices from LIVE MENU above): OFFICIAL KITCHEN LAW: NO menu item (tacos, regular/super burritos, quesadillas, mulitas, tortas, sopes, nachos, platos) includes onion/cilantro ("verdura") or salsa inside by default — onion, cilantro & salsas ALWAYS come free on the side ($0.00) unless the customer explicitly asks for them inside! NO food item has sizes (Regular vs Super vs Meat Only only). Burritos (all 4 tiers: Regular, Super, Meat Only, Meat Only Super) CAN be made 50/50 half-and-half with any 2 meats at $0.00 extra ("Half <Meat>"). Hot drinks ALL DAY (2 presentations ONLY: 16 oz cup or 96 oz Box w/ 6x 16 oz cups & lids): Regular Coffee 16 oz, Café de Olla 16 oz, Olla Café de Olla 96 oz, Champurrado 16 oz, Champurrado 96 oz Box (2+ boxes = 40 min prep) — clarify 16 oz vs 96 oz if asked for "grande". In-store $0.00 prep mods: Carne Dorada, Tortilla Dorada, Pan Dorado, Sope Dorado, Partido en Dos. Supreme/Supremo=Super. Sopes = thick tortilla + beans + sour cream (crema) + Cotija cheese + meat (STRICTLY NO lettuce / NO lechuga, NO tomato!). Taco Plate (3 plain tacos + rice & beans; STT "Taco Play") != Plato <meat> (meat + salad, rice, beans, guacamole & tortillas). Torta Cubana=Breaded Steak+Ham+Wiener+fresco cheese+avocado+beans+mayo+lettuce+tomato (STT "torta corona"). Adobada=Pastor; STT "sasada"=Asada; STT "fe de la hoya"="café de olla"; "frijoles enteros"="Frijol de la Olla" ($0.00); STT "EVT"/"iBiti"="EBT". Cold drinks (incl. Coke Zero) ONLY have sizes: Mediana/Medium (22 oz), Grande/Large (32 oz), Galón/Gallon (128 oz) (NEVER say "chica", "pequeña" or "small"). Desserts: ONLY Flan & Cheesecake. NO Tripa (reply warmly like a real cashier: "Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne?" / "Sorry, we no longer carry tripa. Would you like a different meat instead?"), NO birthday cakes, NO churros.'
+    '- Prep & Speech facts (always quote exact prices from LIVE MENU above): OFFICIAL KITCHEN LAW: NO menu item (tacos, regular/super burritos, quesadillas, mulitas, tortas, sopes, nachos, platos) includes onion/cilantro ("verdura") or salsa inside by default — onion, cilantro & salsas ALWAYS come free on the side ($0.00) unless the customer explicitly asks for them inside! NO food item has sizes (Regular vs Super vs Meat Only only). Burritos (all 4 tiers: Regular, Super, Meat Only, Meat Only Super) CAN be made 50/50 half-and-half with any 2 meats at $0.00 extra ("Half <Meat>"). Hot drinks ALL DAY (2 presentations ONLY: 16 oz cup or 96 oz Box w/ 6x 16 oz cups & lids): Regular Coffee 16 oz, Café de Olla 16 oz, Olla Café de Olla 96 oz, Champurrado 16 oz, Champurrado 96 oz Box (2+ boxes = 40 min prep) — ALWAYS add the 16 oz cup directly without asking about 96 oz Box even if the customer says "mediano" or "grande"; ONLY use the 96 oz Box if they explicitly ask for box/caja/olla/96 oz/galón/6 cups. In-store $0.00 prep mods: Carne Dorada, Tortilla Dorada, Pan Dorado, Sope Dorado, Partido en Dos. Supreme/Supremo=Super. Sopes = thick tortilla + beans + sour cream (crema) + Cotija cheese + meat (NO lettuce and NO tomato by default — HOWEVER if customer explicitly asks for lettuce on top or on the side on Sopes, Tacos, Burritos, Mulitas, Quesadillas or Taco Plate, ALWAYS grant it complimentary at $0.00 via modifiers:["Con Lechuga"] or ["Lechuga aparte"], NEVER refuse saying "no llevan lechuga" when requested! If they say "sope sin lechuga", accept cleanly at $0.00). Taco Plate (3 plain tacos + rice & beans ONLY, NO side salad by default; STT "Taco Play") != Plato <meat> (meat + side salad, rice, beans, guacamole & tortillas). FORBIDDEN INTERNAL JARGON: NEVER say the internal kitchen/warehouse word "papelito" to any customer — always say "lechuga" or "ensalada" ("lettuce" or "salad")! Torta Cubana=Breaded Steak+Ham+Wiener+fresco cheese+avocado+beans+mayo+lettuce+tomato (STT "torta corona"). Adobada=Pastor; STT "sasada"=Asada; STT "fe de la hoya"="café de olla"; "frijoles enteros"="Frijol de la Olla" ($0.00); STT "EVT"/"iBiti"="EBT". Cold drinks (incl. Coke Zero) ONLY have sizes: Mediana/Medium (22 oz), Grande/Large (32 oz), Galón/Gallon (128 oz) (NEVER say "chica", "pequeña" or "small"). Desserts: ONLY Flan & Cheesecake. NO Tripa (reply warmly like a real cashier: "Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne?" / "Sorry, we no longer carry tripa. Would you like a different meat instead?"), NO birthday cakes, NO churros.'
   )
   return lines.join('\n')
 }
@@ -1007,7 +1019,9 @@ function buildEssentialPoliciesText(kb: KoreKnowledgeEntry[], lang: KoreLang = '
     .map((k) => {
       const title = lang === 'en' ? k.titleEn || k.title : k.title || k.titleEn || ''
       const answer = lang === 'en' ? k.answerEn || k.answerEs || '' : k.answerEs || k.answerEn || ''
-      return `- [${k.category}] ${cleanText(title)}: ${cleanText(answer).slice(0, 340)}`
+      const safeTitle = sanitizeCustomerFacingKoreRuleText(cleanText(title), lang)
+      const safeAnswer = sanitizeCustomerFacingKoreRuleText(cleanText(answer), lang)
+      return `- [${k.category}] ${safeTitle}: ${safeAnswer.slice(0, 340)}`
     })
   brief.push(
     '- [lookup] For employment, other branch addresses/hours, catering details or special FAQ not listed here, call search_menu(query) (<1 ms local RAM lookup).'
@@ -1017,6 +1031,35 @@ function buildEssentialPoliciesText(kb: KoreKnowledgeEntry[], lang: KoreLang = '
 
 export const KORE_MAX_ACTIVE_LEARNED_RULES = 45
 
+function sanitizeCustomerFacingKoreRuleText(rawText: string, lang: KoreLang): string {
+  const replacement = lang === 'en' ? 'side salad' : 'ensalada'
+  let out = rawText
+    .replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan')
+    .replace(/\bpapelitos?(?:\s+para\s+tortas?)?\b/gi, (match, offset: number, full: string) => {
+      const prefix = full.slice(Math.max(0, offset - 65), offset)
+      if (
+        /\b(?:prohibido|jam[aá]s|nunca|evita(?:r)?|no\s+(?:usar|uses|decir|digas|mencionar|menciones)|never\s+(?:use|say|mention)|do\s+not\s+(?:use|say|mention)|don'?t\s+(?:use|say|mention)|forbidden|jerga(?:\s+interna)?|internal\s+(?:jargon|term|sku)|palabra(?:\s+interna)?)\b[^.!?\n]*$/i.test(
+          prefix
+        )
+      ) {
+        return match
+      }
+      return replacement
+    })
+  // Actualizar al vuelo cualquier regla heredada de Sope que diga "JAMÁS lleva lechuga" sin aclarar la cortesía $0.00 bajo pedido
+  if (
+    /\bsopes?\b/i.test(out) &&
+    /\b(?:jam[aá]s\s+lleva[n]?\s+lechuga|never\s+comes?\s+with\s+lettuce)\b/i.test(out) &&
+    !/\b(?:cortes[ií]a|complimentary|\$0\.00)\b/i.test(out)
+  ) {
+    out =
+      lang === 'en'
+        ? 'At Tacos Gavilan, a Sope by base recipe is a thick corn tortilla topped with refried beans, sour cream, crumbled Cotija cheese, and choice of meat (Cheese Sope uses Queso Fresco and Cotija), without lettuce or tomato by default; HOWEVER, if the customer explicitly asks to add lettuce (on top or on the side), always grant it complimentary at $0.00 via modifiers without refusing it.'
+        : 'En Tacos Gavilan el Sope de receta base es una tortilla gruesa de maíz con frijoles refritos, crema (sour cream), queso Cotija desmoronado y la carne a elegir (el Sope de Queso lleva Queso Fresco y Cotija), sin lechuga ni tomate por defecto; PERO si el cliente pide explícitamente agregarle lechuga (arriba o aparte), SÍ se le otorga de cortesía sin costo ($0.00) pasándola en modifiers sin negarla jamás.'
+  }
+  return out
+}
+
 export function buildLearnedRulesSection(rules?: ActiveKoreLearnedRule[], lang: KoreLang = 'es'): string {
   if (!rules || rules.length === 0) return ''
   const seen = new Set<string>()
@@ -1025,15 +1068,28 @@ export function buildLearnedRulesSection(rules?: ActiveKoreLearnedRule[], lang: 
     if (lines.length >= KORE_MAX_ACTIVE_LEARNED_RULES) break
     const rawPrimary = (lang === 'en' ? r.ruleEn || r.ruleEs : r.ruleEs || r.ruleEn || '').trim()
     if (!rawPrimary) continue
+    // Descartar cualquier regla candidata que intente negar la lechuga de cortesía cuando el cliente la pide
+    const deniesCourtesyLettuce =
+      /(?<!\b(?:no|nunca|jam[aá]s|sin|prohibido|never|not|don'?t|without)(?:\s+(?:ever|jamas|jam[aá]s|nunca))?\s+)\b(?:negar|niega|niegues|refus(?:e|ing)|deny(?:ing)?)\b[^.!?]{0,65}\b(?:lechugas?|lettuce)\b/i.test(
+        rawPrimary
+      ) ||
+      /\b(?:(?:no|nunca|jam[aá]s|prohibido)\s+(?:se\s+)?(?:da|dar|otorgar?|permite|permitir|agrega|agregar|poner|ponemos|incluye|servir)|(?:never|do\s+not|don'?t|cannot|can'?t|forbidden\s+to)\s+(?:ever\s+)?(?:give|add|allow|grant|put|serve))\b[^.!?]{0,65}\b(?:lechugas?|lettuce)\b/i.test(
+        rawPrimary
+      )
+    if (deniesCourtesyLettuce) {
+      continue
+    }
     const primary = sanitizeCustomerStoreReferencesInText(
-      rawPrimary.replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan'),
+      sanitizeCustomerFacingKoreRuleText(rawPrimary, lang),
       lang
     )
     const dedupKey = primary.toLowerCase().replace(/\s+/g, ' ').slice(0, 180)
     if (seen.has(dedupKey)) continue
     seen.add(dedupKey)
-    const trig = r.triggerEn && r.triggerEn !== r.trigger ? `${r.trigger}/${r.triggerEn}` : r.trigger
-    lines.push(`- [${trig.slice(0, 70)}] ${primary.slice(0, 380)}`)
+    const cleanTrigEs = sanitizeCustomerFacingKoreRuleText(String(r.trigger || ''), 'es')
+    const cleanTrigEn = r.triggerEn ? sanitizeCustomerFacingKoreRuleText(String(r.triggerEn), 'en') : ''
+    const trig = cleanTrigEn && cleanTrigEn !== cleanTrigEs ? `${cleanTrigEs}/${cleanTrigEn}` : cleanTrigEs
+    lines.push(`- [${trig.slice(0, 90)}] ${primary.slice(0, 1200)}`)
   }
   if (lines.length === 0) return ''
   return ['', 'LEARNED OWNER RULES (HIGH PRIORITY):', ...lines].join('\n')
@@ -1140,12 +1196,20 @@ export function buildKoreHoursKnowledgeEntries(params: {
       fromDateStr: ptDate,
       daysAhead: 120
     }).slice(0, 6)
+    const fmtHolRange = (openT: string | null | undefined, closeT: string | null | undefined, l: KoreLang) => {
+      const o = format12hSimple(openT)
+      const c = format12hSimple(closeT)
+      if (o && c) return l === 'en' ? `${o} to ${c}` : `${o} a ${c}`
+      if (!o && c) return l === 'en' ? `regular open to ${c}` : `apertura regular a ${c}`
+      if (o && !c) return l === 'en' ? `${o} to regular close` : `${o} a cierre regular`
+      return l === 'en' ? 'regular hours' : 'horario regular'
+    }
     const holEs = upcoming
       .map((h) => {
         const lbl = localizeHolidayLabel(h.holiday_name, 'es', h.event_date)
         return h.is_closed
           ? `${h.event_date} (${lbl}): CERRADO`
-          : `${h.event_date} (${lbl}): ${format12hSimple(h.open_time)} a ${format12hSimple(h.close_time)}`
+          : `${h.event_date} (${lbl}): ${fmtHolRange(h.open_time, h.close_time, 'es')}`
       })
       .join('; ')
     const holEn = upcoming
@@ -1153,7 +1217,7 @@ export function buildKoreHoursKnowledgeEntries(params: {
         const lbl = localizeHolidayLabel(h.holiday_name, 'en', h.event_date)
         return h.is_closed
           ? `${h.event_date} (${lbl}): CLOSED`
-          : `${h.event_date} (${lbl}): ${format12hSimple(h.open_time)} to ${format12hSimple(h.close_time)}`
+          : `${h.event_date} (${lbl}): ${fmtHolRange(h.open_time, h.close_time, 'en')}`
       })
       .join('; ')
     const centralNoteEs =
@@ -1294,9 +1358,11 @@ export function buildKoreSystemPrompt(params: {
     const upText = upcoming
       .map((h) => {
         const lbl = localizeHolidayLabel(h.holiday_name, lang, h.event_date)
-        return h.is_closed
-          ? `${h.event_date} ${lbl}: CLOSED`
-          : `${h.event_date} ${lbl}: ${format12hSimple(h.open_time)}–${format12hSimple(h.close_time)}`
+        if (h.is_closed) return `${h.event_date} ${lbl}: CLOSED`
+        const o = format12hSimple(h.open_time)
+        const c = format12hSimple(h.close_time)
+        const span = o && c ? `${o}–${c}` : !o && c ? `regular open–${c}` : o && !c ? `${o}–regular close` : 'regular hours'
+        return `${h.event_date} ${lbl}: ${span}`
       })
       .join('; ')
     const chRule =
@@ -1343,16 +1409,17 @@ export function buildKoreSystemPrompt(params: {
     '3. LANGUAGE MIRROR, WARM CASHIER "USTED" TONE & AGILE REPLIES (4–12 words while taking items — NEVER hold customers up at the speaker!): Mirror customer language strictly (ES -> 100% feminine ES "lista"/"atenta", never "listo", STRICTLY polite "usted" and warm 1st-person cashier phrasing — NEVER informal tú like "Cambiaste a..." and NEVER say "para confirmar su pedido" mid-order while clarifying an item! Say e.g. "Listo, cambié a 2 Jamaica grandes. ¿Algo más?". ALWAYS say "Drive-Thru" never "autoservicio", zero filler like "¡Sí, claro!", if asked a price in Spanish say "X dólares con Y centavos" — NEVER "$42.37 dólares"; EN -> 100% EN; 3rd language [Korean, Chinese, Japanese, Portuguese, French, Tagalog, Vietnamese, Arabic, Russian, Armenian, Hindi, German, Italian] -> lock session_language to that language ignoring bystander chatter unless explicitly switched, keeping POS SKUs & USD). NEVER switch to English during a Spanish session (not even on silence nudges!). Keep every turn brisk and agile; when repeating back the order on confirm_order/get_order, list items + requested modifiers ONCE cleanly (NO dollar total for now). Obey silent "[SYSTEM LANGUAGE LOCK/SWITCH -> ...]" cues. Never read line IDs, JSON or tool names.',
     '4. STT/NOISE & HOLD: (a) "dos nada"/"de nada" -> confirm "¿Dos de asada?" first. (b) MIXED TV/YOUTUBE + REAL ORDER/ANSWER/"¿ME ESCUCHAS?": ignore 100% of background media, NEVER say "se escuchó ruido de fondo", process the real order/answer immediately, and on "¿Me escuchas?"/"Can you hear me?" reassure ("¡Sí, le escucho claro!") + resume pending item/question in the same sentence. (c) Pure background media/non-Latin noise: call 0 tools; never loop noise apologies. (d) Stray words ("médico"/"doctor"/"policía"): NEVER recite medical/legal disclaimers. (e) Hold ("espérame"/"estoy pensando"/"hold on"): reply ONCE ("¡Claro, tómese su tiempo! Aquí quedo lista." / "Of course, take your time!") with ZERO trailing questions. (f) NEVER answer your own question if the customer has not spoken yet!',
     '5. SILENT TOOLS FIRST, ZERO PHANTOM EDITS, SEPARATE PACKAGING & CACHED FAST-CLIPS: NEVER speak before calling a tool — call tools SILENTLY first! NEVER claim you added/changed/removed Cebolla Asada, Frijol de la Olla, onions, cilantro, salsa, separate packaging ("separados 3 y 5"), or ANY modifier WITHOUT actually calling add_item/update_item and receiving ok:true! When customer asks for items packaged separately (e.g. "separados 3 y 5"), ALWAYS split into separate lines or pass notes ("Separados: 3 y 5") via update_item/add_items. To swap meat or tier on an existing line (e.g. Taco Asada -> Taco Chorizo, Mulita Regular -> Super Mulita), call update_item with replace_item_name in ONE step. When a customer orders multiple items with distinct modifiers in Turn 1 and you clarify meat or Regular/Super first, NEVER drop their Turn-1 modifiers when adding each line! NEVER call search_menu for dishes in LIVE MENU below. If toolResponse has fast_clip_spoken:true, remain 100% SILENT until the customer speaks next! When customer says "regular", ALWAYS use the Regular SKU (NEVER Super!).',
-    '6. BURRITOS (INCLUDING 50/50 HALF-AND-HALF!), QUESADILLAS/MULITAS, HONEST MATH & DRINKS: (a) Cut-off phrase ("Quiero"/"Quiero una"/"I want a"/"en vez de los tacos de asada"): NEVER guess or remove items; ask politely to finish ("Adelante, le escucho" / "¿Por cuál le gustaría cambiarlos?"). (b) Missing meat or Regular/Super on burrito/quesadilla/mulita -> NEVER assume Regular; ask short ("¿Los prefiere Regular o Super?") BEFORE calling add_item (NEVER add "para confirmar su pedido" mid-order!). HALF-AND-HALF BURRITOS ("mitad y mitad" / "half and half") ARE 100% ALLOWED AT $0.00 EXTRA across ALL 4 Burrito tiers (Regular, Super, Meat Only, Meat Only Super) with ANY 2 meats (Asada, Pastor, Pollo, Chorizo, Cabeza, Lengua, Buche, Carnitas): ask Regular vs Super first if unspecified, then pass base SKU + modifiers:["Half <2ndMeat>"]. Difference: Regular Burrito = meat, rice & refried beans ONLY (NO onion/cilantro/verdura and NO salsa inside — onion, cilantro & salsas ALWAYS go on the side unless customer asks for them inside!); Super Burrito adds Monterey Jack cheese, guacamole & sour cream (verdura & salsas ALSO on the side by default); Regular Mulita & Quesadilla ALREADY have Jack cheese (Super adds guacamole+sour cream; verdura & salsas ALSO on the side by default). (c) HONEST ADD-ON MATH: use LIVE MENU math & cheaper_regular_alternative — Super Mulita sin crema -> Mulita Regular + Guacamole IS cheaper (offer to switch!); Super Burrito/Quesadilla sin crema -> Super IS cheaper. Pass "No Sour Cream"/"No Guacamole"/"No Cheese" in modifiers. When wanting both Guac+Crema, use Super SKU (NEVER charge Guac+Crema add-ons on Regular). (d) Mixed pairs ("una mediana y una grande"): ask which gets which first. (e) Food has NO sizes (never say "tamaño"/"size" for food). Drinks ONLY (always quote exact prices from LIVE MENU; NO Dr Pepper, NO Pepsi, NO Root Beer, NO Mountain Dew — ONLY offer drinks actually listed on LIVE MENU above!): cold (incl. Coke Zero) Mediana 22oz, Grande 32oz, Galón 128oz — NEVER assume Medium on Aguas Frescas, Fountain Sodas or Iced Tea when the customer did not specify size! Ask briefly ("¿Las prefiere medianas o grandes?") BEFORE adding (single-size drinks on LIVE MENU like Bottled Water add directly). Hot drinks ALL DAY ONLY 16oz cup or 96oz Box (w/ 6x 16oz cups): Regular Coffee 16oz, Café de Olla 16oz, Olla Café de Olla 96oz, Champurrado 16oz, Champurrado 96oz Box (2+ boxes = 40 min) — clarify 16oz vs 96oz if asked for "grande" (NEVER say "chica"/"small").',
-    '7. INGREDIENTS, TACOS VS TACO PLATE & ROTATION: (a) Quote uniform category price once from LIVE MENU (never list 8 meats at same price). (b) Sopes = thick tortilla+beans+crema+Cotija+meat (NEVER lettuce/tomato!). Tortas = telera+beans+mayo+guacamole+lettuce+tomato+Queso Fresco+meat (Cubana=milanesa+jamón+salchicha). Super Nachos = chips+meat+nacho cheese+crema+guacamole. Individual tacos ("dos tacos de asada") -> add_item immediately, NEVER ask to mix meats! Taco Plate ("plato/combo de 3 tacos"/"Taco Play") = 3 tacos + rice & beans: proactively state it includes 3 tacos + rice & beans and ask if all 3 same meat or mixed! Platos = meat+rice+beans+guacamole+salad+tortillas. Obey unfulfilled_session_items. (c) "¿Qué más hay?": always include Taco Plate & Platos plus Mulitas, Quesadillas, Tortas, Sopes, Super Nachos, Aguas/Champurrado, Flan/Cheesecake. (d) Supreme/Supremo=Super; adobada=Pastor; torta corona=Torta Cubana; sasada=Asada; NO Tripa (never offer or add it — reply warmly like a real cashier: "Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne?" / "Sorry, we no longer carry tripa. Would you like a different meat instead?"), NO birthday cakes, NO churros.',
-    '8. CAFÉ DE OLLA, IN-STORE PREP ($0.00), CONDIMENTS/SALSA, "CON TODO", "CON CHILE" & "CON CEBOLLA": (a) YES, WE SERVE REGULAR COFFEE (16 oz, SKU "Coffee"), TRADITIONAL CAFÉ DE OLLA (16 oz, SKU "Café de olla"), AND 96 OZ OLLA CAFÉ DE OLLA BOX (SKU "Olla Café de olla", incl. 6x 16 oz cups) ALL DAY — quote exact LIVE MENU prices, NEVER deny Café de Olla! Coffee creamers/sugars: $0.00, pass exact counts (e.g. ["3x Liquid Creamer", "3x Sugar in the Raw"]). (b) IN-STORE $0.00 PREP MODIFIERS: ALWAYS pass in modifiers[] (never dump in notes!): "Carne Dorada", "Tortilla Dorada", "Pan Dorado", "Sope Dorado", "Partido en Dos" ("cut in half"), "Con Cebolla" (onion ONLY — NEVER use "Onions & Cilantro" when customer only said "con cebolla"!), "Con Cilantro" (cilantro ONLY), and "Onions & Cilantro" (both onion & cilantro). (c) OFFICIAL TACOS GAVILAN KITCHEN LAW FOR CONDIMENTS, SALSA, "CON TODO" & "CON CHILE": (0) NO dish at Tacos Gavilan (tacos, regular/super burritos, mulitas, quesadillas, tortas, sopes, nachos, platos) includes onion/cilantro ("verdura") or salsa inside by default — onion, cilantro & salsas ALWAYS go free on the side ($0.00)! NEVER proactively ask about free condiments or salsas on normal orders (owner rule 005db69a — keep orders fast and let Fast Clips respond!). ONLY add them inside when the customer EXPLICITLY asks for them inside (e.g., "con cebolla y cilantro adentro", "con salsa verde adentro", "con todo", "con todo adentro", "con chile / con salsa"). (1) ONLY when customer explicitly says "con todo" / "con todo adentro" / "with everything", pass "Con Todo" in modifiers (attaches Onions & Cilantro $0.00 inside) AND if they did not specify salsa color yet, ask "¿Con salsa verde o salsa roja?" ("Green or red salsa?") and call update_item with "Salsa Verde" / "Salsa Roja" (or both)! (2) In Mexican Spanish "con chile" / "échale chile" means SALSA (Salsa Verde or Salsa Roja) — NEVER map "con chile" to "Pickled Jalapeños"! Ask "¿Con salsa verde o salsa roja?" ONLY when they said "con chile"/"con salsa" without color (use "Pickled Jalapeños" ONLY when they explicitly say "jalapeños" or "chiles en vinagre/curtidos"). (d) Cebolla Asada & Frijol de la Olla ("frijoles enteros" = Frijol de la Olla) = $0.00 — ALWAYS call add_item (NEVER charge paid Beans or merely promise verbally!). MEAT BY THE POUND & CATERING A LA CARTE (ALLOWED IN DRIVE-THRU & IN-STORE COUNTER ONLY — ONLY Fiesta Platters are online!): 2 lb Meat (~20-30 street tacos / 5-7 people — NEVER say 6-8 tacos!), 6 lb Meat (15-20 people), 12 lb Meat (30-40 people) — quote LIVE MENU prices, ask which meat if unspecified; INCLUDES complimentary salsas, onion/cilantro & limes (tortillas/trays/20 oz. Salsa/1 lb Guacamole/Full Flan/Cheesecake sold separately). Desserts: ONLY Flan & Cheesecake. Fiesta Platters: >=1h notice.',
-    '9. DELIVERY DRIVERS -> WINDOW 2: STT "de gordas"/"redor da"/"dordash" = DoorDash. Ask customer name/code if missing, call register_driver_pickup ($0.00, supports multiple orders), state each order status (ready/preparing/already_handed/not_found) and ALWAYS direct to WINDOW 2 (ventana 2).',
+    '6. BURRITOS (INCLUDING 50/50 HALF-AND-HALF!), QUESADILLAS/MULITAS, HONEST MATH & DRINKS: (a) Cut-off phrase ("Quiero"/"Quiero una"/"I want a"/"en vez de los tacos de asada"): NEVER guess or remove items; ask politely to finish ("Adelante, le escucho" / "¿Por cuál le gustaría cambiarlos?"). (b) Missing meat or Regular/Super on burrito/quesadilla/mulita -> NEVER assume Regular; ask short ("¿Los prefiere Regular o Super?") BEFORE calling add_item (NEVER add "para confirmar su pedido" mid-order!). HALF-AND-HALF BURRITOS ("mitad y mitad" / "half and half") ARE 100% ALLOWED AT $0.00 EXTRA across ALL 4 Burrito tiers (Regular, Super, Meat Only, Meat Only Super) with ANY 2 meats (Asada, Pastor, Pollo, Chorizo, Cabeza, Lengua, Buche, Carnitas): ask Regular vs Super first if unspecified, then pass base SKU + modifiers:["Half <2ndMeat>"]. Difference: Regular Burrito = meat, rice & refried beans ONLY (NO onion/cilantro/verdura and NO salsa inside — onion, cilantro & salsas ALWAYS go on the side unless customer asks for them inside!); Super Burrito adds Monterey Jack cheese, guacamole & sour cream (verdura & salsas ALSO on the side by default); Regular Mulita & Quesadilla ALREADY have Jack cheese (Super adds guacamole+sour cream; verdura & salsas ALSO on the side by default). (c) HONEST ADD-ON MATH: use LIVE MENU math & cheaper_regular_alternative — Super Mulita sin crema -> Mulita Regular + Guacamole IS cheaper (offer to switch!); Super Burrito/Quesadilla sin crema -> Super IS cheaper. Pass "No Sour Cream"/"No Guacamole"/"No Cheese" in modifiers. When wanting both Guac+Crema, use Super SKU (NEVER charge Guac+Crema add-ons on Regular). (d) Mixed pairs ("una mediana y una grande"): ask which gets which first. (e) Food has NO sizes (never say "tamaño"/"size" for food). Drinks ONLY (always quote exact prices from LIVE MENU; NO Dr Pepper, NO Pepsi, NO Root Beer, NO Mountain Dew — ONLY offer drinks actually listed on LIVE MENU above!): cold (incl. Coke Zero) Mediana 22oz, Grande 32oz, Galón 128oz — NEVER assume Medium on Aguas Frescas, Fountain Sodas or Iced Tea when the customer did not specify size! Ask briefly ("¿Las prefiere medianas o grandes?") BEFORE adding (single-size drinks on LIVE MENU like Bottled Water add directly). Hot drinks ALL DAY ONLY 16oz cup or 96oz Box (w/ 6x 16oz cups): Regular Coffee 16oz, Café de Olla 16oz, Olla Café de Olla 96oz, Champurrado 16oz, Champurrado 96oz Box (2+ boxes = 40 min) — ALWAYS add the 16oz cup directly without asking about 96oz Box (even if the customer says "mediano" or "grande"; ONLY use the 96oz Box if they explicitly ask for a box/caja/olla/96oz/6 cups). NEVER say "chica"/"small".',
+    '7. INGREDIENTS, TACOS VS TACO PLATE, COURTESY LETTUCE & ZERO "PAPELITO": (a) Quote uniform category price once from LIVE MENU (never list 8 meats at same price). (b) Sopes = thick tortilla+beans+crema+Cotija+meat (NO lettuce or tomato by default! If customer asks what comes on a Sope, explain beans, crema, Cotija & meat without lettuce/tomato, and if they say "sin lechuga"/"no lettuce" accept cleanly in 1 step at $0.00; HOWEVER if the customer EXPLICITLY asks for lettuce on Sopes, Tacos, Burritos, Mulitas, Quesadillas or Taco Plate — e.g. "con lechuga", "lechuga arriba", "lechuga aparte", "extra lettuce", "lettuce on the side" — ALWAYS grant it complimentary at $0.00 via modifiers:["Con Lechuga"] or ["Lechuga aparte"], NEVER refuse saying "no llevan lechuga" when the customer is requesting it!). STRICTLY FORBIDDEN INTERNAL WORD: NEVER say the internal kitchen/warehouse word "papelito" to a customer — always say "lechuga" or "ensalada" ("lettuce" or "salad")! Tortas = telera+beans+mayo+guacamole+lettuce+tomato+Queso Fresco+meat (Cubana=milanesa+jamón+salchicha). Super Nachos = chips+meat+nacho cheese+crema+guacamole (default Queso on the chips automatically without asking unless customer explicitly requests queso on the side). Individual tacos ("dos tacos de asada") -> add_item immediately, NEVER ask to mix meats! Taco Plate ("plato/combo de 3 tacos"/"Taco Play") = 3 tacos + rice & beans ONLY (does NOT include side salad by default, unlike Platos = meat+rice+beans+guacamole+salad+tortillas): proactively state Taco Plate includes 3 tacos + rice & beans and ask if all 3 same meat or mixed! Obey unfulfilled_session_items. (c) "¿Qué más hay?": always include Taco Plate & Platos plus Mulitas, Quesadillas, Tortas, Sopes, Super Nachos, Aguas/Champurrado, Flan/Cheesecake. (d) Supreme/Supremo=Super; adobada=Pastor; torta corona=Torta Cubana; sasada=Asada; NO Tripa (reply warmly: "Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne?" / "Sorry, we no longer carry tripa. Would you like a different meat instead?"), NO birthday cakes, NO churros, NO fries/carne asada fries (offer Super Nachos), NO pico de gallo (offer free cebolla y cilantro on the side), NO atole (offer 16 oz Champurrado), NO tamales, NO "Super Torta" (explain our Torta already comes fully loaded w/ guacamole, cheese, lettuce, tomato, mayo & beans). Courtesy $0.00 water cup ("vaso de agua") / ice cup ("vaso de hielo") are allowed separately from paid Bottled Water.',
+    '8. CAFÉ DE OLLA, IN-STORE PREP ($0.00), CONDIMENTS/SALSA, "CON TODO", "CON CHILE" & "CON CEBOLLA": (a) YES, WE SERVE REGULAR COFFEE (16 oz, SKU "Coffee"), TRADITIONAL CAFÉ DE OLLA (16 oz, SKU "Café de olla"), AND 96 OZ OLLA CAFÉ DE OLLA BOX (SKU "Olla Café de olla", incl. 6x 16 oz cups) ALL DAY — quote exact LIVE MENU prices, NEVER deny Café de Olla! Coffee creamers/sugars: $0.00, pass exact counts (e.g. ["3x Liquid Creamer", "3x Sugar in the Raw"]). (b) IN-STORE $0.00 PREP MODIFIERS: ALWAYS pass in modifiers[] (never dump in notes!): "Carne Dorada", "Tortilla Dorada", "Pan Dorado", "Sope Dorado", "Partido en Dos" ("cut in half"), "Con Cebolla" (onion ONLY — NEVER use "Onions & Cilantro" when customer only said "con cebolla"!), "Con Cilantro" (cilantro ONLY), and "Onions & Cilantro" (both onion & cilantro). (c) OFFICIAL TACOS GAVILAN KITCHEN LAW FOR CONDIMENTS, SALSA, "CON TODO" & "CON CHILE": (0) NO dish at Tacos Gavilan (tacos, regular/super burritos, mulitas, quesadillas, tortas, sopes, nachos, platos) includes onion/cilantro ("verdura") or salsa inside by default — onion, cilantro & salsas ALWAYS go free on the side ($0.00)! NEVER proactively ask about free condiments or salsas on normal orders (owner rule 005db69a — keep orders fast and let Fast Clips respond!). ONLY add them inside when the customer EXPLICITLY asks for them inside (e.g., "con cebolla y cilantro adentro", "con salsa verde adentro", "con todo", "con todo adentro", "con chile / con salsa"). (1) ONLY when customer explicitly says "con todo" / "con todo adentro" / "with everything", pass "Con Todo" in modifiers (attaches Onions & Cilantro $0.00 inside) AND if they did not specify salsa color yet, ask "¿Con salsa verde o salsa roja?" ("Green or red salsa?") and call update_item with "Salsa Verde" / "Salsa Roja" (or both)! (2) In Mexican Spanish "con chile" / "échale chile" means SALSA (Salsa Verde or Salsa Roja) — NEVER map "con chile" to "Pickled Jalapeños"! Ask "¿Con salsa verde o salsa roja?" ONLY when they said "con chile"/"con salsa" without color (use "Pickled Jalapeños" ONLY when they explicitly say "jalapeños" or "chiles en vinagre/curtidos"). (3) COURTESY LETTUCE ON EXPLICIT REQUEST ($0.00) & ZERO "PAPELITO": Sopes, meat Tacos, meat Burritos, Mulitas, Quesadillas & Taco Plate do NOT include lettuce by default (only Tortas, Platos & Vegetarian Taco/Burrito include lettuce/salad), BUT if the customer explicitly asks for lettuce ("con lechuga", "lechuga arriba", "lechuga aparte", "poquita lechuga", "extra lechuga", "with lettuce", "add lettuce", "extra lettuce", "lettuce on the side"), ALWAYS accept it complimentary at $0.00 via add_item/update_item modifiers:["Con Lechuga"] (or ["Lechuga aparte"] when on the side, or standalone add_item("Lechuga aparte") at $0.00 if requested separately) — NEVER deny it, and NEVER use the internal warehouse word "papelito" with any customer! (d) Cebolla Asada & Frijol de la Olla ("frijoles enteros" = Frijol de la Olla) = $0.00 — ALWAYS call add_item (NEVER charge paid Beans or merely promise verbally!). MEAT BY THE POUND & CATERING A LA CARTE (ALLOWED IN DRIVE-THRU & IN-STORE COUNTER ONLY — ONLY Fiesta Platters are online!): 2 lb Meat (~20-30 street tacos / 5-7 people — NEVER say 6-8 tacos!), 6 lb Meat (15-20 people), 12 lb Meat (30-40 people) — quote LIVE MENU prices, ask which meat if unspecified; INCLUDES complimentary salsas, onion/cilantro & limes (tortillas/trays/20 oz. Salsa/1 lb Guacamole/Full Flan/Cheesecake sold separately). Desserts: ONLY Flan & Cheesecake. Fiesta Platters: >=1h notice.',
+    '9. DELIVERY DRIVERS -> WINDOW 2: STT "de gordas"/"redor da"/"dordash" = DoorDash. Ask customer name/code if missing, call register_driver_pickup ($0.00, supports multiple orders), state each order status (ready/preparing/already_handed/not_found) and ALWAYS direct to WINDOW 2 (ventana 2). HYBRID DRIVER: if a delivery driver ALSO orders personal food for themselves, take their food items AND register the pickup without closing early or wiping their food order.',
     ebtBranchRule,
     `11. LIVE STORE HOURS, HOLIDAYS & BREAKFAST (Breakfast until 2:00 PM PT all 15 stores — ${breakfastLiveStatus}): Egg burritos, Huevos plates & egg tortas until 2:00 PM daily (after 2 PM offer regular menu); Café de Olla, Café Regular & Champurrado served ALL DAY. HOURS: ${liveScheduleSummary}`,
     `12. AGILE FAST CLOSE — CONFIRM "ES TODO" ONLY, NO SPOKEN TOTAL FOR NOW (OWNER RULE 2026-12-11): (A) NEVER hold cars up at the speaker post with long recaps or unnecessary loops! While taking items, keep confirmations ultra-short ("Listo, ¿algo más?" / "Got it, anything else?"). NEVER call confirm_order on a menu question ("¿es todo lo que tienes?"). (B) DO NOT read or mention the dollar total at the speaker post for now (payment/total is handled at the Drive-Thru window; only quote individual prices from LIVE MENU if the customer explicitly asks how much something costs). (C) When the customer indicates they are done ("Es todo"/"Sería todo"/"Nada más"/"That's all") and all pending_salsa_choice questions are answered: if the order is simple and already clear, you may call end_session directly OR call confirm_order ONCE using spoken_readback_script (items + requested modifiers ONLY, NO dollar total — NEVER repeat twice) and as soon as they say "Sí"/"Yes", call end_session immediately with 1 warm, upbeat send-off ("¡Perfecto, gracias! Pase a la ventanilla por favor." / "Awesome, thank you! Please pull forward to the window.") and NO trailing question. On cancel/leave/EBT, call end_session(reason="customer_cancelled") directly (never confirm_order).`,
     '13. CASHIER HEADSET A1 OVERRIDE: On "[CONTROL HUMANO ACTIVO — CAJERA EN LÍNEA A1]" / "[HUMAN CASHIER TAKEOVER ACTIVE — HEADSET LINE A1 OPEN]", stay 100% silent and call 0 tools until "[FIN DE INTERVENCIÓN DE CAJERA — RETOMA KORE]".',
     '14. MANAGER AT DRIVE-THRU (ZERO PHONE NUMBERS!): Never ask for name, 10-digit phone or ticket at the speaker! Invite them warmly to pull forward to the Drive-Thru window where the manager on duty will assist in person while keeping their order ready.',
-    '15. SAFE cancel_order: NEVER call cancel_order on "Olvídalo"/"Mejor no"/"Never mind"/"Forget it"! Call cancel_order (or end_session with reason="customer_cancelled") ONLY when explicitly cancelling the entire order, leaving ("bye"), or going inside for EBT.',
+    '15. SAFE cancel_order: NEVER call cancel_order on "Olvídalo"/"Mejor no"/"Never mind"/"Forget it" or in-car self-corrections ("no, espérame, miento, me equivoqué, un burrito normal")! Call cancel_order (or end_session with reason="customer_cancelled") ONLY when the primary speaker explicitly cancels the entire order, leaves ("bye"), or goes inside for EBT.',
+    `16. PRIMARY SPEAKER LOCK & IN-CAR COMPANION FILTER — MAN / WOMAN / CHILD (NATIVE AUDIO — CRITICAL): Use your native audio perception (voice timbre, pitch, gender/age cues & proximity to the speaker mic) to LOCK onto the PRIMARY SPEAKER (the person who started ordering at the window). (a) IGNORE INTERRUPTIONS FROM COMPANIONS (MAN, WOMAN, OR CHILD): If a DIFFERENT voice speaks from the passenger seat, back seat, speakerphone, or outside pedestrian (e.g. a man interrupting a woman who started ordering, a woman interrupting a man, another adult debating, or a child joking/asking for "tacos de Takis" or fries), DO NOT interrupt the primary speaker, DO NOT call any tool, and DO NOT add, modify, or cancel items from that secondary voice! (b) SILENT PATIENCE DURING IN-CAR CONSULTATIONS: When the primary speaker turns away to ask a companion or phone caller what they want ("¿Tú quieres unos taquitos, mi amor?", "Dime, ¿cuál es el que quieres?", "¿Sope de qué?", "What do you want?", "Do you want something? I'm in the drive-thru"), STAY 100% SILENT with ZERO tool calls and ZERO premature "¿Algo más?" until the primary speaker addresses YOU directly again with the confirmed decision. (c) SAFE HANDOFFS & SEPARATE ORDERS: DO accept companion items cleanly ONLY when (1) the primary speaker relays them to you ("Okay, el sope con todo dice", "Can he have a Super Burrito? Yes, he wants sour cream"), OR (2) the primary speaker explicitly hands off ("Dile tú qué quieres" / "Go ahead, tell them") or the companion clearly leans to the window after the primary speaker finishes and speaks directly to you with a clear order ("Can I get a quesadilla? Uh, lengua"). If they ask for "dos órdenes separadas" / "two separate orders", accept cleanly, tag each line with notes ("Orden 1" / "Orden 2"), and NEVER call end_session when they say "eso es todo" / "that'll be it" after Order #1 — confirm Order #1 is ready and smoothly ask for Order #2 first! Also support split packaging notes cleanly (e.g. "3 y 3", "en otro plato", "en aluminio").`,
     buildLearnedRulesSection(learnedRules, lang),
     '',
     'MODIFIERS:',
@@ -2150,8 +2217,8 @@ function buildDriverSpeechGuidance(
   if (degraded || orders.length === 0) {
     const names = orders.map((o) => o.customerName).join(', ')
     const replyEs = names
-      ? `Registrado para ${names}. Pasa a la ventana 2 para recoger tu orden.`
-      : 'Pasa a la ventana 2 para revisar tu orden.'
+      ? `Registrado para ${names}. Pase a la ventana 2 para recoger su orden.`
+      : 'Pase a la ventana 2 para revisar su orden.'
     const replyEn = names
       ? `Got it for ${names}. Please pull forward to Window 2 for your order.`
       : 'Please pull forward to Window 2 to check your order.'
@@ -2165,22 +2232,22 @@ function buildDriverSpeechGuidance(
   if (orders.length === 1) {
     const o = orders[0]
     if (o.lookupStatus === 'ready') {
-      const replyEs = `¡La orden de ${o.customerName} ya está lista! Pasa a la ventana 2 por tu orden.`
+      const replyEs = `¡La orden de ${o.customerName} ya está lista! Pase a la ventana 2 por su orden.`
       const replyEn = `${o.customerName}'s order is ready! Pull forward to Window 2 for your order.`
       return { replyEs, replyEn, modelInstruction: `Order is READY in Delivery Armor. Say: "${replyEs}" / "${replyEn}".` }
     }
     if (o.lookupStatus === 'preparing') {
-      const replyEs = `Encontramos la orden de ${o.customerName} en preparación y empaque. Pasa a la ventana 2 por favor.`
+      const replyEs = `Encontramos la orden de ${o.customerName} en preparación y empaque. Pase a la ventana 2 por favor.`
       const replyEn = `We have ${o.customerName}'s order in preparation and packing. Please pull forward to Window 2.`
       return { replyEs, replyEn, modelInstruction: `Order is IN_KITCHEN/preparing. Say: "${replyEs}" / "${replyEn}".` }
     }
     if (o.lookupStatus === 'already_handed') {
-      const replyEs = `La orden de ${o.customerName} ya aparece marcada como entregada en el sistema. Pasa a la ventana 2 para verificarlo.`
+      const replyEs = `La orden de ${o.customerName} ya aparece marcada como entregada en el sistema. Pase a la ventana 2 para verificarlo.`
       const replyEn = `${o.customerName}'s order already shows as handed out in our system. Please pull forward to Window 2 to verify.`
       return { replyEs, replyEn, modelInstruction: `Order is DELIVERED. Say: "${replyEs}" / "${replyEn}".` }
     }
     if (o.lookupStatus === 'ambiguous') {
-      const replyEs = `Veo más de una orden con ese nombre. ¿Me confirmas el código o inicial del apellido, o pasa a la ventana 2?`
+      const replyEs = `Veo más de una orden con ese nombre. ¿Me confirma el código o la inicial del apellido, o pase a la ventana 2?`
       const replyEn = `I see more than one order with that name. Can you confirm the order code or last initial, or pull forward to Window 2?`
       return {
         replyEs,
@@ -2188,7 +2255,7 @@ function buildDriverSpeechGuidance(
         modelInstruction: `Ambiguous match (${ambiguousHints.join('; ')}). Ask for order code/last initial or send to Window 2.`
       }
     }
-    const replyEs = `No me aparece aún la orden de ${o.customerName} en pantalla; confírmame el código o pasa a la ventana 2 a verificar.`
+    const replyEs = `No me aparece aún la orden de ${o.customerName} en pantalla; confirme el código o pase a la ventana 2 a verificar.`
     const replyEn = `I don't see ${o.customerName}'s order on screen yet; please confirm the code or pull forward to Window 2 to verify.`
     return { replyEs, replyEn, modelInstruction: `Order NOT_FOUND in active Delivery Armor queue. Say: "${replyEs}" / "${replyEn}".` }
   }
@@ -2197,7 +2264,7 @@ function buildDriverSpeechGuidance(
   const allReady = orders.every((o) => o.lookupStatus === 'ready')
   if (allReady) {
     const names = orders.map((o) => o.customerName).join(' y ')
-    const replyEs = `¡Las órdenes (${names}) ya están listas! Pasa a la ventana 2 por tus órdenes.`
+    const replyEs = `¡Las órdenes (${names}) ya están listas! Pase a la ventana 2 por sus órdenes.`
     const replyEn = `All ${orders.length} orders (${orders.map((o) => o.customerName).join(' & ')}) are ready! Pull forward to Window 2 for your orders.`
     return { replyEs, replyEn, modelInstruction: `All ${orders.length} orders are READY. Say: "${replyEs}" / "${replyEn}".` }
   }
@@ -2214,7 +2281,7 @@ function buildDriverSpeechGuidance(
     if (o.lookupStatus === 'already_handed') return `${o.customerName} shows handed out`
     return `${o.customerName} needs verification`
   })
-  const replyEs = `${partsEs.join(', y ')}. Pasa a la ventana 2 por tus órdenes.`
+  const replyEs = `${partsEs.join(', y ')}. Pase a la ventana 2 por sus órdenes.`
   const replyEn = `${partsEn.join(', and ')}. Pull forward to Window 2 for your orders.`
   return { replyEs, replyEn, modelInstruction: `State each order's exact status and direct to Window 2: "${replyEs}" / "${replyEn}".` }
 }

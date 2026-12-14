@@ -57,8 +57,17 @@
  *   (aritmética exacta `Mulita Regular + Guacamole` vs `Super Mulita`) y `rule:kore_no_cancel_on_olvidalo` (bloqueo de `cancel_order`
  *   ante `"Olvídalo entonces."`).
  * - Blindaje Fase 26 (`2026-11-21`): filtro determinista `shouldRejectCandidateLearningFinding` contra ruido 1-off y propuestas LLM
- *   que contradicen políticas oficiales, ranking `approved` -> `auto_applied` (`evidence_count DESC`, tope `35`), sincronización de
+ *   que contradicen políticas oficiales, ranking `approved` -> `auto_applied` (`evidence_count DESC`), sincronización de
  *   `synonym_fix` como `stt_synonym` sin crear FAQ falsos en `phone_knowledge_base`, y sellado de llamadas de `0` turnos.
+ * - Upgrade Entrenamiento Continuo Real + Blindaje DB (`2026-12-13`):
+ *   1) Elimina 5 `SELECT *` en `phone_learning_items` (`SELECT_PHONE_LEARNING_COLS`) y acota `UPDATE` de llamadas de 0 turnos.
+ *   2) Corrige truncamiento silencioso en `loadActiveKoreLearnedRules` (`maxLen=960`, orden `status ASC` para `approved` primero) y
+ *      visibilidad total en `getKoreLearningDashboard` (activos/pendientes separados de `dismissed` + conteo real `count: 'exact'`).
+ *   3) Bloquea auto-promoción ciega de `cashier_takeover:*` y `shadow_distill:*` (siempre `needs_owner_input`), fija `maxOutputTokens: 2048`
+ *      y `timeoutMs: 16_000` para Gemini 4, amplía `inferAppliesToChannels` y detectores deterministas (no leer total, verdura aparte,
+ *      ítems prohibidos, Champurrado/Café 16 oz), y añade `distillShadowCorpusInsights` por lotes (`>= 3` carros reales, 0 contaminación).
+ *   4) Regla oficial dueño (`2026-12-14`): lechuga de cortesía `$0.00` bajo pedido explícito (`"Con Lechuga"` / `"Lechuga aparte"`),
+ *      `"sin lechuga"` aceptado en 1 paso y bloqueo total de la palabra interna de bodega `"papelito"` en toda regla/respuesta al cliente.
  */
 
 import { createHash } from 'node:crypto'
@@ -153,10 +162,14 @@ interface CandidateFinding {
   proposedRuleEs?: string | null
   proposedRuleEn?: string | null
   avgLatencyMs?: number | null
+  evidenceCount?: number
 }
 
 export const SELECT_LEARNING_COLS =
   'id, store_id, source_session_id, source_phone_call_id, synced_kb_id, synced_phone_item_id, applies_to_channels, dedupe_key, source_type, item_kind, status, question_or_trigger, question_or_trigger_en, customer_quote, kore_quote, proposed_rule_es, proposed_rule_en, owner_instruction, evidence_count, avg_latency_ms, resolved_by, resolved_by_name, resolved_at, created_at, updated_at'
+
+const SELECT_PHONE_LEARNING_COLS =
+  'id, store_id, source_call_id, dedupe_key, source_type, item_kind, status, applies_to_channels, synced_dt_item_id, category, question_or_trigger, question_or_trigger_en, trigger_keywords, customer_quote, kore_quote, doubt_for_owner, doubt_for_owner_en, proposed_rule_es, proposed_rule_en, fast_reply_es, fast_reply_en, owner_instruction, evidence_count, avg_latency_ms, audio_prewarmed, kb_entry_id, resolved_by, resolved_by_name, resolved_at, created_at, updated_at'
 
 const GEMINI_REST_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon'] as const
 const ACTIVE_RULES_TTL_MS = 15_000
@@ -179,16 +192,53 @@ export function invalidateKoreLearnedRulesCache() {
   activeRulesCache.clear()
 }
 
+function replacePapelitoOutsideProhibition(rawText: string, lang: 'es' | 'en'): string {
+  const replacement = lang === 'en' ? 'side salad' : 'ensalada'
+  return rawText.replace(/\bpapelitos?(?:\s+para\s+tortas?)?\b/gi, (match, offset: number, full: string) => {
+    const prefix = full.slice(Math.max(0, offset - 65), offset)
+    if (
+      /\b(?:prohibido|jam[aá]s|nunca|evita(?:r)?|no\s+(?:usar|uses|decir|digas|mencionar|menciones)|never\s+(?:use|say|mention)|do\s+not\s+(?:use|say|mention)|don'?t\s+(?:use|say|mention)|forbidden|jerga(?:\s+interna)?|internal\s+(?:jargon|term|sku)|palabra(?:\s+interna)?)\b[^.!?\n]*$/i.test(
+        prefix
+      )
+    ) {
+      return match
+    }
+    return replacement
+  })
+}
+
 function sanitizeRuleText(raw: unknown, maxLen = 420, lang: 'es' | 'en' = 'es'): string {
-  const base = String(raw ?? '')
+  const pre = String(raw ?? '')
     .replace(/\u0000/g, '')
     .replace(/\bTacos\s+El\s+Gavil[aá]n\b/gi, 'Tacos Gavilan')
     .replace(/\bTacos\s+Gavil[aá]n\b/gi, 'Tacos Gavilan')
     .replace(/\bMXN\b/gi, 'USD')
     .replace(/\bpesos?\b/gi, lang === 'en' ? 'USD dollars' : 'dólares USD')
+  // Prohibición estricta cliente: jamás filtrar "papelito" a reglas de cara al cliente, preservando intactas meta-reglas de prohibición
+  const base = replacePapelitoOutsideProhibition(pre, lang)
     .replace(/\s+/g, ' ')
     .trim()
   return sanitizeCustomerStoreReferencesInText(base, lang).replace(/\s+/g, ' ').trim().slice(0, maxLen)
+}
+
+const OFFICIAL_SOPE_COURTESY_LETTUCE_RULE_ES =
+  'En Tacos Gavilan el Sope de receta base es una tortilla gruesa de maíz con frijoles refritos, crema (sour cream), queso Cotija desmoronado y la carne a elegir (el Sope de Queso lleva Queso Fresco y Cotija), sin lechuga ni tomate por defecto; PERO si el cliente pide explícitamente agregarle lechuga (arriba o aparte), SÍ se le otorga de cortesía sin costo ($0.00) pasándola en modifiers sin negarla jamás.'
+
+const OFFICIAL_SOPE_COURTESY_LETTUCE_RULE_EN =
+  'At Tacos Gavilan, a Sope by base recipe is a thick corn tortilla topped with refried beans, sour cream, crumbled Cotija cheese, and choice of meat (Cheese Sope uses Queso Fresco and Cotija), without lettuce or tomato by default; HOWEVER, if the customer explicitly asks to add lettuce (on top or on the side), always grant it complimentary at $0.00 via modifiers without ever refusing it.'
+
+export function isRuleDenyingCourtesyLettuce(raw: unknown): boolean {
+  const txt = String(raw ?? '').trim()
+  if (!txt) return false
+  const hasUnnegatedRefuseVerb =
+    /(?<!\b(?:no|nunca|jam[aá]s|sin|prohibido|never|not|don'?t|without)(?:\s+(?:ever|jamas|jam[aá]s|nunca))?\s+)\b(?:negar|niega|niegues|refus(?:e|ing)|deny(?:ing)?)\b[^.!?]{0,65}\b(?:lechugas?|lettuce)\b/i.test(
+      txt
+    )
+  const hasProhibitionOnGranting =
+    /\b(?:(?:no|nunca|jam[aá]s|prohibido)\s+(?:se\s+)?(?:da|dar|otorgar?|permite|permitir|agrega|agregar|poner|ponemos|incluye|servir)|(?:never|do\s+not|don'?t|cannot|can'?t|forbidden\s+to)\s+(?:ever\s+)?(?:give|add|allow|grant|put|serve))\b[^.!?]{0,65}\b(?:lechugas?|lettuce)\b/i.test(
+      txt
+    )
+  return hasUnnegatedRefuseVerb || hasProhibitionOnGranting
 }
 
 /**
@@ -213,8 +263,13 @@ export function inferAppliesToChannels(
   const dedupe = String(meta.dedupeKey || '').trim().toLowerCase()
   if (kind === 'audio_prewarm' || dedupe.startsWith('prewarm:')) return 'phone_only'
   if (kind === 'latency_insight') {
-    if (dedupe.startsWith('insight:vad_bg_noise')) return 'drive_thru_only'
+    if (dedupe.startsWith('insight:vad_bg_noise') || dedupe.startsWith('insight:shadow_corpus_digest')) {
+      return 'drive_thru_only'
+    }
     if (dedupe.startsWith('latency:')) return 'phone_only'
+  }
+  if (dedupe.startsWith('shadow_distill:')) {
+    return 'drive_thru_only'
   }
   if (
     dedupe === 'doubt:general_manager_request_without_order_issue' ||
@@ -227,7 +282,8 @@ export function inferAppliesToChannels(
     dedupe === 'rule:kore_no_cancel_on_olvidalo' ||
     dedupe === 'rule:kore_no_coffee_sides_limit_rejection' ||
     dedupe === 'rule:kore_no_double_welcome_or_customer_gender' ||
-    dedupe === 'rule:kore_individual_tacos_never_ask_combine'
+    dedupe === 'rule:kore_individual_tacos_never_ask_combine' ||
+    dedupe === 'rule:dt_agile_no_spoken_total_for_now'
   ) {
     return 'drive_thru_only'
   }
@@ -279,12 +335,19 @@ export function inferAppliesToChannels(
   }
 
   if (
-    /\bno\s+(?:tomamos|levantamos|aceptamos|hacemos|recibimos)\s+(?:ordenes|pedidos)\s+por\s+telefono\b/.test(combined) ||
+    /\bno\s+(?:tomamos|levantamos|aceptamos|hacemos|recibimos)\s+(?:ordenes|pedidos)(?:\s+por\s+telefono)?\b/.test(combined) ||
     /\b(?:pedidos?\s+telefonicos?|ordenes?\s+telefonicas?|(?:pedir|ordenar|hacer\s+un[a]?\s+(?:orden|pedido)|realizar\s+un[a]?\s+(?:orden|pedido))\s+por\s+telefono|phone\s+orders?|orders?\s+over\s+the\s+phone|order(?:ing)?\s+by\s+phone)\b/.test(
       combined
     ) ||
-    /\bdo\s+not\s+take\s+(?:orders\s+over\s+the\s+phone|phone\s+orders)\b/.test(combined) ||
-    /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|devolver\s+la\s+llamada|regresar\s+la\s+llamada|callback\s+request)\b/.test(
+    /\bdo\s+not\s+take\s+(?:orders\s+over\s+the\s+phone|phone\s+orders)|we\s+don\s*t\s+take\s+orders\b/.test(combined) ||
+    /\b(?:create\s+manager\s+callback|send\s+delivery\s+armor\s+order\s+note|validate\s+order\s+ticket|caller\s+id)\b/.test(
+      combined
+    ) ||
+    /\b(?:ubicacion\s+especifica\s+de\s+la\s+linea|linea\s+que\s+estas\s+atendiendo|specific\s+location\s+of\s+the\s+line|herramienta\s+de\s+horarios|store\s+s\s+hours\s+tool)\b/.test(
+      combined
+    ) ||
+    (/\bticket\s+fisico\b/.test(combined) && /\b(?:reclamo|estatus|claim|status)\b/.test(combined)) ||
+    /\b(?:recados?|alerta\s+prioritaria\s+al\s+gerente|devolver\s+la\s+llamada|regresar\s+la\s+llamada|callback\s+request|para\s+el\s+callback|for\s+the\s+callback)\b/.test(
       combined
     ) ||
     /\b(?:desvio\s+condicional|spectrum\s+landline|att\s+wireless|at\s+t\s+wireless|forwardedfrom|ring\s+timeout|numero\s+twilio)\b/.test(
@@ -432,15 +495,16 @@ export async function loadActiveKoreLearnedRules(
   const { data, error } = await supabaseAdmin
     .from('dt_kore_learning_items')
     .select(
-      'id, store_id, item_kind, status, applies_to_channels, synced_kb_id, question_or_trigger, question_or_trigger_en, proposed_rule_es, proposed_rule_en, owner_instruction, evidence_count, updated_at'
+      'id, dedupe_key, store_id, item_kind, status, applies_to_channels, synced_kb_id, question_or_trigger, question_or_trigger_en, proposed_rule_es, proposed_rule_en, owner_instruction, evidence_count, updated_at'
     )
     .in('status', ['approved', 'auto_applied'])
     .in('applies_to_channels', ['both', 'drive_thru_only'])
     .neq('item_kind', 'latency_insight')
     .or(`store_id.is.null,store_id.eq.${Math.trunc(storeId)}`)
+    .order('status', { ascending: true }) // 'approved' < 'auto_applied' alfabéticamente: nunca expulsar reglas aprobadas del dueño
     .order('evidence_count', { ascending: false })
     .order('updated_at', { ascending: false })
-    .limit(60)
+    .limit(80)
 
   if (error || !Array.isArray(data)) return hit?.rules || []
 
@@ -455,9 +519,19 @@ export async function loadActiveKoreLearnedRules(
 
   const rules: ActiveKoreLearnedRule[] = []
   for (const r of sortedRows) {
-    const ruleEs = sanitizeRuleText(r.proposed_rule_es || r.owner_instruction || '')
-    const ruleEn = sanitizeRuleText(r.proposed_rule_en || r.owner_instruction || ruleEs, 420, 'en')
+    let ruleEs = sanitizeRuleText(r.proposed_rule_es || r.owner_instruction || '', 960, 'es')
+    let ruleEn = sanitizeRuleText(r.proposed_rule_en || r.owner_instruction || ruleEs, 960, 'en')
     if (!ruleEs && !ruleEn) continue
+    if (isRuleDenyingCourtesyLettuce(ruleEs) || isRuleDenyingCourtesyLettuce(ruleEn)) continue
+    if (
+      String(r.dedupe_key || '') === 'rule:sope_official_recipe_no_lettuce' ||
+      (/\bsopes?\b/i.test(ruleEs) &&
+        /\bjam[aá]s\s+lleva[n]?\s+lechuga\b/i.test(ruleEs) &&
+        !/\b(?:cortes[ií]a|\$0\.00)\b/i.test(ruleEs))
+    ) {
+      ruleEs = OFFICIAL_SOPE_COURTESY_LETTUCE_RULE_ES
+      ruleEn = OFFICIAL_SOPE_COURTESY_LETTUCE_RULE_EN
+    }
     rules.push({
       id: String(r.id),
       storeId: r.store_id === null || r.store_id === undefined ? null : Number(r.store_id),
@@ -548,7 +622,7 @@ export async function syncLearningItemToPhoneKnowledgeBase(itemRow: any): Promis
     if (syncedPhoneItemId) {
       const { data } = await supabaseAdmin
         .from('phone_learning_items')
-        .select('*')
+        .select(SELECT_PHONE_LEARNING_COLS)
         .eq('id', syncedPhoneItemId)
         .maybeSingle()
       if (data?.id) phoneTwin = data
@@ -556,7 +630,7 @@ export async function syncLearningItemToPhoneKnowledgeBase(itemRow: any): Promis
     if (!phoneTwin) {
       const { data } = await supabaseAdmin
         .from('phone_learning_items')
-        .select('*')
+        .select(SELECT_PHONE_LEARNING_COLS)
         .eq('synced_dt_item_id', dtId)
         .limit(1)
         .maybeSingle()
@@ -565,7 +639,7 @@ export async function syncLearningItemToPhoneKnowledgeBase(itemRow: any): Promis
     if (!phoneTwin && syncedKbId) {
       const { data } = await supabaseAdmin
         .from('phone_learning_items')
-        .select('*')
+        .select(SELECT_PHONE_LEARNING_COLS)
         .eq('kb_entry_id', syncedKbId)
         .limit(1)
         .maybeSingle()
@@ -576,7 +650,7 @@ export async function syncLearningItemToPhoneKnowledgeBase(itemRow: any): Promis
     if (!phoneTwin && itemRow.dedupe_key) {
       const { data } = await supabaseAdmin
         .from('phone_learning_items')
-        .select('*')
+        .select(SELECT_PHONE_LEARNING_COLS)
         .eq('dedupe_key', String(itemRow.dedupe_key))
         .maybeSingle()
       if (data?.id && (!data.synced_dt_item_id || String(data.synced_dt_item_id) === dtId)) {
@@ -589,7 +663,7 @@ export async function syncLearningItemToPhoneKnowledgeBase(itemRow: any): Promis
       if (fpTrigger.length >= 8 || fpQuote.length >= 8 || itemRow.source_phone_call_id) {
         const { data: openPhone } = await supabaseAdmin
           .from('phone_learning_items')
-          .select('*')
+          .select(SELECT_PHONE_LEARNING_COLS)
           .is('synced_dt_item_id', null)
           .not('item_kind', 'in', '("audio_prewarm","latency_insight")')
           .limit(100)
@@ -762,13 +836,20 @@ export async function syncLearningItemToPhoneKnowledgeBase(itemRow: any): Promis
       }
     }
   } else if (
-    syncedKbId &&
-    (channels === 'drive_thru_only' || status === 'dismissed' || status === 'needs_owner_input' || itemKind === 'latency_insight')
+    channels === 'drive_thru_only' ||
+    status === 'dismissed' ||
+    status === 'needs_owner_input' ||
+    itemKind === 'latency_insight'
   ) {
-    await supabaseAdmin
-      .from('phone_knowledge_base')
-      .update({ is_active: false, updated_at: nowIso })
-      .eq('id', syncedKbId)
+    const kbIdsToDeactivate = Array.from(
+      new Set([syncedKbId, phoneTwin?.kb_entry_id ? String(phoneTwin.kb_entry_id) : null].filter(Boolean) as string[])
+    )
+    if (kbIdsToDeactivate.length > 0) {
+      await supabaseAdmin
+        .from('phone_knowledge_base')
+        .update({ is_active: false, updated_at: nowIso })
+        .in('id', kbIdsToDeactivate)
+    }
   }
 
   // 2) Sincronizar con public.phone_learning_items (excepto latency_insight)
@@ -1203,9 +1284,9 @@ export async function buildBilingualRuleFromOwnerInstruction(params: {
     const llmRes = await generateGeminiLearningJson<{ triggerEn?: string; es?: string; en?: string }>({
       models: GEMINI_REST_MODELS,
       prompt,
-      maxOutputTokens: 320,
+      maxOutputTokens: 2048,
       temperature: 0.1,
-      timeoutMs: 5000
+      timeoutMs: 16_000
     })
     if (llmRes?.data) {
       const es = explicitEs || sanitizeRuleText(llmRes.data?.es, 400)
@@ -1310,9 +1391,9 @@ export function extractDeterministicSessionFindings(
       customerQuote: bgNoiseTurn ? sanitizeRuleText(bgNoiseTurn.text, 260) : null,
       koreQuote: cutOffKoreTurn ? sanitizeRuleText(cutOffKoreTurn.text, 220) : null,
       proposedRuleEs:
-        'VAD silenceDurationMs=1150 ms + Barge-In 128 ms (4 bloques, pre-ataque 192 ms, continuación suave 64 ms @ 0.024) + KoreCustomerHoldController (45 s) + isNonLatinNoiseTranscript ("जी के") + endsWithDanglingClauseConnector ("...no crema es", "...hablar con el") + isExplicitWholeOrderCancelIntent ("Olvídalo entonces" jamás cancela la orden).',
+        'VAD + Barge-In 128 ms + Bloqueo acústico de hablante principal (Capa 1) + Filtro de consulta con acompañantes en carro (Capa 2, hold 18–45 s) + isNonLatinNoiseTranscript + endsWithDanglingClauseConnector + isExplicitWholeOrderCancelIntent.',
       proposedRuleEn:
-        'VAD silenceDurationMs=1150 ms + Barge-In 128 ms (4 chunks, 192 ms pre-onset, 64 ms @ 0.024 continuation grace) + KoreCustomerHoldController (45 s) + isNonLatinNoiseTranscript ("जी के") + endsWithDanglingClauseConnector ("...no crema es", "...hablar con el") + isExplicitWholeOrderCancelIntent ("Olvídalo entonces" never cancels the order).',
+        'VAD + 128 ms Barge-In + Primary-speaker acoustic lock (Layer 1) + In-car companion consultation filter (Layer 2, 18–45 s hold) + isNonLatinNoiseTranscript + endsWithDanglingClauseConnector + isExplicitWholeOrderCancelIntent.',
       avgLatencyMs: avgLat
     })
   }
@@ -1545,14 +1626,19 @@ export function extractDeterministicSessionFindings(
     })
   }
 
-  // 2b) Error real de ingredientes: decir que el Sope lleva lechuga / lettuce
-  const koreSopeLettuceTurn = turns.find(
-    (t) =>
-      t.role === 'kore' &&
-      /\b(lechuga|lettuce)\b/i.test(t.text) &&
-      !/\b(?:no\s+lleva|sin\s+lechuga|no\s+lettuce|without\s+lettuce|tortas?)\b/i.test(t.text) &&
-      turns.some((u) => /\bsopes?\b/i.test(u.text))
+  // 2b) Error real de ingredientes: decir que el Sope lleva lechuga por defecto cuando el cliente NO pidió lechuga
+  const customerExplicitlyMentionedLettuce = turns.some(
+    (u) => u.role === 'customer' && /\b(lechugas?|lettuce)\b/i.test(String(u.text || ''))
   )
+  const koreSopeLettuceTurn = !customerExplicitlyMentionedLettuce
+    ? turns.find(
+        (t) =>
+          t.role === 'kore' &&
+          /\b(lechuga|lettuce)\b/i.test(t.text) &&
+          !/\b(?:no\s+lleva|sin\s+lechuga|no\s+lettuce|without\s+lettuce|tortas?)\b/i.test(t.text) &&
+          turns.some((u) => /\bsopes?\b/i.test(u.text))
+      )
+    : undefined
   if (koreSopeLettuceTurn) {
     findings.push({
       storeId: null,
@@ -1562,17 +1648,154 @@ export function extractDeterministicSessionFindings(
       itemKind: 'learned_rule',
       status: 'auto_applied',
       appliesToChannels: 'both',
-      questionOrTrigger: 'Cliente pregunta qué lleva el Sope (ingredientes oficiales sin lechuga)',
-      questionOrTriggerEn: 'Customer asks what comes on the Sope (official ingredients without lettuce)',
+      questionOrTrigger: 'Cliente pregunta qué lleva el Sope (sin lechuga de receta base, cortesía $0.00 si la piden)',
+      questionOrTriggerEn: 'Customer asks what comes on the Sope (no lettuce by base recipe, complimentary $0.00 on request)',
       customerQuote: sanitizeRuleText(
         turns.find((t) => t.role === 'customer' && /\bsopes?\b/i.test(t.text))?.text || '¿Qué lleva el sope?',
         240
       ),
       koreQuote: sanitizeRuleText(koreSopeLettuceTurn.text, 240),
+      proposedRuleEs: OFFICIAL_SOPE_COURTESY_LETTUCE_RULE_ES,
+      proposedRuleEn: OFFICIAL_SOPE_COURTESY_LETTUCE_RULE_EN,
+      avgLatencyMs: avgLat
+    })
+  }
+
+  // 2j) Regla dueño 2026-12-11: Kore leyó el total en dólares en el poste sin que el cliente preguntara
+  const customerAskedTotal = turns.some(
+    (t) =>
+      t.role === 'customer' &&
+      /\b(?:cu[aá]nto\s+(?:es|va|ser[ií]a|sale|me\s+sale)|total|how\s+much|what(?:'s|\s+is)\s+(?:my|the)\s+total)\b/i.test(
+        String(t.text || '')
+      )
+  )
+  const koreSpokeTotalTurn = !customerAskedTotal
+    ? turns.find(
+        (t) =>
+          t.role === 'kore' &&
+          /\b(?:su\s+total\s+(?:es|ser[ií]a)|el\s+total\s+(?:es|ser[ií]a)|your\s+total\s+(?:is|comes\s+to)|that(?:'ll|\s+will)?\s+be)\s+(?:de\s+)?\$\d/i.test(
+            String(t.text || '')
+          )
+      )
+    : undefined
+  if (koreSpokeTotalTurn) {
+    findings.push({
+      storeId: null,
+      sourceSessionId: sessionId,
+      dedupeKey: 'rule:dt_agile_no_spoken_total_for_now',
+      sourceType,
+      itemKind: 'learned_rule',
+      status: 'auto_applied',
+      appliesToChannels: 'drive_thru_only',
+      questionOrTrigger: 'Cierre ágil en Drive-Thru sin retener al cliente ni leer el total por ahora',
+      questionOrTriggerEn: 'Agile Drive-Thru closing without delaying customers or reading the dollar total for now',
+      customerQuote: sanitizeRuleText(turns.find((t) => t.role === 'customer')?.text || '', 220) || null,
+      koreQuote: sanitizeRuleText(koreSpokeTotalTurn.text, 240),
       proposedRuleEs:
-        'En Tacos Gavilan el Sope es una tortilla gruesa de maíz con frijoles refritos, crema (sour cream), queso Cotija desmoronado y la carne a elegir (el Sope de Queso lleva Queso Fresco y Cotija); JAMÁS lleva lechuga ni tomate.',
+        'VELOCIDAD EN DRIVE-THRU: Sé muy ágil y no retengas al cliente en el poste. Toma sus platillos directo, pregunta breve "¿Sería todo?", repite rápido solo si hace falta y envíalo a ventanilla ("¡Perfecto, pase a la ventanilla por favor!"). POR AHORA NO menciones ni leas el total en dólares en el poste — el total se cobra directo en ventanilla.',
       proposedRuleEn:
-        'At Tacos Gavilan, a Sope is a thick corn tortilla topped with refried beans, sour cream, crumbled Cotija cheese, and choice of meat (Cheese Sope uses Queso Fresco and Cotija); it NEVER comes with lettuce or tomato.',
+        'DRIVE-THRU SPEED: Stay brisk and never delay customers at the speaker post. Take items directly, ask briefly "Anything else?", confirm quickly if needed, and send them to the window ("Perfect, please pull forward to the window!"). FOR NOW do NOT mention or read the dollar total at the speaker post — the window handles the final total.',
+      avgLatencyMs: avgLat
+    })
+  }
+
+  // 2k) Verdura y salsa SIEMPRE aparte por defecto: detectar si Kore afirma que vienen adentro por defecto
+  const koreVerduraInsideDefaultTurn = turns.find(
+    (t) =>
+      t.role === 'kore' &&
+      /\b(?:llevan?|vienen?|incluyen?|comes?\s+with)\b[^.!?]{0,60}\b(?:cebolla\s+y\s+cilantro|cilantro\s+y\s+cebolla|verdura|salsa)\b[^.!?]{0,30}\b(?:adentro|inside|por\s+defecto|by\s+default)\b/i.test(
+        String(t.text || '')
+      ) &&
+      !/\b(?:no\s+(?:llevan?|vienen?|incluyen?)|siempre\s+(?:van\s+)?aparte|always\s+on\s+the\s+side|never\s+inside)\b/i.test(
+        String(t.text || '')
+      )
+  )
+  if (koreVerduraInsideDefaultTurn) {
+    findings.push({
+      storeId: null,
+      sourceSessionId: sessionId,
+      dedupeKey: 'rule:official_never_assume_drink_size_and_ask_condiments',
+      sourceType,
+      itemKind: 'learned_rule',
+      status: 'auto_applied',
+      appliesToChannels: 'drive_thru_only',
+      questionOrTrigger: 'Verdura (cebolla y cilantro) y salsas SIEMPRE aparte por defecto + nunca asumir tamaño Mediana en bebidas',
+      questionOrTriggerEn: 'Onion/cilantro and salsas ALWAYS on the side by default + never assume Medium size on drinks',
+      customerQuote: sanitizeRuleText(turns.find((t) => t.role === 'customer')?.text || '', 220) || null,
+      koreQuote: sanitizeRuleText(koreVerduraInsideDefaultTurn.text, 240),
+      proposedRuleEs:
+        'En Tacos Gavilan NINGÚN platillo lleva verdura (cebolla y cilantro) ni salsas adentro por defecto: SIEMPRE van aparte ($0.00) y SOLO adentro si el cliente lo pide explícitamente. Nunca asumas tamaño Mediana en aguas frescas o sodas de fuente sin preguntar.',
+      proposedRuleEn:
+        'At Tacos Gavilan NO dish includes onion/cilantro or salsas inside by default: they ALWAYS go on the side ($0.00) and inside ONLY when explicitly requested. Never assume Medium size on aguas frescas or fountain sodas without asking.',
+      avgLatencyMs: avgLat
+    })
+  }
+
+  // 2l) Ítems descontinuados o inexistentes (Tripa, Dr Pepper, Pepsi, Churros) aceptados/ofrecidos por error
+  const koreUnavailableAcceptedTurn = turns.find(
+    (t) =>
+      t.role === 'kore' &&
+      /\b(?:agregu[eé]|agrego|agregado|anot[eé]|anoto|added|we\s+(?:have|carry|serve)|s[ií]\s+(?:tenemos|manejamos|vendemos))\b[^.!?]{0,50}\b(?:tripas?|dr\.?\s*pepper|pepsi|churros?)\b/i.test(
+        String(t.text || '')
+      ) &&
+      !/\b(?:no\s+(?:tenemos|manejamos|vendemos|servimos|contamos)|ya\s+no\s+(?:manejamos|tenemos)|don'?t\s+(?:carry|have|serve)|no\s+longer\s+carry)\b/i.test(
+        String(t.text || '')
+      )
+  )
+  if (koreUnavailableAcceptedTurn) {
+    findings.push({
+      storeId: null,
+      sourceSessionId: sessionId,
+      dedupeKey: 'rule:kore_no_unavailable_menu_items',
+      sourceType,
+      itemKind: 'learned_rule',
+      status: 'auto_applied',
+      appliesToChannels: 'both',
+      questionOrTrigger: 'Prohibido aceptar u ofrecer Tripa, Dr Pepper, Pepsi o Churros en Tacos Gavilan',
+      questionOrTriggerEn: 'Never accept or offer Tripa, Dr Pepper, Pepsi, or Churros at Tacos Gavilan',
+      customerQuote: sanitizeRuleText(
+        turns.find((t) => t.role === 'customer' && /\b(?:tripas?|dr\.?\s*pepper|pepsi|churros?)\b/i.test(t.text))?.text || '',
+        220
+      ) || null,
+      koreQuote: sanitizeRuleText(koreUnavailableAcceptedTurn.text, 240),
+      proposedRuleEs:
+        'En Tacos Gavilan NO vendemos Tripa (descontinuada), Dr Pepper, Pepsi, Churros ni pasteles de cumpleaños: acláralo con amabilidad en 1 frase corta y ofrece alternativas reales (Coca-Cola/Sprite/Fanta/aguas frescas, Flan/Cheesecake, o nuestras 8 carnes activas).',
+      proposedRuleEn:
+        'At Tacos Gavilan we do NOT carry Tripa (discontinued), Dr Pepper, Pepsi, Churros, or birthday cakes: politely clarify in 1 short sentence and offer real menu alternatives (Coke/Sprite/Fanta/aguas frescas, Flan/Cheesecake, or our 8 active meats).',
+      avgLatencyMs: avgLat
+    })
+  }
+
+  // 2m) Champurrado / Café de Olla son 16 oz directo: detectar si Kore pregunta tamaño (chico/mediano/grande)
+  const koreHotDrinkSizeTurn = turns.find(
+    (t) =>
+      t.role === 'kore' &&
+      /\b(?:champurrado|caf[eé]\s+de\s+(?:la\s+)?olla)\b/i.test(String(t.text || '')) &&
+      /\b(?:qu[eé]\s+tama[nñ]o|mediano\s+o\s+grande|chico\s+o\s+grande|what\s+size|medium\s+or\s+large|small\s+or\s+large)\b/i.test(
+        String(t.text || '')
+      ) &&
+      !/\b(?:96\s*oz|caja|box|olla\s+para\s+llevar)\b/i.test(String(t.text || ''))
+  )
+  if (koreHotDrinkSizeTurn) {
+    findings.push({
+      storeId: null,
+      sourceSessionId: sessionId,
+      dedupeKey: 'rule:official_cafe_de_olla_and_regular_coffee',
+      sourceType,
+      itemKind: 'learned_rule',
+      status: 'auto_applied',
+      appliesToChannels: 'both',
+      questionOrTrigger: 'Champurrado y Café de Olla son 16 oz directo (nunca preguntar tamaño mediano/grande)',
+      questionOrTriggerEn: 'Champurrado and Café de Olla are 16 oz direct (never ask medium/large size)',
+      customerQuote: sanitizeRuleText(
+        turns.find((t) => t.role === 'customer' && /\b(?:champurrado|caf[eé])\b/i.test(t.text))?.text || '',
+        220
+      ) || null,
+      koreQuote: sanitizeRuleText(koreHotDrinkSizeTurn.text, 240),
+      proposedRuleEs:
+        'Champurrado y Café de Olla individuales se agregan directo en vaso único de 16 oz (aunque digan chico, mediano o grande); jamás preguntes tamaño. Solo usa la Caja/Olla de 96 oz (6 vasos) si piden explícitamente caja, box, olla, galón o 96 oz.',
+      proposedRuleEn:
+        'Individual Champurrado and Café de Olla are added directly as a single 16 oz cup (even if the customer says small, medium, or large); never ask size. Only use the 96 oz To-Go Box (6 cups) when explicitly asked for a box, pot/olla, gallon, or 96 oz.',
       avgLatencyMs: avgLat
     })
   }
@@ -1923,9 +2146,9 @@ async function extractLlmSessionDoubts(
     const llmRes = await generateGeminiLearningJson<{ items?: any[] }>({
       models: GEMINI_REST_MODELS,
       prompt,
-      maxOutputTokens: 380,
+      maxOutputTokens: 2048,
       temperature: 0.1,
-      timeoutMs: 5500
+      timeoutMs: 16_000
     })
     if (!llmRes?.data) return []
 
@@ -1934,6 +2157,13 @@ async function extractLlmSessionDoubts(
     for (const it of arr) {
       const trigger = sanitizeRuleText(it?.questionOrTrigger, 180)
       if (trigger.length < 10) continue
+      if (
+        /no\s+muestra\s+una\s+resoluci[oó]n|no\s+requiere\s+una\s+regla|does\s+not\s+show\s+a\s+complex\s+anomaly|no\s+new\s+rule\s+needed/i.test(
+          trigger
+        )
+      ) {
+        continue
+      }
       if (
         !cashierFallback &&
         /tamañ|size|red bull|verstappen|checo|dos nada|gta|xbox|modders|youtube|capturadora|30 fps|ruido de fondo|background noise|me escuchas|can you hear me|sope.*lechuga|lechuga.*sope|voz de mujer|sigo listo|no me apresures|estoy pensando|olvidalo|never mind|hablar con el manager.*ventanilla/i.test(
@@ -1988,6 +2218,10 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
   if (f.sourcePhoneCallId && appliesToChannels === 'phone_only') {
     return 'skipped'
   }
+  // Nunca permitir que una regla auto-aprendida o sugerida niegue la lechuga de cortesía ($0.00) bajo pedido del cliente
+  if (isRuleDenyingCourtesyLettuce(f.proposedRuleEs) || isRuleDenyingCourtesyLettuce(f.proposedRuleEn)) {
+    return 'skipped'
+  }
 
   let { data: existing } = await supabaseAdmin
     .from('dt_kore_learning_items')
@@ -2008,13 +2242,23 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
     }
   }
 
-  let effectiveStatus: KoreLearningItemStatus = f.status
+  const evidenceDelta = Math.max(1, Math.trunc(Number(f.evidenceCount) || 1))
+  const mustRequireOwnerReview =
+    f.dedupeKey.startsWith('cashier_takeover:') || f.dedupeKey.startsWith('shadow_distill:')
+  let effectiveStatus: KoreLearningItemStatus = mustRequireOwnerReview ? 'needs_owner_input' : f.status
   let effectiveItemKind: KoreLearningItemKind = f.itemKind
   const projectedEvidenceCount = existing?.id
-    ? Math.max(1, Number(existing.evidence_count || 1)) + 1
-    : 1
+    ? Math.max(1, Number(existing.evidence_count || 1)) + evidenceDelta
+    : evidenceDelta
 
   if (f.sourceType !== 'manual_owner' && f.sourceType !== 'manual' && existing?.status !== 'approved') {
+    if (
+      /no\s+muestra\s+una\s+resoluci[oó]n|no\s+requiere\s+una\s+regla|does\s+not\s+show\s+a\s+complex\s+anomaly/i.test(
+        String(f.questionOrTrigger || '')
+      )
+    ) {
+      return 'skipped'
+    }
     const autopilot = evaluateLearningAutopilotDecision({
       ...f,
       appliesToChannels,
@@ -2023,7 +2267,7 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
     if (autopilot.decision === 'reject') {
       return 'skipped'
     }
-    if (autopilot.decision === 'auto_apply' && effectiveStatus === 'needs_owner_input') {
+    if (!mustRequireOwnerReview && autopilot.decision === 'auto_apply' && effectiveStatus === 'needs_owner_input') {
       effectiveStatus = 'auto_applied'
       if (autopilot.promotedItemKind === 'learned_rule') {
         effectiveItemKind = 'learned_rule'
@@ -2035,7 +2279,7 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
     if (existing.status === 'dismissed') {
       return 'skipped'
     }
-    const nextEvidence = Math.max(1, Number(existing.evidence_count || 1)) + 1
+    const nextEvidence = Math.max(1, Number(existing.evidence_count || 1)) + evidenceDelta
     const nextLat =
       f.avgLatencyMs !== null && f.avgLatencyMs !== undefined
         ? existing.avg_latency_ms !== null && existing.avg_latency_ms !== undefined
@@ -2046,13 +2290,12 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
       existing.store_id !== null &&
       existing.store_id !== undefined &&
       (f.storeId === null || Number(existing.store_id) !== Number(f.storeId))
+    const wasPromotedToAutoApplied = existing.status === 'needs_owner_input' && effectiveStatus === 'auto_applied'
 
     const updateFields: Record<string, any> = {
       evidence_count: nextEvidence,
       avg_latency_ms: nextLat,
-      ...(existing.status === 'needs_owner_input' && effectiveStatus === 'auto_applied'
-        ? { status: 'auto_applied' }
-        : {}),
+      ...(wasPromotedToAutoApplied ? { status: 'auto_applied', item_kind: effectiveItemKind } : {}),
       updated_at: new Date().toISOString()
     }
     if (promoteGlobal) updateFields.store_id = null
@@ -2081,7 +2324,7 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
     if (
       updExisting &&
       updExisting.item_kind !== 'latency_insight' &&
-      !updExisting.synced_phone_item_id &&
+      (wasPromotedToAutoApplied || !updExisting.synced_phone_item_id) &&
       (updExisting.applies_to_channels === 'both' || updExisting.applies_to_channels === 'phone_only')
     ) {
       await syncLearningItemToPhoneKnowledgeBase(updExisting)
@@ -2106,7 +2349,7 @@ async function upsertCandidateFinding(f: CandidateFinding): Promise<'inserted' |
       kore_quote: f.koreQuote ?? null,
       proposed_rule_es: f.proposedRuleEs ?? null,
       proposed_rule_en: f.proposedRuleEn ?? null,
-      evidence_count: 1,
+      evidence_count: evidenceDelta,
       avg_latency_ms: f.avgLatencyMs ?? null
     })
     .select(SELECT_LEARNING_COLS)
@@ -2194,18 +2437,27 @@ export async function analyzeUnprocessedKoreSessions(opts?: {
   let phoneInsightsAdded = 0
   let analyzedPhoneCallsCount = 0
   if (opts?.includePhoneCalls !== false) {
-    // Sellar llamadas completadas de 0 turnos (colgadas antes de hablar) para no dejarlas eternamente sin kore_analyzed_at
-    let zeroTurnsQuery = supabaseAdmin
+    // Sellar en lote acotado (<=100 IDs) llamadas completadas de 0 turnos para evitar locks amplios en Postgres
+    let zeroTurnsSelect = supabaseAdmin
       .from('phone_calls')
-      .update({ kore_analyzed_at: new Date().toISOString() })
+      .select('id')
       .is('kore_analyzed_at', null)
       .or('turns_count.is.null,turns_count.lte.0')
       .not('status', 'in', '("in_progress","in-progress","ringing","queued","initiated")')
+      .order('started_at', { ascending: true })
+      .limit(100)
     if (opts?.storeId && Number.isInteger(opts.storeId) && opts.storeId > 0) {
-      zeroTurnsQuery = zeroTurnsQuery.eq('store_id', opts.storeId)
+      zeroTurnsSelect = zeroTurnsSelect.eq('store_id', opts.storeId)
     }
-    const { data: sealedZeroRows } = await zeroTurnsQuery.select('id')
-    analyzedPhoneCallsCount += Array.isArray(sealedZeroRows) ? sealedZeroRows.length : 0
+    const { data: zeroTurnTargets } = await zeroTurnsSelect
+    const zeroTurnIds = (zeroTurnTargets || []).map((r: any) => String(r.id)).filter(Boolean)
+    if (zeroTurnIds.length > 0) {
+      await supabaseAdmin
+        .from('phone_calls')
+        .update({ kore_analyzed_at: new Date().toISOString() })
+        .in('id', zeroTurnIds)
+      analyzedPhoneCallsCount += zeroTurnIds.length
+    }
 
     let pq = supabaseAdmin
       .from('phone_calls')
@@ -2256,33 +2508,58 @@ export async function getKoreLearningDashboard(storeId?: number | null): Promise
   items: KoreLearningItemDto[]
   stats: KoreLearningStats
 }> {
-  let itemsQuery = supabaseAdmin
+  const validStoreId = storeId && Number.isInteger(storeId) && storeId > 0 ? Math.trunc(storeId) : null
+
+  // Separar activos/pendientes de `dismissed` para que el historial descartado jamás oculte reglas vigentes
+  let activeItemsQuery = supabaseAdmin
     .from('dt_kore_learning_items')
     .select(SELECT_LEARNING_COLS)
+    .in('status', ['needs_owner_input', 'approved', 'auto_applied'])
+    .order('status', { ascending: true })
     .order('evidence_count', { ascending: false })
     .order('updated_at', { ascending: false })
-    .limit(120)
+    .limit(150)
 
-  if (storeId && Number.isInteger(storeId) && storeId > 0) {
-    itemsQuery = itemsQuery.or(`store_id.is.null,store_id.eq.${Math.trunc(storeId)}`)
-  }
+  let dismissedItemsQuery = supabaseAdmin
+    .from('dt_kore_learning_items')
+    .select(SELECT_LEARNING_COLS)
+    .eq('status', 'dismissed')
+    .order('updated_at', { ascending: false })
+    .limit(50)
 
-  let sessionsQuery = supabaseAdmin
+  let sessionsLatencyQuery = supabaseAdmin
     .from('dt_kore_sim_sessions')
-    .select('id, analyzed_at, avg_latency_ms')
+    .select('id, avg_latency_ms')
+    .not('avg_latency_ms', 'is', null)
     .order('created_at', { ascending: false })
     .limit(200)
 
-  if (storeId && Number.isInteger(storeId) && storeId > 0) {
-    sessionsQuery = sessionsQuery.eq('store_id', Math.trunc(storeId))
+  let analyzedCountQuery = supabaseAdmin
+    .from('dt_kore_sim_sessions')
+    .select('id', { count: 'exact', head: true })
+    .not('analyzed_at', 'is', null)
+
+  if (validStoreId) {
+    activeItemsQuery = activeItemsQuery.or(`store_id.is.null,store_id.eq.${validStoreId}`)
+    dismissedItemsQuery = dismissedItemsQuery.or(`store_id.is.null,store_id.eq.${validStoreId}`)
+    sessionsLatencyQuery = sessionsLatencyQuery.eq('store_id', validStoreId)
+    analyzedCountQuery = analyzedCountQuery.eq('store_id', validStoreId)
   }
 
-  const [{ data: itemRows, error: itemErr }, { data: simRows, error: simErr }] = await Promise.all([
-    itemsQuery,
-    sessionsQuery
+  // Concurrencia acotada <= 2 (server-db-protection.md)
+  const [{ data: activeRows, error: activeErr }, { data: dismissedRows, error: disErr }] = await Promise.all([
+    activeItemsQuery,
+    dismissedItemsQuery
   ])
-  if (itemErr) throw new Error(`Error consultando items de aprendizaje: ${itemErr.message}`)
-  if (simErr) throw new Error(`Error consultando telemetría de sesiones: ${simErr.message}`)
+  if (activeErr) throw new Error(`Error consultando items activos de aprendizaje: ${activeErr.message}`)
+  if (disErr) throw new Error(`Error consultando historial descartado de aprendizaje: ${disErr.message}`)
+
+  const [{ data: latRows, error: latErr }, { count: exactAnalyzedCount, error: cntErr }] = await Promise.all([
+    sessionsLatencyQuery,
+    analyzedCountQuery
+  ])
+  if (latErr) throw new Error(`Error consultando telemetría de sesiones: ${latErr.message}`)
+  if (cntErr) throw new Error(`Error consultando conteo de sesiones analizadas: ${cntErr.message}`)
 
   const statusOrder: Record<KoreLearningItemStatus, number> = {
     needs_owner_input: 0,
@@ -2290,7 +2567,8 @@ export async function getKoreLearningDashboard(storeId?: number | null): Promise
     auto_applied: 2,
     dismissed: 3
   }
-  const items = (itemRows || [])
+  const mergedRows = [...(activeRows || []), ...(dismissedRows || [])]
+  const items = mergedRows
     .map(mapLearningRowToDto)
     .filter((i) => !(i.status === 'needs_owner_input' && i.appliesToChannels === 'phone_only'))
     .sort((a, b) => {
@@ -2312,9 +2590,7 @@ export async function getKoreLearningDashboard(storeId?: number | null): Promise
       (i.appliesToChannels === 'both' || i.appliesToChannels === 'phone_only')
   ).length
 
-  const sims = simRows || []
-  const analyzedSessions = sims.filter((s: any) => Boolean(s.analyzed_at)).length
-  const latValues = sims
+  const latValues = (latRows || [])
     .map((s: any) => Number(s.avg_latency_ms))
     .filter((v: number) => Number.isFinite(v) && v > 0)
   const avgLatencyMs =
@@ -2325,9 +2601,644 @@ export async function getKoreLearningDashboard(storeId?: number | null): Promise
     stats: {
       pendingDoubts,
       activeRules,
-      analyzedSessions,
+      analyzedSessions: Number(exactAnalyzedCount) || 0,
       avgLatencyMs,
       syncedToPhoneCount
     }
+  }
+}
+
+// ============================================================================
+// NIVEL 1 & NIVEL 2: HELPERS DE NORMALIZACIÓN SHADOW + DESTILACIÓN POR LOTES
+// ============================================================================
+
+export interface ShadowStructuredItemInput {
+  item_name?: string
+  quantity?: number
+  modifiers?: string[]
+  remove_modifiers?: string[]
+  notes?: string
+}
+
+export interface NormalizedShadowOrderCandidate {
+  item_name: string
+  quantity: number
+  modifiers?: string[]
+  notes?: string
+}
+
+const REMOVE_MODIFIER_MAP: Array<[RegExp, string]> = [
+  [/\b(?:arroz|rice)\b/i, 'No Rice'],
+  [/\b(?:frijol(?:es)?|beans?)\b/i, 'No Beans'],
+  [/\b(?:lechuga|lettuce)\b/i, 'No Lettuce'],
+  [/\b(?:tomate|jitomate|tomato(?:es)?)\b/i, 'No Tomato'],
+  [/\b(?:mayo(?:nesa|nnaise)?)\b/i, 'No Mayo'],
+  [/\b(?:guacamole|guac|aguacate|avocado)\b/i, 'No Guacamole'],
+  [/\b(?:crema|sour\s*cream)\b/i, 'No Sour Cream'],
+  [/\b(?:queso|cheese)\b/i, 'No Cheese'],
+  [/\b(?:cebolla|onions?)\b/i, 'No Onion'],
+  [/\b(?:cilantro)\b/i, 'No Cilantro'],
+]
+
+function canonicalizeRemovalModifier(raw: string): string | null {
+  const cleaned = String(raw || '')
+    .replace(/^\s*(?:no|sin|without)\s+/i, '')
+    .trim()
+  if (!cleaned) return null
+  for (const [re, target] of REMOVE_MODIFIER_MAP) {
+    if (re.test(cleaned)) return target
+  }
+  return `No ${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}`
+}
+
+/**
+ * Normaliza un platillo estructurado emitido por Gemini en `shadow-ingest` para cuadrar al 100% con
+ * Toast POS (`applyKoreTool('add_items')`) sin perder exclusiones ni fallar por reglas vigentes:
+ * - Champurrado / Café de Olla: 16 oz directo (sin Medium/Small/Large); 96 oz solo si caja/box/olla/galón/96oz.
+ * - Cortesías: Frijol de la Olla / Vasito de Frijoles -> `Frijol de la Olla (Cortesía)`; Cebolla Asada -> `Cebolla Asada (Cortesía)`.
+ * - Super Nachos: auto-agrega `Queso on the chips` si no especificaron queso aparte o sin queso.
+ * - `remove_modifiers` se convierte a `"No <Ingrediente>"` dentro de `modifiers` (ya que `add_items` ignora `remove_modifiers`).
+ * - `partido por la mitad` / `cut in half` -> `Partido en Dos` (jamás `Half`); `extra carne/asada` -> `Double Meat`.
+ * - Quita paréntesis descriptivos en `item_name` (salvo `(Cortesía)` y `(96oz)`).
+ */
+export function normalizeShadowStructuredItem(
+  entry: ShadowStructuredItemInput
+): NormalizedShadowOrderCandidate | null {
+  let itemName = String(entry?.item_name || '').replace(/\s+/g, ' ').trim()
+  if (!itemName) return null
+
+  const notesParts: string[] = []
+  if (entry?.notes && String(entry.notes).trim()) {
+    notesParts.push(String(entry.notes).trim().slice(0, 180))
+  }
+
+  // Quitar paréntesis espurios en item_name (ej. "Burrito Pollo (sin frijoles)"), conservando (Cortesía) / (96oz)
+  itemName = itemName
+    .replace(/\(([^)]{1,60})\)/g, (full, inner) => {
+      if (/^(?:cortes[ií]a|96\s*oz|16\s*oz)$/i.test(String(inner || '').trim())) return full
+      const trimmedInner = String(inner || '').trim()
+      if (trimmedInner) notesParts.push(trimmedInner)
+      return ''
+    })
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  const normItem = itemName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+
+  // Cortesías de frijol de la olla / cebolla asada (nunca cobrar Beans $2.49 ni Taco Frijol)
+  if (
+    /\b(?:frijol(?:es)?\s+de\s+(?:la\s+)?olla|vasito\s+de\s+frijol(?:es)?|frijol(?:es)?\s+(?:de\s+cortesia|gratis|suplementarios?)|cup\s+of\s+beans)\b/i.test(
+      normItem
+    )
+  ) {
+    itemName = 'Frijol de la Olla (Cortesía)'
+  } else if (/\b(?:cebollas?\s+(?:asadas?|doradas?)|grilled\s+onions?)\b/i.test(normItem) && !/\b(?:taco|burrito|torta|mulita|quesadilla|sope|plato|nacho)\b/i.test(normItem)) {
+    itemName = 'Cebolla Asada (Cortesía)'
+  } else if (
+    !/\b(?:taco|burrito|torta|mulita|quesadilla|sope|plato|plate|nacho|huevos?|papelito|sin|no|without)\b/i.test(normItem) &&
+    /^(?:(?:un\s+)?(?:poquit[oa]|poc[oa]|pizca|vasito|orden|porcion|bolsita|side)\s+(?:de\s+|of\s+)?)?(?:con\s+|with\s+|extra\s+|some\s+|light\s+)?(?:lechugas?|lettuce)(?:\s+(?:aparte|on\s+(?:the\s+)?side|de\s+cortesia|cortesia|gratis|free))?$/i.test(
+      normItem
+    )
+  ) {
+    itemName = 'Lechuga aparte (Cortesía)'
+  }
+
+  // Champurrado & Café de Olla: 16 oz directo (jamás "Medium"/"Small"/"Large")
+  const isChampurrado = /\bchampurrad[oa]s?\b/i.test(normItem)
+  const isCafeDeOlla = /\bcafe\s+de\s+(?:la\s+)?olla\b/i.test(normItem)
+  const wants96Box = /\b(?:96\s*(?:oz|onzas?)|box|caja|olla\s+para\s+llevar|to[\s-]*go\s+box|galon|gallon|termico)\b/i.test(
+    normItem
+  )
+  if (isChampurrado) {
+    itemName = wants96Box ? 'Champurrado To-Go Box (96oz)' : 'Champurrado'
+  } else if (isCafeDeOlla) {
+    itemName = wants96Box ? 'Cafe de Olla To-Go Box (96oz)' : 'Cafe de Olla'
+  }
+
+  // Detectar si el propio item_name traía "partido por la mitad" y sacarlo al modificador oficial
+  let hasCutInHalf = false
+  if (/\b(?:partid[oa]\s+(?:a|por)\s+la\s+mitad|partid[oa]\s+en\s+dos|cut\s+in\s+half)\b/i.test(normItem)) {
+    hasCutInHalf = true
+    itemName = itemName
+      .replace(/\b(?:partid[oa]\s+(?:a|por)\s+la\s+mitad|partid[oa]\s+en\s+dos|cut\s+in\s+half)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  const rawMods = Array.isArray(entry?.modifiers) ? entry.modifiers : []
+  const rawRemovals = Array.isArray(entry?.remove_modifiers) ? entry.remove_modifiers : []
+  const modSet = new Set<string>()
+  const modsOut: string[] = []
+  const pushMod = (m: string) => {
+    const clean = String(m || '').replace(/\s+/g, ' ').trim()
+    if (!clean) return
+    const key = clean.toLowerCase()
+    if (modSet.has(key)) return
+    modSet.add(key)
+    modsOut.push(clean)
+  }
+
+  for (const rawMod of rawMods) {
+    const m = String(rawMod || '').replace(/\s+/g, ' ').trim()
+    if (!m) continue
+    const mNorm = m
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+    // Nunca mandar tamaño espurio en Champurrado / Café de Olla
+    if ((isChampurrado || isCafeDeOlla) && /^(?:small|medium|large|chico|chica|mediano|mediana|grande|regular)$/i.test(mNorm)) {
+      continue
+    }
+    // "partido por la mitad" / "cut in half" -> Partido en Dos (jamás Half)
+    if (/\b(?:partid[oa]\s+(?:a|por)\s+la\s+mitad|partid[oa]\s+en\s+dos|cut\s+in\s+half)\b/i.test(mNorm)) {
+      pushMod('Partido en Dos')
+      continue
+    }
+    // "extra asada" / "extra carne" / "double protein" -> Double Meat
+    if (/^extra\s+(?:carne|meat|asada|pastor|pollo|cabeza|lengua|buche|chorizo|carnitas)$/i.test(mNorm)) {
+      pushMod('Double Meat')
+      continue
+    }
+    // "sin X" dentro de modifiers -> "No <X>"
+    if (/^(?:sin|without)\s+/i.test(mNorm)) {
+      const rem = canonicalizeRemovalModifier(m)
+      if (rem) pushMod(rem)
+      continue
+    }
+    // Lechuga explícita aparte o arriba/adentro de cortesía ($0.00)
+    if (
+      /^(?:(?:con|with|add|extra)\s+)?(?:(?:un\s+)?poquit[oa]\s+|poc[oa]\s+|mucha\s+|extra\s+|light\s+|some\s+)?(?:lechugas?|lettuce)\s+(?:aparte|al\s+lado|a\s+un\s+lado|por\s+separado|on\s+(?:the\s+)?side)$/i.test(
+        mNorm
+      ) ||
+      /^side\s+of\s+(?:lettuce|lechuga)$/i.test(mNorm)
+    ) {
+      pushMod('Lechuga aparte')
+      continue
+    }
+    if (
+      /^(?:(?:con|with|add|agregar?|ponle|echale|put)\s+)?(?:extra|mas|more|mucha|bastante|a\s+lot\s+of|lots\s+of)\s+(?:lechugas?|lettuce)(?:\s+(?:arriba|encima|on\s+top|adentro|por\s+dentro|dentro|inside))?$/i.test(
+        mNorm
+      )
+    ) {
+      pushMod('Extra lechuga')
+      continue
+    }
+    if (
+      /^(?:(?:con|with|add|agregar?|ponle|echale|put)\s+)?(?:(?:un\s+)?poquit[oa]|poc[oa]|pizca\s+de|light|easy|a?\s*little(?:\s+bit(?:\s+of)?)?)\s*(?:de\s+)?(?:lechugas?|lettuce)(?:\s+(?:arriba|encima|on\s+top|adentro|por\s+dentro|dentro|inside))?$/i.test(
+        mNorm
+      )
+    ) {
+      pushMod('Poca lechuga')
+      continue
+    }
+    if (
+      !/\b(?:torta|plato|vegetar|huevos?)\b/i.test(normItem) &&
+      /^(?:(?:con|with|add|agregar?|ponle|echale|put)\s+)?(?:some\s+)?(?:lechugas?|lettuce)(?:\s+(?:arriba|encima|on\s+top|adentro|por\s+dentro|dentro|inside))?$/i.test(
+        mNorm
+      )
+    ) {
+      pushMod('Con Lechuga')
+      continue
+    }
+    pushMod(m)
+  }
+
+  if (hasCutInHalf) {
+    pushMod('Partido en Dos')
+  }
+
+  // Convertir remove_modifiers -> "No <X>" en modifiers[] porque add_items ignora remove_modifiers
+  for (const rawRem of rawRemovals) {
+    const rem = canonicalizeRemovalModifier(String(rawRem || ''))
+    if (rem) pushMod(rem)
+  }
+
+  // Super Nachos: auto-aplicar Queso on the chips por defecto salvo que pidan Queso on the side o No Cheese
+  if (/\bnachos?\b/i.test(normItem)) {
+    const hasQuesoChoice = modsOut.some((m) =>
+      /\b(?:queso\s+on\s+the\s+(?:chips|side)|queso\s+aparte|no\s+cheese|no\s+queso)\b/i.test(m)
+    )
+    if (!hasQuesoChoice) {
+      pushMod('Queso on the chips')
+    }
+  }
+
+  const qtyNum = Number(entry?.quantity)
+  const quantity = Number.isFinite(qtyNum) && qtyNum >= 1 ? Math.min(30, Math.round(qtyNum)) : 1
+  const mergedNotes = Array.from(new Set(notesParts.map((n) => n.trim()).filter(Boolean)))
+    .join(' | ')
+    .slice(0, 200)
+
+  return {
+    item_name: itemName,
+    quantity,
+    ...(modsOut.length > 0 ? { modifiers: modsOut.slice(0, 14) } : {}),
+    ...(mergedNotes ? { notes: mergedNotes } : {})
+  }
+}
+
+/** Extrae los nombres exactos de modificadores rechazados desde el mensaje `invalid_modifiers` de `applyKoreTool`. */
+export function extractInvalidModifierNames(errorMessage: string): string[] {
+  const msg = String(errorMessage || '')
+  const out: string[] = []
+  const re = /"([^"]{1,80})"\s+is\s+not\s+an\s+available\s+option/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(msg)) !== null) {
+    const name = String(m[1] || '').trim()
+    if (name && !out.includes(name)) out.push(name)
+  }
+  return out
+}
+
+const MULTI_CAR_GREETING_RE =
+  /\b(?:welcome\s+to\s+tacos\s+gavilan|tacos\s+gavilan[,!.?\s]+(?:en\s+qu[eé]|c[oó]mo|may\s+i|how\s+can)|(?:hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches)\b.{0,65}\b(?:ayudar|servir|tomar\s+su\s+orden|help\s+you|take\s+your\s+order)|may\s+i\s+take\s+your\s+order|how\s+can\s+i\s+help\s+you)\b/i
+const MULTI_CAR_SENDOFF_RE =
+  /\b(?:pase\s+a\s+la|avanza\s+a\s+la|pull\s+forward|go\s+ahead\s+to\s+the\s+window|next\s+window|siguiente\s+ventanilla|es\s+todo|that(?:'s|\s+will\s+be)\s+(?:it|all)|ser[ií]a\s+todo)\b/i
+
+/** Detecta si un clip de audio shadow (~95 s) fusionó 2 vehículos distintos seguidos para no mezclar órdenes al destilar. */
+export function detectMultiCarMerged(
+  turns: Array<{ role?: string; text?: string }>,
+  aiFlag?: boolean
+): boolean {
+  if (aiFlag === true) return true
+  if (!Array.isArray(turns) || turns.length < 4) return false
+  let firstGreetingIdx = -1
+  let sawSendoffAfterGreeting = false
+  for (let i = 0; i < turns.length; i++) {
+    const role = String(turns[i]?.role || '').toLowerCase()
+    const text = String(turns[i]?.text || '')
+    if (role === 'cashier' && MULTI_CAR_GREETING_RE.test(text)) {
+      if (firstGreetingIdx === -1) {
+        firstGreetingIdx = i
+      } else if (sawSendoffAfterGreeting && i - firstGreetingIdx >= 3) {
+        return true
+      }
+    } else if (firstGreetingIdx >= 0 && MULTI_CAR_SENDOFF_RE.test(text)) {
+      sawSendoffAfterGreeting = true
+    }
+  }
+  return false
+}
+
+const TRIVIAL_SHADOW_SLANG_RE =
+  /^(?:es\s+todo|ser[ií]a\s+todo|va\s+a\s+ser\s+todo|eso\s+es\s+todo|y\s+es\s+todo|that(?:'s|\s+is)\s+(?:it|all)|solamente|nom[aá]s|nada\s+m[aá]s|me\s+das?|dame|deme|me\s+puede\s+dar|me\s+pudiera\s+dar|me\s+das\s+este|puedo\s+agarrar|can\s+i\s+get|gracias|porfa|por\s+favor|thank\s+you|okay|ok|s[ií]|no|todo|aj[aá]|hola|buenas\s+(?:tardes|noches)|buenos\s+d[ií]as|una\s+coca|de\s+asada|de\s+cabeza|de\s+pastor|de\s+pollo|sin\s+lechuga|sin\s+tomate|no\s+tomate|sin\s+cebolla|sin\s+frijol(?:es)?|sin\s+arroz)$/i
+
+export interface ShadowCorpusDistillationSummary {
+  storeId: number
+  scannedSessions: number
+  multiCarSkipped: number
+  pricedLinesTotal: number
+  unmatchedEntriesTotal: number
+  matchRatePct: number
+  companionSessionsCount: number
+  splitOrderSessionsCount: number
+  qualifyingPatternsCount: number
+  candidatesCreated: number
+  candidatesIncremented: number
+  cursorBefore: string | null
+  cursorAfter: string | null
+  llmSynthesized: boolean
+  dryRun: boolean
+}
+
+/**
+ * Nivel 2 de Aprendizaje Continuo Seguro sobre el Corpus Real HME (`shadow-observer-*`):
+ * - Lee secuencialmente hasta `maxSessions` (`<= 180`, lotes de `60`, SIN cargar `transcript`) posteriores al cursor
+ *   persistido en `insight:shadow_corpus_digest:store_<id>` para no saturar RAM en Supabase `ci_small`.
+ * - Agrega estadísticamente por frecuencia real (`>= minRecurrence` carros distintos, default `3`) brechas POS
+ *   (`unmatchedItems` / `unmatchedModifiers`), productos no manejados (`unavailableRequests`), y jerga real
+ *   (`customerSlang` no trivial), excluyendo clips `multiCarMerged === true` de cruces ambiguos.
+ * - Ejecuta como máximo **1 llamada consolidada** a Gemini 4 (`gemini-4-hydrogen -> gemini-4-neon`, `maxOutputTokens: 2048`)
+ *   por corrida cuando hay patrones recurrentes nuevos; TODO candidato destilado nace estrictamente en
+ *   `status = 'needs_owner_input'` y `applies_to_channels = 'drive_thru_only'` (CERO auto-aplicación ciega).
+ * - Actualiza el digest de telemetría `insight:shadow_corpus_digest:store_<id>` (`item_kind = 'latency_insight'`,
+ *   consume 0 de los 45 slots del prompt en vivo).
+ */
+export async function distillShadowCorpusInsights(opts?: {
+  storeId?: number | null
+  maxSessions?: number
+  minRecurrence?: number
+  deadlineMs?: number
+  dryRun?: boolean
+}): Promise<ShadowCorpusDistillationSummary> {
+  const storeId = opts?.storeId && Number.isInteger(opts.storeId) && opts.storeId > 0 ? Math.trunc(opts.storeId) : 6
+  const maxSessions = Math.min(180, Math.max(10, Math.trunc(Number(opts?.maxSessions) || 120)))
+  const minRecurrence = Math.min(10, Math.max(2, Math.trunc(Number(opts?.minRecurrence) || 3)))
+  const deadlineMs = opts?.deadlineMs ?? Date.now() + 30_000
+  const dryRun = opts?.dryRun === true
+  const digestKey = `insight:shadow_corpus_digest:store_${storeId}`
+
+  // 1) Leer cursor persistido en el digest de telemetría
+  const { data: digestRow } = await supabaseAdmin
+    .from('dt_kore_learning_items')
+    .select('id, kore_quote, evidence_count')
+    .eq('dedupe_key', digestKey)
+    .maybeSingle()
+
+  let cursorBefore: string | null = null
+  let prevTotalDistilled = 0
+  if (digestRow?.kore_quote) {
+    try {
+      const meta = JSON.parse(String(digestRow.kore_quote))
+      if (typeof meta?.cursorCreatedAt === 'string' && meta.cursorCreatedAt.length >= 10) {
+        cursorBefore = meta.cursorCreatedAt
+      }
+      if (Number.isFinite(Number(meta?.totalDistilled))) {
+        prevTotalDistilled = Math.max(0, Number(meta.totalDistilled))
+      }
+    } catch {
+      cursorBefore = null
+    }
+  }
+
+  // 2) Escanear sesiones shadow nuevas en páginas secuenciales <= 60 (SIN transcript JSONB)
+  const scannedRows: Array<{
+    id: string
+    created_at: string
+    lang: string | null
+    outcome: string | null
+    session_kind: string | null
+    total_cents: number | null
+    order_json: any
+  }> = []
+
+  // En el primer arranque sin cursor previo, comenzar desde las últimas 24 h para destilar de inmediato
+  // los audios reales recientes (sin re-escanear clips históricos pre-pricing); a partir de ahí avanza estrictamente hacia adelante.
+  let pageCursor = cursorBefore || new Date(Date.now() - 24 * 3600_000).toISOString()
+  while (scannedRows.length < maxSessions && Date.now() < deadlineMs - 10_000) {
+    const pageLimit = Math.min(60, maxSessions - scannedRows.length)
+    let q = supabaseAdmin
+      .from('dt_kore_sim_sessions')
+      .select('id, created_at, lang, outcome, session_kind, total_cents, order_json')
+      .eq('store_id', storeId)
+      .like('model', 'shadow-observer-%')
+      .order('created_at', { ascending: true })
+      .limit(pageLimit)
+    if (pageCursor) {
+      q = q.gt('created_at', pageCursor)
+    }
+    const { data, error } = await q
+    if (error) throw new Error(`Error leyendo corpus shadow: ${error.message}`)
+    const batch = (data || []) as typeof scannedRows
+    if (batch.length === 0) break
+    scannedRows.push(...batch)
+    pageCursor = batch[batch.length - 1].created_at
+    if (batch.length < pageLimit) break
+  }
+
+  const cursorAfter = scannedRows.length > 0 ? scannedRows[scannedRows.length - 1].created_at : cursorBefore
+  if (scannedRows.length === 0) {
+    return {
+      storeId,
+      scannedSessions: 0,
+      multiCarSkipped: 0,
+      pricedLinesTotal: 0,
+      unmatchedEntriesTotal: 0,
+      matchRatePct: 100,
+      companionSessionsCount: 0,
+      splitOrderSessionsCount: 0,
+      qualifyingPatternsCount: 0,
+      candidatesCreated: 0,
+      candidatesIncremented: 0,
+      cursorBefore,
+      cursorAfter,
+      llmSynthesized: false,
+      dryRun
+    }
+  }
+
+  // 3) Agregación estadística determinista por sesión única (evita contar 2x el mismo carro)
+  type AggBucket = { label: string; sessionIds: Set<string>; sampleDetail: string }
+  const unmatchedAgg = new Map<string, AggBucket>()
+  const modGapAgg = new Map<string, AggBucket>()
+  const unavailableAgg = new Map<string, AggBucket>()
+  const slangAgg = new Map<string, AggBucket>()
+
+  const bumpAgg = (map: Map<string, AggBucket>, rawKey: string, label: string, sid: string, detail = '') => {
+    const key = rawKey
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (key.length < 3) return
+    const prev = map.get(key) || { label, sessionIds: new Set<string>(), sampleDetail: detail }
+    prev.sessionIds.add(sid)
+    if (!prev.sampleDetail && detail) prev.sampleDetail = detail
+    map.set(key, prev)
+  }
+
+  let multiCarSkipped = 0
+  let pricedLinesTotal = 0
+  let unmatchedEntriesTotal = 0
+  let companionSessionsCount = 0
+  let splitOrderSessionsCount = 0
+
+  for (const row of scannedRows) {
+    const sid = String(row.id)
+    const oj = (row.order_json && typeof row.order_json === 'object' ? row.order_json : {}) as any
+    const lines = Array.isArray(oj.lines) ? oj.lines : []
+    const unmatched = Array.isArray(oj.unmatchedItems) ? oj.unmatchedItems : []
+    const unmatchedMods = Array.isArray(oj.unmatchedModifiers) ? oj.unmatchedModifiers : []
+    const unavailable = Array.isArray(oj.unavailableRequests) ? oj.unavailableRequests : []
+    const slang = Array.isArray(oj.customerSlang) ? oj.customerSlang : []
+
+    pricedLinesTotal += lines.length
+    unmatchedEntriesTotal += unmatched.length
+    if (oj.hasCompanionChatter === true || (Array.isArray(oj.companionChatter) && oj.companionChatter.length > 0)) {
+      companionSessionsCount++
+    }
+    if (oj.splitOrders === true) {
+      splitOrderSessionsCount++
+    }
+    if (oj.multiCarMerged === true) {
+      multiCarSkipped++
+      continue
+    }
+
+    for (const u of unmatched) {
+      const item = String(u?.item_name || '').trim()
+      const code = String(u?.error_code || 'unknown').trim()
+      if (!item) continue
+      bumpAgg(unmatchedAgg, `${code}::${item}`, `${item} [${code}]`, sid, String(u?.message || '').slice(0, 120))
+    }
+    for (const um of unmatchedMods) {
+      const item = String(um?.itemName || '').trim()
+      const mods: string[] = Array.isArray(um?.droppedModifiers) ? um.droppedModifiers : []
+      for (const m of mods) {
+        const cleanM = String(m || '').trim()
+        if (!cleanM || cleanM === 'missing_tortillas_defaulted') continue
+        bumpAgg(modGapAgg, `${item}::${cleanM}`, `${item} + "${cleanM}"`, sid)
+      }
+    }
+    for (const req of unavailable) {
+      const cleanReq = String(req || '').trim()
+      if (cleanReq.length >= 3) bumpAgg(unavailableAgg, cleanReq, cleanReq, sid)
+    }
+    for (const phrase of slang) {
+      const cleanP = String(phrase || '').replace(/\s+/g, ' ').trim()
+      if (cleanP.length < 4 || cleanP.length > 75 || TRIVIAL_SHADOW_SLANG_RE.test(cleanP)) continue
+      bumpAgg(slangAgg, cleanP, cleanP, sid)
+    }
+  }
+
+  const pickTop = (map: Map<string, AggBucket>, limit: number) =>
+    Array.from(map.values())
+      .filter((b) => b.sessionIds.size >= minRecurrence)
+      .sort((a, b) => b.sessionIds.size - a.sessionIds.size)
+      .slice(0, limit)
+      .map((b) => ({
+        label: b.label,
+        cars: b.sessionIds.size,
+        detail: b.sampleDetail,
+        sampleSessionId: Array.from(b.sessionIds)[0] || null
+      }))
+
+  const topUnmatched = pickTop(unmatchedAgg, 8)
+  const topModGaps = pickTop(modGapAgg, 6)
+  const topUnavailable = pickTop(unavailableAgg, 6)
+  const topSlang = pickTop(slangAgg, 8)
+  const qualifyingPatternsCount = topUnmatched.length + topModGaps.length + topUnavailable.length + topSlang.length
+  const totalEvaluatedItems = pricedLinesTotal + unmatchedEntriesTotal
+  const matchRatePct =
+    totalEvaluatedItems > 0 ? Number(((pricedLinesTotal / totalEvaluatedItems) * 100).toFixed(1)) : 100
+
+  let candidatesCreated = 0
+  let candidatesIncremented = 0
+  let llmSynthesized = false
+
+  // 4) Una sola llamada consolidada Gemini 4 cuando haya patrones recurrentes reales (>= minRecurrence carros)
+  if (!dryRun && qualifyingPatternsCount > 0 && deadlineMs - Date.now() >= 18_000) {
+    const prompt = [
+      `Eres el arquitecto de aprendizaje continuo de Kore Drive-Thru para Tacos Gavilan (California, USD, sucursal #${storeId}).`,
+      `Analiza SOLO estos patrones estadísticos RECURRENTES (>= ${minRecurrence} carros reales distintos en un lote de ${scannedRows.length} audios HME):`,
+      JSON.stringify({ topUnmatched, topModGaps, topUnavailable, topSlang }),
+      'Políticas INQUEBRANTABLES de Tacos Gavilan (NUNCA proponer nada que las contradiga):',
+      '- Marca estricta "Tacos Gavilan", precios en USD (jamás pesos).',
+      '- Verdura (cebolla y cilantro) y salsas SIEMPRE aparte ($0.00) por defecto; solo adentro si el cliente lo pide explícitamente.',
+      '- NO leer el total en dólares en el poste por ahora (regla dueño 2026-12-11).',
+      '- Champurrado y Café de Olla son vaso único de 16 oz directo (jamás preguntar tamaño mediano/grande; 96 oz solo si piden caja/box/olla).',
+      '- Super Nachos lleva "Queso on the chips" ($0.00) por defecto salvo queso aparte.',
+      '- NO vendemos Tripa, Dr Pepper, Pepsi, Churros, Birria, Suadero ni pasteles de cumpleaños.',
+      '- Burritos/Quesadillas/Mulitas son Regular o Super (jamás decir "tamaño").',
+      '- Sopes, Tacos de carne, Burritos de carne, Mulitas, Quesadillas y Taco Plate NO llevan lechuga de receta base (Taco Plate = 3 tacos + arroz y frijoles sin ensalada, a diferencia de Platos que sí llevan ensalada); PERO si el cliente pide lechuga explícitamente (arriba, adentro o aparte), SÍ se da siempre de cortesía a $0.00 (jamás proponer negarla ni cobrarla).',
+      '- La palabra "papelito" es jerga estrictamente interna de bodega/cocina: PROHIBIDO usar la palabra "papelito" en reglas o respuestas de cara al cliente (usar siempre "lechuga" o "ensalada" / "lettuce" o "salad").',
+      'Genera MÁXIMO 3 hallazgos de ALTO VALOR accionables para revisión del dueño (sinónimos reales de jerga/Spanglish o brechas reales del menú/modificadores que se repiten en varios carros). Si los patrones ya están cubiertos por las políticas anteriores o son triviales, devuelve {"items":[]}.',
+      'Devuelve EXCLUSIVAMENTE JSON válido: {"items":[{"itemKind":"synonym_fix"|"doubt_for_owner","patternKey":"slug_corto_sin_espacios","carsCount":number,"questionOrTrigger":"string ES","questionOrTriggerEn":"string EN","customerQuote":"string","proposedRuleEs":"string ES concisa <=280 chars","proposedRuleEn":"string EN concisa <=280 chars"}]}'
+    ].join('\n')
+
+    const llmRes = await generateGeminiLearningJson<{ items?: any[] }>({
+      models: GEMINI_REST_MODELS,
+      prompt,
+      maxOutputTokens: 2048,
+      temperature: 0.1,
+      timeoutMs: Math.min(18_000, Math.max(8_000, deadlineMs - Date.now() - 4_000))
+    })
+
+    if (llmRes?.data && Array.isArray(llmRes.data.items)) {
+      llmSynthesized = true
+      for (const it of llmRes.data.items.slice(0, 3)) {
+        const triggerEs = sanitizeRuleText(it?.questionOrTrigger, 180, 'es')
+        const ruleEs = sanitizeRuleText(it?.proposedRuleEs, 320, 'es')
+        const ruleEn = sanitizeRuleText(it?.proposedRuleEn || ruleEs, 320, 'en')
+        if (triggerEs.length < 10 || ruleEs.length < 24) continue
+        const carsCount = Math.max(minRecurrence, Math.min(scannedRows.length, Math.trunc(Number(it?.carsCount) || minRecurrence)))
+        const slugSeed = String(it?.patternKey || triggerEs).trim()
+        const sampleSid =
+          topUnmatched[0]?.sampleSessionId ||
+          topModGaps[0]?.sampleSessionId ||
+          topSlang[0]?.sampleSessionId ||
+          scannedRows[scannedRows.length - 1].id
+
+        const res = await upsertCandidateFinding({
+          storeId,
+          sourceSessionId: sampleSid,
+          dedupeKey: `shadow_distill:${shortHash(normalizeQuestionFingerprint(slugSeed) || slugSeed)}`,
+          sourceType: 'cron_daily',
+          itemKind: it?.itemKind === 'synonym_fix' ? 'synonym_fix' : 'doubt_for_owner',
+          status: 'needs_owner_input',
+          appliesToChannels: 'drive_thru_only',
+          questionOrTrigger: `[Audio Real ${carsCount} carros] ${triggerEs}`.slice(0, 210),
+          questionOrTriggerEn: `[Live Audio ${carsCount} cars] ${sanitizeRuleText(it?.questionOrTriggerEn || triggerEs, 175, 'en')}`.slice(0, 210),
+          customerQuote: sanitizeRuleText(it?.customerQuote || '', 240) || null,
+          koreQuote: `Lote shadow ${scannedRows.length} carros (#${storeId}, match POS ${matchRatePct}%)`,
+          proposedRuleEs: ruleEs,
+          proposedRuleEn: ruleEn,
+          evidenceCount: carsCount
+        })
+        if (res === 'inserted') candidatesCreated++
+        else if (res === 'incremented') candidatesIncremented++
+      }
+    }
+  }
+
+  // 5) Persistir cursor y telemetría en latency_insight (consume 0 de los 45 slots del prompt en vivo).
+  // IMPORTANTE ([P1-5]): Avanzar `cursorCreatedAt` SOLO cuando `qualifyingPatternsCount === 0 || llmSynthesized`
+  // para jamás quemar un lote con patrones recurrentes si Gemini 4 se omitió por presupuesto `< 18s` o falló transitoriamente.
+  const shouldAdvanceCursor = qualifyingPatternsCount === 0 || llmSynthesized
+  const effectiveCursor = shouldAdvanceCursor ? cursorAfter : cursorBefore
+  const newTotalDistilled = shouldAdvanceCursor ? prevTotalDistilled + scannedRows.length : prevTotalDistilled
+  if (!dryRun && shouldAdvanceCursor) {
+    const digestMeta = JSON.stringify({
+      cursorCreatedAt: effectiveCursor,
+      totalDistilled: newTotalDistilled,
+      lastBatchCars: scannedRows.length,
+      matchRatePct,
+      multiCarSkipped,
+      companionSessionsCount,
+      splitOrderSessionsCount,
+      updatedAt: new Date().toISOString()
+    }).slice(0, 380)
+
+    const topUnmLabel = topUnmatched.slice(0, 3).map((x) => `${x.label} (${x.cars}x)`).join(', ') || 'ninguno'
+    const topUnavailLabel = topUnavailable.slice(0, 3).map((x) => `${x.label} (${x.cars}x)`).join(', ') || 'ninguno'
+    const digestSummaryEs = sanitizeRuleText(
+      `Corpus real HME tienda #${storeId}: ${newTotalDistilled} carros destilados (último lote ${scannedRows.length}, match POS ${matchRatePct}%, acompañantes ${companionSessionsCount}, órdenes separadas ${splitOrderSessionsCount}, multi-carro omitidos ${multiCarSkipped}). Top brechas POS: ${topUnmLabel}. Top no manejados: ${topUnavailLabel}.`,
+      420,
+      'es'
+    )
+    const digestSummaryEn = sanitizeRuleText(
+      `Live HME corpus store #${storeId}: ${newTotalDistilled} cars distilled (last batch ${scannedRows.length}, POS match ${matchRatePct}%, companions ${companionSessionsCount}, split orders ${splitOrderSessionsCount}, multi-car skipped ${multiCarSkipped}). Top POS gaps: ${topUnmLabel}. Top unavailable requests: ${topUnavailLabel}.`,
+      420,
+      'en'
+    )
+
+    await upsertCandidateFinding({
+      storeId,
+      sourceSessionId: scannedRows[scannedRows.length - 1].id,
+      dedupeKey: digestKey,
+      sourceType: 'cron_daily',
+      itemKind: 'latency_insight',
+      status: 'auto_applied',
+      appliesToChannels: 'drive_thru_only',
+      questionOrTrigger: `Telemetría Corpus Real HME Drive-Thru (Tienda #${storeId} · ${newTotalDistilled} carros)`,
+      questionOrTriggerEn: `Live HME Drive-Thru Corpus Telemetry (Store #${storeId} · ${newTotalDistilled} cars)`,
+      customerQuote: `Match POS: ${matchRatePct}% | Acompañantes: ${companionSessionsCount} | Órdenes separadas: ${splitOrderSessionsCount}`,
+      koreQuote: digestMeta,
+      proposedRuleEs: digestSummaryEs,
+      proposedRuleEn: digestSummaryEn,
+      evidenceCount: scannedRows.length
+    })
+  }
+
+  return {
+    storeId,
+    scannedSessions: scannedRows.length,
+    multiCarSkipped,
+    pricedLinesTotal,
+    unmatchedEntriesTotal,
+    matchRatePct,
+    companionSessionsCount,
+    splitOrderSessionsCount,
+    qualifyingPatternsCount,
+    candidatesCreated,
+    candidatesIncremented,
+    cursorBefore,
+    cursorAfter: effectiveCursor,
+    llmSynthesized,
+    dryRun
   }
 }

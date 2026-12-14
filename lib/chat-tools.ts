@@ -21,7 +21,7 @@
  * - Torta Cubana usa una milanesa, 1.4 oz jamón y 0.8 oz salchicha, además de su base de torta; porciones estándar del Sistema de Monitoreo verificadas en tickets históricos.
  * - Huevos Rancheros usa 4 oz de salsa ranchera en EL4OZ (For Here sin tapa; los demás canales usan EL4LID). Las notas Toast comparten GUID y se distinguen por texto para no colapsar excepciones.
  * - Frijol D/L/O es una cortesía de un vasito de 4 oz; aunque una selección registrada consume 4 oz, el frijol entero libre del salsabar no queda totalmente registrado en tickets.
- * - Super Burrito Vegetariano usa dos papelitos preparados; Burrito Huevos de desayuno no lleva papelito. Taco Plate sí usa uno aunque esa línea falte en su receta DB.
+ * - Super Burrito Vegetariano usa dos papelitos preparados (271W Papelito Para Torta); Burrito Vegetariano regular, Platos (10), Desayunos en Plato (6), Tortas (19) y Taco Vegetariano usan 1 pieza; Burrito Huevos de desayuno y Taco Plate NO llevan papelito (Taco Plate = 0 piezas base, suma +1 únicamente por cada sub-taco elegido como Taco Vegetariano; modificador Con Lechuga (In Store) suma +0.5 pza).
  * - Desayunos y vegetarianos usan recetas por GUID y conversiones oz/lb/pza, sin duplicar papelito. No Rice/Beans/Cheese/Sour Cream/Guacamole/Mayo eliminan el ingrediente identificado; extras o notas sin cantidad permanecen no certificados.
  * - Porciones oficiales del Sistema de Monitoreo: aguacate 2.3 oz en Super Burrito/Super Quesadilla/Torta/Nachos, 1.15 oz en Super Mulita; crema 1.5 oz en Super Burrito/Super Quesadilla/Nachos y 0.75 oz en Super Mulita/Sope; la Torta NO lleva crema y sí 0.6 oz de mayonesa. Cotija ~0.15 oz en Platos/Taco Plate/desayunos; sope 0.3–0.4 oz, registrado provisionalmente a 0.35 oz sin calibrar contra un cierre. Jack es Queso Rayado de bolsa 2 lb: 2.1 oz en Super Burrito, 0.6 oz en taco solicitado (también Taco Plate). Estas medidas no certifican por sí solas paridad con conteos físicos ni activan pedidos automáticos.
  * - Los modificadores Toast No Aguacate/No Guacamole y No Crema eliminan la porción base en platillos genéricos; el sufijo (In Store) también se reconoce en recetas específicas. Los extras sin porción confirmada no se suman arbitrariamente.
@@ -57,10 +57,17 @@
  * @notes Combines multi-year lookups and weather APIs dynamically to generate instant predictive insights inside the support chat. La recuperación histórica de tickets Toast 2026 se archiva localmente y comprimida por defecto, sin PII; los snapshots no representan por sí solos consumo real ni autorizan pedidos automáticos.
  *   Party Tray guidance: selected water flavor consumes the listed gallons plus one Galón Vacío each; absent water flavor in Party Trays and Gallon Agua/Agua Fresca uses same-store history (eight matching weekdays, then 28 recent days, then equal split); 20 oz salsa without color uses 10 oz Roja + 10 oz Verde, and with explicit color uses 20 oz of that color. 20 oz salsa also consumes RC478, 709DO, and currently ELTSBALA pending channel-specific bag validation; official Party Tray Guidelines unified across kitchen, recipes, website, AI Phone Receptionist, and POS (15-20: 6 lb meat, 3 lb rice/beans, 3 gal agua, 10/5 dz corn/flour [2/5 pk]; 20-25: 7.5 lb meat, 4 lb rice/beans, 4 gal agua, 15/7 dz [3/7 pk]; 25-30: 10 lb meat, 6 lb rice/beans, 5 gal agua, 20/9 dz [4/9 pk]; 30-40: 12 lb meat, 10 lb rice/beans, 6 gal agua, 25/12 dz [5/12 pk], using 358_9604BT 8-in flour tortillas); corn/flour split 50/50 when both are selected; 60 tortillas consume one RC478 + 709DO pair; Party Tray jalapeños are bulk; every tray uses three food-pan/lid pairs sized 1/3 (15-20), 1/2 (20-30), or full (30-40), 12PR cups, one EL1CS2G to group white cutlery, and DX900GE napkin packs of 250 each. Ticket packaging reads preserved Toast channel metadata (dining option, source and delivery service) rather than guessing from API labels.
  * - [2026-12-02] P&L (`queryPnlConsolidatedTool`) y `storePerformanceAudit`: paginación `.range()` / keyset determinista (cero truncamiento a 1,000 filas y cero `SELECT *` en `store_operating_expenses`/`shared_brand_expenses`), salario mínimo CA `$20.00/hr`, guarda de cobertura de días en `food_cost_daily_cache` para Comida y Empaques (nunca dividir `N` días entre `M > N`), y Modo Corporativo Diferenciado (Decisión #4: carnes `~0.833×` / resto Bodega `0.90×` / empaque externo `1.00×`).
+ * - [2026-12-14] Paridad 100% en herramientas consumidoras de Food Cost: (1) `query_menu_recipes` separa estrictamente `foodCost` puro (`food/raw/cooked`) de `packagingCost` por los 4 canales (`cogs_dine_in/takeout/drive_thru/delivery`, sin sumar los 4 canales juntos), agrupa por `guid` y soporta recetas virtuales de Party Trays (`buildPartyTrayVirtualIngredients`); (2) `query_food_cost` y `resolveStoreByName` soportan nombres de cara al cliente (`Los Ángeles (Central y Washington)`, `#6 LA Central`, etc.), `resolveCachedFoodCostDollars` y `validateDateRangeWithinMaxDays(<= 366d)`; (3) `query_pnl_consolidated` abre por defecto en `bodega_mode = 'store'` (paridad 1:1 con `/admin/pnl`) mostrando referencia simultánea del costo Corporativo/Bodega.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { calculateIngredientCost, type InventoryCostData } from '@/lib/inventory/recipe-calculations'
+import {
+  buildPartyTrayVirtualIngredients,
+  isPartyTrayMenuItem,
+  PARTY_TRAY_KNOWN_TOAST_GUIDS,
+  type PartyTraySize,
+} from '@/lib/inventory/party-tray-guidelines'
 import { readPmixDailyCacheChunked } from '@/lib/inventory/pmix-cache-reader'
 import { computeExecutiveTheoreticalVsPhysicalReport } from '@/lib/inventory/executive-theoretical-vs-physical'
 import {
@@ -537,7 +544,7 @@ export const TOOL_DECLARATIONS = [
       properties: {
         start_date: { type: 'STRING', description: 'Start date YYYY-MM-DD' },
         end_date: { type: 'STRING', description: 'End date YYYY-MM-DD' },
-        bodega_mode: { type: 'STRING', description: 'Mode: "corporate" (eliminates differentiated internal Bodega markup: ~0.833x meats / 0.90x other Bodega food / 1.00x external packaging, default) or "store" (shows store transfer cost as billed by Bodega)' },
+        bodega_mode: { type: 'STRING', description: 'Mode: "store" (shows store transfer cost as billed by Bodega, default — matches /admin/pnl UI) or "corporate" (eliminates differentiated internal Bodega markup: ~0.833x meats / 0.90x other Bodega food / 1.00x external packaging)' },
         store_name: { type: 'STRING', description: 'Optional store name filter (e.g. "Lynwood", "Central"). Omit for chain-wide P&L.' }
       },
       required: ['start_date', 'end_date']
@@ -967,15 +974,68 @@ async function getStoreMaps() {
 async function resolveStoreByName(storeName: string): Promise<{ id: number; idStr: string; externalId: string; name: string } | null> {
   if (!storeName) return null
   const { stores } = await getStoreMaps()
-  const q = normText(storeName)
-  const matched = stores.find(s => normText(clean(s.name)).includes(q) || (s.code && normText(s.code).includes(q)))
-  if (!matched) return null
-  return {
-    id: Number(matched.id),
-    idStr: String(matched.id),
-    externalId: String(matched.external_id || matched.id),
-    name: clean(matched.name)
+  const rawTrim = String(storeName).trim()
+  if (!rawTrim || rawTrim.toLowerCase() === 'all') return null
+
+  const toResult = (m: any) => ({
+    id: Number(m.id),
+    idStr: String(m.id),
+    externalId: String(m.external_id || m.id),
+    name: clean(m.name),
+  })
+
+  // 1) Exact external_id, exact numeric ID, or leading "#<id>" (e.g. "#6 LA Central", "#14 Lynwood", "6")
+  const rawLower = rawTrim.toLowerCase()
+  const byExactIdOrGuid = stores.find(
+    (s: any) =>
+      String(s.id) === rawTrim ||
+      (s.external_id && String(s.external_id).toLowerCase() === rawLower) ||
+      (s.code && String(s.code).toLowerCase() === rawLower)
+  )
+  if (byExactIdOrGuid) return toResult(byExactIdOrGuid)
+
+  const hashNumMatch = rawTrim.match(/^#\s*(\d{1,2})\b/)
+  if (hashNumMatch) {
+    const byHashId = stores.find((s: any) => Number(s.id) === Number(hashNumMatch[1]))
+    if (byHashId) return toResult(byHashId)
   }
+
+  // 2) Customer-facing Los Angeles intersection names (lib/customer-store-names.ts)
+  const q = normText(rawTrim)
+  if (q.includes('slauson')) {
+    const slauson = stores.find((s: any) => Number(s.id) === 7 || normText(clean(s.name)).includes('slauson'))
+    if (slauson) return toResult(slauson)
+  }
+  if (q.includes('central') || q.includes('washington')) {
+    const central = stores.find((s: any) => Number(s.id) === 6 || normText(clean(s.name)).includes('central'))
+    if (central) return toResult(central)
+  }
+  if (q.includes('vernon') || q.includes('broadway')) {
+    const broadway = stores.find((s: any) => Number(s.id) === 5 || normText(clean(s.name)).includes('broadway'))
+    if (broadway) return toResult(broadway)
+  }
+
+  // 3) Normalized name / bidirectional match (sorted by longest store name first)
+  const qStripped = q
+    .replace(/^#?\d+\s+/, '')
+    .replace(/^tacos\s+(?:el\s+)?gavilan\s+/, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  const sortedStores = [...stores].sort((a: any, b: any) => clean(b.name).length - clean(a.name).length)
+  const matched = sortedStores.find((s: any) => {
+    const sNorm = normText(clean(s.name)).replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim()
+    const cNorm = s.code ? normText(s.code) : ''
+    if (!sNorm) return false
+    return (
+      sNorm.includes(qStripped) ||
+      (sNorm.length >= 4 && qStripped.includes(sNorm)) ||
+      (cNorm && cNorm === qStripped)
+    )
+  })
+  if (!matched) return null
+  return toResult(matched)
 }
 
 async function getStoreExtIdsByName(storeName: string): Promise<string[]> {
@@ -1251,21 +1311,40 @@ async function compareSalesPeriods(args: any): Promise<string> {
 // Toast protein rules (lib/inventory/scoop-weights.ts): parse active protein names, resolve per-protein calibrated scale weights (1.5 fl oz scoop = 1.0–1.3 oz; 6 fl oz scoop = 3.8–4.7 oz), split multi-protein portions 50/50 using each protein's own calibrated oz, add a full calibrated portion for Extra/Doble Carne, and add +0.3 oz (doradaDeltaOz) for Taco Carne Dorada; never infer discontinued Tripa.
 // Sope Queso includes one sope base, frijol, crema, queso fresco, and cotija.
 async function queryFoodCost(args: any): Promise<string> {
+  const startDate = String(args?.start_date || getBusinessDateLA()).trim()
+  const endDate = String(args?.end_date || startDate).trim()
+  const rangeCheck = validateDateRangeWithinMaxDays(startDate, endDate, 366)
+  if (!rangeCheck.ok) {
+    return `Invalid date range for Food Cost (${startDate}..${endDate}): ${rangeCheck.error}`
+  }
+
+  const rawStoreFilter = typeof args?.store_name === 'string' ? args.store_name.trim() : ''
+  let matchedStore: { id: number; idStr: string; externalId: string; name: string } | null = null
+  if (rawStoreFilter && rawStoreFilter.toLowerCase() !== 'all') {
+    matchedStore = await resolveStoreByName(rawStoreFilter)
+    if (!matchedStore) {
+      const { stores } = await getStoreMaps()
+      return `Store matching "${rawStoreFilter}" not found. Available stores: ${stores.map((s: any) => clean(s.name)).join(', ')}`
+    }
+  }
+
   const PAGE_SIZE = 1000
-  const MAX_PAGES = 30
+  const MAX_PAGES = 15
   const rawRows: any[] = []
 
   for (let page = 0; page < MAX_PAGES; page++) {
     const offset = page * PAGE_SIZE
     let query = supabaseAdmin
       .from('food_cost_daily_cache')
-      .select('id, business_date, store_name, food_cost, total_cost, packaging_cost, meat_cost, asada_raw_lbs, asada_cost, net_sales, cost_percentage, packaging_percentage')
-      .gte('business_date', args.start_date)
-      .lte('business_date', args.end_date)
+      .select('id, business_date, store_id, store_name, food_cost, total_cost, packaging_cost, meat_cost, asada_raw_lbs, asada_cost, net_sales, cost_percentage, packaging_percentage')
+      .gte('business_date', startDate)
+      .lte('business_date', endDate)
       .order('id', { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1)
 
-    if (args.store_name) query = query.ilike('store_name', `%${args.store_name}%`)
+    if (matchedStore) {
+      query = query.eq('store_id', matchedStore.externalId)
+    }
 
     const { data, error } = await query
     if (error) return `Error: ${error.message}`
@@ -1274,7 +1353,7 @@ async function queryFoodCost(args: any): Promise<string> {
     if (data.length < PAGE_SIZE) break
   }
 
-  if (!rawRows.length) return `No food cost data for ${args.start_date} to ${args.end_date}.`
+  if (!rawRows.length) return `No food cost data for ${startDate} to ${endDate}${matchedStore ? ` (${matchedStore.name})` : ''}.`
 
   const fcBadge = (pctVal: number) =>
     pctVal <= FOOD_COST_HEALTHY_MAX_PCT ? '🟢' : pctVal <= FOOD_COST_WARNING_MAX_PCT ? '🟡' : '🔴'
@@ -1284,7 +1363,7 @@ async function queryFoodCost(args: any): Promise<string> {
   let totalFood = 0, totalPkg = 0, totalAsadaLbs = 0, totalAsadaCost = 0, totalSales = 0, skippedInvalid = 0
 
   for (const r of rawRows) {
-    const food = Number(r.food_cost ?? r.total_cost) || 0
+    const food = resolveCachedFoodCostDollars(r)
     const pkg = Number(r.packaging_cost) || 0
     const sales = Number(r.net_sales) || 0
     if (isInvalidFoodCostCacheRow(food, sales) || food <= 0 || sales <= 0) {
@@ -1825,7 +1904,7 @@ async function queryMenuRecipes(args: any): Promise<string> {
   if (searchTerm) {
     // STEP 1: Search REAL menu items first (not modifiers)
     const { data: mainItems } = await supabaseAdmin.from('toast_menu_items')
-      .select('guid, name, price, group_name, is_modifier')
+      .select('guid, name, price, group_name, is_modifier, recipe_na')
       .eq('active', true)
       .eq('is_modifier', false)
       .ilike('name', `%${searchTerm}%`)
@@ -1833,16 +1912,38 @@ async function queryMenuRecipes(args: any): Promise<string> {
 
     // STEP 2: Also search by group_name for broader matches
     const { data: groupItems } = await supabaseAdmin.from('toast_menu_items')
-      .select('guid, name, price, group_name, is_modifier')
+      .select('guid, name, price, group_name, is_modifier, recipe_na')
       .eq('active', true)
       .eq('is_modifier', false)
       .ilike('group_name', `%${searchTerm}%`)
       .order('name').limit(50)
 
+    // STEP 2B: Match canonical Party Tray / Fiesta Platter / Charola queries ("15-20 People", "Party Tray", etc.)
+    const normSearch = searchTerm.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    const rangeMatch = normSearch.match(/\b(15\s*-\s*20|20\s*-\s*25|25\s*-\s*30|30\s*-\s*40)\b/)
+    const isPartyTrayQuery =
+      Boolean(rangeMatch) || /\b(?:party\s*trays?|fiesta\s*platters?|charolas?|banquetes?|catering)\b/.test(normSearch)
+    let partyTrayItems: any[] = []
+    if (isPartyTrayQuery) {
+      const targetSize = rangeMatch ? (rangeMatch[1].replace(/\s+/g, '') as PartyTraySize) : null
+      const matchingGuids = Object.entries(PARTY_TRAY_KNOWN_TOAST_GUIDS)
+        .filter(([, sz]) => !targetSize || sz === targetSize)
+        .map(([g]) => g)
+      if (matchingGuids.length > 0) {
+        const { data: ptRows } = await supabaseAdmin
+          .from('toast_menu_items')
+          .select('guid, name, price, group_name, is_modifier, recipe_na')
+          .eq('active', true)
+          .in('guid', matchingGuids)
+          .order('price')
+        partyTrayItems = ptRows || []
+      }
+    }
+
     // Merge unique results
     const seen = new Set<string>()
     const merged: any[] = []
-    for (const item of [...(mainItems || []), ...(groupItems || [])]) {
+    for (const item of [...(mainItems || []), ...(groupItems || []), ...partyTrayItems]) {
       if (!seen.has(item.guid)) { seen.add(item.guid); merged.push(item) }
     }
     menuItems = merged
@@ -1850,7 +1951,7 @@ async function queryMenuRecipes(args: any): Promise<string> {
     // STEP 3: If no real items, try modifiers too
     if (menuItems.length === 0) {
       const { data: allItems } = await supabaseAdmin.from('toast_menu_items')
-        .select('guid, name, price, group_name, is_modifier')
+        .select('guid, name, price, group_name, is_modifier, recipe_na')
         .eq('active', true)
         .ilike('name', `%${searchTerm}%`)
         .order('name').limit(50)
@@ -1858,14 +1959,14 @@ async function queryMenuRecipes(args: any): Promise<string> {
     }
   } else if (args.group_name) {
     const { data } = await supabaseAdmin.from('toast_menu_items')
-      .select('guid, name, price, group_name, is_modifier')
+      .select('guid, name, price, group_name, is_modifier, recipe_na')
       .eq('active', true)
       .ilike('group_name', `%${args.group_name}%`)
       .order('name').limit(100)
     menuItems = data || []
   } else {
     const { data } = await supabaseAdmin.from('toast_menu_items')
-      .select('guid, name, price, group_name, is_modifier')
+      .select('guid, name, price, group_name, is_modifier, recipe_na')
       .eq('active', true).eq('is_modifier', false).order('group_name').limit(200)
     menuItems = data || []
   }
@@ -1885,86 +1986,167 @@ async function queryMenuRecipes(args: any): Promise<string> {
     parts.push(`Add-ons/Modifiers (${modifiers.length}):\n${lines.join('\n')}`)
   }
 
-  // RECIPE DETAILS — look up ingredients for all found items
+  // RECIPE DETAILS — look up ingredients by GUID, strictly separating pure Food Cost from 4-channel Packaging (cogs_*)
   const guids = menuItems.map(m => m.guid).filter(Boolean)
   if (guids.length > 0) {
+    const hasVirtualPartyTray = menuItems.some(
+      (m) => !m.recipe_na && !m.is_modifier && isPartyTrayMenuItem(String(m.name || ''), String(m.guid || ''))
+    )
     const { data: recipes, error: recErr } = await supabaseAdmin.from('recipes')
       .select('toast_menu_item_guid, inventory_item_id, quantity, unit, type')
       .in('toast_menu_item_guid', guids)
 
     if (recErr) {
       parts.push(`Recipe lookup error: ${recErr.message}`)
-    } else if (recipes?.length) {
-      // Get ingredient details
-      const invIds = [...new Set(recipes.map(r => r.inventory_item_id).filter(Boolean))]
-
-      const { data: invItems, error: invErr } = await supabaseAdmin.from('inventory_items')
-        .select('id, name, purchase_unit_cost, unit_type, unit_measure, yield_percent, quantity_per_unit').in('id', invIds)
-
-      // Build inventory map
-      const invMap: Record<string, { name: string; data: InventoryCostData }> = {};
-
-      if (invItems?.length) {
-        invItems.forEach(i => {
-          invMap[i.id] = {
-            name: i.name,
-            data: {
-              purchase_unit_cost: Number(i.purchase_unit_cost) || 0,
-              quantity_per_unit: Number(i.quantity_per_unit) || 1,
-              unit_measure: i.unit_measure || '',
-              unit_type: i.unit_type || '',
-              yield_percent: Number(i.yield_percent) || 100
-            }
-          }
-        })
-      } else if (invIds.length > 0) {
-        // Fallback: individual lookups
-        for (const invId of invIds) {
-          const { data: single } = await supabaseAdmin.from('inventory_items')
-            .select('id, name, purchase_unit_cost, unit_type, unit_measure, yield_percent, quantity_per_unit').eq('id', invId).single()
-          if (single) {
-            invMap[single.id] = {
-              name: single.name,
-              data: {
-                purchase_unit_cost: Number(single.purchase_unit_cost) || 0,
-                quantity_per_unit: Number(single.quantity_per_unit) || 1,
-                unit_measure: single.unit_measure || '',
-                unit_type: single.unit_type || '',
-                yield_percent: Number(single.yield_percent) || 100
-              }
-            }
-          }
+    } else if ((recipes && recipes.length > 0) || hasVirtualPartyTray) {
+      let invItems: any[] = []
+      if (hasVirtualPartyTray) {
+        const { data: allInv } = await supabaseAdmin
+          .from('inventory_items')
+          .select('id, sku, name, purchase_unit_cost, unit_type, unit_measure, yield_percent, quantity_per_unit')
+          .order('id', { ascending: true })
+          .limit(2000)
+        invItems = allInv || []
+      } else {
+        const invIds = [...new Set((recipes || []).map(r => r.inventory_item_id).filter(Boolean))]
+        if (invIds.length > 0) {
+          const { data: subsetInv } = await supabaseAdmin
+            .from('inventory_items')
+            .select('id, name, sku, purchase_unit_cost, unit_type, unit_measure, yield_percent, quantity_per_unit')
+            .in('id', invIds)
+          invItems = subsetInv || []
         }
       }
 
-      // Group by menu item — use calculateIngredientCost (same engine as food cost module)
-      const guidToName: Record<string, { name: string; price: number }> = {}
-      menuItems.forEach(m => { if (m.guid) guidToName[m.guid] = { name: m.name, price: Number(m.price) || 0 } })
-
-      const byItem: Record<string, { lines: string[]; totalCost: number; price: number }> = {}
-      recipes.forEach(r => {
-        const mi = guidToName[r.toast_menu_item_guid]
-        const itemName = mi?.name || '?'
-        if (!byItem[itemName]) byItem[itemName] = { lines: [], totalCost: 0, price: mi?.price || 0 }
-        const inv = invMap[r.inventory_item_id]
-        if (!inv) {
-          byItem[itemName].lines.push(`  ?: ${r.quantity} ${r.unit} (ingredient not found)`)
-          return
+      const invMap: Record<string, { name: string; data: InventoryCostData }> = {}
+      invItems.forEach((i: any) => {
+        invMap[i.id] = {
+          name: i.name,
+          data: {
+            purchase_unit_cost: Number(i.purchase_unit_cost) || 0,
+            quantity_per_unit: Number(i.quantity_per_unit) || 1,
+            unit_measure: i.unit_measure || '',
+            unit_type: i.unit_type || '',
+            yield_percent: Number(i.yield_percent) || 100,
+          },
         }
-        // Use the EXACT same formula as the food cost engine
-        const cost = calculateIngredientCost(r.quantity, r.unit, inv.data, r.type || 'cooked')
-        const costPerUnit = (inv.data.purchase_unit_cost || 0) / (inv.data.quantity_per_unit || 1)
-        byItem[itemName].totalCost += cost
-        byItem[itemName].lines.push(
-          `  ${inv.name}: ${r.quantity} ${r.unit} × ${fmt$(costPerUnit)}/${inv.data.unit_measure || 'u'} = ${fmt$(cost)}${(inv.data.yield_percent || 100) < 100 ? ` (yield ${inv.data.yield_percent}%)` : ''}`
-        )
       })
 
-      const recipeOutput = Object.entries(byItem).map(([itemName, data]) => {
-        const margin = data.price > 0 ? ((data.price - data.totalCost) / data.price * 100).toFixed(1) : '?'
-        return `📦 ${itemName} — Price: ${fmt$(data.price)} | Ingredient Cost: ${fmt$(data.totalCost)} | Margin: ${margin}%\n${data.lines.join('\n')}`
-      })
-      parts.push(`\nRecipe Breakdown:\n${recipeOutput.join('\n\n')}`)
+      const dbRecipesByGuid = new Map<string, any[]>()
+      for (const r of recipes || []) {
+        const g = String(r.toast_menu_item_guid || '')
+        if (!g) continue
+        if (!dbRecipesByGuid.has(g)) dbRecipesByGuid.set(g, [])
+        dbRecipesByGuid.get(g)!.push(r)
+      }
+
+      const channelShortLabel: Record<string, string> = {
+        cogs_dine_in: 'FH',
+        cogs_takeout: 'ToGo',
+        cogs_drive_thru: 'DT',
+        cogs_delivery: 'Del',
+      }
+
+      const recipeOutput: string[] = []
+      for (const m of menuItems) {
+        if (!m.guid || m.recipe_na) continue
+        const isPartyTray = !m.is_modifier && isPartyTrayMenuItem(String(m.name || ''), String(m.guid))
+        let rowsForItem = dbRecipesByGuid.get(m.guid) || []
+        if (isPartyTray) {
+          const groupLower = String(m.group_name || '').toLowerCase()
+          const isDel = /3rd\s*party|delivery|uber|door|grub/.test(groupLower)
+          const virtualParty = buildPartyTrayVirtualIngredients({
+            itemName: String(m.name || ''),
+            unitPrice: Number(m.price) || 0,
+            toastGuid: String(m.guid),
+            isDeliveryChannel: isDel,
+            modifierTexts: searchTerm ? [searchTerm] : undefined,
+            inventoryItems: invItems as any,
+          })
+          rowsForItem = virtualParty.ingredients
+        }
+        if (!rowsForItem.length) continue
+
+        const price = Number(m.price) || 0
+        let foodCost = 0
+        let cogsDineIn = 0
+        let cogsTakeout = 0
+        let cogsDriveThru = 0
+        let cogsDelivery = 0
+        let hasExplicitDt = false
+
+        const foodLines: string[] = []
+        const pkgGrouped = new Map<string, { name: string; unit: string; unitPriceStr: string; channels: string[]; maxCost: number }>()
+
+        for (const r of rowsForItem) {
+          const rType = String(r.type || 'cooked').trim().toLowerCase() || 'cooked'
+          const inv = invMap[r.inventory_item_id]
+          if (!inv) {
+            if (!rType.startsWith('cogs_')) {
+              foodLines.push(`  [Food] ?: ${r.quantity} ${r.unit} (ingredient not found)`)
+            }
+            continue
+          }
+          const cost = calculateIngredientCost(Number(r.quantity) || 0, String(r.unit || 'pza'), inv.data, rType)
+          const costPerUnit = (inv.data.purchase_unit_cost || 0) / (inv.data.quantity_per_unit || 1)
+
+          if (!rType.startsWith('cogs_')) {
+            foodCost += cost
+            foodLines.push(
+              `  [Food] ${inv.name}: ${r.quantity} ${r.unit} × ${fmt$(costPerUnit)}/${inv.data.unit_measure || 'u'} = ${fmt$(cost)}${(inv.data.yield_percent || 100) < 100 ? ` (yield ${inv.data.yield_percent}%)` : ''}`
+            )
+          } else {
+            if (rType === 'cogs_dine_in') cogsDineIn += cost
+            else if (rType === 'cogs_takeout') cogsTakeout += cost
+            else if (rType === 'cogs_drive_thru') {
+              cogsDriveThru += cost
+              hasExplicitDt = true
+            } else if (rType === 'cogs_delivery') cogsDelivery += cost
+
+            const pKey = `${r.inventory_item_id}::${r.unit}`
+            const existing = pkgGrouped.get(pKey) || {
+              name: inv.name,
+              unit: String(r.unit || 'pza'),
+              unitPriceStr: `${fmt$(costPerUnit)}/${inv.data.unit_measure || 'u'}`,
+              channels: [],
+              maxCost: 0,
+            }
+            existing.channels.push(`${channelShortLabel[rType] || rType}:${r.quantity} (${fmt$(cost)})`)
+            if (cost > existing.maxCost) existing.maxCost = cost
+            pkgGrouped.set(pKey, existing)
+          }
+        }
+
+        // Canonical Drive-Thru -> Takeout fallback & Party Tray full-kit parity (matches lib/inventory/costs.ts & /api/inventory/costs)
+        if (!hasExplicitDt && cogsTakeout > 0) {
+          cogsDriveThru = cogsTakeout
+        }
+        if (isPartyTray) {
+          cogsDineIn = cogsTakeout
+          cogsDriveThru = cogsTakeout
+          cogsDelivery = cogsTakeout
+        }
+        const refPkgCost = Math.max(cogsDineIn, cogsTakeout, cogsDriveThru, cogsDelivery)
+        const foodPctStr = price > 0 && foodCost > 0 ? `${((foodCost / price) * 100).toFixed(2)}%` : 'N/A'
+        const pkgPctStr = price > 0 && refPkgCost > 0 ? `${((refPkgCost / price) * 100).toFixed(2)}%` : '0.00%'
+        const netMarginStr =
+          price > 0 && foodCost > 0 ? `${(((price - foodCost - refPkgCost) / price) * 100).toFixed(1)}%` : '?'
+
+        const pkgLines = Array.from(pkgGrouped.values()).map(
+          (p) => `  [Packaging] ${p.name} (${p.unitPriceStr}): ${p.channels.join(' | ')}`
+        )
+        const allLines = [...foodLines, ...pkgLines]
+
+        recipeOutput.push(
+          `📦 ${m.name} [${m.group_name || '?'}]${isPartyTray ? ' (Virtual Party Tray)' : ''} — Price: ${fmt$(price)} | Pure Food Cost: ${fmt$(foodCost)} (${foodPctStr}) | Packaging by Channel (FH ${fmt$(cogsDineIn)} / ToGo ${fmt$(cogsTakeout)} / DT ${fmt$(cogsDriveThru)} / Del ${fmt$(cogsDelivery)} · max ${pkgPctStr}) | Net Margin (post-COGS): ${netMarginStr}\n${allLines.join('\n')}`
+        )
+      }
+
+      if (recipeOutput.length > 0) {
+        parts.push(`\nRecipe Breakdown (Pure Food Cost separated from 4-Channel Packaging):\n${recipeOutput.join('\n\n')}`)
+      } else {
+        parts.push(`No recipes configured for these items in the system.`)
+      }
     } else {
       parts.push(`No recipes configured for these items in the system.`)
     }
@@ -3578,8 +3760,8 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
   try {
     const startDate = String(args.start_date || '').trim()
     const endDate = String(args.end_date || startDate).trim()
-    const rawMode = String(args.bodega_mode || 'corporate').toLowerCase().trim()
-    const bodegaMode = rawMode === 'store' ? 'store' : 'corporate'
+    const rawMode = String(args.bodega_mode || 'store').toLowerCase().trim()
+    const bodegaMode = (rawMode === 'corporate' || rawMode === 'bodega') ? 'corporate' : 'store'
     const storeFilter = args.store_name?.trim()?.toLowerCase()
 
     const MAX_PNL_DAYS = 366
@@ -4037,8 +4219,8 @@ async function queryPnlConsolidatedTool(args: any): Promise<string> {
     const totEbitda = totSales - totPrime - totPkg - totBenefits - totOpEx - totShared
 
     const modeLabel = bodegaMode === 'corporate'
-      ? `🏢 **Modo Corporativo Diferenciado (Carnes ~0.833× / Resto Bodega 0.90× / Empaque Externo 1.00× — ratio efectivo ${effectiveCorpRatio.toFixed(3)}×)**`
-      : '🏪 **Modo Tienda (Costo Facturado por Bodega a Sucursal)**'
+      ? `🏢 **Modo Corporativo Diferenciado (Carnes ~0.833× / Resto Bodega 0.90× / Empaque Externo 1.00× — ratio efectivo ${effectiveCorpRatio.toFixed(3)}×; Ref. Modo Tienda: ${fmt$(totRawFoodStore)} / ${safePct(totRawFoodStore, totSales)}%)**`
+      : `🏪 **Modo Tienda — Paridad /admin/pnl (Costo Facturado por Bodega a Sucursal; Ref. Modo Corporativo s/markup Bodega: ${fmt$(totRawFoodCorp)} / ${safePct(totRawFoodCorp, totSales)}%, ratio ${effectiveCorpRatio.toFixed(3)}×)**`
 
     let out = `### 📊 Estado de Resultados P&L — Tacos Gavilan\n`
     out += `* **Periodo:** ${startDate} al ${endDate} (${days} días)\n`

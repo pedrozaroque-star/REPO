@@ -23,6 +23,7 @@
  * - [2026-10-16] Added live fallback when today's cache is not yet populated.
  * - [2026-11-26] Blindaje Supabase `ci_small` (Critical #3): `maxDuration = 60`, singleton `supabaseAdmin`, `maxDays <= 366`, paginación determinista `.order('id')` (`MAX_PAGES = 3`, `1000`/pág.) en lugar de `.limit(5000)`, eliminación de fallback vivo `foodCostGet`, exposición de `foodCostPartial` y caché single-flight TTL 60s.
  * - [2026-12-03] `dayCompliant` contempla también cobertura legítima en tiendas adicionales (`extraStores` / `inspectedOnDate.size > 0`) para evitar falsos incumplimientos cuando un supervisor apoya otra zona.
+ * - [2026-12-14] Ampliado `ALERTS_MAX_PAGES` de `3` a `8` (`8,000` filas escalares > `366d × 15 tiendas = 5,490`) para eliminar truncamiento del filtro `"Año"` y mantener paridad 100% con `/api/dashboard/kpis`.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -50,7 +51,7 @@ const FOOD_COST_CRITICAL = FOOD_COST_WARNING_MAX_PCT
 
 const MAX_ALERTS_DAYS = 366
 const ALERTS_PAGE_SIZE = 1000
-const ALERTS_MAX_PAGES = 3
+const ALERTS_MAX_PAGES = 8
 const ALERTS_CACHE_TTL_MS = 60_000
 const ALERTS_MAX_CACHE_KEYS = 50
 
