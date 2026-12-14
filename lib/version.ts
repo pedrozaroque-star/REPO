@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.48.0',
-    versionNumber: '2.48.0',
+    version: 'v2.49.0',
+    versionNumber: '2.49.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.48.0',
-    labelEn: 'December 2026 • SM TEG v2.48.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.49.0',
+    labelEn: 'December 2026 • SM TEG v2.49.0',
     brand: 'SM TEG',
-    lastUpdated: '2026-12-10'
+    lastUpdated: '2026-12-14'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.49.0',
+        date: '14-Dic-2026',
+        titleEs: 'Kore Drive-Thru en Vivo #6 LA Central (Gemini 4 + HME Shadow-Ingest + Filtro 3 Capas + Mini PC Fanless ?kiosk=1), Contestadora Teléfono P0–P3 360 + Web Push a Managers (Edge v36), Basecamp Fix Webhooks/Push, Banner Push en Order Ready & Planificador y Food Cost Paridad 271W (83.9h)',
+        titleEn: 'Live Kore Drive-Thru at #6 LA Central (Gemini 4 + HME Shadow-Ingest + 3-Layer Filter + Fanless Mini PC ?kiosk=1), AI Phone Agent P0–P3 360 + Manager Web Push (Edge v36), Basecamp Webhook/Push Fix, Order Ready & Planner Push Banner & Food Cost 271W Parity (83.9h)',
+        highlightsEs: [
+            'Kore Drive-Thru en Vivo en #6 LA Central + Upgrade Gemini 4 + Pipeline Pasivo HME Shadow-Ingest + Filtro 3 Capas (commits 30696e6d..58954d95 y 4103d37a): separación estéreo Dual-Lane J7/J16 en producción, receta oficial Tacos Gavilan, captura/transcripción pasiva HME con precios Toast POS en vivo, autodisparo vehicular J1 DSR, escudo anti-reglas sin curar, filtro de acompañantes en 3 capas, destilación HME y paridad 100% cross-module de Papelito 271W en Food Cost y Orden Diaria',
+            'Control Remoto Windows 1-Click & Optimización Térmica Mini PC Fanless (commits d8a172b1, ec5a4f59, 8b470217 y c3c0e8df): instalador fijado a tacosgavilan.vercel.app tolerante a espacios/Modern Standby/SIDs en español, eliminación del shader 60fps en SupportChatWidget y modo ?kiosk=1 + prefers-reduced-motion eliminando calor de GPU en Mini PCs sin ventilador',
+            'Kore Contestadora Telefónica P0–P3 360 + Web Push a Managers + Edge Function v36 (commit f95c1bab + 15 archivos + migraciones 20261214084000 y 20261214164008): rescate de alertas fantasma, bypass de emergencias, saludo rápido ~6s, códigos 8-char, SLA KPIs RPC, alertas Web Push a gerentes por recados telefónicos y notas Blindaje Delivery, y despliegue live phone-live-bridge v36 ACTIVE',
+            'Basecamp Fix Webhooks/Comentarios Web Push (5 archivos) & Banner Activación App/Push en /order-ready-board y /planificador (OrderReadyPushPromptBanner.tsx): limpieza de tipos elegibles Basecamp 3 (adiós HTTP 400), fan-out Push completo a creador/asignados/comentaristas, guía visual iPhone/Android PWA con protección de /sw-push.js en tablet-cache-cleaner, y Diciembre 2026 consolidado en 83.9h (13 días, 28 migraciones, 227/227 RLS, 44 crons)'
+        ],
+        highlightsEn: [
+            'Live Kore Drive-Thru Pilot at #6 LA Central + Gemini 4 Upgrade + Passive HME Shadow-Ingest + 3-Layer Filter (commits 30696e6d..58954d95 & 4103d37a): production Dual-Lane J7/J16 stereo split, official Tacos Gavilan kitchen recipes, passive HME audio pipeline with live Toast POS pricing, J1 DSR vehicle auto-trigger, shield against uncurated rules, 3-layer companion filter, HME distillation & 100% cross-module 271W Papelito parity in Food Cost & Daily Order',
+            'Remote Control Windows 1-Click Installer & Fanless Mini PC Thermal Tuning (commits d8a172b1, ec5a4f59, 8b470217 & c3c0e8df): locked origin to tacosgavilan.vercel.app hardened for username spaces/Modern Standby/Spanish SIDs, removed 60fps blur shader in SupportChatWidget, and added chromeless ?kiosk=1 + prefers-reduced-motion eliminating idle GPU heat on fanless Mini PCs',
+            'Kore AI Phone Agent P0–P3 360 + Manager Web Push + Edge Function v36 (commit f95c1bab + 15 files + migrations 20261214084000 & 20261214164008): phantom-alert rescue, emergency bypass, ~6s greeting, 8-char codes, SLA KPIs RPC, real-time Manager Web Push on phone callbacks & Delivery Armor phone notes, and live phone-live-bridge v36 ACTIVE sync',
+            'Basecamp Webhook/Comment Web Push Fix (5 files) & Staff PWA/Push Activation Banner on /order-ready-board & /planificador (OrderReadyPushPromptBanner.tsx): fixed Basecamp 3 eligible webhook types (eliminating HTTP 400), full creator/assignee/commenter Push fan-out, non-technical iPhone/Android PWA guide preserving /sw-push.js in tablet-cache-cleaner, and December 2026 updated to 83.9h (13 days, 28 migrations, 227/227 RLS, 44 crons)'
+        ]
+    },
     {
         version: 'v2.48.0',
         date: '10-Dic-2026',

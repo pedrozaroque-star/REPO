@@ -1773,7 +1773,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
     "id": "diciembre",
     "monthName": "Diciembre",
     "monthYear": "Diciembre 2026",
-    "totalHours": 69.5,
+    "totalHours": 83.9,
     "totalTasks": 27,
     "completedTasks": 22,
     "inProgressTasks": 5,
@@ -1925,50 +1925,91 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
             ],
             "descEs": "• <strong>Basecamp Alertas SMS Twilio Toll-Free &amp; Web Push Móvil/PC (VAPID/PWA) (commits <code>91bdb81b</code> y <code>fd81e7f5</code> — 31 archivos + migraciones <code>20261210202157</code> y <code>20261210210340</code>)</strong>: Implementación completa del motor de notificaciones inmediatas en Basecamp (casos, pedidos y message board) integrando alertas <strong>SMS Twilio Toll-Free</strong> con puente a la Campana Global y cumplimiento CTIA (<code>/sms-alerts</code>, políticas de privacidad/términos), más <strong>Web Push móvil y escritorio</strong> (<code>public/sw-push.js</code>, <code>lib/web-push.ts</code>, <code>/api/push/subscribe</code>, banner <code>BasecampPushPromptBanner.tsx</code> y <em>auto-watcher</em> Twilio Toll-Free) verificado en vivo en iPhone PWA; compilación multi-fuente de números telefónicos de gerentes (Toast, RONOS, SimplifyHR, plataformas y WhatsApp), correo guía de activación a Raquel y aviso al grupo de WhatsApp.<br>• <strong>Inspecciones de Supervisor — Pregunta de Prioridades Operativas con Comentario Obligatorio Sin Foto (commit <code>b838212f</code> — 9 archivos + migración <code>20261210193318</code>)</strong>: Nueva pregunta dedicada a prioridades actuales (Food Cost, porciones y cumplimiento de descansos/comidas) en plantillas e inspecciones con validación de <strong>comentario obligatorio sin exigir foto</strong> en <code>DynamicQuestion.tsx</code>, <code>useDynamicChecklist.ts</code>, <code>lib/inspection-photo-rotation.ts</code> y APIs de inspección.<br>• <strong>Tableta Trasera / Bodega (<code>/inventory/preparador/bodega</code>) — Rediseño Claro Nativo SM TEG &amp; Orden Físico de Cronómetros (5 archivos)</strong>: Conversión completa del modo oscuro a diseño claro nativo SM TEG homologado con la tableta frontal (<code>bodega/page.tsx</code>, <code>BeanCookingTimerTFS4.tsx</code>), intercambio del orden físico de frijoles en cocina (<strong><code>T1 = Frijoles de la Olla</code></strong>, <strong><code>T2 = Frijoles Molidos</code></strong>, <strong><code>T3 = Champurrado</code></strong>) en <code>lib/bean-timer.ts</code> y <code>KitchenTimersSettingsModal.tsx</code>, y filtro por <code>product_key</code> en <code>/api/preparador/bean-timer</code> para evitar cruces de sesiones.<br>• <strong>Operación, Infraestructura &amp; Releases <code>SM TEG v2.47.0 → v2.48.0</code></strong>: Despliegue matutino de <code>SM TEG v2.47.0</code> (<code>d74be910..df558046</code>); auditoría en vivo en la PC de <strong>#1 Rialto</strong> vía Action1 determinando el corte exacto de Spectrum y conmutación a hotspot AT&amp;T con reporte en inglés a Erick Velásquez; revisión de logs Vercel de alertas Food Cost, resumen para Gonzalo y generación del <strong>PDF operativo para Supervisores</strong> (metas de Food Cost 25% y Labor); consulta de montaje aéreo de KDS y revisión de tableta Lynwood; cerrando en <strong>69.5 hrs acumuladas de Diciembre 2026 (SM TEG v2.48.0 — 227/227 RLS · 26 Migraciones · 44 Crons)</strong>.",
             "descEn": "• <strong>Basecamp Twilio Toll-Free SMS Alerts &amp; Mobile/Desktop Web Push (VAPID/PWA) (commits <code>91bdb81b</code> &amp; <code>fd81e7f5</code> — 31 files + migrations <code>20261210202157</code> &amp; <code>20261210210340</code>)</strong>: Built instant Basecamp notifications (cases, orders &amp; message board) combining <strong>Twilio Toll-Free SMS</strong> bridged to the Global Bell with full CTIA compliance (<code>/sms-alerts</code>, privacy/terms), plus <strong>Mobile &amp; Desktop Web Push</strong> (<code>public/sw-push.js</code>, <code>lib/web-push.ts</code>, <code>/api/push/subscribe</code>, <code>BasecampPushPromptBanner.tsx</code> &amp; Toll-Free auto-watcher) live-tested on iPhone PWA; assembled missing manager phone numbers across internal systems and rolled out non-technical PWA activation instructions via Raquel and WhatsApp.<br>• <strong>Supervisor Inspections — Operational Priorities Question with Required Comment &amp; No Photo (commit <code>b838212f</code> — 9 files + migration <code>20261210193318</code>)</strong>: Added dedicated inspection question covering current priorities (Food Cost, portioning &amp; breaks/lunches) enforcing <strong>mandatory written comments without requiring a photo</strong> across templates, <code>DynamicQuestion.tsx</code>, <code>useDynamicChecklist.ts</code>, <code>inspection-photo-rotation.ts</code> &amp; submission APIs.<br>• <strong>Back-Kitchen / Bodega Tablet (<code>/inventory/preparador/bodega</code>) — Native Light SM TEG Redesign &amp; Physical Bean Timer Swap (5 files)</strong>: Replaced dark mode with clean native SM TEG light styling matching the front tablet (<code>bodega/page.tsx</code>, <code>BeanCookingTimerTFS4.tsx</code>), swapped physical bean timer slots (<strong><code>T1 = Whole Beans</code></strong>, <strong><code>T2 = Refried Beans</code></strong>, <strong><code>T3 = Champurrado</code></strong>) across <code>lib/bean-timer.ts</code> &amp; <code>KitchenTimersSettingsModal.tsx</code>, and updated <code>/api/preparador/bean-timer</code> to match active sessions by <code>product_key</code>.<br>• <strong>Operations, Infrastructure &amp; Releases <code>SM TEG v2.47.0 → v2.48.0</code></strong>: Shipped morning <code>v2.47.0</code> release (<code>d74be910..df558046</code>); ran live Action1 Windows forensics on <strong>#1 Rialto</strong> PC detailing the Spectrum outage vs. AT&amp;T failover and emailed the English summary to Erick Velasquez; audited Vercel portion-alert logs, briefed Gonzalo, delivered the updated <strong>Supervisors Operational PDF</strong> (25% Food Cost &amp; Labor targets), scoped ceiling-mount KDS hardware &amp; checked Lynwood tablet status; closing Day 10 at <strong>69.5 hrs cumulative for December 2026 (SM TEG v2.48.0 — 227/227 RLS · 26 Migrations · 44 Crons)</strong>."
+        },
+        {
+            "date": "11-Dec-2026",
+            "time": "1:05 PM - 7:18 PM & 7:53 PM - 11:43 PM",
+            "hours": 10.1,
+            "badges": [
+                "Instalación Física en Vivo HME EOS|HD + Mini PC #6 LA Central (Dual-Lane J7/J16 sin Apagar Ventas, Behringer UFO202 + Isolator)",
+                "Kore Drive-Thru & Teléfono Upgrade Integral a Gemini 4 + Pipeline Pasivo HME Shadow-Ingest + Precios Toast en Vivo (5 Commits 30696e6d..58954d95)",
+                "Control Remoto Instalador Windows 1-Click + Modo ?kiosk=1 & Eliminación Calor GPU en Mini PC Fanless (4 Commits d8a172b1..c3c0e8df)",
+                "Receta Oficial Tacos Gavilan (Regular/Super), Voz Más Ágil & Escudo Anti-Reglas Sin Curar + 61 Pruebas PASS",
+                "IT en La Bodega"
+            ],
+            "descEs": "• <strong>Instalación Física en Vivo del Piloto Drive-Thru Kore IA en #6 LA Central (HME EOS|HD + Mini PC Sin Ventilador + Behringer UFO202-BK + Isolator)</strong>: Conexión en vivo sin apagar el sistema HME en plena venta con verificación de video/fotos reales de la caja HME de Central, despliegue de Action1 y del agente remoto TEG en la Mini PC, arranque automático dual-ventana (<code>?lane=1</code> / <code>?lane=2</code>) sin monitor ni teclado, y operación real verificada de ambos carriles (<code>J7</code> y <code>J16</code>) en vivo.<br>• <strong>Endurecimiento de Control Remoto Windows 1-Click &amp; Optimización Térmica Mini PC Fanless (commits <code>d8a172b1</code>, <code>ec5a4f59</code>, <code>8b470217</code> y <code>c3c0e8df</code>)</strong>: Apuntado fijo del instalador a <code>tacosgavilan.vercel.app</code>, cierre de <em>mutex</em> residuales, blindaje contra espacios en usuario de Windows, Modern Standby y SIDs en español; eliminación del <em>shader</em> rotatorio 60fps en <code>SupportChatWidget</code>, ocultamiento del FAB en <code>/drive-thru</code> y nuevo modo sin bordes <code>?kiosk=1</code> respetando <code>prefers-reduced-motion</code> para eliminar el calentamiento de GPU en Mini PCs sin ventilador.<br>• <strong>Kore Drive-Thru Dual-Lane <code>J7/J16</code>, Pipeline Pasivo HME <code>shadow-ingest</code> &amp; Upgrade Global a Gemini 4 (commits <code>30696e6d</code>, <code>63186919</code>, <code>20320ecb</code>, <code>caaf00de</code> y <code>58954d95</code>)</strong>: Separación estéreo L/R en producción, receta oficial Tacos Gavilan (eliminando verdura/salsas no pedidas en Regular/Super y retirando Dr Pepper inexistente), voz más ágil y regla de cierre rápido sin dictar total, <code>61</code> pruebas de auditoría en verde; creación del pipeline pasivo de entrenamiento <code>/api/drive-thru/kore/shadow-ingest</code> con transcripción en vivo (<code>gemini-3.5-flash-lite</code> + header <code>x-goog-api-key</code>), autodisparo vehicular <code>J1 DSR</code>, escudo contra reglas <code>auto_applied</code> sin curar, precios reales de Toast POS en <code>shadow-ingest</code> y actualización integral de todos los motores Kore Drive-Thru y Teléfono a <strong>Gemini 4</strong> con despliegue en vivo de <code>phone-live-bridge</code>.",
+            "descEn": "• <strong>Live Physical Drive-Thru Kore AI Pilot Rollout at #6 LA Central (HME EOS|HD + Fanless Mini PC + Behringer UFO202-BK + Isolator)</strong>: Live hot-tap installation during active peak sales guided by real Central HME box photos/video, Action1 + TEG Remote Agent onboarding on the fanless Mini PC, headless dual-window startup (<code>?lane=1</code> / <code>?lane=2</code>), and live verification across both lanes (<code>J7</code> &amp; <code>J16</code>).<br>• <strong>Remote Control Windows 1-Click Hardening &amp; Fanless Mini PC Thermal Tuning (commits <code>d8a172b1</code>, <code>ec5a4f59</code>, <code>8b470217</code> &amp; <code>c3c0e8df</code>)</strong>: Locked installer origin to <code>tacosgavilan.vercel.app</code>, killed stale mutexes, handled Windows username spaces, Modern Standby stderr &amp; Spanish SIDs; eliminated 60fps blur shader in <code>SupportChatWidget</code>, hid FAB on <code>/drive-thru</code>, and shipped chromeless <code>?kiosk=1</code> + <code>prefers-reduced-motion</code> eliminating idle GPU heat on fanless Mini PCs.<br>• <strong>Kore Drive-Thru Dual-Lane <code>J7/J16</code>, Passive HME <code>shadow-ingest</code> Training Pipeline &amp; Platform-Wide Gemini 4 Upgrade (commits <code>30696e6d</code>, <code>63186919</code>, <code>20320ecb</code>, <code>caaf00de</code> &amp; <code>58954d95</code>)</strong>: Shipped production L/R stereo split, official Tacos Gavilan kitchen recipes (no unrequested onions/cilantro/salsas, removed Dr Pepper), faster upbeat voice, agile no-spoken-total close &amp; <code>61</code>-test audit pass; built passive <code>shadow-ingest</code> audio pipeline (<code>gemini-3.5-flash-lite</code>, <code>x-goog-api-key</code>, <code>J1 DSR</code> auto-trigger, shield against uncurated <code>auto_applied</code> rules, live Toast POS pricing) and upgraded all Drive-Thru &amp; Phone AI engines to <strong>Gemini 4</strong> with live <code>phone-live-bridge</code> deployment."
+        },
+        {
+            "date": "13-Dec-2026",
+            "time": "10:05 PM - 11:59 PM",
+            "hours": 1.9,
+            "badges": [
+                "Auditoría Nocturna en Enjambre: Grabaciones Reales HME Drive-Thru Central, Filtro 3 Capas de Acompañantes & Lechuga de Cortesía",
+                "Auditoría Cross-Module Food Cost / Orden Diaria / Recetas (Paridad 100% Papelito 271W)",
+                "Auditoría 360° Contestadora Telefónica Kore (P0–P3: Alertas Fantasma, Emergencias, SLA, Saludo ~6s & Guardrails 2GB DB)",
+                "IT en La Bodega"
+            ],
+            "descEs": "• <strong>Auditoría Nocturna de Grabaciones Reales HME Drive-Thru &amp; Paridad Food Cost Cross-Module</strong>: Revisión forense de sesiones reales capturadas en <code>shadow-ingest</code> de #6 LA Central diseñando el <strong>filtro de acompañantes de 3 capas</strong>, la destilación automática HME, el soporte de <em>courtesy lettuce</em> y la validación transversal 100% exacta de <strong>Papelito <code>271W</code></strong> (Taco Plate = 0 pzas base) entre Food Cost, Orden Diaria y Recetas.<br>• <strong>Auditoría 360° en Enjambre (<code>/swarm</code>) de Contestadora Telefónica Kore</strong>: Diagnóstico exhaustivo <code>P0–P3</code> sobre llamadas reales de producción identificando oportunidades de rescate de alertas fantasma, <em>bypass</em> inmediato de emergencias, saludo rápido <code>~6s</code>, códigos de recado de 8 caracteres, configuración de SLA con Web Push y guardias de protección para Supabase <code>2 GB RAM</code>.",
+            "descEn": "• <strong>Overnight Forensic Audit of Live Drive-Thru HME Recordings &amp; Cross-Module Food Cost Parity</strong>: Audited live #6 LA Central <code>shadow-ingest</code> captures designing the <strong>3-layer companion filter</strong>, HME shadow distillation, courtesy lettuce rules, and 100% cross-module <strong><code>271W</code> Papelito</strong> parity across Food Cost, Daily Order &amp; Recipes.<br>• <strong>360° Swarm Audit of Kore AI Phone Agent</strong>: End-to-end <code>P0–P3</code> review of production calls scoping phantom-alert rescue, emergency bypass, <code>~6s</code> fast greeting, 8-char callback codes, Web Push/SLA KPIs, and <code>2 GB RAM</code> Postgres guardrails."
+        },
+        {
+            "date": "14-Dec-2026",
+            "time": "12:00 AM - 12:45 AM & 7:55 AM - 9:21 AM & 10:12 AM - 10:25 AM",
+            "hours": 2.4,
+            "badges": [
+                "Kore Teléfono Upgrade 360 P0–P3 + Web Push Managers + Edge Function v36 (f95c1bab + 2 Migraciones 20261214084000 / 20261214164008)",
+                "Kore Drive-Thru Filtro 3 Capas + Destilación HME + Food Cost Paridad 100% 271W (4103d37a — 17 Archivos)",
+                "Basecamp Fix Webhooks Elegibles + Fan-Out Push a Creador/Asignados/Comentaristas (5 Archivos)",
+                "Banner de Activación App & Push Basecamp en Order Ready Board y Planificador (OrderReadyPushPromptBanner.tsx — 15 Archivos) + SM TEG v2.49.0",
+                "IT en La Bodega"
+            ],
+            "descEs": "• <strong>Kore Contestadora Telefónica Upgrade 360 <code>P0–P3</code> + Web Push a Managers + Edge Function <code>v36</code> (commit <code>f95c1bab</code> — 25 archivos + 15 archivos + migraciones <code>20261214084000</code> y <code>20261214164008</code>)</strong>: Implementación integral de rescate de alertas fantasma, <em>bypass</em> de emergencias, saludo rápido <code>~6s</code>, códigos de 8 caracteres, configuración de SLA + RPC de KPIs en dashboard y guardias <code>2 GB RAM</code>; entrega directa de <strong>Notificaciones Web Push</strong> a los gerentes de sucursal ante recados telefónicos y notas de Blindaje Delivery (<code>phone-callback-notifications.ts</code>, <code>phone-kitchen-alerts.ts</code>, <code>delivery-armor-phone-notes.ts</code>, <code>notify-callback</code>, <code>process-mobile-outbox</code>) y despliegue en vivo de <code>phone-live-bridge</code> <strong><code>v36</code> <code>ACTIVE</code></strong>.<br>• <strong>Kore Drive-Thru Filtro 3 Capas, Destilación HME &amp; Paridad 100% Food Cost <code>271W</code> (commit <code>4103d37a</code> — 17 archivos)</strong>: Filtro de acompañantes en 3 capas, destilación automática de grabaciones HME, manejo de lechuga de cortesía y paridad exacta 100% en <code>271W</code> entre Orden Diaria, Food Cost, alertas y crons.<br>• <strong>Basecamp Fix de Notificaciones Push en Tiempo Real &amp; Webhooks Basecamp 3 (5 archivos)</strong>: Corrección de tipos elegibles de webhook en <code>lib/basecamp-api.ts</code> (eliminando <code>Campfire::Line</code> y <code>Boost</code> rechazados con HTTP 400 + respaldo <code>types: []</code>) y cobertura completa de destinatarios (creador del To-Do, asignados y comentaristas previos con resolución de <code>actorEmail</code>) en <code>webhook/route.ts</code>, <code>sync/route.ts</code>, <code>basecamp-person-resolver.ts</code> y <code>basecamp-sms.ts</code>.<br>• <strong>Banner Operativo de Instalación App &amp; Activación Push en <code>/order-ready-board</code> y <code>/planificador</code> + Release <code>SM TEG v2.49.0</code></strong>: Creación de <code>components/OrderReadyPushPromptBanner.tsx</code> (diseño nativo claro SM TEG, oculto automáticamente en modo TV/comedor y cuentas externas de planificador, guía paso a paso iPhone Safari / Android Chrome + botón directo a <code>/basecamp</code> y protección de <code>/sw-push.js</code> en <code>lib/tablet-cache-cleaner.ts</code>); cerrando en <strong>83.9 hrs acumuladas de Diciembre 2026 (SM TEG v2.49.0 — 227/227 RLS · 28 Migraciones · 44 Crons)</strong>.",
+            "descEn": "• <strong>Kore AI Phone Agent P0–P3 360° Upgrade + Manager Web Push + Edge Function <code>v36</code> (commit <code>f95c1bab</code> — 25 files + 15 files + migrations <code>20261214084000</code> &amp; <code>20261214164008</code>)</strong>: Shipped phantom-alert rescue, emergency bypass, <code>~6s</code> greeting, 8-char codes, SLA config + dashboard KPIs RPC &amp; <code>2 GB RAM</code> guardrails; wired native <strong>Web Push</strong> alerts to store managers on phone callbacks &amp; Delivery Armor phone notes (<code>phone-callback-notifications.ts</code>, <code>phone-kitchen-alerts.ts</code>, <code>delivery-armor-phone-notes.ts</code>, <code>notify-callback</code>, <code>process-mobile-outbox</code>) and synced live <code>phone-live-bridge</code> <strong><code>v36</code> <code>ACTIVE</code></strong>.<br>• <strong>Kore Drive-Thru 3-Layer Companion Filter, HME Distillation &amp; 100% Cross-Module <code>271W</code> Food Cost Parity (commit <code>4103d37a</code> — 17 files)</strong>: Deployed 3-layer companion speech filter, HME shadow distillation, courtesy lettuce handling &amp; exact <code>271W</code> parity across Food Cost, Daily Order &amp; crons.<br>• <strong>Basecamp Real-Time Comment Web Push &amp; Webhook Eligibility Fix (5 files)</strong>: Removed HTTP 400-rejected <code>Campfire::Line</code>/<code>Boost</code> webhook types in <code>lib/basecamp-api.ts</code> (with <code>types: []</code> fallback) and expanded comment push fan-out to To-Do creators, assignees &amp; prior commenters with <code>actorEmail</code> resolution across <code>webhook/route.ts</code>, <code>sync/route.ts</code>, <code>basecamp-person-resolver.ts</code> &amp; <code>basecamp-sms.ts</code>.<br>• <strong>Staff PWA &amp; Basecamp Push Activation Banner on <code>/order-ready-board</code> &amp; <code>/planificador</code> + <code>SM TEG v2.49.0</code> Release</strong>: Created <code>components/OrderReadyPushPromptBanner.tsx</code> (native SM TEG light UI, hidden in customer TV kiosk mode &amp; external planner accounts, step-by-step iPhone/Android PWA guide + direct <code>/basecamp</code> CTA, preserving <code>/sw-push.js</code> in <code>lib/tablet-cache-cleaner.ts</code>); closing Day 13 at <strong>83.9 hrs cumulative for December 2026 (SM TEG v2.49.0 — 227/227 RLS · 28 Migrations · 44 Crons)</strong>."
         }
     ],
     "effortSummary": [
         {
-            "name": "Gavilán POS/KDS/Edge Hub + Banner OFFLINE + Auto-Lock 5m + Guardian v1.3.9 + Tabletas Cocina (Bodega Claro & T1/T2 Frijoles, Auto-Lock PIN)",
+            "name": "Kore Drive-Thru (Instalación HME Central + Dual-Lane J7/J16 + Shadow-Ingest + Gemini 4 + Filtro 3 Capas), Control Remoto Mini PC Fanless/Action1, Dispositivos & SurpriseLoader",
+            "hours": 23.1,
+            "percent": 27.5
+        },
+        {
+            "name": "Food Cost (Paridad Cross-Module 271W 4103d37a, Asada 50.5%, 5 Carnes Dic 2026, PDF Supervisores, Cámaras IA, Viele, Tripa & 99.999% Recetas)",
+            "hours": 16.1,
+            "percent": 19.2
+        },
+        {
+            "name": "Gavilán POS/KDS/Edge Hub + Banner OFFLINE + Auto-Lock 5m + Guardian v1.3.9 + Tabletas Cocina (Bodega Claro T1/T2, Order Ready Push Banner, Auto-Lock PIN)",
             "hours": 15.5,
-            "percent": 22.3
+            "percent": 18.5
         },
         {
-            "name": "Food Cost (Asada 50.5% 5ed16d67, 5 Carnes Dic 2026, PDF Supervisores Food Cost/Labor, Cámaras IA, Auditoría Viele, Tripa cdecc720 & 99.999% Recetas)",
-            "hours": 15.2,
-            "percent": 21.9
+            "name": "Kore Contestadora Telefónica P0–P3 360 (f95c1bab, Edge v36, Web Push Managers + SLA), Blindaje Delivery (Phone Notes Push, Cumplimiento RPC), Watchdog Uber #44 & Horarios 15 Tiendas",
+            "hours": 9.4,
+            "percent": 11.2
         },
         {
-            "name": "Kore Drive-Thru Manual Ilustrado + Genie 4 3D + Dual-Lane J7/J16, Dispositivos Force-Logout, Control Remoto Action1 (Rialto), Salud DB & SurpriseLoader",
-            "hours": 12.6,
-            "percent": 18.1
-        },
-        {
-            "name": "Blindaje Delivery (Cumplimiento RPC, Bloqueo Sucursal, PIN Sin Popup, Lynwood), Watchdog Uber #44, Horarios 15 Tiendas & Kore v34",
-            "hours": 7.2,
-            "percent": 10.4
-        },
-        {
-            "name": "Basecamp SMS Twilio Toll-Free + Web Push Móvil/PC (VAPID/PWA, 91bdb81b/fd81e7f5), Planificador OAuth, Wage Auditor, Crear Bills QBO/Viele & Releases v2.40–v2.48",
-            "hours": 7,
-            "percent": 10.1
+            "name": "Basecamp SMS Twilio + Web Push Móvil/PC (Fix Webhooks/Comentarios 14-Dic, VAPID/PWA), Planificador OAuth + Banner Push, Wage Auditor, Crear Bills & Releases v2.40–v2.49",
+            "hours": 7.8,
+            "percent": 9.3
         },
         {
             "name": "App Clientes V2 (Fix Crash Android v2.1.2/vc9, Dashboard Métricas & Google Play Vitals ba5a2553, Fiesta Platters Toast Online, Toast Delivery 15/15 & Nieve Dic)",
             "hours": 6.7,
-            "percent": 9.6
+            "percent": 8
         },
         {
             "name": "Inspecciones Supervisor (Prioridades Food Cost/Porciones/Breaks b838212f, 39 Preguntas, Rotación Fotos, Calificación Inmediata) & MilesIQ",
             "hours": 5.3,
-            "percent": 7.6
+            "percent": 6.3
         }
     ],
     "parallelActivities": [
         {
-            "title": "IT en La Bodega Central & Desarrollador del Sistema SM TEG (Basecamp SMS + Web Push PWA, Bodega Claro T1/T2, Kore DT 3D + J7/J16, POS OFFLINE, 227/227 RLS & 26 Migraciones)",
-            "hours": 58,
-            "desc": "Operación continua en Diciembre 2026 de Carlos Velázquez como IT en La Bodega Central y Desarrollador del Sistema SM TEG, liderando Basecamp Alertas SMS Twilio Toll-Free + Web Push móvil/PC (VAPID/PWA), Inspecciones con pregunta de prioridades operativas y calificación inmediata, Tabletas Cocina (Bodega diseño claro nativo + orden físico T1 Olla/T2 Molidos y Preparador auto-lock PIN), Kore Drive-Thru (Manual Ilustrado + Simulador 3D Genie 4 + Dual-Lane Stereo Split J7/J16 + Gemini 4 Live v29 / Edge v34 ACTIVE), Gavilán POS/KDS/Kiosk (Edge Hub Local, Banner Amarillo OFFLINE, auto-bloqueo 5 min + Android 14 Guardian v1.3.9), Blindaje Delivery nivel cadena, servidores Supabase/Vercel (227/227 tablas públicas RLS, 26 migraciones en Diciembre, 44 crons sin colisiones), App Clientes V2, Control Remoto Action1 y soporte directo a las 15 sucursales."
+            "title": "IT en La Bodega Central & Desarrollador del Sistema SM TEG (Kore Gemini 4 + HME Central Vivo + Teléfono P0-P3 v36 + Basecamp/Manager Web Push, 227/227 RLS & 28 Migraciones)",
+            "hours": 68,
+            "desc": "Operación continua en Diciembre 2026 de Carlos Velázquez como IT en La Bodega Central y Desarrollador del Sistema SM TEG, liderando la instalación física en vivo de Kore Drive-Thru en #6 LA Central (HME EOS|HD + Mini PC fanless + modo ?kiosk=1 + Dual-Lane J7/J16 + Shadow-Ingest + Gemini 4 + Filtro 3 capas), Contestadora Telefónica Kore P0–P3 360 (Edge Function v36 ACTIVE + SLA KPIs + Web Push a Managers), Basecamp SMS Twilio + Web Push móvil/PC (fix webhooks y comentarios), banner de activación Push en Order Ready Board y Planificador, Gavilán POS/KDS/Edge Hub + Guardian v1.3.9, Tableta Bodega diseño claro T1/T2, Blindaje Delivery nivel cadena, servidores Supabase/Vercel (227/227 tablas públicas RLS, 28 migraciones en Diciembre, 44 crons sin colisiones) y soporte directo a las 15 sucursales."
         },
         {
             "title": "Monitoreo Automático de Food Cost (Carne Asada 50.5%, 5 Carnes Dic 2026, Cámaras IA & Política Correos), Crear Bills QBO/Viele 15 Tiendas & Conciliar Delivery",
@@ -1993,7 +2034,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
             ],
             "status": "completado",
             "statusLabel": "Completado",
-            "audit": "<strong>✓ Completado, Calibrado al 50.5% Asada y Blindado (Diciembre 2026).</strong> Calibración oficial de rendimiento de <strong>Carne Asada al 50.5%</strong> y endurecimiento TVF/QBO (<code>5ed16d67</code> + migración <code>20261207220649</code>), recalibración de 5 carnes nuevos cortes (<code>19dbcc64</code>), descontinuación permanente de Tripa (<code>cdecc720</code>), auditoría 99.999% de mapeo de recetas Toast (36,657 ítems), correos a 4 videos Basecamp (<code>b49c3bfd</code>), política centralizada de correos (<code>96db5189</code>), Orden Diaria manual y Traslados."
+            "audit": "<strong>✓ Completado, Paridad Cross-Module 271W, Asada 50.5% y Blindado (Diciembre 2026).</strong> Paridad 100% transversal de <strong>Papelito <code>271W</code></strong> entre Food Cost, Orden Diaria, alertas y crons (<code>4103d37a</code>), calibración oficial de rendimiento de <strong>Carne Asada al 50.5%</strong> y endurecimiento TVF/QBO (<code>5ed16d67</code> + migración <code>20261207220649</code>), recalibración de 5 carnes nuevos cortes (<code>19dbcc64</code>), descontinuación permanente de Tripa (<code>cdecc720</code>), auditoría 99.999% de mapeo de recetas Toast (36,657 ítems), correos a 4 videos Basecamp (<code>b49c3bfd</code>), política centralizada (<code>96db5189</code>), Orden Diaria manual y Traslados."
         },
         {
             "num": 2,
@@ -2119,7 +2160,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
             ],
             "status": "completado",
             "statusLabel": "Completado",
-            "audit": "<strong>✓ Completado con Alertas SMS Twilio &amp; Web Push Móvil/PC (Diciembre 2026).</strong> Basecamp 1:1 Standalone potenciado con <strong>Alertas SMS Twilio Toll-Free</strong> (<code>91bdb81b</code> + migración <code>20261210202157</code>, Campana Global y cumplimiento CTIA <code>/sms-alerts</code>) y <strong>Web Push Móvil/PC VAPID/PWA</strong> (<code>fd81e7f5</code> + migración <code>20261210210340</code>, <code>public/sw-push.js</code> y <em>auto-watcher</em> Twilio), más To-Dos <code>created_at DESC</code> (<code>f0dc7aec</code>) y video inline 720p."
+            "audit": "<strong>✓ Completado con Alertas SMS Twilio, Web Push Móvil/PC &amp; Webhooks Blindados (Diciembre 2026).</strong> Basecamp 1:1 Standalone potenciado con <strong>Alertas SMS Twilio Toll-Free</strong> (<code>91bdb81b</code> + migración <code>20261210202157</code>, Campana Global y CTIA <code>/sms-alerts</code>), <strong>Web Push Móvil/PC VAPID/PWA</strong> (<code>fd81e7f5</code> + migración <code>20261210210340</code>, <code>public/sw-push.js</code>), corrección de tipos elegibles de webhook Basecamp 3 + <em>fan-out</em> completo de Push a creador/asignados/comentaristas de To-Dos (14-Dic) y banner oficial de activación en <code>/order-ready-board</code> y <code>/planificador</code>."
         },
         {
             "num": 9,
@@ -2440,7 +2481,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
         },
         {
             "num": 26,
-            "title": "26. Basecamp SMS/Push, Kore DT 3D + J7/J16, Gavilán POS OFFLINE, Inspecciones & 227 RLS",
+            "title": "26. Kore Gemini 4 + HME Central Vivo, Teléfono P0–P3 v36, Basecamp/Manager Push & 227 RLS",
             "category": "Cocina & Temporadas",
             "badgeDept": "☕ Operaciones",
             "badgePriority": "🟡 Media",
@@ -2455,7 +2496,7 @@ export const MONTHLY_REPORTS: Record<'diciembre' | 'noviembre' | 'octubre' | 'se
             ],
             "status": "completado",
             "statusLabel": "Completado",
-            "audit": "<strong>✓ Completado y Blindado en Producción (Diciembre 2026).</strong> <strong>Basecamp SMS Twilio + Web Push PWA</strong> (<code>91bdb81b</code>, <code>fd81e7f5</code>); <strong>Kore Drive-Thru</strong> con Manual Interactivo Ilustrado + Simulador 3D Genie 4 y <strong>Dual-Lane Stereo Split</strong> <code>L=J7/R=J16</code> (<code>4213b32b</code>) + Gemini 4 Live v29 / Edge v34; <strong>Gavilán POS/KDS/Kiosk</strong> con Banner Amarillo OFFLINE + auto-bloqueo 5 min (<code>f92f43a4</code>), Edge Hub Local y Guardian <code>v1.3.9</code>; <strong>Inspecciones</strong> con pregunta de prioridades operativas + comentario obligatorio sin foto (<code>b838212f</code>) y calificación inmediata; <strong>227/227 RLS</strong>, <strong>26 migraciones Dic</strong> y <strong>44 crons</strong>."
+            "audit": "<strong>✓ Completado y Operando en Vivo en Producción (Diciembre 2026).</strong> <strong>Kore Drive-Thru</strong> en vivo en #6 LA Central con Mini PC fanless <code>?kiosk=1</code> (<code>d8a172b1..c3c0e8df</code>), Dual-Lane <code>J7/J16</code>, pipeline pasivo HME <code>shadow-ingest</code>, upgrade <strong>Gemini 4</strong> y filtro 3 capas (<code>30696e6d..58954d95</code>, <code>4103d37a</code>); <strong>Kore Teléfono P0–P3 360</strong> (<code>f95c1bab</code>, <code>phone-live-bridge v36 ACTIVE</code>, SLA KPIs RPC <code>20261214084000</code>, Web Push a Managers + <code>OrderReadyPushPromptBanner</code> + migración <code>20261214164008</code>); <strong>Basecamp SMS/Push</strong> (<code>91bdb81b</code>, <code>fd81e7f5</code> + fix webhooks/comentarios); <strong>Gavilán POS OFFLINE + v1.3.9</strong>; <strong>227/227 RLS</strong>, <strong>28 migraciones Dic</strong> y <strong>44 crons</strong>."
         },
         {
             "num": 27,
