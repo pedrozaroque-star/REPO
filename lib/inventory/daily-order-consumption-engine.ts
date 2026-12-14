@@ -201,6 +201,8 @@
  *     `Burrito Vegetariano` regular (`9dabcfaf...`) consume `1 pza` (junto con `Super Burrito Vegetariano` `2 pzas`,
  *     `Platos` / `Huevos` / `Tortas` / `Taco Vegetariano` `1 pza`, excluyendo `Pan Tostado` y marcadores de plato vacío);
  *     el modificador `Con Lechuga (In Store)` (`c347ef71...`) suma `+0.5 pza`; y `271W` queda siempre anclado en `coreHandledItemIds`.
+ *   - [2026-12-14] Soporte de paquetes múltiples de Champurrado (`2x Ollas Champurrado 192oz` `ccaed53c...`,
+ *     `Champurrado To-Go Box 2-Pack 192oz` `54c5c877...` y presentaciones `288oz` / `3-Pack`) escalando `0.30 gal` × multiplicador (`0.60 gal` / `0.90 gal`).
  */
 
 import {
@@ -1748,8 +1750,20 @@ export function calculateDailyOrderConsumption(
         continue
       }
       if (/champurrado/.test(normName)) {
-        const isBulkChampurrado = /olla|to-?go\s*box|96\s*oz/.test(normName)
-        aguaGallons.champurrado += (isBulkChampurrado ? 0.3 : 0.05) * sQty // 38.4 oz olla/box (0.30 gal) vs 6.4 oz vaso (0.05 gal)
+        const isBulkChampurrado =
+          /olla|to-?go\s*box|(?:96|192|288)\s*oz/.test(normName) ||
+          sel.guid === 'ccaed53c-52cd-4db8-b78e-44fcb193f746' ||
+          sel.guid === '54c5c877-51a8-4a86-b01c-236c2df0901f'
+        const bulkOllaMult = !isBulkChampurrado
+          ? 0
+          : /\b288\s*oz\b|\b3[\s-]*pack\b|\b3x?\s*ollas?\b/.test(normName)
+            ? 3
+            : /\b192\s*oz\b|\b2[\s-]*pack\b|\b2x?\s*ollas?\b/.test(normName) ||
+                sel.guid === 'ccaed53c-52cd-4db8-b78e-44fcb193f746' ||
+                sel.guid === '54c5c877-51a8-4a86-b01c-236c2df0901f'
+              ? 2
+              : 1
+        aguaGallons.champurrado += (bulkOllaMult > 0 ? 0.3 * bulkOllaMult : 0.05) * sQty // 38.4 oz por caja 96oz (0.30 gal × mult) vs 6.4 oz vaso (0.05 gal)
         continue
       }
 

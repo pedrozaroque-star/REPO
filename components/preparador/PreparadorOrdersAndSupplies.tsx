@@ -1,21 +1,36 @@
 /**
  * @module components/preparador/PreparadorOrdersAndSupplies
  * @description Panel derecho de la Tableta Preparador (`/inventory/preparador`) que aloja:
- *   1. Barra fija de pestañas `ÓRDENES [N] | INSUMOS [N]` (`48px`, siempre accesible).
- *   2. Dock Intercom Rápido de 1 fila (`50px`, cero truncación): `Café`, `Champurrado`, `Orden Pendiente`,
+ *   1. Barra fija de pestañas `ÓRDENES [N] | INSUMOS [N]` (`52px`, siempre accesible).
+ *   2. Dock Intercom Rápido de 1 fila (`56px`, cero truncación): `Café`, `Champurrado`, `Orden Pendiente`,
  *      con confirmación verde real (`callSuccessOrderIds`) y alerta roja reintentable (`callErrorOrderIds`).
  *   3. Riel de Comandas KDS FIFO (`1:1` con Toast KDS) con franja superior completa por canal
  *      (`COMEDOR` verde / `PARA LLEVAR` azul), reloj en vivo (`Hace Xm`), `Smart Auto-Timer (Slauson)`
  *      sin saltos de línea, toggle `Ocultar Bebidas`, y compatibilidad 100% con el radar de proximidad
  *      (`data-orders-hit-zone`, `data-order-card="true"`, `data-order-tap-id`).
- *   4. Pestaña `INSUMOS` con los **34 `ALIMENTOS`** organizados en 5 estaciones de cocina (incluyendo
- *      `Queso Fresco` y `Cebolla Asada`) + sub-pestaña **`DESECHABLES` (9)** + carrito inferior fijo con
- *      chips `-1`/`×`, botón sólido `ENVIAR A BODEGA (N)` y feedback visual real (éxito/error).
+ *   4. Pestaña `INSUMOS` con los **35 `ALIMENTOS`** organizados en 5 estaciones de cocina (incluyendo
+ *      `Champurrado`, `Queso Fresco` y `Cebolla Asada`) + sub-pestaña **`DESECHABLES` (9)** + carrito inferior
+ *      fijo con chips `-1`/`×`, botón sólido `ENVIAR A BODEGA (N)` y feedback visual real (éxito/error).
+ *
+ * @businessRules
+ * - El botón `Champurrado` en `INSUMOS` muestra en vivo el badge azul `"Champurrado hirviendo"` cuando Cocina Trasera
+ *   tiene una tanda activa (`cooking_bags > 0` en `public.champurrado_live_state`).
+ * - Al enviar una solicitud que incluya `'Champurrado'` desde `INSUMOS`, además de insertar en `preparador_requests`,
+ *   notifica en paralelo no-bloqueante a `POST /api/preparador/champurrado` (`CALIBRATE_LEVEL`: `'EMPTY'` si es urgente
+ *   `¡SE ACABÓ!`, o `'LOW'` por defecto) para actualizar al instante el dibujo de la olla en Cocina Trasera.
+ *
+ * @dataFlow
+ * - `GET /api/preparador/champurrado?store_id=<id>` + Supabase Realtime (`champurrado_live_state`) -> badge vivo en `INSUMOS`.
+ * - `ENVIAR A BODEGA` -> `onSendRequest()` (`preparador_requests`) + `POST /api/preparador/champurrado` (`FRONT_INSUMOS`).
+ *
+ * @notes
+ * - Cumple `.agents/rules/server-db-protection.md` (`AbortController`, guardia `visibilityState`, actualización directa
+ *   desde `payload.new` de Realtime sin re-disparar `GET` innecesarios y backoff en horas muertas `4:15–6:59 AM PT`).
  */
 
 'use client'
 
-import React, { useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Bell,
@@ -26,16 +41,19 @@ import {
   Coffee,
   Eye,
   EyeOff,
+  Flame,
   Loader2,
   RefreshCw,
   ShoppingBag,
-  Trash2,
   Utensils,
   UtensilsCrossed,
   Volume2,
   X,
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
+import { createClient } from '@/lib/supabase-client'
+import { useAuth } from '@/components/ProtectedRoute'
+import { ensureFreshTabletAuth, getTabletNoCacheHeaders } from '@/lib/tablet-cache-cleaner'
 import { computeSmartOrderAutoCallPlan, formatCountdownMmSs, type AutoCallTimerConfig } from '@/lib/order-ready-auto-timer'
 
 export interface SupplyStationGroup {
@@ -56,7 +74,7 @@ export const FOOD_STATION_GROUPS: SupplyStationGroup[] = [
     id: 'steam',
     titleKey: 'prep.stationSteam',
     accentColor: '#B45309',
-    items: ['Arroz', 'Cabeza', 'Lengua', 'Frijol molido'],
+    items: ['Arroz', 'Cabeza', 'Lengua', 'Frijol molido', 'Champurrado'],
   },
   {
     id: 'griddle',
@@ -162,6 +180,26 @@ export interface PreparadorOrdersAndSuppliesProps {
   onDecreaseItem: (name: string) => void
   onRemoveItem: (name: string) => void
   onSendRequest: () => void
+  storeId?: string | number | null
+}
+
+const TOTAL_FOOD_ITEMS_COUNT = FOOD_STATION_GROUPS.reduce((sum, g) => sum + g.items.length, 0)
+
+function isLosAngelesDeadHours(): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date())
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '12') % 24
+    const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+    const mins = h * 60 + m
+    return mins >= 255 && mins < 420
+  } catch {
+    return false
+  }
 }
 
 export default function PreparadorOrdersAndSupplies({
@@ -208,9 +246,188 @@ export default function PreparadorOrdersAndSupplies({
   onDecreaseItem,
   onRemoveItem,
   onSendRequest,
+  storeId: propStoreId,
 }: PreparadorOrdersAndSuppliesProps) {
   const { t } = useLanguage()
+  const { user } = useAuth()
+  const supabase = useMemo(() => createClient(), [])
   const [supplySubTab, setSupplySubTab] = useState<'alimentos' | 'desechables'>('alimentos')
+  const [resolvedStoreId, setResolvedStoreId] = useState<string>('')
+  const [champCookingBags, setChampCookingBags] = useState<number>(0)
+  const [urgency, setUrgency] = useState<'normal' | 'urgente'>('normal')
+  const champAbortRef = useRef<AbortController | null>(null)
+
+  const syncEffectiveStoreId = useCallback(() => {
+    if (propStoreId !== undefined && propStoreId !== null && String(propStoreId).trim() !== '') {
+      setResolvedStoreId(String(propStoreId).trim())
+      return
+    }
+    const isSuper = ['admin', 'supervisor'].includes((user?.role || '').toLowerCase())
+    if (user && !isSuper && user.store_id) {
+      setResolvedStoreId(String(user.store_id).trim())
+      return
+    }
+    if (typeof window !== 'undefined') {
+      const saved =
+        localStorage.getItem('teg_preparador_store') ||
+        localStorage.getItem('teg_bodega_store') ||
+        (user?.store_id ? String(user.store_id) : '')
+      setResolvedStoreId(String(saved || '').trim())
+    }
+  }, [propStoreId, user])
+
+  useEffect(() => {
+    syncEffectiveStoreId()
+    if (typeof window === 'undefined') return
+    const onStorage = () => syncEffectiveStoreId()
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', onStorage)
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') syncEffectiveStoreId()
+    }, 4000)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('focus', onStorage)
+      clearInterval(id)
+    }
+  }, [syncEffectiveStoreId, activeTab])
+
+  const numericStoreId = useMemo(() => {
+    const parsed = Number(resolvedStoreId)
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : 0
+  }, [resolvedStoreId])
+
+  useEffect(() => {
+    if (!cart.some((c) => c.name === 'Champurrado') && urgency !== 'normal') {
+      setUrgency('normal')
+    }
+  }, [cart, urgency])
+
+  const fetchChampLiveState = useCallback(async () => {
+    if (!numericStoreId) return
+    if (champAbortRef.current) champAbortRef.current.abort()
+    const ctrl = new AbortController()
+    champAbortRef.current = ctrl
+    const timeoutId = setTimeout(() => ctrl.abort(), 8000)
+    try {
+      const url = `/api/preparador/champurrado?store_id=${numericStoreId}`
+      let res = await fetch(url, {
+        credentials: 'include',
+        headers: getTabletNoCacheHeaders(),
+        signal: ctrl.signal,
+      })
+      if (res.status === 401 && !ctrl.signal.aborted) {
+        const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
+        if (refreshed && !ctrl.signal.aborted) {
+          res = await fetch(url, {
+            credentials: 'include',
+            headers: getTabletNoCacheHeaders(),
+            signal: ctrl.signal,
+          })
+        }
+      }
+      if (!res.ok || ctrl.signal.aborted) return
+      const json = await res.json().catch(() => null)
+      if (!ctrl.signal.aborted && json?.liveState) {
+        setChampCookingBags(Math.max(0, Number(json.liveState.cooking_bags) || 0))
+      }
+    } catch {
+      // Silencioso en cancelaciones AbortController o cortes transitorios de Wi-Fi
+    } finally {
+      clearTimeout(timeoutId)
+    }
+  }, [numericStoreId])
+
+  useEffect(() => {
+    if (!numericStoreId) {
+      setChampCookingBags(0)
+      return
+    }
+    void fetchChampLiveState()
+
+    const channel = supabase
+      .channel(`front-champurrado-live-${numericStoreId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'champurrado_live_state',
+          filter: `store_id=eq.${numericStoreId}`,
+        },
+        (payload) => {
+          const nextRow = (payload as any)?.new
+          if (nextRow && nextRow.cooking_bags !== undefined) {
+            setChampCookingBags(Math.max(0, Number(nextRow.cooking_bags) || 0))
+          } else {
+            void fetchChampLiveState()
+          }
+        }
+      )
+      .subscribe()
+
+    const pollId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (isLosAngelesDeadHours()) return
+      void fetchChampLiveState()
+    }, 120_000)
+
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void fetchChampLiveState()
+    }
+    document.addEventListener('visibilitychange', onVis)
+
+    return () => {
+      if (champAbortRef.current) champAbortRef.current.abort()
+      clearInterval(pollId)
+      document.removeEventListener('visibilitychange', onVis)
+      void supabase.removeChannel(channel)
+    }
+  }, [numericStoreId, supabase, fetchChampLiveState])
+
+  const handleSendRequestWithChampSync = useCallback(() => {
+    const champInCart = cart.find((c) => c.name === 'Champurrado')
+    const currentUrgency = urgency
+    onSendRequest()
+
+    if (champInCart && numericStoreId > 0) {
+      const targetLevel = currentUrgency === 'urgente' ? 'EMPTY' : 'LOW'
+      setUrgency('normal')
+      void (async () => {
+        const body = JSON.stringify({
+          store_id: numericStoreId,
+          action: 'CALIBRATE_LEVEL',
+          level: targetLevel,
+          actor: 'FRONT_INSUMOS',
+        })
+        try {
+          let res = await fetch('/api/preparador/champurrado', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', ...getTabletNoCacheHeaders() },
+            body,
+            signal: AbortSignal.timeout(6000),
+          })
+          if (res.status === 401) {
+            const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
+            if (refreshed) {
+              res = await fetch('/api/preparador/champurrado', {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', ...getTabletNoCacheHeaders() },
+                body,
+                signal: AbortSignal.timeout(6000),
+              })
+            }
+          }
+        } catch {
+          // No bloqueante: la alerta principal ya fue enviada por preparador_requests
+        }
+      })()
+    }
+  }, [cart, numericStoreId, onSendRequest, urgency])
+
+  const isChampBoiling = champCookingBags > 0
 
   const cartTotalQty = cart.reduce((acc, item) => acc + item.qty, 0)
   const effectiveNow = isSmartAutoVoiceStore ? smartNowMs : elapsedNowMs
@@ -744,7 +961,7 @@ export default function PreparadorOrdersAndSupplies({
                       : 'bg-[#E8E2D6] text-[#5C574F] border border-[#D8D0C2]'
                 }`}
               >
-                {t('prep.foodItems')} (34)
+                {t('prep.foodItems')} ({TOTAL_FOOD_ITEMS_COUNT})
               </button>
               <button
                 type="button"
@@ -759,7 +976,7 @@ export default function PreparadorOrdersAndSupplies({
                       : 'bg-[#E8E2D6] text-[#5C574F] border border-[#D8D0C2]'
                 }`}
               >
-                {t('prep.disposables')} (9)
+                {t('prep.disposables')} ({DISPOSABLE_ITEMS.length})
               </button>
             </div>
             <span className={`hidden sm:inline text-xs font-bold ${mutedText}`}>
@@ -812,6 +1029,8 @@ export default function PreparadorOrdersAndSupplies({
                   <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2">
                     {group.items.map((name) => {
                       const inCart = cart.find((c) => c.name === name)
+                      const isChampItem = name === 'Champurrado'
+                      const displayLabel = isChampItem ? t('champurradoMaestro.frontSupplyItemLabel') : name
                       return (
                         <button
                           key={name}
@@ -820,9 +1039,9 @@ export default function PreparadorOrdersAndSupplies({
                           style={{
                             touchAction: 'pan-y',
                             borderLeftWidth: '4px',
-                            borderLeftColor: group.accentColor,
+                            borderLeftColor: isChampItem && isChampBoiling ? '#2563EB' : group.accentColor,
                           }}
-                          className={`relative min-h-[60px] px-3 py-2.5 rounded-xl border border-b-[3px] flex items-center justify-center text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
+                          className={`relative min-h-[60px] px-3 py-2.5 rounded-xl border border-b-[3px] flex flex-col items-center justify-center gap-1 text-center transition-transform active:translate-y-[1px] select-none cursor-pointer ${
                             inCart
                               ? isDark
                                 ? 'bg-[#2A261E] border-[#F59E0B] border-b-[#92400E] text-[#F5F2EB]'
@@ -833,8 +1052,20 @@ export default function PreparadorOrdersAndSupplies({
                           }`}
                         >
                           <span className="text-sm xl:text-base font-black leading-tight break-words">
-                            {name}
+                            {displayLabel}
                           </span>
+                          {isChampItem && isChampBoiling && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide whitespace-nowrap border ${
+                                isDark
+                                  ? 'bg-[#142442] border-[#2563EB] text-[#93C5FD]'
+                                  : 'bg-[#E8F0FE] border-[#93C5FD] text-[#1E3A8A]'
+                              }`}
+                            >
+                              <Flame className="w-3 h-3 shrink-0" />
+                              <span>{t('champurradoMaestro.frontChampBoilingBadge')}</span>
+                            </span>
+                          )}
                           {inCart && inCart.qty > 0 && (
                             <span className="absolute top-1 right-1 min-w-[24px] h-[24px] px-1 rounded-full bg-[#C8371A] text-white text-xs font-black tabular-nums flex items-center justify-center">
                               {inCart.qty}
@@ -917,7 +1148,28 @@ export default function PreparadorOrdersAndSupplies({
                     >
                       {c.qty}
                     </button>
-                    <span className="text-xs font-extrabold whitespace-nowrap">{c.name}</span>
+                    <span className="text-xs font-extrabold whitespace-nowrap">
+                      {c.name === 'Champurrado' ? t('champurradoMaestro.frontSupplyItemLabel') : c.name}
+                    </span>
+                    {c.name === 'Champurrado' && (
+                      <button
+                        type="button"
+                        {...bindInstantTap('cart-champ-urgency', () =>
+                          setUrgency((prev) => (prev === 'urgente' ? 'normal' : 'urgente'))
+                        )}
+                        className={`h-7 px-2 rounded-md text-[10px] font-black uppercase tracking-wide cursor-pointer border ${
+                          urgency === 'urgente'
+                            ? 'bg-[#C8371A] border-[#7F1D1D] text-white'
+                            : isDark
+                              ? 'bg-[#33230B] border-[#6E4912] text-[#FCD34D]'
+                              : 'bg-[#FEF3C7] border-[#E5B84B] text-[#92400E]'
+                        }`}
+                      >
+                        {urgency === 'urgente'
+                          ? t('champurradoMaestro.gloveBtnEmpty')
+                          : t('champurradoMaestro.gloveBtnLow')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       {...bindInstantTap(`cart-rm:${c.name}`, () => onRemoveItem(c.name))}
@@ -937,7 +1189,7 @@ export default function PreparadorOrdersAndSupplies({
                 data-no-touch-booster="true"
                 onClick={(e) => {
                   e.stopPropagation()
-                  onSendRequest()
+                  handleSendRequestWithChampSync()
                 }}
                 onContextMenu={(e) => e.preventDefault()}
                 className="h-12 px-5 rounded-xl bg-[#C8371A] hover:bg-[#A82D15] border-b-[3px] border-[#7F1D1D] active:translate-y-[1px] text-white text-sm xl:text-base font-black uppercase tracking-wide whitespace-nowrap inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 touch-manipulation select-none"

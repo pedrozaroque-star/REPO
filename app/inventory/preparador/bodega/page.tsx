@@ -9,13 +9,15 @@
  * - Día laboral de Tacos Gavilan: 6:00 AM a 5:59 AM del siguiente día (`America/Los_Angeles`). Turno PM: 5:00 PM.
  * - Autorización estricta: solo roles `admin`, `manager`, `supervisor` y `asistente`; usuarios no super-admin
  *   quedan bloqueados a su sucursal asignada.
- * - Champurrado: 1 galón = 8 lbs líquido / 20 porciones (horizonte 6 horas acumulado con redondeo hacia arriba).
+ * - Champurrado (Proporción física 1:1): 1 Bolsa Champurrado Mix (SKU 037W, 1 gal) + 1 Galón de Agua (~20–22 vasos de 16 oz; `raw_lbs / 8.0 = Bolsas`).
+ *   Control Visual 100% para Cocinero (`ChampurradoMiniPrepCard` + `ChampurradoMasterPanel`, cero decimales, cero `%`, cero tablas)
+ *   sincronizado 1:1 con el Cronómetro `#3 Champurrado` y `public.champurrado_live_state`.
  * - Guacamole: demanda dividida entre 2 para indicar bolsas estándar de 2 lbs.
  * - Escucha en tiempo real inserciones en `preparador_requests` con estado `PENDING` (proyección escalar explícita).
  * - Alerta de seguridad por silencio: si `isMuted === true`, muestra un banner rojo persistente imposible de ignorar
  *   con botón `REACTIVAR SONIDO` para evitar frijoles quemados o pedidos de línea perdidos.
- * - Temporizador Digital Cooper TFS4 (`BeanCookingTimerTFS4`): montaje continuo bajo `key="persistent-bean-timer-tfs4"`
- *   tanto en vista normal como en alertas de línea (`compactDuringAlert`), conservando audio `Kore` y canal Realtime.
+ * - Temporizador Digital Cooper TFS4 (`BeanCookingTimerTFS4`): los 3 Cronómetros Dedicados (`#1 Frijoles de la Olla`,
+ *   `#2 Frijoles Molidos`, `#3 Champurrado`) permanecen 100% fijos y visibles en la columna derecha (`48%`) en todo momento.
  *
  * @dataFlow
  * - `meat_consumption_history` -> `/api/inventory/preparador-history` -> Carrusel Cocina Trasera & Realtime WebSocket.
@@ -56,7 +58,9 @@ import {
   ChevronRight,
   Clock,
   CloudRain,
+  Coffee,
   HelpCircle,
+  LayoutGrid,
   Loader2,
   Maximize2,
   Minimize2,
@@ -90,6 +94,26 @@ import {
   type SpecialHourOverrideRow,
 } from '@/lib/store-hours-schedule'
 import BeanCookingTimerTFS4 from '@/components/BeanCookingTimerTFS4'
+import {
+  BEAN_TIMER_ALARM_BOOST_GAIN,
+  BEAN_TIMER_KORE_VOICE_BOOST_GAIN,
+  BEAN_TIMER_OFFICIAL_VOICE,
+} from '@/lib/bean-timer'
+import { pickStrictFemaleBrowserVoice } from '@/lib/phone-speech-format'
+import {
+  bagsFromHistoricalRawLbs,
+  evaluateChampurradoVisualDirective,
+  snapToValidBagOption,
+  type ChampurradoBagBatchOption,
+  type ChampurradoCalibratableLevel,
+  type ChampurradoHistoryBucketInput,
+  type ChampurradoLiveStateRow,
+  type ChampurradoT3SnapshotInput,
+} from '@/lib/champurrado-control'
+import {
+  ChampurradoMasterPanel,
+  ChampurradoMiniPrepCard,
+} from '@/components/preparador/ChampurradoVisualControl'
 
 interface PrepRequest {
   id: string
@@ -193,6 +217,7 @@ export default function BodegaPWA() {
   const fetchManualScheduleRef = useRef<((overrideDow?: number, overrideDate?: string, bypassCache?: boolean) => Promise<void>) | null>(null)
   const fetchIntelligenceRef = useRef<(() => Promise<void>) | null>(null)
   const fetchPendingRef = useRef<(() => Promise<void>) | null>(null)
+  const fetchChampLiveStateRef = useRef<((silent?: boolean) => Promise<void>) | null>(null)
   const updateBucketsRef = useRef<(() => void) | null>(null)
 
   const recordUserActivity = () => {
@@ -499,15 +524,100 @@ export default function BodegaPWA() {
   const [isMuted, setIsMuted] = useState(false)
 
   const [pendingRequests, setPendingRequests] = useState<PrepRequest[]>([])
-  const [beverageAlerts, setBeverageAlerts] = useState<any[]>([])
   const allAlerts = useMemo(
     () =>
-      [...pendingRequests, ...beverageAlerts].sort(
+      [...pendingRequests].sort(
         (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
       ),
-    [pendingRequests, beverageAlerts]
+    [pendingRequests]
   )
   const hasAlert = allAlerts.length > 0
+
+  // Pestañas superiores del Panel Izquierdo (52%): [ 6 PREPARACIONES ] | [ ☕ CHAMPURRADO ]
+  const [leftPanelTab, setLeftPanelTab] = useState<'preps' | 'champurrado'>('preps')
+  const lastManualLeftTabSwitchMsRef = useRef<number>(0)
+  const handleSelectLeftPanelTab = (nextTab: 'preps' | 'champurrado') => {
+    lastManualLeftTabSwitchMsRef.current = Date.now()
+    setLeftPanelTab(nextTab)
+    recordUserActivity()
+  }
+
+  // Estado vivo de Champurrado Maestro V2 (Cola FIFO 6h + Rush Real + Estacionalidad 5a + Voz Kore)
+  const [champLiveState, setChampLiveState] = useState<ChampurradoLiveStateRow | null>(null)
+  const [champTodayActualBuckets, setChampTodayActualBuckets] = useState<ChampurradoHistoryBucketInput[]>([])
+  const [champSeasonalDailyBags, setChampSeasonalDailyBags] = useState<number | null>(null)
+  const [champLoading, setChampLoading] = useState<boolean>(false)
+  const [champMutating, setChampMutating] = useState<boolean>(false)
+  const [selectedChampBags, setSelectedChampBags] = useState<ChampurradoBagBatchOption>(1)
+  const lastAutoRecommendedBagsRef = useRef<number>(-1)
+  const [t3Snapshot, setT3Snapshot] = useState<ChampurradoT3SnapshotInput | null>(null)
+  const [externalChampStartRequest, setExternalChampStartRequest] = useState<{
+    seq: number
+    bags: ChampurradoBagBatchOption
+  } | null>(null)
+
+  const champAudioCtxRef = useRef<AudioContext | null>(null)
+  const champAlarmGainNodeRef = useRef<GainNode | null>(null)
+  const champVoiceGainNodeRef = useRef<GainNode | null>(null)
+  const champKoreRawBytesCacheRef = useRef<Map<string, ArrayBuffer>>(new Map())
+  const champKoreBufferCacheRef = useRef<Map<string, AudioBuffer>>(new Map())
+  const champKoreInflightFetchRef = useRef<Map<string, Promise<ArrayBuffer | null>>>(new Map())
+  const champKoreBlobCacheRef = useRef<Map<string, string>>(new Map())
+  const activeChampVoiceSourceRef = useRef<AudioBufferSourceNode | null>(null)
+  const activeChampVoiceAudioRef = useRef<HTMLAudioElement | null>(null)
+  const champAlertSessionGenRef = useRef<number>(0)
+
+  const ensureChampAudioContextUnlocked = (): AudioContext | null => {
+    if (typeof window === 'undefined') return null
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+      if (!AudioCtx) return null
+
+      if (!champAudioCtxRef.current || champAudioCtxRef.current.state === 'closed') {
+        const ctx: AudioContext = new AudioCtx()
+        const alarmGain = ctx.createGain()
+        const voiceGain = ctx.createGain()
+        const highpass = ctx.createBiquadFilter()
+        const presence = ctx.createBiquadFilter()
+        const limiter = ctx.createDynamicsCompressor()
+
+        alarmGain.gain.setValueAtTime(BEAN_TIMER_ALARM_BOOST_GAIN, ctx.currentTime)
+        voiceGain.gain.setValueAtTime(BEAN_TIMER_KORE_VOICE_BOOST_GAIN, ctx.currentTime)
+
+        highpass.type = 'highpass'
+        highpass.frequency.setValueAtTime(110, ctx.currentTime)
+        highpass.Q.setValueAtTime(0.707, ctx.currentTime)
+
+        presence.type = 'peaking'
+        presence.frequency.setValueAtTime(2500, ctx.currentTime)
+        presence.Q.setValueAtTime(1.0, ctx.currentTime)
+        presence.gain.setValueAtTime(4.0, ctx.currentTime)
+
+        limiter.threshold.setValueAtTime(-2.0, ctx.currentTime)
+        limiter.knee.setValueAtTime(4.0, ctx.currentTime)
+        limiter.ratio.setValueAtTime(20.0, ctx.currentTime)
+        limiter.attack.setValueAtTime(0.001, ctx.currentTime)
+        limiter.release.setValueAtTime(0.09, ctx.currentTime)
+
+        alarmGain.connect(highpass)
+        voiceGain.connect(highpass)
+        highpass.connect(presence)
+        presence.connect(limiter)
+        limiter.connect(ctx.destination)
+
+        champAudioCtxRef.current = ctx
+        champAlarmGainNodeRef.current = alarmGain
+        champVoiceGainNodeRef.current = voiceGain
+      }
+
+      if (champAudioCtxRef.current.state === 'suspended') {
+        champAudioCtxRef.current.resume().catch(() => {})
+      }
+      return champAudioCtxRef.current
+    } catch {
+      return null
+    }
+  }
 
   const [meatData, setMeatData] = useState<MeatData[]>([])
   const [fetchingMeat, setFetchingMeat] = useState(false)
@@ -538,7 +648,10 @@ export default function BodegaPWA() {
     isNativeUnsupported,
     toggleFullscreen,
     retryNativeFullscreen,
-  } = useTabletFullscreen({ containerRef })
+  } = useTabletFullscreen({
+    containerRef,
+    autoLockOnTouchTablet: true,
+  })
   const [isTimerMaximized, setIsTimerMaximized] = useState(false)
   const wheelThrottleRef = useRef<number>(0)
 
@@ -586,7 +699,7 @@ export default function BodegaPWA() {
     const fetchStores = async () => {
       const { data } = await supabase
         .from('stores')
-        .select('id, name, code, opening_time, closing_time, weekly_hours')
+        .select('id, name, code, opening_time, closing_time, weekly_hours, latitude, longitude')
         .eq('is_active', true)
         .order('name')
       if (data && data.length > 0) {
@@ -644,12 +757,18 @@ export default function BodegaPWA() {
 
   const [intelligenceAcelerador, setIntelligenceAcelerador] = useState(1.0)
   const [weatherAlert, setWeatherAlert] = useState(false)
+  const [intelligenceTempF, setIntelligenceTempF] = useState<number | null>(null)
+  const [intelligenceWeatherSignal, setIntelligenceWeatherSignal] = useState<string | number | null>(null)
+  const [liveStoreTempF, setLiveStoreTempF] = useState<number | null>(null)
+  const [liveStoreWeatherCode, setLiveStoreWeatherCode] = useState<number | null>(null)
 
   useEffect(() => {
     if (!storeId) return
     if (!isToday) {
       setIntelligenceAcelerador(1.0)
       setWeatherAlert(false)
+      setIntelligenceTempF(null)
+      setIntelligenceWeatherSignal(null)
       return
     }
     let cancelled = false
@@ -661,6 +780,14 @@ export default function BodegaPWA() {
         if (!cancelled && data) {
           if (data.growth_factor) setIntelligenceAcelerador(Number(data.growth_factor) || 1.0)
           if (typeof data.weather_adjustment !== 'undefined') setWeatherAlert(Boolean(data.weather_adjustment))
+          const rawTemp = data.temp_f ?? data.tempF ?? data.max_temp_f
+          if (rawTemp !== undefined && rawTemp !== null && Number.isFinite(Number(rawTemp))) {
+            setIntelligenceTempF(Number(rawTemp))
+          }
+          const rawCond = data.weather_condition ?? data.weatherCondition ?? data.weather_code ?? null
+          if (rawCond !== null && rawCond !== undefined) {
+            setIntelligenceWeatherSignal(rawCond)
+          }
         }
       } catch (e) {
         console.error('No se pudo obtener la inteligencia predictiva:', e)
@@ -679,6 +806,53 @@ export default function BodegaPWA() {
       clearInterval(int)
     }
   }, [storeId, isToday])
+
+  // Temperatura ambiente y condición climática en vivo de la sucursal (Open-Meteo current, cada 30m, 0 carga en Supabase)
+  useEffect(() => {
+    const lat = Number(activeStoreRecord?.latitude)
+    const lon = Number(activeStoreRecord?.longitude)
+    if (!isToday || !Number.isFinite(lat) || !Number.isFinite(lon) || lat === 0 || lon === 0) {
+      setLiveStoreTempF(null)
+      setLiveStoreWeatherCode(null)
+      return
+    }
+
+    let cancelled = false
+    let activeCtrl: AbortController | null = null
+
+    const fetchLiveStoreWeather = async () => {
+      if (cancelled || isStoreSleepingRef.current) return
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (activeCtrl) activeCtrl.abort()
+      const ctrl = new AbortController()
+      activeCtrl = ctrl
+      const tId = setTimeout(() => ctrl.abort(), 5000)
+      try {
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&temperature_unit=fahrenheit&timezone=America%2FLos_Angeles`
+        const res = await fetch(url, { signal: ctrl.signal })
+        if (!res.ok || cancelled) return
+        const json = await res.json()
+        const curTemp = Number(json?.current?.temperature_2m)
+        const curCode = Number(json?.current?.weather_code)
+        if (!cancelled) {
+          if (Number.isFinite(curTemp)) setLiveStoreTempF(curTemp)
+          if (Number.isFinite(curCode)) setLiveStoreWeatherCode(curCode)
+        }
+      } catch {
+        // Silencioso: si Open-Meteo tarda o no hay internet externo, usa fallback de intelligence
+      } finally {
+        clearTimeout(tId)
+      }
+    }
+
+    void fetchLiveStoreWeather()
+    const timer = setInterval(fetchLiveStoreWeather, 30 * 60 * 1000)
+    return () => {
+      cancelled = true
+      if (activeCtrl) activeCtrl.abort()
+      clearInterval(timer)
+    }
+  }, [activeStoreRecord?.id, activeStoreRecord?.latitude, activeStoreRecord?.longitude, isToday])
 
   // Clock Bucket Updater (CORREGIDO: String(s.id) === String(storeId) para opening_time dinámico real)
   useEffect(() => {
@@ -842,6 +1016,7 @@ export default function BodegaPWA() {
   const [wakeToast, setWakeToast] = useState(false)
 
   const startSystem = async () => {
+    ensureChampAudioContextUnlocked()
     if (audioRef.current) {
       audioRef.current
         .play()
@@ -869,6 +1044,7 @@ export default function BodegaPWA() {
 
   const handleWakeUpTablet = async (silent = false) => {
     if (wakingUpTablet) return
+    ensureChampAudioContextUnlocked()
     setWakingUpTablet(true)
     lastActivityTimeRef.current = Date.now()
     if (!isStoreSleepingRef.current) {
@@ -904,6 +1080,7 @@ export default function BodegaPWA() {
       fetchManualScheduleRef.current?.(freshDow, freshDate, true),
       fetchIntelligenceRef.current?.(),
     ])
+    await fetchChampLiveStateRef.current?.(true)
     setTimeout(() => updateBucketsRef.current?.(), 50)
 
     setWakingUpTablet(false)
@@ -943,83 +1120,611 @@ export default function BodegaPWA() {
     setManualWakeUntilMs(0)
   }, [storeId])
 
-  // Cuotas automáticas de Champurrado (llave aislada por sucursal + fecha laboral canónica, sin isMuted en deps)
+  // Sincronización viva de Champurrado Maestro (/api/preparador/champurrado + Realtime champurrado_live_state + polling educado 90s)
   useEffect(() => {
-    if (!systemStarted || !storeId || meatData.length === 0) return
+    if (!storeId) return
+    let disposed = false
+    let activeController: AbortController | null = null
 
-    const checkBeverages = () => {
-      if (isStoreSleepingRef.current) return
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      const laParts = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'America/Los_Angeles',
-        hour: 'numeric',
-        minute: 'numeric',
-        hour12: false,
-      }).formatToParts(new Date())
-      let evalH = Number(laParts.find((p) => p.type === 'hour')?.value ?? '12') % 24
-      const currentM = Number(laParts.find((p) => p.type === 'minute')?.value ?? '0')
-      if (evalH < 6) evalH += 24
-      const currentTimeInMins = evalH * 60 + currentM
+    const loadChampState = async (silent = false) => {
+      if (disposed || isStoreSleepingRef.current) return
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
 
-      const bizDate = getCaliforniaBusinessDate()
-      const ackKey = `teg_galones_ack_${storeId}_${bizDate}`
+      if (activeController) activeController.abort()
+      const controller = new AbortController()
+      activeController = controller
+      const timeoutId = setTimeout(() => controller.abort(), 8000)
 
-      const getCumulativeSales = (meatType: string, offsetMins: number) => {
-        let totalExpected = 0
-        const evaluateTimeInMins = currentTimeInMins + offsetMins
-        meatData.forEach((m) => {
-          if (m.meat_type !== meatType) return
-          let [hh, mm] = m.interval_start.split(':').map(Number)
-          if (hh < 6) hh += 24
-          const bucketStartMins = hh * 60 + mm
-          if (bucketStartMins + 30 <= evaluateTimeInMins) {
-            totalExpected += m.avg_lbs
-          } else if (bucketStartMins < evaluateTimeInMins) {
-            const passedMins = evaluateTimeInMins - bucketStartMins
-            totalExpected += m.avg_lbs * (passedMins / 30)
-          }
-        })
-        return totalExpected
-      }
-
-      const baseChamp = getCumulativeSales('CHAMPURRADO', 360)
-      const totalChamp = baseChamp * intelligenceAcelerador
-      const reqGalones = Math.ceil(totalChamp / 20)
-      const ackGalones = parseInt(localStorage.getItem(ackKey) || '0', 10)
-
-      const newAlerts: any[] = []
-      if (reqGalones > ackGalones) {
-        const diff = reqGalones - ackGalones
-        for (let i = 0; i < diff; i++) {
-          newAlerts.push({
-            id: `SYS_CHAMP_${ackGalones + i + 1}`,
-            items: ['1 GALON CHAMPURRADO'],
-            type: 'CHAMP',
-            number: ackGalones + i + 1,
-            created_at: new Date().toISOString(),
-            is_sys: true,
+      if (!silent) setChampLoading(true)
+      try {
+        const doReq = () =>
+          fetch(`/api/preparador/champurrado?store_id=${encodeURIComponent(storeId)}`, {
+            credentials: 'include',
+            cache: 'no-store',
+            headers: getTabletNoCacheHeaders(),
+            signal: controller.signal,
           })
+        let res = await doReq()
+        if (res.status === 401 && !disposed) {
+          const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
+          if (refreshed && !controller.signal.aborted) {
+            res = await doReq()
+          }
+        }
+        if (!res.ok || disposed) return
+        const json = await res.json()
+        if (!disposed && json) {
+          if (json.liveState) {
+            setChampLiveState(json.liveState as ChampurradoLiveStateRow)
+          }
+          if (Array.isArray(json.todayActualBuckets)) {
+            setChampTodayActualBuckets(json.todayActualBuckets as ChampurradoHistoryBucketInput[])
+          }
+          const rawSeasonal = Number(json.seasonalDailyBags)
+          setChampSeasonalDailyBags(Number.isFinite(rawSeasonal) && rawSeasonal > 0 ? rawSeasonal : null)
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.warn('[Bodega] No se pudo cargar estado vivo de Champurrado:', err)
+        }
+      } finally {
+        clearTimeout(timeoutId)
+        if (!disposed && !silent) setChampLoading(false)
+      }
+    }
+
+    fetchChampLiveStateRef.current = loadChampState
+    void loadChampState(false)
+
+    const numericStoreId = Number(storeId)
+    const rtChannel =
+      Number.isFinite(numericStoreId) && numericStoreId > 0
+        ? supabase
+            .channel(`bodega-champurrado-live-${numericStoreId}`)
+            .on(
+              'postgres_changes',
+              {
+                event: '*',
+                schema: 'public',
+                table: 'champurrado_live_state',
+                filter: `store_id=eq.${numericStoreId}`,
+              },
+              (payload) => {
+                if (disposed || isStoreSleepingRef.current) return
+                if (payload.eventType === 'DELETE') {
+                  void loadChampState(true)
+                } else if (payload.new && typeof payload.new === 'object') {
+                  setChampLiveState(payload.new as ChampurradoLiveStateRow)
+                }
+              }
+            )
+            .subscribe()
+        : null
+
+    const pollId = setInterval(() => {
+      if (disposed || isStoreSleepingRef.current) return
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (isLosAngelesDeadHours()) return
+      void loadChampState(true)
+    }, 90_000)
+
+    const onVis = () => {
+      if (document.visibilityState === 'visible' && !isStoreSleepingRef.current) {
+        void loadChampState(true)
+      }
+    }
+    document.addEventListener('visibilitychange', onVis)
+
+    return () => {
+      disposed = true
+      if (activeController) activeController.abort()
+      clearInterval(pollId)
+      document.removeEventListener('visibilitychange', onVis)
+      if (rtChannel) void supabase.removeChannel(rtChannel)
+    }
+  }, [storeId, currentBusinessDate, supabase])
+
+  const postChampurradoEvent = async (payload: {
+    action:
+      | 'ENSURE_INIT'
+      | 'CALIBRATE_LEVEL'
+      | 'START_COOKING'
+      | 'CANCEL_COOKING'
+      | 'COMPLETE_COOKING'
+      | 'ACK_BULK_ALERT'
+      | 'DISCARD_EXPIRED_POT'
+    level?: ChampurradoCalibratableLevel
+    bags?: number
+    duration_sec?: number
+  }) => {
+    const numericStoreId = Number(storeId)
+    if (!Number.isFinite(numericStoreId) || numericStoreId <= 0) return
+    setChampMutating(true)
+    try {
+      const doPost = () =>
+        fetch('/api/preparador/champurrado', {
+          method: 'POST',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getTabletNoCacheHeaders(),
+          },
+          body: JSON.stringify({
+            store_id: numericStoreId,
+            ...payload,
+            actor: user?.name || user?.email || 'BODEGA_TABLET',
+          }),
+          signal: AbortSignal.timeout(8000),
+        })
+      let res = await doPost()
+      if (res.status === 401) {
+        const refreshed = await ensureFreshTabletAuth(true).catch(() => null)
+        if (refreshed) res = await doPost()
+      }
+      if (res.ok) {
+        const json = await res.json().catch(() => null)
+        if (json?.liveState) {
+          setChampLiveState(json.liveState as ChampurradoLiveStateRow)
         }
       }
-      setBeverageAlerts(newAlerts)
+    } catch (err) {
+      console.warn('[Bodega] Error enviando evento de Champurrado:', err)
+    } finally {
+      setChampMutating(false)
     }
+  }
 
-    checkBeverages()
-    const int = setInterval(checkBeverages, 60000)
-    return () => clearInterval(int)
-  }, [systemStarted, storeId, meatData, intelligenceAcelerador])
+  const champHistoryBuckets = useMemo(
+    () => meatData.filter((m) => m.meat_type === 'CHAMPURRADO'),
+    [meatData]
+  )
 
-  const handleAcknowledgeBeverage = (alert: any) => {
-    if (alert.type === 'CHAMP' && storeId) {
-      const bizDate = getCaliforniaBusinessDate()
-      safeLocalStorageSet(`teg_galones_ack_${storeId}_${bizDate}`, String(alert.number), {
-        activeStoreId: storeId,
-        activeDate: bizDate,
-        activeDow: getDowFromDate(bizDate),
+  const champTimerDurationSec =
+    Number(t3Snapshot?.targetSeconds) > 0 ? Number(t3Snapshot?.targetSeconds) : 900
+  const champTimerDurationMin = Math.max(1, Math.round(champTimerDurationSec / 60))
+
+  const effectiveChampTempF = liveStoreTempF ?? intelligenceTempF
+  const effectiveChampWeatherSignal =
+    liveStoreWeatherCode ?? intelligenceWeatherSignal ?? (weatherAlert ? 'Rain' : null)
+
+  const champDirective = useMemo(
+    () =>
+      evaluateChampurradoVisualDirective({
+        liveState: champLiveState,
+        historyBuckets: champHistoryBuckets,
+        todayActualBuckets: champTodayActualBuckets,
+        seasonalDailyBags: champSeasonalDailyBags,
+        growthFactor: intelligenceAcelerador,
+        tempF: effectiveChampTempF,
+        weatherCodeOrRain: effectiveChampWeatherSignal,
+        t3TimerSnapshot: t3Snapshot,
+        timerPresetSec: champTimerDurationSec,
+        storeSchedule: activeStoreRecord
+          ? {
+              storeId: activeStoreRecord.id,
+              weeklyHours: activeStoreRecord.weekly_hours,
+              openingTime: activeStoreRecord.opening_time,
+              closingTime: activeStoreRecord.closing_time,
+              specialHours,
+              todayOpen: storeScheduleStatus?.todayOpen,
+              todayClose: storeScheduleStatus?.todayClose,
+              isOpenNow: storeScheduleStatus?.isOpenNow,
+            }
+          : null,
+        now: nowTickMs,
+      }),
+    [
+      champLiveState,
+      champHistoryBuckets,
+      champTodayActualBuckets,
+      champSeasonalDailyBags,
+      intelligenceAcelerador,
+      effectiveChampTempF,
+      effectiveChampWeatherSignal,
+      t3Snapshot,
+      champTimerDurationSec,
+      activeStoreRecord,
+      specialHours,
+      storeScheduleStatus?.todayOpen,
+      storeScheduleStatus?.todayClose,
+      storeScheduleStatus?.isOpenNow,
+      nowTickMs,
+    ]
+  )
+
+  useEffect(() => {
+    const rec = champDirective.recommendedBags
+    if (rec !== 0 && rec !== lastAutoRecommendedBagsRef.current) {
+      lastAutoRecommendedBagsRef.current = rec
+      setSelectedChampBags(rec)
+      return
+    }
+    if (rec === 0) {
+      lastAutoRecommendedBagsRef.current = 0
+    }
+    if (champDirective.lockedBagOptions.includes(selectedChampBags)) {
+      setSelectedChampBags(1)
+    }
+  }, [
+    champDirective.recommendedBags,
+    champDirective.lockedBagOptions,
+    selectedChampBags,
+  ])
+
+  const stopChampActiveAlertAudio = () => {
+    champAlertSessionGenRef.current += 1
+    if (activeChampVoiceSourceRef.current) {
+      try {
+        activeChampVoiceSourceRef.current.onended = null
+        activeChampVoiceSourceRef.current.stop()
+        activeChampVoiceSourceRef.current.disconnect()
+      } catch {}
+      activeChampVoiceSourceRef.current = null
+    }
+    if (activeChampVoiceAudioRef.current) {
+      try {
+        activeChampVoiceAudioRef.current.onended = null
+        activeChampVoiceAudioRef.current.onerror = null
+        activeChampVoiceAudioRef.current.pause()
+        activeChampVoiceAudioRef.current.removeAttribute('src')
+      } catch {}
+      activeChampVoiceAudioRef.current = null
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel()
+      } catch {}
+    }
+  }
+
+  useEffect(() => {
+    let listenersAttached = true
+    const detachUnlock = () => {
+      if (!listenersAttached) return
+      listenersAttached = false
+      window.removeEventListener('pointerdown', onGestureUnlock)
+      window.removeEventListener('touchstart', onGestureUnlock)
+      window.removeEventListener('click', onGestureUnlock)
+      window.removeEventListener('keydown', onGestureUnlock)
+    }
+    const onGestureUnlock = () => {
+      const ctx = ensureChampAudioContextUnlocked()
+      if (ctx?.state === 'running') {
+        detachUnlock()
+      }
+    }
+    window.addEventListener('pointerdown', onGestureUnlock, { passive: true })
+    window.addEventListener('touchstart', onGestureUnlock, { passive: true })
+    window.addEventListener('click', onGestureUnlock, { passive: true })
+    window.addEventListener('keydown', onGestureUnlock, { passive: true })
+
+    const blobCache = champKoreBlobCacheRef.current
+    const bufferCache = champKoreBufferCacheRef.current
+    const rawCache = champKoreRawBytesCacheRef.current
+    return () => {
+      detachUnlock()
+      stopChampActiveAlertAudio()
+      blobCache.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url)
+        } catch {}
       })
+      blobCache.clear()
+      bufferCache.clear()
+      rawCache.clear()
+      if (champAudioCtxRef.current && champAudioCtxRef.current.state !== 'closed') {
+        champAudioCtxRef.current.close().catch(() => {})
+      }
     }
-    setBeverageAlerts((prev) => prev.filter((a) => a.id !== alert.id))
+  }, [])
+
+  const playChampKitchenChime = () => {
+    try {
+      const ctx = ensureChampAudioContextUnlocked()
+      const alarmDest = champAlarmGainNodeRef.current
+      if (!ctx || !alarmDest) return
+      const playTone = (freq: number, startSec: number, durSec: number) => {
+        const osc = ctx.createOscillator()
+        const envGain = ctx.createGain()
+        osc.type = 'triangle'
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + startSec)
+        // Amplitud base 0.85 -> alarmGain (BEAN_TIMER_ALARM_BOOST_GAIN = 3.4x) -> EQ 2.5kHz (+4 dB) -> Limitador (-2 dB)
+        envGain.gain.setValueAtTime(0.85, ctx.currentTime + startSec)
+        envGain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startSec + durSec)
+        osc.connect(envGain)
+        envGain.connect(alarmDest)
+        osc.start(ctx.currentTime + startSec)
+        osc.stop(ctx.currentTime + startSec + durSec + 0.02)
+      }
+      playTone(784, 0, 0.14)
+      playTone(1046.5, 0.16, 0.24)
+    } catch {}
+  }
+
+  const champSpokenPhrase = useMemo(() => {
+    if (
+      champDirective.freshnessState === 'EXPIRED_6H' ||
+      champDirective.alertReason === 'EXPIRED_6H'
+    ) {
+      return t('champurradoMaestro.voiceExpired6hAlert')
+    }
+    if (
+      champDirective.freshnessState === 'EXPIRING_SOON' ||
+      champDirective.alertReason === 'EXPIRING_6H'
+    ) {
+      return t('champurradoMaestro.voiceExpiring6hAlert')
+    }
+    const recBags = champDirective.recommendedBags !== 0 ? champDirective.recommendedBags : selectedChampBags
+    const bagsLabel =
+      recBags === 1
+        ? t('champurradoMaestro.oneBag')
+        : t('champurradoMaestro.nBags', { count: recBags })
+    return t('champurradoMaestro.voicePrepAlert', { bags: bagsLabel })
+  }, [
+    champDirective.freshnessState,
+    champDirective.alertReason,
+    champDirective.recommendedBags,
+    selectedChampBags,
+    t,
+  ])
+  const latestChampSpokenPhraseRef = useRef(champSpokenPhrase)
+  latestChampSpokenPhraseRef.current = champSpokenPhrase
+
+  // Auto-foco a pestaña CHAMPURRADO cuando `shouldTriggerAlert` se activa (respeta 60s de cambio manual salvo URGENT_RED / EXPIRED_6H)
+  const prevAutoSwitchSignalRef = useRef<string>('')
+  useEffect(() => {
+    if (!systemStarted || isStoreSleeping || !champDirective.shouldTriggerAlert || champDirective.isBoiling) {
+      prevAutoSwitchSignalRef.current = ''
+      return
+    }
+
+    const signal = `${champDirective.alertReason}|${champDirective.freshnessState}|${champDirective.visualMode}|${
+      champLiveState?.last_bulk_alert_at || ''
+    }`
+    if (signal === prevAutoSwitchSignalRef.current) return
+    prevAutoSwitchSignalRef.current = signal
+
+    const isUrgentOverride =
+      champDirective.visualMode === 'URGENT_RED' || champDirective.freshnessState === 'EXPIRED_6H'
+
+    if (
+      isUrgentOverride ||
+      Date.now() - lastManualLeftTabSwitchMsRef.current >= 60_000
+    ) {
+      setLeftPanelTab('champurrado')
+    }
+  }, [
+    systemStarted,
+    isStoreSleeping,
+    champDirective.shouldTriggerAlert,
+    champDirective.isBoiling,
+    champDirective.alertReason,
+    champDirective.freshnessState,
+    champDirective.visualMode,
+    champLiveState?.last_bulk_alert_at,
+  ])
+
+  // Alerta Activa Sonora + Voz Oficial `Kore` (1 vez al entrar en alerta + recordatorio cada 5 min SOLO si #3 sigue IDLE)
+  const isExpired6hAlert = champDirective.freshnessState === 'EXPIRED_6H'
+  useEffect(() => {
+    if (
+      !systemStarted ||
+      isStoreSleeping ||
+      isMuted ||
+      !champDirective.shouldTriggerAlert ||
+      champDirective.isBoiling
+    ) {
+      stopChampActiveAlertAudio()
+      return
+    }
+
+    const activeLang: 'es' | 'en' = language === 'en' ? 'en' : 'es'
+    const sessionGen = ++champAlertSessionGenRef.current
+
+    const announceWithKore = async () => {
+      if (champAlertSessionGenRef.current !== sessionGen || isStoreSleepingRef.current) return
+      const phrase = latestChampSpokenPhraseRef.current
+      if (!phrase) return
+
+      playChampKitchenChime()
+
+      const cacheKey = `${activeLang}:${phrase}`
+      let rawBytes = champKoreRawBytesCacheRef.current.get(cacheKey) || null
+      let audioBuffer = champKoreBufferCacheRef.current.get(cacheKey) || null
+      let blobUrl = champKoreBlobCacheRef.current.get(cacheKey) || null
+
+      if (!rawBytes && !audioBuffer) {
+        let inflight = champKoreInflightFetchRef.current.get(cacheKey)
+        if (!inflight) {
+          inflight = (async (): Promise<ArrayBuffer | null> => {
+            try {
+              const url = `/api/order-ready/announcement-tts?text=${encodeURIComponent(
+                phrase
+              )}&lang=${activeLang}&voice=${BEAN_TIMER_OFFICIAL_VOICE}`
+              const res = await fetchWithAuthRetry(url, false)
+              if (res.ok) {
+                const bytes = await res.arrayBuffer()
+                if (bytes.byteLength > 1000) return bytes
+              }
+            } catch {}
+            return null
+          })()
+          champKoreInflightFetchRef.current.set(cacheKey, inflight)
+        }
+        rawBytes = await inflight.finally(() => {
+          champKoreInflightFetchRef.current.delete(cacheKey)
+        })
+        if (rawBytes) {
+          champKoreRawBytesCacheRef.current.set(cacheKey, rawBytes)
+        }
+      }
+
+      if (rawBytes && !blobUrl) {
+        blobUrl = URL.createObjectURL(new Blob([rawBytes], { type: 'audio/wav' }))
+        champKoreBlobCacheRef.current.set(cacheKey, blobUrl)
+      }
+
+      const ctx = ensureChampAudioContextUnlocked()
+      if (ctx && ctx.state === 'suspended') {
+        await Promise.race([
+          ctx.resume().catch(() => {}),
+          new Promise((r) => setTimeout(r, 350)),
+        ])
+      }
+
+      if (rawBytes && !audioBuffer && ctx) {
+        try {
+          audioBuffer = await ctx.decodeAudioData(rawBytes.slice(0))
+          champKoreBufferCacheRef.current.set(cacheKey, audioBuffer)
+        } catch {}
+      }
+
+      // Breve respiro tras la campanada para que el llamado vocal de Kore entre limpio y potente
+      await new Promise((r) => setTimeout(r, 420))
+      if (champAlertSessionGenRef.current !== sessionGen || isStoreSleepingRef.current) return
+
+      // 1) Ruta Principal con Amplificación por Software DSP (idéntica a BeanCookingTimerTFS4):
+      //    BufferSource -> voiceGain (2.8x) -> Highpass 110Hz -> Peaking 2500Hz (+4 dB) -> Limiter (-2 dB)
+      if (ctx && ctx.state === 'running' && audioBuffer && champVoiceGainNodeRef.current) {
+        try {
+          if (activeChampVoiceSourceRef.current) {
+            try {
+              activeChampVoiceSourceRef.current.onended = null
+              activeChampVoiceSourceRef.current.stop()
+              activeChampVoiceSourceRef.current.disconnect()
+            } catch {}
+          }
+          const source = ctx.createBufferSource()
+          source.buffer = audioBuffer
+          source.connect(champVoiceGainNodeRef.current)
+          source.onended = () => {
+            if (activeChampVoiceSourceRef.current === source) {
+              activeChampVoiceSourceRef.current = null
+            }
+          }
+          activeChampVoiceSourceRef.current = source
+          source.start(0)
+          return
+        } catch {}
+      }
+
+      // 2) Respaldo HTMLAudioElement si Web Audio / decodeAudioData no estuviera disponible
+      if (blobUrl) {
+        try {
+          if (activeChampVoiceAudioRef.current) {
+            activeChampVoiceAudioRef.current.pause()
+          }
+          const audio = new Audio(blobUrl)
+          audio.volume = 1.0
+          activeChampVoiceAudioRef.current = audio
+          const played = await audio
+            .play()
+            .then(() => true)
+            .catch(() => false)
+          if (played) return
+        } catch {}
+      }
+
+      // 3) Respaldo final speechSynthesis con voz femenina estricta
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          const voices = window.speechSynthesis.getVoices() || []
+          const female = pickStrictFemaleBrowserVoice(voices, activeLang)
+          const utter = new SpeechSynthesisUtterance(phrase)
+          if (female) utter.voice = female
+          utter.lang = female?.lang || (activeLang === 'en' ? 'en-US' : 'es-MX')
+          utter.rate = 0.96
+          utter.volume = 1.0
+          window.speechSynthesis.cancel()
+          window.speechSynthesis.speak(utter)
+        } catch {}
+      }
+    }
+
+    void announceWithKore()
+    const reminderId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      void announceWithKore()
+    }, 5 * 60 * 1000)
+
+    return () => {
+      clearInterval(reminderId)
+      stopChampActiveAlertAudio()
+    }
+  }, [
+    systemStarted,
+    isStoreSleeping,
+    isMuted,
+    champDirective.shouldTriggerAlert,
+    champDirective.isBoiling,
+    isExpired6hAlert,
+    language,
+  ])
+
+  const activeChampBagsForT3: ChampurradoBagBatchOption = champDirective.isBoiling
+    ? champDirective.boilingBags
+    : champLiveState && Number(champLiveState.cooking_bags) > 0
+      ? snapToValidBagOption(champLiveState.cooking_bags)
+      : selectedChampBags
+
+  const handleChampStartBoiling = (bags: ChampurradoBagBatchOption) => {
+    recordUserActivity()
     playSubtleConfirmTick()
+    stopChampActiveAlertAudio()
+    setSelectedChampBags(bags)
+    setExternalChampStartRequest((prev) => ({ seq: (prev?.seq || 0) + 1, bags }))
+    void postChampurradoEvent({
+      action: 'START_COOKING',
+      bags,
+      duration_sec: champTimerDurationSec,
+    })
+  }
+
+  const handleChampDirectStartFromT3 = (targetSec: number) => {
+    recordUserActivity()
+    stopChampActiveAlertAudio()
+    const rec = champDirective.recommendedBags
+    const bagsToBoil: ChampurradoBagBatchOption = rec !== 0 ? rec : selectedChampBags
+    setSelectedChampBags(bagsToBoil)
+    void postChampurradoEvent({
+      action: 'START_COOKING',
+      bags: bagsToBoil,
+      duration_sec: targetSec,
+    })
+  }
+
+  const handleChampCancelFromT3 = () => {
+    void postChampurradoEvent({ action: 'CANCEL_COOKING' })
+  }
+
+  const handleChampCompleteFromT3 = () => {
+    void postChampurradoEvent({
+      action: 'COMPLETE_COOKING',
+      bags: activeChampBagsForT3,
+    })
+  }
+
+  const handleChampCalibrateLevel = (level: ChampurradoCalibratableLevel) => {
+    recordUserActivity()
+    playSubtleConfirmTick()
+    void postChampurradoEvent({
+      action: 'CALIBRATE_LEVEL',
+      level,
+    })
+  }
+
+  const handleChampAckBulkOrder = () => {
+    recordUserActivity()
+    playSubtleConfirmTick()
+    void postChampurradoEvent({ action: 'ACK_BULK_ALERT' })
+  }
+
+  const handleDiscardExpiredChampPot = () => {
+    recordUserActivity()
+    playSubtleConfirmTick()
+    stopChampActiveAlertAudio()
+    void postChampurradoEvent({ action: 'DISCARD_EXPIRED_POT' })
   }
 
   // Solicitudes de línea en vivo (columnas explícitas sin SELECT *, LED Realtime real, backoff en horas cerradas/SUBSCRIBED)
@@ -1105,15 +1810,15 @@ export default function BodegaPWA() {
   }, [storeId, systemStarted, supabase])
 
   useEffect(() => {
-    if (isStoreSleeping || (pendingRequests.length === 0 && beverageAlerts.length === 0)) {
+    if (isStoreSleeping || pendingRequests.length === 0) {
       stopAlarm()
     } else if (!isMuted && systemStarted) {
       playAlarm()
     }
-  }, [isStoreSleeping, pendingRequests.length, beverageAlerts.length, isMuted, systemStarted])
+  }, [isStoreSleeping, pendingRequests.length, isMuted, systemStarted])
 
   const playAlarm = () => {
-    if (audioRef.current && (pendingRequests.length > 0 || beverageAlerts.length > 0)) {
+    if (audioRef.current && pendingRequests.length > 0) {
       audioRef.current.loop = true
       const playPromise = audioRef.current.play()
       if (playPromise !== undefined) {
@@ -1282,6 +1987,82 @@ export default function BodegaPWA() {
     ? 'text-[#9CA3AF] hover:text-[#F5F2EB]'
     : 'text-[#5C574F] hover:text-[#171614]'
 
+  const champTabPill = (() => {
+    if (champDirective.freshnessState === 'EXPIRED_6H') {
+      return {
+        text: t('champurradoMaestro.tabPillExpired6h'),
+        dotClass: 'bg-[#C8371A]',
+        pillClass: isDark
+          ? 'bg-[#3A1614] text-[#FCA5A5] border-[#7F1D1D]'
+          : 'bg-[#FDECE8] text-[#9A2711] border-[#E7B5AA]',
+      }
+    }
+    if (champDirective.visualMode === 'BOILING_BLUE') {
+      return {
+        text: t('champurradoMaestro.tabPillBoiling'),
+        dotClass: 'bg-[#2563EB]',
+        pillClass: isDark
+          ? 'bg-[#142442] text-[#93C5FD] border-[#1E3A8A]'
+          : 'bg-[#E8F0FE] text-[#1E3A8A] border-[#93C5FD]',
+      }
+    }
+    if (champDirective.freshnessState === 'EXPIRING_SOON') {
+      return {
+        text: t('champurradoMaestro.tabPillExpiring6h'),
+        dotClass: 'bg-[#D97706]',
+        pillClass: isDark
+          ? 'bg-[#33230B] text-[#FCD34D] border-[#6E4912]'
+          : 'bg-[#FEF3C7] text-[#92400E] border-[#E5B84B]',
+      }
+    }
+    if (champDirective.visualMode === 'URGENT_RED') {
+      return {
+        text: t('champurradoMaestro.tabPillPrepUrgent'),
+        dotClass: 'bg-[#C8371A]',
+        pillClass: isDark
+          ? 'bg-[#3A1614] text-[#FCA5A5] border-[#7F1D1D]'
+          : 'bg-[#FDECE8] text-[#9A2711] border-[#E7B5AA]',
+      }
+    }
+    if (champDirective.visualMode === 'PREP_AMBER') {
+      return {
+        text: t('champurradoMaestro.tabPillPrepNow'),
+        dotClass: 'bg-[#D97706]',
+        pillClass: isDark
+          ? 'bg-[#33230B] text-[#FCD34D] border-[#6E4912]'
+          : 'bg-[#FEF3C7] text-[#92400E] border-[#E5B84B]',
+      }
+    }
+    if (champDirective.visualMode === 'CLOSING_LAST_BAG') {
+      return {
+        text: t('champurradoMaestro.tabPillClosingOne'),
+        dotClass: 'bg-[#D97706]',
+        pillClass: isDark
+          ? 'bg-[#33230B] text-[#FCD34D] border-[#6E4912]'
+          : 'bg-[#FEF3C7] text-[#92400E] border-[#E5B84B]',
+      }
+    }
+    const levelKey =
+      champDirective.potLevel === 'FULL'
+        ? 'champurradoMaestro.badgeFull'
+        : champDirective.potLevel === 'THREE_QUARTERS'
+          ? 'champurradoMaestro.badgeThreeQuarters'
+          : champDirective.potLevel === 'HALF'
+            ? 'champurradoMaestro.badgeHalf'
+            : champDirective.potLevel === 'LOW'
+              ? 'champurradoMaestro.badgeLow'
+              : champDirective.potLevel === 'ALMOST_EMPTY'
+                ? 'champurradoMaestro.badgeAlmostEmpty'
+                : 'champurradoMaestro.badgeEmpty'
+    return {
+      text: t(levelKey),
+      dotClass: 'bg-[#15803D]',
+      pillClass: isDark
+        ? 'bg-[#122E1F] text-[#86EFAC] border-[#1E4D33]'
+        : 'bg-[#E6F4EA] text-[#14532D] border-[#B7DFC2]',
+    }
+  })()
+
   return (
     <div
       ref={containerRef}
@@ -1434,9 +2215,9 @@ export default function BodegaPWA() {
         )}
       </AnimatePresence>
 
-      {/* BARRA SUPERIOR UNIFICADA (54px — Gemela visual de PreparadorTopRail en Tableta de Enfrente) */}
+      {/* BARRA SUPERIOR UNIFICADA (48px — Calibrada para Samsung Galaxy Tab S10 FE 1024×640 / 1152×720) */}
       <header
-        className={`min-h-[54px] px-3 xl:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0 select-none z-30 ${surfaceBar}`}
+        className={`min-h-[48px] px-2.5 lg:px-3.5 py-1 flex flex-wrap items-center justify-between gap-2 shrink-0 select-none z-30 ${surfaceBar}`}
       >
         {/* IZQUIERDA: Estación + Sucursal + Controles de Gerente (ocultos en Fullscreen) */}
         <div className="flex items-center gap-2 flex-wrap">
@@ -1694,26 +2475,131 @@ export default function BodegaPWA() {
         </div>
       </header>
 
-      {/* ÁREA OPERATIVA PRINCIPAL */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 flex items-stretch justify-center">
-        <div
-          className={
-            hasAlert
-              ? 'w-full max-w-6xl mx-auto flex flex-col gap-4 pb-12'
-              : 'w-full h-full flex flex-col lg:flex-row gap-4 items-stretch max-w-[1680px] mx-auto'
-          }
-        >
-          {/* PANEL IZQUIERDO: 6 PREPARACIONES LENTAS (52% en Split — Warm Ceramic Día / Comal Graphite Noche) */}
+      {/* ÁREA OPERATIVA PRINCIPAL (100% Ancho de Borde a Borde + Split Elástico 52% Izq / 48% Der para S10 FE 16:10) */}
+      <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-2 sm:p-2.5 lg:p-3 flex items-stretch justify-center">
+        <div className="w-full max-w-none h-full min-h-0 flex flex-col lg:flex-row gap-2.5 lg:gap-3 items-stretch">
+          {/* COLUMNA IZQUIERDA (52%): Alertas de Línea Activas O Pestañas [ 6 PREPARACIONES | ☕ CHAMPURRADO ] */}
+          {hasAlert && !isTimerMaximized && (
+            <div className="w-full lg:w-[52%] lg:h-full flex flex-col gap-2.5 min-h-0 overflow-y-auto pr-0.5 shrink-0 lg:shrink">
+              {allAlerts.map((req, idx) => (
+                <div
+                  key={`line-alert-${req.id}`}
+                  className={`rounded-2xl border-2 flex flex-col xl:flex-row overflow-hidden shadow-2xl shrink-0 bg-[#C8371A] border-[#FCA5A5] ${
+                    idx === 0 ? 'ring-4 ring-white/30' : ''
+                  }`}
+                >
+                  <div className="flex-1 p-5 sm:p-6 flex flex-col justify-center text-white">
+                    <div className="flex flex-wrap items-center gap-2 mb-3">
+                      <span className="text-xs sm:text-sm font-black tracking-widest uppercase px-2.5 py-1 rounded-md bg-black/30">
+                        {t('prep.missingOnLine')}
+                      </span>
+                      {req.sender_name && (
+                        <span className="text-xs font-extrabold px-2.5 py-1 rounded-md bg-white/15">
+                          {t('prep.bodegaSentBy')}: {req.sender_name}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2.5">
+                      {req.items.map((item: string, i: number) => (
+                        <span
+                          key={i}
+                          className="inline-block bg-white text-[#171614] font-black text-xl sm:text-3xl px-4 py-2.5 rounded-xl shadow-md uppercase leading-none"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                    </div>
+
+                    <p className="mt-3.5 text-white/85 font-bold text-xs sm:text-sm flex items-center gap-2 tabular-nums">
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span>
+                        {t('prep.orderPrefix')}
+                        {formatAlertTimeLA(req.created_at)} · {formatElapsedShort(req.created_at)}
+                      </span>
+                    </p>
+                  </div>
+
+                  <div className="bg-black/25 p-4 sm:p-5 flex items-center justify-center xl:w-[240px] shrink-0">
+                    <button
+                      type="button"
+                      {...bindInstantTap(`bodega-ack-${req.id}`, () => {
+                        void handleAcknowledge(req.id)
+                      })}
+                      className="w-full min-h-[108px] xl:h-full rounded-xl bg-[#15803D] hover:bg-[#166534] border-2 border-[#86EFAC] border-b-[5px] border-b-[#0B3B1D] active:translate-y-[2px] flex flex-col items-center justify-center gap-1.5 text-white cursor-pointer select-none touch-manipulation"
+                    >
+                      <CheckCircle2 className="w-12 h-12" strokeWidth={2.8} />
+                      <span className="font-black text-xl sm:text-2xl uppercase tracking-tight">
+                        {t('prep.acknowledge')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {!hasAlert && !isTimerMaximized && (
             <section
               key="bodega-cooking-pace-panel"
               ref={bodegaPanelRef}
-              className={`w-full lg:w-[52%] rounded-2xl border p-3.5 sm:p-4 flex flex-col min-h-0 overflow-hidden shrink-0 lg:shrink ${
+              className={`w-full lg:w-[52%] lg:h-full rounded-2xl border p-2.5 lg:p-3 flex flex-col min-h-0 overflow-hidden shrink-0 lg:shrink ${
                 isDark
                   ? 'bg-[#181A1F] border-[#2C3038]'
                   : 'bg-white border-[#D8D0C2] shadow-xs'
               }`}
             >
+              {/* Selector Físico Superior de 2 Pestañas (clamp calibrado para S10 FE 1024×640 / 1152×720 sin depender de xl:) */}
+              <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl mb-2 lg:mb-2.5 shrink-0 ${segmentedShell}`}>
+                <button
+                  type="button"
+                  {...bindInstantTap('bodega:tab-six-preps', () => handleSelectLeftPanelTab('preps'))}
+                  className={`h-11 lg:h-12 px-2.5 lg:px-3 rounded-lg font-black text-[clamp(0.88rem,1.25vw,1.15rem)] uppercase tracking-tight flex items-center justify-center gap-1.5 lg:gap-2 cursor-pointer transition-colors touch-manipulation select-none ${
+                    leftPanelTab === 'preps' ? segmentedActive : segmentedInactive
+                  }`}
+                >
+                  <LayoutGrid className="w-4 h-4 lg:w-5 lg:h-5 shrink-0" />
+                  <span className="truncate">{t('champurradoMaestro.tabSixPreps')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  {...bindInstantTap('bodega:tab-champurrado', () => handleSelectLeftPanelTab('champurrado'))}
+                  className={`h-11 lg:h-12 px-2 lg:px-3 rounded-lg font-black text-[clamp(0.88rem,1.25vw,1.15rem)] uppercase tracking-tight flex items-center justify-center gap-1.5 lg:gap-2 cursor-pointer transition-colors touch-manipulation select-none ${
+                    leftPanelTab === 'champurrado' ? segmentedActive : segmentedInactive
+                  }`}
+                >
+                  <Coffee className="w-4 h-4 lg:w-5 lg:h-5 shrink-0" />
+                  <span className="truncate">{t('champurradoMaestro.tabChampurrado')}</span>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 lg:px-2.5 py-0.5 rounded-full border text-[clamp(0.74rem,1.02vw,0.95rem)] font-black tracking-wide shrink-0 ${champTabPill.pillClass}`}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${champTabPill.dotClass}`} />
+                    <span>{champTabPill.text}</span>
+                  </span>
+                </button>
+              </div>
+
+              {leftPanelTab === 'champurrado' ? (
+                <ChampurradoMasterPanel
+                  directive={champDirective}
+                  selectedBags={selectedChampBags}
+                  onSelectBags={(bags) => {
+                    recordUserActivity()
+                    playSubtleConfirmTick()
+                    setSelectedChampBags(bags)
+                  }}
+                  onStartBoiling={handleChampStartBoiling}
+                  onCalibrateLevel={handleChampCalibrateLevel}
+                  onDiscardExpiredPot={handleDiscardExpiredChampPot}
+                  onAckBulkOrder={handleChampAckBulkOrder}
+                  timerDurationMin={champTimerDurationMin}
+                  loading={champLoading && !champLiveState}
+                  mutating={champMutating}
+                  className="flex-1 min-h-0"
+                />
+              ) : (
+                <>
               {/* Cabecera-Stepper unificada (igual que PreparadorGrillPanel) */}
               <div className="flex items-center justify-between gap-2 pb-2.5 shrink-0">
                 <button
@@ -1850,7 +2736,7 @@ export default function BodegaPWA() {
               ) : (
                 <div
                   ref={bodegaCarouselRef}
-                  className="flex-1 min-h-0 grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 touch-none"
+                  className="flex-1 min-h-0 grid grid-cols-2 sm:grid-cols-3 gap-2 lg:gap-2.5 touch-none"
                   onTouchStart={(e) => {
                     touchEndRef.current = null
                     touchStartRef.current = e.targetTouches[0]?.clientY ?? null
@@ -1884,10 +2770,14 @@ export default function BodegaPWA() {
                       let accent = '#C8371A'
 
                       if (m.meat_type === 'CHAMPURRADO') {
-                        val = (m.avg_lbs * intelligenceAcelerador) / 20
-                        unitLab = t('prep.bodegaUnitGallons')
-                        typeLab = 'CHAMPURRADO'
-                        accent = '#F59E0B'
+                        val = bagsFromHistoricalRawLbs(m.avg_lbs * intelligenceAcelerador) / dur
+                        return (
+                          <ChampurradoMiniPrepCard
+                            key="CHAMPURRADO"
+                            directive={champDirective}
+                            onOpenMaster={() => handleSelectLeftPanelTab('champurrado')}
+                          />
+                        )
                       } else if (m.meat_type === 'AGUACATE') {
                         val = (m.avg_lbs * intelligenceAcelerador) / 2
                         unitLab = t('prep.bodegaUnitBags')
@@ -1916,21 +2806,21 @@ export default function BodegaPWA() {
                         <div
                           key={m.meat_type}
                           style={{ borderLeftWidth: '5px', borderLeftColor: accent }}
-                          className={`rounded-2xl border border-b-[3px] p-3.5 sm:p-4 flex flex-col justify-between min-h-[128px] transition-colors ${
+                          className={`rounded-2xl border border-b-[3px] p-2.5 lg:p-3.5 flex flex-col justify-between min-h-[82px] lg:min-h-[92px] transition-colors ${
                             isDark
                               ? 'bg-[#1B1D21] border-[#2C3038] border-b-[#090A0C] text-[#F5F2EB]'
                               : 'bg-[#FAF8F4] border-[#D8D0C2] border-b-[#BFB5A3] text-[#171614]'
                           }`}
                         >
                           <span
-                            className={`text-sm sm:text-base font-black uppercase tracking-tight ${
+                            className={`text-[clamp(0.85rem,1.2vw,1.05rem)] font-black uppercase tracking-tight ${
                               isDark ? 'text-[#D1D5DB]' : 'text-[#3F3B35]'
                             }`}
                           >
                             {typeLab}
                           </span>
-                          <div className="flex items-baseline gap-1.5 mt-2">
-                            <span className="text-4xl xl:text-5xl font-black tabular-nums leading-none">
+                          <div className="flex items-baseline gap-1.5 mt-1.5">
+                            <span className="text-[clamp(2.15rem,3.6vw,3.15rem)] font-black tabular-nums leading-none">
                               {shownNumber}
                             </span>
                             <span
@@ -1946,18 +2836,18 @@ export default function BodegaPWA() {
                     })}
                 </div>
               )}
+                </>
+              )}
             </section>
           )}
 
-          {/* PANEL DERECHO (O FRANJA STICKY SUPERIOR DURANTE ALERTAS): COOPER TFS4 PERMANENTE */}
+          {/* PANEL DERECHO PERMANENTE (48% FIJO SIEMPRE, 100% ALTO ELÁSTICO): 3 CRONÓMETROS DEDICADOS */}
           <div
             key="persistent-bean-timer-tfs4"
             className={
-              hasAlert
-                ? 'w-full shrink-0 sticky top-0 z-30'
-                : isTimerMaximized
-                  ? 'w-full max-w-4xl mx-auto flex flex-col flex-1 min-h-[540px]'
-                  : 'w-full lg:w-[48%] flex flex-col shrink-0 lg:shrink min-h-[540px]'
+              isTimerMaximized
+                ? 'w-full max-w-none lg:h-full flex flex-col flex-1 min-h-0'
+                : 'w-full lg:w-[48%] lg:h-full flex flex-col flex-1 lg:flex-none shrink-0 lg:shrink min-h-0'
             }
           >
             <BeanCookingTimerTFS4
@@ -1967,75 +2857,17 @@ export default function BodegaPWA() {
               isDark={isDark}
               userRole={user?.role}
               isFullscreen={isFullscreen}
-              compactDuringAlert={hasAlert}
+              compactDuringAlert={false}
               isTimerMaximized={isTimerMaximized}
               onToggleMaximize={() => setIsTimerMaximized((prev) => !prev)}
+              champurradoActiveBags={activeChampBagsForT3}
+              externalChampurradoStartRequest={externalChampStartRequest}
+              onChampurradoSnapshotChange={setT3Snapshot}
+              onChampurradoDirectStart={handleChampDirectStartFromT3}
+              onChampurradoCancel={handleChampCancelFromT3}
+              onChampurradoComplete={handleChampCompleteFromT3}
             />
           </div>
-
-          {/* TARJETAS DE ALERTA DE LÍNEA / PROYECCIÓN CUANDO hasAlert === true (con bindInstantTap anti auto-cierre Alerta #2) */}
-          {hasAlert &&
-            allAlerts.map((req, idx) => {
-              const isSys = Boolean((req as any).is_sys)
-              return (
-                <div
-                  key={`line-alert-${req.id}`}
-                  className={`rounded-2xl border-2 flex flex-col lg:flex-row overflow-hidden shadow-2xl shrink-0 ${
-                    isSys
-                      ? 'bg-[#B45309] border-[#FCD34D]'
-                      : 'bg-[#C8371A] border-[#FCA5A5]'
-                  } ${idx === 0 ? 'ring-4 ring-white/30' : ''}`}
-                >
-                  <div className="flex-1 p-5 sm:p-8 flex flex-col justify-center text-white">
-                    <div className="flex flex-wrap items-center gap-2 mb-3">
-                      <span className="text-xs sm:text-sm font-black tracking-widest uppercase px-2.5 py-1 rounded-md bg-black/30">
-                        {isSys ? t('prep.quotaReachedProjection') : t('prep.missingOnLine')}
-                      </span>
-                      {!isSys && req.sender_name && (
-                        <span className="text-xs font-extrabold px-2.5 py-1 rounded-md bg-white/15">
-                          {t('prep.bodegaSentBy')}: {req.sender_name}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap gap-3">
-                      {req.items.map((item: string, i: number) => (
-                        <span
-                          key={i}
-                          className="inline-block bg-white text-[#171614] font-black text-2xl sm:text-4xl px-5 py-3 rounded-xl shadow-md uppercase leading-none"
-                        >
-                          {item}
-                        </span>
-                      ))}
-                    </div>
-
-                    <p className="mt-4 text-white/85 font-bold text-sm sm:text-base flex items-center gap-2 tabular-nums">
-                      <Clock className="w-4 h-4 shrink-0" />
-                      <span>
-                        {isSys ? t('prep.alertPrefix') : t('prep.orderPrefix')}
-                        {formatAlertTimeLA(req.created_at)} · {formatElapsedShort(req.created_at)}
-                      </span>
-                    </p>
-                  </div>
-
-                  <div className="bg-black/25 p-5 sm:p-6 flex items-center justify-center lg:w-[320px] shrink-0">
-                    <button
-                      type="button"
-                      {...bindInstantTap(`bodega-ack-${req.id}`, () => {
-                        if (isSys) handleAcknowledgeBeverage(req)
-                        else void handleAcknowledge(req.id)
-                      })}
-                      className="w-full min-h-[120px] lg:h-full rounded-xl bg-[#15803D] hover:bg-[#166534] border-2 border-[#86EFAC] border-b-[5px] border-b-[#0B3B1D] active:translate-y-[2px] flex flex-col items-center justify-center gap-2 text-white cursor-pointer select-none touch-manipulation"
-                    >
-                      <CheckCircle2 className="w-14 h-14" strokeWidth={2.8} />
-                      <span className="font-black text-2xl sm:text-3xl uppercase tracking-tight">
-                        {t('prep.acknowledge')}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              )
-            })}
         </div>
       </div>
 

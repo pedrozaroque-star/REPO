@@ -17,8 +17,11 @@
  *   roles `manager`, `general_manager`, `gerente`, `asistente`, `supervisor`, `admin`) aparece el botón `Editar Tiempos`
  *   (además del acceso directo desde `/order-ready-board` y `/inventory/preparador`), propagando cambios en `< 1s`
  *   vía Supabase Realtime (`bean_timer_store_presets`).
- * - Permanece montado durante alertas de línea (`compactDuringAlert = true`) y su ciclo de audio (`/sounds/alarm.mp3`
+ * - Los 3 cronómetros (`#1`, `#2`, `#3`) JAMÁS se ocultan ni se desmontan (permanecen 100% fijos y visibles
+ *   a la derecha en todo momento, incluso durante alertas de línea), y su ciclo de audio (`/sounds/alarm.mp3`
  *   amplificado `3.4x` + voz neuronal femenina oficial `Kore`) es 100% independiente de las alertas de insumos.
+ * - El canal `#3` (`T3` — `CHAMPURRADO`) se sincroniza bidireccionalmente `1:1` con `ChampurradoMasterPanel`
+ *   (inicio externo a 1 toque, recordatorio limpio de Bolsas + Agua sin decimales, y acreditación automática al apagar).
  * - Registra cada tanda en `bean_cooking_logs` con sus segundos exactos de sobrecocción (`overtime_seconds`).
  *
  * @dataFlow
@@ -76,6 +79,10 @@ import {
   resolveBeanBusinessContext,
   sanitizeBeanPresetMap,
 } from '@/lib/bean-timer'
+import type {
+  ChampurradoBagBatchOption,
+  ChampurradoT3SnapshotInput,
+} from '@/lib/champurrado-control'
 
 const MANAGER_EDIT_ROLES = new Set([
   'admin',
@@ -87,7 +94,7 @@ const MANAGER_EDIT_ROLES = new Set([
   'assistant',
 ])
 
-interface BeanCookingTimerTFS4Props {
+export interface BeanCookingTimerTFS4Props {
   storeId: string
   storeLabel?: string
   isMuted: boolean
@@ -97,6 +104,12 @@ interface BeanCookingTimerTFS4Props {
   compactDuringAlert?: boolean
   isTimerMaximized?: boolean
   onToggleMaximize?: () => void
+  champurradoActiveBags?: ChampurradoBagBatchOption
+  externalChampurradoStartRequest?: { seq: number; bags: ChampurradoBagBatchOption } | null
+  onChampurradoSnapshotChange?: (snap: ChampurradoT3SnapshotInput) => void
+  onChampurradoDirectStart?: (targetSec: number) => void
+  onChampurradoCancel?: () => void
+  onChampurradoComplete?: () => void
 }
 
 export default function BeanCookingTimerTFS4({
@@ -106,9 +119,15 @@ export default function BeanCookingTimerTFS4({
   isDark = false,
   userRole,
   isFullscreen = false,
-  compactDuringAlert = false,
+  compactDuringAlert: _compactDuringAlert = false,
   isTimerMaximized = false,
   onToggleMaximize,
+  champurradoActiveBags = 1,
+  externalChampurradoStartRequest = null,
+  onChampurradoSnapshotChange,
+  onChampurradoDirectStart,
+  onChampurradoCancel,
+  onChampurradoComplete,
 }: BeanCookingTimerTFS4Props) {
   const { t, language } = useLanguage()
   const supabase = useMemo(() => createClient(), [])
@@ -855,6 +874,38 @@ export default function BeanCookingTimerTFS4({
     [channelSnapshots]
   )
 
+  const onChampSnapshotRef = useRef(onChampurradoSnapshotChange)
+  onChampSnapshotRef.current = onChampurradoSnapshotChange
+  const onChampDirectStartRef = useRef(onChampurradoDirectStart)
+  onChampDirectStartRef.current = onChampurradoDirectStart
+  const onChampCancelRef = useRef(onChampurradoCancel)
+  onChampCancelRef.current = onChampurradoCancel
+  const onChampCompleteRef = useRef(onChampurradoComplete)
+  onChampCompleteRef.current = onChampurradoComplete
+
+  const t3ChannelSnapshot = useMemo(
+    () => channelSnapshots.find((s) => s.productKey === 'CHAMPURRADO' || s.channelId === 'T3') || null,
+    [channelSnapshots]
+  )
+
+  useEffect(() => {
+    if (!t3ChannelSnapshot || !onChampSnapshotRef.current) return
+    onChampSnapshotRef.current({
+      state: t3ChannelSnapshot.state,
+      remainingSeconds: t3ChannelSnapshot.remainingSeconds,
+      overtimeSeconds: t3ChannelSnapshot.overtimeSeconds,
+      targetSeconds: t3ChannelSnapshot.session?.targetSeconds ?? presets.CHAMPURRADO,
+      cookingBags: t3ChannelSnapshot.state !== 'IDLE' ? champurradoActiveBags : 0,
+    })
+  }, [
+    t3ChannelSnapshot?.state,
+    t3ChannelSnapshot?.remainingSeconds,
+    t3ChannelSnapshot?.overtimeSeconds,
+    t3ChannelSnapshot?.session?.targetSeconds,
+    presets.CHAMPURRADO,
+    champurradoActiveBags,
+  ])
+
   useEffect(() => {
     if (!storeId || alarmingSnapshots.length === 0) return
     for (const snap of alarmingSnapshots) {
@@ -964,7 +1015,7 @@ export default function BeanCookingTimerTFS4({
    * Inicia directamente el cronómetro dedicado del producto (`FRIJOLES_MOLIDOS` / `FRIJOLES_OLLA` / `CHAMPURRADO`).
    */
   const handleStartProductTimer = useCallback(
-    async (productKey: BeanProductKey) => {
+    async (productKey: BeanProductKey, options?: { fromExternalRequest?: boolean }) => {
       ensureAudioContextUnlocked()
       const targetChannel = getChannelForProduct(productKey)
       if (channels[targetChannel]) return
@@ -973,6 +1024,10 @@ export default function BeanCookingTimerTFS4({
       const startMs = Date.now()
       const durationSec = presets[productKey]
       const { businessDate, shiftPeriod } = resolveBeanBusinessContext(startMs)
+
+      if (productKey === 'CHAMPURRADO' && !options?.fromExternalRequest) {
+        onChampDirectStartRef.current?.(durationSec)
+      }
 
       const optimisticSession = {
         logId: null,
@@ -1037,11 +1092,25 @@ export default function BeanCookingTimerTFS4({
     ]
   )
 
+  const lastExternalChampSeqRef = useRef<number>(0)
+  useEffect(() => {
+    if (!externalChampurradoStartRequest) return
+    const nextSeq = Number(externalChampurradoStartRequest.seq)
+    if (!Number.isFinite(nextSeq) || nextSeq <= lastExternalChampSeqRef.current) return
+    lastExternalChampSeqRef.current = nextSeq
+    const t3Ch = getChannelForProduct('CHAMPURRADO')
+    if (!channels[t3Ch]) {
+      void handleStartProductTimer('CHAMPURRADO', { fromExternalRequest: true })
+    }
+  }, [externalChampurradoStartRequest, channels, handleStartProductTimer])
+
   const handleCloseChannel = useCallback(
     async (channelId: BeanTimerChannelId, mode: 'COMPLETE' | 'CANCEL') => {
       ensureAudioContextUnlocked()
       const activeSession = channels[channelId]
       if (!activeSession) return
+
+      const isChampChannel = activeSession.productKey === 'CHAMPURRADO' || channelId === 'T3'
 
       const nextChannelsSnapshot = { ...channels, [channelId]: null }
       const remainingAlarming = getAlarmingChannelsOrdered(nextChannelsSnapshot, Date.now())
@@ -1056,6 +1125,14 @@ export default function BeanCookingTimerTFS4({
         persistLocalChannels(next)
         return next
       })
+
+      if (isChampChannel) {
+        if (mode === 'COMPLETE') {
+          onChampCompleteRef.current?.()
+        } else {
+          onChampCancelRef.current?.()
+        }
+      }
 
       try {
         const res = await fetchBeanTimerAuth('/api/preparador/bean-timer', {
@@ -1133,104 +1210,36 @@ export default function BeanCookingTimerTFS4({
     }
   }, [todayHistory])
 
-  // Barra flotante compacta cuando entran alertas de línea de insumos
-  if (compactDuringAlert) {
-    if (!anyActiveOrAlarming) {
-      return <audio ref={backupAudioRef} src={BEAN_TIMER_ALARM_SOUND_URL} loop preload="auto" className="hidden" />
-    }
+  const normalizedChampBags = Math.min(3, Math.max(1, Math.round(Number(champurradoActiveBags) || 1)))
 
-    return (
-      <div className="w-full max-w-6xl mx-auto mb-4 shrink-0 z-30">
-        <audio ref={backupAudioRef} src={BEAN_TIMER_ALARM_SOUND_URL} loop preload="auto" className="hidden" />
-        <div
-          className={`rounded-2xl border-2 p-3 sm:p-4 shadow-xl flex flex-col md:flex-row items-center justify-between gap-3 ${
-            primaryAlarmChannel
-              ? isDark
-                ? 'bg-[#3A1210] border-[#EF4444] ring-4 ring-red-500/40 animate-pulse'
-                : 'bg-[#FEF2F2] border-[#DC2626] ring-4 ring-red-500/25 animate-pulse'
-              : isDark
-                ? 'bg-[#181A1F] border-[#2C3038] text-[#F5F2EB]'
-                : 'bg-white border-[#D8D0C2] text-[#171614]'
-          }`}
-        >
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span
-              className={`text-xs font-black uppercase tracking-widest px-2.5 py-1 rounded-lg border ${
-                isDark
-                  ? 'bg-[#33230B] text-[#FCD34D] border-[#6E4912]'
-                  : 'bg-[#FEF3C7] text-[#92400E] border-[#E5B84B]'
-              }`}
-            >
-              {t('prep.beanTimer.activeBannerDuringLineAlert')}
-            </span>
-            {channelSnapshots
-              .filter((s) => s.state !== 'IDLE')
-              .map((snap) => {
-                const spec = COOPER_TFS4_CHANNEL_SPECS[snap.channelId]
-                const prodName = getProductLabel(snap.productKey)
-                return (
-                  <div
-                    key={snap.channelId}
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
-                      snap.state === 'ALARMING'
-                        ? 'bg-[#DC2626] border-white text-white font-black'
-                        : isDark
-                          ? 'bg-[#111214] border-[#2C3038] text-[#F5F2EB]'
-                          : 'bg-[#F3EFE7] border-[#D8D0C2] text-[#171614]'
-                    }`}
-                  >
-                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${spec.badgeBg}`} />
-                    <span className="text-xs sm:text-sm font-bold">{prodName}</span>
-                    <span className="font-mono font-black text-sm sm:text-base [font-feature-settings:'tnum']">
-                      {snap.state === 'ALARMING' ? snap.formattedOvertime : snap.formattedMain}
-                    </span>
-                    {snap.state === 'ALARMING' && (
-                      <button
-                        type="button"
-                        {...bindGloveTap(() => void handleCloseChannel(snap.channelId, 'COMPLETE'))}
-                        className="ml-1 px-3 py-1 rounded-lg bg-white text-[#B91C1C] font-black text-xs uppercase shadow-md cursor-pointer touch-manipulation"
-                      >
-                        {t('prep.beanTimer.stopChannelBtn')}
-                      </button>
-                    )}
-                  </div>
-                )
-              })}
-          </div>
+  const champT3RunningLabel = useMemo(() => {
+    if (normalizedChampBags === 1) return t('champurradoMaestro.t3RunningOneState')
+    return t('champurradoMaestro.t3RunningManyState', { count: normalizedChampBags })
+  }, [normalizedChampBags, t])
 
-          {primaryAlarmChannel && primaryAlarmChannel.session && (
-            <button
-              type="button"
-              {...bindGloveTap(() => void handleCloseChannel(primaryAlarmChannel.channelId, 'COMPLETE'))}
-              className="w-full md:w-auto px-6 py-3 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] border-2 border-white text-white font-black text-sm sm:text-base uppercase tracking-wider shadow-lg cursor-pointer touch-manipulation"
-            >
-              {t('prep.beanTimer.stopAlarmTopBtn', {
-                product: getProductLabel(primaryAlarmChannel.session.productKey),
-              })}
-            </button>
-          )}
-        </div>
-      </div>
-    )
-  }
+  const champT3WaterLabel = useMemo(() => {
+    if (normalizedChampBags === 1) return t('champurradoMaestro.t3CreditOneWater')
+    return t('champurradoMaestro.t3CreditManyWater', { count: normalizedChampBags })
+  }, [normalizedChampBags, t])
 
+  // Promesa inquebrantable: los 3 cronómetros (#1, #2, #3) JAMÁS se ocultan ni devuelven null
   const neutralBtnClass = isDark
     ? 'bg-[#23272F] hover:bg-[#2C313B] text-[#F5F2EB] border border-[#343944] border-b-[3px] border-b-[#090A0C]'
     : 'bg-white hover:bg-[#F7F4EE] text-[#171614] border border-[#D8D0C2] border-b-[3px] border-b-[#BFB5A3]'
 
   return (
-    <div className="w-full h-full flex flex-col select-none relative">
+    <div className="w-full h-full min-h-0 flex flex-col select-none relative">
       <audio ref={backupAudioRef} src={BEAN_TIMER_ALARM_SOUND_URL} loop preload="auto" className="hidden" />
 
       {/* BOTÓN SUPERIOR CORONA (Paro inmediato de alarma) */}
-      <div className="flex justify-center -mb-2 z-10 px-6 shrink-0">
+      <div className="flex justify-center -mb-2 z-10 px-5 shrink-0">
         <button
           type="button"
           disabled={!primaryAlarmChannel}
           {...(primaryAlarmChannel
             ? bindGloveTap(() => void handleCloseChannel(primaryAlarmChannel.channelId, 'COMPLETE'))
             : {})}
-          className={`w-full max-w-md rounded-t-2xl px-5 py-2 sm:py-2.5 border-t-2 border-x-2 font-black uppercase tracking-wider text-xs sm:text-sm transition-all touch-manipulation flex items-center justify-center gap-2 ${
+          className={`w-full max-w-md rounded-t-2xl px-4 py-1.5 lg:py-2 border-t-2 border-x-2 font-black uppercase tracking-wider text-[11px] lg:text-xs transition-all touch-manipulation flex items-center justify-center gap-2 ${
             primaryAlarmChannel && primaryAlarmChannel.session
               ? 'bg-[#DC2626] hover:bg-[#B91C1C] border-white text-white shadow-[0_-6px_28px_rgba(220,38,38,0.65)] animate-bounce cursor-pointer active:scale-95'
               : isDark
@@ -1259,7 +1268,7 @@ export default function BeanCookingTimerTFS4({
 
       {/* CARCASA PRINCIPAL DE LOS 3 CRONÓMETROS (Warm Ceramic Día / Comal Graphite Noche) */}
       <div
-        className={`flex-1 rounded-2xl border p-3.5 sm:p-4 xl:p-5 flex flex-col justify-between relative overflow-hidden transition-colors ${
+        className={`flex-1 min-h-0 rounded-2xl border p-2.5 lg:p-3 flex flex-col justify-between relative overflow-hidden transition-colors ${
           primaryAlarmChannel
             ? isDark
               ? 'bg-[#181A1F] border-2 border-[#EF4444] shadow-[0_0_45px_rgba(239,68,68,0.3)]'
@@ -1270,22 +1279,22 @@ export default function BeanCookingTimerTFS4({
         }`}
       >
         {/* Cabecera */}
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-1.5 h-6 rounded-full bg-[#C8371A] shrink-0" />
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 lg:mb-2.5 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-1.5 h-5 lg:h-6 rounded-full bg-[#C8371A] shrink-0" />
             <div className="px-2 py-0.5 rounded-md bg-[#C8371A] text-white font-black text-xs tracking-wider shrink-0">
               3×
             </div>
             <div className="min-w-0">
               <h2
-                className={`text-sm sm:text-base xl:text-lg font-black tracking-tight uppercase leading-tight truncate ${
+                className={`text-[clamp(0.92rem,1.3vw,1.15rem)] font-black tracking-tight uppercase leading-tight truncate ${
                   isDark ? 'text-[#F5F2EB]' : 'text-[#171614]'
                 }`}
               >
                 {t('prep.beanTimer.title')}
               </h2>
               <p
-                className={`text-[11px] sm:text-xs font-semibold truncate ${
+                className={`hidden xl:block text-xs font-semibold truncate ${
                   isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
                 }`}
               >
@@ -1361,7 +1370,7 @@ export default function BeanCookingTimerTFS4({
         </AnimatePresence>
 
         {/* LOS 3 CRONÓMETROS DEDICADOS (ORDEN FÍSICO: 1. FRIJOLES DE LA OLLA | 2. FRIJOLES MOLIDOS | 3. CHAMPURRADO) */}
-        <div className="flex-1 flex flex-col gap-3 my-1 min-h-0 justify-center">
+        <div className="flex-1 flex flex-col gap-1.5 lg:gap-2 my-0.5 min-h-0 justify-between">
           {channelSnapshots.map((snap, idx) => {
             const spec = COOPER_TFS4_CHANNEL_SPECS[snap.channelId]
             const isAlarm = snap.state === 'ALARMING'
@@ -1376,7 +1385,7 @@ export default function BeanCookingTimerTFS4({
               <div
                 key={snap.channelId}
                 style={{ borderLeftWidth: '5px', borderLeftColor: isAlarm ? '#DC2626' : spec.accentHex }}
-                className={`relative flex-1 min-h-[118px] rounded-2xl border px-4 py-3 transition-all overflow-hidden flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 ${
+                className={`relative flex-1 min-h-[72px] rounded-2xl border px-2.5 lg:px-3.5 py-1.5 lg:py-2 transition-all overflow-hidden flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 lg:gap-2.5 ${
                   isAlarm
                     ? isDark
                       ? 'bg-[#3A1210] border-2 border-[#EF4444] shadow-[0_0_24px_rgba(239,68,68,0.45)]'
@@ -1405,11 +1414,11 @@ export default function BeanCookingTimerTFS4({
                 )}
 
                 {/* Izquierda: Identidad del producto + estado */}
-                <div className="flex items-center gap-3 min-w-0 sm:w-[40%]">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <div
-                    className={`w-11 h-11 rounded-xl border flex items-center justify-center font-black text-base shadow-xs shrink-0 ${spec.badgeBg} ${spec.badgeBorder} ${spec.badgeText}`}
+                    className={`w-9 h-9 lg:w-10 lg:h-10 rounded-xl border flex items-center justify-center font-black text-base shadow-xs shrink-0 ${spec.badgeBg} ${spec.badgeBorder} ${spec.badgeText}`}
                   >
-                    {isChamp ? <Coffee size={20} /> : <Flame size={20} />}
+                    {isChamp ? <Coffee size={18} /> : <Flame size={18} />}
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -1433,7 +1442,7 @@ export default function BeanCookingTimerTFS4({
                       />
                     </div>
                     <h3
-                      className={`text-base sm:text-lg xl:text-xl font-black uppercase tracking-tight leading-tight truncate ${
+                      className={`text-[clamp(0.95rem,1.35vw,1.25rem)] font-black uppercase tracking-tight leading-tight truncate ${
                         isAlarm
                           ? isDark
                             ? 'text-white'
@@ -1445,39 +1454,71 @@ export default function BeanCookingTimerTFS4({
                     >
                       {productTitle}
                     </h3>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                      {isAlarm ? (
-                        <span className="px-2 py-0.5 rounded-md bg-[#DC2626] text-white font-black text-[10px] uppercase tracking-wider">
-                          {t('prep.beanTimer.readyTurnOff')}
-                        </span>
-                      ) : isRunning ? (
+                    <div className="mt-0.5 flex flex-col gap-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isAlarm ? (
+                          <span className="px-2 py-0.5 rounded-md bg-[#DC2626] text-white font-black text-[10px] uppercase tracking-wider">
+                            {t('prep.beanTimer.readyTurnOff')}
+                          </span>
+                        ) : isRunning ? (
+                          <span
+                            className={`text-[11px] font-black uppercase tracking-wider ${
+                              isChamp
+                                ? isDark
+                                  ? 'text-[#93C5FD]'
+                                  : 'text-[#1D4ED8]'
+                                : isDark
+                                  ? 'text-[#FCD34D]'
+                                  : 'text-[#B45309]'
+                            }`}
+                          >
+                            {isChamp ? champT3RunningLabel : t('prep.beanTimer.cookingInProgress')}
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-[11px] font-bold uppercase tracking-wider ${
+                              isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
+                            }`}
+                          >
+                            {t('prep.beanTimer.channelIdle')} · {formatPresetDurationCompact(presetSeconds)}
+                          </span>
+                        )}
+                      </div>
+
+                      {isChamp && (
                         <span
-                          className={`text-[11px] font-black uppercase tracking-wider ${
-                            isDark ? 'text-[#FCD34D]' : 'text-[#B45309]'
+                          className={`text-[11px] font-extrabold truncate ${
+                            isAlarm
+                              ? isDark
+                                ? 'text-[#FECACA]'
+                                : 'text-[#991B1B]'
+                              : isRunning
+                                ? isDark
+                                  ? 'text-[#BFDBFE]'
+                                  : 'text-[#2563EB]'
+                                : isDark
+                                  ? 'text-[#93C5FD]'
+                                  : 'text-[#1D4ED8]'
                           }`}
                         >
-                          {t('prep.beanTimer.cookingInProgress')}
-                        </span>
-                      ) : (
-                        <span
-                          className={`text-[11px] font-bold uppercase tracking-wider ${
-                            isDark ? 'text-[#9CA3AF]' : 'text-[#5C574F]'
-                          }`}
-                        >
-                          {t('prep.beanTimer.channelIdle')} · {formatPresetDurationCompact(presetSeconds)}
+                          {isIdle
+                            ? t('champurradoMaestro.t3IdleDefaultCredit')
+                            : isAlarm
+                              ? `${champT3RunningLabel} · ${champT3WaterLabel}`
+                              : champT3WaterLabel}
                         </span>
                       )}
                     </div>
                   </div>
                 </div>
 
-                {/* Centro: Display LCD HH : MM : SS */}
+                {/* Centro: Display LCD HH : MM : SS (clamp fluido para S10 FE 1024×640 / 1152×720) */}
                 <div className="flex flex-col items-center justify-center shrink-0">
                   <div
-                    className={`font-mono font-black tracking-tight leading-none flex items-baseline gap-1 [font-feature-settings:'tnum'] ${
+                    className={`font-mono font-black tracking-tight leading-none flex items-baseline gap-0.5 lg:gap-1 [font-feature-settings:'tnum'] ${
                       isTimerMaximized
-                        ? 'text-4xl sm:text-5xl xl:text-6xl'
-                        : 'text-3xl sm:text-4xl xl:text-5xl'
+                        ? 'text-[clamp(2.25rem,3.6vw,3.75rem)]'
+                        : 'text-[clamp(1.55rem,2.45vw,2.85rem)]'
                     } ${
                       isAlarm
                         ? isDark
@@ -1520,14 +1561,14 @@ export default function BeanCookingTimerTFS4({
                 </div>
 
                 {/* Derecha: Acción directa 1 toque (INICIAR / CANCELAR 2 toques / APAGAR) */}
-                <div className="flex items-center justify-end shrink-0 sm:w-[172px]">
+                <div className="flex items-center justify-end shrink-0 sm:w-[122px] lg:w-[134px] xl:w-[164px]">
                   {isIdle && (
                     <button
                       type="button"
                       {...bindGloveTap(() => void handleStartProductTimer(snap.productKey))}
-                      className={`w-full h-14 sm:h-16 px-4 rounded-xl border border-b-[4px] active:translate-y-[1px] font-black text-sm sm:text-base uppercase tracking-wide flex items-center justify-center gap-2 shadow-sm cursor-pointer touch-manipulation ${spec.startBtnClass}`}
+                      className={`w-full h-11 lg:h-12 xl:h-15 px-2.5 lg:px-3.5 rounded-xl border border-b-[4px] active:translate-y-[1px] font-black text-xs lg:text-sm xl:text-base uppercase tracking-wide flex items-center justify-center gap-1.5 shadow-sm cursor-pointer touch-manipulation ${spec.startBtnClass}`}
                     >
-                      <Play size={18} className="fill-current shrink-0" />
+                      <Play size={16} className="fill-current shrink-0" />
                       <span>{t('prep.beanTimer.startTimerBtn')}</span>
                     </button>
                   )}
@@ -1543,7 +1584,7 @@ export default function BeanCookingTimerTFS4({
                           armCancelConfirmation(snap.channelId)
                         }
                       })}
-                      className={`w-full h-12 sm:h-14 px-3 rounded-xl font-black text-xs sm:text-sm uppercase tracking-wide transition-all cursor-pointer touch-manipulation ${
+                      className={`w-full h-11 lg:h-12 xl:h-14 px-2.5 rounded-xl font-black text-xs lg:text-sm uppercase tracking-wide transition-all cursor-pointer touch-manipulation ${
                         isConfirmingCancel
                           ? 'bg-[#DC2626] border-2 border-[#FCA5A5] text-white shadow-md'
                           : neutralBtnClass
@@ -1559,7 +1600,7 @@ export default function BeanCookingTimerTFS4({
                     <button
                       type="button"
                       {...bindGloveTap(() => void handleCloseChannel(snap.channelId, 'COMPLETE'))}
-                      className="w-full h-14 sm:h-16 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] active:scale-95 border-2 border-white border-b-[4px] border-b-[#7F1D1D] text-white font-black text-base uppercase tracking-wider shadow-lg cursor-pointer touch-manipulation"
+                      className="w-full h-11 lg:h-12 xl:h-15 px-2.5 lg:px-3.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] active:scale-95 border-2 border-white border-b-[4px] border-b-[#7F1D1D] text-white font-black text-xs lg:text-sm xl:text-base uppercase tracking-wider shadow-lg cursor-pointer touch-manipulation"
                     >
                       {t('prep.beanTimer.stopChannelBtn')}
                     </button>
@@ -1572,7 +1613,7 @@ export default function BeanCookingTimerTFS4({
 
         {/* Barra resumen inferior de tandas de hoy (orden físico: Olla | Molidos | Champurrado) + Bitácora */}
         <div
-          className={`mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+          className={`mt-1.5 lg:mt-2 pt-1.5 lg:pt-2 border-t flex flex-wrap items-center justify-between gap-1.5 text-[11px] lg:text-xs shrink-0 ${
             isDark ? 'border-[#2C3038] text-[#9CA3AF]' : 'border-[#E5DED0] text-[#5C574F]'
           }`}
         >

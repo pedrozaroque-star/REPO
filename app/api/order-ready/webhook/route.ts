@@ -23,15 +23,143 @@
  * - BLINDAJE CRIPTOGRÁFICO Y ANTI-SPOOFING WEBHOOK (2026-11-21): cuando `TOAST_WEBHOOK_SECRET` está configurado valida `Toast-Signature` HMAC-SHA256 / Bearer con `crypto.timingSafeEqual`; cuando no está configurado en entorno, exige `restaurantGuid` oficial en `TOAST_STORE_MAP` + `orderGuid` UUID válido y verifica/hidrata la orden directamente contra la API oficial de Toast (`ws-api.toasttab.com`) antes de tocar Supabase (cero downtime en producción y cero inyección de órdenes falsas).
  * - FIX (2026-11-23, Hidratación de Webhooks de Cabecera y Protección de IN_PROGRESS — Huntington Park #74): impide que un webhook parcial sin `selections` (ej. `approvalStatus: 'APPROVED'`) degrade una orden activa (`IN_PROGRESS`/`READY`) a `COMPLETED`, e hidrata automáticamente desde `GET /orders/v2/orders/{guid}` las órdenes nuevas firmadas cuando el webhook trae `displayNumber` pero omite `selections`, logrando aparición inmediata (<0.3s) en la tableta.
  * - FIX (2026-12-01, Recuperación HTTP 401 en Rotación JWT 24h Toast — Slauson #55/#59/#60): verificación directa e hidratación contra Toast API ahora incluyen `AbortSignal.timeout` y, ante `401 Unauthorized`, invalidan caché (`invalidateAuthToken`), renuevan con `getAuthToken(true)` y reintentan 1 vez al instante.
+ * - UPGRADE (2026-12-14, Deducción en Vivo de Champurrado 4 Canales): antes del descarte de `DELIVERY` y `DRIVE_THRU`, resume ítems de Champurrado (`16 oz`, `Caja 96 oz`, `Pack 192 oz`) y ejecuta de forma idempotente `apply_champurrado_live_event('POS_SALE_DEDUCT')` por `order_guid` sin interferir con el flujo del Order Ready Board.
  */
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { checkRateLimit } from '@/lib/auth-server'
+import { checkRateLimit, resolveCachedStore } from '@/lib/auth-server'
 import { getAuthToken, invalidateAuthToken } from '@/lib/toast-api'
 import { TOAST_STORE_MAP, STORE_GUID_BY_CODE, evaluateToastOrder, classifyDiningName, getDiningMap, extractOrderItemsSummary, areOrderItemsSummariesEqual, getLatestToastOrderSnapshotMs } from '@/lib/order-ready-sync'
 import { getCaliforniaBusinessDate } from '@/lib/business-date'
+import { summarizeOrderChampurradoConsumption } from '@/lib/champurrado-control'
+
+const OFFBOARD_HYDRATED_CACHE_MAX = 600
+const OFFBOARD_HYDRATED_CACHE_TTL_MS = 30 * 60 * 1000
+const hydratedOffBoardOrderGuids = new Map<string, number>()
+
+function wasOffBoardOrderRecentlyHydrated(orderGuid: string): boolean {
+  const clean = orderGuid.trim().toLowerCase()
+  if (!clean) return false
+  const ts = hydratedOffBoardOrderGuids.get(clean)
+  if (!ts) return false
+  if (Date.now() - ts > OFFBOARD_HYDRATED_CACHE_TTL_MS) {
+    hydratedOffBoardOrderGuids.delete(clean)
+    return false
+  }
+  return true
+}
+
+function markOffBoardOrderHydrated(orderGuid: string): void {
+  const clean = orderGuid.trim().toLowerCase()
+  if (!clean) return
+  if (hydratedOffBoardOrderGuids.size >= OFFBOARD_HYDRATED_CACHE_MAX) {
+    const oldestKey = hydratedOffBoardOrderGuids.keys().next().value
+    if (oldestKey !== undefined) hydratedOffBoardOrderGuids.delete(oldestKey)
+  }
+  hydratedOffBoardOrderGuids.set(clean, Date.now())
+}
+
+async function fetchToastOrderForOffBoardChampurrado(
+  restaurantId: string,
+  orderGuid: string
+): Promise<any | null> {
+  if (!restaurantId || !orderGuid || !UUID_V4_REGEX.test(orderGuid)) return null
+  if (wasOffBoardOrderRecentlyHydrated(orderGuid)) return null
+  try {
+    let token = await getAuthToken()
+    if (!token) return null
+    let res = await fetch(`${getToastApiHost()}/orders/v2/orders/${encodeURIComponent(orderGuid)}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Toast-Restaurant-External-ID': restaurantId,
+      },
+      signal: AbortSignal.timeout(3500),
+    })
+    if (res.status === 401) {
+      invalidateAuthToken(token)
+      const freshToken = await getAuthToken(true).catch(() => null)
+      if (freshToken) {
+        token = freshToken
+        res = await fetch(`${getToastApiHost()}/orders/v2/orders/${encodeURIComponent(orderGuid)}`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Toast-Restaurant-External-ID': restaurantId,
+          },
+          signal: AbortSignal.timeout(3500),
+        })
+      }
+    }
+    if (!res.ok) return null
+    const hydrated = await res.json().catch(() => null)
+    if (hydrated && typeof hydrated === 'object') {
+      markOffBoardOrderHydrated(orderGuid)
+      return hydrated
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+async function tryDeductChampurradoWebhookSale(params: {
+  candidateOrder: any
+  restaurantId: string
+  storeCode: string
+  orderGuid: string
+  displayOrderNumber?: string | number | null
+  rawStatus: string
+  explicitTestStoreCode: string | null
+}): Promise<void> {
+  try {
+    const {
+      candidateOrder,
+      restaurantId,
+      storeCode,
+      orderGuid,
+      displayOrderNumber,
+      rawStatus,
+      explicitTestStoreCode,
+    } = params
+    if (explicitTestStoreCode || !candidateOrder || !orderGuid) return
+    if (rawStatus === 'VOIDED' || candidateOrder.voided || candidateOrder.deleted) return
+
+    const summary = summarizeOrderChampurradoConsumption(candidateOrder)
+    if (!summary.hasChampurrado || summary.totalBags <= 0) return
+
+    const storeRow = await resolveCachedStore(restaurantId || storeCode, supabaseAdmin)
+    if (!storeRow || !Number.isInteger(storeRow.id) || storeRow.id <= 0) return
+
+    const rawOrderDate =
+      candidateOrder.createdDate ||
+      candidateOrder.checks?.[0]?.createdDate ||
+      candidateOrder.paidDate ||
+      candidateOrder.openedDate ||
+      new Date().toISOString()
+    const businessDate = getCaliforniaBusinessDate(rawOrderDate)
+    const cleanLabel =
+      displayOrderNumber !== undefined && displayOrderNumber !== null && String(displayOrderNumber).trim() !== ''
+        ? `#${String(displayOrderNumber).trim().replace(/^#/, '')}`
+        : null
+
+    const { error } = await supabaseAdmin.rpc('apply_champurrado_live_event', {
+      p_store_id: storeRow.id,
+      p_business_date: businessDate,
+      p_event_type: 'POS_SALE_DEDUCT',
+      p_bags: summary.totalBags,
+      p_order_guid: orderGuid,
+      p_bulk_boxes: summary.bulkBoxes96OzEq,
+      p_order_label: cleanLabel,
+      p_actor: 'TOAST_WEBHOOK',
+    })
+    if (error) {
+      console.warn('[order-ready-webhook] apply_champurrado_live_event warning:', error.message)
+    }
+  } catch (err) {
+    console.warn('[order-ready-webhook] tryDeductChampurradoWebhookSale non-fatal error:', err)
+  }
+}
 
 function getToastApiHost(): string {
   return process.env.TOAST_API_HOST || 'https://ws-api.toasttab.com'
@@ -257,6 +385,52 @@ export async function POST(request: Request) {
 
     const diningOption = classifyDiningName(diningName, orderObj)
 
+    // Deducción idempotente en vivo de Champurrado para TODOS los canales (FOR_HERE, TOGO, DRIVE_THRU y DELIVERY).
+    // Si es un webhook parcial sin selections de DRIVE_THRU / DELIVERY / UNKNOWN pero la orden está abierta/pagada,
+    // se hidrata una sola vez (timeout 3.5s, LRU 30m) antes del retorno temprano para no perder vasos ni Cajas 96/192 oz.
+    if (hasRawSelections) {
+      await tryDeductChampurradoWebhookSale({
+        candidateOrder: orderObj,
+        restaurantId,
+        storeCode: storeInfo.code,
+        orderGuid,
+        displayOrderNumber: orderNumber,
+        rawStatus,
+        explicitTestStoreCode,
+      })
+    } else if (
+      !explicitTestStoreCode &&
+      (diningOption === 'DRIVE_THRU' || diningOption === 'DELIVERY' || diningOption === 'UNKNOWN') &&
+      rawStatus !== 'VOIDED' &&
+      !orderObj.voided &&
+      !orderObj.deleted &&
+      Boolean(
+        orderNumber ||
+          orderObj.paidDate ||
+          orderObj.openedDate ||
+          orderObj.createdDate ||
+          rawStatus === 'IN_PROGRESS' ||
+          rawStatus === 'SENT' ||
+          rawStatus === 'OPEN' ||
+          rawStatus === 'APPROVED' ||
+          rawStatus === 'READY' ||
+          rawStatus === 'READY_FOR_PICKUP'
+      )
+    ) {
+      const hydratedOffBoard = await fetchToastOrderForOffBoardChampurrado(restaurantId, orderGuid)
+      if (hydratedOffBoard) {
+        await tryDeductChampurradoWebhookSale({
+          candidateOrder: hydratedOffBoard,
+          restaurantId,
+          storeCode: storeInfo.code,
+          orderGuid,
+          displayOrderNumber: orderNumber || hydratedOffBoard.displayNumber,
+          rawStatus,
+          explicitTestStoreCode,
+        })
+      }
+    }
+
     // REGLA CRÍTICA: El Order Ready Board es EXCLUSIVO para COMEDOR (FOR_HERE) y PARA LLEVAR (TOGO).
     // Las órdenes de Drive-Thru y Delivery de plataformas se descartan por completo de este tablero.
     if (diningOption === 'DRIVE_THRU' || diningOption === 'DELIVERY') {
@@ -463,6 +637,18 @@ export async function POST(request: Request) {
       } catch (err) {
         console.warn('Toast order fetch fallback error:', err)
       }
+    }
+
+    if (!hasRawSelections && fetchedToastOrder) {
+      await tryDeductChampurradoWebhookSale({
+        candidateOrder: fetchedToastOrder,
+        restaurantId,
+        storeCode: storeInfo.code,
+        orderGuid,
+        displayOrderNumber: finalOrderNumber,
+        rawStatus,
+        explicitTestStoreCode,
+      })
     }
 
     if (finalDiningOption === 'DRIVE_THRU' || finalDiningOption === 'DELIVERY' || finalDiningOption === 'UNKNOWN') {
