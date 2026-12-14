@@ -476,7 +476,7 @@ async function fetchActiveRulesFromDb(storeKeyNum: number): Promise<ActivePhoneL
     .or(`store_id.is.null,store_id.eq.${storeKeyNum}`)
     .order('evidence_count', { ascending: false })
     .order('updated_at', { ascending: false })
-    .limit(40)
+    .limit(55)
 
   if (error || !Array.isArray(data)) {
     return activePhoneRulesCache.get(key)?.rules || []
