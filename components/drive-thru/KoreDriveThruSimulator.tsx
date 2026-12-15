@@ -513,6 +513,19 @@ export function isKoreSelfEchoOrStaleHallucination(params: {
             return true
         }
     }
+    // Alucinación tardía ASR con voz de cajera (ej. "¿Qué más le gustaría agregar a esta nueva orden?" en f5b69065 sin palabras de comida)
+    const KORE_CASHIER_PROMPT_HALLUCINATION_RE =
+        /^[¿¡\s]*(?:(?:y|entonces)\s+)?(?:qu[eé]\s+m[aá]s\s+le\s+(?:gustar[ií]a\s+agregar|servimos|podemos\s+servir|ofrecemos)|desea\s+(?:ordenar|agregar)\s+algo\s+m[aá]s|algo\s+m[aá]s\s+(?:que\s+(?:se\s+le\s+ofrezca|le\s+podamos\s+servir)|en\s+lo\s+que\s+le\s+pueda\s+ayudar)|ser[ií]a\s+todo\s+por\s+hoy|est[aá]\s+todo\s+correcto|what\s+else\s+can\s+i\s+get\s+(?:started\s+)?for\s+you|would\s+you\s+like\s+to\s+add\s+anything\s+else|anything\s+else\s+for\s+you\s+today|does\s+everything\s+look\s+right)\b/i
+    if (
+        clean.length >= 16 &&
+        /[?¿]/.test(clean) &&
+        KORE_CASHIER_PROMPT_HALLUCINATION_RE.test(clean) &&
+        !/\b(?:tacos?|burritos?|tortas?|sopes?|mulitas?|quesadillas?|nachos?|platos?|horchata|jamaica|pi[ñn]a|lim[oó]n|tamarindo|soda|coca|coke|sprite|fanta|agua|water|flan|cheesecake|guacamole|asada|pastor|pollo|carnitas|chorizo|cabeza|lengua|buche|milanesa|jam[oó]n|cebolla|frijol|salsa|precio|cuesta|cu[aá]nto|horas?|cierran|abren|ebt)\b/i.test(
+            clean
+        )
+    ) {
+        return true
+    }
     return false
 }
 
@@ -1303,7 +1316,32 @@ export function evaluateKoreWindowSendoffShield(params: {
     return { action: 'none' }
 }
 
-/** Impide que un fast-clip parcial (ej. ack_1_super_burrito_asada) calle la pregunta/acción viva de Kore cuando faltan platillos compuestos del turno o de la sesión. */
+/** Detecta si el cliente incluyó una pregunta informativa real en su turno de cierre (ej. "Sí. ¿Qué horas cierran hoy?") que requiere respuesta viva de Kore antes de despedir. */
+export function hasCustomerClosingQuestionRequiringLiveAnswer(customerTurnText: string): boolean {
+    const clean = String(customerTurnText ?? '').trim()
+    if (!clean) return false
+    const norm = clean
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+    const hasInfoQuestionTopic =
+        /\b(?:(?:a\s+)?que\s+horas?\s+(?:cierran|abren|cerramos|abrimos)|horario|what\s+time\s+do\s+you\s+(?:close|open)|when\s+do\s+you\s+(?:close|open)|store\s+hours|cuanto\s+(?:es|seria|cuesta|sale|debo)|how\s+much\s+(?:is\s+it|do\s+i\s+owe|will\s+that\s+be)|aceptan\s+(?:ebt|tarjeta|efectivo|apple\s+pay|google\s+pay)|do\s+you\s+(?:take|accept)\s+(?:ebt|apple\s+pay|google\s+pay|cash|card)|donde\s+(?:estan|quedan|pago)|which\s+window|cual\s+ventan(?:a|illa)|cuanto\s+(?:tarda|se\s+tarda|tiempo)|how\s+long)\b/i.test(
+            norm
+        )
+    if (hasInfoQuestionTopic) return true
+    if (/[?¿]/.test(clean)) {
+        const isPureConfirmQuestion =
+            /^(?:s[ií]|yes|ok|okay|gracias|thanks|eso\s+es\s+todo|es\s+todo|ya\s+es\s+todo|est[aá]\s+bien|todo\s+bien|correcto)[\s.,!?¿]*$/i.test(
+                clean
+            )
+        if (!isPureConfirmQuestion && /\b(?:que|cual|cuando|donde|cuanto|como|quien|tienen|hacen|aceptan|cierran|abren|what|when|where|how|which|do\s+you|are\s+you|can\s+i)\b/i.test(norm)) {
+            return true
+        }
+    }
+    return false
+}
+
+/** Impide que un fast-clip parcial (ej. ack_1_super_burrito_asada) calle la pregunta/acción viva de Kore cuando faltan platillos compuestos del turno o de la sesión, o que un sendoff pregrabado corte una pregunta final del cliente (b6ba376c). */
 export function shouldSuppressFastClipForCompoundTurn(params: {
     isTerminalSendoff: boolean
     customerTurnText: string
@@ -1311,7 +1349,10 @@ export function shouldSuppressFastClipForCompoundTurn(params: {
     unfulfilledSessionCategories?: readonly string[] | null
     clipCategory?: KoreFastClipCategory | null
 }): boolean {
-    if (params.isTerminalSendoff || params.addedItemsCount <= 0) return false
+    if (params.isTerminalSendoff) {
+        return hasCustomerClosingQuestionRequiringLiveAnswer(params.customerTurnText)
+    }
+    if (params.addedItemsCount <= 0) return false
     if (
         Array.isArray(params.unfulfilledSessionCategories) &&
         params.unfulfilledSessionCategories.length > 0 &&
@@ -6502,6 +6543,25 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         const duplicateEbtClip =
             rawSingleCandidate?.match.clipId === 'ebt_cancel_go_inside' &&
             playedFastClipIdsRef.current.has('ebt_cancel_go_inside')
+        // Evitar apilar/cortar dos clips item_ack en el mismo turno del cliente cuando Gemini emite múltiples toolCall seguidos (f8fb7e35 04:25:01)
+        const duplicateItemAckInSameTurn =
+            rawSingleCandidate !== undefined &&
+            !rawSingleCandidate.match.isTerminalSendoff &&
+            candidateClipCategory === 'item_ack' &&
+            fastClipSuppressedTurnRef.current &&
+            !customerSpokeSinceFastClipRef.current
+        if (duplicateItemAckInSameTurn) {
+            for (const fnEntry of validResponses) {
+                if (toolBehaviorRef.current.get(fnEntry.name) === 'NON_BLOCKING') {
+                    fnEntry.scheduling = 'SILENT'
+                }
+                fnEntry.response = {
+                    ...fnEntry.response,
+                    fast_clip_spoken: true,
+                    already_spoken_to_customer: lastSpokenKoreTextRef.current,
+                }
+            }
+        }
         const allowPreRecordedClips = shouldUseKorePreRecordedFastClips(activeSessionVoiceRef.current)
         const singleCandidate =
             !allowPreRecordedClips ||
@@ -6509,6 +6569,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             suppressForMultiToolOrHybridDriver ||
             suppressForCompoundTurn ||
             duplicateEbtClip ||
+            duplicateItemAckInSameTurn ||
             activeThirdLangRef.current !== null
                 ? undefined
                 : rawSingleCandidate

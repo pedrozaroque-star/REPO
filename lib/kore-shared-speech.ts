@@ -1040,8 +1040,10 @@ export function hasUnresolvedCompoundOrderItems(customerTurnText: string, addedI
 
   if (!norm) return false
 
-  // Proteger "torta ... con pan tostado" (= Pan Dorado en la torta, no el desayuno Pan Tostado aparte)
-  norm = norm.replace(/\b(tortas?(?:\s+(?:de|with|con)\s+[a-z]+)?)\s+con\s+pan\s+tostado\b/g, '$1')
+  // Proteger "torta ... con (el) pan tostado" (= Pan Dorado en la torta, JAMÁS el desayuno Pan Tostado aparte)
+  if (/\btortas?\b/i.test(norm)) {
+    norm = norm.replace(/\b(?:con\s+(?:el\s+)?)?(?:pan\s+(?:bien\s+)?tostado|toasted\s+bread)\b/gi, '')
+  }
 
   // Colapsar platillos compuestos de 1 solo SKU antes de limpiar reemplazos o contar cláusulas
   norm = norm
@@ -1739,8 +1741,10 @@ export function extractMentionedOrderCategories(rawText: string): string[] {
   }
 
   // Proteger Taco Plate y categorías nuevas antes de limpiar/buscar "tacos", "plato" o "pan tostado" en torta
+  if (/\btortas?\b/i.test(norm)) {
+    norm = norm.replace(/\b(?:con\s+(?:el\s+)?)?(?:pan\s+(?:bien\s+)?tostado|toasted\s+bread)\b/gi, '')
+  }
   norm = norm
-    .replace(/\b(tortas?(?:\s+(?:de|with|con)\s+[a-z]+)?)\s+con\s+pan\s+tostado\b/gi, '$1')
     .replace(
       /\b(?:taco\s+plates?|platos?\s+de\s+(?:tres|3)\s+tacos?|combos?\s+de\s+(?:tres|3)\s+tacos?)\b/gi,
       ' __cat_taco_plate__ '
@@ -1846,7 +1850,7 @@ function classifyOrderLineToSessionCategories(line: { name: string; category: st
 }
 
 const REMOVAL_VERB_ARTICLES_PREFIX =
-  '(?:quita(?:r|me|le)?|elimina(?:r)?|cancela(?:r)?|ya\\s+no\\s+quiero|no\\s+quiero|remove|cancel|forget(?:\\s+about)?|never\\s*mind(?:\\s+about)?|skip|drop|delete|take\\s+off|(?:don\\s*[\'’`]?\\s*t|do\\s+not)\\s+want)\\s+(?:el\\s+|la\\s+|los\\s+|las\\s+|mi\\s+|mis\\s+|un\\s+|una\\s+|the\\s+|my\\s+|our\\s+|any\\s+|those\\s+|these\\s+|a\\s+|an\\s+)?(?:(?:asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|regular|super)\\s+)?'
+  '(?:quita(?:r|me|le)?|elimina(?:r)?|cancela(?:r)?|(?:yo\\s+)?no\\s+ped[ií]|ya\\s+no\\s+quiero|no\\s+quiero|remove|cancel|forget(?:\\s+about)?|never\\s*mind(?:\\s+about)?|skip|drop|delete|take\\s+off|(?:don\\s*[\'’`]?\\s*t|do\\s+not)\\s+want)\\s+(?:el\\s+|la\\s+|los\\s+|las\\s+|mi\\s+|mis\\s+|un\\s+|una\\s+|the\\s+|my\\s+|our\\s+|any\\s+|those\\s+|these\\s+|a\\s+|an\\s+)?(?:(?:asada|steak|pastor|chicken|pollo|carnitas|chorizo|cabeza|lengua|buche|regular|super)\\s+)?'
 
 const EXPLICIT_CATEGORY_REMOVAL_PATTERNS: ReadonlyArray<readonly [RegExp, KoreSessionOrderCategory]> = [
   [new RegExp(`\\b${REMOVAL_VERB_ARTICLES_PREFIX}taco\\s+plates?\\b`, 'i'), 'taco_plate'],
@@ -1893,8 +1897,12 @@ export function findUnfulfilledSessionOrderCategories(
       prevTurnAddedCats = []
       continue
     }
+    const removedThisTurn = new Set<KoreSessionOrderCategory>()
     for (const [remRe, remCat] of EXPLICIT_CATEGORY_REMOVAL_PATTERNS) {
-      if (remRe.test(norm)) wantedSet.delete(remCat)
+      if (remRe.test(norm)) {
+        wantedSet.delete(remCat)
+        removedThisTurn.add(remCat)
+      }
     }
     // Si el cliente se corrige ("Mejor no, un burrito" / "No, solo el burrito" / "Never mind, just a burrito"), retirar lo que acaba de mencionar en el turno anterior
     const isPivotCorrection = /^(?:no[,.]?\s+)?(?:mejor\s+no|mejor\s+(?:dame|quiero|un[ao]?)|no,?\s+solo\b|never\s*mind\b|actually\s+no\b|no\s+va\b)/.test(norm)
@@ -1906,6 +1914,7 @@ export function findUnfulfilledSessionOrderCategories(
     const cats = extractMentionedOrderCategories(raw) as KoreSessionOrderCategory[]
     const addedThisTurn: KoreSessionOrderCategory[] = []
     for (const c of cats) {
+      if (removedThisTurn.has(c)) continue
       if (!wantedSet.has(c)) {
         wantedSet.add(c)
         addedThisTurn.push(c)

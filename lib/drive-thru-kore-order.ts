@@ -271,7 +271,6 @@ export const KORE_PREP_OPTIONS: ReadonlyArray<KoreModifierOption> = Object.freez
   { guid: '5503d68c-f0b3-4225-b584-011d443522b6', name: 'Tortilla No Grasa', price: 0 },
   { guid: 'f5d38ce0-fb9a-4971-ad95-f8fafeeefa70', name: 'Carne No Grasa', price: 0 },
   { guid: '1b330617-b1c9-468d-a3dc-6aeb5d751366', name: '1 Tortilla', price: 0 },
-  { guid: '0c9f9954-5216-4169-a137-5867e1480d1a', name: 'Tortilla A Mano', price: 0 },
   { guid: '2d0e58ae-1c60-4f96-8f3a-6024f480b743', name: 'Carne Picada', price: 0 },
   { guid: '8c55685a-4d53-4ab3-b1b4-0b67fde3062d', name: 'En Aluminio', price: 0 },
   { guid: 'b672c3c4-1e93-4be9-9372-36d48ca8a36d', name: 'No Plato', price: 0 },
@@ -493,6 +492,8 @@ export interface KoreToolOptions {
   menu?: KoreMenuItem[]
   /** Si `true`, `orderSummary` adjunta `cheaper_regular_alternative` a nivel de ticket completo (`get_order` / `confirm_order`). */
   includeTicketCheaperAlternatives?: boolean
+  /** Si `true`, `orderSummary` adjunta `spoken_line_readbacks` y `spoken_items_summary` (usado en `get_order`, `confirm_order` y reaperturas; omitido en mutaciones rutinarias para evitar ~65% de bloat de contexto en sesiones largas). */
+  includeSpokenReadback?: boolean
   /** 3.er idioma activo detectado del cliente (ej. Coreano, Chino, Japonés, Portugués, Francés) sin alterar `lang: 'es' | 'en'`. */
   thirdLanguage?: KoreThirdLanguageMatch | null
   /** Categorías pedidas antes en la sesión para alertar si sigue faltando alguna tras `add_item` / `add_items`. */
@@ -2196,7 +2197,7 @@ function reconcileCondimentModifiers(item: KoreMenuItem, inputMods: KoreOrderMod
 function resolveModifiers(
   item: KoreMenuItem,
   rawList: string[],
-  modOpts?: { lineQuantity?: number; customerTurnText?: string }
+  modOpts?: { lineQuantity?: number; customerTurnText?: string; recentCustomerContextText?: string }
 ): ModifierResolution {
   const errors: string[] = []
   const warnings: string[] = []
@@ -2428,9 +2429,14 @@ function resolveModifiers(
       continue
     }
 
-    // Notas seguras de hielo ($0.00) en bebidas frías o cualquier bebida (preservando "aparte")
+    // Notas seguras de hielo ($0.00) en bebidas frías o cualquier bebida (preservando "aparte" y protegiendo "poco hielo" contra confusión con "Sin hielo" en f8fb7e35)
     if (/^(?:sin|no|without)\s+(?:hielo|ice)$/.test(normRestPlain)) {
-      pushPrepNote('Sin hielo')
+      const iceCtxNorm = normalizeKoreText(String(modOpts?.recentCustomerContextText || modOpts?.customerTurnText || ''))
+      const askedLightIceNotNoIce =
+        iceCtxNorm.length > 0 &&
+        /\b(?:poco|poquito|light|easy|less)\s+(?:hielo|ice)\b/.test(iceCtxNorm) &&
+        !/\b(?:sin|no|without)\s+(?:hielo|ice)\b/.test(iceCtxNorm)
+      pushPrepNote(askedLightIceNotNoIce ? 'Poco hielo' : 'Sin hielo')
       continue
     }
     if (/^(?:poco|poquito|light|easy|less)\s+(?:hielo|ice)$/.test(normRestPlain)) {
@@ -2817,8 +2823,9 @@ function resolveModifiers(
       !hasTortillasGroup
     ) {
       rest = '1 Tortilla'
-    } else if (/\b(?:tortillas?\s+(?:hechas?\s+)?a\s+mano|handmade\s+tortillas?)\b/.test(normRestPlain)) {
-      rest = 'Tortilla A Mano'
+    } else if (/\b(?:tortillas?\s+(?:hechas?\s+)?a\s+mano|handmade\s+tortillas?|hand[\s-]*made\s+tortillas?)\b/.test(normRestPlain)) {
+      errors.push('No manejamos tortillas hechas a mano en Tacos Gavilan (solo tortilla regular de maíz o harina).')
+      continue
     } else if (/\b(?:(?:carne|meat)\s+(?:bien\s+)?picad[ao]|(?:bien\s+)?picad[ao]\s+(?:la\s+)?(?:carne|meat)|finely\s+chopped)\b/.test(normRestPlain)) {
       rest = 'Carne Picada'
     } else if (/\b(?:(?:envuelt[oa]s?\s+)?en\s+(?:papel\s+)?aluminio|(?:wrapped\s+in\s+)?foil)\b/.test(normRestPlain)) {
@@ -2835,6 +2842,18 @@ function resolveModifiers(
       (!hasTortillasGroup && /^(?:de\s+las\s+dos|las\s+dos|ambas|both)$/i.test(normRestPlain))
     ) {
       rest = BOTH_SALSAS_TOKEN
+    }
+    // Guardia anti-adivinanza de color de salsa (f8fb7e35): si el cliente solo dijo "con salsa"/"con chile"/"con todo" sin especificar color, NO adivinar Salsa Roja/Verde
+    const salsaTurnNorm = modOpts?.customerTurnText ? normalizeKoreText(modOpts.customerTurnText) : ''
+    if (
+      salsaTurnNorm &&
+      /^(?:salsa\s+(?:roja|verde)|red\s+salsa|green\s+salsa)$/i.test(normRestPlain) &&
+      /\b(?:salsa|salsita|chile|chilito|picante|con\s+todo|with\s+everything)\b/.test(salsaTurnNorm) &&
+      !/\b(?:roj[oa]s?|red|colorad[oa]s?|verdes?|green|ambas|las\s+dos|both|misma|same|de\s+las\s+dos)\b/.test(
+        salsaTurnNorm
+      )
+    ) {
+      rest = NEEDS_SALSA_CHOICE_TOKEN
     }
     const quickCourtesyTokens = koreCanonicalTokens(rest)
     const isPureCourtesyOverride =
@@ -3837,10 +3856,6 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
       pushUnique(withParts, lang === 'en' ? 'single tortilla' : 'una tortilla')
       continue
     }
-    if (mNorm === 'tortilla a mano') {
-      pushUnique(withParts, lang === 'en' ? 'handmade tortilla' : 'tortilla a mano')
-      continue
-    }
     if (mNorm === 'carne picada') {
       pushUnique(withParts, lang === 'en' ? 'finely chopped meat' : 'carne picada')
       continue
@@ -4195,7 +4210,8 @@ function orderSummary(state: KoreOrderState, opts?: KoreToolOptions): Record<str
     item_count: totals.itemCount,
     subtotal: formatKoreUsd(totals.subtotalCents)
   }
-  if (sessionKind === 'customer_order' && state.lines.length > 0 && state.status !== 'cancelled') {
+  const wantSpokenReadback = Boolean(opts?.includeSpokenReadback || opts?.includeTicketCheaperAlternatives)
+  if (wantSpokenReadback && sessionKind === 'customer_order' && state.lines.length > 0 && state.status !== 'cancelled') {
     const readback = formatKoreSpokenOrderReadback(state, { lang: opts?.lang, taxRatePct: opts?.taxRatePct })
     summary.spoken_line_readbacks = readback.lineReadbacks
     summary.spoken_items_summary = readback.itemsReadback
@@ -5348,7 +5364,6 @@ function extractPromotableCondimentsFromNotes(rawNotes: string | undefined): {
     [/\b(?:tortillas?\s+(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)|(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)\s+(?:en\s+)?(?:la\s+|las\s+)?tortillas?)\b/gi, 'Tortilla No Grasa'],
     [/\b(?:(?:carne|meat)\s+(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)|(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)\s+(?:en\s+)?(?:la\s+)?(?:carne|meat))\b/gi, 'Carne No Grasa'],
     [/\b(?:(?:con\s+|with\s+|solo\s+|only\s+)?(?:1|un[ao]?(?:\s+sola)?|one|single)\s+tortilla|(?:sin|no|without)\s+(?:doble|double)\s+tortilla)\b/gi, '1 Tortilla'],
-    [/\b(?:tortillas?\s+(?:hechas?\s+)?a\s+mano|handmade\s+tortillas?)\b/gi, 'Tortilla A Mano'],
     [/\b(?:(?:envuelt[oa]s?\s+)?en\s+(?:papel\s+)?aluminio|(?:wrapped\s+in\s+)?foil)\b/gi, 'En Aluminio'],
     [/\b(?:protein\s+style|envuelt[oa]s?\s+en\s+lechuga|lettuce\s+wrap)\b/gi, 'Protein Style'],
     [/\bcarne\s+(?:bien\s+)?dorad[oa]s?\b/gi, 'Carne Dorada'],
@@ -5994,6 +6009,108 @@ function isExtraGuac(emNorm: string): boolean {
   return /\b(?:extra|doble|double)\b/.test(emNorm)
 }
 
+const UNAVAILABLE_MEAT_PATTERN =
+  /\b(tripas?|tripes?|suadero|asaderos?|cachetes?|trompas?|birria|barbacoa|chicharron(?:es)?|sesos?|mollejas?|cueritos?|costillas?|alambre|tinga|cochinita|pescado|fish|camaron(?:es)?|shrimp|mariscos?|picadillo|ground\s+beef|carne\s+molida|arrachera|cecina|machaca|panza|menudo|pozole|cabrito|borrego|chivo|pavo|turkey|moronga|longaniza|(?:tacos?\s+de|carne\s+de)\s+ojo|(?:de|con)\s+(?:nana|surtida|maciza))\b/gi
+
+export function findUnavailableMeatsInText(text: string): string[] {
+  const norm = normalizeKoreText(String(text ?? ''))
+  if (!norm) return []
+  const found: string[] = []
+  UNAVAILABLE_MEAT_PATTERN.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = UNAVAILABLE_MEAT_PATTERN.exec(norm)) !== null) {
+    let rawTok = String(m[1] || m[0] || '')
+      .replace(/^(?:tacos?\s+de|carne\s+de|de|con)\s+/i, '')
+      .trim()
+    if (/^asaderos?$/i.test(rawTok)) rawTok = 'suadero'
+    if (rawTok && !found.includes(rawTok)) found.push(rawTok)
+  }
+  return found
+}
+
+const VALID_MENU_MEAT_TURN_CHECKS: ReadonlyArray<{ skuRe: RegExp; turnRe: RegExp }> = [
+  { skuRe: /\basada\b/i, turnRe: /\b(?:asada|asado|sasada|steak|carne\s+asada|res|beef)\b/i },
+  { skuRe: /\bpastor\b/i, turnRe: /\b(?:pastor|adobada|al\s+pastor)\b/i },
+  { skuRe: /\bpollo\b/i, turnRe: /\b(?:pollo|chicken)\b/i },
+  { skuRe: /\bcarnitas\b/i, turnRe: /\b(?:carnitas|pork|puerco|cerdo)\b/i },
+  { skuRe: /\bchorizo\b/i, turnRe: /\b(?:chorizo|mexican\s+sausage)\b/i },
+  { skuRe: /\bcabeza\b/i, turnRe: /\b(?:cabeza|beef\s+head)\b/i },
+  { skuRe: /\blengua\b/i, turnRe: /\b(?:lengua|tongue)\b/i },
+  { skuRe: /\bbuche\b/i, turnRe: /\b(?:buche|stomach)\b/i },
+  { skuRe: /\bmilanesa\b/i, turnRe: /\b(?:milanesa|breaded)\b/i },
+  { skuRe: /\bjamon\b/i, turnRe: /\b(?:jamon|ham)\b/i },
+  { skuRe: /\bsalchicha\b/i, turnRe: /\b(?:salchicha|wiener|hot\s*dog|sausage)\b/i }
+]
+
+function buildUnavailableMeatFailure(
+  state: KoreOrderState,
+  unavailableList: string[],
+  opts?: KoreToolOptions,
+  blockedSubstituteName?: string
+): KoreToolOutcome {
+  const thirdLang = opts?.thirdLanguage || null
+  const isEn = opts?.lang === 'en'
+  const hasOnlyTripa = unavailableList.every((u) => /^tripas?$|^tripes?$/i.test(u))
+  const listStr = unavailableList.join(', ')
+  if (blockedSubstituteName) {
+    return fail(
+      state,
+      'unavailable_meat_no_silent_swap',
+      thirdLang
+        ? `STRICTLY FORBIDDEN to substitute ${listStr} with "${blockedSubstituteName}" without customer approval! Politely tell the customer 100% in ${thirdLang.nameEn} that we do NOT carry ${listStr}, list our 8 meats (asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, buche), and ask which meat they prefer.`
+        : isEn
+          ? `STRICTLY FORBIDDEN to substitute ${listStr} with "${blockedSubstituteName}"! Politely say: "Sorry, we don't carry ${listStr} at Tacos Gavilan. We have asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, and buche — which one would you like instead?"`
+          : `PROHIBIDO sustituir ${listStr} por "${blockedSubstituteName}" a tu libre albedrío! Dile amablemente al cliente: "Disculpe, en Tacos Gavilan no manejamos ${listStr}. Tenemos asada, pastor, pollo, carnitas, chorizo, cabeza, lengua y buche. ¿De cuál carne le gustaría en su lugar?"`,
+      opts
+    )
+  }
+  if (hasOnlyTripa) {
+    return fail(
+      state,
+      'item_not_found',
+      thirdLang
+        ? `Reply warmly like a real cashier 100% in ${thirdLang.nameEn}: "Sorry, we no longer carry tripa. Would you like a different meat instead?" (We have asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, and buche.)`
+        : isEn
+          ? 'Sorry, we no longer carry tripa. Would you like a different meat instead? We have asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, and buche.'
+          : 'Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne? Tenemos asada, pastor, pollo, carnitas, chorizo, cabeza, lengua y buche.',
+      opts
+    )
+  }
+  return fail(
+    state,
+    'item_not_found',
+    thirdLang
+      ? `Reply warmly like a real cashier 100% in ${thirdLang.nameEn}: we do NOT carry ${listStr}. Offer our 8 meats (asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, buche) and ask which they prefer.`
+      : isEn
+        ? `Sorry, we don't carry ${listStr} at Tacos Gavilan. We have asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, and buche. Which meat would you like instead?`
+        : `Disculpe, en Tacos Gavilan no manejamos ${listStr}. Tenemos asada, pastor, pollo, carnitas, chorizo, cabeza, lengua y buche. ¿De cuál carne le gustaría en su lugar?`,
+    opts
+  )
+}
+
+function checkSilentUnavailableMeatSwap(
+  itemName: string,
+  opts?: KoreToolOptions
+): string[] | null {
+  const latestTurn = opts?.sessionCustomerTurns?.length
+    ? String(opts.sessionCustomerTurns[opts.sessionCustomerTurns.length - 1] || '')
+    : ''
+  if (!latestTurn) return null
+  const unavailableInTurn = findUnavailableMeatsInText(latestTurn)
+  if (unavailableInTurn.length === 0) return null
+  const normTurn = normalizeKoreText(latestTurn)
+  const normItem = normalizeKoreText(itemName)
+  for (const check of VALID_MENU_MEAT_TURN_CHECKS) {
+    if (check.skuRe.test(normItem)) {
+      if (!check.turnRe.test(normTurn)) {
+        return unavailableInTurn
+      }
+      return null
+    }
+  }
+  return null
+}
+
 function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<string, any>, opts?: KoreToolOptions): KoreToolOutcome {
   const rawNameInput = String(args.item_name ?? args.itemName ?? args.name ?? '').trim()
   if (!rawNameInput) return fail(state, 'missing_item_name', 'item_name is required.', opts)
@@ -6006,20 +6123,9 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
     ...liveRemovalExclusions
   ])
   const rawModifiersList = parsedModifiersSplit.cleaned
-  const containsTripa = (s: string) => /\b(?:tripas?|tripes?)\b/i.test(s)
-  if (containsTripa(rawName) || rawModifiersList.some(containsTripa)) {
-    const thirdLang = opts?.thirdLanguage || null
-    const isEn = opts?.lang === 'en'
-    return fail(
-      state,
-      'item_not_found',
-      thirdLang
-        ? `Reply warmly like a real cashier 100% in ${thirdLang.nameEn}: "Sorry, we no longer carry tripa. Would you like a different meat instead?" (We have asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, and buche.)`
-        : isEn
-          ? 'Sorry, we no longer carry tripa. Would you like a different meat instead? We have asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, and buche.'
-          : 'Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne? Tenemos asada, pastor, pollo, carnitas, chorizo, cabeza, lengua y buche.',
-      opts
-    )
+  const unavailableMeatsInArgs = findUnavailableMeatsInText(`${rawName} ${rawModifiersList.join(' ')}`)
+  if (unavailableMeatsInArgs.length > 0) {
+    return buildUnavailableMeatFailure(state, unavailableMeatsInArgs, opts)
   }
   // Postres no vendidos (churros, tres leches, arroz con leche, rice pudding, nieve, pastel de cumpleaños) -> ofrecer solo Flan y Cheesecake (M2-#9)
   const normRawForDessert = normalizeKoreText(rawName)
@@ -7123,12 +7229,29 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   const companionPaidSidesToAdd = extractedAddSides.companionPaidSidesToAdd
   const companionPaidSideNotes = extractedAddSides.companionPaidSideNotes
 
+  // Guardia anti-sustitución silenciosa (2026-12-14): jamás cambiar suadero/cachete/trompa/birria/tripa por cabeza/buche/lengua/asada sin permiso del cliente
+  const silentSwapBlocked = checkSilentUnavailableMeatSwap(item.name, opts)
+  if (silentSwapBlocked && silentSwapBlocked.length > 0) {
+    return buildUnavailableMeatFailure(state, silentSwapBlocked, opts, item.name)
+  }
+
   const latestTurnTextForMods = opts?.sessionCustomerTurns?.length
     ? String(opts.sessionCustomerTurns[opts.sessionCustomerTurns.length - 1] || '')
     : ''
+  const prevTurnTextForMods =
+    opts?.sessionCustomerTurns && opts.sessionCustomerTurns.length >= 2
+      ? String(opts.sessionCustomerTurns[opts.sessionCustomerTurns.length - 2] || '')
+      : ''
+  const recentContextTextForMods =
+    prevTurnTextForMods &&
+    latestTurnTextForMods.trim().split(/\s+/).length <= 4 &&
+    !/\b(?:hielo|ice)\b/i.test(latestTurnTextForMods)
+      ? `${prevTurnTextForMods} ${latestTurnTextForMods}`.trim()
+      : latestTurnTextForMods
   let modRes = resolveModifiers(item, effectiveRawModifiers, {
     lineQuantity: quantity,
-    customerTurnText: latestTurnTextForMods
+    customerTurnText: latestTurnTextForMods,
+    recentCustomerContextText: recentContextTextForMods
   })
   if (modRes.errors.length > 0) {
     const askedHalfOnNonBurrito =
@@ -7317,7 +7440,7 @@ function toolAddItem(state: KoreOrderState, menu: KoreMenuItem[], args: Record<s
   const exactNoteHint = clampedFreeAdd.exactFreeSidesNote
     ? ` (exact requested quantities recorded in notes: ${clampedFreeAdd.exactFreeSidesNote} — confirm the customer's exact requested numbers warmly, NEVER mention any 7-item system limit!)`
     : ''
-  return ok(next, 'added', `Added ${formatKoreTicketLine(line)}${exactNoteHint}${salsaMsgTail}`, opts, {
+  return ok(next, 'added', `Added ${formatKoreTicketLine(line)}${exactNoteHint}${salsaMsgTail}`, reopen ? { ...opts, includeSpokenReadback: true } : opts, {
     line_id: line.lineId,
     ...(promotedAdd.promoted || prePromotedToSuper ? { promoted_to_super: true } : {}),
     ...(clampedFreeAdd.exactFreeSidesNote ? { exact_free_sides_note: clampedFreeAdd.exactFreeSidesNote } : {}),
@@ -7489,20 +7612,9 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
   const rawRequestedName = updParenSplit.cleanedName
   let activeItem: KoreMenuItem = baseItem
   let switchedSkuManually = false
-  const containsTripaUpd = (s: string) => /\b(?:tripas?|tripes?)\b/i.test(s)
-  if (rawRequestedName && containsTripaUpd(rawRequestedName)) {
-    const thirdLang = opts?.thirdLanguage || null
-    const isEn = opts?.lang === 'en'
-    return fail(
-      state,
-      'item_not_found',
-      thirdLang
-        ? `Reply warmly like a real cashier 100% in ${thirdLang.nameEn}: "Sorry, we no longer carry tripa. Would you like a different meat instead?"`
-        : isEn
-          ? 'Sorry, we no longer carry tripa. Would you like a different meat instead? We have asada, pastor, chicken, carnitas, chorizo, cabeza, lengua, and buche.'
-          : 'Disculpe, ya no manejamos tripa. ¿Le gustaría cambiarla por otra carne? Tenemos asada, pastor, pollo, carnitas, chorizo, cabeza, lengua y buche.',
-      opts
-    )
+  const updUnavailable = rawRequestedName ? findUnavailableMeatsInText(rawRequestedName) : []
+  if (updUnavailable.length > 0) {
+    return buildUnavailableMeatFailure(state, updUnavailable, opts)
   }
   if (
     rawRequestedName &&
@@ -7801,7 +7913,15 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
   let removedPendingSalsaFlag = false
   const errors: string[] = []
   if (modSplit !== null && effectiveModCleaned !== null) {
-    if (effectiveModCleaned.length === 0 && (modSplit.hadSuperToken || modSplit.hadRegularToken || swappedViaModList)) {
+    const isExplicitClearNoneMods =
+      effectiveModCleaned.length > 0 &&
+      effectiveModCleaned.every((m) => /^(?:none|ningun[oa]?|clear|nada|normal|regular|no\s+modifiers?)$/i.test(normalizeKoreText(m)))
+    if (isExplicitClearNoneMods) {
+      modifiers = modifiers.filter((m) => {
+        const g = activeItem.modifierGroups.find((grp) => grp.guid === m.groupGuid)
+        return Boolean(g?.required)
+      })
+    } else if (effectiveModCleaned.length === 0 && (modSplit.hadSuperToken || modSplit.hadRegularToken || swappedViaModList)) {
       // e.g. update_item({ line_id: 'L4', modifiers: ['Super'] }) or ['Regular'] or ['Taco Chorizo']: preserve existing valid modifiers
     } else {
       const latestUpdTurnText = opts?.sessionCustomerTurns?.length
@@ -8147,7 +8267,7 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
   const exactNoteHint = clampedFreeUpd.exactFreeSidesNote
     ? ` (exact requested quantities recorded in notes: ${clampedFreeUpd.exactFreeSidesNote} — confirm the customer's exact requested numbers warmly, NEVER mention any 7-item system limit!)`
     : ''
-  return ok(next, 'updated', `Updated ${formatKoreTicketLine(updated)}${exactNoteHint}${salsaUpdTail}`, opts, {
+  return ok(next, 'updated', `Updated ${formatKoreTicketLine(updated)}${exactNoteHint}${salsaUpdTail}`, reopen ? { ...opts, includeSpokenReadback: true } : opts, {
     ...(promotedUpd.promoted || switchedSkuManually ? { promoted_to_super: /^(?:meat\s+only\s+)?super\b/i.test(finalItem.name) } : {}),
     ...(clampedFreeUpd.exactFreeSidesNote ? { exact_free_sides_note: clampedFreeUpd.exactFreeSidesNote } : {}),
     ...(cheaperAlt ? { cheaper_regular_alternative: { line_id: updated.lineId, ...cheaperAlt } } : {}),
@@ -8196,7 +8316,7 @@ function toolRemoveItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
   if (qtyParse.qty < line.quantity) {
     const updated = recomputeLine({ ...line, quantity: line.quantity - qtyParse.qty })
     const next = bump(state, state.lines.map((l) => (l.lineId === line!.lineId ? updated : l)), { status: 'building' })
-    return ok(next, 'removed', `Removed ${qtyParse.qty} from ${line.lineId}; now ${formatKoreTicketLine(updated)}`, opts, extra)
+    return ok(next, 'removed', `Removed ${qtyParse.qty} from ${line.lineId}; now ${formatKoreTicketLine(updated)}`, reopen ? { ...opts, includeSpokenReadback: true } : opts, extra)
   }
   const remainingLines = state.lines.filter((l) => l.lineId !== line!.lineId)
   const revertToPureDriverPickup = remainingLines.length === 0 && (state.driverPickup?.orders?.length ?? 0) > 0
@@ -8204,7 +8324,7 @@ function toolRemoveItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
     status: 'building',
     ...(revertToPureDriverPickup ? { sessionKind: 'driver_pickup' } : {})
   })
-  return ok(next, 'removed', `Removed ${formatKoreTicketLine(line)}`, opts, extra)
+  return ok(next, 'removed', `Removed ${formatKoreTicketLine(line)}`, reopen ? { ...opts, includeSpokenReadback: true } : opts, extra)
 }
 
 function toolSearchMenu(state: KoreOrderState, menu: KoreMenuItem[], args: Record<string, any>, opts?: KoreToolOptions): KoreToolOutcome {
