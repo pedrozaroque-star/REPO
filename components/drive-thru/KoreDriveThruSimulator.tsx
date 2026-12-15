@@ -117,7 +117,7 @@ import Link from 'next/link'
 import {
     Mic, MicOff, PhoneCall, PhoneOff, Headphones, Loader2, AlertTriangle, Volume2, Car,
     History, RefreshCw, ShieldAlert, Bot, User, Wrench, X, Radio, Info, Gauge, Sliders, Truck, Zap,
-    ChevronDown, ChevronUp, Search, ExternalLink
+    ChevronDown, ChevronUp, Search, ExternalLink, Maximize2
 } from 'lucide-react'
 import { useLanguage } from '@/lib/i18n'
 import SurpriseLoader from '@/components/SurpriseLoader'
@@ -193,6 +193,18 @@ import {
 } from './kore-audio'
 import KoreLiveTicket, { formatUsdCents } from './KoreLiveTicket'
 import KoreLearningPanel from './KoreLearningPanel'
+import KoreCashierFullscreenBoard from './KoreCashierFullscreenBoard'
+import { createClient } from '@/lib/supabase-client'
+import {
+    buildKoreLiveBroadcastSnapshot,
+    buildKoreLiveLaneChannelName,
+    KORE_LIVE_BROADCAST_EVENT_CONTROL,
+    KORE_LIVE_BROADCAST_EVENT_REQUEST,
+    KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+    resolveKoreLaneNumberFromAudioChannel,
+    type KoreLiveBroadcastSnapshot,
+    type KoreLiveControlPayload,
+} from '@/lib/kore-live-broadcast'
 
 // ─────────────────────────────────────────────────────────
 // Constantes
@@ -3324,6 +3336,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const [detectedInputChannels, setDetectedInputChannels] = useState<number | null>(null)
     const [kioskMode, setKioskMode] = useState(false)
     const [kioskConfigOpen, setKioskConfigOpen] = useState(false)
+    const [cashierFullscreenOpen, setCashierFullscreenOpen] = useState(false)
 
     // ─── Refs de sesión (los handlers del socket SOLO leen refs) ───
     const tRef = useRef(t)
@@ -3504,6 +3517,9 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             try {
                 const urlParams = new URLSearchParams(window.location.search || '')
                 setKioskMode(urlParams.get('kiosk') === '1')
+                if (urlParams.get('cashier') === '1') {
+                    setCashierFullscreenOpen(true)
+                }
             } catch {
                 // ignore malformed URLSearchParams
             }
@@ -7703,10 +7719,188 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     )
 
     // ─────────────────────────────────────────────
+    // Emisor en vivo (Supabase Realtime Broadcast -> Pantalla Completa Cajera, 0 escrituras DB)
+    // ─────────────────────────────────────────────
+    const localLaneNum = resolveKoreLaneNumberFromAudioChannel(laneAudioChannel)
+    const isLocalHostActive = isBusy || order.lines.length > 0 || serialConnected || kioskMode
+    const broadcastStoreId = selectedStore?.id ?? storeId
+    const broadcastStoreName = selectedStore?.name ?? ''
+    const liveBroadcastChannelRef = useRef<ReturnType<ReturnType<typeof createClient>['channel']> | null>(null)
+    const liveBroadcastReadyRef = useRef(false)
+    const latestBroadcastSnapshotRef = useRef<KoreLiveBroadcastSnapshot | null>(null)
+    const broadcastThrottleTimerRef = useRef<number | null>(null)
+    const lastBroadcastOrderSigRef = useRef<string>('')
+    const startSessionRemoteRef = useRef(startSession)
+    startSessionRemoteRef.current = startSession
+    const finishSessionRemoteRef = useRef(finishSession)
+    finishSessionRemoteRef.current = finishSession
+
+    const currentBroadcastSnapshot = useMemo(
+        () =>
+            buildKoreLiveBroadcastSnapshot({
+                storeId: broadcastStoreId,
+                storeName: broadcastStoreName,
+                customerStoreName: customerDisplayName,
+                laneNum: localLaneNum,
+                phase,
+                order,
+                totals,
+                taxRatePct: sessionStore?.taxRatePct ?? null,
+                taxIsEstimate: sessionStore?.taxIsEstimate ?? true,
+                transcript,
+                interimText,
+                vehiclePresent: vehiclePresentAtJ1,
+                koreSpeaking,
+                elapsedSec,
+                resetKey,
+            }),
+        [
+            broadcastStoreId,
+            broadcastStoreName,
+            customerDisplayName,
+            localLaneNum,
+            phase,
+            order,
+            totals,
+            sessionStore?.taxRatePct,
+            sessionStore?.taxIsEstimate,
+            transcript,
+            interimText,
+            vehiclePresentAtJ1,
+            koreSpeaking,
+            elapsedSec,
+            resetKey,
+        ]
+    )
+    latestBroadcastSnapshotRef.current = currentBroadcastSnapshot
+
+    useEffect(() => {
+        if (!isLocalHostActive || !broadcastStoreId) {
+            liveBroadcastReadyRef.current = false
+            liveBroadcastChannelRef.current = null
+            return
+        }
+        let cancelled = false
+        const supabase = createClient()
+        const channelName = buildKoreLiveLaneChannelName(broadcastStoreId, localLaneNum)
+        const channel = supabase.channel(channelName, {
+            config: { broadcast: { self: false } },
+        })
+        liveBroadcastChannelRef.current = channel
+
+        channel
+            .on('broadcast', { event: KORE_LIVE_BROADCAST_EVENT_REQUEST }, () => {
+                if (cancelled || !liveBroadcastReadyRef.current || !latestBroadcastSnapshotRef.current) return
+                void channel.send({
+                    type: 'broadcast',
+                    event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+                    payload: latestBroadcastSnapshotRef.current,
+                })
+            })
+            .on('broadcast', { event: KORE_LIVE_BROADCAST_EVENT_CONTROL }, (msg: { payload?: unknown }) => {
+                if (cancelled) return
+                const ctrl = msg?.payload as KoreLiveControlPayload | undefined
+                if (!ctrl || ctrl.storeId !== broadcastStoreId || ctrl.laneNum !== localLaneNum) return
+                if (ctrl.action === 'start') {
+                    const p = phaseRef.current
+                    if (p === 'idle' || p === 'ended' || p === 'error') {
+                        void startSessionRemoteRef.current()
+                    }
+                } else if (ctrl.action === 'stop') {
+                    const p = phaseRef.current
+                    if (p === 'live' || p === 'connecting' || p === 'requesting') {
+                        void finishSessionRemoteRef.current()
+                    }
+                }
+            })
+            .subscribe(status => {
+                if (cancelled) return
+                if (status === 'SUBSCRIBED') {
+                    liveBroadcastReadyRef.current = true
+                    if (latestBroadcastSnapshotRef.current) {
+                        void channel.send({
+                            type: 'broadcast',
+                            event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+                            payload: latestBroadcastSnapshotRef.current,
+                        })
+                    }
+                } else if (status === 'CHANNEL_ERROR' || status === 'CLOSED' || status === 'TIMED_OUT') {
+                    liveBroadcastReadyRef.current = false
+                }
+            })
+
+        return () => {
+            cancelled = true
+            liveBroadcastReadyRef.current = false
+            liveBroadcastChannelRef.current = null
+            if (broadcastThrottleTimerRef.current !== null) {
+                window.clearTimeout(broadcastThrottleTimerRef.current)
+                broadcastThrottleTimerRef.current = null
+            }
+            void supabase.removeChannel(channel)
+        }
+    }, [isLocalHostActive, broadcastStoreId, localLaneNum])
+
+    useEffect(() => {
+        if (!isLocalHostActive || !liveBroadcastReadyRef.current || !liveBroadcastChannelRef.current) return
+        const structuralSig = [phase, order.version, order.status, order.lines.length, transcript.length, vehiclePresentAtJ1, resetKey].join('|')
+        const isStructuralChange = structuralSig !== lastBroadcastOrderSigRef.current
+        lastBroadcastOrderSigRef.current = structuralSig
+
+        const emitNow = () => {
+            if (!liveBroadcastReadyRef.current || !liveBroadcastChannelRef.current || !latestBroadcastSnapshotRef.current) return
+            void liveBroadcastChannelRef.current.send({
+                type: 'broadcast',
+                event: KORE_LIVE_BROADCAST_EVENT_SNAPSHOT,
+                payload: latestBroadcastSnapshotRef.current,
+            })
+        }
+
+        if (isStructuralChange) {
+            if (broadcastThrottleTimerRef.current !== null) {
+                window.clearTimeout(broadcastThrottleTimerRef.current)
+                broadcastThrottleTimerRef.current = null
+            }
+            emitNow()
+            return
+        }
+
+        if (broadcastThrottleTimerRef.current === null) {
+            broadcastThrottleTimerRef.current = window.setTimeout(() => {
+                broadcastThrottleTimerRef.current = null
+                emitNow()
+            }, 140)
+        }
+    }, [isLocalHostActive, currentBroadcastSnapshot, phase, order.version, order.status, order.lines.length, transcript.length, vehiclePresentAtJ1, resetKey])
+
+    // ─────────────────────────────────────────────
     // Render
     // ─────────────────────────────────────────────
     return (
         <div className="space-y-3" data-teg-live-sim={isBusy ? 'true' : 'false'}>
+            <KoreCashierFullscreenBoard
+                open={cashierFullscreenOpen}
+                onClose={() => setCashierFullscreenOpen(false)}
+                storeId={broadcastStoreId}
+                storeName={broadcastStoreName}
+                customerStoreName={customerDisplayName}
+                defaultLaneNum={localLaneNum}
+                localPhase={phase}
+                localOrder={order}
+                localTotals={totals}
+                localTaxRatePct={sessionStore?.taxRatePct ?? null}
+                localTaxIsEstimate={sessionStore?.taxIsEstimate ?? true}
+                localTranscript={transcript}
+                localInterimText={interimText}
+                localVehiclePresent={vehiclePresentAtJ1}
+                localKoreSpeaking={koreSpeaking}
+                localElapsedSec={elapsedSec}
+                localResetKey={resetKey}
+                isLocalHostActive={isLocalHostActive}
+                onLocalStartSession={() => void startSession()}
+                onLocalStopSession={() => void finishSession()}
+                localStartDisabled={!selectedStore}
+            />
             {/* Barra compacta Kiosco (?kiosk=1): deja el Ticket en Vivo arriba sin scroll */}
             {kioskMode && (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap shadow-2xs">
@@ -7773,6 +7967,14 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                         )}
                         <button
                             type="button"
+                            onClick={() => setCashierFullscreenOpen(true)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-red-300 dark:border-red-700 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
+                        >
+                            <Maximize2 size={13} />
+                            <span>{t('drive_thru.kore_cashier_fs_open_short')}</span>
+                        </button>
+                        <button
+                            type="button"
                             onClick={() => setKioskConfigOpen(v => !v)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                         >
@@ -7836,6 +8038,14 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                                         : t('dtManual.dualLaneBadgeStandard')}
                             </span>
                         </span>
+                        <button
+                            type="button"
+                            onClick={() => setCashierFullscreenOpen(true)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-red-600 hover:bg-red-700 text-white shadow-2xs transition-colors cursor-pointer"
+                        >
+                            <Maximize2 size={15} className="shrink-0" />
+                            <span>{t('drive_thru.kore_cashier_fs_open_btn')}</span>
+                        </button>
                         <Link
                             href="/drive-thru/manual-instalacion"
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"

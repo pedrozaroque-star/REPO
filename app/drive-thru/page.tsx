@@ -301,7 +301,7 @@ function DriveThruContent() {
 
     // ─── State global ───
     const [activeTab, setActiveTab] = useState<TabId>('leaderboard')
-    const isKioskMode = searchParams.get('kiosk') === '1' && activeTab === 'kore'
+    const isKioskMode = (searchParams.get('kiosk') === '1' || searchParams.get('cashier') === '1') && activeTab === 'kore'
     const [selectedDate, setSelectedDate] = useState(() => urlDateParam || getBusinessDate())
     const [startDateRange, setStartDateRange] = useState(() => urlStartDate)
     const [endDateRange, setEndDateRange] = useState(() => urlEndDate)
@@ -428,8 +428,9 @@ function DriveThruContent() {
         }
 
         const laneParam = searchParams.get('lane')
-        if (tabParam === 'kore' || (!tabParam && laneParam)) {
-            // Simulador Kore: la tienda (?store=UUID) y el carril (?lane=1|2|both) se preseleccionan dentro del componente
+        const cashierParam = searchParams.get('cashier')
+        if (tabParam === 'kore' || (!tabParam && (laneParam || cashierParam === '1'))) {
+            // Simulador Kore: la tienda (?store=UUID), el carril (?lane=1|2|both) y la vista cajera (?cashier=1) se preseleccionan dentro del componente
             setActiveTab('kore')
         } else if (storeParam) {
             if (tabParam === 'timeline') {
