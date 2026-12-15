@@ -20,20 +20,38 @@ export interface VersionMilestone {
 }
 
 export const SYSTEM_VERSION = {
-    version: 'v2.50.0',
-    versionNumber: '2.50.0',
+    version: 'v2.51.0',
+    versionNumber: '2.51.0',
     releaseMonthEs: 'Diciembre 2026',
     releaseMonthEn: 'December 2026',
     stage: 'Producción',
     stageEn: 'Production',
     year: '2026',
-    labelEs: 'Diciembre 2026 • SM TEG v2.50.0',
-    labelEn: 'December 2026 • SM TEG v2.50.0',
+    labelEs: 'Diciembre 2026 • SM TEG v2.51.0',
+    labelEn: 'December 2026 • SM TEG v2.51.0',
     brand: 'SM TEG',
     lastUpdated: '2026-12-14'
 } as const;
 
 export const VERSION_HISTORY: readonly VersionMilestone[] = [
+    {
+        version: 'v2.51.0',
+        date: '14-Dic-2026',
+        titleEs: 'Kore Drive-Thru en Vivo #6 LA Central (Tablero Fullscreen Cajera Realtime + 8.5x AGC Vocal + Anti-Katakana + Control Silenciar Kore + COM3 24/7 — 9 Commits) y Rediseño Descansos Brand Tacos Gavilan Pantalla Completa + Radar de Rush (95.4h)',
+        titleEn: 'Live On-Site Kore Drive-Thru at #6 LA Central (Realtime Fullscreen Cashier Capture Board + 8.5x Adaptive Vocal AGC + Anti-Katakana + Silence Kore + 24/7 COM3 — 9 Commits) & Breaks Module Tacos Gavilan Brand Fullscreen + Live Rush Radar Redesign (95.4h)',
+        highlightsEs: [
+            'Kore Drive-Thru Calibración en Vivo en #6 LA Central (9 commits f1f44e20..129da2fb): nuevo Tablero Fullscreen de Captura de Cajera (KoreCashierFullscreenBoard.tsx + kore-live-broadcast.ts) en espejo silencioso puro vía Supabase Realtime con heartbeat y botón remoto Silenciar Kore; AGC vocal adaptativo 8.5x para conductores con voz baja, blindaje anti-katakana/cambio de idioma y total de orden a solicitud',
+            'Kore Drive-Thru Hardware HME & Robustez Operativa: reconexión automática Web Serial COM3 con watchdog 24/7, override independiente de salida (?out=left|right|both), layout de ticket en vivo arriba con noise gate apagado por defecto, order tools en modo BLOCKING con memoria multi-turno, modificadores oficiales Toast (Tortilla No Grasa, 1 Tortilla), eliminación del tope de 50 piezas y blindaje anti-alucinación en sesiones largas',
+            'Módulo Descansos Rediseño Brand Oficial Tacos Gavilan Opción B Pantalla Completa + Radar de Rush (lib/descansos-rush-ui.ts, app/descansos/page.tsx, ClientLayout.tsx): zoom dinámico AM/PM/24h con cambio automático a las 5:00 PM, curva horaria de presión de ventas y detección de Zona Rush, Radar de Rush en vivo, cobertura y cumplimiento 5ª hora CA, agrupación Líderes/Cajeros/Cocina, letras grandes 100% ancho y fix de z-index del tooltip de hora real ponchada en Toast',
+            'Operación Nocturna & Consolidado Diciembre 2026: auditoría Gift Cards en ToastWeb, gestión de evidencias de seguro, revisión de 18 usuarios registrados en App Android V2, y Diciembre 2026 actualizado a 95.4h (13 días activos, 14-Dic en 13.9h, 228/228 RLS, 31 migraciones Dic, 46 crons, Edge v37)'
+        ],
+        highlightsEn: [
+            'Live On-Site Kore Drive-Thru Calibration at #6 LA Central (9 commits f1f44e20..129da2fb): new Realtime Fullscreen Cashier Capture Board (KoreCashierFullscreenBoard.tsx + kore-live-broadcast.ts) locked to pure silent mirror with host presence heartbeat and remote Silence Kore control; 8.5x adaptive vocal AGC for soft-spoken drivers, anti-katakana language hijack protection & order total on request',
+            'Kore Drive-Thru HME Hardware & Resilience: 24/7 Web Serial COM3 auto-connect watchdog, independent playback channel override (?out=left|right|both), live-ticket top kiosk layout with default noise gate OFF, BLOCKING order tools with multi-turn tier memory, official Toast prep modifiers (Tortilla No Grasa, 1 Tortilla), removed 50-piece cap & long-session anti-hallucination guards',
+            'Breaks Module Official Tacos Gavilan Brand Fullscreen & Live Rush Radar Redesign (lib/descansos-rush-ui.ts, app/descansos/page.tsx, ClientLayout.tsx): dynamic AM/PM/24h shift zoom with 5:00 PM auto-switch, hourly sales pressure & Rush Zone detection, Live Rush Radar, Rush coverage & 5th-hour CA compliance, Leaders/Cashiers/Kitchen grouping, large 100%-width typography & fixed Toast real-punch audit tooltip z-index',
+            'Evening Ops & December 2026 Ledger: live ToastWeb Gift Cards audit, insurance claim documentation, 18 registered Android V2 users verification, and December 2026 updated to 95.4h (13 active days, Dec 14 at 13.9h, 228/228 RLS, 31 Dec migrations, 46 crons, Edge v37)'
+        ]
+    },
     {
         version: 'v2.50.0',
         date: '14-Dic-2026',
