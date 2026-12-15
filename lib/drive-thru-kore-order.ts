@@ -268,6 +268,15 @@ export const KORE_PREP_OPTIONS_GROUP_NAME = 'Prep Options'
 export const KORE_PREP_OPTIONS: ReadonlyArray<KoreModifierOption> = Object.freeze([
   { guid: 'fca71922-7566-4944-bad9-390ffa9d54c4', name: 'Carne Dorada', price: 0 },
   { guid: 'a6bf49fa-0b7d-4866-8b18-8bce11039135', name: 'Tortilla Dorada', price: 0 },
+  { guid: '5503d68c-f0b3-4225-b584-011d443522b6', name: 'Tortilla No Grasa', price: 0 },
+  { guid: 'f5d38ce0-fb9a-4971-ad95-f8fafeeefa70', name: 'Carne No Grasa', price: 0 },
+  { guid: '1b330617-b1c9-468d-a3dc-6aeb5d751366', name: '1 Tortilla', price: 0 },
+  { guid: '0c9f9954-5216-4169-a137-5867e1480d1a', name: 'Tortilla A Mano', price: 0 },
+  { guid: '2d0e58ae-1c60-4f96-8f3a-6024f480b743', name: 'Carne Picada', price: 0 },
+  { guid: '8c55685a-4d53-4ab3-b1b4-0b67fde3062d', name: 'En Aluminio', price: 0 },
+  { guid: 'b672c3c4-1e93-4be9-9372-36d48ca8a36d', name: 'No Plato', price: 0 },
+  { guid: '0636e5ab-997f-484a-a53e-eeda008d8a3c', name: 'Protein Style', price: 0 },
+  { guid: '3c62b9f6-b786-40c0-8d06-d4e142eb90ea', name: 'No Partir', price: 0 },
   { guid: '68379ca0-ae68-4009-9988-e2aee734aa9c', name: 'Pan Dorado', price: 0 },
   { guid: 'f1fbc8dc-b7c1-4ea7-b3cd-199b27b6148d', name: 'Sope Dorado', price: 0 },
   { guid: 'fda015b4-3d96-4ac9-ade8-a411eb4e747b', name: 'Partido en Dos', price: 0 },
@@ -527,8 +536,8 @@ export const KORE_TOOL_NAMES = [
 ] as const
 export type KoreToolName = (typeof KORE_TOOL_NAMES)[number]
 
-export const KORE_MAX_LINE_QUANTITY = 50
-export const KORE_MAX_ORDER_ITEMS = 200
+export const KORE_MAX_LINE_QUANTITY = 999
+export const KORE_MAX_ORDER_ITEMS = 2000
 export const KORE_MAX_DRIVER_ORDERS = 15
 const MAX_TAX_RATE_PCT = 20
 
@@ -546,7 +555,7 @@ export const KORE_TOOL_DECLARATIONS = [
       type: 'OBJECT',
       properties: {
         item_name: { type: 'STRING', description: 'Menu item name as listed in the catalog (include drink size Medium/Large).' },
-        quantity: { type: 'INTEGER', description: 'How many of this exact item (1-50). Defaults to 1.' },
+        quantity: { type: 'INTEGER', description: 'How many of this exact item (whole number >= 1, no 50-piece cap). Defaults to 1.' },
         variant: { type: 'STRING', description: 'Optional tier/variant hint when explicitly stated by customer (e.g. "Regular", "Super", "Meat Only").' },
         modifiers: {
           type: 'ARRAY',
@@ -574,7 +583,7 @@ export const KORE_TOOL_DECLARATIONS = [
             type: 'OBJECT',
             properties: {
               item_name: { type: 'STRING', description: 'Exact menu item name (include Medium/Large on drinks).' },
-              quantity: { type: 'INTEGER', description: 'Whole number 1-50 (defaults to 1).' },
+              quantity: { type: 'INTEGER', description: 'Whole number >= 1 (no 50-piece cap; defaults to 1).' },
               variant: { type: 'STRING', description: 'Optional tier/variant hint when stated by customer (e.g. "Regular", "Super", "Meat Only").' },
               modifiers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Modifier option names.' },
               notes: { type: 'STRING', description: 'Optional short kitchen note.' }
@@ -597,7 +606,7 @@ export const KORE_TOOL_DECLARATIONS = [
         line_id: { type: 'STRING', description: 'Ticket line id such as "L1".' },
         item_name: { type: 'STRING', description: 'Optional new menu SKU name to swap meat/tier on this line (e.g. "Taco Chorizo", "Super Mulita Asada", "Regular").' },
         replace_item_name: { type: 'STRING', description: 'Alias of item_name to replace the SKU on this line.' },
-        quantity: { type: 'INTEGER', description: 'New quantity for the line (1-50).' },
+        quantity: { type: 'INTEGER', description: 'New quantity for the line (whole number >= 1, no 50-piece cap).' },
         modifiers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Full replacement list of modifier names.' },
         add_modifiers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Modifier names to add.' },
         remove_modifiers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Modifier names to remove.' },
@@ -1042,6 +1051,7 @@ const TOKEN_CANON: Record<string, string> = {
   mitad: 'half', mitades: 'half', half: 'half',
   dorado: 'dorada', dorados: 'dorada', doradas: 'dorada', dorada: 'dorada',
   doradita: 'dorada', doradito: 'dorada', doraditas: 'dorada', doraditos: 'dorada',
+  grasa: 'grasa', aceite: 'grasa', oil: 'grasa', grease: 'grasa', fat: 'grasa',
   partido: 'partido', partida: 'partido', partidos: 'partido', partidas: 'partido', cortado: 'partido', cortada: 'partido',
   mexican: 'mexicana', mexicana: 'mexicana', mexicano: 'mexicana',
   nacho: 'nacho', nachos: 'nacho',
@@ -1203,6 +1213,11 @@ function pickOnce<T>(queryTokens: string[], candidates: Candidate<T>[], mode: 'i
           // Jamás empatar modificadores "Half <Carne> ($0.00)" si la consulta NO pidió mitad/half (ej. "Extra Asada" tras descartar soft tokens)
           const grpGuid = (c.value as any)?.group?.guid
           if (!queryHasHalf && (grpGuid === KORE_BURRITO_HALF_MEAT_GROUP_GUID || /^half\s+(?:asada|pastor|pollo|chorizo|cabeza|lengua|buche|carnitas)$/i.test(c.label))) {
+            return false
+          }
+          // Jamás secuestrar "tortilla sin grasa" / "1 tortilla" / "tortilla a mano" hacia "Tortilla Dorada" (o Carne/Pan/Sope Dorado) si la consulta NO pidió dorado/crispy/tostado
+          const queryHasCrispy = queryTokens.includes('dorada') || queryTokens.includes('crispy') || queryTokens.includes('toasted') || queryTokens.includes('tostado')
+          if (!queryHasCrispy && /^(?:tortilla|carne|pan|sope)\s+dorad[ao]$/i.test(c.label)) {
             return false
           }
           return true
@@ -2778,6 +2793,43 @@ function resolveModifiers(
     if (/^(?:toasted\s+bread|pan\s+tostado)$/.test(normRestPlain) && scopedRefs.some((r) => normalizeKoreText(r.option.name) === 'pan dorado')) {
       rest = 'Pan Dorado'
     }
+    // Guardia anti-confusión (2026-12-14 sesión 27aebd36): si el cliente pidió explícitamente "sin grasa"/"sin aceite"/"no es dorada" y Gemini envió "Tortilla Dorada", corregir a "Tortilla No Grasa"
+    const recentTurnNormForPrep = modOpts?.customerTurnText ? normalizeKoreText(modOpts.customerTurnText) : ''
+    const turnExplicitNoOilTortilla =
+      Boolean(recentTurnNormForPrep) &&
+      /\b(?:sin\s+(?:grasa|aceite)|no\s+(?:grasa|aceite|oil|grease)|no\s+es\s+dorad[ao]|tortilla\s+seca|dry\s+tortilla)\b/.test(recentTurnNormForPrep) &&
+      !/\b(?:quiero|con|with)\s+tortillas?\s+(?:bien\s+)?dorad[ao]s?\b/.test(recentTurnNormForPrep)
+    if (/^tortillas?\s+(?:bien\s+)?dorad[ao]s?$/.test(normRestPlain) && turnExplicitNoOilTortilla) {
+      rest = 'Tortilla No Grasa'
+    }
+    // Mapeo directo a modificadores oficiales Toast $0.00 In-Store (Tortilla No Grasa, Carne No Grasa, 1 Tortilla, Tortilla A Mano, Carne Picada, En Aluminio, No Plato, Protein Style, No Partir)
+    if (
+      /\b(?:tortillas?\s+(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)|(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)\s+(?:en\s+)?(?:la\s+|las\s+)?tortillas?|tortillas?\s+secas?|dry\s+tortillas?)\b/.test(normRestPlain) ||
+      (/^tacos?$/i.test(item.category.trim()) && /^(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)$/.test(normRestPlain))
+    ) {
+      rest = 'Tortilla No Grasa'
+    } else if (
+      /\b(?:(?:carne|meat)\s+(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)|(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)\s+(?:en\s+)?(?:la\s+)?(?:carne|meat)|lean\s+meat)\b/.test(normRestPlain)
+    ) {
+      rest = 'Carne No Grasa'
+    } else if (
+      /\b(?:(?:con\s+|with\s+|solo\s+|only\s+)?(?:1|un[ao]?(?:\s+sola)?|one|single)\s+tortilla|(?:sin|no|without)\s+(?:doble|double)\s+tortilla)\b/.test(normRestPlain) &&
+      !hasTortillasGroup
+    ) {
+      rest = '1 Tortilla'
+    } else if (/\b(?:tortillas?\s+(?:hechas?\s+)?a\s+mano|handmade\s+tortillas?)\b/.test(normRestPlain)) {
+      rest = 'Tortilla A Mano'
+    } else if (/\b(?:(?:carne|meat)\s+(?:bien\s+)?picad[ao]|(?:bien\s+)?picad[ao]\s+(?:la\s+)?(?:carne|meat)|finely\s+chopped)\b/.test(normRestPlain)) {
+      rest = 'Carne Picada'
+    } else if (/\b(?:(?:envuelt[oa]s?\s+)?en\s+(?:papel\s+)?aluminio|(?:wrapped\s+in\s+)?foil)\b/.test(normRestPlain)) {
+      rest = 'En Aluminio'
+    } else if (/^(?:sin|no|without)\s+plato$/.test(normRestPlain)) {
+      rest = 'No Plato'
+    } else if (/\b(?:protein\s+style|envuelt[oa]s?\s+en\s+lechuga|lettuce\s+wrap)\b/.test(normRestPlain)) {
+      rest = 'Protein Style'
+    } else if (/\b(?:(?:no|sin)\s+(?:partir(?:l[ao])?|cortar(?:l[ao])?)|entera|do\s+not\s+cut|don'?t\s+cut|uncut)\b/.test(normRestPlain)) {
+      rest = 'No Partir'
+    }
     if (
       /^(?:verde\s+y\s+roj[oa]|roj[oa]\s+y\s+verde|green\s+and\s+red|red\s+and\s+green)$/i.test(normRestPlain) ||
       (!hasTortillasGroup && /^(?:de\s+las\s+dos|las\s+dos|ambas|both)$/i.test(normRestPlain))
@@ -2793,7 +2845,8 @@ function resolveModifiers(
         quickCourtesyTokens.includes(BOTH_SALSAS_TOKEN) ||
         quickCourtesyTokens.includes(NO_SALSA_TOKEN) ||
         quickCourtesyTokens.includes(NEEDS_SALSA_CHOICE_TOKEN))
-    const exactRef = scopedRefs.filter((r) => normalizeKoreText(r.option.name) === normRestPlain)
+    const effectiveNormRest = normalizeKoreText(rest)
+    const exactRef = scopedRefs.filter((r) => normalizeKoreText(r.option.name) === effectiveNormRest)
     let ref: OptionRef | null =
       !isPureCourtesyOverride && exactRef.length === 1 ? exactRef[0] : null
     if (!ref) {
@@ -3139,7 +3192,7 @@ function resolveModifiers(
               !hasSavoryOnlyIngredientOnNonSavory &&
               (requestedOnTheSide ||
                 requestedInside ||
-                /\b(?:light|easy|little|poquit[oa]|poc[oa]|menos|liger[oa]|aparte|separad[oa]s?|on\s+(?:the\s+)?side|adentro|inside|solo|only|bien\s+cocinad[oa]s?|well\s+done|tortilla\s+seca|sin\s+grasa|tortilla\s+fria|preparad[oa]s?|unsweetened|sin\s+azucar|no\s+spicy|sin\s+picante|extra\s+(?:beans?|frijol(?:es)?|rice|arroz|mayo|mayonesa)|bean\s+juice|jugo\s+de\s+frijol|caldo\s+de\s+frijol|sin\s+hielo|no\s+ice|poco\s+hielo|light\s+ice|cut\s+in\s+half|partido|dry|wet|wrapped\s+in\s+foil|aluminio|en\s+aluminio|para\s+llevar|to\s+go|en\s+otro\s+plato|bolsas?\s+separadas?|veggies?|verdura|salad|ensalada|mild\s+salsa|everything\s+inside|todo\s+adentro)\b/.test(
+                /\b(?:light|easy|little|poquit[oa]|poc[oa]|menos|liger[oa]|aparte|separad[oa]s?|on\s+(?:the\s+)?side|adentro|inside|solo|only|bien\s+cocinad[oa]s?|well\s+done|tortilla\s+seca|sin\s+grasa|sin\s+aceite|no\s+oil|no\s+grease|sin\s+sal|no\s+salt|poca\s+sal|tortilla\s+fria|tortilla\s+suave|soft\s+tortilla|una\s+tortilla|single\s+tortilla|bien\s+picad[ao]|picad[ao]|chopped|para\s+(?:el\s+)?ni[nñ]o|no\s+partir|sin\s+partir|entera|uncut|preparad[oa]s?|unsweetened|sin\s+azucar|no\s+spicy|sin\s+picante|extra\s+(?:beans?|frijol(?:es)?|rice|arroz|mayo|mayonesa|tomates?|jitomates?|tomato(?:es)?|lechugas?|lettuce|cebollas?|onions?|cilantro|salsa|jalape[nñ]os?|chiles?|limon(?:es)?|limes?|repollo|cabbage|verduras?|veggies?)|bean\s+juice|jugo\s+de\s+frijol|caldo\s+de\s+frijol|sin\s+hielo|no\s+ice|poco\s+hielo|light\s+ice|cut\s+in\s+half|partido|dry|wet|wrapped\s+in\s+foil|aluminio|en\s+aluminio|para\s+llevar|to\s+go|en\s+otro\s+plato|bolsas?\s+separadas?|veggies?|verdura|salad|ensalada|mild\s+salsa|everything\s+inside|todo\s+adentro)\b/.test(
                   normRestPlain
                 ) ||
                 /^\d{1,2}\s*(?:y|and|&)\s*\d{1,2}$/.test(normRestPlain))
@@ -3770,6 +3823,42 @@ export function formatKoreSpokenLineReadback(line: KoreOrderLine, lang: 'es' | '
     }
     if (mNorm === 'sope dorado') {
       pushUnique(prepTrailingParts, lang === 'en' ? 'crispy' : plural ? 'bien dorados' : 'bien dorado')
+      continue
+    }
+    if (mNorm === 'tortilla no grasa') {
+      pushUnique(withParts, lang === 'en' ? 'no-oil tortilla' : 'tortilla sin grasa')
+      continue
+    }
+    if (mNorm === 'carne no grasa') {
+      pushUnique(withParts, lang === 'en' ? 'lean meat' : 'carne sin grasa')
+      continue
+    }
+    if (mNorm === '1 tortilla') {
+      pushUnique(withParts, lang === 'en' ? 'single tortilla' : 'una tortilla')
+      continue
+    }
+    if (mNorm === 'tortilla a mano') {
+      pushUnique(withParts, lang === 'en' ? 'handmade tortilla' : 'tortilla a mano')
+      continue
+    }
+    if (mNorm === 'carne picada') {
+      pushUnique(withParts, lang === 'en' ? 'finely chopped meat' : 'carne picada')
+      continue
+    }
+    if (mNorm === 'en aluminio') {
+      pushUnique(prepTrailingParts, lang === 'en' ? 'wrapped in foil' : 'en aluminio')
+      continue
+    }
+    if (mNorm === 'no plato') {
+      pushUnique(withoutParts, lang === 'en' ? 'plate' : 'plato')
+      continue
+    }
+    if (mNorm === 'protein style') {
+      pushUnique(prepTrailingParts, lang === 'en' ? 'protein style' : 'estilo proteína')
+      continue
+    }
+    if (mNorm === 'no partir') {
+      pushUnique(prepTrailingParts, lang === 'en' ? 'uncut' : 'sin partir')
       continue
     }
 
@@ -4894,7 +4983,7 @@ function autoClampOptionalFreeGroupsWithNote(
     const selected = modifiers.filter((m) => m.groupGuid === g.guid)
     if (selected.length === 0 || !selected.every((m) => m.priceCents === 0)) continue
     const totalQty = selected.reduce((acc, m) => acc + m.quantity, 0)
-    if (totalQty <= g.maxSelections || totalQty > 50) continue
+    if (totalQty <= g.maxSelections || totalQty > 999) continue
 
     const exactSummary = selected.map((m) => `${m.quantity}x ${m.name}`).join(', ')
     noteParts.push(exactSummary)
@@ -5256,6 +5345,12 @@ function extractPromotableCondimentsFromNotes(rawNotes: string | undefined): {
     [/\b(?:partid[oa]s?|partir(?:lo|la)?|cortad[oa]s?|cortar(?:lo|la)?)\s+(?:en\s+(?:dos|2)|a\s+la\s+mitad|por\s+(?:la\s+)?mitad)\b/gi, 'Partido en Dos'],
     [/\b(?:cut|split)\s+in\s+(?:half|two|2)\b/gi, 'Partido en Dos'],
     [/\b(?:partid[oa]s?|cortad[oa]s?|cortar(?:lo|la)?)\s+en\s+(?:cuatro|4)\b/gi, 'Partido 4'],
+    [/\b(?:tortillas?\s+(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)|(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)\s+(?:en\s+)?(?:la\s+|las\s+)?tortillas?)\b/gi, 'Tortilla No Grasa'],
+    [/\b(?:(?:carne|meat)\s+(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)|(?:sin|no|without)\s+(?:grasa|aceite|oil|grease|fat)\s+(?:en\s+)?(?:la\s+)?(?:carne|meat))\b/gi, 'Carne No Grasa'],
+    [/\b(?:(?:con\s+|with\s+|solo\s+|only\s+)?(?:1|un[ao]?(?:\s+sola)?|one|single)\s+tortilla|(?:sin|no|without)\s+(?:doble|double)\s+tortilla)\b/gi, '1 Tortilla'],
+    [/\b(?:tortillas?\s+(?:hechas?\s+)?a\s+mano|handmade\s+tortillas?)\b/gi, 'Tortilla A Mano'],
+    [/\b(?:(?:envuelt[oa]s?\s+)?en\s+(?:papel\s+)?aluminio|(?:wrapped\s+in\s+)?foil)\b/gi, 'En Aluminio'],
+    [/\b(?:protein\s+style|envuelt[oa]s?\s+en\s+lechuga|lettuce\s+wrap)\b/gi, 'Protein Style'],
     [/\bcarne\s+(?:bien\s+)?dorad[oa]s?\b/gi, 'Carne Dorada'],
     [/\btortillas?\s+(?:bien\s+)?dorad[oa]s?\b/gi, 'Tortilla Dorada'],
     [/\b(?:pan|telera)\s+(?:bien\s+)?dorad[oa]s?\b/gi, 'Pan Dorado'],
@@ -7778,6 +7873,8 @@ function toolUpdateItem(state: KoreOrderState, menu: KoreMenuItem[], args: Recor
         if (xIsNeg !== mIsNeg && mKey && modCoreKey(x.name) === mKey) return false
         if (/^no\s+(?:nacho\s+)?cheese$/i.test(normalizeKoreText(m.name)) && /\bqueso\s+on\s+the\s+(?:chips|side)\b/i.test(normalizeKoreText(x.name))) return false
         if (/\bqueso\s+on\s+the\s+(?:chips|side)\b/i.test(normalizeKoreText(m.name)) && /^no\s+(?:nacho\s+)?cheese$/i.test(normalizeKoreText(x.name))) return false
+        if (/^tortilla\s+no\s+grasa$/i.test(normalizeKoreText(m.name)) && /^tortilla\s+dorada$/i.test(normalizeKoreText(x.name))) return false
+        if (/^tortilla\s+dorada$/i.test(normalizeKoreText(m.name)) && /^tortilla\s+no\s+grasa$/i.test(normalizeKoreText(x.name))) return false
         return true
       })
       // En grupos de selección única (maxSelections === 1, ej. Queso Modifiers, Tortillas, 20 oz Salsa), reemplazar la opción previa del mismo grupo

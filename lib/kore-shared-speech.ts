@@ -1883,20 +1883,36 @@ export function findUnfulfilledSessionOrderCategories(
   const wantedOrder: KoreSessionOrderCategory[] = []
   const wantedSet = new Set<KoreSessionOrderCategory>()
 
+  let prevTurnAddedCats: KoreSessionOrderCategory[] = []
   for (const turn of customerTurns) {
     const raw = String(turn ?? '').trim()
     if (!raw) continue
     const norm = stripDiacriticsLower(normalizeKoreCustomerSpeech(raw, { mode: 'drive_thru' }))
+    // Ignorar ecos de la lista del menú de Kore (ej. "Burritos, tacos, quesadillas y mucho más")
+    if (/\by\s+mucho\s+mas\b/.test(norm) || (/\bburritos?\b/.test(norm) && /\btacos?\b/.test(norm) && /\bquesadillas?\b/.test(norm) && !/\b(?:quiero|dame|me\s+das|want|get|order|\d+|un[ao]?|dos|tres)\b/.test(norm))) {
+      prevTurnAddedCats = []
+      continue
+    }
     for (const [remRe, remCat] of EXPLICIT_CATEGORY_REMOVAL_PATTERNS) {
       if (remRe.test(norm)) wantedSet.delete(remCat)
     }
+    // Si el cliente se corrige ("Mejor no, un burrito" / "No, solo el burrito" / "Never mind, just a burrito"), retirar lo que acaba de mencionar en el turno anterior
+    const isPivotCorrection = /^(?:no[,.]?\s+)?(?:mejor\s+no|mejor\s+(?:dame|quiero|un[ao]?)|no,?\s+solo\b|never\s*mind\b|actually\s+no\b|no\s+va\b)/.test(norm)
+    if (isPivotCorrection && prevTurnAddedCats.length > 0) {
+      for (const prevCat of prevTurnAddedCats) {
+        wantedSet.delete(prevCat)
+      }
+    }
     const cats = extractMentionedOrderCategories(raw) as KoreSessionOrderCategory[]
+    const addedThisTurn: KoreSessionOrderCategory[] = []
     for (const c of cats) {
       if (!wantedSet.has(c)) {
         wantedSet.add(c)
+        addedThisTurn.push(c)
         if (!wantedOrder.includes(c)) wantedOrder.push(c)
       }
     }
+    prevTurnAddedCats = addedThisTurn
   }
 
   const presentSet = new Set<KoreSessionOrderCategory>()
