@@ -1942,6 +1942,7 @@ export function resolveKoreLiveLanguageState(
 /** Valor centinela en el selector de canal secundario para leer el Canal 2 (Right) de una interfaz USB estéreo. */
 export const KORE_STEREO_RIGHT_CHANNEL_ID = '__stereo_right__'
 export const KORE_LANE_SESSION_STORAGE_KEY = 'teg_kore_lane_channel'
+export const KORE_OUTPUT_CHANNEL_SESSION_STORAGE_KEY = 'teg_kore_output_channel'
 
 /** Voces femeninas soportadas por Gemini Live para Kore Drive-Thru. */
 export type KoreVoiceName = 'Kore' | 'Zephyr' | 'Aoede'
@@ -1990,6 +1991,25 @@ export function resolveInitialKoreLaneChannel(search: string, sessionStored: str
     }
     const fromSession = parseKoreLaneChannelParam(sessionStored)
     return fromSession ?? 'both'
+}
+
+export function resolveInitialKoreOutputChannelOverride(
+    search: string,
+    sessionStored: string | null | undefined,
+): KoreLaneAudioChannel | null {
+    try {
+        const params = new URLSearchParams(search || '')
+        const rawUrl = params.get('out') ?? params.get('output')
+        if (rawUrl !== null) {
+            const norm = rawUrl.trim().toLowerCase()
+            if (norm === 'auto' || norm === 'same' || norm === '') return null
+            const parsed = parseKoreLaneChannelParam(rawUrl)
+            if (parsed) return parsed
+        }
+    } catch {
+        // ignore malformed URLSearchParams
+    }
+    return parseKoreLaneChannelParam(sessionStored)
 }
 
 /** Ventana de gracia (ms) tras soltar A1 / terminar VAD de cajera para que el paquete final de transcripción siga siendo 'cashier'. */
@@ -3249,6 +3269,17 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             return 'both'
         }
     })
+    const [outputChannelOverride, setOutputChannelOverride] = useState<KoreLaneAudioChannel | null>(() => {
+        if (typeof window === 'undefined') return null
+        try {
+            return resolveInitialKoreOutputChannelOverride(
+                window.location.search,
+                window.sessionStorage.getItem(KORE_OUTPUT_CHANNEL_SESSION_STORAGE_KEY),
+            )
+        } catch {
+            return null
+        }
+    })
     const [detectedInputChannels, setDetectedInputChannels] = useState<number | null>(null)
 
     // ─── Refs de sesión (los handlers del socket SOLO leen refs) ───
@@ -3393,6 +3424,8 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
     const rightMeterBarRef = useRef<HTMLDivElement | null>(null)
     const laneAudioChannelRef = useRef<KoreLaneAudioChannel>(laneAudioChannel)
     laneAudioChannelRef.current = laneAudioChannel
+    const outputChannelOverrideRef = useRef<KoreLaneAudioChannel | null>(outputChannelOverride)
+    outputChannelOverrideRef.current = outputChannelOverride
     const voiceNameRef = useRef<KoreVoiceName>(voiceName)
     voiceNameRef.current = voiceName
     const voicePaceRef = useRef<KoreVoicePace>(voicePace)
@@ -3414,6 +3447,17 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             )
             window.sessionStorage.setItem(KORE_LANE_SESSION_STORAGE_KEY, resolved)
             setLaneAudioChannel(prev => (prev === resolved ? prev : resolved))
+            const resolvedOut = resolveInitialKoreOutputChannelOverride(
+                window.location.search,
+                window.sessionStorage.getItem(KORE_OUTPUT_CHANNEL_SESSION_STORAGE_KEY),
+            )
+            if (resolvedOut) {
+                window.sessionStorage.setItem(KORE_OUTPUT_CHANNEL_SESSION_STORAGE_KEY, resolvedOut)
+            } else {
+                window.sessionStorage.removeItem(KORE_OUTPUT_CHANNEL_SESSION_STORAGE_KEY)
+            }
+            outputChannelOverrideRef.current = resolvedOut
+            setOutputChannelOverride(prev => (prev === resolvedOut ? prev : resolvedOut))
             if (resolved !== 'both' && cashierChannelIdRef.current === KORE_STEREO_RIGHT_CHANNEL_ID) {
                 setCashierChannelId('')
                 cashierChannelIdRef.current = ''
@@ -3519,7 +3563,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 cashierMonitorRef.current = null
             }
         }
-        playbackRef.current?.setOutputChannel(next)
+        playbackRef.current?.setOutputChannel(outputChannelOverrideRef.current ?? next)
         const nextCaptureMode: KoreCaptureChannelMode =
             next === 'left'
                 ? 'left'
@@ -3533,6 +3577,25 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
         } catch {
             // ignore if worklet inactive
         }
+    }, [])
+
+    const handleOutputChannelOverrideChange = useCallback((raw: string) => {
+        const nextOverride: KoreLaneAudioChannel | null =
+            raw === 'auto' ? null : parseKoreLaneChannelParam(raw)
+        outputChannelOverrideRef.current = nextOverride
+        setOutputChannelOverride(nextOverride)
+        if (typeof window !== 'undefined') {
+            try {
+                if (nextOverride) {
+                    window.sessionStorage.setItem(KORE_OUTPUT_CHANNEL_SESSION_STORAGE_KEY, nextOverride)
+                } else {
+                    window.sessionStorage.removeItem(KORE_OUTPUT_CHANNEL_SESSION_STORAGE_KEY)
+                }
+            } catch {
+                // ignore
+            }
+        }
+        playbackRef.current?.setOutputChannel(nextOverride ?? laneAudioChannelRef.current)
     }, [])
 
     const handlePlayLaneTestTone = useCallback(() => {
@@ -3552,7 +3615,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
             if (audioCtx.state === 'suspended') {
                 void audioCtx.resume().catch(() => undefined)
             }
-            playLaneTestTone(audioCtx, laneAudioChannelRef.current)
+            playLaneTestTone(audioCtx, outputChannelOverrideRef.current ?? laneAudioChannelRef.current)
         } catch (err) {
             console.warn('[Kore DT] Error reproduciendo tono de poste:', err)
         }
@@ -3714,7 +3777,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                 await pctx.resume().catch(() => undefined)
             }
             if (!mountedRef.current || liveRef.current) return
-            const frames = buildLanePlaybackFrames(variant.samples, laneAudioChannelRef.current)
+            const frames = buildLanePlaybackFrames(variant.samples, outputChannelOverrideRef.current ?? laneAudioChannelRef.current)
             if (frames.channels === 2) {
                 try {
                     if (pctx.destination.maxChannelCount >= 2) {
@@ -7084,7 +7147,7 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                     }
                 }
                 setKoreSpeaking(active)
-            }, { outputChannel: laneAudioChannelRef.current, playbackRate: voicePaceRef.current })
+            }, { outputChannel: outputChannelOverrideRef.current ?? laneAudioChannelRef.current, playbackRate: voicePaceRef.current })
 
             const rawCashierChannel = cashierChannelIdRef.current.trim()
             const selectedCashierChannel =
@@ -7905,6 +7968,19 @@ export default function KoreDriveThruSimulator({ defaultStoreExternalId }: KoreD
                                 <option value="both">{t('dtManual.dualLaneOptStandard')}</option>
                                 <option value="left">{t('dtManual.dualLaneOptLeft')}</option>
                                 <option value="right">{t('dtManual.dualLaneOptRight')}</option>
+                            </select>
+
+                            <select
+                                id="kore-output-channel"
+                                aria-label={t('dtManual.dualLaneOutSelectLabel')}
+                                value={outputChannelOverride ?? 'auto'}
+                                onChange={e => handleOutputChannelOverrideChange(e.target.value)}
+                                className="px-2.5 py-1.5 text-xs font-bold border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-red-500"
+                            >
+                                <option value="auto">{t('dtManual.dualLaneOutAuto')}</option>
+                                <option value="left">{t('dtManual.dualLaneOutLeft')}</option>
+                                <option value="right">{t('dtManual.dualLaneOutRight')}</option>
+                                <option value="both">{t('dtManual.dualLaneOutBoth')}</option>
                             </select>
 
                             <button
